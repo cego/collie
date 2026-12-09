@@ -738,7 +738,7 @@ fn at_320_points_the_pane_names_its_agent_and_place_and_back_returns_to_the_butt
     tap(&mut runtime, "card-t1-name", &mut at);
     tap(&mut runtime, "overview-agent-run-1-imp-build-r1", &mut at);
     until(&mut runtime, &queued, pane_live);
-    let wide = element(&runtime, "terminal-where")
+    let wide = element(&runtime, "pane-machine")
         .expect("where the pane is")
         .rect[2];
     tap(&mut runtime, "back", &mut at);
@@ -861,6 +861,11 @@ fn split(harness: &Harness<App>) -> (Runtime<App>, Asked) {
     go_to_pane(&mut runtime);
     // Each pane's header reads its agent's own Run, which the card's record does not cover.
     let card = launched(RUN, json!([]));
+    harness
+        .fake
+        .push("runDetail", Ok(launched(CHILD, json!([]))));
+    harness.fake.push("runDetail", Ok(card.clone()));
+    settle(harness, &mut runtime);
     harness.fake.push(
         "runDetail",
         Ok(launched(
@@ -936,6 +941,50 @@ fn each_panes_header_names_its_agent_status_harness_model_and_machine() {
             "{name} not in {planner:?}"
         );
     }
+}
+
+/// What `pane` draws keyed `key`.
+fn in_pane(runtime: &Runtime<App>, pane: &str, key: &str) -> Option<rune::ElementInfo> {
+    let path = format!("{}/", path_of(runtime, pane).expect("the pane"));
+    runtime
+        .elements()
+        .into_iter()
+        .find(|e| !e.exiting && e.path.starts_with(&path) && e.key.as_deref() == Some(key))
+}
+
+#[test]
+fn a_split_sits_side_by_side_at_1720_and_each_header_keeps_one_line_at_1180() {
+    let harness = Harness::new();
+    let (mut runtime, _) = split(&harness);
+    runtime.state.nav.chat.set_open(true);
+    runtime.set_viewport((1720.0, 960.0), 1.0);
+    runtime.frame(1.0);
+    runtime.frame(1.1);
+    let shown = element(&runtime, "pane-shown").unwrap().rect;
+    let beside = element(&runtime, "pane-beside").unwrap().rect;
+    assert!(
+        beside[0] >= shown[0] + shown[2] && (beside[1] - shown[1]).abs() < 0.5,
+        "the split is not side by side: {shown:?} {beside:?}"
+    );
+    runtime.set_viewport((1180.0, 960.0), 1.0);
+    runtime.frame(1.2);
+    runtime.frame(1.3);
+    for pane in ["pane-shown", "pane-beside"] {
+        assert!(
+            in_pane(&runtime, pane, "terminal-place").is_none(),
+            "{pane}'s header took a second line"
+        );
+        let machine = in_pane(&runtime, pane, "pane-machine").expect("its Machine");
+        assert_eq!(machine.text.as_deref(), Some("vm-mk › Front door › build"));
+    }
+    runtime.update(|app, _| app.toggle_split());
+    runtime.frame(1.4);
+    let strip = element(&runtime, "agent-run-1-imp-build-r1").unwrap().rect;
+    let status = in_pane(&runtime, "pane-shown", "pane-status").unwrap().rect;
+    assert!(
+        strip[1] + strip[3] <= status[1] || strip[0] + strip[2] <= status[0],
+        "the strip overlaps the header's status: {strip:?} {status:?}"
+    );
 }
 
 #[test]

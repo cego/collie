@@ -1152,10 +1152,7 @@ impl App {
         let Some(record) = &self.record.open else {
             return;
         };
-        if run == record.run
-            || record.launches.contains_key(&run)
-            || self.launch_reads.contains_key(&run)
-        {
+        if run == record.run || self.launch_reads.contains_key(&run) {
             return;
         }
         let Some(core) = self.core.clone() else {
@@ -1188,9 +1185,6 @@ impl App {
         };
         let agents = detail.agents.flatten().unwrap_or_default();
         record.launches.insert(run.to_string(), agents);
-        if let Some(stop) = self.launch_reads.remove(run) {
-            stop();
-        }
     }
 
     pub fn focused_side(&self) -> Side {

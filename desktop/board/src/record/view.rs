@@ -3281,7 +3281,13 @@ fn whose(held: Option<&Held>) -> String {
 
 /// A pane's facts after its lead: where it is and what became of files given to it, then
 /// how far it got.
-fn pane_facts(app: &App, held: Option<&Held>, link: &Link, k: &Kit) -> (Vec<El>, Vec<El>) {
+fn pane_facts(
+    app: &App,
+    held: Option<&Held>,
+    link: &Link,
+    k: &Kit,
+    with_place: bool,
+) -> (Vec<El>, Vec<El>) {
     let away = (!app.record_live()).then(|| {
         let machine = app.record.open.as_ref().map_or("", |r| r.machine.as_str());
         let pane = whose(held);
@@ -3306,15 +3312,18 @@ fn pane_facts(app: &App, held: Option<&Held>, link: &Link, k: &Kit) -> (Vec<El>,
     };
     let status =
         said.map(|(said, tone)| pill("terminal-link", said, &format!("Pane: {said}"), tone, k));
-    let place = held.and_then(|held| held.place()).map(|place| {
-        text(place)
-            .key("terminal-where")
-            .font(k.ty.text_xsmall)
-            .color(k.c.text_muted)
-            .truncate()
-            .shrink()
-            .min_w(0.0)
-    });
+    let place = held
+        .and_then(|held| held.place())
+        .filter(|_| with_place)
+        .map(|place| {
+            text(place)
+                .key("terminal-where")
+                .font(k.ty.text_xsmall)
+                .color(k.c.text_muted)
+                .truncate()
+                .shrink()
+                .min_w(0.0)
+        });
     // In the bar: a line of its own would take a row from the pane under its program.
     let files_said = held.and_then(|held| held.said.clone()).map(|said| {
         text(said.clone())
@@ -3443,9 +3452,10 @@ fn agent_status(state: &str) -> (GlyphState, &'static str) {
 }
 
 /// A record narrower than this, padding included, gives the pane's place a line under its bar.
-const NARROW_RECORD: f32 = 520.0;
-/// A record narrower than this stacks a split's panes one over the other.
-const NARROW_SPLIT: f32 = 1100.0;
+const NARROW_RECORD: f32 = 400.0;
+/// A record narrower than this stacks a split's panes one over the other and puts the strip
+/// over the panes, out of the header.
+const NARROW_SPLIT: f32 = 760.0;
 
 fn icon_action(icon: &'static rune::Icon, label: &str) -> IconButton {
     IconButton::new(icon)
@@ -3497,9 +3507,13 @@ fn pane_frame(
             .min_w(0.0)
     });
     let link = pane_link(held);
-    let (said, state) = pane_facts(app, held, &link, k);
     // WARNING: a narrow record gives where input goes a line of its own, a row of the pane, so it is never cut away.
     let narrow = record.width > 0.0 && record.width < NARROW_RECORD;
+    let (said, state) = pane_facts(app, held, &link, k, narrow);
+    let place = held
+        .and_then(|held| held.place())
+        .filter(|_| !narrow)
+        .unwrap_or_else(|| record.machine.clone());
     let (inline, under) = if narrow {
         (Vec::new(), said)
     } else {
@@ -3554,9 +3568,10 @@ fn pane_frame(
         )
         .children(runs)
         .child(
-            text(record.machine.clone())
+            text(place.clone())
                 .key("pane-machine")
                 .label(format!("Machine: {}", record.machine))
+                .help(place)
                 .font(k.ty.text_xsmall)
                 .color(k.c.text_muted)
                 .truncate()
@@ -3713,7 +3728,8 @@ fn terminal_tab(app: &App, record: &Record, k: &Kit, layer: &mut Vec<El>) -> El 
         pane_title(label, k)
     };
     let split = record.split.is_some();
-    let (shown_lead, strip_bar) = match (strip, split) {
+    let stacked = record.width > 0.0 && record.width < NARROW_SPLIT;
+    let (shown_lead, strip_bar) = match (strip, split || stacked) {
         (Some(strip), false) => (strip, None),
         (strip, _) => (
             title_of(Side::Shown),
@@ -3741,7 +3757,6 @@ fn terminal_tab(app: &App, record: &Record, k: &Kit, layer: &mut Vec<El>) -> El 
         )
     }))
     .collect();
-    let stacked = record.width > 0.0 && record.width < NARROW_SPLIT;
     let body = if stacked { col() } else { row() }
         .key("terminal-panes")
         .gap(10.0)
@@ -3785,7 +3800,7 @@ fn step_terminal(app: &App, record: &Record, k: &Kit) -> El {
         .on_press(|app: &mut App| app.open_terminal_from("inspector-terminal"))
         .build(k)
         .key("inspector-terminal");
-    let (said, state) = pane_facts(app, held, &link, k);
+    let (said, state) = pane_facts(app, held, &link, k, true);
     let bar = row()
         .key("terminal-bar")
         .gap(12.0)

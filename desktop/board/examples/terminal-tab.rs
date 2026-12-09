@@ -3,7 +3,8 @@
 //!
 //! `REPLAY=fixtures/terminal/herdr-ls.ndjson [STATE=connecting|ended|failed|nopane] cargo run -p collie-desktop-board --example terminal-tab -- --snap tab.png --at 0.6 --size 1280x860 --theme light`
 //!
-//! `SPLIT=1` gives b1 two agents and draws them side by side.
+//! b1 has two agents, a builder and a reviewer, launched as its Run record says; `SPLIT=1`
+//! draws them side by side.
 //!
 //! `TAB=flow` draws it inline instead, in the working Build Step's Terminal part on Flow, the
 //! record read from a fake core.
@@ -28,20 +29,43 @@ fn init() -> App {
     if std::env::var("TAB").as_deref() == Ok("flow") {
         on_flow(&mut app);
     } else {
-        if std::env::var("SPLIT").is_ok() {
-            with_agents(
-                &mut app,
-                json!([
-                {"name": "build-1", "role": "builder", "status": "working", "now": "Slice 4 of 6", "run": "r1"},
-                {"name": "review-1", "role": "reviewer", "status": "blocked", "now": null, "run": "r1"}]),
-            );
-        }
+        with_agents(
+            &mut app,
+            json!([
+            {"name": "build-1", "role": "builder", "status": "working", "now": "Slice 4 of 6", "run": "r1"},
+            {"name": "review-1", "role": "reviewer", "status": "blocked", "now": null, "run": "r1"}]),
+        );
+        let harness = Harness::<App>::new();
+        app.core = Some(harness.core.clone());
         app.go_to_pane("inst-build".into(), "r1".into(), "Build box".into());
+        harness.fake.push(
+            "runDetail",
+            Ok(record(json!({"agents": [
+                {"operation": "build", "agent": "build-1", "harness": "claude", "model": "opus-5.5"},
+                {"operation": "review", "agent": "review-1", "harness": "codex", "model": null}]}))),
+        );
+        harness.settle(&mut app);
         if std::env::var("SPLIT").is_ok() {
             app.toggle_split();
         }
     }
     app
+}
+
+/// b1's Run record, with `fields` over its plain facts.
+fn record(fields: serde_json::Value) -> serde_json::Value {
+    let mut detail = json!({
+        "id": "r1", "dir": "/runs/r1", "title": "Nightly evidence sweep", "status": "running",
+        "revision": {"epoch": "e1", "seq": 7.0}, "inputs": [], "steps": [], "handoffs": [],
+        "outputs": [], "review": {"_tag": "None", "reason": "no review"},
+        "attention": {"category": "none", "reason": "", "explanation": "", "actions": []},
+        "outcome": {"gaps": [], "metrics": {"verifications": {"pass": 0, "fail": 0, "unstable": 0, "byCollie": 0},
+            "slices": {"done": 3, "total": 6}, "rework": 0, "halts": [], "obstacles": []}},
+        "finishedAt": 0, "findings": [], "verifications": [], "steering": [], "evidence": []});
+    for (key, value) in fields.as_object().unwrap() {
+        detail[key] = value.clone();
+    }
+    json!({"detail": detail, "asOf": null, "bytes": 100})
 }
 
 /// Build box's b1 with `agents` at work.
@@ -68,15 +92,7 @@ fn on_flow(app: &mut App) {
     let mut flow: serde_json::Value =
         serde_json::from_str::<serde_json::Value>(FLOWS).unwrap()["before"].clone();
     flow["lanes"][1]["nodes"][0]["agent"] = json!("build-1");
-    let detail = json!({"detail": {
-        "id": "r1", "dir": "/runs/r1", "title": "Nightly evidence sweep", "status": "running",
-        "revision": {"epoch": "e1", "seq": 7.0}, "inputs": [], "steps": [], "handoffs": [],
-        "outputs": [], "review": {"_tag": "None", "reason": "no review"},
-        "attention": {"category": "none", "reason": "", "explanation": "", "actions": []},
-        "outcome": {"gaps": [], "metrics": {"verifications": {"pass": 0, "fail": 0, "unstable": 0, "byCollie": 0},
-            "slices": {"done": 3, "total": 6}, "rework": 0, "halts": [], "obstacles": []}},
-        "finishedAt": 0, "findings": [], "verifications": [], "steering": [], "evidence": [],
-        "flow": flow}, "asOf": null, "bytes": 100});
+    let detail = record(json!({"flow": flow}));
     let harness = Harness::<App>::new();
     app.core = Some(harness.core.clone());
     app.open_record(
