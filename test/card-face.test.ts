@@ -163,3 +163,10 @@ test("a card that was not rebuilt keeps its face and reads its Check tail once",
       expect(read).toBe(1);
     }),
   ));
+
+test("a queued card with no Check encodes its face", () => {
+  const { check: _, ...queued } = task({ queued: true, run: "", runs: [] });
+  const face = faceOf(queued);
+  expect("check" in face).toBe(false);
+  expect(encodeBoardMessage({ _tag: "Upsert", seq: 1, task: face })).toContain('"queued":true');
+});

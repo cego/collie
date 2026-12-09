@@ -38,10 +38,10 @@ export const faceOf = (view: TaskView) => {
   if (known !== undefined) {
     return known;
   }
-  const face: Mutable<TaskView> = {
-    ...Struct.omit(view, ["narratives"]),
-    check: view.check === undefined || view.check === null ? view.check : checkFace(view.check),
-  };
+  const face: Mutable<TaskView> = Struct.omit(view, ["narratives"]);
+  if (view.check !== undefined && view.check !== null) {
+    face.check = checkFace(view.check);
+  }
   const latest = view.narratives?.at(-1);
   if (latest !== undefined) {
     face.latestReport = reportFace(latest);
