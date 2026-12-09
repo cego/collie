@@ -10,26 +10,29 @@ import { Effect, FileSystem, Schema, flow, Result } from "effect";
 import { Rig } from "./support/recorder";
 import type { Call } from "./support/recorder";
 import { fastForward, runEffect as runLive } from "./support/effect";
-import { agentWork, agentsLayer } from "../src/agents";
+import { Agents, agentsLayer } from "../src/agents";
 import type { AgentHost } from "../src/agents";
-import { asRun, enveloped } from "./support/enveloped";
 import { foundationLayer } from "../src/engine";
 import { agentName } from "../src/naming";
 import { codexPort } from "../src/compactors";
 import type { AgentProfile } from "../src/profile";
 import type { StandIn } from "./support/codex-server";
+import { fixtureBinary } from "./support/bin";
 import * as Layer from "effect/Layer";
+import { CommandLine } from "effect/process";
 
 const asJson = flow(Schema.encodeResult(Schema.fromJsonString(Schema.Unknown)), Result.getOrThrow);
 
 let rig: Rig;
 let dir: string;
 let cwd: string;
+let serverBinary: string;
 
 beforeEach(() =>
   runLive(
     Effect.gen(function* () {
       rig = yield* Rig.make();
+      serverBinary = yield* fixtureBinary("codex");
       dir = `${rig.root}/host`;
       cwd = rig.projectDir;
       yield* (yield* FileSystem.FileSystem).makeDirectory(dir, { recursive: true });
@@ -59,26 +62,11 @@ const runEffect = <A, E>(effect: Effect.Effect<A, E, PlatformServices>) =>
     ),
   );
 
-const Verdict = Schema.Struct({
-  verdict: Schema.Literals(["clean", "findings"]),
-  note: Schema.String,
-});
-const work = enveloped({ name: "agent-work", input: { skip: Schema.Boolean }, success: Verdict });
-const body = work.toLayer((payload) =>
-  agentWork({
-    operation: "build",
-    role: "implementer",
-    workflow: "agent-work",
-    cwd,
-    instructions: "Build it.",
-    output: Verdict,
-  }).pipe(asRun(payload)),
-);
-
-const SERVER = `${import.meta.dir}/support/codex-server.ts`;
+const THREAD = "019a0000-0000-7000-8000-00000000c0de";
 const config = () => `${rig.root}/codex-server.json`;
 const eventsFile = () => `${rig.root}/codex-server.events`;
-const server = () => `bun ${SERVER} ${config()}`;
+const quote = flow(CommandLine.quote, Result.getOrThrow);
+const server = () => `${quote(serverBinary)} ${quote(config())}`;
 const agent = agentName("r1", "build", null, 1);
 
 const hostOf: () => AgentHost = () => ({
@@ -100,22 +88,34 @@ const launched = (over: Partial<StandIn> = {}, host: Partial<AgentHost> = {}) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
     yield* fs.makeDirectory(cwd, { recursive: true });
-    yield* fs.writeFileString(config(), asJson({ events: eventsFile(), threads: [], ...over }));
-    yield* rig.queueOutputs([{ verdict: "clean", note: "done" }]);
-    yield* work.execute({ runId: "r1", input: { skip: false } }).pipe(
-      Effect.result,
+    yield* fs.writeFileString(
+      config(),
+      asJson({ events: eventsFile(), threads: [{ id: THREAD, cwd }], ...over }),
+    );
+    const launch = yield* Agents.use((agents) =>
+      agents.launch({
+        runId: "r1",
+        operation: "build",
+        role: "implementer",
+        workflow: "agent-work",
+        agent: null,
+        task: null,
+        cwd,
+        prompt: "Build it.",
+        output: `${dir}/agents/r1/build.json`,
+        skill: null,
+        harness: null,
+        model: null,
+        effort: null,
+        permissions: null,
+      }),
+    ).pipe(
       Effect.provide(
-        body.pipe(
-          Layer.provideMerge(agentsLayer({ ...hostOf(), ...host })),
-          Layer.provideMerge(
-            foundationLayer({
-              dir,
-            }),
-          ),
-        ),
+        agentsLayer({ ...hostOf(), ...host }).pipe(Layer.provideMerge(foundationLayer({ dir }))),
       ),
       Effect.scoped,
     );
+    expect(launch.agentSession).toEqual({ kind: "codex", value: THREAD });
   }).pipe(Effect.orDie);
 
 const Started = Schema.Struct({
