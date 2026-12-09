@@ -8,7 +8,8 @@ conversation and the Flock chat speaking first) and
 (a Project's chat).
 
 News is the Herd's journal of what Collie noticed: halts, pending Choices, outcomes,
-repeated failures and disputed reviews. Only the Flock chat heard it. A Project's chat
+repeated failures and disputed reviews. In Desktop, only the Flock chat heard it; a Herd's
+Native chat heard its own Herd's. A Project's chat
 neither heard it nor spoke first, so a Project's thread learned about its Runs only when
 a cron polled. The Flock chat heard every Project's News, whether or not it was the one
 that should act on it.
@@ -55,9 +56,10 @@ and the header bell govern both: one switch quiets them all.
 
 **D5. What is left for the Project Manager.** The host's derivation in D1 is what the
 host-run Project Manager will build its wake policy on: urgent, routine batching, digests
-and quiet hours, and waking a Manager without Desktop. Until then, a Project's News is
-heard only by its Project chat in a running Desktop, so nothing hears it while Desktop is
-closed. A Manager's escalations stay Proposals under Needs you. Escalation as News is
+and quiet hours, and waking a Manager without Desktop. Until then, the host wakes no Project Manager, so
+while Desktop is closed no Project chat hears its Project's News. The listeners of D3 are
+unchanged by this: a Herd's Native chat still hears its whole Herd, and in a running
+Desktop an archived or unknown Project's items still go to the Flock chat. A Manager's escalations stay Proposals under Needs you. Escalation as News is
 also left to a later decision.
 
 ## Rejected

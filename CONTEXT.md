@@ -283,9 +283,10 @@ by none when its Task is in no Project or it has no Run; nothing about the owner
 stored, so a moved Task's News follows it. A **Project chat** hears its Project's items,
 the **Flock chat** every item no listening Project chat can take (no Project, an archived
 one, or one unknown to that Desktop), and a **Task chat** none; a Herd's Native chat still
-hears its whole Herd. A decision or consequential item starts a turn at once; a routine
-or try-it one only while the conversation's last turn ended less than 5 minutes ago, and otherwise
-goes with its next turn
+hears its whole Herd. While Desktop's "speaks first" setting is on, a decision or
+consequential item starts a turn at once, and a routine or try-it one only while the
+conversation's last turn ended less than 5 minutes ago; otherwise an item goes with the
+conversation's next turn
 ([ADR-draft-news-wakes-the-project-that-owns-it](docs/adr/draft-news-wakes-the-project-that-owns-it.md)).
 
 **Collie tools** — What a chat may reach, over Collie's own shared operations. Most read — `collie_herd`, `collie_run`, `collie_workspaces`,
