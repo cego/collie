@@ -2906,6 +2906,8 @@ pub enum ActPayloadAction {
     Start(Start),
     TaskFollow(TaskFollow),
     TaskUnfollow(TaskUnfollow),
+    TaskArchive(TaskArchive),
+    TaskRestore(TaskRestore),
     TaskPost(TaskPost),
 }
 
@@ -3245,6 +3247,32 @@ pub struct TaskUnfollow {
 pub enum TaskUnfollowTag {
     #[serde(rename = "TaskUnfollow")]
     TaskUnfollow,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TaskArchive {
+    #[serde(rename = "_tag")]
+    pub tag: TaskArchiveTag,
+    pub task: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum TaskArchiveTag {
+    #[serde(rename = "TaskArchive")]
+    TaskArchive,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TaskRestore {
+    #[serde(rename = "_tag")]
+    pub tag: TaskRestoreTag,
+    pub task: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum TaskRestoreTag {
+    #[serde(rename = "TaskRestore")]
+    TaskRestore,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

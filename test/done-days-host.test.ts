@@ -255,3 +255,52 @@ test("raising board.done_days brings no archived Task back", () =>
         }),
     },
   ]));
+
+test("a Task archived by hand and restored stays in Done board.done_days from the restore, past its old deadline, and is archived once they pass", () => {
+  let restoredAt = WORKED;
+  return workedThen(2, [
+    {
+      at: WORKED + HOUR_MS,
+      check: (task: string) =>
+        Effect.gen(function* () {
+          const board = yield* judged(task);
+          yield* board.door.declare({ frontDoor: "desktop", from: { client: "mk-pc" } });
+          const [archived] = yield* board.door.act({
+            actions: [{ kind: "task_archive", task }],
+            request: "archive-by-hand",
+          });
+          expect(archived?.state).toBe("applied");
+          yield* settled(board.card, (card) => card === undefined);
+          expect(yield* board.archivedIds).toEqual([task]);
+          const [restored] = yield* board.door.act({
+            actions: [{ kind: "task_restore", task }],
+            request: "restore-by-hand",
+          });
+          restoredAt = yield* Clock.currentTimeMillis;
+          expect(restored?.state).toBe("applied");
+          yield* settled(
+            board.card,
+            (card) => card !== undefined && sectionOf(card) === "finished",
+          );
+          expect(yield* board.archivedIds).toEqual([]);
+        }),
+    },
+    {
+      get at() {
+        return restoredAt + 2 * DAY_MS - 30 * 60_000;
+      },
+      check: (task: string) =>
+        Effect.gen(function* () {
+          const board = yield* judged(task);
+          expect(restoredAt + 2 * DAY_MS - 30 * 60_000).toBeGreaterThan(WORKED + 2 * DAY_MS);
+          const card = yield* board.card();
+          expect(card === undefined ? null : sectionOf(card)).toBe("finished");
+          expect(yield* board.archivedIds).toEqual([]);
+          yield* board.hold;
+          yield* TestClock.setTime(restoredAt + 2 * DAY_MS + 60_000);
+          yield* settled(board.card, (shown) => shown === undefined);
+          expect(yield* board.archivedIds).toEqual([task]);
+        }),
+    },
+  ]);
+});

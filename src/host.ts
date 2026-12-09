@@ -1640,6 +1640,8 @@ const ACTED_KINDS = new Set<string>([
   "task_file",
   "task_follow",
   "task_unfollow",
+  "task_archive",
+  "task_restore",
   "task_edit_spec",
   "task_adopt_plan",
   "task_post",
@@ -4145,6 +4147,20 @@ export const frontDoorHandlers = (
                         new HostRefused({ reason: `${REFUSED_INPUT}: ${refusedAction(actions)}` }),
                     ),
                     Effect.flatMap((decoded) => {
+                      if (
+                        whoOf(client).origin === "agent" &&
+                        Arr.some(
+                          decoded,
+                          ({ kind }) => kind === "task_archive" || kind === "project_archive",
+                        )
+                      ) {
+                        return Effect.fail(
+                          new HostRefused({
+                            reason:
+                              "a Run's agent cannot archive a Task or a Project: it reads repositories and trackers, and an instruction planted there could take work out of the human's sight before they saw it",
+                          }),
+                        );
+                      }
                       const proposed = Arr.filter(
                         decoded,
                         (action) => !ACTED_KINDS.has(action.kind),

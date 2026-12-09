@@ -334,6 +334,8 @@ export const DesktopAction = Schema.Union([
   }),
   Schema.TaggedStruct("TaskFollow", { task: Schema.String }),
   Schema.TaggedStruct("TaskUnfollow", { task: Schema.String }),
+  Schema.TaggedStruct("TaskArchive", { task: Schema.String }),
+  Schema.TaggedStruct("TaskRestore", { task: Schema.String }),
   Schema.TaggedStruct("TaskPost", { task: Schema.String, text: Schema.String }),
 ]);
 export type DesktopAction = typeof DesktopAction.Type;

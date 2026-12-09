@@ -676,13 +676,31 @@ that entry again and leaves the ones that landed where they are.
 `task follow --task <id>` keeps a Task in the Following filter of both the global board and
 its Project's board; `task unfollow` drops it. Following is the operator's interest, not a
 decision: a followed Task stays in whichever section its state puts it in.
+`task archive <id>` takes a Finished Task off the board now rather than after its Done-days,
+and `task restore <id>` brings an archived Task back; each undoes the other:
+
+```sh
+collie --json task archive task-1a2b3c4d
+collie --json task restore task-1a2b3c4d
+```
+
+Archive takes only a Task the board draws under **Finished**: one that has landed, with no Run
+going or asking. Any other Task is refused `operation_failed` with what it still owes or is
+doing, such as its open merge request or the Run asking, and stays on the board, so archiving
+never hides open work. An Unseen Task can be archived. Archiving an archived Task, or restoring
+one still on the board, changes nothing and succeeds. A restored Task is worked out again from
+its facts and, if it is still Finished, stays its Done-days counted from the restore.
+A Run's agent is refused `task_archive` and `project_archive` through whatever it uses,
+`collie_do` or this CLI: it reads repositories and trackers, and an instruction planted there
+could take work out of your sight before you saw it. Every other front door, a chat acting on
+your word included, can archive, and every front door, a Run's agent too, can restore.
 `task changes --task <id>` lists a Task's merge requests, each once with every Run that opened
 or targeted it (a Run that did both is listed under both), the Runs whose bare number names no
 repository, and each review report with the revision it recorded. It reads the Machine that
 owns the Task; agents and chat read the same through `collie_task_changes`.
 An agent reaches all of this through `collie_do`'s `project_create`, `project_star`,
-`project_unstar`, `project_archive`, `project_restore`, `task_file`, `task_follow` and
-`task_unfollow`, which take the same ids and are carried out by the Machine that owns them. Labels come from the work and existing Task
+`project_unstar`, `project_archive`, `project_restore`, `task_file`, `task_follow`,
+`task_unfollow`, `task_archive` and `task_restore`, which take the same ids and are carried out by the Machine that owns them. Labels come from the work and existing Task
 labels, and do not decide membership. A label you change is left alone.
 
 An agent's commands retain their Run's Task scope, with related Runs reachable through

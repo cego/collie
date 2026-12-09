@@ -4,7 +4,7 @@ import * as Str from "effect/String";
 import { Effect, FileSystem, Path } from "effect";
 import type { Mutable } from "effect/Types";
 import type { ActionSchema } from "../actions";
-import { Command, Flag } from "effect/cli";
+import { Argument, Command, Flag } from "effect/cli";
 import { listRuns } from "../runs";
 import { actAsked, hostTasks } from "../lifecycle";
 import type { PluginEnv } from "../env";
@@ -377,6 +377,30 @@ const follow = (kind: "task_follow" | "task_unfollow", said: string) =>
         }),
       ),
   ).pipe(Command.withDescription(`Stop or start keeping a Task in view (${said})`));
+const shelve = (kind: "task_archive" | "task_restore", said: string, title: string) =>
+  Command.make(
+    said,
+    {
+      task: Argument.String("task").pipe(
+        Argument.withDescription("The Task's id, as `task list` prints it"),
+      ),
+      requestId: requestIdFlag,
+    },
+    ({ task, requestId }) =>
+      mutating({ operation: kind, run: null, args: { task } }, requestId, (env, id) =>
+        Effect.gen(function* () {
+          const [done] = yield* actAsked(env, {
+            door: yield* cliDoor(env),
+            actions: [{ kind, task }],
+            request: id,
+          });
+          if (done === undefined || done.state !== "applied") {
+            return err("operation_failed", done?.note || `The host did not ${said} it.`);
+          }
+          return { ok: true as const, data: { task }, human: done.note };
+        }),
+      ),
+  ).pipe(Command.withDescription(title));
 const post = Command.make(
   "post",
   {
@@ -476,6 +500,8 @@ export const task = Command.make("task").pipe(
     file,
     follow("task_follow", "follow"),
     follow("task_unfollow", "unfollow"),
+    shelve("task_archive", "archive", "Take a Finished Task off the board now (archive)"),
+    shelve("task_restore", "restore", "Bring an archived Task back to the board (restore)"),
     post,
     amend,
     changes,

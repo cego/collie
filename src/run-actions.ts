@@ -4,7 +4,8 @@ import * as Arr from "effect/Array";
 import * as Str from "effect/String";
 import { pipe as pipe_ } from "effect/Function";
 import { withNotice } from "./redact";
-import { Effect, Option, Result, Schema } from "effect";
+import { Clock, Effect, Option, Result, Schema } from "effect";
+import { CardRows } from "./card-rows";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import {
   createLinearComment,
@@ -125,8 +126,8 @@ import {
 } from "./proposals";
 import type { Actor, ProposalRecord } from "./proposals";
 import type { Action } from "./actions";
-import { ProposalRefused } from "./board-model";
-import type { ProposalCarried, StepResult } from "./board-model";
+import { ProposalRefused, sectionOf } from "./board-model";
+import type { ProposalCarried, StepResult, TaskView } from "./board-model";
 import { fingerprint } from "./verify";
 import { findRun } from "./runs";
 
@@ -1413,6 +1414,69 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
   followChange("task_follow");
   followChange("task_unfollow");
   const taskMissing = (task: string) => `no Task ${task} on this Machine`;
+  const stillOwed = (view: TaskView) => {
+    if (sectionOf(view) === "finished") {
+      return null;
+    }
+    if (view.queued === true) {
+      return "it is queued and has not started";
+    }
+    if (view.state === "blocked") {
+      return view.decision?.kind === "question"
+        ? `${view.decision.run} is asking: ${view.decision.text}`
+        : `${view.run} is waiting on you`;
+    }
+    if (view.state === "active" || view.state === "quiet") {
+      return `${view.run} is still going`;
+    }
+    return view.mr === null
+      ? "it has not landed what it worked on"
+      : `it still owes its merge request ${view.mr}`;
+  };
+  registerExecutor("task_archive", (action) =>
+    Effect.gen(function* () {
+      if ((yield* readTask(action.task)) === null) {
+        return failed(taskMissing(action.task));
+      }
+      const rows = yield* CardRows;
+      const moved = yield* rows.moved;
+      if ((yield* rows.archiveOf([action.task])).get(action.task)?.archived != null) {
+        return {
+          state: "applied" as const,
+          note: `${action.task} is already archived`,
+          task: action.task,
+        };
+      }
+      const card = Arr.findFirst(yield* rows.all, (row) => row.task === action.task);
+      if (Option.isNone(card)) {
+        return failed(`${action.task} is not on the board; nothing was archived`);
+      }
+      const owed = stillOwed(card.value.view);
+      if (owed !== null) {
+        return failed(`${action.task} is not Finished: ${owed}. Nothing was archived.`);
+      }
+      yield* rows.write([], [], [{ task: action.task, at: yield* Clock.currentTimeMillis, moved }]);
+      return {
+        state: "applied" as const,
+        note: `${card.value.view.name} archived`,
+        task: action.task,
+      };
+    }),
+  );
+  registerExecutor("task_restore", (action) =>
+    Effect.gen(function* () {
+      const task = yield* readTask(action.task);
+      if (task === null) {
+        return failed(taskMissing(action.task));
+      }
+      const rows = yield* CardRows;
+      if ((yield* rows.archiveOf([task.id])).get(task.id)?.archived == null) {
+        return { state: "applied" as const, note: `${task.label} is not archived`, task: task.id };
+      }
+      yield* rows.revive([task.id]);
+      return { state: "applied" as const, note: `${task.label} restored`, task: task.id };
+    }),
+  );
   // WARNING: an amendment reaches agents already at work only at their next boundary; none is interrupted.
   const tellWorkingAgents = (env: PluginEnv, by: Actor, task: string, revision: number) =>
     Effect.gen(function* () {
