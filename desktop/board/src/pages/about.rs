@@ -176,6 +176,10 @@ pub struct About {
     pub all: bool,
     pub editor: Option<Editor>,
     pub told: Told,
+    /// Whether the Project is archived, as its read or a change on the board said last.
+    archived: bool,
+    /// The board's archived flag last heard, so only a change to it overrides a read.
+    board_archived: Option<bool>,
     /// The zone times are said in; this computer's unless set.
     pub zone: Option<Zone>,
 }
@@ -184,9 +188,12 @@ impl About {
     pub fn opened(app: &mut App) {
         let project = app.nav.scope.clone();
         let opening = app.pages.about.opening + 1;
+        let board_archived = app.scoped_project().map(|(_, p)| p.archived);
         app.pages.about = About {
             project: project.clone(),
             opening,
+            archived: board_archived == Some(true),
+            board_archived,
             zone: app.pages.about.zone.clone(),
             ..About::default()
         };
@@ -255,6 +262,7 @@ impl About {
             .iter()
             .map(|p| line_diff(was, &p.text))
             .collect();
+        self.archived = about.archived;
         self.read = Some(about);
     }
 
@@ -302,6 +310,12 @@ impl App {
 
     /// Reads an open About again once the board says its description changed.
     pub(crate) fn about_heard(&mut self) {
+        let board = self.scoped_project().map(|(_, p)| p.archived);
+        let state = &mut self.pages.about;
+        if board.is_some() && board != state.board_archived {
+            state.board_archived = board;
+            state.archived = board == Some(true);
+        }
         let state = &self.pages.about;
         if self.nav.page == Page::About
             && state.capable == Some(true)
@@ -373,17 +387,9 @@ impl App {
         });
     }
 
-    /// Whether the open About's Project is archived, as the board says or else its read.
+    /// Whether the open About's Project is archived, as its read or the board said last.
     pub fn about_archived(&self) -> bool {
-        match self.scoped_project() {
-            Some((_, project)) => project.archived,
-            None => self
-                .pages
-                .about
-                .read
-                .as_ref()
-                .is_some_and(|read| read.archived),
-        }
+        self.pages.about.archived
     }
 
     pub fn save_description(&mut self) {

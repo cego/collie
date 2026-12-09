@@ -1252,7 +1252,8 @@ A proposal's lines are compared one by one up to a size; a larger rewrite is sho
 old lines removed and all its new ones added.
 
 An archived Project's About is read-only: the description is still shown, with no Edit and no
-answers to a proposal, even when the Project is archived while About is open; an unsaved edit
+answers to a proposal, even when the Project is archived while About is open, whether the host's
+read or the board says so first; an unsaved edit
 waits there and comes back when the Project is restored. A Machine whose Collie host does not keep descriptions says
 "Upgrade this Machine's Collie host to use About" instead of an empty page; one that cannot be
 reached says why instead.

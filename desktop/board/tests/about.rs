@@ -683,3 +683,42 @@ fn a_project_restored_after_a_read_said_archived_offers_its_edit_again() {
         "# Payments\n\nTyped before the archive."
     );
 }
+
+#[test]
+fn an_archive_the_read_says_before_the_board_does_makes_about_read_only_until_restored() {
+    let harness = Harness::<App>::new();
+    let (mut runtime, mut at) = opened(&harness, about(json!({})));
+    tap(&mut runtime, "about-edit", &mut at);
+    typed(&mut runtime, "# Payments\n\nTyped before the archive.");
+    let snapshot = |seq: u32, archived: bool| {
+        let mut pay = project("pay", "Payments");
+        pay["archived"] = json!(archived);
+        pay["described_at"] = json!("2026-12-02T09:00:00.000Z");
+        vm(
+            json!({ "_tag": "Snapshot", "installation": "i-vm", "build": "0.35.0",
+            "protocol": 5, "herds": [], "tasks": [], "seq": seq, "projects": [pay] }),
+        )
+    };
+    runtime.state.apply(snapshot(2, false));
+    harness
+        .fake
+        .answer("projectAbout", Ok(about(json!({ "archived": true }))));
+    settle(&harness, &mut runtime);
+    runtime.invalidate();
+    runtime.frame_at(at);
+    assert!(
+        !shows(&runtime, "about-save"),
+        "the host said archived first"
+    );
+    runtime.update(|app, _| app.save_description());
+    assert!(acted(&harness).is_empty(), "nothing is saved to it");
+
+    runtime.state.apply(snapshot(3, true));
+    runtime.state.apply(snapshot(4, false));
+    runtime.invalidate();
+    runtime.frame_at(at);
+    assert!(
+        shows(&runtime, "about-save"),
+        "restored, it can be edited again"
+    );
+}
