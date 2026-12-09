@@ -210,14 +210,20 @@ _Avoid_: steering a pane, injecting a message.
 **Task chat** — A conversation about one **Task**, held by a fresh agent opened on demand in the Task's worktree, seeded from its **Task context** and given the same setup as **Project chat**. It is how a human talks about a Task's work: a Run's own agents are never spoken to, and opening "an agent" from a Task opens a Task chat, never a Run's agent resumed.
 _Avoid_: takeover, resuming a Run's agent, loop agent.
 
-**Flock chat** — Desktop's conversation about the **Flock**: one live per Desktop (earlier
-ones can be reopened, never two at once), a session of the harness Desktop's Settings name
+**Flock chat** — Desktop's conversation about the **Flock**: one live conversation per scope
+at once (earlier ones can be reopened), a session of the harness Desktop's Settings name
 for it — the user's own Claude Code (the default), Pi or Codex — driven from Desktop's main
 process, on the model Settings name or else the harness's own default. A conversation is
-held on one harness: a new model keeps it, a new harness starts a fresh one. It reaches
-Collie through **Collie tools**, this computer through that harness's own file and shell
-tools, and each Machine's files through `collie_read`, `collie_glob`, `collie_grep`,
-`collie_write` and `collie_edit`; none of them asks first. Its Collie and file tools are
+held on one harness: a new model keeps it, a new harness starts a fresh one. It is the
+human's overseer: it answers, decides and routes, and does no work itself. Real work
+becomes a Task, and a question about a **Project** goes to that Project's Manager through
+`collie_ask_managers`, saying so. It reaches Collie through **Collie tools**, every one
+that starts or acts on work included, this computer through that harness's own read-only
+file tools, and each Machine's files through `collie_read`, `collie_glob` and
+`collie_grep`; none of them asks first. It has no write, edit or shell tool on any harness,
+so a job never holds the conversation the human needs
+([ADR-0011](docs/adr/0011-the-conversation-is-a-native-harness.md), amended 2026-12-09). It
+hears the **News** no listening **Project chat** can take. Its Collie and file tools are
 answered by each Machine's host over that Machine's `chat` channel, and name everything
 `<machine>:<id>`, a file `<machine>:<path>`. Beside each Home's Native chat, never instead
 of it.
@@ -230,9 +236,13 @@ Linear project. [ADR-draft-a-projects-board-and-chat-share-a-scope](docs/adr/dra
 by the operator and agents working on one **Task**. It can exist before the first **Run**
 and spans later Runs and agents working in parallel.
 
-**Project chat** — The **Flock chat** focused on one **Project**: the same reach, with its
-own history and each turn starting with that Project's **Tasks**. Opening that Project
-brings its conversation back beside its board.
+**Project chat** — The **Flock chat** focused on one **Project**, with its own history and
+each turn starting with that Project's **Tasks**. It is not an overseer: it keeps this
+computer's write, edit and shell tools and each Machine's `collie_write` and `collie_edit`.
+It hears its Project's **News** and speaks first about it, even when nobody has opened it
+since Desktop started: Desktop keeps one for every unarchived Project, and its harness
+starts on its first turn. Opening that Project brings its conversation back beside its
+board.
 
 **Project Manager** — An agent responsible for the long-term health of a **Project** and
 its **Tasks**. Operators and agents can consult it about a Task in the context of that
@@ -268,6 +278,15 @@ is an item whose cause no longer holds — a halt resumed, a question answered, 
 Run whose work has a disposition — settled by the host for every conversation that has
 not read it; it drops out of batches, an `uncertain` send of it included, and stays in the
 journal. A cause that holds again later is news again.
+An item is owned by the **Project** its Run's Task is in when the host answers `news`, or
+by none when its Task is in no Project or it has no Run; nothing about the owner is
+stored, so a moved Task's News follows it. A **Project chat** hears its Project's items,
+the **Flock chat** every item no listening Project chat can take (no Project, an archived
+one, or one unknown to that Desktop), and a **Task chat** none; a Herd's Native chat still
+hears its whole Herd. A decision or consequential item starts a turn at once; a routine
+or try-it one only while the conversation's last turn ended less than 5 minutes ago, and otherwise
+goes with its next turn
+([ADR-draft-news-wakes-the-project-that-owns-it](docs/adr/draft-news-wakes-the-project-that-owns-it.md)).
 
 **Collie tools** — What a chat may reach, over Collie's own shared operations. Most read — `collie_herd`, `collie_run`, `collie_workspaces`,
 `collie_receipts`, `collie_definitions`, `collie_installation`, `collie_report`, `collie_news` — Herd-wide,
@@ -285,8 +304,8 @@ the host of the Machine it names (`desktop/src/bun/flock-tools.ts`); `collie_run
 Native chat's `collie_installation` reads its Machine's Schedules through their shared list shape;
 the Flock chat's own `collie_schedules` names each `<machine>:<name>`. Schedule changes are `collie_propose` actions
 over the same host operation the CLI uses.
-It also has five file tools of its own that are not the Toolkit's, so Native chat's reach
-is unchanged.
+It also has file tools of its own that are not the Toolkit's (a Project chat five, the
+overseer only the three that read), so Native chat's reach is unchanged.
 
 **Redirect notice** — What a per-workspace Collie pane from an older release shows on its
 next launch: one line and "Open Collie". No board, no chat.
