@@ -33,21 +33,32 @@ issue taken in again opens its existing Task on that host, unless a distinct Tas
 for. Unlike Linear, there is no claim across Machines: two Machines may each make a Task of
 one forge issue.
 
-**D4. A Suggested Project is derived from a host's unsorted Tasks.** It is made for a
-repository under the Projects root that they work in and that no unarchived Project names,
-or for a Linear project their linked issues share that no Project links. It is never made
-for every repository under the root, only for ones with unsorted Tasks. Nothing is recorded
-until someone creates one or dismisses it ("Not now"). A dismissal is kept by the host and
-the suggestion is no longer served.
+**D4. A Suggested Project is derived from a host's unsorted Tasks.** A Task is in at most
+one suggestion:
+
+- A repository suggestion is made for a repository under the Projects root that unsorted
+  Tasks work in and that no unarchived Project names. An archived Project does not hide it,
+  so a Project the human undid is still suggested. It carries a Linear project when every
+  linked issue among its Tasks belongs to one Linear project that no Project links, and
+  that Linear project is then its Backlog's source once created.
+- A Linear-only suggestion is the fallback: it is made only from unsorted Tasks with no
+  repository under the root, whose linked issues share a Linear project that no Project
+  links.
+- A Task working in two repositories is in neither and waits for a human Move.
+
+It is never made for every repository under the root, only for ones with unsorted Tasks.
+Nothing is recorded until someone creates one or dismisses it ("Not now"). A dismissal is
+kept by the host and the suggestion is no longer served.
 
 **D5. The setting `projects.create_suggested` decides only what Collie does on its own.** It
 is "ask me" by default, or "create them".
 
 - Under "create them", the host creates each new suggestion itself, as Actor `collie`,
-  and moves its Tasks in. It never creates one that any Project was already created from or
-  names, archived ones included, so a Project the human undid (archived, its Tasks sent back
-  to Unsorted) is not made again. Under "create them", any actor may create from a
-  suggestion.
+  and moves its Tasks in. It never creates one that any Project, archived ones included, was
+  ever created from or ever named, including a repository a Project named before it was
+  changed or cleared. So a Project the human undid (archived, its Tasks sent back to
+  Unsorted) is not made again, though "ask me" would still suggest it (D4). Under "create
+  them", any actor may create from a suggestion or dismiss one.
 - Under "ask me", creating from a suggestion and dismissing one are allowed only when the
   Actor speaks for the human, by the rule `project_describe` uses: `desktop`, `board`,
   `cli-tty`, or chat carrying the human's `said`. An agent is refused, and the refusal says
@@ -86,7 +97,8 @@ them", and under that setting every actor may create.
 
 ## Consequences
 
-- The Project record gains an optional `repository` and the `origin` a Project created from a
+- The Project record gains an optional `repository`, the host keeps every repository and
+  Linear project a Project has ever named or been created from, and the `origin` a Project created from a
   suggestion records: the suggestion, who created it, whether Collie did it on its own, and
   the Tasks it moved.
 - `linear_intake` records the issue's Linear project, so Linear suggestions can be made.

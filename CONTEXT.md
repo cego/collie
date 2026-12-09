@@ -234,9 +234,12 @@ open forge issues, else none. Each is shown beside the **Task** that took it in,
 Reading it takes nothing in; taking an issue in makes or opens its Task.
 
 **Suggested Project** — A derived proposal of a **Project** for a repository under the
-**Projects root**, or a Linear project, that **Unsorted** Tasks work in and no Project names
-or links. Nothing is recorded until it is created or dismissed. A human creates it, or an
-agent speaking for the human; under the "create them" setting, Collie or any agent may.
+**Projects root** that **Unsorted** Tasks work in and no unarchived Project names, carrying
+the Linear project their issues share where no Project links it. Unsorted Tasks with no such
+repository, whose issues share an unlinked Linear project, make a Linear-only one instead.
+Nothing is recorded until it is created or dismissed. A human creates or dismisses it, or an
+agent speaking for the human; under the "create them" setting, any agent may, and Collie
+creates each one no Project was ever created from or named.
 [ADR-draft-a-project-names-its-repository](docs/adr/draft-a-project-names-its-repository.md)
 
 **Unsorted** — The **Tasks** that belong to no **Project**.
