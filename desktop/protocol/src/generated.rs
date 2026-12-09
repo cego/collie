@@ -102,12 +102,24 @@ pub struct Project {
     pub needs: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub linear: Option<ProjectLinear>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repository: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub forge: Option<Forge>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ProjectLinear {
     pub name: String,
     pub url: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum Forge {
+    #[serde(rename = "github")]
+    Github,
+    #[serde(rename = "gitlab")]
+    Gitlab,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

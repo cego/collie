@@ -452,6 +452,9 @@ export const hostProjects: (
 ) => Effect.Effect<ReadonlyArray<ProjectRecord>, HostUnread, Client> = (env) =>
   hostRead(env, (client) => client.projects());
 
+export const hostProjectRepositories = (env: PluginEnv) =>
+  hostRead(env, (client) => client.projectRepositories());
+
 export const hostRegistered: (
   env: PluginEnv,
 ) => Effect.Effect<ReadonlyArray<AgentEntry>, HostUnread, Client> = (env) =>

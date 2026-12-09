@@ -782,6 +782,7 @@ const NOT_ABOUT_A_RUN: ReadonlySet<ActionKind> = new Set([
   "project_archive",
   "project_restore",
   "project_link_linear",
+  "project_set_repository",
   "project_unlink_linear",
   "linear_intake",
   "linear_publish",

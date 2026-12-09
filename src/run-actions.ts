@@ -52,7 +52,7 @@ import { listRuns } from "./runs";
 import { humanBytes } from "./bytes";
 import { agentStartRefusal, CHAT_CHECKOUT_FIX } from "./agent-start";
 import { RESERVED_INPUTS } from "./sdk";
-import { PROJECTS_ROOT_OPTION, projectsRoot, repositoryCheckout } from "./projects";
+import { forgeIdentity, PROJECTS_ROOT_OPTION, projectsRoot, repositoryCheckout } from "./projects";
 import {
   fileTask,
   followTask,
@@ -553,30 +553,105 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
       };
     }).pipe(Effect.catch((cause) => Effect.succeed(failed(reason(cause))))),
   );
+  const linearProject = (env: PluginEnv, linear: string) =>
+    linearCredentials(env).pipe(
+      Effect.flatMap((creds) => resolveLinearProject(creds, linear)),
+      Effect.result,
+    );
+  const repositoryOf = (env: PluginEnv, repository: string | undefined) =>
+    repository === undefined ? Effect.undefined : forgeIdentity(env, repository);
   registerExecutor("project_create", (action, by, env) =>
     Effect.gen(function* () {
       const name = Str.trim(action.name);
       if (name === "") {
         return failed("project_create needs a name");
       }
+      const repository = yield* repositoryOf(env, action.repository);
+      if (repository !== undefined && "error" in repository) {
+        return failed(`${repository.error}; nothing was created`);
+      }
+      const link =
+        action.linear === undefined ? undefined : yield* linearProject(env, action.linear);
+      if (link !== undefined && Result.isFailure(link)) {
+        return failed(`${link.failure.message}; nothing was created. Fix: ${link.failure.fix}`);
+      }
+      const linked = link?.success;
+      const { kind: _kind, ...given } = action;
       const made = yield* once(
         env.stateDir,
         {
           operation: "project_create",
           request: by.requestId,
           ...by,
-          asked: { name },
+          asked: { ...given, name },
           result: Schema.Struct({ project: Schema.String }),
         },
         Effect.gen(function* () {
-          const written = yield* writeProject(yield* newProject({ name }));
+          let project: ProjectRecord = yield* newProject({ name });
+          if (repository !== undefined) {
+            project = { ...project, ...repository };
+          }
+          if (linked !== undefined) {
+            project = { ...project, linear: linked };
+          }
+          const written = yield* writeProject(project);
           return { project: written.id };
         }),
       );
+      if (linked !== undefined) {
+        yield* learnClaims(env, linked.workspace);
+        yield* claimHere(env, linked.workspace);
+      }
+      const named = repository === undefined ? "" : `, naming ${repository.repository}`;
+      const linkedTo = linked === undefined ? "" : `, linked to Linear project "${linked.name}"`;
       return {
         state: "applied" as const,
-        note: `${made.project} "${name}"`,
+        note: `${made.project} "${name}"${named}${linkedTo}`,
         project: made.project,
+      };
+    }).pipe(Effect.catch((cause) => Effect.succeed(failed(reason(cause))))),
+  );
+  registerExecutor("project_set_repository", (action, by, env) =>
+    Effect.gen(function* () {
+      if ((yield* readProject(action.project)) === null) {
+        return failed(`no Project ${action.project} here`);
+      }
+      const repository = yield* repositoryOf(env, action.repository ?? undefined);
+      if (repository !== undefined && "error" in repository) {
+        return failed(`${repository.error}; the repository was not changed`);
+      }
+      const done = yield* once(
+        env.stateDir,
+        {
+          operation: "project_set_repository",
+          request: by.requestId,
+          ...by,
+          asked: { project: action.project, repository: action.repository },
+          result: Schema.NullOr(Schema.Struct({ name: Schema.String })),
+        },
+        withProjectLock(
+          action.project,
+          Effect.gen(function* () {
+            const project = yield* readProject(action.project);
+            if (project === null) {
+              return null;
+            }
+            const { repository: _repository, forge: _forge, ...kept } = project;
+            yield* writeProject(repository === undefined ? kept : { ...kept, ...repository });
+            return { name: project.name };
+          }),
+        ),
+      );
+      if (done === null) {
+        return failed(`no Project ${action.project} here`);
+      }
+      return {
+        state: "applied" as const,
+        note:
+          repository === undefined
+            ? `${done.name} names no repository`
+            : `${done.name} names ${repository.repository}`,
+        project: action.project,
       };
     }).pipe(Effect.catch((cause) => Effect.succeed(failed(reason(cause))))),
   );
@@ -658,10 +733,7 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
       if ((yield* readProject(action.project)) === null) {
         return failed(`no Project ${action.project} here`);
       }
-      const link = yield* linearCredentials(env).pipe(
-        Effect.flatMap((creds) => resolveLinearProject(creds, action.linear)),
-        Effect.result,
-      );
+      const link = yield* linearProject(env, action.linear);
       if (Result.isFailure(link)) {
         return failed(`${link.failure.message}; nothing was linked. Fix: ${link.failure.fix}`);
       }

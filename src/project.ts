@@ -40,6 +40,8 @@ export const ProjectSchema = Schema.Struct({
   starred_at: Schema.optionalKey(Schema.String),
   archived_at: Schema.optionalKey(Schema.String),
   linear: Schema.optionalKey(LinearLink),
+  repository: Schema.optionalKey(Schema.String),
+  forge: Schema.optionalKey(Schema.Literals(["github", "gitlab"])),
 });
 export type ProjectRecord = Schema.Schema.Type<typeof ProjectSchema>;
 const ProjectJson = Schema.fromJsonString(ProjectSchema);

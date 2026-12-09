@@ -650,6 +650,34 @@ collie --json project restore --project project-1a2b3c4d
 belongs to one. `archive` puts a Project away without touching its work: its Runs carry on,
 its Tasks stay on the global board, and an open question among them is still visible there.
 `restore` brings the same Project back, with its id, so nothing is re-filed.
+
+A Project may name one repository. It never bounds which Tasks the Project takes: it is what
+a Project's backlog, suggestions and README read.
+
+```sh
+collie --json project create --name Collie --repository https://github.com/cego/collie.git
+collie --json project create --name Payments --repository git@gitlab.example.com:cego/payments.git --linear https://linear.app/cego/project/payments-v2-3f2a1b9c8d7e
+collie --json project repository --project project-1a2b3c4d github.com/cego/collie
+collie --json project repository --project project-1a2b3c4d ~/work/collie
+collie --json project repository --project project-1a2b3c4d --clear
+collie --json project repositories
+```
+
+A repository is given as an HTTPS or SSH remote URL, as `host/path`, or as the path of a
+checkout (absolute, `~/`, or relative to where you run the command), which is read through
+its `origin` remote. Each is kept as the forge identity a merge request id names, lower case
+and without `.git`, so `https://GitHub.com/Cego/Collie.git` and `git@github.com:cego/collie`
+are both `github.com/cego/collie`. A host that is neither GitHub nor GitLab (`github.com`, a
+host with `gitlab` in its name, or the configured GitLab host) is refused `operation_failed`
+with that reason, and nothing changes. The board's Project carries `repository` and its `forge`
+(`github` or `gitlab`).
+`project create --linear` links the Linear project in the same operation, by the same checks as
+`link-linear`: a Linear project that cannot be linked, or a repository that is refused, creates no
+Project. `project repository` names a repository, or another one, and `--clear` names none;
+give one or the other.
+`project repositories` walks the [Projects root](../CONTEXT.md) when asked and lists each
+checkout under it whose `origin` is on GitHub or GitLab: its `path`, `repository`, `forge`, and the
+`project` (`id`, `name`) that names it, an unarchived one first, when one does.
 File or move a Task with `task file`, which names the Project and the Machine that owns it:
 
 ```sh
@@ -680,7 +708,7 @@ decision: a followed Task stays in whichever section its state puts it in.
 or targeted it (a Run that did both is listed under both), the Runs whose bare number names no
 repository, and each review report with the revision it recorded. It reads the Machine that
 owns the Task; agents and chat read the same through `collie_task_changes`.
-An agent reaches all of this through `collie_do`'s `project_create`, `project_star`,
+An agent reaches all of this through `collie_do`'s `project_create`, `project_set_repository`, `project_star`,
 `project_unstar`, `project_archive`, `project_restore`, `task_file`, `task_follow` and
 `task_unfollow`, which take the same ids and are carried out by the Machine that owns them. Labels come from the work and existing Task
 labels, and do not decide membership. A label you change is left alone.

@@ -311,6 +311,8 @@ const INVENTORY: ReadonlyArray<readonly [string, Route]> = [
   ["project restore", { route: "write", tool: "collie_do" }],
   ["project link-linear", { route: "write", tool: "collie_do" }],
   ["project unlink-linear", { route: "write", tool: "collie_do" }],
+  ["project repository", { route: "write", tool: "collie_do" }],
+  ["project repositories", { route: "shell" }],
   ["project linear", { route: "read", tool: "collie_linear", input: { project: "p-1" } }],
   ["project handover", { route: "read", tool: "collie_handover", input: { project: "p-1" } }],
   ["project guidance", { route: "read", tool: "collie_guidance", input: {} }],

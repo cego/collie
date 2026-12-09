@@ -570,6 +570,7 @@ const carryOut = Effect.fn("Tools.carryOut")(function* (env: PluginEnv, input: J
     "project_archive",
     "project_restore",
     "project_link_linear",
+    "project_set_repository",
     "project_unlink_linear",
     "linear_intake",
     "linear_publish",

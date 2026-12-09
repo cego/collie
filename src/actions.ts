@@ -12,6 +12,11 @@ const Attachments = Schema.Array(Schema.String).annotate({
     "Files to give the work, copied into the Run's own directory. In Native chat, paths on this Machine. In Desktop's Flock chat, a path on the computer Desktop runs on or <machine>:<path>; left out, the files of the human's message that asked for it go with it, and [] sends none.",
 });
 
+const Repository = Schema.String.annotate({
+  description:
+    "A remote URL (HTTPS or SSH), host/path, or the absolute path of a checkout whose origin names it",
+});
+
 // WARNING: set_verification.command and start.verify run as Collie's own process at the gate, outside agents' permission rules: a deliberate hole.
 export const ActionSchema = Schema.Union([
   Schema.Struct({
@@ -88,7 +93,21 @@ export const ActionSchema = Schema.Union([
     // WARNING: a Task filed as it is queued can be opened on its Project straight away.
     project: Schema.optionalKey(Schema.String),
   }),
-  Schema.Struct({ kind: Schema.Literal("project_create"), name: Schema.String }),
+  Schema.Struct({
+    kind: Schema.Literal("project_create"),
+    name: Schema.String,
+    repository: Schema.optionalKey(Repository),
+    linear: Schema.optionalKey(
+      Schema.String.annotate({
+        description: "The Linear project's URL, slug id or id, linked in the same operation",
+      }),
+    ),
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("project_set_repository"),
+    project: Schema.String,
+    repository: Schema.NullOr(Repository),
+  }),
   ...Arr.map(
     ["project_star", "project_unstar", "project_archive", "project_restore"] as const,
     (kind) => Schema.Struct({ kind: Schema.Literal(kind), project: Schema.String }),

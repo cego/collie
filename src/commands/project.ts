@@ -1,8 +1,9 @@
 import * as Arr from "effect/Array";
-import { Effect, Option } from "effect";
-import { Command, Flag } from "effect/cli";
-import { hostProjects } from "../lifecycle";
+import { Effect, FileSystem, Option, Path, Result } from "effect";
+import { Argument, Command, Flag } from "effect/cli";
+import { hostProjectRepositories, hostProjects } from "../lifecycle";
 import { actAsked } from "../lifecycle";
+import type { PluginEnv } from "../env";
 import { isArchived, isStarred } from "../project";
 import type { ProjectRecord } from "../project";
 import { err } from "../operations";
@@ -32,15 +33,41 @@ const list = Command.make("list", {}, () =>
   Command.withDescription("Every Project this Machine owns, and whether it is starred or archived"),
 );
 const nameFlag = Flag.String("name").pipe(Flag.withDescription("What the sidebar calls it"));
+const REPOSITORY_FORMS =
+  "A remote URL (HTTPS or SSH), host/path, or a checkout whose origin names it";
+// WARNING: the host resolves a checkout path itself, so one relative to this shell is made absolute here.
+const repositoryGiven = (env: PluginEnv, repository: string) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const local = path.resolve(env.cwd, repository);
+    const info = yield* fs.stat(local).pipe(Effect.result);
+    return Result.isSuccess(info) && info.success.type === "Directory" ? local : repository;
+  });
 const create = Command.make(
   "create",
-  { name: nameFlag, requestId: requestIdFlag },
-  ({ name, requestId }) =>
+  {
+    name: nameFlag,
+    repository: Flag.String("repository").pipe(
+      Flag.withDescription(`The Project's repository. ${REPOSITORY_FORMS}`),
+      Flag.optional,
+    ),
+    linear: Flag.String("linear").pipe(
+      Flag.withDescription("The Linear project to link: its URL, slug id or id"),
+      Flag.optional,
+    ),
+    requestId: requestIdFlag,
+  },
+  ({ name, repository, linear, requestId }) =>
     mutating({ operation: "project_create", run: null, args: { name } }, requestId, (env, id) =>
       Effect.gen(function* () {
+        const named = Option.isSome(repository)
+          ? { repository: yield* repositoryGiven(env, repository.value) }
+          : {};
+        const linked = Option.isSome(linear) ? { linear: linear.value } : {};
         const [done] = yield* actAsked(env, {
           door: yield* cliDoor(env),
-          actions: [{ kind: "project_create" as const, name }],
+          actions: [{ kind: "project_create" as const, name, ...named, ...linked }],
           request: id,
         });
         if (done === undefined || done.state !== "applied" || done.project === undefined) {
@@ -162,6 +189,67 @@ const linkLinear = Command.make(
         }),
     ),
 ).pipe(Command.withDescription("Link a Project to a Linear project, its planning backlog"));
+const repository = Command.make(
+  "repository",
+  {
+    project: Flag.String("project").pipe(Flag.withDescription("The Project's id")),
+    repository: Argument.String("repository").pipe(
+      Argument.withDescription(REPOSITORY_FORMS),
+      Argument.optional,
+    ),
+    clear: Flag.Boolean("clear").pipe(
+      Flag.withDescription("Name no repository"),
+      Flag.withDefault(false),
+    ),
+    requestId: requestIdFlag,
+  },
+  (asked) =>
+    mutating(
+      { operation: "project_set_repository", run: null, args: { project: asked.project } },
+      asked.requestId,
+      (env, id) =>
+        Effect.gen(function* () {
+          if (asked.clear === Option.isSome(asked.repository)) {
+            return err("invalid_input", "Give a repository, or --clear, and not both.");
+          }
+          const repository = Option.isSome(asked.repository)
+            ? yield* repositoryGiven(env, asked.repository.value)
+            : null;
+          const [done] = yield* actAsked(env, {
+            door: yield* cliDoor(env),
+            actions: [
+              { kind: "project_set_repository" as const, project: asked.project, repository },
+            ],
+            request: id,
+          });
+          if (done === undefined || done.state !== "applied") {
+            return err("operation_failed", done?.note || "The host did not change it.");
+          }
+          return { ok: true as const, data: { project: asked.project }, human: done.note };
+        }),
+    ),
+).pipe(Command.withDescription("Name a Project's repository, or clear it"));
+const repositories = Command.make("repositories", {}, () =>
+  answering((env) =>
+    Effect.map(hostProjectRepositories(env), (listed) => ({
+      ok: true as const,
+      data: { repositories: listed },
+      human:
+        Arr.join(
+          Arr.map(
+            listed,
+            (one) =>
+              `${one.repository}\t${one.forge}\t${one.path}${one.project === undefined ? "" : `\t${one.project.id} ${one.project.name}`}`,
+          ),
+          "\n",
+        ) || "No checkouts with a GitHub or GitLab origin under the Projects root.",
+    })),
+  ),
+).pipe(
+  Command.withDescription(
+    "The checkouts under this Machine's Projects root, each with its repository and the Project naming it",
+  ),
+);
 const linear = Command.make(
   "linear",
   {
@@ -188,6 +276,8 @@ export const project = Command.make("project").pipe(
     change("unstar", "project_unstar", "unstar", "Unstar"),
     change("archive", "project_archive", "archive", "Archive"),
     change("restore", "project_restore", "restore", "Restore"),
+    repository,
+    repositories,
     linkLinear,
     change("unlink-linear", "project_unlink_linear", "unlink", "Unlink the Linear project from"),
     linear,

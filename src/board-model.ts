@@ -556,6 +556,7 @@ export const sentenceAt = (view: TaskView, now: number) =>
 
 export const ageAt = (view: TaskView, now: number) =>
   view.started === undefined ? view.age : agoShort(view.started, now);
+export const RepositoryForge = Schema.Literals(["github", "gitlab"]);
 export const ProjectView = Schema.Struct({
   installation: Schema.String,
   id: Schema.String,
@@ -570,8 +571,17 @@ export const ProjectView = Schema.Struct({
       identifier: "ProjectLinear",
     }),
   ),
+  repository: Schema.optionalKey(Schema.String),
+  forge: Schema.optionalKey(RepositoryForge),
 });
 export type ProjectView = typeof ProjectView.Type;
+export const ProjectRepository = Schema.Struct({
+  path: Schema.String,
+  repository: Schema.String,
+  forge: RepositoryForge,
+  project: Schema.optionalKey(Schema.Struct({ id: Schema.String, name: Schema.String })),
+});
+export type ProjectRepository = typeof ProjectRepository.Type;
 
 export const Panel = Schema.Union([
   Schema.TaggedStruct("None", { reason: Schema.String }),
@@ -1994,6 +2004,7 @@ export const FrontDoorRpcs = RpcGroup.make(
     success: Schema.NullOr(TaskChangesRead),
     error: HostRefused,
   }),
+  Rpc.make("projectRepositories", { success: Schema.Array(ProjectRepository), error: HostRefused }),
   Rpc.make("finishedTasks", {
     payload: {
       project: Schema.optional(Schema.Struct({ installation: Schema.String, id: Schema.String })),
@@ -3058,6 +3069,8 @@ export interface ProjectFacts {
   readonly starred?: boolean;
   readonly archived?: boolean;
   readonly linear?: { readonly name: string; readonly url: string } | undefined;
+  readonly repository?: string | undefined;
+  readonly forge?: "github" | "gitlab" | undefined;
 }
 // WARNING: counted per Task, so two questions on one Task add one to Needs you.
 export function projectViews(options: {
@@ -3086,9 +3099,13 @@ export function projectViews(options: {
       tasks: counted.tasks,
       needs: counted.needs,
     };
+    const repository =
+      project.repository === undefined || project.forge === undefined
+        ? view
+        : { ...view, repository: project.repository, forge: project.forge };
     return project.linear === undefined
-      ? view
-      : { ...view, linear: { name: project.linear.name, url: project.linear.url } };
+      ? repository
+      : { ...repository, linear: { name: project.linear.name, url: project.linear.url } };
   });
 }
 const SECTION_ORDER = new Map(Arr.map(SECTIONS, ([section], at) => [section, at]));

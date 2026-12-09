@@ -3,9 +3,10 @@ import { pipe as pipe_ } from "effect/Function";
 import * as Arr from "effect/Array";
 import * as Option from "effect/Option";
 import { Effect, FileSystem, Path, Result } from "effect";
-import { configValue, readConfig } from "./config";
+import { configValue, gitlabHostOf, readConfig } from "./config";
 import type { PluginEnv } from "./env";
-import { projectFromRemote, shell } from "./mr";
+import { forgeOfProject, projectFromRemote, shell } from "./mr";
+import type { ProjectRecord } from "./project";
 import { isString } from "./schema";
 
 export type ProjectsRootSource = "config" | "gitte" | "home";
@@ -139,4 +140,67 @@ export const repositoryCheckout = Effect.fn("Projects.repositoryCheckout")(funct
             ", ",
           )}); name its path.`,
   };
+});
+
+const originOf = (checkout: string) =>
+  Effect.map(shell("git", ["remote", "get-url", "origin"], checkout), (url) =>
+    url.code === 0 ? projectFromRemote(url.stdout) : null,
+  );
+
+const onForge = (repository: string, gitlabHost: string) => {
+  const here = forgeOfProject(Str.toLowerCase(repository), gitlabHost);
+  return here.ok ? { repository: here.project, forge: here.forge.name } : { error: here.reason };
+};
+
+export const forgeIdentity = Effect.fn("Projects.forgeIdentity")(function* (
+  env: PluginEnv,
+  given: string,
+) {
+  const path = yield* Path.Path;
+  const named = pipe_(Str.trim(given), Str.replace(/\/+$/, ""));
+  const gitlabHost = yield* gitlabHostOf(env);
+  if (pipe_(named, Str.startsWith("/")) || pipe_(named, Str.startsWith("~"))) {
+    const checkout = pipe_(named, Str.startsWith("~/"))
+      ? path.join(env.home, pipe_(named, Str.slice(2)))
+      : named;
+    const origin = yield* originOf(checkout);
+    return origin === null
+      ? { error: `${named} is not a checkout with an origin remote` }
+      : onForge(origin, gitlabHost);
+  }
+  const remote = projectFromRemote(named);
+  return remote === null
+    ? { error: `"${named}" is neither a remote URL, host/path nor a checkout path` }
+    : onForge(remote, gitlabHost);
+});
+
+export const projectRepositories = Effect.fn("Projects.projectRepositories")(function* (
+  env: PluginEnv,
+  projects: ReadonlyArray<ProjectRecord>,
+) {
+  const gitlabHost = yield* gitlabHostOf(env);
+  const naming = [
+    ...Arr.filter(projects, (one) => one.archived_at === undefined),
+    ...Arr.filter(projects, (one) => one.archived_at !== undefined),
+  ];
+  const found = yield* Effect.forEach(
+    yield* checkoutsUnder((yield* projectsRoot(env)).path),
+    (checkout) =>
+      Effect.map(originOf(checkout), (origin) => {
+        const read = origin === null ? null : onForge(origin, gitlabHost);
+        if (read === null || "error" in read) {
+          return [];
+        }
+        const listed = { path: checkout, repository: read.repository, forge: read.forge };
+        return Option.match(
+          Arr.findFirst(naming, (one) => one.repository === read.repository),
+          {
+            onNone: () => [listed],
+            onSome: (one) => [{ ...listed, project: { id: one.id, name: one.name } }],
+          },
+        );
+      }),
+    { concurrency: WALK_AT_ONCE },
+  );
+  return Arr.flatten(found);
 });

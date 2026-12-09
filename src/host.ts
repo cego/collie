@@ -327,7 +327,7 @@ import {
 } from "./proposals";
 import type { ProposalLine, ProposalRecord, Asker, Voice } from "./proposals";
 import { carryOut, carryOutAsked, declineEscalation, followUpField, startIn } from "./run-actions";
-import { projectsRoot } from "./projects";
+import { projectRepositories, projectsRoot } from "./projects";
 import { retitleGenericTasks } from "./tasknames";
 import { VerifySpecSchema } from "./verify-spec";
 import {
@@ -1632,6 +1632,7 @@ const ACTED_KINDS = new Set<string>([
   "project_archive",
   "project_restore",
   "project_link_linear",
+  "project_set_repository",
   "project_unlink_linear",
   "linear_intake",
   "linear_publish",
@@ -1812,6 +1813,8 @@ const hostBoard = (dir: string) =>
             starred: isStarred(one),
             archived: isArchived(one),
             linear: one.linear,
+            repository: one.repository,
+            forge: one.forge,
           })),
           views,
         });
@@ -3649,6 +3652,12 @@ export const frontDoorHandlers = (
           ),
         taskChanges: ({ task }) =>
           readTaskChanges({ env, installation, task }).pipe(
+            Effect.mapError((cause) => new HostRefused({ reason: reason(cause) })),
+            Effect.provideContext(bun),
+          ),
+        projectRepositories: () =>
+          listProjects.pipe(
+            Effect.flatMap((projects) => projectRepositories(env, projects)),
             Effect.mapError((cause) => new HostRefused({ reason: reason(cause) })),
             Effect.provideContext(bun),
           ),
