@@ -2405,6 +2405,16 @@ what it read and its earlier messages stay in its own chat. A Manager answers an
 nothing. The Flock chat acts on the answers with its own tools. Only the Flock chat asks;
 a Project's or a Task's chat is refused.
 
+The Flock chat is your overseer: it answers, decides and routes, and does no work itself,
+so it is free to talk while the work runs. It reads files but has no tool that writes or
+edits one and no shell, on any harness. Asked for real work, it makes a Task with
+`create_task` and starts a Workflow on it, and the Task reports to the conversation that owns
+its News: its Project's chat, or the Flock chat for a Task in no Project. Asked about a
+Project, it asks that Project's Manager with `collie_ask_managers` and says the answer came
+from there. When it needs your choice, it asks with the option it recommends first, labelled
+"(Recommended)", and each option's evidence in its description. A Project's or a Task's chat
+keeps every tool below.
+
 A Project chat's Manager acts on its own only on the Tasks in its Project now. The Project
 chat names its Project with each request it sends a Machine. When the Manager acts without
 your words, as in a turn the Flock chat asked of it, the Machine checks each Task the action
@@ -2413,11 +2423,12 @@ Project, or never in this one, is refused with "not in this Project", and nothin
 you say in a Project chat carries your own authority, so the Manager can still act anywhere you
 ask it to.
 
-It reaches files as you could, and asks first for none of it. On this computer it has
-Claude Code's own Read, Glob, Grep, Write, Edit and Bash, naming files by absolute path: its
+It reaches files as you could, and asks first for none of it. On this computer a Project's
+or a Task's chat has Claude Code's own Read, Glob, Grep, Write, Edit and Bash, and the Flock
+chat only Read, Glob and Grep, naming files by absolute path: its
 working directory is Desktop's state directory, where Claude Code keeps the transcript. On
-every Machine it has `collie_read`, `collie_glob`, `collie_grep`, `collie_write` and
-`collie_edit`, which take the arguments Claude Code's tools of those names take, with a path
+every Machine a Project's or a Task's chat has `collie_read`, `collie_glob`, `collie_grep`,
+`collie_write` and `collie_edit`, and the Flock chat only the first three; they take the arguments Claude Code's tools of those names take, with a path
 written `vm-mk:/var/log/app.log`. That Machine's host answers each over the chat's channel,
 never ssh around it. A read gives numbered lines, from at most the first 8 MB and 2000
 characters of each line; an image as the image where it is at most 2000 px on its long
@@ -2508,7 +2519,7 @@ Desktop starts `pi --mode rpc` on its login PATH, with Collie's system prompt an
 Explicit system and append sources exclude your `SYSTEM.md` and `APPEND_SYSTEM.md` files.
 None of your Pi extensions, skills, prompt templates or context files loads. Its own
 `read`, `bash`, `edit`, `write`, `grep`, `find` and `ls` tools reach this computer without
-asking first. Pi missing from PATH is said in the chat.
+asking first; the Flock chat's Pi is given only `read`, `grep`, `find` and `ls`. Pi missing from PATH is said in the chat.
 
 On Pi the chat has your MCP servers too: those in Pi's own `~/.pi/agent/mcp.json`, and the
 user-scope servers Claude Code has in `~/.claude.json`, which Desktop gives Pi when each
@@ -2547,8 +2558,11 @@ for another reason is reported as `<server>: could not connect: <Codex's error>`
 it, since the server is not in Codex's own config; a server Codex's config has is Codex's to report.
 Its threads run with no approval prompts and
 no sandbox, so its shell and file edits reach this computer without asking first, as on the
-other harnesses, and Collie's system prompt goes in as developer instructions. Collie's tools,
-the five Machine file tools and AskUserQuestion reach it through the same loopback MCP endpoint
+other harnesses, and Collie's system prompt goes in as developer instructions. The Flock
+chat's thread instead runs in Codex's `read-only` sandbox with `features.shell_tool = false`:
+with no shell it reads files only on a Machine, through `collie_read`, `collie_glob` and
+`collie_grep`, and cannot read a PDF by the path Desktop lists. Collie's tools,
+the Machine file tools and AskUserQuestion reach it through the same loopback MCP endpoint
 as Pi's, under the private server name `collie_desktop`, given to each thread with the others, with the token in the child's
 environment and the 24-hour tool timeout. Unset, the model is Codex's own configured one, at
 its own effort; a set model runs at `medium` or the effort set, as on Claude Code, passed with
@@ -2580,7 +2594,7 @@ Before a session opens, Desktop checks a saved explicit effort against the model
 it obtained. If a choice saved before that read is unsupported, the message is refused
 with the available levels; the saved choice stays set for you to change or clear.
 
-Pi reaches Collie's tools, the five Machine file tools and AskUserQuestion through one
+Pi reaches Collie's tools, the Machine file tools and AskUserQuestion through one
 streamable-HTTP MCP endpoint on `127.0.0.1`, started on its first session. A random bearer
 token protects every request. Only the child process's environment carries the token;
 the generated extension reads it there. A private MCP server name keeps your Pi MCP

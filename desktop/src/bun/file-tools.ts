@@ -19,6 +19,7 @@ import {
   writable,
 } from "./flock-tools";
 import type { ChatMachine, FlockChat, Reached } from "./flock-tools";
+import type { ChatScope } from "../shared/chat-view";
 
 export type ToolContent =
   | { readonly type: "text"; readonly text: string }
@@ -126,6 +127,10 @@ export const FILE_TOOLS = [
     false,
   ),
 ];
+
+// WARNING: the Flock chat, with no scope, oversees and is offered only the tools that read.
+export const fileToolsFor = (scope: ChatScope | undefined) =>
+  scope === undefined ? Arr.filter(FILE_TOOLS, (one) => one.readOnly) : FILE_TOOLS;
 
 export const isFileTool = (name: string) => Arr.some(FILE_TOOLS, (one) => one.name === name);
 
