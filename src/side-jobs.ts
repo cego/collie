@@ -31,7 +31,7 @@ import type { RunFacts } from "./runs";
 import { herdDir, machineHerd } from "./steering";
 import { listTasks } from "./task";
 import { nowIso } from "./time";
-import { SWEEP_EVERY_MS, sweepJoining } from "./cleanup";
+import { sweepJoining } from "./cleanup";
 import type { Sweeper } from "./cleanup";
 import { keepDiffs } from "./run-detail";
 import { Artefacts } from "./artefacts";
@@ -150,6 +150,7 @@ const mergesEvery = Config.Duration("COLLIE_HOST_MERGES_EVERY").pipe(
   Config.withDefault(Duration.seconds(10)),
   Effect.orDie,
 );
+const SWEEP_EVERY = "10 minutes";
 const BACKSTOP_MS = 5 * 60_000;
 export const connectionSync = (env: PluginEnv) =>
   everyOnGit(
@@ -289,7 +290,7 @@ export const sweepEvery = <E, R>(
   stateDir: string,
   sweepers: Effect.Effect<ReadonlyArray<Sweeper>, E, R>,
 ) =>
-  everyOnGit(SWEEP_EVERY_MS, sweepJoining(sweepers, stateDir, "host"), {
+  everyOnGit(SWEEP_EVERY, sweepJoining(sweepers, stateDir, "host"), {
     waitFirst: true,
   });
 
