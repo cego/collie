@@ -47,6 +47,7 @@ import { firstValueTimed } from "./first-value";
 import { markFirst } from "./record-marks";
 import { RunModel, runModelLayer } from "./run-model";
 import type { ModelLink, RunModelApi } from "./run-model";
+import { HeldRecords } from "./store-writes";
 import type { Moved } from "./store-writes";
 import type { RunFacts } from "./runs";
 
@@ -645,7 +646,17 @@ export const door = (port: Port<FromDoor, ToDoor>) =>
     const bun = yield* Effect.context<PlatformServices>();
     const withRecords = yield* Effect.cached(
       Deferred.await(migrated).pipe(
-        Effect.andThen(Layer.buildWithScope(recordsReadLayer(env.stateDir), scope)),
+        Effect.andThen(
+          Layer.buildWithScope(
+            model === undefined
+              ? recordsReadLayer(env.stateDir)
+              : Layer.provide(
+                  recordsReadLayer(env.stateDir),
+                  Layer.succeed(HeldRecords, model.heldRecords),
+                ),
+            scope,
+          ),
+        ),
         Effect.map((records) =>
           Context.add(Context.merge(bun, records), Branches, {
             ...Context.get(records, Branches),

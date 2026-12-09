@@ -2,7 +2,7 @@ import * as Arr from "effect/Array";
 import * as Order from "effect/Order";
 import { epochMs } from "../src/time";
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { Context, Effect, FileSystem, Layer, Schema } from "effect";
+import { Context, Deferred, Effect, Fiber, FileSystem, Layer, Schema } from "effect";
 import * as Rec from "effect/Record";
 import * as Str from "effect/String";
 import * as SqliteClient from "@effect/sql-sqlite-bun/SqliteClient";
@@ -756,4 +756,130 @@ test("a Run that leaves the Live set and comes back reads what was written while
         }),
       );
     }),
+  ));
+
+const plainly = () =>
+  Layer.build(recordsAt(stateDir)).pipe(Effect.map((built) => Context.get(built, RunRecords)));
+
+test("re-running one controls read of held Runs reads the controls as they are now", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const model = yield* held(["run-a"]);
+      const one = yield* builtBy(model);
+      yield* one.setControl("hold", "run-a", "held");
+      const read = one.controlsIn(["run-a"]);
+      expect(yield* read).toEqual(
+        new Map([["run-a", [{ control: "hold", key: "", data: "held" }]]]),
+      );
+      yield* one.setControl("hold", "run-a", null);
+      expect(yield* read).toEqual(new Map());
+    }).pipe(Effect.scoped),
+  ));
+
+test("a control written under one Run for another is read at once under the one it was written under", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const model = yield* held(["run-a", "run-b"]);
+      const one = yield* builtBy(model);
+      const unlisted = yield* makeRunModel(stateDir, "installation");
+      const before = yield* builtBy(unlisted);
+      for (const [records, owner] of [
+        [one, "run-b"],
+        [before, ""],
+      ] as const) {
+        expect(yield* records.control("check", owner, "c1")).toBeNull();
+        yield* records.setControl("check", owner, "v", "c1", "run-a");
+        expect(yield* records.control("check", owner, "c1")).toBe("v");
+        expect(yield* records.controlsOf("check", owner)).toEqual([{ key: "c1", data: "v" }]);
+      }
+    }).pipe(Effect.scoped),
+  ));
+
+test("a read begun before its Run left and came back keeps nothing it read", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const model = yield* held(["run-a"]);
+      const kept = model.heldRecords.kept<string>();
+      const began = yield* Deferred.make<void>();
+      const release = yield* Deferred.make<void>();
+      const slow = yield* Effect.forkChild(
+        kept(
+          "run-a",
+          "",
+          Deferred.succeed(began, undefined).pipe(
+            Effect.andThen(Deferred.await(release)),
+            Effect.as("before"),
+          ),
+        ),
+      );
+      yield* Deferred.await(began);
+      yield* model.observe([]);
+      model.held(["run-a"], []);
+      yield* Deferred.succeed(release, undefined);
+      expect(yield* Fiber.join(slow)).toBe("before");
+      expect(yield* kept("run-a", "", Effect.succeed("after"))).toBe("after");
+    }),
+  ));
+
+test("a held Run moved by the other model without a fact reads what moved it", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const model = yield* held(["run-a"]);
+      const one = yield* builtBy(model);
+      const other = yield* plainly();
+      expect(yield* one.fact("run-a", "intent.json")).toBeNull();
+      yield* other.put("run-a", "intent.json", "{}");
+      model.heard("run-a", 1_000_000, false);
+      expect(yield* one.fact("run-a", "intent.json")).toBe("{}");
+    }).pipe(Effect.scoped),
+  ));
+
+test("facts under a prefix past the Basic Multilingual Plane are the same held or not", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const model = yield* held(["run-a"]);
+      const one = yield* builtBy(model);
+      yield* one.put("run-a", "\u{1F600}/name", "1");
+      yield* one.put("run-a", "\u{1F600}x", "2");
+      const under = [{ name: "\u{1F600}/name", data: "1" }];
+      expect(yield* one.factsUnder("run-a", "\u{1F600}/")).toEqual(under);
+      yield* model.observe([]);
+      expect(yield* one.factsUnder("run-a", "\u{1F600}/")).toEqual(under);
+    }).pipe(Effect.scoped),
+  ));
+
+test("a Run reads what SQLite holds through every transition from Live to settled, archived and resumed", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const model = yield* held(["run-a"]);
+      const one = yield* builtBy(model);
+      const direct = yield* plainly();
+      const same = Effect.gen(function* () {
+        const routed = yield* everyRead(one, "run-a");
+        expect(yield* everyRead(one, "run-a")).toEqual(routed);
+        expect(routed).toEqual(yield* everyRead(direct, "run-a"));
+      });
+      yield* written(one, "run-a");
+      yield* same;
+
+      yield* one.put("run-a", "terminal.json", '{"state":"succeeded"}');
+      yield* one.setControl("hold", "run-a", null);
+      yield* one.append("run-a", "steps.jsonl", ["settled"]);
+      yield* model.observe([runFacts({ id: "run-a", state: "succeeded" })]);
+      yield* same;
+
+      yield* model.observe([]);
+      yield* same;
+      yield* one.put("run-a", "intent.json", '{"archived":true}');
+      yield* one.setControl("usage", "run-a", "z", "agent-a");
+      yield* same;
+
+      yield* model.observe([runFacts({ id: "run-a", state: "running" })]);
+      yield* same;
+      yield* one.put("run-a", "steering/progress/02.json", "02");
+      yield* one.setControl("hold", "run-a", "resumed");
+      yield* one.append("run-a", "steps.jsonl", ["resumed"]);
+      yield* same;
+      expect((yield* issued(everyRead(one, "run-a"))).statements).toBe(0);
+    }).pipe(Effect.scoped),
   ));
