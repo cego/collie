@@ -116,19 +116,17 @@ const lastJudged = new Map<string, CleanupReport>();
 
 const KEEP_RECHECK_MS = 30 * 60_000;
 
-type FirstLapses = {
-  lapsing: ReadonlyArray<number>;
-  pass:
-    | {
-        readonly now: number;
-        readonly before: ReadonlyArray<number>;
-        readonly firsts: ReadonlyArray<FirstKeep>;
-      }
-    | undefined;
+type PassKeep = FirstKeep & { readonly offset: number };
+type Pass = {
+  readonly at: number;
+  readonly checkouts: Array<PassKeep>;
+  readonly runs: Array<PassKeep>;
+  readonly caches: Array<PassKeep>;
+  readonly tasks: Array<PassKeep>;
 };
-const noLapses = () => {
-  const none: FirstLapses = { lapsing: [], pass: undefined };
-  return none;
+const passAt = (at: number) => {
+  const pass: Pass = { at, checkouts: [], runs: [], caches: [], tasks: [] };
+  return pass;
 };
 
 export const keptVerdicts = (limitMs = KEEP_RECHECK_MS) => ({
@@ -164,14 +162,14 @@ export const keptVerdicts = (limitMs = KEEP_RECHECK_MS) => ({
       readonly terminals: ReadonlyArray<string>;
     }
   >(),
-  firstLapses: {
-    checkouts: noLapses(),
-    runs: noLapses(),
-    caches: noLapses(),
-    tasks: noLapses(),
-  },
+  pass: Option.none<Pass>(),
 });
 export type KeptVerdicts = ReturnType<typeof keptVerdicts>;
+
+export const beginPass = (kept: KeptVerdicts) =>
+  Effect.map(Clock.currentTimeMillis, (at) => {
+    kept.pass = Option.some(passAt(at));
+  });
 
 const UNASKED = "could not ask core what is live";
 
@@ -259,68 +257,68 @@ const settleIn =
   };
 
 const FEW_KEEPS = 8;
+export const SWEEP_EVERY_MS = 10 * 60_000;
 const SWEEP_TAKES_MS = 30_000;
 
 const spreadFirstLapses = (
-  limitMs: number,
+  kept: KeptVerdicts,
+  kind: "checkouts" | "runs" | "caches" | "tasks",
   firsts: ReadonlyArray<FirstKeep>,
   now: number,
-  lapses: FirstLapses,
 ) => {
+  const limitMs = kept.limitMs;
   if (limitMs <= 0) {
     return;
   }
-  const third = limitMs / 3;
-  // WARNING: sweepers of one pass, under a third apart, share its half, so a later one spreads the earlier ones' keeps again.
-  const pass =
-    lapses.pass !== undefined && now - lapses.pass.now < third
-      ? lapses.pass
-      : { now, before: lapses.lapsing, firsts: [] };
-  const all = [...pass.firsts, ...firsts];
-  lapses.pass = { ...pass, firsts: all };
-  const from = pass.now;
-  const longest = third + Math.min(SWEEP_TAKES_MS, third / 4);
-  // WARNING: a lapse near a sweep's edge may fall in either, as how long sweeps take moves the edge.
-  const sweepsOf = (at: number) =>
-    Arr.dedupe([Math.ceil((at - from) / longest), Math.ceil((at - from) / third)]);
-  const inSweep = (sweep: number, after: number) => {
-    const start = (sweep - 1) * longest;
-    return from + Math.floor(start + 1 + ((after % third) / third) * (sweep * third - start - 1));
-  };
-  const waiting = Arr.filter(pass.before, (at) => at > from);
-  const half = Math.max(Math.ceil((waiting.length + all.length) / 2), FEW_KEEPS);
+  // WARNING: a sweeper outside a begun pass spreads its keeps as a pass of its own.
+  const pass = Option.getOrElse(kept.pass, () => passAt(now));
+  const all = pass[kind];
+  all.push(...Arr.map(firsts, (one) => ({ ...one, offset: now - pass.at })));
+  const shortest = SWEEP_EVERY_MS + now - pass.at;
+  const longest = shortest + SWEEP_TAKES_MS;
+  // WARNING: a lapse near a sweep's edge may fall in either, as how long the rest of the pass takes moves the edge.
+  const sweepsOf = (after: number) =>
+    Arr.range(Math.ceil(after / longest), Math.ceil(after / shortest));
+  const spots = Arr.filter(
+    Arr.map(Arr.range(1, Math.ceil(limitMs / shortest)), (sweep) => ({
+      from: (sweep - 1) * longest,
+      to: Math.min(sweep * shortest, limitMs),
+    })),
+    ({ from, to }) => to - from > 1,
+  );
+  const half = Math.max(Math.ceil(all.length / 2), FEW_KEEPS);
   const filled = new Map<number, number>();
-  const fullest = (at: number) =>
-    Math.max(...Arr.map(sweepsOf(at), (sweep) => filled.get(sweep) ?? 0));
-  const fill = (at: number) => {
-    for (const sweep of sweepsOf(at)) {
-      filled.set(sweep, (filled.get(sweep) ?? 0) + 1);
-    }
-  };
-  Arr.forEach(waiting, fill);
+  const fullest = (after: number) =>
+    Math.max(...Arr.map(sweepsOf(after), (sweep) => filled.get(sweep) ?? 0));
   const phased = Arr.sort(
     Arr.map(all, (one) => {
       const phase = Number(BigInt(Bun.hash(one.key)) % BigInt(limitMs));
-      return { ...one, after: (((phase - from) % limitMs) + limitMs) % limitMs || limitMs };
+      const since = pass.at + one.offset;
+      return { ...one, after: (((phase - since) % limitMs) + limitMs) % limitMs || limitMs };
     }),
     Order.mapInput(Order.Number, (one: { readonly after: number }) => one.after),
   );
   for (const one of phased) {
-    const own = from + one.after;
-    const at =
-      fullest(own) < half
-        ? own
+    const after =
+      fullest(one.after) < half
+        ? one.after
         : Arr.headNonEmpty(
             Arr.sort(
-              [own, ...Arr.map(Arr.make(1, 2, 3), (sweep) => inSweep(sweep, one.after))],
+              [
+                one.after,
+                ...Arr.map(
+                  spots,
+                  ({ from, to }) => from + 1 + Math.floor((one.after / limitMs) * (to - from - 1)),
+                ),
+              ],
               Order.mapInput(Order.Number, fullest),
             ),
           );
-    waiting.push(at);
-    fill(at);
-    one.settle(at);
+    for (const sweep of sweepsOf(after)) {
+      filled.set(sweep, (filled.get(sweep) ?? 0) + 1);
+    }
+    one.settle(pass.at + one.offset + after);
   }
-  lapses.lapsing = waiting;
 };
 
 // WARNING: stamped after judging, since judging may itself touch the index; a change it hides only keeps longer.
@@ -811,7 +809,7 @@ export const worktreesSweeper: (opts: {
         }
       }
       if (kept !== undefined) {
-        spreadFirstLapses(kept.limitMs, firsts, now, kept.firstLapses.checkouts);
+        spreadFirstLapses(kept, "checkouts", firsts, now);
       }
       const remove: Array<CleanupItem> = [];
       const keep: Array<CleanupKept> = [];
@@ -1921,8 +1919,8 @@ export const runCheckoutsSweeper: (opts: {
         }
       }
       if (kept !== undefined) {
-        spreadFirstLapses(kept.limitMs, firstWalks, now, kept.firstLapses.runs);
-        spreadFirstLapses(kept.limitMs, firstKeeps, now, kept.firstLapses.checkouts);
+        spreadFirstLapses(kept, "runs", firstWalks, now);
+        spreadFirstLapses(kept, "checkouts", firstKeeps, now);
       }
       const sizes = yield* sizesOf(Arr.map(remove, (item) => item.target));
       return {
@@ -2095,7 +2093,7 @@ export const buildCachesSweeper: (
             kept.caches.delete(path);
           }
         }
-        spreadFirstLapses(kept.limitMs, firsts, now, kept.firstLapses.caches);
+        spreadFirstLapses(kept, "caches", firsts, now);
       }
       const sizes = yield* sizesOf(Arr.map(remove, (item) => item.target));
       return {
@@ -2302,7 +2300,7 @@ export const retentionSweeper: (opts: {
         });
       }
       if (kept !== undefined) {
-        spreadFirstLapses(kept.limitMs, firsts, now, kept.firstLapses.tasks);
+        spreadFirstLapses(kept, "tasks", firsts, now);
       }
       return { remove, keep };
     }),

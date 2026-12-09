@@ -39,6 +39,7 @@ import { madeRun, runFacts } from "./support/records";
 import {
   buildCachesSweeper,
   keptVerdicts,
+  beginPass,
   measurementTreesSweeper,
   renovateClonesSweeper,
   runCheckoutsSweeper,
@@ -4756,6 +4757,7 @@ test("keeps two sweepers remember in one pass are rechecked at most half in any 
         const kept = keptVerdicts();
         const sweep = Effect.gen(function* () {
           yield* fs.remove(gitLog(), { force: true });
+          yield* beginPass(kept);
           for (const runs of [few, many]) {
             yield* runCheckoutsSweeper({
               runs,
@@ -4778,18 +4780,22 @@ test("keeps two sweepers remember in one pass are rechecked at most half in any 
   ));
 
 test.each([
-  [18 * 60_000, 20 * 60_000],
-  [10 * 60_000 + 11_000, 10 * 60_000 + 25_000],
+  [18 * 60_000, 20 * 60_000, 18 * 60_000, 20 * 60_000, 0],
+  [10 * 60_000 + 11_000, 10 * 60_000 + 25_000, 10 * 60_000 + 11_000, 10 * 60_000 + 25_000, 0],
+  [9 * 60_000 + 40_000, 9 * 60_000 + 55_000, 10 * 60_000 + 34_000, 10 * 60_000 + 37_000, 19_000],
+  [0, 9 * 60_000, 10 * 60_000 + 20_000, 19 * 60_000, 10 * 60_000 + 10_000],
 ])(
-  "sixty worktrees and Run checkouts first kept in one pass, all due between %pms and %pms, are rechecked at most half in any of the next three",
-  (fromMs, toMs) =>
+  "sixty worktrees due from %pms to %pms and Run checkouts due from %pms to %pms, first kept in one pass whose Run sweeper reads the clock %pms after the worktree one, are rechecked at most half in any of the next three passes",
+  (worktreesFrom, worktreesTo, runsFrom, runsTo, gapMs) =>
     runOnPath(
       Effect.scoped(
         Effect.gen(function* () {
           const fs = yield* FileSystem.FileSystem;
-          const branches = idsLapsing(30, fromMs, toMs, (id) => join(rig.root, "worktrees", id));
+          const branches = idsLapsing(30, worktreesFrom, worktreesTo, (id) =>
+            join(rig.root, "worktrees", id),
+          );
           const worktrees = yield* Effect.forEach(branches, (branch) => collieWorktree(branch));
-          const runs = yield* keptRuns(idsLapsing(30, fromMs, toMs), ["repo"]);
+          const runs = yield* keptRuns(idsLapsing(30, runsFrom, runsTo), ["repo"]);
           const elsewhere = join(rig.root, "elsewhere");
           yield* fakeGitAnswering({
             "rev-parse --path-format=absolute --git-dir": String.raw`$PWD/.git\n`,
@@ -4801,8 +4807,9 @@ test.each([
           const keeps = new Set([...worktrees, ...Arr.map(runs, (run) => `${run.dir}/repo`)]);
           const clock = yield* TestClock.make();
           const kept = keptVerdicts();
-          const sweep = Effect.gen(function* () {
+          const pass = Effect.gen(function* () {
             yield* fs.remove(gitLog(), { force: true });
+            yield* beginPass(kept);
             const judged = [
               yield* worktreesSweeper({
                 herdr: new Herdr(rig.pluginEnv()),
@@ -4813,12 +4820,16 @@ test.each([
                 settling: Effect.sync(() => settling),
                 kept,
               }).judge,
+            ];
+            yield* clock.adjust(gapMs);
+            judged.push(
               yield* runCheckoutsSweeper({
                 runs,
                 sessions: [{ herdr: new Herdr(rig.pluginEnv()) }],
                 kept,
               }).judge,
-            ];
+            );
+            yield* clock.adjust(10 * 60_000 + 10_000);
             expect(
               Arr.flatMap(judged, (one) => Arr.map(one.keep, (keep) => keep.target)).length,
             ).toBe(60);
@@ -4829,11 +4840,10 @@ test.each([
               ),
             );
           }).pipe(Effect.provideService(Clock.Clock, clock));
-          expect((yield* sweep).length).toBe(60);
+          expect((yield* pass).length).toBe(60);
           const rechecked: Array<ReadonlyArray<string>> = [];
           for (const _ of Arr.range(1, 3)) {
-            yield* clock.adjust(10 * 60_000 + 10_000);
-            rechecked.push(yield* sweep);
+            rechecked.push(yield* pass);
           }
           expect(Arr.map(rechecked, (one) => one.length <= 30)).toEqual([true, true, true]);
           expect(new Set(rechecked.flat()).size).toBe(60);
@@ -4841,6 +4851,39 @@ test.each([
       ),
     ),
 );
+
+test("keeps first kept in an earlier pass do not raise the half of a later pass's new keeps", () =>
+  runOnPath(
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const earlier = yield* keptRuns(idsLapsing(60, 12 * 60_000, 29 * 60_000), ["repo"]);
+        const later = yield* keptRuns(idsLapsing(60, 100_000, 550_000), ["repo"]);
+        const laterKeeps = new Set(Arr.map(later, (run) => `${run.dir}/repo`));
+        const clock = yield* TestClock.make();
+        const kept = keptVerdicts();
+        const pass = (runs: ReadonlyArray<RunFacts>) =>
+          Effect.gen(function* () {
+            yield* fs.remove(gitLog(), { force: true });
+            yield* runCheckoutsSweeper({
+              runs,
+              sessions: [{ herdr: new Herdr(rig.pluginEnv()) }],
+              kept,
+            }).judge;
+            yield* clock.adjust(10 * 60_000 + 10_000);
+            return Arr.filter(yield* checkoutsListed(), (cwd) => laterKeeps.has(cwd));
+          }).pipe(Effect.provideService(Clock.Clock, clock));
+        yield* pass(earlier);
+        expect((yield* pass([...earlier, ...later])).length).toBe(60);
+        const rechecked: Array<ReadonlyArray<string>> = [];
+        for (const _ of Arr.range(1, 3)) {
+          rechecked.push(yield* pass([...earlier, ...later]));
+        }
+        expect(Arr.map(rechecked, (one) => one.length <= 30)).toEqual([true, true, true]);
+        expect(new Set(rechecked.flat()).size).toBe(60);
+      }),
+    ),
+  ));
 
 test("worktrees whose own sweep has room keep their own times when the Run sweeper adds its keeps later in the pass", () =>
   runOnPath(
@@ -4863,6 +4906,7 @@ test("worktrees whose own sweep has room keep their own times when the Run sweep
       yield* mergedMr();
       const kept = keptVerdicts();
       yield* Effect.gen(function* () {
+        yield* beginPass(kept);
         yield* worktreesSweeper({
           herdr: new Herdr(rig.pluginEnv()),
           stateDir: rig.stateDir,

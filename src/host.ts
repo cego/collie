@@ -193,6 +193,7 @@ import {
   renovateClonesSweeper,
   measurementTreesSweeper,
   keptVerdicts,
+  beginPass,
   runCheckoutsSweeper,
   buildCachesSweeper,
   retentionSweeper,
@@ -2039,6 +2040,7 @@ const hostBoard = (dir: string) =>
     // WARNING: Fresh sessions, not the board's cached ones: a session opened since would look gone.
     const sweepersOver = <E, F>(board: BoardSource<E, F>) =>
       Effect.gen(function* () {
+        yield* beginPass(keptCheckouts);
         const herds = yield* liveHerds(herdr, env);
         const sessions = Arr.map(herds, (session) => session.herdr);
         const all = yield* board.runs;
