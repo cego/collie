@@ -224,7 +224,17 @@ of it.
 
 **Project** — An operator-named scope for related **Tasks** and their **Runs**. Projects
 are peers in a flat list, and each can stand alone or draw planning context from a linked
-Linear project. [ADR-draft-a-projects-board-and-chat-share-a-scope](docs/adr/draft-a-projects-board-and-chat-share-a-scope.md)
+Linear project. It carries a **Project description**. [ADR-draft-a-projects-board-and-chat-share-a-scope](docs/adr/draft-a-projects-board-and-chat-share-a-scope.md)
+
+**Project description** — What a **Project** is, in the human's words: one markdown text
+with its revision, when it was last changed, by whom, and the prefill it came from, if any.
+The **Project chat** reads it, and every **Run** started in the Project gets it in its Task
+briefing, dated and attributed. It is context with the standing of the human's earlier
+words, never **Authority** or a **Go**. Only a human writes it; an agent's edit is a Proposal
+with one `project_description` action, answered as **Guidance** is, and a write against a
+revision that is no longer current is refused. It says what the Project is; **Guidance** is
+the approved wording for agents; the **Project handover** is the Manager's open commitments
+([ADR-draft-a-project-describes-itself](docs/adr/draft-a-project-describes-itself.md)).
 
 **Task context** — The goal, instructions, decisions, evidence and open questions shared
 by the operator and agents working on one **Task**. It can exist before the first **Run**
