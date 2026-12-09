@@ -6,7 +6,7 @@ import { Effect, FileSystem, Option, Schema, Stdio, Stream } from "effect";
 import type { ChildProcessSpawner } from "effect/process";
 import { Argument, Command, Flag } from "effect/cli";
 import { layers, loadDefinitions } from "../definitions";
-import { currentEnv } from "../env";
+import { currentEnv, cwdAsGiven } from "../env";
 import type { PluginEnv } from "../env";
 import { unsafePathComponent } from "../naming";
 import { err, workspaceNamed } from "../operations";
@@ -85,10 +85,10 @@ const resolvedContext = Effect.fn("collie.resolvedContext")(function* (
   workspace: NamedDirectory | null,
   resolvePhysical = true,
 ) {
-  const physical = resolvePhysical ? yield* physicalDir(env.cwd) : null;
+  const cwd = resolvePhysical ? yield* physicalDir(env.cwd) : cwdAsGiven(env);
   const found: Extract<ContextResolution, { _tag: "ResolvedContext" }> = {
     _tag: "ResolvedContext",
-    env: physical === null ? env : { ...env, cwd: physical },
+    env: cwd === null || cwd === env.cwd ? env : { ...env, cwd },
     workspace,
   };
   return found;

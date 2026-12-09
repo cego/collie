@@ -479,7 +479,7 @@ test("the CLI replays Project repository remotes across directories despite a ma
     [],
   ));
 
-test("the CLI replays relative Project checkout requests after both checkouts move", () =>
+test("the CLI keeps distinct checkout directories in Project receipts after both checkouts move", () =>
   proves(
     "collie-project-repository-colon-checkout-",
     (world) =>
@@ -487,13 +487,14 @@ test("the CLI replays relative Project checkout requests after both checkouts mo
         const repository = "github.com:local-checkout";
         const given = `./${repository}`;
         const fs = yield* FileSystem.FileSystem;
-        const here = { COLLIE_CWD: `${world.home}/alias` };
-        yield* fs.symlink(world.project, here.COLLIE_CWD);
-        yield* checkout(
-          `${world.project}/${repository}`,
-          "https://gitlab.example.com/group/actual",
-        );
-        yield* checkout(`${world.home}/${repository}`, "https://github.com/group/second");
+        const alias = `${world.project}/alias`;
+        const child = `${world.home}/child`;
+        const here = { COLLIE_CWD: `${alias}/..` };
+        const elsewhere = { COLLIE_CWD: world.project };
+        yield* fs.makeDirectory(child);
+        yield* fs.symlink(child, alias);
+        yield* checkout(`${world.home}/${repository}`, "https://gitlab.example.com/group/actual");
+        yield* checkout(`${world.project}/${repository}`, "https://github.com/group/second");
         const create = [
           "project",
           "create",
@@ -511,27 +512,26 @@ test("the CLI replays relative Project checkout requests after both checkouts mo
         const door = yield* frontDoor(socketOf(world.state));
         const first = yield* viewOf(door, id);
         const set = ["project", "repository", "--project", id, given, "--request-id", "set"];
-        const elsewhere = { COLLIE_CWD: world.home };
         const changed = yield* collie(world, set, elsewhere);
         expect(changed.envelope.ok).toBe(true);
         const second = yield* viewOf(door, id);
+        const createFromElsewhere = yield* collie(world, create, elsewhere);
+        const setFromHere = yield* collie(world, set, here);
+        expect(createFromElsewhere.envelope.error?.code).toBe("invalid_input");
+        expect(setFromHere.envelope.error?.code).toBe("invalid_input");
         expect([first?.repository, second?.repository]).toEqual([
           "gitlab.example.com/group/actual",
           "github.com/group/second",
         ]);
         yield* fs.rename(`${world.project}/${repository}`, `${world.project}/moved`);
         yield* fs.rename(`${world.home}/${repository}`, `${world.home}/moved`);
-        yield* fs.rename(here.COLLIE_CWD, `${world.home}/moved-alias`);
+        yield* fs.rename(alias, `${world.project}/moved-alias`);
         const createAgain = yield* collie(world, create, here);
         const setAgain = yield* collie(world, set, elsewhere);
         expect([createAgain.envelope, setAgain.envelope]).toEqual([
           created.envelope,
           changed.envelope,
         ]);
-        expect((yield* collie(world, create, elsewhere)).envelope.error?.code).toBe(
-          "invalid_input",
-        );
-        expect((yield* collie(world, set, here)).envelope.error?.code).toBe("invalid_input");
         expect(yield* projectsOn(door)).toMatchObject([
           { id, repository: "github.com/group/second", forge: "github" },
         ]);

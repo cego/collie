@@ -12,7 +12,7 @@ import type { PlatformServices } from "../platform";
 import { isArchived, isStarred } from "../project";
 import type { ProjectRecord } from "../project";
 import { err } from "../operations";
-import { answering, cliDoor, mutating, physicalDir, requestIdFlag } from "./shared";
+import { answering, cliDoor, mutating, requestIdFlag } from "./shared";
 import { callTool } from "../tools";
 const line = (project: ProjectRecord) =>
   `${project.id}\t${project.name}${isStarred(project) ? "\tstarred" : ""}${
@@ -65,13 +65,7 @@ const mutatingRepository = (
           env,
           { operation, run: null, destination: relative ? "cwd" : undefined, args },
           requestId,
-          (id) =>
-            Effect.gen(function* () {
-              const given = relative
-                ? path.resolve((yield* physicalDir(env.cwd)) ?? env.cwd, repository)
-                : repository;
-              return yield* apply(env, id, given);
-            }),
+          (id) => apply(env, id, relative ? `${env.cwd}/${repository}` : repository),
         );
       }),
     "literal-cwd",

@@ -196,7 +196,7 @@ export function projectFromRemote(url: string) {
 }
 
 // WARNING: a command that cannot start exits 127 with why on stderr; it never throws, so no glab is an answer.
-export function shell(cmd: string, args: Array<string>, cwd: string, env?: RunnerEnv) {
+export function shell(cmd: string, args: Array<string>, cwd?: string, env?: RunnerEnv) {
   const returned: Effect.Effect<Ran, never, ChildProcessSpawner.ChildProcessSpawner> = Effect.gen(
     function* () {
       const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;

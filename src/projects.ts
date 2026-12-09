@@ -143,7 +143,7 @@ export const repositoryCheckout = Effect.fn("Projects.repositoryCheckout")(funct
 });
 
 const originOf = (checkout: string) =>
-  Effect.map(shell("git", ["remote", "get-url", "origin"], checkout), (url) =>
+  Effect.map(shell("git", ["-C", checkout, "remote", "get-url", "origin"]), (url) =>
     url.code === 0 ? projectFromRemote(url.stdout) : null,
   );
 
