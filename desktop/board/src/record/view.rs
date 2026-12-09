@@ -3655,9 +3655,6 @@ fn pane_title(said: String, k: &Kit) -> El {
         .key("pane-title")
         .font(k.ty.text_xsmall_medium)
         .color(k.c.text_base)
-        .truncate()
-        .shrink()
-        .min_w(0.0)
         .px(6.0)
 }
 

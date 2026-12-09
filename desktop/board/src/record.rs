@@ -1199,14 +1199,16 @@ impl App {
         }
     }
 
-    /// Forgets the read of `run` that ended, so the next pane drawn on it reads it again.
+    /// Stops and forgets the read of `run` that ended or failed, so the next pane drawn on it
+    /// reads it again.
     fn launch_read_ended(&mut self, run: &str, read: u64) {
         if self
             .launch_reads
             .get(run)
             .is_some_and(|(at, _)| *at == read)
+            && let Some((_, stop)) = self.launch_reads.remove(run)
         {
-            self.launch_reads.remove(run);
+            stop();
         }
     }
 

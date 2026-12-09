@@ -988,7 +988,7 @@ fn a_split_sits_side_by_side_at_1720_and_each_header_keeps_one_line_at_1180() {
 }
 
 #[test]
-fn each_headers_harness_and_model_is_drawn_whole_at_1720_and_1180() {
+fn each_headers_agent_harness_and_model_are_drawn_whole_at_1720_and_1180() {
     let harness = Harness::new();
     let (mut runtime, _) = split(&harness);
     runtime.state.nav.chat.set_open(false);
@@ -1000,7 +1000,13 @@ fn each_headers_harness_and_model_is_drawn_whole_at_1720_and_1180() {
             .expect("its harness and model")
             .rect[2]
     };
+    let title = |runtime: &Runtime<App>, pane: &str| {
+        in_pane(runtime, pane, "pane-title")
+            .expect("its agent")
+            .rect[2]
+    };
     let wide = ["pane-shown", "pane-beside"].map(|pane| whole(&runtime, pane));
+    let named = ["pane-shown", "pane-beside"].map(|pane| title(&runtime, pane));
     runtime.state.nav.chat.set_open(true);
     let mut at = 1.2;
     for width in [1720.0, 1180.0] {
@@ -1008,11 +1014,20 @@ fn each_headers_harness_and_model_is_drawn_whole_at_1720_and_1180() {
         runtime.frame(at);
         runtime.frame(at + 0.1);
         at += 0.2;
-        for (pane, wide) in ["pane-shown", "pane-beside"].into_iter().zip(wide) {
+        for ((pane, wide), named) in ["pane-shown", "pane-beside"]
+            .into_iter()
+            .zip(wide)
+            .zip(named)
+        {
             let drawn = whole(&runtime, pane);
             assert!(
                 drawn >= wide - 0.5,
                 "{pane}'s harness and model is cut to {drawn} of {wide} at {width}"
+            );
+            let drawn = title(&runtime, pane);
+            assert!(
+                drawn >= named - 0.5,
+                "{pane}'s agent is cut to {drawn} of {named} at {width}"
             );
         }
     }
@@ -1061,6 +1076,30 @@ fn a_panes_run_whose_record_ended_is_read_again_when_the_pane_reconnects() {
     harness.fake.push("runDetail", Ok(relaunched("opus-5.6")));
     settle(&harness, &mut runtime);
     assert_eq!(builder_model(&runtime).as_deref(), Some("opus-5.6"));
+}
+
+#[test]
+fn a_panes_run_read_that_hears_a_bad_record_is_stopped_and_read_again() {
+    let harness = Harness::new();
+    let (mut runtime, _) = split(&harness);
+    harness.fake.push("runDetail", Ok(json!("not a record")));
+    settle(&harness, &mut runtime);
+    runtime.update(|app, _| app.show_tab("overview"));
+    settle(&harness, &mut runtime);
+    harness.fake.push("runDetail", Ok(relaunched("opus-5.6")));
+    settle(&harness, &mut runtime);
+    assert_eq!(
+        builder_model(&runtime).as_deref(),
+        Some("opus-5.5"),
+        "the read that heard a bad record was still running with no pane drawn"
+    );
+    let before = detail_reads(&harness, CHILD);
+    runtime.update(|app, _| app.show_tab("terminal"));
+    assert_eq!(
+        detail_reads(&harness, CHILD),
+        before + 1,
+        "its Run was not read again"
+    );
 }
 
 #[test]
