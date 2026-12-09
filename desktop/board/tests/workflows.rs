@@ -193,7 +193,10 @@ fn a_required_input_with_allowed_values_is_a_typed_row_and_its_json_schema_waits
     let harness = Harness::<App>::new();
     let inputs = json!([{
         "name": "then", "required": true, "strategy": "follow-up", "limits": [],
-        "schema": { "type": "string", "enum": ["finish", "release"],
+        "schema": { "anyOf": [
+                { "type": "string", "enum": ["finish"], "title": "End at the merge request" },
+                { "type": "string", "enum": ["release"], "title": "Release it" },
+            ],
             "description": "What happens once the change is merged" },
     }]);
     let mut runtime = shown(
@@ -211,8 +214,11 @@ fn a_required_input_with_allowed_values_is_a_typed_row_and_its_json_schema_waits
         "required",
         "follow-up",
         "What happens once the change is merged",
+        "one of these",
         "finish",
+        "End at the merge request",
         "release",
+        "Release it",
     ] {
         assert!(
             row.iter().any(|s| s.contains(expected)),
@@ -220,7 +226,7 @@ fn a_required_input_with_allowed_values_is_a_typed_row_and_its_json_schema_waits
         );
     }
     assert!(
-        !said(&runtime, "\"enum\""),
+        !said(&runtime, "\"anyOf\""),
         "no JSON Schema text before its fold is opened"
     );
     tap_label(
@@ -228,7 +234,7 @@ fn a_required_input_with_allowed_values_is_a_typed_row_and_its_json_schema_waits
         "Show the JSON Schema behind these inputs",
         &mut at,
     );
-    assert!(said(&runtime, "\"enum\""), "the fold shows the schema");
+    assert!(said(&runtime, "\"anyOf\""), "the fold shows the schema");
 }
 
 #[test]
@@ -331,4 +337,255 @@ fn at_1180_points_wide_every_workflow_name_is_read_whole() {
             drawn.rect
         );
     }
+}
+
+fn a_then_input() -> Value {
+    json!([{
+        "name": "then", "required": false, "strategy": null, "limits": [],
+        "schema": { "anyOf": [
+            { "type": "string", "enum": [""], "title": "Ask when the plan is written" },
+            { "type": "string", "enum": ["implement"], "title": "Build it" },
+        ] },
+    }])
+}
+
+#[test]
+fn choosing_another_workflow_folds_its_json_schema_again() {
+    let harness = Harness::<App>::new();
+    let mut runtime = shown(
+        &harness,
+        read_of(
+            vec![
+                one_workflow("plan", "Plan", a_then_input(), json!({})),
+                one_workflow("implement", "Implement", a_then_input(), json!({})),
+            ],
+            json!([]),
+        ),
+    );
+    let mut at = 200.0;
+    tap_label(&mut runtime, "Plan", &mut at);
+    tap_label(
+        &mut runtime,
+        "Show the JSON Schema behind these inputs",
+        &mut at,
+    );
+    assert!(said(&runtime, "\"anyOf\""), "Plan's schema is open");
+    tap_label(&mut runtime, "Implement", &mut at);
+    faded(&mut runtime, &mut at);
+    assert!(
+        !said(&runtime, "\"anyOf\""),
+        "Implement opens with its schema folded"
+    );
+}
+
+/// Frames enough for the definition shown before to fade out.
+fn faded(runtime: &mut rune::Runtime<App>, at: &mut f64) {
+    for _ in 0..4 {
+        runtime.invalidate();
+        *at += 300.0;
+        runtime.frame_at(*at);
+    }
+}
+
+/// Taps what is labelled `label` inside the element keyed `key`.
+fn tap_in(runtime: &mut rune::Runtime<App>, key: &str, label: &str, at: &mut f64) {
+    runtime.invalidate();
+    runtime.frame_at(*at);
+    let inside = path_of(runtime, key).unwrap_or_else(|| panic!("no {key}"));
+    let path = runtime
+        .elements()
+        .into_iter()
+        .find(|e| e.path.starts_with(&inside) && e.label.as_deref() == Some(label))
+        .map(|e| e.path)
+        .unwrap_or_else(|| panic!("nothing in {key} labelled {label}"));
+    tap(runtime, &path, at);
+}
+
+fn rect_of(runtime: &rune::Runtime<App>, key: &str) -> [f32; 4] {
+    let path = path_of(runtime, key).unwrap_or_else(|| panic!("no {key}"));
+    runtime
+        .elements()
+        .into_iter()
+        .find(|e| e.path == path)
+        .map(|e| e.rect)
+        .unwrap()
+}
+
+#[test]
+fn connections_sit_beside_inputs_and_offers_when_wide_and_under_them_when_narrow() {
+    let harness = Harness::<App>::new();
+    let metadata = json!({ "connections": {
+        "needs": { "gitlab": { "with": "Opens the merge request" } } } });
+    let mut runtime = shown(
+        &harness,
+        read_of(
+            vec![one_workflow("plan", "Plan", a_then_input(), metadata)],
+            json!([]),
+        ),
+    );
+    let mut at = 200.0;
+    tap_label(&mut runtime, "Plan", &mut at);
+    for (width, beside) in [(1720.0, true), (1000.0, false)] {
+        runtime.set_viewport((width, 900.0), 1.0);
+        for _ in 0..3 {
+            runtime.invalidate();
+            at += 100.0;
+            runtime.frame_at(at);
+        }
+        let (inputs, offers, connections) = (
+            rect_of(&runtime, "input-then"),
+            rect_of(&runtime, "offers"),
+            rect_of(&runtime, "connections"),
+        );
+        if beside {
+            assert!(
+                connections[0] >= inputs[0] + inputs[2] && connections[1] < offers[1],
+                "at {width} Connections is to the right: {inputs:?} {offers:?} {connections:?}"
+            );
+        } else {
+            assert!(
+                connections[1] >= offers[1] + offers[3],
+                "at {width} Connections is under Offers: {offers:?} {connections:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_filter_narrows_the_list_to_workflows_and_personas_it_names() {
+    let harness = Harness::<App>::new();
+    let mut read = read_of(
+        vec![
+            one_workflow("plan", "Plan", json!([]), json!({})),
+            one_workflow("architecture", "Architecture review", json!([]), json!({})),
+        ],
+        json!([]),
+    );
+    read["personas"] = json!([
+        { "name": "architect", "description": "", "layer": "baseline", "path": "/p/architect.md", "extends": null, "body": "" },
+        { "name": "planner", "description": "", "layer": "baseline", "path": "/p/planner.md", "extends": null, "body": "" },
+    ]);
+    let mut runtime = shown(&harness, read);
+    let mut at = 200.0;
+    tap(&mut runtime, "filter", &mut at);
+    runtime.key(rune::KeyEvent {
+        key: rune::Key::Text("archi".into()),
+        mods: rune::Mods::default(),
+    });
+    at += 100.0;
+    runtime.invalidate();
+    runtime.frame_at(at);
+    let listed = said_in(&runtime, "definitions");
+    for kept in [
+        "Architecture review",
+        "architect",
+        "Workflows · 1",
+        "Personas · 1",
+    ] {
+        assert!(listed.iter().any(|s| s == kept), "{kept}: {listed:?}");
+    }
+    for gone in ["Plan", "planner"] {
+        assert!(!listed.iter().any(|s| s == gone), "{gone}: {listed:?}");
+    }
+}
+
+#[test]
+fn a_start_from_the_page_sends_an_optional_choice_and_its_empty_value_as_chosen() {
+    let harness = Harness::<App>::new();
+    let mut runtime = shown(
+        &harness,
+        read_of(
+            vec![one_workflow("plan", "Plan", a_then_input(), json!({}))],
+            json!([]),
+        ),
+    );
+    let startable = json!([{ "id": "plan", "title": "Plan", "description": "",
+        "inputs": [{ "name": "then", "required": false,
+            "schema": a_then_input()[0]["schema"].clone() }] }]);
+    let mut at = 200.0;
+    tap_label(&mut runtime, "Plan", &mut at);
+    let mut sent_with = |pick: Option<&str>| {
+        harness.fake.will_answer("workflows", Ok(startable.clone()));
+        harness.fake.will_answer("act", Ok(json!("started r-1")));
+        tap_label(&mut runtime, "Start a Run…", &mut at);
+        settle(&harness, &mut runtime);
+        if let Some(pick) = pick {
+            tap_in(&mut runtime, "queued-input-then", pick, &mut at);
+        }
+        tap(&mut runtime, "queued-start", &mut at);
+        settle(&harness, &mut runtime);
+        harness.fake.asked_of("act").last().unwrap()["action"]["input"].clone()
+    };
+    assert_eq!(
+        sent_with(None),
+        json!({ "workspace": "projects-root" }),
+        "unset is left out"
+    );
+    assert_eq!(
+        sent_with(Some("implement")),
+        json!({ "workspace": "projects-root", "then": "implement" })
+    );
+    assert_eq!(
+        sent_with(Some("(empty)")),
+        json!({ "workspace": "projects-root", "then": "" }),
+        "the empty choice is sent as empty"
+    );
+}
+
+#[test]
+fn a_read_superseded_by_a_newer_one_is_never_shown() {
+    let harness = Harness::<App>::new();
+    let mut app = flock_app(&harness);
+    app.open_page(Page::Workflows);
+    app.open_page(Page::Workflows);
+    let mut runtime = runtime(app);
+    harness.fake.answer(
+        "definitions",
+        Ok(read_of(
+            vec![one_workflow("stale", "Stale one", json!([]), json!({}))],
+            json!([]),
+        )),
+    );
+    settle(&harness, &mut runtime);
+    runtime.frame_at(100.0);
+    assert!(!said(&runtime, "Stale one"), "the older read is dropped");
+    harness.fake.answer(
+        "definitions",
+        Ok(read_of(
+            vec![one_workflow("plan", "Plan", json!([]), json!({}))],
+            json!([]),
+        )),
+    );
+    settle(&harness, &mut runtime);
+    runtime.frame_at(200.0);
+    assert!(said(&runtime, "Plan"), "the newest read is shown");
+}
+
+#[test]
+fn a_connection_a_workflow_needs_offers_no_fallback_for_it() {
+    let harness = Harness::<App>::new();
+    let metadata = json!({ "connections": {
+        "needs": { "gitlab": { "with": "Opens the merge request" } },
+        "uses": { "gitlab": { "with": "Comments on it", "without": "Leaves it bare" } },
+    } });
+    let mut runtime = shown(
+        &harness,
+        read_of(
+            vec![one_workflow("plan", "Plan", json!([]), metadata.clone())],
+            json!([{ "id": "plan", "connections": metadata["connections"].clone() }]),
+        ),
+    );
+    let mut at = 200.0;
+    tap_label(&mut runtime, "Plan", &mut at);
+    let connections = said_in(&runtime, "connections");
+    assert_eq!(
+        connections.iter().filter(|s| *s == "GitLab").count(),
+        1,
+        "{connections:?}"
+    );
+    assert!(connections.iter().any(|s| s == "Does not start without it"));
+    assert!(
+        !connections.iter().any(|s| s.contains("Leaves it bare")),
+        "{connections:?}"
+    );
 }

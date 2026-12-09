@@ -28,6 +28,13 @@ fn offer_entries(app: &mut App) -> &mut Vec<offer_form::OfferEntry> {
     }
 }
 
+fn queued_entries(app: &mut App) -> &mut Vec<offer_form::OfferEntry> {
+    match &mut app.board.dialog {
+        Some(Dialog::Queued { inputs, .. }) => inputs,
+        _ => unreachable!("a queued Task's dialog is open"),
+    }
+}
+
 fn project_name_edit(app: &mut App) -> &mut TextEdit {
     match &mut app.board.dialog {
         Some(Dialog::NewProject { edit }) => edit,
@@ -178,24 +185,13 @@ pub fn dialog(app: &App, k: &Kit, layer: &mut Vec<El>) {
                     );
                 }
             }
-            for (name, edit) in inputs {
-                let wanted = name.clone();
-                offered = offered.child(
-                    TextInput::new(edit)
-                        .label(name.clone())
-                        .width(None)
-                        .on_edit(move |app: &mut App| match &mut app.board.dialog {
-                            Some(Dialog::Queued { inputs, .. }) => inputs
-                                .iter_mut()
-                                .find(|(one, _)| *one == wanted)
-                                .map(|(_, edit)| edit)
-                                .unwrap_or_else(|| unreachable!("a field drawn from this dialog")),
-                            _ => unreachable!("a queued Task's dialog is open"),
-                        })
-                        .build(k)
-                        .key(format!("queued-input-{name}")),
-                );
-            }
+            offered = offered.children(offer_form::controls(
+                inputs,
+                queued_entries,
+                App::start_queued,
+                "queued-input-",
+                k,
+            ));
             let body = col()
                 .gap(12.0)
                 .padding(16.0)
@@ -243,7 +239,9 @@ pub fn dialog(app: &App, k: &Kit, layer: &mut Vec<El>) {
                 }));
             let ready = chosen.is_some()
                 && !checkout.text.trim().is_empty()
-                && inputs.iter().all(|(_, edit)| !edit.text.trim().is_empty());
+                && inputs
+                    .iter()
+                    .all(|entry| !entry.field.required || entry.is_set());
             let body = body.child(
                 row().w_full().justify_end().child(
                     Button::new(if card.is_some() {

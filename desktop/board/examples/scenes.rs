@@ -126,7 +126,11 @@ fn workflows(app: &mut App) {
             {"name": "recovery", "required": false, "strategy": "previous-run", "limits": [],
                 "schema": {"type": "string", "description": "A parked Run to carry on from"}},
             {"name": "then", "required": false, "strategy": null, "limits": [],
-                "schema": {"enum": ["", "finish", "release"], "description": "What happens once the merge request is green"}},
+                "schema": {"anyOf": [
+                    {"type": "string", "enum": [""], "title": "Ask at the merge request"},
+                    {"type": "string", "enum": ["finish"], "title": "End at the merge request"},
+                    {"type": "string", "enum": ["release"], "title": "Release it"}
+                ], "description": "What happens once the merge request is green"}},
         ]),
         json!({
             "followUps": [{"id": "release", "title": "Release it", "workflow": "release", "when": "succeeded"}],

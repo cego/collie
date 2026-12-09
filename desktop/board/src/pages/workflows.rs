@@ -4,13 +4,17 @@
 
 use super::common::{Tone, code, heading, muted, related_tasks, toned};
 use crate::App;
+use crate::board::offer_form::{Control, control_of};
 use collie_desktop_protocol::generated::{
     ConnectionUse, Connections, DefinitionsPayload, DefinitionsSuccess, Layer, Persona,
     PersonaLayer, Workflow, WorkflowInput,
 };
-use rune::{El, col, el, row, text};
-use rune_kit::{Badge, BadgeVariant, Button, ButtonVariant, ControlSize, Divider, Kit, Markdown};
+use rune::{El, TextEdit, col, el, row, text};
+use rune_kit::{
+    Badge, BadgeVariant, Button, ButtonVariant, ControlSize, Divider, Kit, Markdown, TextInput,
+};
 use serde_json::Value;
+use std::collections::BTreeMap;
 
 /// A follow-up or card action a module's metadata declares.
 #[derive(Debug, Clone, PartialEq)]
@@ -99,6 +103,9 @@ pub struct Workflows {
     /// Whether a Workflow's raw metadata is shown, as today's `<details>` opens it.
     pub metadata_open: bool,
     pub schema_open: bool,
+    pub filter: TextEdit,
+    /// Which read of definitions is the one that counts.
+    pub asked: u64,
 }
 
 fn layer_of(layer: &Layer) -> &'static str {
@@ -126,6 +133,8 @@ impl Workflows {
             .min_by_key(|m| m.machine.profile != "local")
             .map(|m| (m.machine.installation.clone(), m.machine.name.clone()));
         let state = &mut app.pages.workflows;
+        state.asked += 1;
+        let asked = state.asked;
         state.read = None;
         state.from = from.clone();
         state.failed = from
@@ -137,8 +146,11 @@ impl Workflows {
         core.request(
             "definitions",
             DefinitionsPayload { installation },
-            |app: &mut App, read: Result<DefinitionsSuccess, _>| {
+            move |app: &mut App, read: Result<DefinitionsSuccess, _>| {
                 let state = &mut app.pages.workflows;
+                if state.asked != asked {
+                    return;
+                }
                 match read {
                     Ok(read) => state.read = Some(read),
                     Err(why) => state.failed = Some(why.0),
@@ -262,6 +274,9 @@ fn path_text(k: &Kit, path: &str) -> El {
 
 /// What an Input's schema says it takes, in words.
 pub fn kind_of(schema: Option<&Value>) -> String {
+    if !allowed_of(schema).is_empty() {
+        return "one of these".into();
+    }
     let declared = schema.and_then(|s| s.get("type"));
     match declared {
         Some(Value::String(one)) => one.clone(),
@@ -270,21 +285,36 @@ pub fn kind_of(schema: Option<&Value>) -> String {
             .filter_map(Value::as_str)
             .collect::<Vec<_>>()
             .join(" or "),
-        _ if schema.is_some_and(|s| s.get("enum").is_some()) => "one of these".into(),
         _ => "anything".into(),
     }
 }
 
-/// The values an Input's schema allows, as they are written.
-pub fn allowed_of(schema: Option<&Value>) -> Vec<String> {
-    let Some(Value::Array(values)) = schema.and_then(|s| s.get("enum")) else {
+/// The values an Input's schema allows, as they are written, each with the title its branch
+/// of a union gives it.
+pub fn allowed_of(schema: Option<&Value>) -> Vec<(String, Option<String>)> {
+    let Some(schema) = schema else {
         return vec![];
     };
+    let Control::Enum(values) = control_of(schema) else {
+        return vec![];
+    };
+    let branches = schema["anyOf"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default();
     values
         .iter()
-        .map(|v| match v.as_str() {
-            Some(one) if !one.is_empty() => one.to_string(),
-            _ => v.to_string(),
+        .map(|v| {
+            let title = branches
+                .iter()
+                .find(|b| b["enum"].as_array().is_some_and(|e| e.contains(v)))
+                .and_then(|b| b["title"].as_str())
+                .map(String::from);
+            let written = match v.as_str() {
+                Some(one) if !one.is_empty() => one.to_string(),
+                _ => v.to_string(),
+            };
+            (written, title)
         })
         .collect()
 }
@@ -332,11 +362,17 @@ fn inputs(k: &Kit, declared: &[WorkflowInput], schema_open: bool) -> El {
             });
         let allowed = allowed_of(schema);
         let values = (!allowed.is_empty()).then(|| {
-            row()
+            col()
                 .w_full()
-                .flex_wrap()
-                .gap(6.0)
-                .children(allowed.into_iter().map(|value| badge(k, &value)))
+                .gap(4.0)
+                .children(allowed.into_iter().map(|(value, title)| {
+                    row()
+                        .w_full()
+                        .gap(8.0)
+                        .center_y()
+                        .child(badge(k, &value))
+                        .children(title.map(|t| muted_word(k, &t)))
+                }))
         });
         section = section.child(
             col()
@@ -413,31 +449,34 @@ pub fn connections_of(uses: &[ConnectionUse], one: &Workflow) -> Vec<Uses> {
         .metadata
         .get("connections")
         .and_then(|c| serde_json::from_value::<Connections>(c.clone()).ok());
-    uses.iter()
+    let (mut needs, mut used) = (BTreeMap::new(), BTreeMap::new());
+    for c in uses
+        .iter()
         .filter(|u| u.id == one.id)
         .map(|u| u.connections.clone())
         .chain(declared)
-        .flat_map(|c| {
-            let needs = c
-                .needs
-                .unwrap_or_default()
-                .into_iter()
-                .map(|(id, need)| Uses {
-                    name: connection_name(&id),
-                    with: need.with,
-                    without: "Does not start without it".into(),
-                });
-            let used = c
-                .uses
-                .unwrap_or_default()
-                .into_iter()
-                .map(|(id, used)| Uses {
-                    name: connection_name(&id),
-                    with: used.with,
-                    without: format!("Without it: {}", used.without),
-                });
-            needs.chain(used).collect::<Vec<_>>()
+    {
+        for (id, need) in c.needs.unwrap_or_default() {
+            needs.entry(id).or_insert(need);
+        }
+        for (id, one) in c.uses.unwrap_or_default() {
+            used.entry(id).or_insert(one);
+        }
+    }
+    // A needed Connection is there whenever the Workflow runs, so it has no fallback.
+    used.retain(|id, _| !needs.contains_key(id));
+    needs
+        .into_iter()
+        .map(|(id, need)| Uses {
+            name: connection_name(&id),
+            with: need.with,
+            without: "Does not start without it".into(),
         })
+        .chain(used.into_iter().map(|(id, used)| Uses {
+            name: connection_name(&id),
+            with: used.with,
+            without: format!("Without it: {}", used.without),
+        }))
         .collect()
 }
 
@@ -514,7 +553,7 @@ fn workflow(k: &Kit, one: &Workflow, state: &Workflows, uses: &[ConnectionUse]) 
                 .child(toned(k, broken.clone(), Tone::Bad)),
         );
     }
-    article = article.child(inputs(k, &one.inputs, state.schema_open));
+    let inputs = inputs(k, &one.inputs, state.schema_open);
     let offers = offers_of(&one.metadata);
     let mut offered = col()
         .key("offers")
@@ -543,9 +582,26 @@ fn workflow(k: &Kit, one: &Workflow, state: &Workflows, uses: &[ConnectionUse]) 
                 ),
         );
     }
-    article = article
-        .child(offered)
-        .child(connections(k, &connections_of(uses, one)));
+    let connections = connections(k, &connections_of(uses, one));
+    // Connections wraps under Inputs and Offers once both columns no longer fit side by side.
+    article = article.child(
+        row()
+            .w_full()
+            .flex_wrap()
+            .gap(24.0)
+            .items_start()
+            .child(
+                col()
+                    .w(360.0)
+                    .grow(1.0)
+                    .shrink()
+                    .min_w(0.0)
+                    .gap(28.0)
+                    .child(inputs)
+                    .child(offered),
+            )
+            .child(connections.w(300.0)),
+    );
     for (title, drawn) in [("Result", &one.success), ("Failure", &one.error)] {
         let mut part = col()
             .w_full()
@@ -703,7 +759,14 @@ fn entry(
         .gap(2.0)
         .radius(k.radius.sm)
         .hover_fill(k.c.layer_01)
-        .on_press(move |app: &mut App| app.pages.workflows.chosen = Some(id.clone()))
+        .on_press(move |app: &mut App| {
+            let state = &mut app.pages.workflows;
+            if state.chosen.as_deref() != Some(id.as_str()) {
+                state.chosen = Some(id.clone());
+                state.schema_open = false;
+                state.metadata_open = false;
+            }
+        })
         .child(named)
         .children(about.filter(|a| !a.is_empty()).map(|a| {
             text(a.to_string())
@@ -735,11 +798,26 @@ pub fn view(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
         };
         return col().key("workflows-page").padding(20.0).child(said);
     };
-    let mut items = col().w_full().gap(2.0).child(list_heading(
-        k,
-        &format!("Workflows · {}", read.workflows.len()),
-    ));
-    for one in &read.workflows {
+    let wanted = state.filter.text.trim().to_lowercase();
+    let named = |words: &[&str]| words.iter().any(|w| w.to_lowercase().contains(&wanted));
+    let workflows: Vec<&Workflow> = read
+        .workflows
+        .iter()
+        .filter(|w| named(&[&w.id, &w.title, &w.description]))
+        .collect();
+    let personas: Vec<&Persona> = read.personas.iter().filter(|p| named(&[&p.name])).collect();
+    let problems: Vec<(usize, &str)> = read
+        .problems
+        .iter()
+        .enumerate()
+        .map(|(i, p)| (i, p.path.as_str()))
+        .filter(|(_, path)| named(&[path]))
+        .collect();
+    let mut items = col()
+        .w_full()
+        .gap(2.0)
+        .child(list_heading(k, &format!("Workflows · {}", workflows.len())));
+    for one in workflows.iter().copied() {
         items = items.child(entry(
             k,
             state,
@@ -750,25 +828,22 @@ pub fn view(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
             one.broken.is_some(),
         ));
     }
-    if !read.problems.is_empty() {
+    if !problems.is_empty() {
         items = items.child(list_heading(k, "Would not load"));
-        for (i, problem) in read.problems.iter().enumerate() {
+        for (i, path) in problems {
             items = items.child(entry(
                 k,
                 state,
                 format!("problem:{i}"),
-                &problem.path,
+                path,
                 None,
                 None,
                 true,
             ));
         }
     }
-    items = items.child(list_heading(
-        k,
-        &format!("Personas · {}", read.personas.len()),
-    ));
-    for one in &read.personas {
+    items = items.child(list_heading(k, &format!("Personas · {}", personas.len())));
+    for one in personas.iter().copied() {
         items = items.child(entry(
             k,
             state,
@@ -778,6 +853,15 @@ pub fn view(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
             None,
             false,
         ));
+    }
+    if workflows.is_empty() && personas.is_empty() {
+        items = items.child(
+            muted(
+                k,
+                format!("Nothing matches “{}”.", state.filter.text.trim()),
+            )
+            .px(10.0),
+        );
     }
     if !read.errors.is_empty() {
         items = items.child(list_heading(k, "Personas that would not load"));
@@ -792,6 +876,15 @@ pub fn view(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
         .padding(8.0)
         .gap(8.0)
         .border(1.0, k.c.border_muted)
+        .child(
+            TextInput::new(&state.filter)
+                .label("Filter")
+                .placeholder("Filter Workflows and Personas")
+                .width(None)
+                .on_edit(|app: &mut App| &mut app.pages.workflows.filter)
+                .build(k)
+                .key("filter"),
+        )
         .child(
             text(format!("Read from {}", from.unwrap_or("this Machine")))
                 .key("read-from")
@@ -870,7 +963,7 @@ pub fn view(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
                 .child(
                     col()
                         .w_full()
-                        .max_w(880.0)
+                        .max_w(1200.0)
                         .px(28.0)
                         .py(24.0)
                         .gap(20.0)

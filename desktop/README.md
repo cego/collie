@@ -532,8 +532,8 @@ after Back, until another card is pressed. Rune has no
 `board/src/pages/` ports Desktop's Machines page (`flock.rs` folds `flock` as `applyItem` does,
 `in_sync.rs`, `cleanup.rs`, `onboard.rs`, Add Machine; its header says how many Machines it
 reaches before whether they are In sync), the Workflows page (a list of what this computer's
-host read, each name wrapped rather than cut; a definition read under a ruled header with each
-Input a typed row, its JSON Schema and metadata folded, its Offers and the Connections it uses,
+host read, filtered by name, each name wrapped rather than cut; a definition read under a ruled header with each
+Input a typed row, its JSON Schema and metadata folded, its Offers and, beside them where they fit, the Connections it uses,
 and Start a Run…, which opens the queued Task's start dialog with no Task, so the host opens one), Schedules (each
 Machine's in its own section, next and last on this computer's clock, each row's own actions,
 Move to…; read again whenever the live Machines change, through an `on_layout` marker keyed by

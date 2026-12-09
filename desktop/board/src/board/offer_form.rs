@@ -77,7 +77,7 @@ pub fn offer_fields(arguments: Option<&Value>) -> Vec<OfferField> {
         .collect()
 }
 
-fn control_of(schema: &Value) -> Control {
+pub fn control_of(schema: &Value) -> Control {
     if let Some(options) = schema["enum"].as_array() {
         return Control::Enum(options.clone());
     }
@@ -307,6 +307,14 @@ impl OfferEntry {
             error: None,
             field,
         }
+    }
+
+    /// Whether it holds something to send.
+    pub fn is_set(&self) -> bool {
+        self.entry().is_some_and(|e| {
+            matches!(self.field.control, Control::Boolean | Control::Enum(_))
+                || !e.trim().is_empty()
+        })
     }
 
     fn entry(&self) -> Option<String> {
