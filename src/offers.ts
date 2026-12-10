@@ -35,6 +35,7 @@ export interface Offer {
   readonly given?: OfferGiven;
   readonly ships?: Ships;
   readonly confirm?: string;
+  readonly takesOver?: true;
   readonly primary: boolean;
   readonly unavailable: string | null;
 }
@@ -82,6 +83,9 @@ export function offersFrom(
     }
     if (one.confirm !== undefined) {
       offer.confirm = one.confirm;
+    }
+    if (one.kind === "follow-up" && Rec.some(one.inputs, (source) => source === "run-dir")) {
+      offer.takesOver = true;
     }
     offers.push(offer);
   }

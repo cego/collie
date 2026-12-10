@@ -34,11 +34,12 @@ pub enum Page {
     Artefacts,
     Proposals,
     Guidance,
+    Archived,
     Settings,
 }
 
 impl Page {
-    pub const ALL: [Page; 9] = [
+    pub const ALL: [Page; 10] = [
         Page::Board,
         Page::Workflows,
         Page::Machines,
@@ -47,6 +48,7 @@ impl Page {
         Page::Artefacts,
         Page::Proposals,
         Page::Guidance,
+        Page::Archived,
         Page::Settings,
     ];
 
@@ -60,6 +62,7 @@ impl Page {
             Page::Artefacts => "Artefacts",
             Page::Proposals => "Proposals",
             Page::Guidance => "Guidance",
+            Page::Archived => "Archived",
             Page::Settings => "Settings",
         }
     }
@@ -74,6 +77,7 @@ impl Page {
             Page::Artefacts => "nav-artefacts",
             Page::Proposals => "nav-proposals",
             Page::Guidance => "nav-guidance",
+            Page::Archived => "nav-archived",
             Page::Settings => "nav-settings",
         }
     }
@@ -88,6 +92,7 @@ impl Page {
             Page::Artefacts => &icons::ARTEFACTS,
             Page::Proposals => &icons::PROPOSALS,
             Page::Guidance => &icons::GUIDANCE,
+            Page::Archived => &icons::ARCHIVE,
             Page::Settings => &icons::SETTINGS,
         }
     }
@@ -208,7 +213,6 @@ impl App {
         left.chat_open = self.nav.chat.is_open();
         self.nav.views.set(&leaving, left);
         self.nav.scope = scope;
-        self.finished_rescoped();
         self.nav.page = Page::Board;
         self.nav.returns_to = None;
         self.nav.chat.set_open(self.view_of().chat_open);
@@ -283,6 +287,7 @@ impl App {
             Page::Usage => pages::usage::Usage::opened(self),
             Page::Artefacts => pages::artefacts::Artefacts::opened(self),
             Page::Proposals | Page::Guidance => pages::guidance::Guidance::opened(self),
+            Page::Archived => pages::archived::Archived::opened(self),
             Page::Settings => pages::settings::Settings::opened(self),
         }
     }
@@ -743,16 +748,17 @@ fn signature(app: &App, k: &Kit, rail: bool) -> El {
         .child(text("collie").font(k.ty.body_medium).color(k.c.text_strong))
 }
 
-fn page_pane(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
+fn page_pane(app: &App, k: &Kit, layer: &mut Vec<El>, cx: &Cx<App>) -> El {
     match app.nav.page {
         Page::Board => board_pane(app, k, layer),
-        Page::Workflows => pages::workflows::view(app, k, layer),
+        Page::Workflows => pages::workflows::view(app, k, layer, cx.window_size().0),
         Page::Machines => pages::machines::view(app, k, layer),
         Page::Schedules => pages::schedules::view(app, k, layer),
         Page::Usage => pages::usage::view(app, k, layer),
         Page::Artefacts => pages::artefacts::view(app, k, layer),
         Page::Proposals => pages::guidance::view(app, k, layer, pages::guidance::Kind::Proposals),
         Page::Guidance => pages::guidance::view(app, k, layer, pages::guidance::Kind::Guidance),
+        Page::Archived => pages::archived::view(app, k, layer),
         Page::Settings => pages::settings::view(app, k, layer),
     }
 }
@@ -765,7 +771,7 @@ pub fn view(app: &App, cx: &mut Cx<App>) -> El {
     if let Some(tab) = &app.terminal {
         tab.set_scale(cx.env().scale);
     }
-    let main = page_pane(app, k, &mut layer);
+    let main = page_pane(app, k, &mut layer, cx);
     let split = SplitView::new(main)
         .sidebar(
             if app.rail() {

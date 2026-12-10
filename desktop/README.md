@@ -369,9 +369,12 @@ selector and breadcrumb. A queued Task's record has no Run and reads no `runDeta
 Run opened inside the Task pushes the record left on `Records::trail`, with what it read and
 chose (`Kept`) and the control that left it; Back pops it, focuses that control again and
 reads nothing again, before it leaves for the board. A Task archived off the board opens the
-same way from **Finished earlier** (`board/src/board/finished.rs`), which reads each Machine's
-archived Tasks a page at a time through `finishedTasks` and shows them merged newest first down
-to the newest last Task of a Machine with a page unread. Large items (a
+same way from the **Archived** page (`board/src/pages/archived.rs`, `board/tests/finished.rs`),
+which sends its search and Project as `q` and `project` in each Machine's `finishedTasks`,
+reads a page at a time and shows them merged newest first down to the newest last Task of a
+Machine with a page unread; its Restore sends `task_restore` or `project_restore` with an Undo.
+Opened from there, the record keeps the `FinishedTask` (`Record::archived`) and, while no card
+holds the Task, `App::record_archived` hides every control that acts on it. Large items (a
 plan file, a report, a shot, each file's patch) are read from `runFile`, paged as Desktop's view
 does. `board/src/flow/` ports `flow-actions.ts` and `flow-inspector.ts`: the next move, lane and
 step actions, notes, questions and proposals are sent through `act` under a request id, and a
@@ -543,11 +546,13 @@ after Back, until another card is pressed. Rune has no
 
 `board/src/pages/` ports Desktop's Machines page (`flock.rs` folds `flock` as `applyItem` does,
 `in_sync.rs`, `cleanup.rs`, `onboard.rs`, Add Machine; its header says how many Machines it
-reaches before whether they are In sync), the Workflows page (a Tree of what this computer's
-host read, a definition read under a ruled header, its metadata folded), Schedules (each
+reaches before whether they are In sync), the Workflows page (a list of what this computer's
+host read, filtered by name, each name wrapped rather than cut; a definition read under a ruled header with each
+Input a typed row, its JSON Schema and metadata folded, its Offers and, beside them where they fit, the Connections it uses,
+and Start a Run…, which opens the start dialog and leaves Task placement to the host), Schedules (each
 Machine's in its own section, next and last on this computer's clock, each row's own actions,
 Move to…; read again whenever the live Machines change, through an `on_layout` marker keyed by
-them), and Usage (one section per Subscription account, ADR-0049; a thread asks again every
+them), Archived (`archived.rs`: archived Tasks and Projects, above), and Usage (one section per Subscription account, ADR-0049; a thread asks again every
 minute while the app holds the page, as `useUsage` does). Settings draws each Machine's own as
 a table from `flock`'s `OwnRead`s, its controls in one 260 pt column, and Help me write it on
 the Standing direction. An onboarding, or Linear's setup job, shows over whichever page is open:

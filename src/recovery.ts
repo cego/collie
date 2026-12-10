@@ -41,7 +41,14 @@ export type Recovery = typeof Recovery.Type;
 const encode = flow(Schema.encodeResult(Schema.fromJsonString(Schema.Unknown)), Result.getOrThrow);
 
 export const reviewScope = Effect.fn("Recovery.reviewScope")(
-  function* (cwd: string, dir: string, source: string, outcome = "", risks = "") {
+  function* (
+    cwd: string,
+    dir: string,
+    source: string,
+    outcome = "",
+    risks = "",
+    targetBranch?: string | null,
+  ) {
     const fs = yield* FileSystem.FileSystem;
     const classified = yield* classifyWorkSource(source);
     let content = source;
@@ -75,7 +82,7 @@ export const reviewScope = Effect.fn("Recovery.reviewScope")(
       risks,
       constraints: Arr.map(intent?.constraints ?? [], (one) => [one.text, one.severity]),
     });
-    const branch = yield* defaultBase(shell, cwd);
+    const branch = targetBranch === undefined ? yield* defaultBase(shell, cwd) : targetBranch;
     const target =
       branch === null
         ? null
@@ -107,11 +114,12 @@ export const recordReview = Effect.fn("Recovery.recordReview")(function* (
   scope: ReviewScope | null,
   base: string,
   review: typeof SynthesisSchema.Type,
+  target?: string | null,
 ) {
   if (scope === null) {
     return;
   }
-  const now = yield* reviewScope(cwd, dir, scope.source, scope.outcome, scope.risks);
+  const now = yield* reviewScope(cwd, dir, scope.source, scope.outcome, scope.risks, target);
   if (
     now === null ||
     now.requirements !== scope.requirements ||
@@ -162,6 +170,7 @@ export const recoveryFrom = Effect.fn("Recovery.from")(
     readonly source: string;
     readonly outcome: string;
     readonly risks: string;
+    readonly target?: string | null;
   }) {
     const build: Recovery = {
       implementation: false,
@@ -176,6 +185,7 @@ export const recoveryFrom = Effect.fn("Recovery.from")(
       options.source,
       options.outcome,
       options.risks,
+      options.target,
     );
     if (current === null) {
       return build;
@@ -214,13 +224,11 @@ export const recoveryFrom = Effect.fn("Recovery.from")(
       Arr.flatMap(readings, (one) => one.lines),
       Order.mapInput(Str.Order, (one: typeof ReviewedWork.Type) => one.at),
     );
+    const encodeReviewed = Schema.encodeEffect(ReviewedJson);
     // WARNING: the recovering agent cannot read the host's database, so its input is a file.
     yield* (yield* FileSystem.FileSystem).writeFileString(
       `${options.dir}/recovery-reviews.jsonl`,
-      Arr.join(
-        [...(yield* Effect.forEach(records, (one) => Schema.encodeEffect(ReviewedJson)(one))), ""],
-        "\n",
-      ),
+      Arr.join([...(yield* Effect.forEach(records, (one) => encodeReviewed(one))), ""], "\n"),
     );
     const final = yield* readFinalCard(options.parent);
     const prior = Arr.findLast(records, (one) => one.source === options.source);

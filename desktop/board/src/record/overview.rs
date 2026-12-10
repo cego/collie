@@ -554,9 +554,11 @@ impl App {
     /// knows one.
     pub fn record_crumbs(&self) -> Option<(Option<(String, Scope)>, String)> {
         let task = self.task_of_record();
-        let name = match task {
-            Some(task) => task.name.clone(),
-            None => label_read(self.record.open.as_ref()?)?,
+        let archived = self.record_archived();
+        let name = match (task, archived) {
+            (Some(task), _) => task.name.clone(),
+            (None, Some(archived)) => archived.label.clone(),
+            (None, None) => label_read(self.record.open.as_ref()?)?,
         };
         Some((task.and_then(|task| project_of(self, task)), name))
     }
@@ -731,7 +733,7 @@ pub(super) fn overview_tab(app: &App, record: &Record, k: &Kit) -> El {
     sections.extend(changes(app, record, k));
     sections.extend(reviews(app, record, k));
     sections.extend(evidence(app, record, k));
-    sections.extend(activity(record, task, k));
+    sections.extend(activity(record, task, app.record_archived().is_some(), k));
     super::view::ruled(
         col().key("overview").w_full().max_w(super::view::READING_W),
         sections,
@@ -816,6 +818,7 @@ fn linear(record: &Record, task: Option<&Task>, k: &Kit) -> Option<El> {
 /// Each open decision, with where it comes from and its own questionnaire; one another actor
 /// settled stays, saying what was settled.
 fn decisions(app: &App, record: &Record, k: &Kit) -> Option<El> {
+    app.record_archived().is_none().then_some(())?;
     let sitting = record.sitting.as_ref().filter(|s| !s.entries.is_empty())?;
     let each = sitting.entries.iter().map(|entry| {
         let question = &entry.question;
@@ -844,6 +847,7 @@ fn decisions(app: &App, record: &Record, k: &Kit) -> Option<El> {
                 &record.installation,
                 &record.machine,
                 question,
+                false,
             ))
     });
     Some(section("overview-decisions", "Open decisions", k, each))
@@ -1345,7 +1349,7 @@ fn posts_of(record: &Record) -> Vec<&Post> {
 }
 
 /// The Task's Activity in order, each entry opening the Run it came from, then the composer.
-fn activity(record: &Record, task: Option<&Task>, k: &Kit) -> Option<El> {
+fn activity(record: &Record, task: Option<&Task>, read_only: bool, k: &Kit) -> Option<El> {
     record.task.as_ref()?;
     let posts = posts_of(record);
     let older = match &record.live.earlier {
@@ -1399,7 +1403,11 @@ fn activity(record: &Record, task: Option<&Task>, k: &Kit) -> Option<El> {
         k,
         [
             col().gap(6.0).w_full().children(earlier).children(rows),
-            composer(record, task, k),
+            if read_only {
+                col()
+            } else {
+                composer(record, task, k)
+            },
         ],
     ))
 }

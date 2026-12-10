@@ -294,6 +294,7 @@ pub fn breadcrumb(app: &App, k: &Kit) -> El {
     enum Up {
         Board,
         Project(Scope),
+        Archived,
         Overview,
     }
     let mut crumbs: Vec<(String, &str, Option<Up>)> = Vec::new();
@@ -314,7 +315,9 @@ pub fn breadcrumb(app: &App, k: &Kit) -> El {
             crumbs.push(("Board".into(), "crumb-board", Some(Up::Board)));
             match app.record_crumbs() {
                 Some((home, name)) => {
-                    if let Some((said, scope)) = home {
+                    if app.record_archived().is_some() {
+                        crumbs.push(("Archived".into(), "crumb-project", Some(Up::Archived)));
+                    } else if let Some((said, scope)) = home {
                         crumbs.push((said, "crumb-project", Some(Up::Project(scope))));
                     }
                     let up = (app.record_tab() != "overview").then_some(Up::Overview);
@@ -372,6 +375,7 @@ pub fn breadcrumb(app: &App, k: &Kit) -> El {
                 .on_press_tx(move |app: &mut App, tx: &mut Tx| match &up {
                     Up::Board => app.open_scope(None, tx),
                     Up::Project(scope) => app.open_scope(Some(scope.clone()), tx),
+                    Up::Archived => app.back(),
                     Up::Overview => app.show_overview(),
                 })
                 .build(k),

@@ -1486,9 +1486,9 @@ const main = Effect.gen(function* () {
     taskRunEvidence: ({ installation, runs }) => taskRunEvidenceIn(doors, installation, runs),
     taskChanges: ({ installation, task }) =>
       doorTo(doors, installation).pipe(Effect.flatMap((door) => taskChangesOn(door, task))),
-    finishedTasks: ({ installation, project, before }) =>
+    finishedTasks: ({ installation, project, q, before }) =>
       doorTo(doors, installation).pipe(
-        Effect.flatMap((door) => finishedTasksOn(door, project, before)),
+        Effect.flatMap((door) => finishedTasksOn(door, project, q, before)),
       ),
     updates: () => Stream.map(updates.news, (news) => ({ version: manifest.version, news })),
     checkForUpdates: () => updates.check,
