@@ -48,6 +48,7 @@ fn shown(harness: &Harness<App>) -> (Runtime<App>, Queued, Typed) {
     app.apply(serde_json::from_value(snapshot()).unwrap());
     app.go_to = Some(panes::opener(client, post));
     app.go_to_pane("i-vm".into(), RUN.into(), "vm-mk".into());
+    app.nav.chat.set_open(true);
     let mut runtime = Runtime::new(
         app,
         view,

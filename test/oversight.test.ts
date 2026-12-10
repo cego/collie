@@ -5,6 +5,7 @@ import * as Rec from "effect/Record";
 import * as Option from "effect/Option";
 import type { ChildProcessSpawner } from "effect/process";
 import { afterEach, beforeEach, expect, test } from "bun:test";
+import { Database } from "bun:sqlite";
 import type { Path } from "effect";
 import { Clock, Effect, FileSystem, Layer, Schema } from "effect";
 import { TestClock } from "effect/testing";
@@ -48,11 +49,13 @@ import { herdOf } from "../src/steering";
 import { Herdr } from "../src/herdr";
 import { readVerifications } from "../src/verify";
 import { updateApproved } from "../src/verify-spec";
-import { amend, readIntent, seedIntent, writeIntent } from "../src/intent";
+import { amend, readIntent, seedIntent, updateIntent, writeIntent } from "../src/intent";
 import type { Authority, Constraint } from "../src/intent";
 import { Store } from "../src/store";
 import { RunRecords } from "../src/run-records";
 import { recordReply } from "../src/replies";
+import { recordPush } from "../src/pushes";
+import { mrId } from "../src/board-model";
 import { fixtures } from "./support/host";
 import { loggedGit } from "./support/bin";
 
@@ -722,6 +725,7 @@ const watchedAt: (runId: string, held?: boolean, worktree?: string | null) => Wa
   family: Effect.succeed([runId]),
   dirOf: (id) => runDir(dir, id),
   cwdOf: () => Effect.succeed(dir),
+  targetOf: () => Effect.succeed(null),
 });
 
 const recipient: (sent: Array<string>) => Correcting = (sent) => ({
@@ -1468,6 +1472,42 @@ test("a Run about another merge request, or about none, is not judged with them"
     }),
   ));
 
+test("a Run that only pushed to a merge request joins no Run's family on it, and no Run is found on it by that push", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const mr = mrId(MR_223)!;
+      const read = yield* session(
+        Effect.gen(function* () {
+          yield* admitted("r1", null, MR_223);
+          yield* admitted("r2", null, null);
+          yield* admitted("r3", `Fix ${MR_223}`, null);
+          yield* recordPush(runDir(dir, "r2"), {
+            at: "2026-12-09T10:00:00Z",
+            branch: "fix/cache",
+            head: Str.repeat(40)("a"),
+            mr,
+            url: MR_223,
+            opened: false,
+          });
+          return {
+            families: yield* familiesOf(["r1", "r2", "r3"]),
+            on: Arr.map(yield* (yield* Store).onMergeRequest(mr), (row) => row.run),
+          };
+        }),
+      );
+      using db = new Database(`${dir}/host.db`, { readonly: true });
+      expect(
+        db.query("SELECT run, source FROM collie_run_mrs WHERE mr = ? ORDER BY run").all(mr),
+      ).toEqual([
+        { run: "r1", source: "fact" },
+        { run: "r2", source: "push" },
+        { run: "r3", source: "goal" },
+      ]);
+      expect(read.families).toEqual({ r1: ["r1", "r3"], r2: ["r2"], r3: ["r1", "r3"] });
+      expect(read.on).toEqual(["r1"]);
+    }),
+  ));
+
 test("a Run's family costs as many statements among many Runs as among few", () =>
   runEffect(
     Effect.gen(function* () {
@@ -1512,6 +1552,36 @@ test("a Run without a merge request or named link skips reading other Runs' fact
         }),
       );
       expect(counts.plain).toBeLessThan(counts.linked);
+    }),
+  ));
+
+test("amending a Run's goal updates collie_run_mrs and drops stale MR family links", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const MR_224 = pipe_(MR_223, Str.replace("/223", "/224"));
+      const beforeAfter = yield* session(
+        Effect.gen(function* () {
+          yield* admitted("r1", null, MR_223);
+          yield* admitted("r2", `Fix ${MR_223}`, null);
+          yield* admitted("r3", null, MR_224);
+          const before = yield* familiesOf(["r1", "r2", "r3"]);
+          yield* updateIntent(runDir(dir, "r2"), (intent) =>
+            Effect.succeed(intent === null ? null : { ...intent, goal: `Now fix ${MR_224}` }),
+          );
+          const after = yield* familiesOf(["r1", "r2", "r3"]);
+          return { before, after };
+        }),
+      );
+      expect(beforeAfter.before).toEqual({
+        r1: ["r1", "r2"],
+        r2: ["r1", "r2"],
+        r3: ["r3"],
+      });
+      expect(beforeAfter.after).toEqual({
+        r1: ["r1"],
+        r2: ["r2", "r3"],
+        r3: ["r2", "r3"],
+      });
     }),
   ));
 

@@ -956,6 +956,7 @@ const main = Effect.gen(function* () {
           Effect.catch(({ reason }) => Effect.succeed(reason)),
         );
       }),
+    projects: () => Arr.flatMap([...shown.machines.values()], ({ projects }) => projects),
     machines: () =>
       Arr.map(chatBoards(shown, routedAt), ({ name, profile, installation, board }) => {
         let held = installation === null ? undefined : doors.get(installation);
@@ -1182,7 +1183,21 @@ const main = Effect.gen(function* () {
           }),
         ),
         Stream.provide(BunServices.layer),
-        Stream.tap(() => withChat((opened) => opened.nudge, undefined)),
+        // WARNING: nudging a Project's chat opens it, so every unarchived Project listens from the start.
+        Stream.tap(() =>
+          Effect.forEach(
+            [
+              undefined,
+              ...Arr.flatMap([...shown.machines.values()], ({ projects }) =>
+                Arr.filterMap(projects, ({ installation, id, archived }) =>
+                  archived ? Result.failVoid : Result.succeed({ installation, id }),
+                ),
+              ),
+            ],
+            (asked) => withChat((opened) => opened.nudge, undefined, asked),
+            { discard: true },
+          ),
+        ),
       ),
     onboard: ({ profile, skip }) =>
       Effect.gen(function* () {
@@ -1439,9 +1454,9 @@ const main = Effect.gen(function* () {
     taskRunEvidence: ({ installation, runs }) => taskRunEvidenceIn(doors, installation, runs),
     taskChanges: ({ installation, task }) =>
       doorTo(doors, installation).pipe(Effect.flatMap((door) => taskChangesOn(door, task))),
-    finishedTasks: ({ installation, project, before }) =>
+    finishedTasks: ({ installation, project, q, before }) =>
       doorTo(doors, installation).pipe(
-        Effect.flatMap((door) => finishedTasksOn(door, project, before)),
+        Effect.flatMap((door) => finishedTasksOn(door, project, q, before)),
       ),
     updates: () => Stream.map(updates.news, (news) => ({ version: manifest.version, news })),
     checkForUpdates: () => updates.check,

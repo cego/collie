@@ -8,7 +8,7 @@ import { Effect, FileSystem, Schema, flow, Result } from "effect";
 import { recordDisposition } from "../src/disposition";
 import { currentEnv } from "../src/env";
 import { carryOutAsked, followUpField } from "../src/run-actions";
-import { connect } from "../src/host";
+import { connect, frontDoor, socketOf } from "../src/host";
 import type { HostClient } from "../src/host";
 import { factsOfView } from "../src/runs";
 import { stopHost, until } from "./support/host";
@@ -409,4 +409,42 @@ test("the command line lists and invokes the same offers the host makes", () =>
         yield* stopHost(world.state);
       }),
     [],
+  ));
+
+test("a follow-up handing over the Run's own directory is offered as a take-over, on the board too, and one that does not is not", () =>
+  proves(
+    "collie-actions-takes-over-",
+    (world) =>
+      Effect.gen(function* () {
+        const client = yield* connect(world.state).pipe(Effect.orDie);
+        const { runId } = yield* client
+          .start({
+            project: world.project,
+            id: "carries-on",
+            request: "req-1",
+            input: { mr: "https://gitlab.example.com/payments/api/-/merge_requests/42" },
+          })
+          .pipe(Effect.orDie);
+        yield* until(
+          () => client.run({ runId }),
+          (view) => view?.status.status === "complete",
+        ).pipe(Effect.orDie);
+
+        const offers = yield* client.offers({ runId }).pipe(Effect.orDie);
+        expect(Arr.map(offers, (one) => [one.id, one.takesOver])).toEqual([
+          ["carry-on", true],
+          ["look-again", undefined],
+        ]);
+        const door = yield* frontDoor(socketOf(world.state)).pipe(Effect.orDie);
+        const board = yield* door.boardFresh();
+        const card = Arr.findFirst(board._tag === "Snapshot" ? board.tasks : [], (one) =>
+          one.runs.includes(runId),
+        ).pipe(Option.getOrUndefined);
+        expect(Arr.map(card?.offers ?? [], (one) => [one.id, one.takesOver])).toEqual([
+          ["carry-on", true],
+          ["look-again", undefined],
+        ]);
+        yield* stopHost(world.state);
+      }),
+    ["carries-on.workflow.ts"],
   ));

@@ -13,24 +13,7 @@ use rune_kit::{Button, ButtonVariant, ControlSize, Kit, Spinner};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-const WARN_PERCENT: f64 = 90.0;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Level {
-    Ok,
-    Warn,
-    Out,
-}
-
-fn level_of(used: f64, exhausted: bool) -> Level {
-    if exhausted {
-        Level::Out
-    } else if used >= WARN_PERCENT {
-        Level::Warn
-    } else {
-        Level::Ok
-    }
-}
+pub use crate::status::Level;
 
 fn name_of(subscription: &Subscription) -> &'static str {
     match subscription {
@@ -194,7 +177,7 @@ fn windows_of(reading: &Reading, now: f64, zone: &Zone) -> Vec<WindowView> {
                 } else {
                     window.used_percent.round() as u32
                 },
-                level: level_of(window.used_percent, full),
+                level: Level::of(window.used_percent, None, full),
                 reset: window
                     .resets_at
                     .as_deref()
@@ -341,11 +324,7 @@ const LABEL_W: f32 = 132.0;
 const PERCENT_W: f32 = 48.0;
 
 fn meter(k: &Kit, window: &WindowView) -> El {
-    let fill = match window.level {
-        Level::Ok => k.c.success.icon,
-        Level::Warn => k.c.warning.icon,
-        Level::Out => k.c.danger.icon,
-    };
+    let fill = crate::status::color(k, window.level.tone());
     let track = el()
         .h(6.0)
         .w_full()

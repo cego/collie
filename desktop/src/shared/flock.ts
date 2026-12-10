@@ -289,6 +289,7 @@ export const DesktopAction = Schema.Union([
     text: Schema.optionalKey(Schema.String),
   }),
   Schema.TaggedStruct("Decline", { proposal: Schema.String, hash: Schema.String }),
+  Schema.TaggedStruct("Guidance", { project: Schema.String, text: Schema.String }),
   Schema.TaggedStruct("Dispose", {
     runId: Schema.String,
     kind: Schema.Literals(["merged", "abandoned", "superseded"]),
@@ -328,14 +329,16 @@ export const DesktopAction = Schema.Union([
       }),
     ),
   }),
-  // WARNING: a start names the Workflow and the checkout apart from the Task it gives its first Run.
+  // WARNING: omitting the Task leaves placement to the host, which may join an existing Task.
   Schema.TaggedStruct("Start", {
     workflow: Schema.String,
-    task: Schema.String,
+    task: Schema.optionalKey(Schema.String),
     input: Schema.Record(Schema.String, Schema.String),
   }),
   Schema.TaggedStruct("TaskFollow", { task: Schema.String }),
   Schema.TaggedStruct("TaskUnfollow", { task: Schema.String }),
+  Schema.TaggedStruct("TaskArchive", { task: Schema.String }),
+  Schema.TaggedStruct("TaskRestore", { task: Schema.String }),
   Schema.TaggedStruct("TaskPost", { task: Schema.String, text: Schema.String }),
 ]);
 export type DesktopAction = typeof DesktopAction.Type;
@@ -413,6 +416,7 @@ export const DesktopSettings = Schema.Struct({
   chatModel: Schema.optionalKey(Schema.String),
   chatEffort: Schema.optionalKey(Schema.String),
   chatWidth: Schema.optionalKey(Schema.Finite),
+  chatOpen: Schema.optionalKey(Schema.Boolean),
   recordTiming: Schema.optionalKey(Schema.Boolean),
   setupNotNow: Schema.optionalKey(Schema.String),
   setupNever: Schema.optionalKey(Schema.Boolean),
@@ -426,6 +430,7 @@ export const DesktopSettingsChange = Schema.Struct({
   chatModel: Schema.optionalKey(Schema.String),
   chatEffort: Schema.optionalKey(Schema.String),
   chatWidth: Schema.optionalKey(Schema.NullOr(Schema.Finite)),
+  chatOpen: Schema.optionalKey(Schema.Boolean),
   recordTiming: Schema.optionalKey(Schema.Boolean),
   setupNotNow: Schema.optionalKey(Schema.String),
   setupNever: Schema.optionalKey(Schema.Boolean),
@@ -867,6 +872,7 @@ export const DesktopRpcs = RpcGroup.make(
     payload: {
       installation: Schema.String,
       project: Schema.optional(Schema.Struct({ installation: Schema.String, id: Schema.String })),
+      q: Schema.optional(Schema.String),
       before: Schema.optional(Schema.String),
     },
     success: FinishedTasksRead,

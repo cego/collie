@@ -36,7 +36,7 @@ import type { AgentEntry } from "./registry";
 import { listRuns, newestFirst, settled as ended } from "./runs";
 import type { RunFacts, RunState } from "./runs";
 import type { PluginEnv } from "./env";
-import { isFollowing, isQueued, listTasks, membershipOf } from "./task";
+import { isFollowing, isQueued, listLiveTasks, membershipOf } from "./task";
 import { contextMark, contextMarks } from "./task-context";
 import type { TaskRecord } from "./task";
 import { agoShort, spanned, epochMs } from "./time";
@@ -45,7 +45,7 @@ import {
   ranOneTest,
   ranCommand,
   passed,
-  readProofsOf,
+  readLatestProofs,
   readVerifications,
 } from "./verify";
 import type { CheckCommand, Verification } from "./verify";
@@ -97,6 +97,7 @@ import {
   ENDED_AGENT,
   LANDED_STATES,
   said,
+  phased,
   saidAt,
   sortBoard,
 } from "./board-model";
@@ -792,7 +793,7 @@ const queuedView = (
   const followed: TaskView = isFollowing(task) ? { ...dated, following: true } : dated;
   const marked: TaskView = context > 0 ? { ...followed, contextSeq: context } : followed;
   const herded: TaskView = task.herd ? { ...marked, herd: task.herd } : marked;
-  return linearOf(herded, task);
+  return phased(linearOf(herded, task), "");
 };
 
 const BUILDER_ROLE = "implementer";
@@ -977,7 +978,7 @@ const dispositionOf = Effect.fn("Board.dispositionOf")(function* (runs: Readonly
   return newest;
 });
 
-const FINISHED_FOR_MS = 24 * 60 * 60 * 1000;
+const DAY_MS = 24 * 60 * 60 * 1000;
 
 const mrIdOf = (run: RunFacts) => {
   const mr = mrOf(run);
@@ -1191,7 +1192,7 @@ function dispositionFor(
   return named.sort((a, b) => epochMs(a.at) - epochMs(b.at)).at(-1) ?? null;
 }
 
-function wordsOf(id: string, said: string) {
+export function wordsOf(id: string, said: string) {
   const own = readMrRef(said);
   return mrWords(own !== null && mrId(mrWords(own).target) === id ? own : readMrRef(`mr:${id}`)!);
 }
@@ -1578,6 +1579,7 @@ interface BoardOptions {
   proposals?: ReadonlyArray<ProposalLine>;
   now?: number;
   quietMs?: number;
+  doneDays?: number;
   mrStates?: ReadonlyMap<string, MrState>;
   forge?: ReadonlyMap<string, ForgeFacts>;
   offers?: (runId: string) => Effect.Effect<ReadonlyArray<OfferView>>;
@@ -1601,6 +1603,7 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
   const wall = yield* Clock.currentTimeMillis;
   const now = opts.now ?? wall;
   const quietMs = opts.quietMs ?? DEFAULT_QUIET_MS;
+  const finishedForMs = (opts.doneDays ?? 1) * DAY_MS;
   const machine = opts.env.machine ?? machineName();
   const lookup = opts.only === undefined ? opts.cards?.runs : undefined;
   const listing = () => opts.runs ?? lookup?.live() ?? [];
@@ -1610,7 +1613,7 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
     get: (id) => lookup!.run(id),
     has: (id) => lookup!.run(id) !== undefined,
   };
-  const tasks = new Map(Arr.map(opts.tasks ?? (yield* listTasks), (task) => [task.id, task]));
+  const tasks = new Map(Arr.map(opts.tasks ?? (yield* listLiveTasks), (task) => [task.id, task]));
   const proposals = opts.proposals ?? (yield* everyProposal);
   const mergeFacts =
     opts.mrStates === undefined || opts.forge === undefined
@@ -1649,7 +1652,7 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
     markers,
     checked,
     watching,
-    steady: cardKey([since, [...paired], quietMs]),
+    steady: cardKey([since, [...paired], quietMs, finishedForMs]),
   });
   const offersOfRun =
     opts.offers ??
@@ -1814,6 +1817,7 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
                 since,
                 [...paired],
                 quietMs,
+                finishedForMs,
                 [...missingCheckouts],
                 modules,
                 Arr.map(everyRun, (run) => cards.connections?.get(run.cwd) ?? ""),
@@ -2032,7 +2036,7 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
           !opts.includeHistory &&
           checking.length === 0 &&
           Arr.every(runs, (run) => over(run, runs)) &&
-          last < now - FINISHED_FOR_MS &&
+          last < now - finishedForMs &&
           pending.length === 0 &&
           ((yield* nothingToFile(everyRun)) ||
             standingOf({
@@ -2135,7 +2139,7 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
         const settledNow =
           state === "done" || state === "failed" || state === "stopped" || state === "abandoned";
         const failure =
-          state === "failed" ? lastFailure(yield* readProofsOf([leader.evidence])) : null;
+          state === "failed" ? lastFailure(yield* readLatestProofs(leader.evidence)) : null;
         const open = openReports(yield* readDrift(leader.dir).pipe(Effect.orElseSucceed(() => [])));
         const task = leader.task === null ? null : (tasks.get(leader.task) ?? null);
         const membership = task === null ? null : membershipOf(task);
@@ -2358,6 +2362,7 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
               id: offer.id,
               title: several ? `${offer.title} ${one.named}` : offer.title,
               run: one.run,
+              ...(offer.takesOver && { takesOver: offer.takesOver }),
             };
             const returned: BoardOffer =
               offer.unavailable === null ? listed : { ...listed, unavailable: offer.unavailable };
@@ -2623,7 +2628,7 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
           task !== null && isFollowing(task) ? { ...withStart, following: true } : withStart;
         const withContext: TaskView = context > 0 ? { ...followed, contextSeq: context } : followed;
         const linked = task === null ? withContext : linearOf(withContext, task);
-        const view: TaskView = mrs.length === 0 ? linked : { ...linked, mrs, offers };
+        const view = phased(mrs.length === 0 ? linked : { ...linked, mrs, offers }, leader.outcome);
         opts.flows?.set(
           id,
           flowActions(
@@ -2660,7 +2665,7 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
           check === null || check.elapsedMs === null || check.usualMs === null
             ? 0
             : now - check.elapsedMs + check.usualMs + 1,
-          quiet ? last + FINISHED_FOR_MS + 1 : 0,
+          quiet ? last + finishedForMs + 1 : 0,
           ...turnsLong(flow),
         ];
         return keep(shown, Math.min(...Arr.filter(changes, (change) => change > now)));
@@ -2793,10 +2798,12 @@ const shippingOffer = (offers: ReadonlyArray<OfferView>) => {
   return Option.isSome(declared) ? boardOffer(declared.value) : offerOf(offers, "release");
 };
 
-const boardOffer = (offer: OfferView) =>
-  offer.run === undefined
-    ? { id: offer.id, title: offer.title }
-    : { id: offer.id, title: offer.title, run: offer.run };
+const boardOffer = (offer: OfferView) => ({
+  id: offer.id,
+  title: offer.title,
+  ...(offer.run !== undefined && { run: offer.run }),
+  ...(offer.takesOver && { takesOver: offer.takesOver }),
+});
 
 const offerOf = (offers: ReadonlyArray<OfferView>, id?: string) => {
   const first = Option.getOrUndefined(

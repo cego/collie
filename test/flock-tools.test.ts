@@ -49,6 +49,7 @@ const machine = (
   asked: Array<Asked>,
   protocol = PROTOCOL,
   files = true,
+  archived: ReadonlyArray<string> = [],
 ) => {
   const note = <P>(op: string, payload: P) => asked.push({ machine: name, op, payload });
   const door: ChatDoor & { readonly board: () => Stream.Stream<never> } = {
@@ -162,6 +163,7 @@ const machine = (
               text: "r-1 finished.",
               at: "",
               significance: "consequential" as const,
+              project: { installation: `inst-${name}`, id: "project-r1" },
             },
           ],
           omitted: 0,
@@ -213,6 +215,13 @@ const machine = (
         return { path: payload.path, replaced: 1 };
       }),
     progress: () => Effect.succeed(null),
+    taskRuns: (payload) =>
+      Effect.sync(() => {
+        note("taskRuns", payload);
+        return archived.includes(payload.task)
+          ? { task: payload.task, runs: [], older: 0, unreadable: null }
+          : null;
+      }),
     read: (payload) =>
       Effect.sync(() => {
         note("read", payload);
@@ -657,6 +666,44 @@ test("a bare id only one Machine has acts there, under its own id, in the human'
     }),
   ));
 
+test("a Task archived off one of two Machines' boards is restored there by its bare id", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const asked: Array<Asked> = [];
+      let archived = false;
+      const flock = {
+        ...flockOf(asked),
+        machines: () => [
+          machine("mk-pc", [task({ id: "t-a", run: "r-1", runs: ["r-1"] })], asked),
+          machine(
+            "vm-mk",
+            archived ? [] : [task({ id: "t-b", run: "r-2", runs: ["r-2"] })],
+            asked,
+            PROTOCOL,
+            true,
+            archived ? ["t-b"] : [],
+          ),
+        ],
+      };
+      const doing = (kind: string) =>
+        callFlockTool(flock, "collie_do", { actions: [{ kind, task: "t-b" }] }).pipe(
+          Effect.provide(platformLayer),
+        );
+      yield* doing("task_archive");
+      archived = true;
+      yield* doing("task_restore");
+      expect(
+        Arr.map(
+          Arr.filter(asked, ({ op }) => op === "act"),
+          ({ machine, payload }) => [machine, payload],
+        ),
+      ).toEqual([
+        ["vm-mk", expect.objectContaining({ actions: [{ kind: "task_archive", task: "t-b" }] })],
+        ["vm-mk", expect.objectContaining({ actions: [{ kind: "task_restore", task: "t-b" }] })],
+      ]);
+    }),
+  ));
+
 test("an id two Machines have is refused with both candidates, and nothing is done", () =>
   Effect.runPromise(
     Effect.gen(function* () {
@@ -973,8 +1020,12 @@ test("News is read from every Herd on every Machine, and only what was handed ov
     Effect.gen(function* () {
       const asked: Array<Asked> = [];
       const said = yield* call(asked, "collie_news", {});
-      expect(said).toContain("[consequential] mk-pc:r-1");
-      expect(said).toContain("[consequential] vm-mk:r-1");
+      expect(said).toContain(
+        "[consequential] mk-pc:r-1: [Project inst-mk-pc:project-r1] r-1 finished.",
+      );
+      expect(said).toContain(
+        "[consequential] vm-mk:r-1: [Project inst-vm-mk:project-r1] r-1 finished.",
+      );
       const reads = Arr.filter(asked, ({ op }) => op === "news");
       expect(Arr.map(reads, ({ machine, payload }) => [machine, payload])).toEqual([
         ["mk-pc", expect.objectContaining({ herd: "h1", as: "sent", keys: [] })],

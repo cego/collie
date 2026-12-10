@@ -15,6 +15,7 @@ import {
   NEWS_BATCH,
   PROTOCOL,
   VOICE_HEADER,
+  newsItemText,
   voiceHeader,
 } from "../../../src/board-model";
 import * as RpcClient from "effect/rpc/RpcClient";
@@ -55,6 +56,7 @@ import { runsAsOffered } from "../shared/chat-choices";
 import type { ChatChoices, Resolved } from "../shared/chat-choices";
 import { QUEUE_KIND, queueRefusal, queueUnsupported, unreadBecause } from "../shared/flock";
 import type { ActionFailed, ChatBoard } from "../shared/flock";
+import type { ProjectView } from "../../../src/board-model";
 import { moveSchedule } from "../../../src/schedule-move";
 import type { ScheduleDoor } from "../../../src/schedule-move";
 import { carriedPaths } from "./carried";
@@ -86,6 +88,7 @@ export const chatDoor = (door: Door) => ({
   upload: (asked: Parameters<Door["upload"]>[0]) => door.upload(asked),
   read: (asked: Parameters<Door["read"]>[0]) => door.read(asked),
   progress: (asked: Parameters<Door["progress"]>[0]) => door.progress(asked),
+  taskRuns: (asked: Parameters<Door["taskRuns"]>[0]) => door.taskRuns(asked),
   schedules: () => door.schedules(),
   models: () => door.models(),
   connections: () => door.connections(),
@@ -131,6 +134,8 @@ export interface FlockChat {
     named: string,
   ) => Effect.Effect<{ readonly machine: string; readonly run: string }, ActionFailed>;
   readonly helle?: Effect.Effect<HelleCredentials | null, string>;
+  // WARNING: absent is no Project known, so every Project's News is the Flock's.
+  readonly projects?: () => ReadonlyArray<Pick<ProjectView, "installation" | "id" | "archived">>;
   // WARNING: absent where Desktop keeps no Project chats, as in a test or the CLI.
   readonly consult?: (scope: ChatScope, question: string) => Effect.Effect<Consulted>;
   readonly chatHarness: () => {
@@ -475,8 +480,11 @@ const owning = (known: Boards, ids: (tasks: ReadonlyArray<TaskView>) => Readonly
     unread,
   }));
 
-const runOwners = (known: Boards, named: string) => {
-  const owners = owning(known, runsOf);
+const askedOwners = <E>(
+  owners: ReturnType<typeof owning>,
+  named: string,
+  has: (door: ChatDoor) => Effect.Effect<boolean, E>,
+) => {
   if (
     Option.getOrElse(pipe(named, Str.indexOf(":")), () => -1) > 0 ||
     owners.length < 2 ||
@@ -489,11 +497,10 @@ const runOwners = (known: Boards, named: string) => {
     (owner) =>
       owner.ids === null || owner.machine.door === undefined
         ? Effect.succeed(owner)
-        : answered(owner.machine, owner.machine.door.progress({ runId: named })).pipe(
+        : answered(owner.machine, has(owner.machine.door)).pipe(
             Effect.map(
               Result.match({
-                onSuccess: (progress) =>
-                  progress === null ? owner : { ...owner, ids: new Set([named]) },
+                onSuccess: (found) => (found ? { ...owner, ids: new Set([named]) } : owner),
                 onFailure: (why) => ({ ...owner, ids: null, unread: why }),
               }),
             ),
@@ -501,6 +508,16 @@ const runOwners = (known: Boards, named: string) => {
     { concurrency: "unbounded" },
   );
 };
+
+const runOwners = (known: Boards, named: string) =>
+  askedOwners(owning(known, runsOf), named, (door) =>
+    Effect.map(door.progress({ runId: named }), (progress) => progress !== null),
+  );
+
+const taskOwners = (known: Boards, named: string) =>
+  askedOwners(owning(known, tasksOf), named, (door) =>
+    Effect.map(door.taskRuns({ task: named, limit: 1 }), (read) => read !== null),
+  );
 
 const placeArtefact = (flock: FlockChat, known: Boards, named: string) =>
   flock.artefactRunOwner === undefined
@@ -1009,11 +1026,12 @@ const connections = Effect.fn("FlockTools.connections")(function* (
 });
 
 type NewsItem = (typeof NewsBatch.Type)["items"][number];
+type HeardItem = NewsItem & { readonly task?: string; readonly why?: string };
 
 export interface Heard {
   readonly machine: string;
   readonly herd: string;
-  readonly items: ReadonlyArray<NewsItem>;
+  readonly items: ReadonlyArray<HeardItem>;
 }
 
 const RANK: Record<Significance, number> = {
@@ -1026,7 +1044,7 @@ const RANK: Record<Significance, number> = {
 type PlacedNews = {
   readonly machine: string;
   readonly herd: string;
-  readonly item: NewsItem;
+  readonly item: HeardItem;
 };
 
 export const newsKey = ({ machine, herd, item }: PlacedNews) =>
@@ -1061,10 +1079,15 @@ export type FlockBatch = ReturnType<typeof flockBatch>;
 export const flockNewsText = (batch: FlockBatch) =>
   Arr.join(
     [
-      ...Arr.map(
-        batch.items,
-        ({ machine, item }) => `- [${item.significance}] ${machine}:${item.run}: ${item.text}`,
-      ),
+      ...Arr.map(batch.items, ({ machine, item }) => {
+        const notes = Arr.filter(
+          [item.task === undefined ? undefined : `Task "${item.task}"`, item.why],
+          isString,
+        );
+        return `- [${item.significance}] ${machine}:${item.run}: ${newsItemText(item)}${
+          notes.length === 0 ? "" : ` (${Arr.join(notes, "; ")})`
+        }`;
+      }),
       ...Arr.map(
         [...batch.omitted],
         ([machine, count]) => `- and ${count} older or less pressing items on ${machine}`,
@@ -1073,16 +1096,58 @@ export const flockNewsText = (batch: FlockBatch) =>
     "\n",
   );
 
-export const worthSpeaking = (batch: FlockBatch, spoken: ReadonlySet<string>) => {
+export const worthSpeaking = (batch: FlockBatch, spoken: ReadonlySet<string>, warm = false) => {
   const items = Arr.filter(
     batch.items,
     (placed) =>
-      RANK[placed.item.significance] >= RANK.consequential && !spoken.has(newsKey(placed)),
+      (warm || RANK[placed.item.significance] >= RANK.consequential) &&
+      !spoken.has(newsKey(placed)),
   );
   return items.length === 0 ? null : { items, omitted: new Map() };
 };
 
+const whyInFlock = (flock: FlockChat, { project }: NewsItem) => {
+  if (project === undefined) {
+    return "no Project owns it";
+  }
+  const known = Arr.findFirst(
+    flock.projects?.() ?? [],
+    ({ installation, id }) => installation === project.installation && id === project.id,
+  );
+  return Option.isNone(known)
+    ? "its Project is not reachable from here"
+    : known.value.archived
+      ? "its Project is archived"
+      : undefined;
+};
+
+const heardHere = (flock: FlockChat, board: LiveBoard, item: NewsItem) => {
+  const why = whyInFlock(flock, item);
+  const here =
+    flock.scope === undefined
+      ? why !== undefined
+      : why === undefined &&
+        item.project?.installation === flock.scope.installation &&
+        item.project.id === flock.scope.id;
+  if (!here) {
+    return Option.none<HeardItem>();
+  }
+  const task = Arr.findFirst(
+    board.tasks,
+    ({ run, runs }) => run === item.run || runs.includes(item.run),
+  );
+  return Option.some<HeardItem>({
+    ...item,
+    ...(Option.isSome(task) && { task: task.value.name }),
+    ...(flock.scope === undefined && { why }),
+  });
+};
+
 export const heardNews = Effect.fn("FlockTools.heardNews")(function* (flock: FlockChat) {
+  // WARNING: a Task's chat hears no News.
+  if (flock.scope?.kind === "task") {
+    return { batch: flockBatch([]), unread: [] };
+  }
   const told = yield* Effect.forEach(
     flock.machines(),
     (machine) =>
@@ -1101,7 +1166,9 @@ export const heardNews = Effect.fn("FlockTools.heardNews")(function* (flock: Flo
               return {
                 machine: machine.name,
                 herd: one.id,
-                items,
+                items: Arr.getSomes(
+                  Arr.map(items, (item) => heardHere(flock, reached.board, item)),
+                ),
               };
             }),
           ),
@@ -1320,7 +1387,7 @@ const placeOne = Effect.fnUntraced(function* (action: JsonObject, known: Boards,
     about.field === "run"
       ? place(about.name, yield* runOwners(known, about.name), "Run")
       : about.field === "task"
-        ? placeTask(about.name, known)
+        ? place(about.name, yield* taskOwners(known, about.name), "Task")
         : place(
             about.name,
             owning(known, () => new Set()),

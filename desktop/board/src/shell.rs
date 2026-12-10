@@ -9,14 +9,16 @@ pub use files::shell_quoted;
 pub use usage::{UsageEntry, usage_due, usage_entries};
 
 use crate::board::model::{
-    Ordered, ProjectRow, Scope, Section, needs_by_project, project_rows, section_of,
+    Ordered, ProjectRow, Scope, Section, needs_by_project, project_rows, scoped, section_of,
+    sort_board,
 };
 use crate::calls::CallError;
 use crate::pages::usage::Level;
-use crate::{App, board_pane, chat_pane_in, icons, pages};
-use collie_desktop_protocol::generated::Scope as ChatScope;
+use crate::{App, board_pane, chat_pane_in, icons, pages, status};
+use collie_desktop_chat::chat::{Background, Listed};
+use collie_desktop_protocol::generated::{About, Scope as ChatScope};
 use collie_desktop_terminal::view::Keyed;
-use rune::{Cx, El, Icon, Tx, col, row, text};
+use rune::{Cx, El, Icon, Tx, col, el, row, text};
 use rune_kit::shell::{PaneState, Sidebar, SidebarHeader, SidebarRow, SplitView, Toolbar};
 use rune_kit::{Button, ButtonVariant, ControlSize, IconButton, Kit};
 use serde_json::{Value, json};
@@ -30,8 +32,8 @@ pub enum Page {
     Schedules,
     Usage,
     Artefacts,
-    Proposals,
     Guidance,
+    Archived,
     Settings,
 }
 
@@ -43,8 +45,8 @@ impl Page {
         Page::Schedules,
         Page::Usage,
         Page::Artefacts,
-        Page::Proposals,
         Page::Guidance,
+        Page::Archived,
         Page::Settings,
     ];
 
@@ -56,8 +58,8 @@ impl Page {
             Page::Schedules => "Schedules",
             Page::Usage => "Usage",
             Page::Artefacts => "Artefacts",
-            Page::Proposals => "Proposals",
             Page::Guidance => "Guidance",
+            Page::Archived => "Archived",
             Page::Settings => "Settings",
         }
     }
@@ -70,8 +72,8 @@ impl Page {
             Page::Schedules => "nav-schedules",
             Page::Usage => "nav-usage",
             Page::Artefacts => "nav-artefacts",
-            Page::Proposals => "nav-proposals",
             Page::Guidance => "nav-guidance",
+            Page::Archived => "nav-archived",
             Page::Settings => "nav-settings",
         }
     }
@@ -84,8 +86,8 @@ impl Page {
             Page::Schedules => &icons::SCHEDULES,
             Page::Usage => &icons::USAGE,
             Page::Artefacts => &icons::ARTEFACTS,
-            Page::Proposals => &icons::PROPOSALS,
             Page::Guidance => &icons::GUIDANCE,
+            Page::Archived => &icons::ARCHIVE,
             Page::Settings => &icons::SETTINGS,
         }
     }
@@ -101,14 +103,6 @@ const CHAT_BESIDE: f32 = 224.0 + 480.0;
 pub struct ScopeView {
     pub following: bool,
     pub chat_open: bool,
-}
-impl Default for ScopeView {
-    fn default() -> Self {
-        ScopeView {
-            following: false,
-            chat_open: true,
-        }
-    }
 }
 pub struct Nav {
     pub page: Page,
@@ -134,7 +128,9 @@ pub struct Nav {
 }
 
 fn default_chat() -> PaneState {
-    PaneState::new(440.0).range(CHAT_MIN, CHAT_MAX)
+    let mut chat = PaneState::new(440.0).range(CHAT_MIN, CHAT_MAX);
+    chat.set_open(false);
+    chat
 }
 impl Default for Nav {
     fn default() -> Self {
@@ -164,7 +160,15 @@ impl App {
             .views
             .get(&self.view_key())
             .copied()
-            .unwrap_or_default()
+            .unwrap_or(ScopeView {
+                following: false,
+                chat_open: self
+                    .chat
+                    .settings
+                    .as_ref()
+                    .and_then(|s| s.chat_open)
+                    .unwrap_or(false),
+            })
     }
     pub fn following(&self) -> bool {
         self.view_of().following
@@ -187,7 +191,6 @@ impl App {
         left.chat_open = self.nav.chat.is_open();
         self.nav.views.set(&leaving, left);
         self.nav.scope = scope;
-        self.finished_rescoped();
         self.nav.page = Page::Board;
         self.nav.returns_to = None;
         self.nav.chat.set_open(self.view_of().chat_open);
@@ -221,7 +224,12 @@ impl App {
             .map(|shown| shown.machine.installation.as_str())
     }
     pub fn scoped_project(&self) -> Option<(&str, &collie_desktop_protocol::generated::Project)> {
-        let scope = self.nav.scope.as_ref()?;
+        self.project_of(self.nav.scope.as_ref()?)
+    }
+    pub fn project_of(
+        &self,
+        scope: &Scope,
+    ) -> Option<(&str, &collie_desktop_protocol::generated::Project)> {
         self.machines.iter().find_map(|shown| {
             if shown.machine.installation != scope.installation {
                 return None;
@@ -230,22 +238,25 @@ impl App {
                 .projects
                 .iter()
                 .find(|project| project.id == scope.id)
-                .map(|project| (scope.installation.as_str(), project))
+                .map(|project| (shown.machine.installation.as_str(), project))
         })
     }
     pub fn title(&self) -> String {
+        let guidance = self.pages.guidance.project.as_ref();
         match (self.nav.page, self.scoped_project()) {
             (Page::Board, Some((_, project))) => project.name.clone(),
-            (Page::Proposals | Page::Guidance, Some((_, project))) => {
-                format!("{} {}", project.name, self.nav.page.title())
-            }
+            (Page::Guidance, _) => match guidance.and_then(|scope| self.project_of(scope)) {
+                Some((_, project)) => format!("{} {}", project.name, self.nav.page.title()),
+                None => self.nav.page.title().to_string(),
+            },
             (page, _) => page.title().to_string(),
         }
     }
     /// Opens `project`'s Guidance, the board and its chat scoped to it.
     pub fn open_guidance(&mut self, project: Scope, tx: &mut Tx) {
-        self.open_scope(Some(project), tx);
+        self.open_scope(Some(project.clone()), tx);
         self.open_page(Page::Guidance);
+        self.pages.guidance.project = Some(project);
     }
     /// Shows `page`; the Board shows the board itself, leaving any open Run.
     pub fn open_page(&mut self, page: Page) {
@@ -261,7 +272,8 @@ impl App {
             Page::Schedules => pages::schedules::Schedules::opened(self),
             Page::Usage => pages::usage::Usage::opened(self),
             Page::Artefacts => pages::artefacts::Artefacts::opened(self),
-            Page::Proposals | Page::Guidance => pages::guidance::Guidance::opened(self),
+            Page::Guidance => pages::guidance::Guidance::opened(self),
+            Page::Archived => pages::archived::Archived::opened(self),
             Page::Settings => pages::settings::Settings::opened(self),
         }
     }
@@ -276,6 +288,13 @@ impl App {
             return;
         }
         self.nav.chat.toggle();
+        if let Some(core) = &self.core {
+            core.request(
+                "setSettings",
+                json!({ "chatOpen": self.nav.chat.is_open() }),
+                |_: &mut App, _: Result<Value, CallError>| {},
+            );
+        }
     }
 
     /// Keeps the chat to what a `window` points wide leaves the board, as `chatWidthMax` in
@@ -291,13 +310,56 @@ impl App {
         }
     }
 
-    /// Takes the chat's saved width once settings are read, then saves each width a drag
-    /// leaves it at.
+    /// Gives the chat what its status line counts in the board's scope; whether that changed.
+    pub fn keep_chat_background(&mut self) -> bool {
+        let mut placed = scoped(&self.machines, self.nav.scope.as_ref(), false);
+        sort_board(&mut placed);
+        let listed = |section: Section| -> Vec<Listed> {
+            placed
+                .iter()
+                .filter(|p| section_of(p.task) == section)
+                .map(|p| Listed {
+                    key: p.key.clone(),
+                    about: About {
+                        machine: p.machine.clone(),
+                        task: p.task.id.clone(),
+                        run: p.task.run.clone(),
+                        name: p.task.name.clone(),
+                    },
+                    title: p.task.name.clone(),
+                })
+                .collect()
+        };
+        let now = Background {
+            working: listed(Section::Working),
+            waiting: listed(Section::NeedsYou),
+        };
+        if now == self.chat.background {
+            return false;
+        }
+        if let Some(tell) = &self.chat.tell_background {
+            tell(now.clone());
+        }
+        self.chat.background = now;
+        true
+    }
+
+    /// How many of the scope's Tasks wait on the human, as the board's Needs you counts them.
+    fn waits_on_you(&self) -> usize {
+        scoped(&self.machines, self.nav.scope.as_ref(), false)
+            .iter()
+            .filter(|p| section_of(p.task) == Section::NeedsYou)
+            .count()
+    }
+
+    /// Takes the chat's saved width and whether its dock was open once settings are read, then
+    /// saves each width a drag leaves it at.
     pub fn keep_chat_width(&mut self) {
         let Some(settings) = &self.chat.settings else {
             return;
         };
         let Some(saved) = self.nav.chat_saved else {
+            self.nav.chat.set_open(settings.chat_open.unwrap_or(false));
             if let Some(width) = settings.chat_width {
                 self.nav.chat.set_width(width as f32);
             }
@@ -490,16 +552,16 @@ fn signature(app: &App, k: &Kit) -> El {
         .child(text("collie").font(k.ty.body_medium).color(k.c.text_strong))
 }
 
-fn page_pane(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
+fn page_pane(app: &App, k: &Kit, layer: &mut Vec<El>, cx: &Cx<App>) -> El {
     match app.nav.page {
         Page::Board => board_pane(app, k, layer),
-        Page::Workflows => pages::workflows::view(app, k, layer),
+        Page::Workflows => pages::workflows::view(app, k, layer, cx.window_size().0),
         Page::Machines => pages::machines::view(app, k, layer),
         Page::Schedules => pages::schedules::view(app, k, layer),
         Page::Usage => pages::usage::view(app, k, layer),
         Page::Artefacts => pages::artefacts::view(app, k, layer),
-        Page::Proposals => pages::guidance::view(app, k, layer, pages::guidance::Kind::Proposals),
-        Page::Guidance => pages::guidance::view(app, k, layer, pages::guidance::Kind::Guidance),
+        Page::Guidance => pages::guidance::view(app, k, layer),
+        Page::Archived => pages::archived::view(app, k, layer),
         Page::Settings => pages::settings::view(app, k, layer),
     }
 }
@@ -515,10 +577,9 @@ fn usage_button(app: &App, k: &Kit) -> El {
         if at > 0 {
             words = words.child(text("·").font(k.ty.ui).color(k.c.text_faint));
         }
-        let (font, color) = match entry.level {
-            Level::Ok => (k.ty.ui, k.c.text_muted),
-            Level::Warn => (k.ty.ui_medium, k.c.warning.fg),
-            Level::Out => (k.ty.ui_medium, k.c.danger.fg),
+        let (font, color) = match status::soft(k, entry.level.tone()) {
+            Some(tone) if entry.level != Level::Ok => (k.ty.ui_medium, tone.fg),
+            _ => (k.ty.ui, k.c.text_muted),
         };
         words = words.child(
             text(entry.text.clone())
@@ -602,17 +663,47 @@ pub fn view(app: &App, cx: &mut Cx<App>) -> El {
     let sidebar = sidebar
         .footer(nav_row(app, Page::Settings, side))
         .build(side);
+    let waiting = if app.chat.popped || app.nav.chat.is_open() {
+        0
+    } else {
+        app.waits_on_you()
+    };
     let chat_toggle = IconButton::new(&icons::CHAT)
         .label(if app.chat.popped {
-            "Show the chat's window"
+            "Show the chat's window".to_string()
         } else if app.nav.chat.is_open() {
-            "Hide the chat"
+            "Hide the chat".to_string()
+        } else if waiting > 0 {
+            format!(
+                "Show the chat: {waiting} {} on you",
+                if waiting == 1 { "waits" } else { "wait" }
+            )
         } else {
-            "Show the chat"
+            "Show the chat".to_string()
         })
         .on_press(|app: &mut App| app.toggle_chat())
         .build(k)
         .key("open-chat");
+    // WARNING: the count goes before the icon, so the icon stays put as the count comes and goes.
+    let chat_toggle = row()
+        .gap(2.0)
+        .center_y()
+        .children((waiting > 0).then(|| {
+            el().h(16.0)
+                .min_w(16.0)
+                .px(4.0)
+                .radius(8.0)
+                .fill(k.c.warning.bg)
+                .center()
+                .child(
+                    text(waiting.to_string())
+                        .key("open-chat-waiting")
+                        .a11y_hidden()
+                        .font(k.ty.text_xsmall_medium)
+                        .color(k.c.warning.fg),
+                )
+        }))
+        .child(chat_toggle);
     for held in [&app.terminal, &app.beside, &app.step]
         .into_iter()
         .flatten()
@@ -625,8 +716,8 @@ pub fn view(app: &App, cx: &mut Cx<App>) -> El {
             .min_h(0.0)
             .w_full()
             .child(notice)
-            .child(page_pane(app, k, &mut layer)),
-        None => page_pane(app, k, &mut layer),
+            .child(page_pane(app, k, &mut layer, cx)),
+        None => page_pane(app, k, &mut layer, cx),
     };
     let split = SplitView::new(main)
         .sidebar(

@@ -10,6 +10,7 @@ pub mod quiet;
 pub mod record;
 pub mod shell;
 pub mod standing;
+pub mod status;
 pub mod timing;
 pub mod toasts;
 pub mod updates;
@@ -72,6 +73,11 @@ pub struct App {
     pub quiet: quiet::Quiet,
     /// Desktop's own update, heard for the whole app.
     pub updates: updates::Updates,
+}
+
+/// Rune's per-frame poll, on the window's clock in seconds.
+pub fn poll(app: &mut App, clock: f64, tx: &mut rune::Tx) -> bool {
+    app.send_held(clock, tx)
 }
 
 impl App {

@@ -508,8 +508,46 @@ pub fn view(app: &App, k: &Kit, layer: &mut Vec<El>) -> Option<El> {
             .children(standing(app, record, k))
             .children(notice(app, k))
             .children(parked(record, k))
+            .children(archived_note(app, k))
             .child(tab_bar(&tabs, &shown, k))
             .child(panel.child(body)),
+    )
+}
+
+/// An archived Task's record is read-only; Restore to Done puts it back on the board.
+fn archived_note(app: &App, k: &Kit) -> Option<El> {
+    let archived = app.record_archived()?;
+    let said = app.archived_note(archived);
+    let (installation, task) = (archived.installation.clone(), archived.task.clone());
+    Some(
+        row()
+            .key("archived-task-note")
+            .role("status")
+            .label(said.clone())
+            .gap(12.0)
+            .padding(12.0)
+            .center_y()
+            .w_full()
+            .radius(k.radius.lg)
+            .border(1.0, k.c.border_weak)
+            .child(
+                text(said)
+                    .font(k.ty.text_small)
+                    .color(k.c.text_muted)
+                    .wrap()
+                    .grow(1.0)
+                    .min_w(0.0),
+            )
+            .child(
+                Button::new("Restore to Done")
+                    .variant(ButtonVariant::Outline)
+                    .control_size(rune_kit::ControlSize::Small)
+                    .on_press(move |app: &mut App| {
+                        app.restore_task(installation.clone(), task.clone())
+                    })
+                    .build(k)
+                    .key("archived-task-restore"),
+            ),
     )
 }
 
@@ -854,12 +892,14 @@ fn flow_tab(app: &App, record: &Record, k: &Kit) -> El {
         return quiet("This Run has no Flow.", k);
     };
     let live = app.record_live();
+    let acts = app.record_archived().is_none();
     let lane = map
         .flow
         .lanes
         .iter()
         .find(|l| l.run == record.run)
-        .or(map.flow.lanes.first());
+        .or(map.flow.lanes.first())
+        .filter(|_| acts);
     let lane_row = lane.map(|lane| {
         row().key("lane-actions").gap(6.0).center_y().children(
             lane_actions(lane, live)
@@ -867,7 +907,7 @@ fn flow_tab(app: &App, record: &Record, k: &Kit) -> El {
                 .map(|a| action_button(a, format!("lane-{}", slug(&a.label)), k)),
         )
     });
-    let next = next_move(&map.flow).and_then(|next| {
+    let next = next_move(&map.flow).filter(|_| acts).and_then(|next| {
         let node = crate::flow::actions::as_run(next.node);
         let action = crate::flow::actions::flow_action(&next.action, &node, next.lane, live)?;
         let tone = match action.tone {
@@ -1001,6 +1041,7 @@ fn step_context(
     let found = inspector::facts_of(node, |iso| when_of(iso, now));
     let steering = inspector::step_steering(node);
     let actions = lane
+        .filter(|_| app.record_archived().is_none())
         .map(|lane| step_actions(node, lane, live))
         .unwrap_or_default();
     let state = crate::flow::written(&node.state).replace('-', " ");
@@ -1334,7 +1375,10 @@ fn inspector_view(app: &App, record: &Record, width: f32, k: &Kit) -> Option<El>
 }
 
 pub(super) fn form_view(app: &App, record: &Record, k: &Kit) -> Option<El> {
-    let form = record.form.as_ref()?;
+    let form = record
+        .form
+        .as_ref()
+        .filter(|_| app.record_archived().is_none())?;
     let cancel = Button::new("Cancel")
         .variant(ButtonVariant::Ghost)
         .on_press(|app: &mut App| {
@@ -2531,7 +2575,7 @@ pub(super) const BESIDE_W: f32 = 1100.0;
 /// A tab with the Run's review comment drafts beside it, while it has any.
 fn with_drafts(app: &App, record: &Record, tab: El, k: &Kit) -> El {
     let drafts = app.record.drafts_of(record);
-    if drafts.is_empty() {
+    if drafts.is_empty() || app.record_archived().is_some() {
         return tab;
     }
     let tab = col().grow(1.0).min_w(0.0).min_h(0.0).child(tab);
