@@ -585,6 +585,12 @@ fn an_undo_is_offered_only_on_the_toast_of_the_restore_it_undoes() {
 fn asking(run: &str) -> Value {
     let mut record = settled(run);
     record["detail"]["status"] = json!("running");
+    record["detail"]["mr"] = json!({"_tag": "Details", "iid": "12",
+        "project": "gitlab.example.com/mk/payments", "title": "Refunds", "state": "opened",
+        "author": "mk", "assignees": [], "sourceBranch": "refunds", "targetBranch": "main",
+        "pipeline": "passed", "approvals": "0 of 1", "unresolved": false, "notes": 0.0,
+        "headSha": "1a2b3c4d", "mergedSha": "", "updatedAt": 0.0,
+        "url": "https://gitlab.example.com/mk/payments/-/merge_requests/12"});
     record["detail"]["flow"] = json!({"lanes": [{"run": run, "workflow": "implement",
         "title": "Build", "machine": "mk-pc", "execution": "running", "declared": true,
         "actions": ["hold", "stop"], "nodes": [{"id": "ask", "title": "Ask",
@@ -602,28 +608,85 @@ fn card_t1() -> Value {
         "files": true, "herds": [{"id": "h1"}], "seq": 2, "tasks": [{
             "id": "t1", "name": "Handle duplicate refunds", "project": "payments",
             "state": "blocked", "steps": [], "sentence": "It asks which way.", "age": "5m",
-            "drift": null, "held": null, "heldBy": null, "decision": null, "agents": [],
+            "drift": null, "held": null, "heldBy": null, "agents": [],
+            "decision": {"kind": "question", "run": "r-build", "id": "approve", "step": "ask",
+                "topic": "the way", "text": "Which way?", "agent": "r-build-builder",
+                "options": [{"id": "left", "title": "Left", "subtitle": null}]},
             "children": [], "mr": null, "branch": null, "disposition": null, "landed": false,
             "ended": null, "mrState": null, "planReady": false, "offer": null,
             "run": "r-build", "runs": ["r-build"], "at": NOW - 60_000.0}],
     }})
 }
 
-/// Each control on the open record that would act on its Task.
-fn acting(runtime: &mut Runtime<App>) -> Vec<String> {
+fn acting_keys(runtime: &mut Runtime<App>, tab: &str, found: &mut Vec<String>) {
+    runtime.state.show_tab(tab);
+    runtime.invalidate();
+    runtime.frame(1.0);
+    found.extend(keys(runtime, "").into_iter().filter(|key| {
+        key == "next-action"
+            || key == "send-review"
+            || key == "step-actions"
+            || key == "overview-post-composer"
+            || key == "form-cancel"
+            || key.starts_with("diff-ship-")
+            || (key.starts_with("decision-r-") && !key.contains('/'))
+            || (key.starts_with("lane-") && key != "lane-actions")
+    }));
+}
+
+/// Each control on the open record that would act on its Task: on its tabs, its Change's Diff
+/// with a shipping offer, and the forms a steer and an offer open.
+fn acting(harness: &Harness<App>, runtime: &mut Runtime<App>) -> Vec<String> {
+    use collie_desktop_board::flow::actions::{self, Effect};
     let mut found = Vec::new();
-    for tab in ["flow", "plan"] {
-        runtime.state.show_tab(tab);
-        runtime.invalidate();
-        runtime.frame(1.0);
-        found.extend(keys(runtime, "").into_iter().filter(|key| {
-            key == "next-action"
-                || key == "send-review"
-                || key == "step-actions"
-                || key.starts_with("form-")
-                || key.starts_with("diff-ship-")
-                || (key.starts_with("lane-") && key != "lane-actions")
-        }));
+    for tab in ["flow", "plan", "overview"] {
+        acting_keys(runtime, tab, &mut found);
+    }
+    runtime.state.show_tab("mr");
+    runtime.invalidate();
+    runtime.frame(1.0);
+    press(runtime, "mr-diff");
+    harness.fake.answer(
+        "changeDiff",
+        Ok(
+            json!({"_tag": "ChangeDiff", "base": "b0", "start": "s0", "head": "1a2b3c4d",
+            "files": [], "omitted": null}),
+        ),
+    );
+    let release = json!([{"id": "release", "title": "Release", "workflow": "release",
+        "arguments": null, "kind": "follow-up", "primary": true, "unavailable": null,
+        "ships": "release"}]);
+    harness.fake.answer("offers", Ok(release.clone()));
+    settle(harness, runtime);
+    acting_keys(runtime, "diff", &mut found);
+    for effect in [
+        Effect::Text {
+            write: actions::deliver(
+                "r-build",
+                Some("ask".into()),
+                Some("builder".into()),
+                None,
+                "",
+            ),
+            initial: None,
+            retry: None,
+            withdraw: None,
+        },
+        Effect::Offer {
+            run: "r-build".into(),
+            offer: "release".into(),
+        },
+    ] {
+        let offered = matches!(effect, Effect::Offer { .. });
+        runtime.state.run_effect(effect);
+        if offered {
+            harness.fake.answer("offers", Ok(release.clone()));
+            settle(harness, runtime);
+        }
+        acting_keys(runtime, "flow", &mut found);
+        if let Some(record) = &mut runtime.state.record.open {
+            record.form = None;
+        }
     }
     found.sort();
     found.dedup();
@@ -663,15 +726,19 @@ fn a_live_tasks_record_offers_its_controls_and_the_same_task_archived_offers_non
     settle(&harness, &mut runtime);
     with_a_plan_draft(&mut runtime);
     assert_eq!(
-        acting(&mut runtime),
+        acting(&harness, &mut runtime),
         vec![
+            "decision-r-build-approve",
+            "diff-ship-release",
+            "form-cancel",
             "lane-hold-run",
             "lane-stop-run",
             "next-action",
+            "overview-post-composer",
             "send-review",
             "step-actions"
         ],
-        "while Live it is answered, held, stopped and sent review"
+        "while Live it is answered, steered, offered, shipped, posted to, held, stopped and sent review"
     );
     assert!(keys(&runtime, "archived-task-note").is_empty());
 
@@ -707,7 +774,7 @@ fn a_live_tasks_record_offers_its_controls_and_the_same_task_archived_offers_non
     settle(&harness, &mut runtime);
     with_a_plan_draft(&mut runtime);
     assert_eq!(
-        acting(&mut runtime),
+        acting(&harness, &mut runtime),
         Vec::<String>::new(),
         "an archived Task is read-only"
     );
