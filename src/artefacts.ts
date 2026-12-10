@@ -3,36 +3,43 @@ import {
   Clock,
   Context,
   Data,
+  Deferred,
   Effect,
   FileSystem,
   Layer,
   Option,
   Path,
+  Predicate,
   Schema,
   Semaphore,
   Schedule,
+  Stream,
   Struct,
 } from "effect";
 import type { Types } from "effect";
 import * as SqlClient from "effect/sql/SqlClient";
+import * as Reactivity from "effect/reactivity/Reactivity";
 import * as Arr from "effect/Array";
 import * as Str from "effect/String";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import { Artefact, RegisterArtefact, SLOTS_PER_MS } from "./artefact-model";
-import type { ArtefactCollection, ArtefactMatches, ArtefactSearch } from "./artefact-model";
+import type { ArtefactMatches, ArtefactSearch } from "./artefact-model";
 import { ATTACHMENT_BYTES, mediaTypeOf, sha256Hex } from "./attachments";
 import { HostRefused, PART_BYTES, RequestConflict } from "./board-model";
 import { AuditLine } from "./audit";
 import type { RunFacts } from "./runs";
 import { epochMs, isoAt, nowIso } from "./time";
 import type { PlatformError } from "effect/PlatformError";
-import { StoreWrites } from "./store-writes";
+import { HeldRecords, StoreWrites } from "./store-writes";
+import type { RecordTopic } from "./store-writes";
 import { refreshJobs } from "./artefact-refresh";
 import { narrativeReports } from "./narrative-reports";
 
 const json = Schema.fromJsonString(Artefact);
-const decode = (data: string) => Schema.decodeEffect(json)(data).pipe(Effect.orDie);
-const encode = (item: Artefact) => Schema.encodeEffect(json)(item).pipe(Effect.orDie);
+const decodeOne = Schema.decodeEffect(json);
+const encodeOne = Schema.encodeEffect(json);
+const decode = (data: string) => decodeOne(data).pipe(Effect.orDie);
+const encode = (item: Artefact) => encodeOne(item).pipe(Effect.orDie);
 const refused = (reason: string) => new HostRefused({ reason });
 type CopyFailure = HostRefused | PlatformError | Cause.TimeoutError;
 const reasonOf = (error: CopyFailure) =>
@@ -48,6 +55,25 @@ const availabilityOf = (error: CopyFailure) =>
 const ASKED = Schema.fromJsonString(RegisterArtefact);
 const JSON_TEXT = Schema.fromJsonString(Schema.Json);
 const blob = (run: RunFacts, digest: string) => `${run.dir}/.artefacts/${digest}`;
+type DiscoveryListings = Map<string, ReadonlyArray<string>>;
+// WARNING: the one watch a host may hold; COLLIE_HOST_REFUSES lets only it through.
+export const WatchesCollections = Context.Reference<boolean>("collie/WatchesCollections", {
+  defaultValue: () => false,
+});
+
+const afterCursor = (names: ReadonlyArray<string>, prefix: string, cursor: string) => {
+  let first = 0;
+  let last = names.length;
+  while (first < last) {
+    const middle = Math.floor((first + last) / 2);
+    if (`${prefix}:${names[middle]!}` <= cursor) {
+      first = middle + 1;
+    } else {
+      last = middle;
+    }
+  }
+  return first;
+};
 
 export class ObservationFailed extends Data.TaggedError("ObservationFailed")<{
   readonly state: "unsupported" | "auth-expired" | "denied" | "missing";
@@ -235,20 +261,111 @@ const make = Effect.gen(function* () {
     return made;
   };
   const refreshing = refreshJobs();
+  const catalogueWrites = yield* Reactivity.make;
   const writes = Option.getOrUndefined(yield* Effect.serviceOption(StoreWrites));
-  const list = (run: string) =>
+  const held = Option.getOrUndefined(yield* Effect.serviceOption(HeldRecords));
+  const keptLists = held?.kept<{ gen: number; items: ReadonlyArray<Artefact> }>(sql, "artefacts");
+  const listGen = new Map<string, number>();
+  const bumpList = (run: string) => {
+    listGen.set(run, (listGen.get(run) ?? 0) + 1);
+  };
+  const readList = (run: string) =>
     sql<{
       data: string;
     }>`SELECT data FROM collie_artefacts WHERE run = ${run} ORDER BY origin`.pipe(
       Effect.orDie,
       Effect.flatMap((rows) => Effect.forEach(rows, (row) => decode(row.data))),
     );
+  const list = (run: string) => {
+    if (keptLists === undefined) {
+      return readList(run);
+    }
+    return Effect.suspend(() => {
+      if (!held!.keeps(run)) {
+        return readList(run);
+      }
+      const g = listGen.get(run) ?? 0;
+      return Effect.flatMap(
+        keptLists(
+          run,
+          "",
+          Effect.map(readList(run), (items) => ({ gen: g, items })),
+        ),
+        (entry) => {
+          if (entry.gen === (listGen.get(run) ?? 0)) {
+            return Effect.succeed(entry.items);
+          }
+          const latest = listGen.get(run) ?? 0;
+          return Effect.map(readList(run), (items) => {
+            if ((listGen.get(run) ?? 0) === latest) {
+              entry.gen = latest;
+              entry.items = items;
+            }
+            return items;
+          });
+        },
+      );
+    });
+  };
+  const getOne = (run: string, id: string) =>
+    Effect.suspend(() => {
+      if (held?.keeps(run)) {
+        return Effect.map(list(run), (items) =>
+          Option.getOrUndefined(Arr.findFirst(items, (one) => one.id === id)),
+        );
+      }
+      return sql<{
+        data: string;
+      }>`SELECT data FROM collie_artefacts WHERE run = ${run} AND id = ${id}`.pipe(
+        Effect.orDie,
+        Effect.flatMap((rows) => (rows.length === 0 ? Effect.undefined : decode(rows[0]!.data))),
+      );
+    });
+  const hasTypedCols = yield* sql<{ readonly name: string }>`
+    SELECT name FROM pragma_table_info('collie_artefacts')
+  `.pipe(
+    Effect.map((cols) => Arr.some(cols, (col) => col.name === "tracking")),
+    Effect.orElseSucceed(() => false),
+  );
+  const readTracked = (run: string) =>
+    hasTypedCols
+      ? sql<{
+          data: string;
+        }>`SELECT data FROM collie_artefacts WHERE run = ${run} AND (tracking = 'local' OR provider IS NOT NULL) ORDER BY observed_at`.pipe(
+          Effect.orDie,
+          Effect.flatMap((rows) => Effect.forEach(rows, (row) => decode(row.data))),
+        )
+      : Effect.map(readList(run), trackedOf);
+  const metaOf = (item: Artefact) => ({
+    tracking: item.tracking ?? null,
+    provider: item.provider?.name ?? null,
+    observedAt: item.observedAt,
+    availability: item.sourceAvailability,
+    installation: item.installation ?? null,
+  });
   const put = (item: Artefact) =>
     Effect.gen(function* () {
+      bumpList(item.run);
       const data = yield* encode(item);
-      yield* sql`UPDATE collie_artefacts SET data = ${data} WHERE run = ${item.run} AND id = ${item.id}`;
+      if (hasTypedCols) {
+        const meta = metaOf(item);
+        yield* sql`
+          UPDATE collie_artefacts
+          SET data = ${data}, tracking = ${meta.tracking}, provider = ${meta.provider},
+              observed_at = ${meta.observedAt}, availability = ${meta.availability},
+              installation = ${meta.installation}
+          WHERE run = ${item.run} AND id = ${item.id}
+        `;
+      } else {
+        yield* sql`UPDATE collie_artefacts SET data = ${data} WHERE run = ${item.run} AND id = ${item.id}`;
+      }
+      bumpList(item.run);
     }).pipe(Effect.tap(() => remember(item)));
-  const notify = (run: string) => Effect.sync(() => writes?.([run]));
+  const notify = (run: string, topic: RecordTopic = "artefacts") =>
+    Effect.sync(() => {
+      catalogueWrites.invalidateUnsafe([run]);
+      writes?.([run], topic);
+    });
   const tracked = new Map<string, ReadonlyArray<Artefact>>();
   const trackedOf = (items: ReadonlyArray<Artefact>) =>
     Arr.filter(items, (item) => item.tracking === "local" || item.provider !== undefined);
@@ -263,20 +380,42 @@ const make = Effect.gen(function* () {
       }
     });
   const save = (item: Artefact) =>
-    sql
-      .withTransaction(
-        Effect.gen(function* () {
-          const data = yield* encode(item);
-          yield* sql`INSERT INTO collie_artefacts (run, id, origin, data) VALUES (${item.run}, ${item.id}, ${item.ref}, ${data}) ON CONFLICT(run, id) DO UPDATE SET origin = excluded.origin, data = excluded.data`;
-          if (item.digest !== "") {
-            yield* sql`INSERT OR IGNORE INTO collie_artefact_revisions (run, id, revision, digest, size) VALUES (${item.run}, ${item.id}, ${item.revision}, ${item.digest}, ${item.size})`;
-          }
-        }),
-      )
-      .pipe(
-        Effect.orDie,
-        Effect.tap(() => remember(item)),
-      );
+    Effect.sync(() => bumpList(item.run)).pipe(
+      Effect.andThen(
+        sql.withTransaction(
+          Effect.gen(function* () {
+            const data = yield* encode(item);
+            if (hasTypedCols) {
+              const meta = metaOf(item);
+              yield* sql`
+                INSERT INTO collie_artefacts (run, id, origin, data, tracking, provider, observed_at, availability, installation)
+                VALUES (${item.run}, ${item.id}, ${item.ref}, ${data}, ${meta.tracking}, ${meta.provider}, ${meta.observedAt}, ${meta.availability}, ${meta.installation})
+                ON CONFLICT(run, id) DO UPDATE SET
+                  origin = excluded.origin, data = excluded.data,
+                  tracking = excluded.tracking, provider = excluded.provider,
+                  observed_at = excluded.observed_at, availability = excluded.availability,
+                  installation = excluded.installation
+              `;
+            } else {
+              yield* sql`
+                INSERT INTO collie_artefacts (run, id, origin, data)
+                VALUES (${item.run}, ${item.id}, ${item.ref}, ${data})
+                ON CONFLICT(run, id) DO UPDATE SET origin = excluded.origin, data = excluded.data
+              `;
+            }
+            if (item.digest !== "") {
+              yield* sql`INSERT OR IGNORE INTO collie_artefact_revisions (run, id, revision, digest, size) VALUES (${item.run}, ${item.id}, ${item.revision}, ${item.digest}, ${item.size})`;
+            }
+          }),
+        ),
+      ),
+      Effect.orDie,
+      Effect.tap(() =>
+        Effect.sync(() => {
+          bumpList(item.run);
+        }).pipe(Effect.andThen(remember(item))),
+      ),
+    );
   // WARNING: an external entry whose export fails leaves its hosted source's state alone.
   const failed = (prior: Artefact, error: CopyFailure) =>
     Effect.gen(function* () {
@@ -610,10 +749,14 @@ const make = Effect.gen(function* () {
           }),
         ),
       ),
-    notify,
+    (run) => notify(run, "narratives"),
   );
   const refreshedThrough = new Map<string, string>();
-  const reconcile = Effect.fn("Artefacts.reconcile")(function* (run: RunFacts, background = false) {
+  const reconcile = Effect.fn("Artefacts.reconcile")(function* (
+    run: RunFacts,
+    background = false,
+    listings?: DiscoveryListings,
+  ) {
     yield* narratives.reconcile(run, 8);
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
@@ -664,25 +807,28 @@ const make = Effect.gen(function* () {
         ["handoff", `${run.dir}/handoffs`, "handoff"],
         ["plan", `${run.dir}/plan`, "plan"],
       ] as const) {
-        const listing = yield* fs.readDirectory(root, { recursive: true }).pipe(Effect.result);
-        if (listing._tag === "Failure" && listing.failure.reason._tag !== "NotFound") {
-          return { items: yield* list(run.id) } satisfies ArtefactCollection;
-        }
-        const names = listing._tag === "Success" ? listing.success : [];
-        const known = Arr.map(
-          Arr.filter(existing, (item) => Str.startsWith(`${prefix}:`)(item.ref)),
-          (item) => Str.slice(prefix.length + 1)(item.ref),
-        );
-        for (const name of [...new Set([...names, ...known])].sort()) {
-          const ref = `${prefix}:${name}`;
-          if (ref <= cursor) {
-            continue;
+        let names = listings?.get(prefix);
+        if (names === undefined) {
+          const listing = yield* fs.readDirectory(root, { recursive: true }).pipe(Effect.result);
+          if (listing._tag === "Failure" && listing.failure.reason._tag !== "NotFound") {
+            return "unavailable" as const;
           }
+          const found = listing._tag === "Success" ? listing.success : [];
+          const known = Arr.map(
+            Arr.filter(existing, (item) => Str.startsWith(`${prefix}:`)(item.ref)),
+            (item) => Str.slice(prefix.length + 1)(item.ref),
+          );
+          names = [...new Set([...found, ...known])].sort();
+          listings?.set(prefix, names);
+        }
+        for (let at = afterCursor(names, prefix, cursor); at < names.length; at++) {
+          const name = names[at]!;
+          const ref = `${prefix}:${name}`;
           if (remaining <= 0) {
             if (reached !== saved) {
               yield* keep(reached);
             }
-            return { items: yield* list(run.id) } satisfies ArtefactCollection;
+            return "more" as const;
           }
           const moved = yield* Effect.gen(function* () {
             const prior = origins.get(ref);
@@ -816,15 +962,33 @@ const make = Effect.gen(function* () {
             ) {
               return false;
             }
+            bumpList(run.id);
             yield* sql
               .withTransaction(
                 Effect.gen(function* () {
                   const data = yield* encode(item);
-                  yield* sql`INSERT INTO collie_artefacts (run, id, origin, data) VALUES (${run.id}, ${item.id}, ${ref}, ${data}) ON CONFLICT(run, origin) DO UPDATE SET data = excluded.data`;
+                  if (hasTypedCols) {
+                    const meta = metaOf(item);
+                    yield* sql`
+                      INSERT INTO collie_artefacts (run, id, origin, data, tracking, provider, observed_at, availability, installation)
+                      VALUES (${run.id}, ${item.id}, ${ref}, ${data}, ${meta.tracking}, ${meta.provider}, ${meta.observedAt}, ${meta.availability}, ${meta.installation})
+                      ON CONFLICT(run, origin) DO UPDATE SET
+                        data = excluded.data, tracking = excluded.tracking, provider = excluded.provider,
+                        observed_at = excluded.observed_at, availability = excluded.availability,
+                        installation = excluded.installation
+                    `;
+                  } else {
+                    yield* sql`
+                      INSERT INTO collie_artefacts (run, id, origin, data)
+                      VALUES (${run.id}, ${item.id}, ${ref}, ${data})
+                      ON CONFLICT(run, origin) DO UPDATE SET data = excluded.data
+                    `;
+                  }
                   yield* sql`INSERT OR IGNORE INTO collie_artefact_revisions (run, id, revision, digest, size) VALUES (${run.id}, ${item.id}, ${revision}, ${digest}, ${size})`;
                 }),
               )
               .pipe(Effect.orDie);
+            bumpList(run.id);
             if (
               prior === undefined ||
               prior.digest !== digest ||
@@ -840,29 +1004,27 @@ const make = Effect.gen(function* () {
           }
         }
       }
-      return undefined;
+      return "complete" as const;
     }).pipe(
       // WARNING: unchanged entries do not checkpoint, so a timeout saves how far it got.
       Effect.onInterrupt(() => (reached === saved ? Effect.void : keep(reached))),
     );
-    if (walked !== undefined) {
-      return walked;
-    }
-    if (saved !== "" || index?.done !== 1) {
+    if (walked === "complete" && (saved !== "" || index?.done !== 1)) {
       yield* sql`INSERT INTO collie_artefact_index (run, cursor, done) VALUES (${run.id}, '', 1) ON CONFLICT(run) DO UPDATE SET cursor = '', done = 1`.pipe(
         Effect.orDie,
       );
     }
-    return { items: yield* list(run.id) } satisfies ArtefactCollection;
+    return { items: yield* list(run.id), more: walked === "more" };
+  });
+  const source = (run: string, item: Artefact) => ({
+    key: `${run}:${item.id}`,
+    observed: epochMs(item.observedAt),
   });
   const job = (run: RunFacts, item: Artefact) => ({
-    key: `${run.id}:${item.id}`,
-    observed: epochMs(item.observedAt),
+    ...source(run.id, item),
     check: reconciling(run.id).withPermit(
       Effect.gen(function* () {
-        const current = Option.getOrUndefined(
-          Arr.findFirst(yield* list(run.id), (one) => one.id === item.id),
-        );
+        const current = yield* getOne(run.id, item.id);
         if (current === undefined) {
           return true;
         }
@@ -871,30 +1033,197 @@ const make = Effect.gen(function* () {
       }),
     ),
   });
-  const cached = (run: RunFacts) =>
+  const cached = (run: Pick<RunFacts, "id">) =>
     Effect.gen(function* () {
       const now = yield* Clock.currentTimeMillis;
       return {
         items: Arr.map(yield* list(run.id), (item) =>
-          item.tracking === "local" ? { ...item, ...refreshing.status(job(run, item), now) } : item,
+          item.tracking === "local"
+            ? { ...item, ...refreshing.status(source(run.id, item), now) }
+            : item,
         ),
       };
     });
+  const heldListings = new Map<string, DiscoveryListings>();
+  const listingsOf = (run: string) => {
+    const known = heldListings.get(run);
+    if (known !== undefined) {
+      return known;
+    }
+    const made: DiscoveryListings = new Map();
+    heldListings.set(run, made);
+    return made;
+  };
+  const release = (run: string, listings?: DiscoveryListings) => {
+    listings?.clear();
+    if (listings !== undefined && heldListings.get(run) === listings) {
+      heldListings.delete(run);
+    }
+  };
+  const stale = new Set<string>();
+  const discoveryJob = (run: RunFacts, listings?: DiscoveryListings) => ({
+    key: `${run.id}:~discovery`,
+    observed: 0,
+    check: reconciling(run.id)
+      .withPermit(
+        Effect.gen(function* () {
+          if (stale.has(run.id)) {
+            const index = yield* sql<{
+              cursor: string;
+            }>`SELECT cursor FROM collie_artefact_index WHERE run = ${run.id}`.pipe(Effect.orDie);
+            if ((index[0]?.cursor ?? "") === "") {
+              stale.delete(run.id);
+              listings?.clear();
+            }
+          }
+          const { items, more } = yield* reconcile(run, true, listings);
+          tracked.set(run.id, trackedOf(items));
+          if (more) {
+            return "more" as const;
+          }
+          release(run.id, listings);
+          return true;
+        }),
+      )
+      .pipe(Effect.onInterrupt(() => Effect.sync(() => release(run.id, listings)))),
+  });
+  const heard = new Set<string>();
+  const rediscovering = new Set<string>();
+  const rediscover = (run: RunFacts) =>
+    Effect.gen(function* () {
+      rediscovering.add(run.id);
+      heard.delete(run.id);
+      stale.add(run.id);
+      const job = discoveryJob(run, listingsOf(run.id));
+      let result = yield* refreshing.refresh(job);
+      while (result !== true || stale.has(run.id)) {
+        result = yield* refreshing.refresh(job);
+      }
+    }).pipe(Effect.ensuring(Effect.sync(() => rediscovering.delete(run.id))));
+  const discovery = (run: string) => ({
+    idle:
+      !heard.has(run) &&
+      !rediscovering.has(run) &&
+      !refreshing.status({ key: `${run}:~discovery`, observed: 0 }, 0).pending,
+    listing: heldListings.has(run),
+  });
+  const follow = (runs: ReadonlyArray<RunFacts>) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const present = (at: string) => fs.exists(at).pipe(Effect.orElseSucceed(() => false));
+      const live = (at: string, recursive: boolean, hear = () => {}) =>
+        Stream.unwrap(
+          Effect.map(Deferred.make<void>(), (ready) =>
+            Stream.merge(
+              fs
+                .watch(at, {
+                  recursive,
+                  onReady: () => {
+                    hear();
+                    Deferred.doneUnsafe(ready, Effect.void);
+                  },
+                })
+                .pipe(
+                  Stream.tap(() => Effect.sync(hear)),
+                  Stream.map((event) => event.path),
+                  Stream.ignore,
+                  // WARNING: a path removed between watch's stat and its registration dies with ENOENT.
+                  Stream.catchDefect((defect) =>
+                    Predicate.hasProperty(defect, "code") && defect.code === "ENOENT"
+                      ? Stream.empty
+                      : Stream.die(defect),
+                  ),
+                ),
+              Stream.fromEffect(Effect.as(Deferred.await(ready), "")),
+              { haltStrategy: "left" },
+            ),
+          ),
+        );
+      const arrived: (root: string) => Stream.Stream<never> = (root) =>
+        Stream.unwrap(
+          Effect.gen(function* () {
+            const parent = path.dirname(root);
+            if ((yield* present(root)) || parent === root) {
+              return Stream.empty;
+            }
+            const name = path.basename(root);
+            return arrived(parent).pipe(
+              Stream.concat(
+                live(parent, false).pipe(
+                  Stream.filter((changed) => changed === name || changed === ""),
+                  Stream.filterEffect(() => present(root)),
+                  Stream.take(1),
+                  Stream.drain,
+                ),
+              ),
+              Stream.concat(
+                Stream.unwrap(
+                  Effect.map(Effect.all([present(root), present(parent)]), ([here, above]) =>
+                    here ? Stream.empty : above ? Stream.never : arrived(root),
+                  ),
+                ),
+              ),
+            );
+          }),
+        );
+      const watched: (root: string, hear: () => void) => Stream.Stream<string> = (root, hear) =>
+        Stream.unwrap(
+          Effect.map(Deferred.make<void>(), (moved) => {
+            const name = path.basename(root);
+            const move = Stream.fromEffect(Deferred.succeed(moved, undefined)).pipe(Stream.drain);
+            return arrived(root).pipe(
+              Stream.concat(
+                live(path.dirname(root), false).pipe(
+                  Stream.filter((changed) => changed === name || changed === ""),
+                  Stream.flatMap(
+                    (changed) =>
+                      changed === name
+                        ? move
+                        : Stream.unwrap(
+                            Effect.map(present(root), (here) =>
+                              here ? live(root, true, hear) : move,
+                            ),
+                          ),
+                    { concurrency: "unbounded" },
+                  ),
+                  Stream.interruptWhen(Deferred.await(moved)),
+                ),
+              ),
+              Stream.concat(
+                Stream.unwrap(
+                  Effect.map(Effect.all([Deferred.isDone(moved), present(root)]), ([gone, here]) =>
+                    gone || !here
+                      ? Stream.concat(Stream.succeed(""), watched(root, hear))
+                      : live(root, true, hear),
+                  ),
+                ),
+              ),
+            );
+          }),
+        );
+      yield* Effect.forEach(
+        runs,
+        (run) =>
+          Stream.mergeAll(
+            Arr.map(
+              [`${run.dir}/attachments`, run.evidence, `${run.dir}/handoffs`, `${run.dir}/plan`],
+              (root) => watched(root, () => heard.add(run.id)),
+            ),
+            { concurrency: "unbounded" },
+          ).pipe(
+            Stream.debounce("100 millis"),
+            Stream.runForEach(() => rediscover(run)),
+          ),
+        { concurrency: "unbounded", discard: true },
+      );
+    }).pipe(Effect.provideService(WatchesCollections, true));
   const jobsFor = (runs: ReadonlyArray<RunFacts>, listing: "due" | "always") =>
     Effect.gen(function* () {
       const now = yield* Clock.currentTimeMillis;
       const jobs = [];
       for (const run of runs) {
-        const discovery = {
-          key: `${run.id}:~discovery`,
-          observed: 0,
-          check: reconciling(run.id)
-            .withPermit(reconcile(run, true))
-            .pipe(
-              Effect.tap(({ items }) => Effect.sync(() => tracked.set(run.id, trackedOf(items)))),
-              Effect.as(true),
-            ),
-        };
+        const discovery = discoveryJob(run);
         let items = tracked.get(run.id);
         if (
           items === undefined ||
@@ -902,15 +1231,15 @@ const make = Effect.gen(function* () {
           refreshing.due(discovery, now) ||
           Arr.some(items, (item) => refreshing.due(job(run, item), now))
         ) {
-          items = trackedOf(yield* list(run.id));
+          items = yield* readTracked(run.id);
           tracked.set(run.id, items);
         }
         jobs.push(discovery, ...Arr.map(items, (item) => job(run, item)));
       }
       return jobs;
     });
-  const pass = (runs: ReadonlyArray<RunFacts>) =>
-    Effect.gen(function* () {
+  const pass = (runs: ReadonlyArray<RunFacts>) => {
+    const body = Effect.gen(function* () {
       const ids = new Set(Arr.map(runs, (run) => run.id));
       for (const id of tracked.keys()) {
         if (!ids.has(id)) {
@@ -919,6 +1248,8 @@ const make = Effect.gen(function* () {
       }
       yield* refreshing.pass(yield* jobsFor(runs, "due"));
     });
+    return held?.batch === undefined ? body : held.batch(sql, body);
+  };
   const schedule = (run: RunFacts) =>
     jobsFor([run], "always").pipe(Effect.flatMap(refreshing.schedule));
   const search = Effect.fn("Artefacts.search")(function* (asked: ArtefactSearch) {
@@ -1055,9 +1386,7 @@ const make = Effect.gen(function* () {
             }
             return { item: yield* decode(receipt.data), fresh: false };
           }
-          const item = Option.getOrUndefined(
-            Arr.findFirst(yield* list(run), (one) => one.id === id),
-          );
+          const item = yield* getOne(run, id);
           if (item === undefined) {
             return yield* refused("No such artefact");
           }
@@ -1097,15 +1426,27 @@ const make = Effect.gen(function* () {
     prepareReports: (run: RunFacts) => reconciling(run.id).withPermit(narratives.reconcile(run, 8)),
     list,
     cached,
+    changed: (runs: ReadonlyArray<string>) => catalogueWrites.stream(runs, Effect.void),
     schedule,
+    scheduleDiscovery: (runs: ReadonlyArray<RunFacts>) =>
+      Effect.suspend(() =>
+        refreshing.drain(Arr.map(runs, (run) => discoveryJob(run, listingsOf(run.id)))),
+      ),
     pass,
+    follow,
+    discovery,
     search,
     reconcile: (run: RunFacts) =>
       reconciling(run.id)
         .withPermit(reconcile(run))
         .pipe(
           Effect.timeoutOption("5 seconds"),
-          Effect.flatMap(Option.match({ onNone: () => cached(run), onSome: Effect.succeed })),
+          Effect.flatMap(
+            Option.match({
+              onNone: () => cached(run),
+              onSome: ({ items }) => Effect.succeed({ items }),
+            }),
+          ),
         ),
     read,
     seen: (...args: Parameters<typeof seen>) => reconciling(args[0]).withPermit(seen(...args)),

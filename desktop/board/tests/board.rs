@@ -1936,13 +1936,15 @@ fn a_cards_title_opens_its_record_with_one_press() {
 #[test]
 fn cards_take_the_columns_the_boards_width_fits_at_once_never_springing_into_them() {
     let harness = Harness::new();
-    let mut runtime = runtime_of(
+    let mut beside_the_chat = app(
         &harness,
         vec![snapshot(
             &pc(),
             vec![task("t1", "Busy", "active", json!({}))],
         )],
     );
+    beside_the_chat.nav.chat.set_open(true);
+    let mut runtime = runtime(beside_the_chat);
     let (board, _) = runtime.presented("board-body").expect("the board");
     runtime.frame(0.016);
     let (card, _) = runtime.presented("card-t1").expect("the card");
@@ -2388,17 +2390,17 @@ fn selecting_a_project_scopes_the_board_and_its_following_comes_back_with_it() {
     press(&mut runtime, "following");
     assert_eq!(cards_in(&runtime, "working"), ["Refunds"]);
     press(&mut runtime, "open-chat");
-    assert!(!runtime.state.nav.chat.is_open());
+    assert!(runtime.state.nav.chat.is_open());
     press(&mut runtime, "nav-board");
     assert_eq!(cards_in(&runtime, "working").len(), 3);
     assert!(
-        runtime.state.nav.chat.is_open(),
+        !runtime.state.nav.chat.is_open(),
         "the Flock keeps its own chat layout"
     );
     press(&mut runtime, "project-inst-pc-project-payments");
     assert_eq!(cards_in(&runtime, "working"), ["Refunds"]);
     assert!(
-        !runtime.state.nav.chat.is_open(),
+        runtime.state.nav.chat.is_open(),
         "the Project's chat layout comes back"
     );
 }

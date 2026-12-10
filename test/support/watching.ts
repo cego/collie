@@ -333,11 +333,10 @@ export const watching = (
       );
     });
   const doorHandlers = doorHandlersWith();
-  const doorWith = (toasted?: PubSub.PubSub<Toasted>) =>
+  const doorOver = (handlers: Effect.Success<typeof doorHandlers>) =>
     Effect.gen(function* () {
       let answered: (response: RpcMessage.FromServer<DoorRpcs>) => Effect.Effect<void> = () =>
         Effect.void;
-      const handlers = yield* doorHandlersWith(toasted);
       const served = yield* RpcServer.makeNoSerialization(FrontDoorRpcs, {
         onFromServer: (response) => answered(response),
       }).pipe(Effect.provideContext(handlers));
@@ -348,7 +347,7 @@ export const watching = (
       answered = client.write;
       return client.client;
     });
-  const door = doorWith();
+  const door = Effect.flatMap(doorHandlers, doorOver);
 
   const recovering = Effect.gen(function* () {
     const registry = yield* Registry;
@@ -417,8 +416,9 @@ export const watching = (
     mergeWatchedWith,
     reviewRound,
     door,
-    doorWith,
+    doorOver,
     doorHandlers,
+    doorHandlersWith,
     recovering,
     started,
     status,

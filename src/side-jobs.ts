@@ -29,7 +29,7 @@ import { readSeen } from "./seen";
 import { settled } from "./runs";
 import type { RunFacts } from "./runs";
 import { herdDir, machineHerd } from "./steering";
-import { listTasks } from "./task";
+import { listLiveTasks } from "./task";
 import { nowIso } from "./time";
 import { sweepJoining } from "./cleanup";
 import type { Sweeper } from "./cleanup";
@@ -131,7 +131,7 @@ const news = Effect.fn("SideJobs.news")(function* (
     return;
   }
   // WARNING: unread Tasks would put every Run in the host's own Herd and retire the rest's News.
-  const herdOfTask = new Map(Arr.map(yield* listTasks, (task) => [task.id, task.herd ?? null]));
+  const herdOfTask = new Map(Arr.map(yield* listLiveTasks, (task) => [task.id, task.herd ?? null]));
   const own = yield* machineHerd(env).pipe(Effect.orElseSucceed(() => null));
   for (const { herd } of sessions) {
     if (herd === null) {

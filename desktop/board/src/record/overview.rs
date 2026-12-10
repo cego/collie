@@ -16,7 +16,7 @@ use collie_desktop_protocol::generated::{
     ActPayloadAction, Activity, Artefact, ArtefactCollection, ArtefactsPayload, ChangeRun,
     LinearProgressItemState, Post, Relation, Scope as ChatScope, ScopeKind, Task,
     TaskChangesSuccess, TaskContextSuccess, TaskPost, TaskPostTag, TaskReview, TaskRun,
-    TaskRunsSuccess,
+    TaskRunEvidence, TaskRunEvidencePayload, TaskRunsSuccess,
 };
 use rune::edit::TextEdit;
 use rune::{El, Key, KeyEvent, Tx, col, row, text};
@@ -194,11 +194,19 @@ impl App {
         );
     }
 
-    /// Reads the Task's Runs and the evidence each holds from its host, once per opening.
+    /// Reads the Task's Runs once per opening and follows evidence for the pages shown.
     pub(super) fn read_task_runs(&mut self) {
-        let Some(record) = self.overview_of().filter(|r| r.runs.is_none()) else {
+        let Some(record) = self.overview_of() else {
             return;
         };
+        if let Some(read) = &record.runs {
+            if let Ok(Some(page)) = read
+                && record.evidence_follows.is_empty()
+            {
+                self.follow_run_evidence(page.runs.iter().map(|one| one.run.clone()).collect());
+            }
+            return;
+        }
         let (Some(core), Some(task)) = (self.core.clone(), record.task.clone()) else {
             return;
         };
@@ -207,8 +215,14 @@ impl App {
             "taskRuns",
             json!({"installation": record.installation, "task": task}),
             move |app: &mut App, read: Result<Option<TaskRunsSuccess>, CallError>| {
-                if let Some(record) = app.record.open.as_mut().filter(|r| r.serial == serial) {
+                if let Some(record) = app
+                    .record
+                    .open
+                    .as_mut()
+                    .filter(|r| r.serial == serial && r.runs.is_none())
+                {
                     record.runs = Some(read.map_err(|failed| failed.0));
+                    app.read_task_runs();
                 }
             },
         );
@@ -290,6 +304,7 @@ impl App {
     /// Reads the Task's Runs again, and nothing else the Overview shows.
     pub fn retry_task_runs(&mut self) {
         if let Some(record) = &mut self.record.open {
+            record.stop_evidence();
             record.runs = None;
         }
         self.read_task_runs();
@@ -309,23 +324,63 @@ impl App {
             return;
         };
         let serial = record.serial;
+        let before = last.run.clone();
         core.request(
             "taskRuns",
-            json!({"installation": record.installation, "task": task, "before": last.run}),
+            json!({"installation": record.installation, "task": task, "before": before}),
             move |app: &mut App, read: Result<Option<TaskRunsSuccess>, CallError>| {
                 let Some(record) = app.record.open.as_mut().filter(|r| r.serial == serial) else {
                     return;
                 };
                 match (read, &mut record.runs) {
-                    (Ok(Some(more)), Some(Ok(Some(shown)))) => {
+                    (Ok(Some(more)), Some(Ok(Some(shown))))
+                        if shown.runs.last().is_some_and(|one| one.run == before) =>
+                    {
+                        let runs = more.runs.iter().map(|one| one.run.clone()).collect();
                         shown.runs.extend(more.runs);
                         shown.older = more.older;
+                        app.follow_run_evidence(runs);
                     }
                     (Ok(_), _) => {}
                     (Err(failed), _) => app.warn(failed.0),
                 }
             },
         );
+    }
+
+    fn follow_run_evidence(&mut self, runs: Vec<String>) {
+        let (Some(core), Some(record)) = (self.core.clone(), self.record.open.as_mut()) else {
+            return;
+        };
+        let serial = record.serial;
+        for page in runs.chunks(100) {
+            let stop = core.stream(
+                "taskRunEvidence",
+                TaskRunEvidencePayload {
+                    installation: record.installation.clone(),
+                    runs: page.to_vec(),
+                },
+                move |app: &mut App, read: Result<Vec<TaskRunEvidence>, CallError>| {
+                    let (Ok(updates), Some(Ok(Some(shown)))) = (
+                        read,
+                        app.record
+                            .open
+                            .as_mut()
+                            .filter(|r| r.serial == serial)
+                            .and_then(|r| r.runs.as_mut()),
+                    ) else {
+                        return;
+                    };
+                    for update in updates {
+                        if let Some(one) = shown.runs.iter_mut().find(|one| one.run == update.run) {
+                            one.evidence = update.evidence;
+                            one.unavailable = None;
+                        }
+                    }
+                },
+            );
+            record.evidence_follows.push(stop);
+        }
     }
 
     /// Reads one Run's evidence again from its own host, leaving the other Runs as read.

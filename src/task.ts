@@ -7,7 +7,8 @@ import { Context, DateTime, Effect, Layer, Schema, Semaphore, flow, Result } fro
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Reactivity from "effect/reactivity/Reactivity";
 import * as SqlClient from "effect/sql/SqlClient";
-import { TaskWrites } from "./store-writes";
+import { ARCHIVE } from "./archive";
+import { HeldRecords, TaskWrites, dataVersion } from "./store-writes";
 import type { ProjectRef } from "./project";
 import { ProjectRef as ProjectRefSchema } from "./project";
 import { nowIso } from "./time";
@@ -57,6 +58,7 @@ export type TaskChoice =
 export interface TasksApi {
   readonly get: (id: string) => Effect.Effect<TaskRecord | null>;
   readonly list: Effect.Effect<ReadonlyArray<TaskRecord>>;
+  readonly listLive: Effect.Effect<ReadonlyArray<TaskRecord>>;
   readonly ofWorkspace: (workspace: string) => Effect.Effect<TaskRecord | null>;
   readonly put: (task: TaskRecord) => Effect.Effect<TaskRecord>;
   readonly remove: (id: string) => Effect.Effect<void>;
@@ -113,43 +115,105 @@ export const tasksLayer = Layer.effect(Tasks)(
     const sql = yield* SqlClient.SqlClient;
     const reactivity = yield* Reactivity.Reactivity;
     const told = Option.getOrUndefined(yield* Effect.serviceOption(TaskWrites));
+    const held = Option.getOrUndefined(yield* Effect.serviceOption(HeldRecords));
     const locks = new Map<string, Semaphore.Semaphore>();
     const lockOf = (id: string) => {
       const lock = locks.get(id) ?? Semaphore.makeUnsafe(1);
       locks.set(id, lock);
       return lock;
     };
+    let localWrites = 0;
+    let archiveMoves = 0;
+    yield* Effect.acquireRelease(
+      Effect.sync(() =>
+        reactivity.registerUnsafe(ARCHIVE, () => {
+          archiveMoves += 1;
+        }),
+      ),
+      (off) => Effect.sync(off),
+    );
+    let liveCache:
+      | {
+          readonly version: number;
+          readonly writes: number;
+          readonly archives: number;
+          readonly tasks: ReadonlyArray<TaskRecord>;
+        }
+      | undefined;
+    const versionNow =
+      held?.versionOf !== undefined
+        ? held.versionOf(sql)
+        : dataVersion(sql, held?.published).pipe(Effect.orDie);
+    const readLive = sql<TaskRow>`
+      SELECT record, archived_at
+      FROM collie_tasks
+      WHERE archived_at IS NULL
+      ORDER BY created_at DESC
+    `.pipe(Effect.map(decoded), Effect.orDie);
+    const listLive = Effect.gen(function* () {
+      const version = yield* versionNow;
+      if (
+        liveCache !== undefined &&
+        liveCache.version === version &&
+        liveCache.writes === localWrites &&
+        liveCache.archives === archiveMoves
+      ) {
+        return liveCache.tasks;
+      }
+      const writesAt = localWrites;
+      const archivesAt = archiveMoves;
+      const tasks = yield* readLive;
+      if (localWrites === writesAt && archiveMoves === archivesAt) {
+        liveCache = { version, writes: writesAt, archives: archivesAt, tasks };
+      }
+      return tasks;
+    });
     const changed = (id: string) =>
       Effect.andThen(
-        Effect.sync(() => told?.([id])),
+        Effect.sync(() => {
+          localWrites += 1;
+          told?.([id]);
+        }),
         reactivity.invalidate([TASKS]),
       );
     return {
       get: (id) =>
         sql<TaskRow>`
-          SELECT record, archived_at FROM collie_tasks LEFT JOIN collie_archive ON task = id
+          SELECT record, collie_archive.archived_at FROM collie_tasks LEFT JOIN collie_archive ON task = id
           WHERE id = ${id}
         `.pipe(
           Effect.map((rows) => decoded(rows)[0] ?? null),
           Effect.orDie,
         ),
       list: sql<TaskRow>`
-        SELECT record, archived_at FROM collie_tasks LEFT JOIN collie_archive ON task = id
+        SELECT record, collie_archive.archived_at FROM collie_tasks LEFT JOIN collie_archive ON task = id
         ORDER BY created_at DESC
       `.pipe(Effect.map(decoded), Effect.orDie),
+      listLive,
       ofWorkspace: (workspace) =>
         sql<TaskRow>`
-          SELECT record, archived_at FROM collie_tasks LEFT JOIN collie_archive ON task = id
+          SELECT record, collie_archive.archived_at FROM collie_tasks LEFT JOIN collie_archive ON task = id
           WHERE workspace = ${workspace} ORDER BY created_at DESC
         `.pipe(
           Effect.map((rows) => decoded(rows)[0] ?? null),
           Effect.orDie,
         ),
-      put: (task) =>
-        sql`
-          INSERT INTO collie_tasks (id, record) VALUES (${task.id}, ${encodeTask(recordOf(task))})
-          ON CONFLICT (id) DO UPDATE SET record = excluded.record
-        `.pipe(Effect.andThen(changed(task.id)), Effect.as(task), Effect.orDie),
+      put: (task) => {
+        const status = task.queued_at !== undefined ? "queued" : "active";
+        return sql`
+          INSERT INTO collie_tasks (id, record, workspace, created_at, project_installation, project_id, status, archived_at)
+          VALUES (
+            ${task.id}, ${encodeTask(recordOf(task))}, ${task.workspace}, ${task.created_at},
+            ${task.project?.installation ?? null}, ${task.project?.id ?? null}, ${status},
+            (SELECT archived_at FROM collie_archive WHERE task = ${task.id})
+          )
+          ON CONFLICT (id) DO UPDATE SET
+            record = excluded.record, workspace = excluded.workspace,
+            created_at = excluded.created_at,
+            project_installation = excluded.project_installation,
+            project_id = excluded.project_id, status = excluded.status
+        `.pipe(Effect.andThen(changed(task.id)), Effect.as(task), Effect.orDie);
+      },
       remove: (id) =>
         sql
           .withTransaction(
@@ -176,8 +240,8 @@ export const tasksLayer = Layer.effect(Tasks)(
               : sql`(archive.archived_at, archive.task) < (${after.at}, ${after.task})`,
             project === undefined
               ? sql`1`
-              : sql`json_extract(tasks.record, '$.project.installation') = ${project.installation}
-                  AND json_extract(tasks.record, '$.project.id') = ${project.id}`,
+              : sql`tasks.project_installation = ${project.installation}
+                  AND tasks.project_id = ${project.id}`,
           ])}
           ORDER BY archive.archived_at DESC, archive.task DESC LIMIT ${limit}
         `.pipe(Effect.orDie),
@@ -191,6 +255,8 @@ export const tasksLayer = Layer.effect(Tasks)(
 export const readTask = (id: string) => Tasks.use((tasks) => tasks.get(id));
 
 export const listTasks = Tasks.use((tasks) => tasks.list);
+
+export const listLiveTasks = Tasks.use((tasks) => tasks.listLive);
 
 export const isOpen = (task: TaskRecord) =>
   task.workspace === null && task.archived_at === undefined;
