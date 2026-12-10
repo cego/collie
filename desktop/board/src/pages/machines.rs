@@ -10,8 +10,8 @@ use super::onboard;
 use crate::status::Status;
 use crate::{App, Shown};
 use collie_desktop_protocol::generated::{
-    AddMachinePayload, AddMachineSuccess, CredentialsSuccess, FlockItem, LostState, News, RunStep,
-    SyncNowSuccess,
+    AddMachinePayload, CredentialsSuccess, FlockItem, LostState, News, RunStep,
+    Status as StepStatus, SyncNowSuccess,
 };
 use rune::{El, TextEdit, col, el, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Dialog, Field, Kit, TextInput};
@@ -30,8 +30,8 @@ pub struct Adding {
     pub hosts: Option<Vec<String>>,
     /// The fields behind the summary are open.
     pub changing: bool,
-    /// The connection test that stopped short, step by step.
-    pub tested: Vec<RunStep>,
+    /// The onboarding job testing the connection; it carries on as the onboarding once both tests pass.
+    pub job: Option<String>,
 }
 
 impl Adding {
@@ -90,6 +90,41 @@ impl Machines {
             }
         }
         self.flock.apply(item);
+        self.follow_test();
+    }
+
+    fn follow_test(&mut self) {
+        let Some(adding) = self.adding.as_mut() else {
+            return;
+        };
+        let Some(run) = adding
+            .job
+            .as_deref()
+            .and_then(|job| self.flock.job(job))
+            .map(|one| &one.run)
+        else {
+            return;
+        };
+        let passed = ["reach", "platform"].iter().all(|step| {
+            run.steps
+                .iter()
+                .any(|one| one.step == *step && one.status == StepStatus::Done)
+        });
+        if passed {
+            self.job = adding.job.take();
+            self.adding = None;
+        } else if run.ready == Some(false) {
+            adding.busy = false;
+        }
+    }
+
+    /// The connection test as it stands, step by step.
+    fn tested(&self) -> &[RunStep] {
+        self.adding
+            .as_ref()
+            .and_then(|adding| adding.job.as_deref())
+            .and_then(|job| self.flock.job(job))
+            .map_or(&[], |one| &one.run.steps)
     }
 
     /// The sidebar has opened this page.
@@ -208,20 +243,16 @@ impl App {
         let Some(core) = &self.core else { return };
         adding.busy = true;
         adding.refused = None;
-        adding.tested.clear();
+        adding.job = None;
         core.request(
             "addMachine",
             payload,
-            |app: &mut App, added: Result<AddMachineSuccess, _>| {
+            |app: &mut App, added: Result<String, _>| {
                 let machines = &mut app.pages.machines;
                 match (added, machines.adding.as_mut()) {
-                    (Ok(AddMachineSuccess { job: Some(job), .. }), _) => {
-                        machines.adding = None;
-                        machines.job = Some(job);
-                    }
-                    (Ok(AddMachineSuccess { job: None, steps }), Some(adding)) => {
-                        adding.busy = false;
-                        adding.tested = steps;
+                    (Ok(job), Some(adding)) => {
+                        adding.job = Some(job);
+                        machines.follow_test();
                     }
                     (Ok(_), None) => {}
                     (Err(why), Some(adding)) => {
@@ -502,15 +533,18 @@ fn add_dialog(app: &App, k: &Kit, layer: &mut Vec<El>) {
         .color(k.c.text_strong)
         .wrap()
         .w_full();
-    let progress = if adding.busy {
-        muted(k, "Testing the connection…").key("add-testing")
-    } else if adding.tested.is_empty() {
+    let tested = app.pages.machines.tested();
+    let progress = if tested.is_empty() {
         muted(
             k,
-            "Desktop tests the connection first, then onboards it. If a test fails it stops there and changes nothing.",
+            if adding.busy {
+                "Testing the connection…"
+            } else {
+                "Desktop tests the connection first, then onboards it. If a test fails it stops there and changes nothing."
+            },
         )
     } else {
-        onboard::steps(k, "add-tested", "", &adding.tested, false, None)
+        onboard::steps(k, "add-tested", "", tested, false, None)
     };
     let body = col()
         .key("add-form")

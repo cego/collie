@@ -804,11 +804,17 @@ fn sync_now_remove_and_onboard_ask_the_core_for_that_machine_and_say_what_came_o
     );
 }
 
-fn tested_then(job: &str) -> Value {
-    json!({ "steps": [
-        { "step": "reach", "title": "Reach it over SSH", "status": "done" },
-        { "step": "platform", "title": "Recognise its platform", "status": "done", "detail": "linux-x64" },
-    ], "job": job })
+fn tested(job: &str, more: Value) -> FlockItem {
+    let mut steps = vec![
+        json!({ "step": "reach", "title": "Reach it over SSH", "status": "done" }),
+        json!({ "step": "platform", "title": "Recognise its platform", "status": "done", "detail": "linux-x64" }),
+    ];
+    steps.extend(more.as_array().cloned().unwrap_or_default());
+    let machine = json!({ "profile": "vm-new", "name": "vm-new", "target": "mk@vm-new" });
+    item(
+        json!({ "_tag": "Onboarding", "job": job, "machine": machine, "run": {
+        "steps": steps, "ready": null, "reason": null, "at": 1 } }),
+    )
 }
 
 #[test]
@@ -826,17 +832,18 @@ fn add_machine_sends_what_was_typed_trimmed_then_shows_its_onboarding() {
         harness.fake.asked_of("addMachine"),
         [json!({ "target": "mk@vm-new", "label": "vm-new" })]
     );
-    harness.fake.answer("addMachine", Ok(tested_then("job-1")));
+    harness.fake.answer("addMachine", Ok(json!("job-1")));
     settle(&harness, &mut runtime);
     runtime.frame_at(at);
-    assert!(said(&runtime, "Starting…"));
-    let machine = json!({ "profile": "p-new", "name": "vm-new", "target": "mk@vm-new" });
-    let onboarding = item(
-        json!({ "_tag": "Onboarding", "job": "job-1", "machine": machine, "run": {
-        "steps": [{ "step": "runner", "title": "Collie's runner, signed", "status": "running" }],
-        "ready": null, "reason": null, "at": 1 } }),
+    assert!(said(&runtime, "Testing the connection…"));
+    runtime.state.pages.machines.heard(&tested(
+        "job-1",
+        json!([{ "step": "runner", "title": "Collie's runner, signed", "status": "running" }]),
+    ));
+    assert!(
+        runtime.state.pages.machines.adding.is_none(),
+        "both tests passed, so its onboarding takes over"
     );
-    runtime.state.pages.machines.heard(&onboarding);
     runtime.invalidate();
     runtime.frame_at(at);
     assert!(said(&runtime, "Onboarding vm-new"));
@@ -869,14 +876,36 @@ fn add_machine_offers_a_host_from_ssh_config_and_stops_where_its_test_fails() {
         harness.fake.asked_of("addMachine"),
         [json!({ "target": "vm-new", "label": "vm-new" })]
     );
-    harness.fake.answer(
-        "addMachine",
-        Ok(
-            json!({ "steps": [{ "step": "reach", "title": "Reach it over SSH", "status": "failed",
-            "detail": "ssh: connect to host vm-new port 22: Connection refused" }], "job": null }),
-        ),
-    );
+    harness.fake.answer("addMachine", Ok(json!("job-1")));
     settle(&harness, &mut runtime);
+    let machine = json!({ "profile": "vm-new", "name": "vm-new", "target": "vm-new" });
+    let reach = |status: &str, detail: &str, ready: Value| {
+        item(
+            json!({ "_tag": "Onboarding", "job": "job-1", "machine": machine, "run": {
+            "steps": [{ "step": "reach", "title": "Reach it over SSH", "status": status, "detail": detail }],
+            "ready": ready, "reason": null, "at": 1 } }),
+        )
+    };
+    runtime.state.pages.machines.heard(&reach(
+        "needs_human",
+        "Waiting for SSO login: approve vm-new at https://sso.example/x",
+        Value::Null,
+    ));
+    runtime.invalidate();
+    runtime.frame_at(at);
+    assert!(
+        said(
+            &runtime,
+            "Waiting for SSO login: approve vm-new at https://sso.example/x"
+        ),
+        "an SSO wait is said while the test waits on it"
+    );
+    assert!(said(&runtime, "Testing…"));
+    runtime.state.pages.machines.heard(&reach(
+        "failed",
+        "ssh: connect to host vm-new port 22: Connection refused",
+        json!(false),
+    ));
     runtime.invalidate();
     runtime.frame_at(at);
     assert!(said(&runtime, "Reach it over SSH: failed"));
@@ -925,8 +954,13 @@ fn add_machine_keeps_its_dialog_until_the_core_takes_it_and_says_why_it_refused(
     assert_eq!(refused.role, "alert");
     assert!(said(&runtime, "herdr refused: vm-new is already saved"));
     tap(&mut runtime, "add-submit", &mut at);
-    harness.fake.answer("addMachine", Ok(tested_then("job-3")));
+    harness.fake.answer("addMachine", Ok(json!("job-3")));
     settle(&harness, &mut runtime);
+    runtime
+        .state
+        .pages
+        .machines
+        .heard(&tested("job-3", json!([])));
     assert!(
         runtime.state.pages.machines.adding.is_none(),
         "taken, it closes"

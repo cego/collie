@@ -3609,12 +3609,6 @@ pub struct AddMachinePayload {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct AddMachineSuccess {
-    pub steps: Vec<RunStep>,
-    pub job: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct FlockSettingsSuccess {
     pub settings: std::collections::BTreeMap<String, Setting>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

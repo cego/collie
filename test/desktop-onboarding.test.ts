@@ -15,13 +15,13 @@ import {
   Stream,
   SubscriptionRef,
 } from "effect";
-import type { Scope } from "effect";
+import type { Duration, Scope } from "effect";
 import type { BoardMessage, BoardSnapshot } from "../src/board-model";
 import { signRelease } from "../src/signing";
 import { flockStream, localRoute } from "../desktop/src/bun/machine";
 import type { ShellRoute } from "../desktop/src/bun/machine";
 import {
-  addedOnceReached,
+  addedOnceTested,
   doctorOn,
   onboardThrough,
   platformOf,
@@ -776,37 +776,113 @@ test("Add Machine suggests the SSH config's hosts that name one computer and are
     }),
   ));
 
+const standIn = (dir: string, name: string, body: string) =>
+  Effect.flatMap(FileSystem.FileSystem, (fs) =>
+    fs
+      .writeFileString(`${dir}/${name}`, `#!/bin/sh\n${body}\n`)
+      .pipe(Effect.andThen(fs.chmod(`${dir}/${name}`, 0o755)), Effect.as(`${dir}/${name}`)),
+  );
+
+const testing = (collieSays: string, within: Duration.Input = "10 seconds") =>
+  Effect.gen(function* () {
+    const dir = yield* scratch;
+    const collie = yield* standIn(dir, "collie", pipe_(collieSays, Str.replaceAll("$DIR", dir)));
+    const ssh = yield* standIn(dir, "ssh", "echo 'Linux x86_64'");
+    const told: Array<OnboardRun> = [];
+    const added: Array<OnboardRun> = [];
+    const tested = yield* addedOnceTested(
+      { collie: [collie], label: "vm-new", target: "mk@vm-new", ssh, within },
+      (run) =>
+        Effect.sync(() => {
+          told.push(run);
+          if (Arr.some(run.steps, ({ status }) => status === "needs_human")) {
+            void Bun.write(`${dir}/approved`, "");
+          }
+        }),
+      (run) => Effect.sync(() => void added.push(run)),
+    );
+    return { tested, told, added };
+  });
+
 test("a Machine ssh cannot reach is said at that step, and nothing is added or routed", () =>
   run(
     Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem;
-      const dir = yield* scratch;
-      const ssh = `${dir}/ssh`;
-      yield* fs.writeFileString(
-        ssh,
-        "#!/bin/sh\necho 'ssh: connect to host vm-new port 22: Connection refused' >&2\nexit 255\n",
+      const { tested, added } = yield* testing(
+        `echo '{"ok":false,"error":{"message":"ssh: connect to host vm-new port 22: Connection refused"}}'\nexit 1`,
       );
-      yield* fs.chmod(ssh, 0o755);
-      const added: Array<string> = [];
-      const tested = yield* addedOnceReached(
-        "mk@vm-new",
-        Effect.sync(() => {
-          added.push("mk@vm-new");
-          return "job-1";
-        }),
-        ssh,
+      expect(tested.steps).toEqual([
+        {
+          step: "reach",
+          title: "Reach it over SSH",
+          status: "failed",
+          detail: "ssh: connect to host vm-new port 22: Connection refused",
+        },
+      ]);
+      expect(tested.ready).toBe(false);
+      expect(added).toEqual([]);
+    }),
+  ));
+
+test("the reach test waits on an SSO login and says so, then adds the Machine over its shared connection", () =>
+  run(
+    Effect.gen(function* () {
+      const { tested, told, added } = yield* testing(
+        `echo 'Waiting for SSO login: approve vm-new at https://sso.example/x' >&2
+while [ ! -e "$DIR/approved" ]; do sleep 0.05; done
+echo '{"ok":true,"data":{"path":"$DIR/socket"}}'`,
       );
-      expect(tested).toEqual({
-        steps: [
-          {
-            step: "reach",
-            title: "Reach it over SSH",
-            status: "failed",
-            detail: "ssh: connect to host vm-new port 22: Connection refused",
-          },
-        ],
-        job: null,
-      });
+      expect(
+        Arr.some(told, ({ steps }) =>
+          Arr.some(
+            steps,
+            ({ step, status, detail }) =>
+              step === "reach" &&
+              status === "needs_human" &&
+              detail === "Waiting for SSO login: approve vm-new at https://sso.example/x",
+          ),
+        ),
+      ).toBe(true);
+      expect(
+        Arr.map(tested.steps, ({ step, status, detail }) => ({ step, status, detail })),
+      ).toEqual([
+        { step: "reach", status: "done", detail: "its shared SSH connection is open" },
+        { step: "platform", status: "done", detail: "linux-x64" },
+      ]);
+      expect(added).toEqual([tested]);
+    }),
+  ));
+
+test("a Machine behind an expired kssh key asks for a kssh login instead of failing", () =>
+  run(
+    Effect.gen(function* () {
+      const { tested, added } = yield* testing(
+        `echo '{"ok":false,"error":{"message":"kssh: no valid key; run '"'"'kssh login'"'"' first"}}'\nexit 1`,
+      );
+      expect(tested.steps).toEqual([
+        {
+          step: "reach",
+          title: "Reach it over SSH",
+          status: "needs_human",
+          detail: "Log in to reach vm-new: kssh: no valid key; run 'kssh login' first",
+          command: "kssh login",
+        },
+      ]);
+      expect(added).toEqual([]);
+    }),
+  ));
+
+test("a reach test that hears nothing is stopped at its bound", () =>
+  run(
+    Effect.gen(function* () {
+      const { tested, added } = yield* testing("exec sleep 30", "300 millis");
+      expect(tested.steps).toEqual([
+        {
+          step: "reach",
+          title: "Reach it over SSH",
+          status: "failed",
+          detail: "ssh did not answer within 300ms",
+        },
+      ]);
       expect(added).toEqual([]);
     }),
   ));

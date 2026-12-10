@@ -161,7 +161,7 @@ import { ksshLogin } from "./kssh";
 import { flockInSyncSaid, inSync } from "../shared/in-sync";
 import { inTerminal, launched, openTerminal } from "./terminal";
 import {
-  addedOnceReached,
+  addedOnceTested,
   addToCore,
   doctorOn,
   NOT_STARTED,
@@ -749,13 +749,13 @@ const main = Effect.gen(function* () {
       Effect.tap(recorded(job, machine.profile)),
     );
   };
-  const addToCoreAs = (job: string, target: string, label: string) =>
+  const addToCoreAs = (job: string, target: string, label: string, tested: OnboardRun) =>
     Effect.gen(function* () {
       // WARNING: adding a Machine removed earlier in this run is asking for it back.
       dropped.delete(label);
       const route = yield* open({ id: label, label, target, session: "default", enabled: true });
       yield* PubSub.publish(news, { _tag: "Routed", machine: route.machine });
-      yield* Fiber.join(yield* onboardAs(job, route, NOT_STARTED, [], undefined, target));
+      yield* Fiber.join(yield* onboardAs(job, route, tested, [], undefined, target));
     });
 
   const everyRoute = () => Arr.map([...routes.values()], ({ route }) => route);
@@ -1223,17 +1223,13 @@ const main = Effect.gen(function* () {
         if (Arr.some([target, label], (one) => Str.trim(one) === "")) {
           return yield* new ActionFailed({ reason: "a Machine needs an SSH target and a label" });
         }
-        return yield* addedOnceReached(
-          Str.trim(target),
-          Effect.gen(function* () {
-            const job = yield* uuid;
-            yield* addToCoreAs(job, Str.trim(target), Str.trim(label)).pipe(
-              Effect.provide(BunServices.layer),
-              Effect.forkIn(scope),
-            );
-            return job;
-          }),
-        );
+        const [to, as] = [Str.trim(target), Str.trim(label)];
+        const job = yield* uuid;
+        const machine: KnownMachine = { profile: as, name: as, target: to, route: "ssh" };
+        yield* addedOnceTested({ collie, label: as, target: to }, tell(job, machine), (tested) =>
+          addToCoreAs(job, to, as, tested),
+        ).pipe(Effect.provide(BunServices.layer), Effect.forkIn(scope));
+        return job;
       }),
     sshHosts: () =>
       sshHosts(

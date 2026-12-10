@@ -516,7 +516,7 @@ export const DesktopRpcs = RpcGroup.make(
   Rpc.make("sshHosts", { success: Schema.Array(Schema.String) }),
   Rpc.make("addMachine", {
     payload: { target: Schema.String, label: Schema.String },
-    success: Schema.Struct({ steps: Schema.Array(OnboardStep), job: Schema.NullOr(Schema.String) }),
+    success: Schema.String,
     error: ActionFailed,
   }),
   // WARNING: asking syncs every connected Machine, so an edit made on one since it connected is picked up.
