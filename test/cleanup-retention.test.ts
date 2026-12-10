@@ -1,10 +1,12 @@
-import { recordLaunch } from "../src/launches";
+import { Launches, recordLaunch } from "../src/launches";
 import * as Arr from "effect/Array";
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { Clock, Effect, FileSystem } from "effect";
+import { TestClock } from "effect/testing";
 import { CardRows } from "../src/card-rows";
 import type { Archived } from "../src/card-rows";
-import { retentionSweeper, sweep } from "../src/cleanup";
+import { keptVerdicts, retentionSweeper, sweep } from "../src/cleanup";
+import type { KeptVerdicts } from "../src/cleanup";
 import { Herdr } from "../src/herdr";
 import type { RunFacts } from "../src/runs";
 import { readTask, writeTask } from "../src/task";
@@ -58,9 +60,11 @@ const forgotten: Array<Array<string>> = [];
 const sweeper = (
   archived: ReadonlyMap<string, Archived>,
   runs: ReadonlyArray<RunFacts> = [runFacts({ id: "r1", task: "task-1", state: "succeeded" })],
+  kept?: KeptVerdicts,
 ) =>
   retentionSweeper({
     stateDir: rig.stateDir,
+    kept,
     sessions: [new Herdr(rig.pluginEnv())],
     facts: Effect.succeed({ archived, runs }),
     retire: (ids) =>
@@ -80,6 +84,19 @@ const launchOn = (runId: string, terminalId: string) => ({
   workflow: "implement",
   harness: "claude",
   terminalId,
+});
+
+const madeIn = (path: string) => ({
+  path,
+  branch: "wt",
+  created_by_collie: true,
+  created_branch: false,
+  created_on: null,
+  managed_by: "git" as const,
+  workspace_id: null,
+  made_at: 1,
+  root_tab_id: null,
+  root_pane_id: null,
 });
 
 test("a Task archived 366 days ago is forgotten: its rows, then its files", () =>
@@ -180,18 +197,7 @@ test("a Task with a checkout of its own still on disk is kept", () =>
           id: "r1",
           task: "task-1",
           state: "succeeded",
-          worktree: {
-            path: rig.projectDir,
-            branch: "wt",
-            created_by_collie: true,
-            created_branch: false,
-            created_on: null,
-            managed_by: "git",
-            workspace_id: null,
-            made_at: 1,
-            root_tab_id: null,
-            root_pane_id: null,
-          },
+          worktree: madeIn(rig.projectDir),
         }),
       ];
       const judged = yield* sweeper(archived, runs).judge;
@@ -313,4 +319,100 @@ test("a Task the merge watch makes Live between its verdict and its retirement k
       expect(yield* fs.exists(`${rig.stateDir}/runs/r1/x`)).toBe(true);
       expect(yield* readTask("task-1")).not.toBeNull();
     }).pipe(Effect.provide(memoryRecords)),
+  ));
+
+test("a Task kept for its checkout is not judged again while its Runs are unchanged", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const archived = yield* arranged(400);
+      const checkout = `${rig.root}/made`;
+      yield* fs.makeDirectory(checkout, { recursive: true });
+      const run = runFacts({
+        id: "r1",
+        task: "task-1",
+        state: "succeeded",
+        worktree: madeIn(checkout),
+      });
+      const runs = [run];
+      const kept = keptVerdicts();
+      const keep = {
+        remove: [],
+        keep: [
+          { kind: "task", target: "task-1", reason: `a checkout it made is on disk (${checkout})` },
+        ],
+      };
+      const lookups: Array<string> = [];
+      const recording: typeof fs = {
+        ...fs,
+        exists: (path) =>
+          Effect.suspend(() => {
+            lookups.push(path);
+            return fs.exists(path);
+          }),
+      };
+      const judge = sweeper(archived, runs, kept).judge.pipe(
+        Effect.provideService(FileSystem.FileSystem, recording),
+      );
+      expect(yield* judge).toEqual(keep);
+      expect(lookups).toEqual([checkout]);
+      yield* fs.remove(checkout, { recursive: true });
+
+      const before = Arr.filter(yield* rig.cmds(), (cmd) => cmd === "terminal.list").length;
+      expect(yield* judge).toEqual(keep);
+      expect(lookups).toEqual([checkout]);
+      expect(Arr.filter(yield* rig.cmds(), (cmd) => cmd === "terminal.list")).toHaveLength(
+        before + 1,
+      );
+      const moved = [{ ...run, finished: "2026-12-01T00:00:00.000Z" }];
+      expect((yield* sweeper(archived, moved, kept).judge).remove).toEqual([
+        {
+          kind: "task",
+          target: "task-1",
+          bytes: expect.any(Number),
+          reason: "archived 400 days ago",
+        },
+      ]);
+    }),
+  ));
+
+test("a Task whose terminal closed is judged afresh on the next sweep", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const archived = yield* arranged(400);
+      yield* recordLaunch(launchOn("r1", yield* rig.addAgent("impl")));
+      const kept = keptVerdicts();
+      const clock = yield* TestClock.make();
+      yield* clock.setTime(yield* Clock.currentTimeMillis);
+      const launches = yield* Launches;
+      const lookups: Array<ReadonlyArray<string>> = [];
+      const judge = sweeper(archived, undefined, kept).judge.pipe(
+        Effect.provideService(Clock.Clock, clock),
+        Effect.provideService(Launches, {
+          ...launches,
+          of: (runs) =>
+            Effect.suspend(() => {
+              lookups.push(runs);
+              return launches.of(runs);
+            }),
+        }),
+      );
+      const first = yield* judge;
+      expect(first.keep).toEqual([
+        { kind: "task", target: "task-1", reason: "an agent of it is alive" },
+      ]);
+      expect(yield* judge).toEqual(first);
+      expect(lookups).toEqual([["r1"]]);
+      yield* rig.dropAgent("impl");
+
+      expect((yield* judge).remove).toEqual([
+        {
+          kind: "task",
+          target: "task-1",
+          bytes: expect.any(Number),
+          reason: "archived 400 days ago",
+        },
+      ]);
+      expect(lookups).toEqual([["r1"], ["r1"]]);
+    }),
   ));
