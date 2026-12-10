@@ -5,6 +5,8 @@ import {
   Effect,
   FileSystem,
   Layer,
+  Option,
+  Predicate,
   PubSub,
   Result,
   Schema,
@@ -26,7 +28,7 @@ import {
   dataVersion,
   named,
 } from "./store-writes";
-import type { HeldRecordsApi, Moved } from "./store-writes";
+import type { HeldRecordsApi, Moved, RecordTopic } from "./store-writes";
 import { workSourceOf } from "./strategies";
 
 const OWN_DIR = /^(?:runs|agents|evidence)\/([^/]*)/;
@@ -106,7 +108,7 @@ const kept = <A>(
 export interface ModelLink {
   readonly counter: Int32Array;
   readonly epoch: string;
-  readonly touched: (run: string, seq: number, facts: boolean) => void;
+  readonly touched: (run: string, seq: number, facts: boolean, topic?: RecordTopic) => void;
   readonly invalidated: (path: string) => void;
   readonly disabled: () => void;
   // WARNING: the writer's data_version moves only on another connection's commit, so a reader compares it instead of its own.
@@ -130,6 +132,28 @@ export const makeRunModel = Effect.fn("RunModel.make")(function* (
   // WARNING: bumped by every invalidation, so a read it overtook is read again.
   let generation = 0;
   const revisions = new Map<string, number>();
+  const wildcardRevisions = new Map<string, number>();
+  const topicRevisions = new Map<string, Map<RecordTopic, number>>();
+  const topicAt = (run: string, topic: RecordTopic | undefined) => {
+    if (topic === undefined || topic === "all") {
+      return revisions.get(run) ?? 0;
+    }
+    return Math.max(wildcardRevisions.get(run) ?? 0, topicRevisions.get(run)?.get(topic) ?? 0);
+  };
+  const bumpTopic = (run: string, at: number, topic: RecordTopic) => {
+    if (topic === "all") {
+      if (at > (wildcardRevisions.get(run) ?? 0)) {
+        wildcardRevisions.set(run, at);
+      }
+      return;
+    }
+    const perRun = topicRevisions.get(run);
+    if (perRun === undefined) {
+      topicRevisions.set(run, new Map([[topic, at]]));
+    } else if (at > (perRun.get(topic) ?? 0)) {
+      perRun.set(topic, at);
+    }
+  };
   const facts = new Map<string, { readonly text: string; readonly revision: number }>();
   const cards = new Map<
     string,
@@ -155,13 +179,20 @@ export const makeRunModel = Effect.fn("RunModel.make")(function* (
       strays.delete(oldest!);
       if (!holds(oldest!)) {
         revisions.delete(oldest!);
+        wildcardRevisions.delete(oldest!);
+        topicRevisions.delete(oldest!);
         factual.delete(oldest!);
       }
     }
     return steps;
   };
   let moved = { all: true, names: new Set<string>() };
-  const touch = (run: string, facts = false, into: Set<string> = moved.names) => {
+  const touch = (
+    run: string,
+    facts = false,
+    into: Set<string> = moved.names,
+    topic: RecordTopic = "all",
+  ) => {
     into.add(named.run(run));
     const at = next();
     revisions.set(run, at);
@@ -170,15 +201,16 @@ export const makeRunModel = Effect.fn("RunModel.make")(function* (
     }
     if (facts) {
       factual.set(run, at);
+      bumpTopic(run, at, topic);
     }
-    link?.touched(run, at, facts);
+    link?.touched(run, at, facts, topic);
     return at;
   };
   const touchFacts = (run: string) => touch(run, true);
   const changes = yield* PubSub.sliding<void>(1);
-  const wrote = (runs: ReadonlyArray<string>) => {
+  const wrote = (runs: ReadonlyArray<string>, topic: RecordTopic = "all") => {
     for (const run of runs) {
-      touchFacts(run);
+      touch(run, true, moved.names, topic);
     }
     PubSub.publishUnsafe(changes, undefined);
   };
@@ -209,7 +241,7 @@ export const makeRunModel = Effect.fn("RunModel.make")(function* (
       moved.names.add(name);
     }
   };
-  const heard = (run: string, at: number, facts: boolean) => {
+  const heard = (run: string, at: number, facts: boolean, topic: RecordTopic = "all") => {
     moved.names.add(named.run(run));
     if (!holds(run)) {
       stray(run);
@@ -217,8 +249,11 @@ export const makeRunModel = Effect.fn("RunModel.make")(function* (
     if (at > (revisions.get(run) ?? 0)) {
       revisions.set(run, at);
     }
-    if (facts && at > (factual.get(run) ?? 0)) {
-      factual.set(run, at);
+    if (facts) {
+      if (at > (factual.get(run) ?? 0)) {
+        factual.set(run, at);
+      }
+      bumpTopic(run, at, topic);
     }
   };
 
@@ -503,6 +538,8 @@ export const makeRunModel = Effect.fn("RunModel.make")(function* (
   const gone = (runs: ReadonlyArray<string>) => {
     for (const run of runs) {
       revisions.delete(run);
+      wildcardRevisions.delete(run);
+      topicRevisions.delete(run);
       factual.delete(run);
       index(run, undefined);
     }
@@ -518,6 +555,8 @@ export const makeRunModel = Effect.fn("RunModel.make")(function* (
     listed = null;
     order = null;
     revisions.delete(run);
+    wildcardRevisions.delete(run);
+    topicRevisions.delete(run);
     factual.delete(run);
     index(run, undefined);
   };
@@ -720,7 +759,7 @@ export const makeRunModel = Effect.fn("RunModel.make")(function* (
   const batchedVersions = new WeakMap<SqlClient.SqlClient, { depth: number; version: number }>();
   const heldRecords: HeldRecordsApi = {
     keeps: (run) => enabled && holds(run),
-    kept: <A>(sql?: SqlClient.SqlClient) => {
+    kept: <A>(sql?: SqlClient.SqlClient, topic?: RecordTopic | ((key: string) => RecordTopic)) => {
       const byRun = new Map<string, Map<string, { readonly at: number; readonly value: A }>>();
       keptRecords.push(byRun);
       // WARNING: every answer kept through this one drops when the version moves: the writer's published one when linked, else this connection's.
@@ -732,31 +771,45 @@ export const makeRunModel = Effect.fn("RunModel.make")(function* (
           : sql === undefined
             ? Effect.succeed(0)
             : dataVersion(sql, link?.published).pipe(Effect.orDie);
-      return (run: string, key: string, read: Effect.Effect<A>) =>
+      const resolveTopic = (key: string) => (Predicate.isFunction(topic) ? topic(key) : topic);
+      const extend = (
+        run: string,
+        key: string,
+        read: (previous: Option.Option<A>) => Effect.Effect<A>,
+      ) =>
         Effect.suspend(() => {
           if (!heldRecords.keeps(run)) {
-            return read;
+            return read(Option.none());
           }
+          const resolvedTopic = resolveTopic(key);
           const check = (now: number) => {
             if (now !== version) {
               byRun.clear();
               version = now;
             }
-            const at = revisions.get(run) ?? 0;
+            const at = topicAt(run, resolvedTopic);
             const hit = byRun.get(run)?.get(key);
             if (hit?.at === at) {
               return Effect.succeed(hit.value);
             }
+            const wild = wildcardRevisions.get(run) ?? 0;
+            const prev =
+              hit !== undefined &&
+              resolvedTopic !== undefined &&
+              resolvedTopic !== "all" &&
+              wild <= hit.at
+                ? Option.some(hit.value)
+                : Option.none<A>();
             return Effect.scoped(
               Effect.flatMap(readingFrom(run), (since) =>
-                Effect.tap(read, (value) =>
+                Effect.tap(read(prev), (value) =>
                   Effect.sync(() => {
                     if (
                       heldRecords.keeps(run) &&
                       version === now &&
                       cleared <= since &&
                       (fences.get(run) ?? 0) <= since &&
-                      (revisions.get(run) ?? 0) === at
+                      topicAt(run, resolvedTopic) === at
                     ) {
                       byRun.set(run, (byRun.get(run) ?? new Map()).set(key, { at, value }));
                     }
@@ -777,8 +830,49 @@ export const makeRunModel = Effect.fn("RunModel.make")(function* (
           }
           return Effect.flatMap(versionNow, check);
         });
+      const lookup = (run: string, key: string, read: Effect.Effect<A>) =>
+        extend(run, key, () => read);
+      const peek = (run: string, key: string) =>
+        Effect.suspend(() => {
+          if (!heldRecords.keeps(run)) {
+            return Effect.succeed(Option.none<A>());
+          }
+          const resolvedTopic = resolveTopic(key);
+          const check = (now: number) => {
+            if (now !== version) {
+              byRun.clear();
+              version = now;
+            }
+            const at = topicAt(run, resolvedTopic);
+            const hit = byRun.get(run)?.get(key);
+            return Effect.succeed(hit?.at === at ? Option.some(hit.value) : Option.none<A>());
+          };
+          if (writerVersion !== undefined) {
+            return check(writerVersion());
+          }
+          if (sql === undefined) {
+            return check(0);
+          }
+          const active = batchedVersions.get(sql);
+          if (active !== undefined) {
+            return check(active.version);
+          }
+          return Effect.flatMap(versionNow, check);
+        });
+      return Object.assign(lookup, { peek, extend });
     },
     published: (version) => link?.published?.(version),
+    versionOf: (sql) =>
+      Effect.suspend(() => {
+        if (link?.writerVersion !== undefined) {
+          return Effect.succeed(link.writerVersion());
+        }
+        const active = batchedVersions.get(sql);
+        if (active !== undefined) {
+          return Effect.succeed(active.version);
+        }
+        return dataVersion(sql, link?.published).pipe(Effect.orDie);
+      }),
     batch: <A, E, R>(sql: SqlClient.SqlClient, effect: Effect.Effect<A, E, R>) => {
       if (link?.writerVersion !== undefined) {
         return effect;

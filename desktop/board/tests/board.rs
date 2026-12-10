@@ -2221,17 +2221,17 @@ fn selecting_a_project_scopes_the_board_and_its_following_comes_back_with_it() {
     press(&mut runtime, "following");
     assert_eq!(cards_in(&runtime, "building"), ["Refunds"]);
     press(&mut runtime, "open-chat");
-    assert!(!runtime.state.nav.chat.is_open());
+    assert!(runtime.state.nav.chat.is_open());
     press(&mut runtime, "nav-board");
     assert_eq!(cards_in(&runtime, "building").len(), 3);
     assert!(
-        runtime.state.nav.chat.is_open(),
+        !runtime.state.nav.chat.is_open(),
         "the Flock keeps its own chat layout"
     );
     press(&mut runtime, "project-inst-pc-project-payments");
     assert_eq!(cards_in(&runtime, "building"), ["Refunds"]);
     assert!(
-        !runtime.state.nav.chat.is_open(),
+        runtime.state.nav.chat.is_open(),
         "the Project's chat layout comes back"
     );
 }

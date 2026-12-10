@@ -1,5 +1,5 @@
 import { Schema } from "effect";
-import { VerifySpecSchema } from "./verify-spec";
+import { VerifySpecSchema } from "./verify-model";
 
 export const RuleSpecSchema = Schema.Union([
   Schema.Struct({ kind: Schema.Literal("protected_paths"), globs: Schema.Array(Schema.String) }),

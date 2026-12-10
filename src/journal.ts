@@ -2,7 +2,7 @@
 import * as Str from "effect/String";
 import * as Arr from "effect/Array";
 import { Effect, FileSystem, Option, Path, Schema } from "effect";
-import { addressOf, RunRecords } from "./run-records";
+import { addressOf, linePrefixOf, RunRecords } from "./run-records";
 
 export interface Journal<A> {
   readonly lines: Array<A>;
@@ -25,11 +25,14 @@ const decoderOf = <A>(json: Schema.Codec<A, string, never, never>) => {
   return decode;
 };
 
+interface DecodedJournalCache {
+  readonly lines: ReadonlyArray<unknown>;
+  readonly corrupt: number;
+  readonly trailingUndecodable: boolean;
+}
+
 // WARNING: RunRecords.lines returns the same immutable array reference while a held Run's journal is unchanged, so keying decoded records on that reference drops automatically on invalidation.
-const decodedByLines = new WeakMap<
-  ReadonlyArray<string>,
-  WeakMap<object, { readonly lines: ReadonlyArray<unknown>; readonly corrupt: number }>
->();
+const decodedByLines = new WeakMap<ReadonlyArray<string>, WeakMap<object, DecodedJournalCache>>();
 
 const decodeSync = <A>(
   texts: ReadonlyArray<string>,
@@ -37,6 +40,7 @@ const decodeSync = <A>(
 ) => {
   const lines: Array<A> = [];
   let corrupt = 0;
+  let trailingUndecodable = false;
   const last = texts.length - 1;
   for (let i = 0; i < texts.length; i++) {
     const one = decode(texts[i]!);
@@ -44,9 +48,11 @@ const decodeSync = <A>(
       lines.push(one.value);
     } else if (i < last) {
       corrupt += 1;
+    } else {
+      trailingUndecodable = true;
     }
   }
-  return { lines, corrupt };
+  return { lines, corrupt, trailingUndecodable };
 };
 
 const decodeChunked = <A>(
@@ -59,6 +65,7 @@ const decodeChunked = <A>(
   return Effect.gen(function* () {
     const lines: Array<A> = [];
     let corrupt = 0;
+    let trailingUndecodable = false;
     const last = texts.length - 1;
     for (let i = 0; i < texts.length; i += DECODE_CHUNK) {
       const end = Math.min(i + DECODE_CHUNK, texts.length);
@@ -68,15 +75,23 @@ const decodeChunked = <A>(
           lines.push(one.value);
         } else if (j < last) {
           corrupt += 1;
+        } else {
+          trailingUndecodable = true;
         }
       }
       if (end < texts.length) {
         yield* Effect.yieldNow;
       }
     }
-    return { lines, corrupt };
+    return { lines, corrupt, trailingUndecodable };
   });
 };
+
+const RAW_CACHE_LIMIT = 64;
+const decodedByRaw = new WeakMap<
+  object,
+  Map<string, { readonly lines: ReadonlyArray<unknown>; readonly corrupt: number }>
+>();
 
 export const readJournalWhole = Effect.fn("Journal.readWhole")(function* <A>(
   file: string,
@@ -84,11 +99,27 @@ export const readJournalWhole = Effect.fn("Journal.readWhole")(function* <A>(
 ) {
   const fs = yield* FileSystem.FileSystem;
   const raw = yield* fs.readFileString(file).pipe(Effect.orElseSucceed(() => ""));
-  return yield* decodeChunked(textsOf(raw), decoderOf(json));
+  let byRaw = decodedByRaw.get(json);
+  const hit = byRaw?.get(raw);
+  if (hit !== undefined) {
+    // WARNING: hit was decoded and stored under the exact same `json` Schema.Codec<A, string> key.
+    return { lines: hit.lines.slice() as Array<A>, corrupt: hit.corrupt };
+  }
+  const decoded = yield* decodeChunked(textsOf(raw), decoderOf(json));
+  if (byRaw === undefined) {
+    byRaw = new Map();
+    decodedByRaw.set(json, byRaw);
+  } else if (byRaw.size >= RAW_CACHE_LIMIT) {
+    byRaw.delete(byRaw.keys().next().value!);
+  }
+  byRaw.set(raw, { lines: decoded.lines.slice(), corrupt: decoded.corrupt });
+  return { lines: decoded.lines, corrupt: decoded.corrupt };
 });
 
-export const journalOf = <A>(raw: string, json: Schema.Codec<A, string, never, never>) =>
-  decodeSync(textsOf(raw), decoderOf(json));
+export const journalOf = <A>(raw: string, json: Schema.Codec<A, string, never, never>) => {
+  const decoded = decodeSync(textsOf(raw), decoderOf(json));
+  return { lines: decoded.lines, corrupt: decoded.corrupt };
+};
 
 export const readJournal = <A>(file: string, json: Schema.Codec<A, string, never, never>) =>
   readJournalWhole(file, json).pipe(Effect.map((journal) => journal.lines));
@@ -149,13 +180,35 @@ export const readRunJournalWhole = Effect.fn("Journal.readRunWhole")(function* <
     // WARNING: hit was decoded and stored under the exact same `json` Schema.Codec<A, string> key.
     return { lines: hit.lines.slice() as Array<A>, corrupt: hit.corrupt };
   }
+  const prefix = linePrefixOf.get(texts);
+  const prevHit = prefix === undefined ? undefined : decodedByLines.get(prefix)?.get(json);
+  if (prevHit !== undefined && prefix !== undefined && texts.length > prefix.length) {
+    const suffix = yield* decodeChunked(texts.slice(prefix.length), decoderOf(json));
+    const corrupt = prevHit.corrupt + (prevHit.trailingUndecodable ? 1 : 0) + suffix.corrupt;
+    // WARNING: prevHit.lines was decoded and stored under the exact same `json` Schema.Codec<A, string> key.
+    const combined: Array<A> = [...(prevHit.lines as ReadonlyArray<A>), ...suffix.lines];
+    if (bySchema === undefined) {
+      bySchema = new WeakMap();
+      decodedByLines.set(texts, bySchema);
+    }
+    bySchema.set(json, {
+      lines: combined.slice(),
+      corrupt,
+      trailingUndecodable: suffix.trailingUndecodable,
+    });
+    return { lines: combined, corrupt };
+  }
   const decoded = yield* decodeChunked(texts, decoderOf(json));
   if (bySchema === undefined) {
     bySchema = new WeakMap();
     decodedByLines.set(texts, bySchema);
   }
-  bySchema.set(json, { lines: decoded.lines.slice(), corrupt: decoded.corrupt });
-  return decoded;
+  bySchema.set(json, {
+    lines: decoded.lines.slice(),
+    corrupt: decoded.corrupt,
+    trailingUndecodable: decoded.trailingUndecodable,
+  });
+  return { lines: decoded.lines, corrupt: decoded.corrupt };
 });
 
 export const readRunJournal = <A>(at: RunJournal, json: Schema.Codec<A, string, never, never>) =>
@@ -218,4 +271,17 @@ export const appendRunJournal = Effect.fn("Journal.appendRun")(function* <A>(
 ) {
   const text = yield* Schema.encodeEffect(json)(line).pipe(Effect.orDie);
   yield* RunRecords.use((records) => records.append(at.run, at.name, [text]));
+});
+
+export const appendRunJournalMany = Effect.fn("Journal.appendRunMany")(function* <A>(
+  at: RunJournal,
+  json: Schema.Codec<A, string, never, never>,
+  lines: ReadonlyArray<A>,
+) {
+  if (lines.length === 0) {
+    return;
+  }
+  const encode = Schema.encodeEffect(json);
+  const texts = yield* Effect.forEach(lines, (line) => encode(line).pipe(Effect.orDie));
+  yield* RunRecords.use((records) => records.append(at.run, at.name, texts));
 });

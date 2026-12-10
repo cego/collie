@@ -12,7 +12,7 @@ import type { BudgetedDeps, TaskName } from "./evaluator";
 import { oneLine, taskWorkspaceLabel } from "./naming";
 import type { RunFacts } from "./runs";
 
-import { listTasks, readTask, Tasks, withTaskLockIfFree, writeTask } from "./task";
+import { listLiveTasks, readTask, Tasks, withTaskLockIfFree, writeTask } from "./task";
 
 export interface LiveNames {
   readonly workspaces: ReadonlyArray<string>;
@@ -304,7 +304,7 @@ export const freshTaskLabel = Effect.fn("tasknames.freshTaskLabel")(function* (
 export const retitleGenericTasks = Effect.fn("tasknames.retitleGenericTasks")(function* (
   runs: ReadonlyArray<RunFacts>,
 ) {
-  const tasks = yield* listTasks;
+  const tasks = yield* listLiveTasks;
   for (const task of tasks) {
     const [, project, title] = PREFIXED.exec(task.label) ?? [];
     const first = Arr.filter(runs, (run) => run.task === task.id).sort((one, other) =>
