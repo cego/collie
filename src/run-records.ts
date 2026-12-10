@@ -4,7 +4,7 @@ import * as Str from "effect/String";
 import { Clock, Context, Effect, Layer, Option, Stream } from "effect";
 import * as Reactivity from "effect/reactivity/Reactivity";
 import * as SqlClient from "effect/sql/SqlClient";
-import { StoreWrites } from "./store-writes";
+import { HeldRecords, StoreWrites } from "./store-writes";
 import { touchCardsOf } from "./archive";
 
 export const RUN_RECORDS_MIGRATION_ID = 25;
@@ -290,6 +290,27 @@ export const runRecordsLayer = Layer.effect(RunRecords)(
     const sql = yield* SqlClient.SqlClient;
     const reactivity = yield* Reactivity.Reactivity;
     const told = Option.getOrUndefined(yield* Effect.serviceOption(StoreWrites));
+    const held = Option.getOrUndefined(yield* Effect.serviceOption(HeldRecords));
+    // WARNING: "" owns rows written for another Run, and no write names it.
+    const keeps = (run: string) => run !== "" && (held?.keeps(run) ?? false);
+    const keptLines = held?.kept<ReadonlyArray<string>>(sql);
+    const keptFacts =
+      held?.kept<ReadonlyArray<{ readonly name: string; readonly data: string }>>(sql);
+    const keptControls = held?.kept<ReadonlyArray<ControlRow>>(sql);
+    const routed = <A>(run: string, kept: Effect.Effect<A>, plain: Effect.Effect<A>) =>
+      Effect.suspend(() => (keeps(run) ? kept : plain));
+    const factsOfRun = (run: string) => {
+      const read = sql<{ readonly name: string; readonly data: string }>`
+        SELECT name, data FROM collie_run_facts WHERE run = ${run} ORDER BY name
+      `.pipe(Effect.orDie);
+      return keptFacts === undefined ? read : keptFacts(run, "", read);
+    };
+    const controlsOfRun = (run: string) => {
+      const read = sql<ControlRow>`
+        SELECT control, key, data FROM collie_controls WHERE run = ${run} ORDER BY control, key
+      `.pipe(Effect.orDie);
+      return keptControls === undefined ? read : keptControls(run, "", read);
+    };
     const touched = (run: string) =>
       touchCardsOf(run === "" ? [] : [run]).pipe(Effect.provideService(SqlClient.SqlClient, sql));
     const moved = (run: string) =>
@@ -332,10 +353,12 @@ export const runRecordsLayer = Layer.effect(RunRecords)(
           `
       ).pipe(Effect.andThen(worked(run, name)));
     const returned: RunRecordsApi = {
-      lines: (run, journal) =>
-        sql<{ readonly line: string }>`
+      lines: (run, journal) => {
+        const read = sql<{ readonly line: string }>`
           SELECT line FROM collie_run_lines WHERE run = ${run} AND journal = ${journal} ORDER BY seq
-        `.pipe(Effect.map(Arr.map((row) => row.line)), Effect.orDie),
+        `.pipe(Effect.map(Arr.map((row) => row.line)), Effect.orDie);
+        return keptLines === undefined ? read : routed(run, keptLines(run, journal, read), read);
+      },
       linesOf: (runs, journal) =>
         runs.length === 0
           ? Effect.succeed(new Map())
@@ -403,7 +426,19 @@ export const runRecordsLayer = Layer.effect(RunRecords)(
                 yield* keepStepTimes(run).pipe(Effect.provideService(SqlClient.SqlClient, sql));
               }
             }).pipe(sql.withTransaction, Effect.andThen(moved(run)), Effect.orDie),
-      fact: (run, name) => readFact(run, name).pipe(Effect.orDie),
+      fact: (run, name) =>
+        routed(
+          run,
+          Effect.map(factsOfRun(run), (rows) =>
+            Option.getOrNull(
+              Option.map(
+                Arr.findFirst(rows, (row) => row.name === name),
+                (row) => row.data,
+              ),
+            ),
+          ),
+          readFact(run, name).pipe(Effect.orDie),
+        ),
       factsOf: (runs, name) =>
         runs.length === 0
           ? Effect.succeed(new Map())
@@ -414,10 +449,17 @@ export const runRecordsLayer = Layer.effect(RunRecords)(
               Effect.orDie,
             ),
       factsUnder: (run, prefix) =>
-        sql<{ readonly name: string; readonly data: string }>`
-          SELECT name, data FROM collie_run_facts
-          WHERE run = ${run} AND substr(name, 1, ${prefix.length}) = ${prefix} ORDER BY name
-        `.pipe(Effect.orDie),
+        routed(
+          run,
+          Effect.map(
+            factsOfRun(run),
+            Arr.filter((row) => Str.startsWith(prefix)(row.name)),
+          ),
+          sql<{ readonly name: string; readonly data: string }>`
+            SELECT name, data FROM collie_run_facts
+            WHERE run = ${run} AND substr(name, 1, length(${prefix})) = ${prefix} ORDER BY name
+          `.pipe(Effect.orDie),
+        ),
       put: (run, name, value) =>
         writeFact(run, name, value).pipe(
           Effect.andThen(touched(run)),
@@ -458,36 +500,73 @@ export const runRecordsLayer = Layer.effect(RunRecords)(
           Effect.orDie,
         ),
       control: (control, run, key = "") =>
-        sql<{ readonly data: string }>`
-          SELECT data FROM collie_controls
-          WHERE control = ${control} AND run = ${run} AND key = ${key}
-        `.pipe(
-          Effect.map(([row]) => row?.data ?? null),
-          Effect.orDie,
+        routed(
+          run,
+          Effect.map(controlsOfRun(run), (rows) =>
+            Option.getOrNull(
+              Option.map(
+                Arr.findFirst(rows, (row) => row.control === control && row.key === key),
+                (row) => row.data,
+              ),
+            ),
+          ),
+          sql<{ readonly data: string }>`
+            SELECT data FROM collie_controls
+            WHERE control = ${control} AND run = ${run} AND key = ${key}
+          `.pipe(
+            Effect.map(([row]) => row?.data ?? null),
+            Effect.orDie,
+          ),
         ),
       controlsOf: (control, run) =>
-        sql<{ readonly key: string; readonly data: string }>`
-          SELECT key, data FROM collie_controls WHERE control = ${control} AND run = ${run} ORDER BY key
-        `.pipe(Effect.orDie),
+        routed(
+          run,
+          Effect.map(
+            controlsOfRun(run),
+            Arr.flatMap((row) =>
+              row.control === control ? [{ key: row.key, data: row.data }] : [],
+            ),
+          ),
+          sql<{ readonly key: string; readonly data: string }>`
+            SELECT key, data FROM collie_controls WHERE control = ${control} AND run = ${run} ORDER BY key
+          `.pipe(Effect.orDie),
+        ),
       everyControl: (control) =>
         sql<{ readonly run: string; readonly key: string; readonly data: string }>`
           SELECT run, key, data FROM collie_controls WHERE control = ${control} ORDER BY run, key
         `.pipe(Effect.orDie),
       controlsIn: (runs) =>
-        runs.length === 0
-          ? Effect.succeed(new Map())
-          : sql<ControlRow & { readonly run: string }>`
-              SELECT run, control, key, data FROM collie_controls WHERE run IN ${sql.in(runs)}
-            `.pipe(
-              Effect.map((rows) =>
-                grouped(rows, (row) => ({
-                  control: row.control,
-                  key: row.key,
-                  data: row.data,
-                })),
-              ),
-              Effect.orDie,
+        Effect.suspend(() => {
+          const kept = Arr.filter(runs, keeps);
+          const read = Arr.filter(runs, (run) => !keeps(run));
+          const fromSql =
+            read.length === 0
+              ? Effect.sync(() => new Map<string, Array<ControlRow>>())
+              : sql<ControlRow & { readonly run: string }>`
+                SELECT run, control, key, data FROM collie_controls WHERE run IN ${sql.in(read)}
+              `.pipe(
+                  Effect.map((rows) =>
+                    grouped(rows, (row) => ({
+                      control: row.control,
+                      key: row.key,
+                      data: row.data,
+                    })),
+                  ),
+                  Effect.orDie,
+                );
+          return Effect.tap(fromSql, (byRun) =>
+            Effect.forEach(
+              kept,
+              (run) =>
+                Effect.map(controlsOfRun(run), (rows) => {
+                  if (rows.length > 0) {
+                    byRun.set(run, [...rows]);
+                  }
+                }),
+              { discard: true },
             ),
+          );
+        }),
       setControl: (control, run, data, key = "", moves = run) =>
         (data === null
           ? sql`DELETE FROM collie_controls WHERE control = ${control} AND run = ${run} AND key = ${key} RETURNING 1`
@@ -505,7 +584,11 @@ export const runRecordsLayer = Layer.effect(RunRecords)(
               ? Effect.void
               : Effect.andThen(
                   moved(moves),
-                  run === moves ? Effect.void : reactivity.invalidate({ [RUN_MOVED]: [run] }),
+                  run === moves
+                    ? Effect.void
+                    : run === ""
+                      ? reactivity.invalidate({ [RUN_MOVED]: [run] })
+                      : moved(run),
                 ),
           ),
           Effect.orDie,

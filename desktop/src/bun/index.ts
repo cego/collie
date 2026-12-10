@@ -135,6 +135,7 @@ import {
   workflowsIn,
   taskContextOn,
   taskRunsOn,
+  taskRunEvidenceIn,
   taskChangesOn,
   finishedTasksOn,
   endChildren,
@@ -1467,6 +1468,7 @@ const main = Effect.gen(function* () {
       doorTo(doors, installation).pipe(Effect.flatMap((door) => taskContextOn(door, task, before))),
     taskRuns: ({ installation, task, before }) =>
       doorTo(doors, installation).pipe(Effect.flatMap((door) => taskRunsOn(door, task, before))),
+    taskRunEvidence: ({ installation, runs }) => taskRunEvidenceIn(doors, installation, runs),
     taskChanges: ({ installation, task }) =>
       doorTo(doors, installation).pipe(Effect.flatMap((door) => taskChangesOn(door, task))),
     finishedTasks: ({ installation, project, before }) =>

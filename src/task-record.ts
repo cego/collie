@@ -159,6 +159,8 @@ export const readTaskContext = Effect.fn("TaskContext.read")(function* (input: {
 });
 
 const NOT_EVIDENCE = new Set(["input", "handoff"]);
+export const taskEvidence = (items: ReadonlyArray<Artefact>) =>
+  Arr.filter(items, (item) => !NOT_EVIDENCE.has(item.role));
 
 const successorOf = (line: Disposition, machine: string, known: ReadonlySet<string>) => {
   if (line.successor !== undefined) {
@@ -261,9 +263,7 @@ export const readTaskRuns = Effect.fn("TaskRuns.read")(function* <E, R>(input: {
       state: run.state,
       created: run.created,
       finished: run.finished,
-      evidence: Exit.isSuccess(evidence)
-        ? Arr.filter(evidence.value, (item) => !NOT_EVIDENCE.has(item.role))
-        : [],
+      evidence: Exit.isSuccess(evidence) ? taskEvidence(evidence.value) : [],
       unavailable: Exit.isSuccess(evidence)
         ? null
         : Str.split(Str.trim(Cause.pretty(evidence.cause)), "\n")[0],
@@ -272,12 +272,13 @@ export const readTaskRuns = Effect.fn("TaskRuns.read")(function* <E, R>(input: {
       ...(takesOverFrom.has(run.id) && { takesOverFrom: takesOverFrom.get(run.id)! }),
     };
   });
-  return {
+  const record: TaskRunsRead = {
     task: task.id,
     runs: read,
     older: runs.length - from - page.length,
     unreadable: null,
-  } satisfies TaskRunsRead;
+  };
+  return { record, page };
 });
 
 const cursorOf = (before: string | undefined) =>
