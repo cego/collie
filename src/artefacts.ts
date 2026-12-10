@@ -1011,29 +1011,36 @@ const make = Effect.gen(function* () {
         );
       const watched: (root: string) => Stream.Stream<string> = (root) =>
         Stream.unwrap(
-          Effect.map(Deferred.make<void>(), (replaced) =>
-            arrived(root).pipe(
+          Effect.map(Deferred.make<void>(), (moved) => {
+            const name = path.basename(root);
+            const move = Stream.fromEffect(Deferred.succeed(moved, undefined)).pipe(Stream.drain);
+            return arrived(root).pipe(
               Stream.concat(
-                Stream.merge(
-                  live(root, true),
-                  live(path.dirname(root), false).pipe(
-                    Stream.filter((changed) => changed === path.basename(root)),
-                    Stream.take(1),
-                    Stream.tap(() => Deferred.succeed(replaced, undefined)),
-                    Stream.drain,
+                live(path.dirname(root), false).pipe(
+                  Stream.filter((changed) => changed === name || changed === ""),
+                  Stream.flatMap(
+                    (changed) =>
+                      changed === name
+                        ? move
+                        : Stream.unwrap(
+                            Effect.map(present(root), (here) => (here ? live(root, true) : move)),
+                          ),
+                    { concurrency: "unbounded" },
                   ),
-                ).pipe(Stream.interruptWhen(Deferred.await(replaced))),
+                  Stream.interruptWhen(Deferred.await(moved)),
+                ),
               ),
               Stream.concat(
                 Stream.unwrap(
-                  Effect.map(
-                    Effect.all([Deferred.isDone(replaced), present(root)]),
-                    ([swapped, here]) => (swapped || !here ? watched(root) : Stream.empty),
+                  Effect.map(Effect.all([Deferred.isDone(moved), present(root)]), ([gone, here]) =>
+                    gone || !here
+                      ? Stream.concat(Stream.succeed(""), watched(root))
+                      : live(root, true),
                   ),
                 ),
               ),
-            ),
-          ),
+            );
+          }),
         );
       yield* Effect.forEach(
         runs,

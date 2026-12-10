@@ -6,6 +6,7 @@ import {
   Clock,
   ConfigProvider,
   Deferred,
+  Fiber,
   Effect,
   Exit,
   FileSystem,
@@ -444,12 +445,13 @@ const followed = (
   options: {
     readonly clock?: TestClock.TestClock;
     readonly held?: (path: string) => Effect.Effect<void>;
-    readonly arm?: Effect.Effect<void>;
+    readonly arm?: (path: string) => Effect.Effect<void>;
   } = {},
 ) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
-    const seen = { listings: 0, watching: 0 };
+    const ready: Array<string> = [];
+    const seen = { listings: 0, watching: 0, ready };
     const door = yield* host.door.pipe(
       Effect.provideService(FileSystem.FileSystem, {
         ...fs,
@@ -467,13 +469,14 @@ const followed = (
         watch: (path, opts) =>
           Stream.unwrap(
             Effect.as(
-              options.arm ?? Effect.void,
+              options.arm?.(path) ?? Effect.void,
               fs
                 .watch(path, {
                   ...opts,
                   onReady: () => {
                     opts?.onReady?.();
                     seen.watching++;
+                    seen.ready.push(path);
                   },
                 })
                 .pipe(
@@ -492,34 +495,52 @@ const followed = (
     );
     const updates = yield* Stream.toPull(door.taskRunEvidence({ runs: [run] }));
     yield* updates.pipe(Effect.timeout("2 seconds"));
-    const shows = (refs: ReadonlyArray<string>) =>
+    const sees = (wanted: (evidence: TaskRunEvidence["evidence"]) => boolean) =>
       until(
         () => updates,
         (frames) =>
           Arr.some(frames, (page) =>
-            Arr.some(
-              page,
-              (one) =>
-                one.run === run &&
-                Arr.every(refs, (ref) => Arr.some(one.evidence, (item) => item.ref === ref)),
-            ),
+            Arr.some(page, (one) => one.run === run && wanted(one.evidence)),
           ),
       ).pipe(Effect.timeout("4 seconds"));
+    const shows = (refs: ReadonlyArray<string>) =>
+      sees((evidence) => Arr.every(refs, (ref) => Arr.some(evidence, (item) => item.ref === ref)));
     const watching = (count: number) =>
       until(
         () => Effect.succeed(seen.watching),
         (now) => now >= count,
       ).pipe(Effect.timeout("2 seconds"));
-    return { door, shows, seen, watching };
+    return { door, sees, shows, seen, watching };
   });
+
+const delivered = Effect.gen(function* () {
+  const fs = yield* FileSystem.FileSystem;
+  const dir = yield* fs.makeTempDirectoryScoped({ directory: host.dir() });
+  const ready = yield* Deferred.make<void>();
+  const heard = yield* Effect.forkScoped(
+    Stream.runHead(fs.watch(dir, { onReady: () => Deferred.doneUnsafe(ready, Effect.void) })),
+  );
+  yield* Deferred.await(ready);
+  yield* fs.writeFileString(`${dir}/barrier`, "");
+  yield* Fiber.join(heard);
+}).pipe(Effect.scoped);
 
 const virtual = Effect.gen(function* () {
   const clock = yield* TestClock.make();
   yield* clock.setTime(yield* Clock.currentTimeMillis);
-  const soonest = (within: number) => {
+  const first = new WeakMap<object, number>();
+  const pending = () => {
     const { timestamp, sleeps } = clock.stateUnsafe();
-    const next = sleeps[0]?.[0];
-    return next !== undefined && next <= timestamp + within ? next - timestamp : undefined;
+    return Arr.map(sleeps, ([at, latch]) => {
+      if (!first.has(latch)) {
+        first.set(latch, at - timestamp);
+      }
+      return { wait: at - timestamp, set: first.get(latch) ?? 0 };
+    });
+  };
+  const soonest = (within: number) => {
+    const next = pending()[0]?.wait;
+    return next !== undefined && next <= within ? next : undefined;
   };
   yield* Effect.forkScoped(
     Effect.forever(
@@ -534,15 +555,14 @@ const virtual = Effect.gen(function* () {
       () => Effect.succeed(soonest(millis) !== undefined),
       (registered) => registered,
     ).pipe(Effect.andThen(clock.adjust(millis)));
-  const idle = () => soonest(200) === undefined;
+  const settled = () =>
+    Arr.every(pending(), ({ wait, set }) => wait > 200 && (set < 4000 || set > 5000));
   const quiet = Effect.gen(function* () {
-    do {
-      yield* until(
-        () => Effect.succeed(idle()),
-        (done) => done,
-      );
-      yield* Effect.sleep("50 millis");
-    } while (!idle());
+    yield* delivered;
+    yield* until(
+      () => Effect.succeed(settled()),
+      (done) => done,
+    );
   });
   return { clock, advance, quiet };
 });
@@ -599,7 +619,7 @@ test("a change seen while an archived Run's drain is held between slices is walk
         const probe = { seen: { watching: 0 }, held: false };
         const { door, shows, seen } = yield* followed("run-sliced", {
           clock,
-          arm: Deferred.await(armed),
+          arm: () => Deferred.await(armed),
           held: (path) =>
             probe.held || !Str.endsWith("/note-8.md")(path)
               ? Effect.void
@@ -635,7 +655,7 @@ test("a file written before an archived Run's watch is ready still reaches the o
         yield* plant(evidence, "audit.md", "# Audit\n");
         yield* archive(task);
         const armed = yield* Deferred.make<void>();
-        const { door, shows } = yield* followed("run-early", { arm: Deferred.await(armed) });
+        const { door, shows } = yield* followed("run-early", { arm: () => Deferred.await(armed) });
         yield* door.taskRuns({ task });
         yield* shows(["evidence:audit.md"]);
 
@@ -683,6 +703,65 @@ test("an archived Run's evidence directory replaced while Overview follows it is
         yield* fs.rename(evidence, `${evidence}-old`);
         yield* plant(evidence, "fresh.md", "# Fresh\n");
         yield* shows(["evidence:fresh.md"]);
+      }).pipe(Effect.scoped),
+    ),
+  ));
+
+test("an archived Run's evidence directory replaced before its parent was watched is watched once the parent is", () =>
+  runEffect(
+    host.session(
+      forge,
+      Effect.gen(function* () {
+        const task = yield* taskWithRun(rig.projectDir, "run-early-swap");
+        const evidence = evidenceDir(host.dir(), "run-early-swap");
+        const parent = evidenceDir(host.dir(), "");
+        yield* plant(evidence, "audit.md", "# Audit\n");
+        yield* archive(task);
+        const parentArmed = yield* Deferred.make<void>();
+        const { door, shows, seen } = yield* followed("run-early-swap", {
+          arm: (at) => (`${at}/` === parent ? Deferred.await(parentArmed) : Effect.void),
+        });
+        yield* door.taskRuns({ task });
+        yield* shows(["evidence:audit.md"]);
+
+        const fs = yield* FileSystem.FileSystem;
+        yield* fs.rename(evidence, `${evidence}-old`);
+        yield* fs.makeDirectory(evidence);
+        yield* Deferred.succeed(parentArmed, undefined);
+        yield* until(
+          () => Effect.succeed(seen.ready),
+          (ready) => Arr.some(ready, (at) => `${at}/` === parent),
+        ).pipe(Effect.timeout("2 seconds"));
+        yield* plant(evidence, "fresh.md", "# Fresh\n");
+        yield* shows(["evidence:fresh.md"]);
+      }).pipe(Effect.scoped),
+    ),
+  ));
+
+test("an archived Run's evidence directory removed while Overview follows it is walked as missing", () =>
+  runEffect(
+    host.session(
+      forge,
+      Effect.gen(function* () {
+        const task = yield* taskWithRun(rig.projectDir, "run-gone");
+        const evidence = evidenceDir(host.dir(), "run-gone");
+        yield* plant(evidence, "audit.md", "# Audit\n");
+        yield* archive(task);
+        const { door, sees, shows, watching } = yield* followed("run-gone");
+        yield* watching(4);
+        yield* door.taskRuns({ task });
+        yield* shows(["evidence:audit.md"]);
+
+        const fs = yield* FileSystem.FileSystem;
+        yield* fs.rename(evidence, `${evidence}-gone`);
+        yield* sees((items) =>
+          Arr.some(
+            items,
+            (item) =>
+              item.ref === "evidence:audit.md" &&
+              (item.export?.availability ?? item.sourceAvailability) !== "available",
+          ),
+        );
       }).pipe(Effect.scoped),
     ),
   ));

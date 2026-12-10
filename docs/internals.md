@@ -3298,7 +3298,8 @@ collection listings for the rest of that drain. Overview
 follows catalogue writes for the Runs it shows and includes newly recorded evidence as it arrives.
 While Overview follows them, the host watches each archived Run's four collection roots, or a
 missing root's nearest parent until it appears, never the Run's own `.artefacts` store. Each
-root's parent is watched too, so a root renamed, removed or replaced is watched again. A watch
+root's parent is watched first and the root only once that watch is ready, so a root renamed,
+removed or replaced at any point is walked again and, once it exists, watched again. A watch
 becoming ready, or a change under it (debounced), marks the Run stale and drives its discovery
 through the same refresh jobs; the drain in flight finishes its walk, and the next slice starts a
 fresh one from new listings. A slice that times out is retried until a walk finishes with the
