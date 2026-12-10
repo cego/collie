@@ -469,6 +469,16 @@ pub fn settings() -> Vec<Setting> {
             ),
         ),
         of(
+            "projects.create_suggested",
+            Boolean,
+            "false",
+            words(
+                "Board",
+                "Suggested Projects",
+                "Whether Collie creates a suggested Project and moves its Tasks in by itself (create them), or leaves it suggested for you to create or dismiss (ask me). A suggestion a Project was ever created from or names is never created again.",
+            ),
+        ),
+        of(
             "flock_chat.proactive",
             Boolean,
             "true",
