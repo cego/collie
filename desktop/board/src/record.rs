@@ -16,6 +16,10 @@ pub mod when;
 use crate::calls::{CallError, Stop};
 use crate::flow::inspector::{self, PartTab, StepLog};
 use crate::shell::panes::{Held, Out, POP_OUTS, Side, Window};
+
+fn pops_full() -> String {
+    format!("Desktop holds {POP_OUTS} pop-out windows at once: close one to pop out another")
+}
 use crate::{App, flow};
 use act::Notice;
 use base64::Engine;
@@ -1414,9 +1418,7 @@ impl App {
             .unwrap_or(self.popped.len());
         if n == POP_OUTS {
             if let Some(held) = self.slot(side).as_mut() {
-                held.said = Some(format!(
-                    "Desktop holds {POP_OUTS} pop-out windows at once: close one to pop out another"
-                ));
+                held.said = Some(pops_full());
             }
             return;
         }
@@ -1473,6 +1475,14 @@ impl App {
     /// waiting on it draws it again.
     pub fn pop_closed(&mut self, n: usize) {
         self.give_back(Side::Popped(n));
+        for held in [&mut self.terminal, &mut self.beside, &mut self.step]
+            .into_iter()
+            .chain(self.popped.iter_mut())
+            .flatten()
+            .filter(|held| held.said == Some(pops_full()))
+        {
+            held.said = None;
+        }
         self.pop_outs[n] = None;
         self.sync_pane();
         self.read_launches();

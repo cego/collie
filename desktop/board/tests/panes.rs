@@ -781,4 +781,21 @@ fn sixteen_panes_pop_out_each_into_a_window_of_its_own_and_a_seventeenth_is_refu
     let mut window = PopOut::new(15);
     window.turn(&mut runtime, at, |_| {});
     assert!(path_of(&window.0, "pane-popped-15/terminal-grid").is_some());
+    runtime.state.pop_closed(0);
+    runtime.invalidate();
+    runtime.frame_at(at);
+    assert!(
+        !said(&runtime, "Desktop holds 16 pop-out windows at once"),
+        "the record still says to close a window once one is closed"
+    );
+    tap(&mut runtime, "pane-shown/pane-pop-out", &mut at);
+    assert_eq!(pane_id(&runtime.state, Side::Popped(0)), seventeenth);
+    assert_eq!(
+        runtime
+            .state
+            .pane(Side::Popped(0))
+            .and_then(|held| held.said.clone()),
+        None,
+        "the window just opened says to close one"
+    );
 }
