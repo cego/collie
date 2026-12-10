@@ -33,11 +33,12 @@ pub enum Page {
     Usage,
     Artefacts,
     Guidance,
+    Archived,
     Settings,
 }
 
 impl Page {
-    pub const ALL: [Page; 8] = [
+    pub const ALL: [Page; 9] = [
         Page::Board,
         Page::Workflows,
         Page::Machines,
@@ -45,6 +46,7 @@ impl Page {
         Page::Usage,
         Page::Artefacts,
         Page::Guidance,
+        Page::Archived,
         Page::Settings,
     ];
 
@@ -57,6 +59,7 @@ impl Page {
             Page::Usage => "Usage",
             Page::Artefacts => "Artefacts",
             Page::Guidance => "Guidance",
+            Page::Archived => "Archived",
             Page::Settings => "Settings",
         }
     }
@@ -70,6 +73,7 @@ impl Page {
             Page::Usage => "nav-usage",
             Page::Artefacts => "nav-artefacts",
             Page::Guidance => "nav-guidance",
+            Page::Archived => "nav-archived",
             Page::Settings => "nav-settings",
         }
     }
@@ -83,6 +87,7 @@ impl Page {
             Page::Usage => &icons::USAGE,
             Page::Artefacts => &icons::ARTEFACTS,
             Page::Guidance => &icons::GUIDANCE,
+            Page::Archived => &icons::ARCHIVE,
             Page::Settings => &icons::SETTINGS,
         }
     }
@@ -186,7 +191,6 @@ impl App {
         left.chat_open = self.nav.chat.is_open();
         self.nav.views.set(&leaving, left);
         self.nav.scope = scope;
-        self.finished_rescoped();
         self.nav.page = Page::Board;
         self.nav.returns_to = None;
         self.nav.chat.set_open(self.view_of().chat_open);
@@ -269,6 +273,7 @@ impl App {
             Page::Usage => pages::usage::Usage::opened(self),
             Page::Artefacts => pages::artefacts::Artefacts::opened(self),
             Page::Guidance => pages::guidance::Guidance::opened(self),
+            Page::Archived => pages::archived::Archived::opened(self),
             Page::Settings => pages::settings::Settings::opened(self),
         }
     }
@@ -556,6 +561,7 @@ fn page_pane(app: &App, k: &Kit, layer: &mut Vec<El>, cx: &Cx<App>) -> El {
         Page::Usage => pages::usage::view(app, k, layer),
         Page::Artefacts => pages::artefacts::view(app, k, layer),
         Page::Guidance => pages::guidance::view(app, k, layer),
+        Page::Archived => pages::archived::view(app, k, layer),
         Page::Settings => pages::settings::view(app, k, layer),
     }
 }

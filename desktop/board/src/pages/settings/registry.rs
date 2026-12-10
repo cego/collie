@@ -46,7 +46,7 @@ pub struct Setting {
     pub group: &'static str,
     pub label: String,
     pub description: String,
-    /// `minutes`, `tokens` or `percent`.
+    /// `minutes`, `tokens`, `percent` or `days`.
     pub unit: Option<&'static str>,
     /// This Machine's alone: never shared with the Flock.
     pub machine: bool,
@@ -457,6 +457,17 @@ pub fn settings() -> Vec<Setting> {
                 "How long a running Run may write nothing before its card calls it quiet.",
             )
             .unit("minutes"),
+        ),
+        of(
+            "board.done_days",
+            Number,
+            "1",
+            words(
+                "Board",
+                "Days in Done",
+                "How many whole days a Finished Task stays in Done after its last activity. Lowering it immediately archives Seen Finished Tasks older than the new limit. Unseen Tasks stay until you see them. Raising it leaves archived Tasks archived.",
+            )
+            .unit("days"),
         ),
         of(
             "run_model",

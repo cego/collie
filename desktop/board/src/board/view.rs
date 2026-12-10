@@ -11,9 +11,8 @@ use crate::record::tabs::recovery_of;
 use crate::shell::Page;
 use crate::status::{self, Status};
 use crate::{App, flow, icons};
-use collie_desktop_chat::attachments::iso_of;
 use collie_desktop_chat::glide::smooth;
-use collie_desktop_protocol::generated::{Decision, GlyphState, LostState, State};
+use collie_desktop_protocol::generated::{Decision, GlyphState, LostState, ProjectId, State};
 use rune::{Color, El, Icon, Key, LiveRegion, col, el, icon, row, text};
 use rune_kit::{
     Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit, Loader, Menu, MenuItem,
@@ -644,147 +643,20 @@ fn fold_title(k: &Kit, title: &str) -> El {
         .a11y_hidden()
 }
 
-/// The scope's Tasks archived off the board, each opening on its Overview; each Machine is read
-/// a page at a time and one that could not be read is retried alone.
+/// Where the Tasks that left Finished went: the Archived page, filtered to the scope's Project.
 fn archived(app: &App, k: &Kit) -> El {
-    let finished = &app.board.finished;
-    let title = "Finished earlier";
-    let mut part = col()
-        .key("finished-archived")
-        .role("group")
-        .label("Archived Tasks")
-        .gap(10.0)
-        .w_full()
-        .child(disclosure(
-            k,
-            "finished-earlier",
-            fold_title(k, title),
-            title.to_string(),
-            finished.open,
-            App::toggle_finished,
-        ));
-    if !finished.open {
-        return part;
-    }
-    let machine = |installation: &str| {
-        app.machines
-            .iter()
-            .find(|shown| shown.machine.installation == installation)
-            .map_or_else(
-                || installation.to_string(),
-                |shown| shown.machine.name.clone(),
-            )
-    };
-    let now = app.board.now();
-    let offset = app.offset() as i64;
-    let shown = finished.shown();
-    let rows = shown.iter().map(|task| {
-        let mut said = vec![task.label.clone()];
-        if app.nav.scope.is_none()
-            && let Some(project) = task
-                .project_id
-                .as_ref()
-                .and_then(|id| project_name(app, id))
-        {
-            said.push(project);
-        }
-        said.push(format!("on {}", machine(&task.installation)));
-        said.extend(task.workflow.clone());
-        said.push(match task.runs as i64 {
-            1 => "1 Run".to_string(),
-            n => format!("{n} Runs"),
-        });
-        said.push(format!(
-            "archived {}",
-            crate::record::when::when_at(&iso_of(task.archived_at), now, |_| offset)
-        ));
-        let opens = task
-            .run
-            .clone()
-            .map(|run| (task.installation.clone(), task.task.clone(), run));
-        Button::new(said.join(" · "))
-            .variant(ButtonVariant::Ghost)
-            .control_size(ControlSize::Small)
-            .disabled(opens.is_none())
-            .on_press(move |app: &mut App| {
-                if let Some((installation, task, run)) = opens.clone() {
-                    app.open_finished(installation, task, run);
-                }
-            })
-            .build(k)
-            .key(format!("finished-task-{}-{}", task.installation, task.task))
+    let project = app.nav.scope.as_ref().map(|scope| ProjectId {
+        installation: scope.installation.clone(),
+        id: scope.id.clone(),
     });
-    part = part.child(col().gap(4.0).w_full().children(rows));
-    for (installation, source) in &finished.sources {
-        if source.reading {
-            part = part.child(
-                text(format!("Reading {}…", machine(installation)))
-                    .key(format!("finished-reading-{installation}"))
-                    .font(k.ty.small)
-                    .color(k.c.text_muted),
-            );
-        }
-        if let Some(why) = &source.failed {
-            let again = installation.clone();
-            part = part.child(
-                row()
-                    .gap(8.0)
-                    .center_y()
-                    .w_full()
-                    .child(
-                        text(format!(
-                            "{}'s archived Tasks could not be read: {why}",
-                            machine(installation)
-                        ))
-                        .key(format!("finished-unread-{installation}"))
-                        .role("alert")
-                        .font(k.ty.small)
-                        .color(k.c.text_muted)
-                        .grow(1.0)
-                        .min_w(0.0),
-                    )
-                    .child(
-                        Button::new("Retry")
-                            .variant(ButtonVariant::Outline)
-                            .control_size(ControlSize::Small)
-                            .on_press(move |app: &mut App| app.retry_finished(&again))
-                            .build(k)
-                            .key(format!("finished-retry-{installation}")),
-                    ),
-            );
-        }
-    }
-    let settled = finished
-        .sources
-        .values()
-        .all(|source| !source.reading && source.failed.is_none());
-    if finished.more() {
-        part = part.child(
-            Button::new("Older")
-                .variant(ButtonVariant::Ghost)
-                .control_size(ControlSize::Small)
-                .on_press(App::older_finished)
-                .build(k)
-                .key("finished-older"),
-        );
-    } else if shown.is_empty() && settled {
-        part = part.child(
-            text("No Task here has been archived.")
-                .key("finished-none")
-                .font(k.ty.small)
-                .color(k.c.text_muted),
-        );
-    }
-    part
-}
-
-fn project_name(app: &App, id: &collie_desktop_protocol::generated::ProjectId) -> Option<String> {
-    app.machines
-        .iter()
-        .filter(|shown| shown.machine.installation == id.installation)
-        .flat_map(|shown| &shown.projects)
-        .find(|project| project.id == id.id)
-        .map(|project| project.name.clone())
+    Button::new("Archived Tasks")
+        .icon(&icons::ARCHIVE)
+        .variant(ButtonVariant::Ghost)
+        .control_size(ControlSize::Small)
+        .help("Finished Tasks that left Done, and how each ended")
+        .on_press(move |app: &mut App| app.open_archived(project.clone()))
+        .build(k)
+        .key("finished-archived")
 }
 
 /// A row that opens and closes what follows it, with a chevron that says which.
@@ -874,6 +746,7 @@ fn label_of(action: &CardAction, primary: bool) -> Option<String> {
             disposition, named, ..
         } => cards::dispose_label(*disposition, named.as_deref()),
         CardAction::Acknowledge => "Acknowledge".into(),
+        CardAction::Archive => "Archive".into(),
     })
 }
 
@@ -964,6 +837,7 @@ fn card(
                 app.board.menu = if app.board.menu.as_deref() == Some(key.as_str()) {
                     None
                 } else {
+                    app.watch_done_days();
                     Some(key.clone())
                 }
             }
@@ -977,11 +851,17 @@ fn card(
         .on_close(|app: &mut App| app.board.menu = None);
     for (action, label) in menu_actions {
         let key = key.clone();
-        let item = MenuItem::new(label)
+        let mut item = MenuItem::new(label)
             .danger(action == CardAction::Stop)
             .disabled(
                 !live || matches!(&action, CardAction::Offer(offer) if offer.unavailable.is_some()),
             );
+        if action == CardAction::Archive {
+            item = item.description(format!(
+                "It leaves Done now instead of after {}.",
+                app.pages.archived.days()
+            ));
+        }
         menu = menu.item(if action == CardAction::Attach {
             item.on_select_tx(move |app: &mut App, tx| {
                 app.attach_to(&key);
@@ -1577,7 +1457,7 @@ fn card(
     if live { card } else { card.opacity(0.6) }
 }
 
-fn notices(app: &App, k: &Kit) -> El {
+pub(crate) fn notices(app: &App, k: &Kit) -> El {
     let mut region = ToastRegion::new();
     for notice in &app.board.notices {
         let id = notice.id;
@@ -1590,6 +1470,9 @@ fn notices(app: &App, k: &Kit) -> El {
             toast = toast.action(k, "Try again", true, move |app: &mut App, _| {
                 app.try_again(id)
             });
+        }
+        if notice.undo.is_some() {
+            toast = toast.action(k, "Undo", true, move |app: &mut App, _| app.undo(id));
         }
         region = region.toast(
             toast

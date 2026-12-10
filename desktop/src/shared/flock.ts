@@ -337,6 +337,8 @@ export const DesktopAction = Schema.Union([
   }),
   Schema.TaggedStruct("TaskFollow", { task: Schema.String }),
   Schema.TaggedStruct("TaskUnfollow", { task: Schema.String }),
+  Schema.TaggedStruct("TaskArchive", { task: Schema.String }),
+  Schema.TaggedStruct("TaskRestore", { task: Schema.String }),
   Schema.TaggedStruct("TaskPost", { task: Schema.String, text: Schema.String }),
 ]);
 export type DesktopAction = typeof DesktopAction.Type;
@@ -865,6 +867,7 @@ export const DesktopRpcs = RpcGroup.make(
     payload: {
       installation: Schema.String,
       project: Schema.optional(Schema.Struct({ installation: Schema.String, id: Schema.String })),
+      q: Schema.optional(Schema.String),
       before: Schema.optional(Schema.String),
     },
     success: FinishedTasksRead,

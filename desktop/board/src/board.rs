@@ -7,7 +7,6 @@ pub mod answers;
 pub mod cards;
 pub mod clicks;
 mod dialogs;
-pub mod finished;
 pub mod model;
 pub mod offer_form;
 pub mod questionnaire;
@@ -56,6 +55,8 @@ pub struct Notice {
     pub title: String,
     pub ok: bool,
     again: Option<Again>,
+    /// What Undo sends: the inverse of the action it said went well.
+    undo: Option<Again>,
     pub shown: crate::toasts::Shown,
 }
 
@@ -69,6 +70,8 @@ struct Again {
     /// A filing: what it carries is worked out again when it is actually sent, so a Machine
     /// that was away gets its own Projects.
     plan: Option<FilePlan>,
+    /// The action that undoes this one, offered once it has gone well.
+    undo: Option<Value>,
 }
 /// What a pick is to be filed into: the Project's identity on the Machine that owns it.
 #[derive(Debug, Clone, PartialEq)]
@@ -231,8 +234,6 @@ pub struct Board {
     told: usize,
     pub finished_open: bool,
     pub older_open: bool,
-    /// The scope's Tasks archived off the board, once asked for.
-    pub finished: finished::Finished,
     /// The board's width, for its columns.
     pub width: f32,
     /// The columns last drawn, so a change of them lands at once rather than springing.
@@ -699,8 +700,22 @@ impl App {
             unsent: None,
             tried: Tried::Plain,
             plan: None,
+            undo: None,
         });
         request
+    }
+
+    /// Acts as `act` does, and offers `undo` on the toast once the action has gone well.
+    pub fn act_undoable(&mut self, installation: &str, action: Value, undo: Value) {
+        self.send(Again {
+            installation: installation.into(),
+            action,
+            request: new_request(),
+            unsent: None,
+            tried: Tried::Plain,
+            plan: None,
+            undo: Some(undo),
+        });
     }
 
     /// Why a Machine's board cannot take an action now, if it cannot: a saved board, whose time
@@ -778,7 +793,31 @@ impl App {
         match answer {
             Ok(said) => {
                 self.tried(&again.tried, &again.request, Some(Ok(())));
-                self.notify(said, true, None);
+                let tag = again.action["_tag"].as_str().unwrap_or_default();
+                let said = if tag == "ProjectArchive" {
+                    format!("{said} Its open Tasks stay on the board and keep running.")
+                } else {
+                    said
+                };
+                let id = self.notify(said, true, None);
+                let undo = again.undo.clone().map(|action| Again {
+                    installation: again.installation.clone(),
+                    action,
+                    request: new_request(),
+                    unsent: None,
+                    tried: Tried::Plain,
+                    plan: None,
+                    undo: None,
+                });
+                if let Some(notice) = self.board.notices.iter_mut().find(|n| n.id == id) {
+                    notice.undo = undo;
+                }
+                let archived = Some(crate::shell::Page::Archived);
+                if (Some(self.nav.page) == archived || self.nav.returns_to == archived)
+                    && matches!(tag, "TaskArchive" | "TaskRestore")
+                {
+                    self.read_archived();
+                }
             }
             Err(failed) => {
                 self.tried(&again.tried, &again.request, Some(Err(failed.clone())));
@@ -825,7 +864,7 @@ impl App {
         self.notify(title, false, None);
     }
 
-    fn notify(&mut self, title: String, ok: bool, again: Option<Again>) {
+    fn notify(&mut self, title: String, ok: bool, again: Option<Again>) -> u64 {
         // What went well is said once; the next news takes its place.
         self.board.notices.retain(|n| !n.ok);
         let id = self.board.notices.iter().map(|n| n.id).max().unwrap_or(0) + 1;
@@ -834,6 +873,7 @@ impl App {
             title,
             ok,
             again,
+            undo: None,
             shown: Default::default(),
         });
         // WARNING: a notice with something to try again is kept until it is tried or dismissed.
@@ -846,6 +886,7 @@ impl App {
                 true
             }
         });
+        id
     }
 
     pub fn dismiss(&mut self, id: u64) {
@@ -859,6 +900,15 @@ impl App {
         let notice = self.board.notices.remove(at);
         if let Some(again) = notice.again {
             self.send(again);
+        }
+    }
+
+    pub fn undo(&mut self, id: u64) {
+        let Some(at) = self.board.notices.iter().position(|n| n.id == id) else {
+            return;
+        };
+        if let Some(undo) = self.board.notices.remove(at).undo {
+            self.send(undo);
         }
     }
 
@@ -1202,6 +1252,16 @@ impl App {
                     self.act(&installation, json!({"_tag": "Seen", "runId": run}), None);
                 }
             }
+            CardAction::Archive => {
+                let task = self.placed_by(key).map(|card| card.task.id.clone());
+                if let Some(task) = task {
+                    self.act_undoable(
+                        &installation,
+                        json!({"_tag": "TaskArchive", "task": task}),
+                        json!({"_tag": "TaskRestore", "task": task}),
+                    );
+                }
+            }
         }
     }
 
@@ -1283,7 +1343,9 @@ impl App {
                         *detail = got.and_then(|got| got.check);
                     }
                 }
-                Err(failed) => app.notify(failed.0, false, None),
+                Err(failed) => {
+                    app.notify(failed.0, false, None);
+                }
             },
         );
     }
@@ -1426,17 +1488,25 @@ impl App {
     }
     /// Stars or unstars a Project, or archives and restores it, on the Machine that owns it.
     pub fn change_project(&mut self, installation: String, project: String, change: &str) {
-        let tag = match change {
-            "star" => "ProjectStar",
-            "unstar" => "ProjectUnstar",
-            "archive" => "ProjectArchive",
-            _ => "ProjectRestore",
+        let action = |tag: &str| json!({"_tag": tag, "project": project});
+        match change {
+            "star" => {
+                self.act(&installation, action("ProjectStar"), None);
+            }
+            "unstar" => {
+                self.act(&installation, action("ProjectUnstar"), None);
+            }
+            "archive" => self.act_undoable(
+                &installation,
+                action("ProjectArchive"),
+                action("ProjectRestore"),
+            ),
+            _ => self.act_undoable(
+                &installation,
+                action("ProjectRestore"),
+                action("ProjectArchive"),
+            ),
         };
-        self.act(
-            &installation,
-            json!({"_tag": tag, "project": project}),
-            None,
-        );
     }
     pub fn follow_task(&mut self, installation: String, task: String, following: bool) {
         let tag = if following {
@@ -1522,6 +1592,7 @@ impl App {
                 unsent: None,
                 tried: Tried::Plain,
                 plan: Some(plan),
+                undo: None,
             });
         }
     }
@@ -1807,6 +1878,7 @@ impl App {
                 request: request.clone(),
                 unsent,
                 plan: None,
+                undo: None,
                 tried: Tried::Question {
                     installation: installation.into(),
                     question: Box::new(question.clone()),
