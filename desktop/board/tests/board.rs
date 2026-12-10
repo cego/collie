@@ -6,10 +6,11 @@ use collie_desktop_board::board::{Dialog, model};
 use collie_desktop_board::calls::CallError;
 use collie_desktop_board::calls::testing::Harness;
 use collie_desktop_board::shell::Page;
+use collie_desktop_board::status::{self, Status};
 use collie_desktop_board::{App, view};
-use collie_desktop_protocol::generated::{ActPayload, TerminalPayload};
+use collie_desktop_protocol::generated::{ActPayload, GlyphState, Task, TerminalPayload};
 use collie_desktop_terminal::view::Tab;
-use rune::{Env, Key, KeyEvent, Mods, Runtime, TextEdit};
+use rune::{Env, Key, KeyEvent, Mods, Runtime, TextEdit, row};
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
 
@@ -3348,4 +3349,226 @@ fn a_detail_read_for_one_round_that_answers_with_the_next_shows_no_tail_under_th
             .any(|line| line == "Reading its last lines…")
     );
     assert!(node(&runtime, "check-log").is_none());
+}
+
+/// A glyph as greyscale shows it, pixel by pixel: 0 where nothing is drawn, 1 in the mark's own
+/// ink, 2 where the mark is cut out in another shade.
+fn greyscale_shape<S: 'static>(runtime: &mut Runtime<S>, key: &str) -> Vec<u8> {
+    let pixels = runtime
+        .capture_subtree_pixels(key)
+        .unwrap_or_else(|e| panic!("no {key} to capture: {e}"));
+    let (_, _, rgba) = pixels.to_rgba().expect("captured pixels");
+    let grey: Vec<(f32, u8)> = rgba
+        .chunks(4)
+        .map(|p| {
+            let lightness = 0.2126 * p[0] as f32 + 0.7152 * p[1] as f32 + 0.0722 * p[2] as f32;
+            (lightness, p[3])
+        })
+        .collect();
+    let mut opaque: Vec<f32> = grey
+        .iter()
+        .filter(|(_, a)| *a > 128)
+        .map(|(l, _)| *l)
+        .collect();
+    assert!(!opaque.is_empty(), "{key} draws nothing");
+    opaque.sort_by(f32::total_cmp);
+    let ink = opaque[opaque.len() / 2];
+    grey.iter()
+        .map(|(l, a)| match (*a > 128, (l - ink).abs() < 48.0) {
+            (false, _) => 0,
+            (true, true) => 1,
+            (true, false) => 2,
+        })
+        .collect()
+}
+
+#[test]
+fn each_state_a_card_is_in_has_a_glyph_shape_of_its_own_named_by_the_state() {
+    let harness = Harness::new();
+    let cards = [
+        (
+            "t-failed",
+            "Failed",
+            task("t-failed", "Broke", "failed", json!({})),
+        ),
+        (
+            "t-ask",
+            "Needs you",
+            task(
+                "t-ask",
+                "Asks",
+                "blocked",
+                json!({"decision": question("r-t-ask", "q-1", "Which path?")}),
+            ),
+        ),
+        (
+            "t-work",
+            "Working",
+            task("t-work", "Busy", "active", json!({})),
+        ),
+        (
+            "t-done",
+            "Done",
+            task("t-done", "Shipped", "done", json!({"unseen": true})),
+        ),
+        (
+            "t-park",
+            "Parked",
+            task(
+                "t-park",
+                "Stuck",
+                "blocked",
+                json!({"park": {"cause": "ci-job-absent", "kind": "rechecks"}}),
+            ),
+        ),
+        (
+            "t-held",
+            "Held",
+            task("t-held", "Paused", "active", json!({"held": "mk"})),
+        ),
+        (
+            "t-ship",
+            "Ready to ship",
+            task(
+                "t-ship",
+                "Approved",
+                "done",
+                json!({"shipping": "merge", "offer": {"id": "release", "title": "Release", "run": "r-t-ship"}}),
+            ),
+        ),
+        (
+            "t-queued",
+            "Queued",
+            task(
+                "t-queued",
+                "Later",
+                "quiet",
+                json!({"queued": true, "run": "", "runs": []}),
+            ),
+        ),
+    ];
+    let mut runtime = Runtime::new(
+        app(
+            &harness,
+            vec![snapshot(
+                &pc(),
+                cards.iter().map(|(_, _, t)| t.clone()).collect(),
+            )],
+        ),
+        view,
+        (1600.0, 1400.0),
+        Env {
+            system_dark: false,
+            scale: 2.0,
+        },
+    );
+    runtime.frame(0.0);
+    runtime.frame(0.016);
+    let mut shapes: Vec<(&str, Vec<u8>)> = Vec::new();
+    for (id, state, _) in &cards {
+        let key = format!("card-{id}-state");
+        let glyph = node(&runtime, &key).unwrap_or_else(|| panic!("no glyph on {id}'s card"));
+        assert_eq!(
+            (glyph["role"].as_str(), glyph["name"].as_str()),
+            (Some("image"), Some(*state)),
+            "{id}'s glyph"
+        );
+        shapes.push((state, greyscale_shape(&mut runtime, &key)));
+    }
+    for (at, (one, a)) in shapes.iter().enumerate() {
+        for (other, b) in &shapes[at + 1..] {
+            assert_eq!(a.len(), b.len(), "{one} and {other} are drawn at one size");
+            let differ = a.iter().zip(b).filter(|(x, y)| x != y).count();
+            assert!(
+                differ * 20 > a.len(),
+                "{one} and {other} differ in {differ} of {} pixels in greyscale",
+                a.len()
+            );
+        }
+    }
+}
+
+#[test]
+fn quiet_and_abandoned_tasks_read_differently_in_greyscale() {
+    let harness = Harness::new();
+    let cards = vec![
+        task("quiet", "Quiet Run", "quiet", json!({})),
+        task("abandoned", "Abandoned Run", "abandoned", json!({})),
+    ];
+    let mut runtime = runtime_of(&harness, vec![snapshot(&pc(), cards)]);
+    let quiet = greyscale_shape(&mut runtime, "card-quiet-state");
+    let abandoned = greyscale_shape(&mut runtime, "card-abandoned-state");
+    let differ = quiet.iter().zip(&abandoned).filter(|(x, y)| x != y).count();
+    assert!(
+        differ * 20 > quiet.len(),
+        "quiet and abandoned differ in {differ} of {} pixels in greyscale",
+        quiet.len()
+    );
+}
+
+#[test]
+fn a_waiting_step_and_a_queued_task_read_differently_in_greyscale() {
+    let queued: Task = serde_json::from_value(task(
+        "t-queued",
+        "Later",
+        "quiet",
+        json!({"queued": true, "run": "", "runs": []}),
+    ))
+    .unwrap();
+    let mut runtime = Runtime::new(
+        queued,
+        |task, cx| {
+            let k = collie_desktop_theme::kit(cx.system_dark());
+            row()
+                .child(status::glyph(Status::of_task(task), 13.0, k).key("queued"))
+                .child(status::glyph(Status::of_step(&GlyphState::Waiting), 13.0, k).key("waiting"))
+        },
+        (100.0, 40.0),
+        Env {
+            system_dark: false,
+            scale: 2.0,
+        },
+    );
+    runtime.frame(0.0);
+    let queued = greyscale_shape(&mut runtime, "queued");
+    let waiting = greyscale_shape(&mut runtime, "waiting");
+    let differ = queued.iter().zip(&waiting).filter(|(x, y)| x != y).count();
+    assert!(
+        differ * 20 > queued.len(),
+        "queued and waiting differ in {differ} of {} pixels in greyscale",
+        queued.len()
+    );
+}
+
+#[test]
+fn a_stopped_step_and_one_never_run_have_shapes_of_their_own_in_the_card_strip() {
+    let harness = Harness::new();
+    let card = task(
+        "t-flow",
+        "Halted",
+        "stopped",
+        json!({"flow": {"glyphs": [
+            {"title": "build", "state": "stopped"},
+            {"title": "ship", "state": "not-run"},
+        ], "release": 0.0, "current": null}}),
+    );
+    let mut runtime = Runtime::new(
+        app(&harness, vec![snapshot(&pc(), vec![card])]),
+        view,
+        (1600.0, 1400.0),
+        Env {
+            system_dark: false,
+            scale: 2.0,
+        },
+    );
+    runtime.frame(0.0);
+    runtime.frame(0.016);
+    let stopped = greyscale_shape(&mut runtime, "card-t-flow-flow-0");
+    let never = greyscale_shape(&mut runtime, "card-t-flow-flow-1");
+    let differ = stopped.iter().zip(&never).filter(|(x, y)| x != y).count();
+    assert!(
+        differ * 20 > stopped.len(),
+        "stopped and not-run differ in {differ} of {} pixels in greyscale",
+        stopped.len()
+    );
 }

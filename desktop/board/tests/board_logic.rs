@@ -663,14 +663,17 @@ fn a_flow_with_no_step_under_way_says_done_only_when_every_step_is() {
     let all = card_flow(Some(&flow(&["done", "done"], Value::Null))).unwrap();
     assert_eq!(
         (all.label.as_str(), all.name.as_str()),
-        ("Done", "Flow: 2 of 2 Steps done.")
+        (
+            "Done",
+            "Flow: 2 of 2 Steps done. Steps: done Done, done Done."
+        )
     );
     let failed = card_flow(Some(&flow(&["done", "failed", "not-run"], Value::Null))).unwrap();
     assert_eq!(
         (failed.label.as_str(), failed.name.as_str()),
         (
             "1 of 3 Steps done",
-            "Flow: no Step under way. 1 of 3 Steps done."
+            "Flow: no Step under way. 1 of 3 Steps done. Steps: done Done, failed Failed, not-run Not run."
         )
     );
 }
@@ -947,4 +950,19 @@ fn a_project_holds_the_tasks_filed_into_it_whichever_machine_owns_them() {
         "a Task on another Machine is in the Project it was filed into, named by its own Machine"
     );
     assert!(scoped(&machines, None, false).len() == 2);
+}
+
+#[test]
+fn a_card_strip_names_each_steps_state() {
+    let mut flow = flow(
+        &["done", "stopped", "not-run", "waiting", "waiting"],
+        Value::Null,
+    );
+    flow.release = 1.0;
+    flow.glyphs[4].title = "CI".into();
+    let strip = card_flow(Some(&flow)).unwrap();
+    assert_eq!(
+        strip.name,
+        "Flow: no Step under way. 1 of 4 Steps done. Steps: done Done, stopped Stopped, not-run Not run, waiting Waiting, CI Waiting."
+    );
 }

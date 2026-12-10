@@ -10,6 +10,7 @@ pub mod quiet;
 pub mod record;
 pub mod shell;
 pub mod standing;
+pub mod status;
 pub mod timing;
 pub mod toasts;
 pub mod updates;

@@ -384,7 +384,7 @@ read from `runFile` the first time, as `EvidenceText.vue` does. A record attache
 only while Terminal is the tab shown, and leaves it as the tab is left.
 
 The Flow tab draws each lane as a map of Step cards that wraps to the record's width, with
-`FlowGlyph.vue`'s state marks drawn on a canvas (`board/src/flow/glyph.rs`) and the Step's
+the status language's state marks drawn on a canvas (`board/src/status.rs`) and the Step's
 inspector beside it once there is room. A Step's open questions are answered one at a time,
 "Question k of n", each its own `Answer`. A question the board also has is answered through the
 board's questionnaire, as `FlowDecision.vue` does: Hold the Run among its options, words for the
