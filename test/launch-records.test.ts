@@ -7,6 +7,7 @@ import {
   Fiber,
   FileSystem,
   Layer,
+  Option,
   Queue,
   Result,
   Schema,
@@ -386,7 +387,9 @@ test("a launch the engine records reaches the door's read of a held Run through 
 
       yield* Queue.clear(touched);
       yield* engine.record(inStep("implement"));
-      expect(yield* Queue.take(touched)).toBe("run-a");
+      expect(yield* Queue.take(touched).pipe(Effect.timeout("2 seconds"), Effect.option)).toEqual(
+        Option.some("run-a"),
+      );
       yield* Effect.yieldNow;
       expect(yield* agentsShown).toEqual(["run-a-implement", "run-a-plan"]);
     }).pipe(Effect.scoped),
