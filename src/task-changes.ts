@@ -12,7 +12,7 @@ import { newestFirst } from "./runs";
 import type { RunFacts } from "./runs";
 import { readTask } from "./task";
 import type { ReviewFinding, TaskChangesRead } from "./task-context-model";
-import { journalBegan, readPushes } from "./pushes";
+import { journalBegan, pushedBy, readPushes } from "./pushes";
 import { readAhead, RunRecords, runOfDir } from "./run-records";
 import type { Push } from "./pushes";
 import { epochMs } from "./time";
@@ -169,25 +169,34 @@ const reportsOf = Effect.fn("TaskChanges.reportsOf")(function* (
   );
 });
 
+// WARNING: `pushed` is who pushed to which merge request, from collie_run_mrs; `pushes` is only each push's history.
 export interface PushLedger {
+  readonly pushed: ReadonlyMap<string, ReadonlySet<string>>;
   readonly pushes: ReadonlyMap<string, ReadonlyArray<Push>>;
   readonly began: number | null;
 }
 
-const NO_LEDGER: PushLedger = { pushes: new Map(), began: null };
+const NO_LEDGER: PushLedger = { pushed: new Map(), pushes: new Map(), began: null };
+
+const pushedTo = (ledger: PushLedger, run: RunFacts, id: string) =>
+  ledger.pushed.get(run.id)?.has(id) ?? false;
 
 const pushesTo = (ledger: PushLedger, run: RunFacts, id: string) =>
-  Arr.filter(ledger.pushes.get(run.id) ?? [], (line) => line.mr === id);
+  pushedTo(ledger, run, id)
+    ? Arr.filter(ledger.pushes.get(run.id) ?? [], (line) => line.mr === id)
+    : [];
 
 const headsOf = (lines: ReadonlyArray<Push>) =>
   Arr.map(lines, (line) => ({ head: line.head, at: line.at }));
 
+const pushedDid = (lines: ReadonlyArray<Push>) =>
+  Arr.some(lines, (line) => line.opened) ? ("opened" as const) : ("pushed" as const);
+
 const didOf = (ledger: PushLedger, run: RunFacts, id: string, opened: boolean) => {
   const lines = ledger.pushes.get(run.id) ?? [];
-  const mine = pushesTo(ledger, run, id);
-  if (mine.length > 0) {
-    const did = Arr.some(mine, (line) => line.opened) ? "opened" : "pushed";
-    return { did, heads: headsOf(mine) } as const;
+  if (pushedTo(ledger, run, id)) {
+    const mine = pushesTo(ledger, run, id);
+    return { did: pushedDid(mine), heads: headsOf(mine) } as const;
   }
   // WARNING: the legacy merge-request record also covers updates to existing merge requests.
   if (lines.length === 0 && opened) {
@@ -214,27 +223,30 @@ export const taskChangesOf = Effect.fn("TaskChanges.of")(function* (
   });
   const pushersOf = (id: string, listed: ReadonlyArray<RunFacts>) =>
     Arr.flatMap(runs, (run) => {
+      if (listed.includes(run) || !pushedTo(ledger, run, id)) {
+        return [];
+      }
       const mine = pushesTo(ledger, run, id);
-      return listed.includes(run) || mine.length === 0
-        ? []
-        : [
-            {
-              installation,
-              run: run.id,
-              workflow: run.workflow,
-              did: Arr.some(mine, (line) => line.opened)
-                ? ("opened" as const)
-                : ("pushed" as const),
-              heads: headsOf(mine),
-            },
-          ];
+      return [
+        {
+          installation,
+          run: run.id,
+          workflow: run.workflow,
+          did: pushedDid(mine),
+          heads: headsOf(mine),
+        },
+      ];
     });
   const known = new Set(Arr.map(entries, (one) => one.id));
   const pushedOnly = new Map<string, string>();
   for (const run of runs) {
-    for (const line of ledger.pushes.get(run.id) ?? []) {
-      if (line.mr !== null && line.url !== null && !known.has(line.mr)) {
-        pushedOnly.set(line.mr, line.url);
+    for (const id of ledger.pushed.get(run.id) ?? []) {
+      if (!known.has(id)) {
+        const said = Arr.findFirst(pushesTo(ledger, run, id), (line) => line.url !== null);
+        const url = Option.isSome(said) ? said.value.url : null;
+        if (url !== null || !pushedOnly.has(id)) {
+          pushedOnly.set(id, url ?? id);
+        }
       }
     }
   }
@@ -352,6 +364,13 @@ export const readTaskChanges = Effect.fn("TaskChanges.read")(function* (input: {
   }
   const runs = yield* input.runs;
   const records = yield* RunRecords;
+  const recorded = yield* pushedBy(Arr.map(runs, (run) => runOfDir(run.dir)));
+  const pushed = new Map(
+    Arr.flatMap(runs, (run) => {
+      const mrs = recorded.get(runOfDir(run.dir));
+      return mrs === undefined ? [] : [[run.id, mrs] as const];
+    }),
+  );
   const pushes = new Map(
     yield* Effect.forEach(runs, (run) =>
       Effect.map(readPushes(run.dir), (lines) => [run.id, lines] as const),
@@ -367,7 +386,11 @@ export const readTaskChanges = Effect.fn("TaskChanges.read")(function* (input: {
   );
   return {
     task: task.id,
-    ...(yield* taskChangesOf(input.installation, runs, { pushes, began: yield* journalBegan })),
+    ...(yield* taskChangesOf(input.installation, runs, {
+      pushed,
+      pushes,
+      began: yield* journalBegan,
+    })),
     unreadable: null,
   } satisfies TaskChangesRead;
 });

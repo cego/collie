@@ -302,6 +302,7 @@ export interface StoreApi {
     mrs: ReadonlyArray<string>,
   ) => Effect.Effect<void>;
   readonly onBranch: (branches: ReadonlyArray<string>) => Effect.Effect<ReadonlyArray<RunRow>>;
+  // WARNING: a Run that only pushed to the merge request is not on it, so a new Run never joins its Task by a push.
   readonly onMergeRequest: (mr: string) => Effect.Effect<ReadonlyArray<RunRow>>;
   readonly noteMergeRequest: (
     run: string,
@@ -2586,7 +2587,7 @@ function makeStore(stateDir: string | undefined) {
       onMergeRequest: (mr) =>
         selected(sql`
           SELECT ${columns} FROM collie_runs
-          WHERE run IN (SELECT DISTINCT run FROM collie_run_mrs WHERE mr = ${mr} AND source != 'goal') ORDER BY admitted, run
+          WHERE run IN (SELECT DISTINCT run FROM collie_run_mrs WHERE mr = ${mr} AND source NOT IN ('goal', 'push')) ORDER BY admitted, run
         `),
       noteMergeRequest: (run, mr, source = "fact") =>
         sql`INSERT OR IGNORE INTO collie_run_mrs (mr, run, source) VALUES (${mr}, ${run}, ${source})`.pipe(
