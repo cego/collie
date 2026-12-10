@@ -4120,14 +4120,17 @@ const chosenTarget = (store: StoreApi, runId: string, cwd: string) =>
     const seen = new Set<string>();
     for (let at: string | null = runId; at !== null && !seen.has(at);) {
       seen.add(at);
+      // oxlint-disable-next-line collie/no-n-plus-one-query -- Chosen target walks the stacked-blocker chain, whose next Run is named only by this step's row; usually one step.
       const row: RunRow | null = yield* store.run(at);
       if (row === null) {
         return null;
       }
+      // oxlint-disable-next-line collie/no-n-plus-one-query -- Chosen target walks the stacked-blocker chain, whose next Run is named only by this step's row; usually one step.
       const onto: string | null = yield* records.control(TARGET_BRANCH, at);
       if (onto !== null) {
         return onto;
       }
+      // oxlint-disable-next-line collie/no-n-plus-one-query -- Chosen target walks the stacked-blocker chain, whose next Run is named only by this step's row; usually one step.
       const pointed: string | null = yield* records.control(GIVEN_MERGE_REQUEST, at);
       const given: string | null = mergeRequestIn(pointed);
       const opened: string | null = yield* recordedMergeRequest(at);
@@ -11764,16 +11767,20 @@ const makeRegistry: (
     const named =
       recovers === undefined ? undefined : (options.text?.[recovers] ?? options.input[recovers]);
     const recovered = isText(named) && Str.trim(named) !== "" ? runOfDir(Str.trim(named)) : null;
-    for (const id of new Set([recovered, options.parent ?? null])) {
-      const predecessor = id === null ? null : yield* store.run(id);
-      if (predecessor === null) {
+    const ids = Arr.dedupe(
+      Arr.filter([recovered, options.parent ?? null], (id): id is string => id !== null),
+    );
+    const rows = yield* store.ofRuns(ids);
+    for (const id of ids) {
+      const predecessor = Arr.findFirst(rows, (row) => row.run === id);
+      if (Option.isNone(predecessor)) {
         continue;
       }
-      const checkout = placedOf(predecessor, {}).cwd;
+      const checkout = placedOf(predecessor.value, {}).cwd;
       const cwd = (yield* fs.exists(checkout).pipe(Effect.orElseSucceed(() => false)))
         ? checkout
-        : predecessor.project;
-      const target = yield* chosenTarget(store, predecessor.run, cwd).pipe(
+        : predecessor.value.project;
+      const target = yield* chosenTarget(store, predecessor.value.run, cwd).pipe(
         Effect.provideService(RunRecords, runRecords),
         Effect.provideContext(hostServices),
         Effect.mapError((failure) => new HostRefused({ reason: failure.reason })),
