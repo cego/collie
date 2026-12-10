@@ -233,6 +233,7 @@ of it.
 **Project** — An operator-named scope for related **Tasks** and their **Runs**. Projects
 are peers in a flat list, and each can stand alone or draw planning context from a linked
 Linear project. [ADR-draft-a-projects-board-and-chat-share-a-scope](docs/adr/draft-a-projects-board-and-chat-share-a-scope.md)
+A Project may name **Shared branches** ([ADR-draft-tasks-merge-into-a-shared-branch](docs/adr/draft-tasks-merge-into-a-shared-branch.md)).
 
 **Task context** — The goal, instructions, decisions, evidence and open questions shared
 by the operator and agents working on one **Task**. It can exist before the first **Run**
@@ -431,7 +432,7 @@ corrections to it stop until an explicit `run clear-override`; nothing times it 
 
 **Forge** — The service that hosts a repository and its **Merge requests**: GitLab or GitHub. A checkout's forge comes from the host of its `origin` remote, or of `upstream` where `origin` names none. `github.com` is GitHub. The Flock's `gitlab_host`, or any host whose name contains `gitlab`, is GitLab. Any other host has no forge, and a step that needs one says so. Collie reaches a forge only through that forge's adapter: `glab` for GitLab, `gh` for GitHub. The adapter also writes the commands an agent is told to run, so no prompt names a CLI of its own ([ADR-0050](docs/adr/0050-a-merge-request-is-its-forges.md)).
 
-**Merge request** — A proposed change to a repository's default branch, on its **Forge**. Collie's word covers a GitHub pull request too. A human is shown the forge's own word and name: merge request `group/app!42` on GitLab, pull request `owner/repo#30` on GitHub. A Run reviews one as the target `mr:<host>/<group>/<project>!<iid>` or `mr:github.com/<owner>/<repo>#<number>`. Collie reads for itself whether a merge request merged, closed, deployed or merges itself once green; none of these is taken from an agent's Output.
+**Merge request** — A proposed change to one branch of a repository, on its **Forge**: usually the default branch, or a **Shared branch**, or a **Stacked** Change's blocker's branch. Collie's word covers a GitHub pull request too. A human is shown the forge's own word and name: merge request `group/app!42` on GitLab, pull request `owner/repo#30` on GitHub. A Run reviews one as the target `mr:<host>/<group>/<project>!<iid>` or `mr:github.com/<owner>/<repo>#<number>`. Collie reads for itself whether a merge request merged, closed, deployed or merges itself once green; none of these is taken from an agent's Output.
 
 **MR id** — A merge request's one identity, made of its host, project path and number in lower case: `gitlab.cego.dk/spilnu/app!42`, `github.com/cego/collie#300`. Every comparison of two merge requests goes through it: joining a Task, the merge watch and what it keeps, landing, cleanup and Dispositions. A legacy bare `mr:42`, or a hostless Disposition ref such as `app!42`, is resolved against the Run's checkout when it is read. One whose project cannot be told has none, and is never matched to another. A human is still shown the forge's own word and name ([ADR-draft-a-tasks-merge-requests-are-its-waves-changes](docs/adr/draft-a-tasks-merge-requests-are-its-waves-changes.md)).
 
@@ -548,7 +549,21 @@ plain sentence about what is happening, its age, drift, hold, pending **Decision
 children, branch, merge request and disposition. Built by one function from the Runs the
 host reports, the live agents and what each Run left in its directory, so the Home's cards, `collie board` and
 `collie --json board` are the same model rather than three readings of it. A Run belonging
-to no Task is a TaskView of its own.
+to no Task is a TaskView of its own. It carries its **Phase** and whether it **needs you**,
+both optional so an older Desktop reads it unchanged.
+
+**Phase** — Where a Task is in the loop, and its column on Desktop's board: **Planning**,
+**Building**, **Review & test** or **Done**. Derived once by the host from facts it has, in this order: Done
+is **Finished**, merge request or not; otherwise Planning is a Task with no branch and no merge request that is queued (whatever its section), has a
+plan ready or whose leading Run's Outcome is `plan`; Review & test is a Task with a branch or
+merge request that is not **Working**; Building is the rest. Not a section: the sections
+are what Collie wants of you, the phase is where the work is
+([ADR-draft-the-board-is-the-loop](docs/adr/draft-the-board-is-the-loop.md)).
+
+**Needs you** — A Task in the host's Needs you section: a **Decision** open or **Stalled**, except
+a shipping Go whose gates hold, which is **Ready to ship**: the human has to act before its work goes on. On Desktop it is a mark
+on the card, a count on its Phase's column and a filter, never a place; in `collie board` it
+is still the first section.
 
 **Decision** — What a Task is waiting on a human for, and one of the two things that put
 it in **Needs you**: a **question** a Run asked, or a **Proposal** Collie made (an
@@ -694,7 +709,9 @@ That Run is the one responsible where the two are the same work: the merge reque
 carry, a merge request it carries where this Run records none of its own, or, where it
 carries none, the branch and project both share. A
 `superseded` naming a successor in the same Task, or no Run, settles nothing while the merge
-request is open; reopened, a closed one is owed again. A plan is settled by any Disposition,
+request is open; reopened, a closed one is owed again. A merge request merged into a
+**Shared branch** is settled like any merged one, and its Task is **Merged in**
+([ADR-draft-tasks-merge-into-a-shared-branch](docs/adr/draft-tasks-merge-into-a-shared-branch.md)). A plan is settled by any Disposition,
 and work that ended with nothing anyone could file — no branch, no merge request, no plan, no
 question — has nothing to settle. The board, History, the **Merge watch**, chat and Desktop
 read this one derivation ([ADR-draft-a-task-lands-when-what-it-owes-is-settled](docs/adr/draft-a-task-lands-when-what-it-owes-is-settled.md)). A Task whose work has landed
@@ -976,16 +993,24 @@ resource within its namespace, or by its URL; what a caller says of it is
 
 **Tautology** — Work that cannot be wrong, so it shows nothing. It is a test that restates the code, asserts that a mock returns what it was told, or cannot fail. It is a verification of something no change could break, such as a text search for code the change just wrote. It is a comment or doc that says what the code already says, or a criterion true by construction, such as one the base already meets or one that only says text the change adds is there. It is a finding, summary or hand-off that only repeats the goal or the diff. It is a judgement nothing can be reported against, or one that cites its own goal as evidence. Every agent Collie launches is told not to make one and to raise one it finds as a finding. A gate never counts one as proof. A new test shows something only once it has been seen failing. The builder records it failing before the code that makes it pass, and the reviewer raises one never seen failing (ADR-draft-a-tautology-proves-nothing).
 
-**Baseline** — The tests of a check that still fail at the gate, after their **Flake** rerun, run once by Collie where the Run's branch leaves the default branch, in the Run's own checkout. When every one of them fails there too, the check is not handed to the implementer: the merge request names those tests as failing before the Run's changes, with the revision. A test the base does not report failing, one that does not exist there included, is the Run's own. A check whose failures name no tests has no baseline, because its exit code cannot establish that the Run added no failures: it stays required on the Run's current tree and goes to the gate fixes (ADR-0034, amended 2026-10-15). For a check left to CI, the baseline is the same job where the branch leaves its target: its failure is excused only where the same failed jobs of its pipeline fail there, each naming failed tests that failed there too.
+**Baseline** — The tests of a check that still fail at the gate, after their **Flake** rerun, run once by Collie where the Run's branch leaves its **Target branch** (the default branch until **Target branch** is built), in the Run's own checkout. When every one of them fails there too, the check is not handed to the implementer: the merge request names those tests as failing before the Run's changes, with the revision. A test the base does not report failing, one that does not exist there included, is the Run's own. A check whose failures name no tests has no baseline, because its exit code cannot establish that the Run added no failures: it stays required on the Run's current tree and goes to the gate fixes (ADR-0034, amended 2026-10-15). For a check left to CI, the baseline is the same job where the branch leaves its target: its failure is excused only where the same failed jobs of its pipeline fail there, each naming failed tests that failed there too.
 
-**Integration** — The default branch merged into a Run's branch where it has moved since, with a merge commit in the Run's own checkout: never a rebase and never a force push. It never touches uncommitted work, never counts a default branch it could not fetch, leaves a conflict for the builder to finish, and is recorded in the Run log as `integrated <branch>@<sha>`. A review is diffed against the merge-base it leaves. Until its merge commit is made, drift reads only the Run's side of it: the default branch's incoming changes are never the Run's evidence, and a work boundary reached with its conflicts open is not judged.
+**Integration** — The Run's **Target branch** (the default branch until **Target branch** is built) merged into its branch where it has moved since, with a merge commit in the Run's own checkout: never a rebase and never a force push. It never touches uncommitted work, never counts a target branch it could not fetch, leaves a conflict for the builder to finish, and is recorded in the Run log as `integrated <branch>@<sha>`. A review is diffed against the merge-base it leaves. Until its merge commit is made, drift reads only the Run's side of it: the target branch's incoming changes are never the Run's evidence, and a work boundary reached with its conflicts open is not judged. Keeping a **Shared branch** current is Integration of the default branch into it.
+
+**Target branch** — The branch a Run's work lands on: its `onto`, else the target of a merge request it was given or carries, as the forge reads it, followed down a **Stacked** stack (where that target is a blocker's branch, the blocker's own target branch), else the default branch. One resolver answers it, and what a Run did against the default branch asks it: **Integration**, the review's base, nothing-to-land, a Change's own tests and drift, the **Baseline**, recovery, a **Prerequisite**'s wait and, for a Change that is not Stacked, the branch cut and publish. A Stacked Change's branch cut and merge request still follow its blocker's branch as the forge reads it, and its review base still holds both its blocker's branch and its target branch, or, where those two cannot be merged cleanly, the blocker's branch alone. A Run inherits its Task's or parent's `onto` ([ADR-draft-tasks-merge-into-a-shared-branch](docs/adr/draft-tasks-merge-into-a-shared-branch.md)). To be built: today there is no `onto` and no resolver, so all of these use the default branch, and only a Stacked Change's branch cut, merge request target and review base also follow its blocker.
+
+**Shared branch** — A long-lived branch of a **Project**'s repository, named by the Project. Several Tasks' merge requests merge into it, and it reaches the default branch through its own **Final merge request**. To be built, with **Target branch**. The UI never says "integration branch": that name would clash with **Integration** ([ADR-draft-tasks-merge-into-a-shared-branch](docs/adr/draft-tasks-merge-into-a-shared-branch.md)).
+
+**Final merge request** — The one merge request from a **Shared branch** onto the default branch. It is opened by a `final` Run of the `shared-branch` Workflow and belongs to the shared branch's Task, the only place Release and Stage are offered for that branch's work. To be built ([ADR-draft-tasks-merge-into-a-shared-branch](docs/adr/draft-tasks-merge-into-a-shared-branch.md)).
+
+**Merged in** — A Task whose merge request merged into a **Shared branch**. It is **Landed** as any merged one already is; to be built, its status names the branch: "Merged into `<branch>`".
 
 **Acceptance criterion** — One checkbox under a ticket's Acceptance criteria heading: something the implement Run can show before its merge request. The builder's Output answers each with how it is met (a test, a file), `not met: <reason>`, or `after merge: <reason>` where only CI, a merge or a deploy can show it. One unanswered or not met goes back to the builder before any reviewer sees the work, and the criteria are read again before each hand-back, so an amended ticket is judged as it reads now. The reviewer is shown every answer, and raises as blocking an `after merge` the Run could have shown. An outcome the planner already knows only a merge or a deploy can show is listed under the ticket's `## After merge` heading instead, and is not a criterion. Both reach the merge request under **Not settled by the run** (ADR-draft-a-criterion-is-what-the-run-can-show-before-its-merge-request). Anyone may **tick** a criterion to record that they checked it by hand: a Task record naming who and when, which holds while the criterion reads the same. Only a human's tick counts as checked; an agent's reads as that agent saying it is met. A tick is not proof: Release warns about criteria no human ticked and never refuses for them (that ADR's D5).
 
 **Check pass** — One run of one of a Run's **Checks** by Collie, or the pass on this tree it
 relies on instead, with why it runs: `gate` on the
 Run's branch, `rerun` of only the tests that just failed, on the same tree, to tell a
-**Flake**, `baseline` where the branch left the default branch, `recheck` of a whole check
+**Flake**, `baseline` where the branch left its **Target branch** (the default branch until **Target branch** is built), `recheck` of a whole check
 whose failures name no tests, on the same tree, `fix` after gate fix N, `finish` at the
 Run's end, `ci` for a check left to CI, read from the merge request's pipeline, or a plain
 `check`. A Check whose latest record is an expected-red reproduction on an earlier tree
@@ -1042,7 +1067,7 @@ failed attempts that named each, so a test that keeps flaking can be found.
 
 **Wave** — The Change runs a fan-out starts together: those whose tickets are blocked by no ticket of a Change run still going. Ticket order inside a Change is its Change run's; order between Changes, in one repository or several, is the wave's. A plan whose Changes block each other in a cycle has no wave order and is refused, as is one whose "Blocked by" line names something that is not a ticket of the plan, or which numbers two tickets the same so that such a line cannot say which it means.
 
-**Prerequisite** — another Run's Change that a ticket needs merged before it is built. The ticket names it on its `Needs merged:` line, as a Run id and that Run's Change name, with no name for the Run's default Change. It is always in the ticket's own repository. Its Change run builds what it can, then waits until the prerequisite is on the default branch, and merges that branch in before the ticket's build. A ticket of the same plan is named by `Blocked by` instead (ADR-draft-a-change-waits-on-another-runs-change-to-merge).
+**Prerequisite** — another Run's Change that a ticket needs merged before it is built. The ticket names it on its `Needs merged:` line, as a Run id and that Run's Change name, with no name for the Run's default Change. It is always in the ticket's own repository. Its Change run builds what it can, then waits until the prerequisite is on the ticket's **Target branch** (the default branch until **Target branch** is built), and merges that branch in before the ticket's build. A ticket of the same plan is named by `Blocked by` instead (ADR-draft-a-change-waits-on-another-runs-change-to-merge).
 
 **Deferred** — Architecture candidates the architect chose not to apply unattended, kept in the summary for the human.
 
