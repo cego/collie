@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import {
   Clock,
@@ -32,6 +32,9 @@ import * as Arr from "effect/Array";
 import { until } from "./support/host";
 import { MODULES, hosted } from "./support/hosted";
 import { startTurnTime, stopTurnTime, TurnScheduler } from "../src/turns";
+
+// WARNING: the preload's default reaches only the first file a process runs, and these tests start hosts.
+setDefaultTimeout(30_000);
 
 const busyHost = <A, E>(
   body: (
@@ -269,6 +272,156 @@ test("turn time opened and closed inside one task counts only what ran between t
       expect(bySpan.get("window.child")).toBeGreaterThanOrEqual(10);
       expect(bySpan.get("window.child")).toBeLessThan(20);
       expect(mainThreadMs).toBeLessThan(65);
+    }),
+  ));
+
+test("a profile opened mid-turn by a fiber that then yields credits what that fiber ran before yielding to its span", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const opener = Effect.fn("opener.busy")(function* () {
+        yield* Effect.yieldNow;
+        startTurnTime();
+        spinFor(40);
+        yield* Effect.yieldNow;
+        return stopTurnTime();
+      });
+      const { bySpan } = yield* opener().pipe(
+        Effect.provideService(Scheduler.Scheduler, new TurnScheduler()),
+      );
+      expect(bySpan.get("opener.busy")).toBeGreaterThanOrEqual(38);
+    }),
+  ));
+
+test("a profile opener's span stops being charged when its task yields, not when the turn ends", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const turns = new TurnScheduler();
+      const opener = Effect.fn("opener.brief")(function* () {
+        turns.makeDispatcher().scheduleTask(() => spinFor(40), 1);
+        yield* Effect.yieldNow;
+        startTurnTime();
+        spinFor(2);
+        yield* Effect.yieldNow;
+        return stopTurnTime();
+      });
+      const { bySpan } = yield* opener().pipe(Effect.provideService(Scheduler.Scheduler, turns));
+      expect(bySpan.get("opener.brief")).toBeGreaterThanOrEqual(2);
+      expect(bySpan.get("opener.brief")).toBeLessThan(20);
+    }),
+  ));
+
+test("a profile opened by a fiber a callback resumed outside any turn charges nothing that callbacks run before it resumes", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const later = (work: () => void) => Effect.promise(() => Promise.resolve().then(work));
+      const outside = Effect.fn("callback.opened")(function* () {
+        yield* later(() => {});
+        startTurnTime();
+        yield* later(() => spinFor(40));
+        return stopTurnTime();
+      });
+      const { bySpan } = yield* outside().pipe(
+        Effect.provideService(Scheduler.Scheduler, new TurnScheduler()),
+      );
+      expect(bySpan.get("callback.opened") ?? 0).toBeLessThan(10);
+    }),
+  ));
+
+test("a profile opened and closed by a fiber a callback resumed outside any turn charges nothing", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const window = Effect.fn("callback.window")(function* () {
+        yield* Effect.promise(() => Promise.resolve());
+        startTurnTime();
+        spinFor(20);
+        return stopTurnTime();
+      });
+      const { bySpan } = yield* window().pipe(
+        Effect.provideService(Scheduler.Scheduler, new TurnScheduler()),
+      );
+      expect(bySpan.get("callback.window") ?? 0).toBeLessThan(5);
+    }),
+  ));
+
+test("a profile opener resumed by a join keeps its credit when the next joiner resumes in the same task", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const target = yield* Effect.forkChild(Effect.yieldNow.pipe(Effect.repeat({ times: 3 })));
+      const first = Effect.fn("joiner.first")(function* () {
+        yield* Fiber.join(target);
+        startTurnTime();
+        spinFor(20);
+        yield* Effect.yieldNow;
+        return stopTurnTime();
+      });
+      const second = Effect.fn("joiner.second")(function* () {
+        yield* Fiber.join(target);
+      });
+      const [{ bySpan }] = yield* Effect.all([first(), second()], { concurrency: "unbounded" });
+      expect(bySpan.get("joiner.first") ?? 0).toBeGreaterThanOrEqual(18);
+    }).pipe(Effect.provideService(Scheduler.Scheduler, new TurnScheduler())),
+  ));
+
+test("a profile opened just after a fiber switches scheduler mid-turn still credits the turn it opened in", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const opener = Effect.fn("switched.opener")(function* () {
+        startTurnTime();
+        spinFor(20);
+        yield* Effect.yieldNow;
+        return stopTurnTime();
+      });
+      const { bySpan } = yield* Effect.gen(function* () {
+        yield* Effect.yieldNow;
+        return yield* opener().pipe(
+          Effect.provideService(Scheduler.Scheduler, new TurnScheduler()),
+        );
+      }).pipe(Effect.provideService(Scheduler.Scheduler, new TurnScheduler()));
+      expect(bySpan.get("switched.opener") ?? 0).toBeGreaterThanOrEqual(18);
+    }),
+  ));
+
+test("a turn whose task throws leaves no turn running for a profile opened after it", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const turns = new TurnScheduler();
+      const dispatcher = turns.makeDispatcher();
+      dispatcher.scheduleTask(() => {
+        throw new Error("task failed");
+      }, 0);
+      expect(() => dispatcher.flush()).toThrow("task failed");
+      const window = Effect.fn("after.failed")(function* () {
+        yield* Effect.promise(() => Promise.resolve());
+        startTurnTime();
+        spinFor(20);
+        return stopTurnTime();
+      });
+      const { bySpan } = yield* window().pipe(Effect.provideService(Scheduler.Scheduler, turns));
+      expect(bySpan.get("after.failed") ?? 0).toBeLessThan(5);
+    }),
+  ));
+
+test("a profile opener started inline by its parent stops being charged when it yields back to that parent", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const opener = Effect.fn("inline.opener")(function* () {
+        startTurnTime();
+        spinFor(20);
+        yield* Effect.yieldNow;
+      });
+      const parent = Effect.fn("inline.parent")(function* () {
+        yield* Effect.yieldNow;
+        const child = yield* Effect.forkChild(opener(), { startImmediately: true });
+        spinFor(40);
+        yield* Fiber.join(child);
+        return stopTurnTime();
+      });
+      const { bySpan } = yield* parent().pipe(
+        Effect.provideService(Scheduler.Scheduler, new TurnScheduler()),
+      );
+      expect(bySpan.get("inline.opener") ?? 0).toBeGreaterThanOrEqual(18);
+      expect(bySpan.get("inline.opener") ?? 0).toBeLessThan(30);
+      expect(bySpan.get("inline.parent") ?? 0).toBeGreaterThanOrEqual(38);
     }),
   ));
 
