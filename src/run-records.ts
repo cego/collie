@@ -456,7 +456,7 @@ export const runRecordsLayer = Layer.effect(RunRecords)(
               }
               yield* worked(run, journal);
               yield* touched(run);
-              if (journal === STEPS && Arr.some(lines, (line) => Str.includes('"leave"')(line))) {
+              if (journal === STEPS) {
                 yield* keepStepTimes(run).pipe(Effect.provideService(SqlClient.SqlClient, sql));
               }
             }).pipe(sql.withTransaction, Effect.andThen(moved(run)), Effect.orDie),
