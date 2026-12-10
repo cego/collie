@@ -209,11 +209,11 @@ export const narrativeReports = (
           }
           if (source.address !== undefined) {
             const address = source.address;
-            // oxlint-disable-next-line collie/no-n-plus-one-query, collie/no-json-extract-in-where -- Reconciles bounded narrative sources per Run; installation column promoted in Wave 2.
+            // oxlint-disable-next-line collie/no-n-plus-one-query -- Reconciles bounded narrative sources per Run.
             const retained = (yield* sql<{
               digest: string;
               size: number;
-            }>`SELECT revision.digest, revision.size FROM collie_artefact_revisions AS revision JOIN collie_artefacts AS item ON item.run = revision.run AND item.id = revision.id WHERE revision.run = ${address.run} AND revision.id = ${address.id} AND revision.revision = ${address.revision} AND json_extract(item.data, '$.installation') = ${address.installation}`.pipe(
+            }>`SELECT revision.digest, revision.size FROM collie_artefact_revisions AS revision JOIN collie_artefacts AS item ON item.run = revision.run AND item.id = revision.id WHERE revision.run = ${address.run} AND revision.id = ${address.id} AND revision.revision = ${address.revision} AND item.installation = ${address.installation}`.pipe(
               Effect.orDie,
             ))[0];
             const owner = path.resolve(run.dir, "..", address.run);

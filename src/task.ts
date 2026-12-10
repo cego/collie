@@ -143,11 +143,10 @@ export const tasksLayer = Layer.effect(Tasks)(
         ? held.versionOf(sql)
         : dataVersion(sql, held?.published).pipe(Effect.orDie);
     const readLive = sql<TaskRow>`
-      SELECT tasks.record, archive.archived_at
-      FROM collie_archive archive
-      CROSS JOIN collie_tasks tasks ON tasks.id = archive.task
-      WHERE archive.archived_at IS NULL
-      ORDER BY tasks.created_at DESC
+      SELECT record, archived_at
+      FROM collie_tasks
+      WHERE archived_at IS NULL
+      ORDER BY created_at DESC
     `.pipe(Effect.map(decoded), Effect.orDie);
     const listLive = Effect.gen(function* () {
       const version = yield* versionNow;
@@ -197,18 +196,22 @@ export const tasksLayer = Layer.effect(Tasks)(
           Effect.map((rows) => decoded(rows)[0] ?? null),
           Effect.orDie,
         ),
-      put: (task) =>
-        sql
-          .withTransaction(
-            Effect.andThen(
-              sql`
-                INSERT INTO collie_tasks (id, record) VALUES (${task.id}, ${encodeTask(recordOf(task))})
-                ON CONFLICT (id) DO UPDATE SET record = excluded.record
-              `,
-              sql`INSERT OR IGNORE INTO collie_archive (task) VALUES (${task.id})`,
-            ),
+      put: (task) => {
+        const status = task.queued_at !== undefined ? "queued" : "active";
+        return sql`
+          INSERT INTO collie_tasks (id, record, workspace, created_at, project_installation, project_id, status, archived_at)
+          VALUES (
+            ${task.id}, ${encodeTask(recordOf(task))}, ${task.workspace}, ${task.created_at},
+            ${task.project?.installation ?? null}, ${task.project?.id ?? null}, ${status},
+            (SELECT archived_at FROM collie_archive WHERE task = ${task.id})
           )
-          .pipe(Effect.andThen(changed(task.id)), Effect.as(task), Effect.orDie),
+          ON CONFLICT (id) DO UPDATE SET
+            record = excluded.record, workspace = excluded.workspace,
+            created_at = excluded.created_at,
+            project_installation = excluded.project_installation,
+            project_id = excluded.project_id, status = excluded.status
+        `.pipe(Effect.andThen(changed(task.id)), Effect.as(task), Effect.orDie);
+      },
       remove: (id) =>
         sql
           .withTransaction(
@@ -235,9 +238,8 @@ export const tasksLayer = Layer.effect(Tasks)(
               : sql`(archive.archived_at, archive.task) < (${after.at}, ${after.task})`,
             project === undefined
               ? sql`1`
-              : // oxlint-disable-next-line collie/no-json-extract-in-where -- Replaced by typed indexed columns on collie_tasks in Wave 2.
-                sql`json_extract(tasks.record, '$.project.installation') = ${project.installation}
-                  AND json_extract(tasks.record, '$.project.id') = ${project.id}`,
+              : sql`tasks.project_installation = ${project.installation}
+                  AND tasks.project_id = ${project.id}`,
           ])}
           ORDER BY archive.archived_at DESC, archive.task DESC LIMIT ${limit}
         `.pipe(Effect.orDie),

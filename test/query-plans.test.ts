@@ -60,7 +60,10 @@ const assertIndexed = (
   }
   const hasSearch = Arr.some(
     details,
-    (detail) => Str.includes("SEARCH ")(detail) || Str.includes("USING INDEX")(detail),
+    (detail) =>
+      Str.includes("SEARCH ")(detail) ||
+      Str.includes("USING INDEX")(detail) ||
+      Str.includes("USING COVERING INDEX")(detail),
   );
   if (!hasSearch) {
     throw new Error(`${name} did not use an index search:\n${joined}`);
@@ -292,15 +295,42 @@ test("hot host queries use indexes without unindexed scans or TEMP B-TREE sorts"
 
         const listLiveTasksPlan = yield* explain(
           sql,
-          `SELECT tasks.record, archive.archived_at
-           FROM collie_archive archive
-           CROSS JOIN collie_tasks tasks ON tasks.id = archive.task
-           WHERE archive.archived_at IS NULL
-           ORDER BY tasks.created_at DESC`,
+          `SELECT record, archived_at
+           FROM collie_tasks
+           WHERE archived_at IS NULL
+           ORDER BY created_at DESC`,
         );
         assertIndexed("Tasks.listLive", listLiveTasksPlan, {
-          allowTempOrder: true,
-          requireSubstrings: ["collie_archive_live"],
+          requireSubstrings: ["collie_tasks_live"],
+        });
+
+        const trackedArtefactsPlan = yield* explain(
+          sql,
+          `SELECT data FROM collie_artefacts
+           WHERE run = ? AND (tracking = 'local' OR provider IS NOT NULL)
+           ORDER BY observed_at`,
+          ["run-1"],
+        );
+        assertIndexed("Artefacts.tracked", trackedArtefactsPlan, {
+          requireSubstrings: ["collie_artefacts_tracked"],
+        });
+
+        const runsByBranchPlan = yield* explain(
+          sql,
+          `SELECT run FROM collie_runs WHERE branch = ? ORDER BY admitted, run`,
+          ["feature"],
+        );
+        assertIndexed("Store.onBranch", runsByBranchPlan, {
+          requireSubstrings: ["collie_runs_branch"],
+        });
+
+        const tasksByProjectPlan = yield* explain(
+          sql,
+          `SELECT id FROM collie_tasks WHERE project_installation = ? AND project_id = ? ORDER BY created_at DESC`,
+          ["inst-1", "proj-1"],
+        );
+        assertIndexed("Tasks.byProject", tasksByProjectPlan, {
+          requireSubstrings: ["collie_tasks_project"],
         });
       }).pipe(Effect.provide(full));
     }).pipe(Effect.scoped),

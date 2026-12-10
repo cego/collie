@@ -336,6 +336,39 @@ const freeSlot = (ms: string) =>
   `(SELECT coalesce(max(slot) + 1, ${ms} * ${SLOTS_PER_MS}) FROM collie_artefact_slots WHERE slot >= ${ms} * ${SLOTS_PER_MS} AND slot < (${ms} + 1) * ${SLOTS_PER_MS})`;
 const artefactFacets = (data: string, run: string) =>
   `'all r' || hex(${run}) || ' k' || hex(coalesce(json_extract(${data}, '$.kind'), '')) || ' o' || hex(coalesce(json_extract(${data}, '$.role'), '')) || CASE WHEN coalesce(json_extract(${data}, '$.seen.revision'), 0) < json_extract(${data}, '$.revision') THEN ' unseen' ELSE '' END`;
+const decodePlacingMeta = Schema.decodeOption(
+  Schema.fromJsonString(
+    Schema.Struct({
+      requestedBy: Schema.optionalKey(Schema.Struct({ run: Schema.optionalKey(Schema.String) })),
+      closes: Schema.optionalKey(Schema.String),
+    }),
+  ),
+);
+const decodeCheckoutMeta = Schema.decodeOption(
+  Schema.fromJsonString(
+    Schema.Struct({ branch: Schema.optionalKey(Schema.NullOr(Schema.String)) }),
+  ),
+);
+const decodeReportMeta = Schema.decodeOption(
+  Schema.fromJsonString(Schema.Struct({ closed: Schema.optionalKey(Schema.Boolean) })),
+);
+
+const branchOfCheckout = (checkout: string | null | undefined) =>
+  checkout == null ? null : (Option.getOrUndefined(decodeCheckoutMeta(checkout))?.branch ?? null);
+
+const placingMetaOf = (placing: string | null | undefined, report: string | null | undefined) => {
+  const parsed = placing == null ? undefined : Option.getOrUndefined(decodePlacingMeta(placing));
+  const requesterRun = parsed?.requestedBy?.run ?? null;
+  const wantsReport = parsed?.requestedBy !== undefined || parsed?.closes === "reported";
+  const parsedReport = report == null ? undefined : Option.getOrUndefined(decodeReportMeta(report));
+  const reportPending =
+    wantsReport &&
+    (report == null || (parsed?.closes === "reported" && parsedReport?.closed === false))
+      ? 1
+      : 0;
+  return { requesterRun, reportPending };
+};
+
 const REQUESTER =
   "CASE WHEN json_valid(placing) THEN json_extract(placing, '$.requestedBy.run') END";
 const BRANCH = "CASE WHEN json_valid(checkout) THEN json_extract(checkout, '$.branch') END";
@@ -1226,6 +1259,183 @@ export const migrations = (imports: {
       `;
     }
   }),
+  "48_typed_hot_columns": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const xinfo = (table: string) =>
+      sql<{ readonly name: string; readonly hidden: number }>`
+        SELECT name, hidden FROM pragma_table_xinfo(${table})
+      `;
+    const runCols = yield* xinfo("collie_runs");
+    const runCol = (name: string) => Arr.findFirst(runCols, (col) => col.name === name);
+    yield* sql`DROP TRIGGER IF EXISTS collie_runs_sync_insert`;
+    yield* sql`DROP TRIGGER IF EXISTS collie_runs_sync_checkout`;
+    yield* sql`DROP INDEX IF EXISTS collie_runs_reports`;
+    yield* sql`DROP INDEX IF EXISTS collie_runs_branch`;
+    yield* sql`DROP INDEX IF EXISTS collie_runs_requester`;
+    const pendingCol = runCol("report_pending");
+    if (Option.isSome(pendingCol) && pendingCol.value.hidden !== 0) {
+      yield* sql`ALTER TABLE collie_runs DROP COLUMN report_pending`;
+      yield* sql`ALTER TABLE collie_runs ADD COLUMN report_pending INTEGER NOT NULL DEFAULT 0`;
+    } else if (Option.isNone(pendingCol)) {
+      yield* sql`ALTER TABLE collie_runs ADD COLUMN report_pending INTEGER NOT NULL DEFAULT 0`;
+    }
+    if (Option.isNone(runCol("branch"))) {
+      yield* sql`ALTER TABLE collie_runs ADD COLUMN branch TEXT`;
+    }
+    if (Option.isNone(runCol("requester_run"))) {
+      yield* sql`ALTER TABLE collie_runs ADD COLUMN requester_run TEXT`;
+    }
+    yield* sql`
+      UPDATE collie_runs SET
+        branch = CASE WHEN json_valid(checkout) THEN json_extract(checkout, '$.branch') END,
+        requester_run = CASE WHEN json_valid(placing) THEN json_extract(placing, '$.requestedBy.run') END,
+        report_pending = CASE
+          WHEN json_valid(placing) AND (json_extract(placing, '$.requestedBy') IS NOT NULL OR json_extract(placing, '$.closes') = 'reported')
+            AND (report IS NULL OR (json_extract(placing, '$.closes') = 'reported' AND json_extract(report, '$.closed') = 0))
+          THEN 1 ELSE 0
+        END
+    `;
+    yield* sql`CREATE INDEX collie_runs_branch ON collie_runs (branch, admitted, run)`;
+    yield* sql`CREATE INDEX collie_runs_requester ON collie_runs (requester_run, admitted, run)`;
+    yield* sql`CREATE INDEX collie_runs_reports ON collie_runs (admitted, run) WHERE report_pending = 1`;
+    yield* sql`
+      CREATE TRIGGER IF NOT EXISTS collie_runs_sync_insert AFTER INSERT ON collie_runs
+      WHEN (NEW.checkout IS NOT NULL AND NEW.branch IS NULL)
+        OR (NEW.placing IS NOT NULL AND NEW.requester_run IS NULL AND NEW.report_pending = 0)
+      BEGIN
+        UPDATE collie_runs SET
+          branch = CASE WHEN json_valid(NEW.checkout) THEN json_extract(NEW.checkout, '$.branch') ELSE NEW.branch END,
+          requester_run = CASE WHEN json_valid(NEW.placing) THEN json_extract(NEW.placing, '$.requestedBy.run') ELSE NEW.requester_run END,
+          report_pending = CASE
+            WHEN json_valid(NEW.placing) AND (json_extract(NEW.placing, '$.requestedBy') IS NOT NULL OR json_extract(NEW.placing, '$.closes') = 'reported')
+              AND (NEW.report IS NULL OR (json_extract(NEW.placing, '$.closes') = 'reported' AND json_extract(NEW.report, '$.closed') = 0))
+            THEN 1 ELSE 0
+          END
+        WHERE run = NEW.run;
+      END
+    `;
+    yield* sql`
+      CREATE TRIGGER IF NOT EXISTS collie_runs_sync_checkout AFTER UPDATE OF checkout ON collie_runs
+      WHEN OLD.branch IS NEW.branch AND NEW.checkout IS NOT OLD.checkout
+      BEGIN
+        UPDATE collie_runs
+        SET branch = CASE WHEN json_valid(NEW.checkout) THEN json_extract(NEW.checkout, '$.branch') END
+        WHERE run = NEW.run;
+      END
+    `;
+
+    const artCols = yield* xinfo("collie_artefacts");
+    const hasArtCol = (name: string) => Arr.some(artCols, (col) => col.name === name);
+    yield* sql`DROP INDEX IF EXISTS collie_artefacts_tracked`;
+    if (!hasArtCol("tracking")) {
+      yield* sql`ALTER TABLE collie_artefacts ADD COLUMN tracking TEXT`;
+    }
+    if (!hasArtCol("provider")) {
+      yield* sql`ALTER TABLE collie_artefacts ADD COLUMN provider TEXT`;
+    }
+    if (!hasArtCol("observed_at")) {
+      yield* sql`ALTER TABLE collie_artefacts ADD COLUMN observed_at TEXT`;
+    }
+    if (!hasArtCol("availability")) {
+      yield* sql`ALTER TABLE collie_artefacts ADD COLUMN availability TEXT`;
+    }
+    if (!hasArtCol("installation")) {
+      yield* sql`ALTER TABLE collie_artefacts ADD COLUMN installation TEXT`;
+    }
+    yield* sql`
+      UPDATE collie_artefacts SET
+        tracking = CASE WHEN json_valid(data) THEN json_extract(data, '$.tracking') END,
+        provider = CASE WHEN json_valid(data) THEN json_extract(data, '$.provider.name') END,
+        observed_at = CASE WHEN json_valid(data) THEN json_extract(data, '$.observedAt') END,
+        availability = CASE WHEN json_valid(data) THEN json_extract(data, '$.sourceAvailability') END,
+        installation = CASE WHEN json_valid(data) THEN json_extract(data, '$.installation') END
+    `;
+    yield* sql`
+      CREATE INDEX collie_artefacts_tracked ON collie_artefacts (run, observed_at)
+      WHERE tracking = 'local' OR provider IS NOT NULL
+    `;
+
+    const taskCols = yield* xinfo("collie_tasks");
+    const taskCol = (name: string) => Arr.findFirst(taskCols, (col) => col.name === name);
+    yield* sql`DROP TRIGGER IF EXISTS collie_tasks_sync_insert`;
+    yield* sql`DROP INDEX IF EXISTS collie_tasks_workspace`;
+    yield* sql`DROP INDEX IF EXISTS collie_tasks_project`;
+    const wsCol = taskCol("workspace");
+    if (Option.isSome(wsCol) && wsCol.value.hidden !== 0) {
+      yield* sql`ALTER TABLE collie_tasks DROP COLUMN workspace`;
+      yield* sql`ALTER TABLE collie_tasks ADD COLUMN workspace TEXT`;
+    } else if (Option.isNone(wsCol)) {
+      yield* sql`ALTER TABLE collie_tasks ADD COLUMN workspace TEXT`;
+    }
+    const createdCol = taskCol("created_at");
+    if (Option.isSome(createdCol) && createdCol.value.hidden !== 0) {
+      yield* sql`ALTER TABLE collie_tasks DROP COLUMN created_at`;
+      yield* sql`ALTER TABLE collie_tasks ADD COLUMN created_at TEXT`;
+    } else if (Option.isNone(createdCol)) {
+      yield* sql`ALTER TABLE collie_tasks ADD COLUMN created_at TEXT`;
+    }
+    if (Option.isNone(taskCol("project_installation"))) {
+      yield* sql`ALTER TABLE collie_tasks ADD COLUMN project_installation TEXT`;
+    }
+    if (Option.isNone(taskCol("project_id"))) {
+      yield* sql`ALTER TABLE collie_tasks ADD COLUMN project_id TEXT`;
+    }
+    if (Option.isNone(taskCol("status"))) {
+      yield* sql`ALTER TABLE collie_tasks ADD COLUMN status TEXT`;
+    }
+    if (Option.isNone(taskCol("archived_at"))) {
+      yield* sql`ALTER TABLE collie_tasks ADD COLUMN archived_at INTEGER`;
+    }
+    yield* sql`DROP TRIGGER IF EXISTS collie_tasks_archive_live`;
+    yield* sql`DROP TRIGGER IF EXISTS collie_archive_sync_task_insert`;
+    yield* sql`DROP TRIGGER IF EXISTS collie_archive_sync_task_update`;
+    yield* sql`DROP TRIGGER IF EXISTS collie_archive_sync_task_delete`;
+    yield* sql`DROP INDEX IF EXISTS collie_tasks_live`;
+    yield* sql`
+      UPDATE collie_tasks SET
+        workspace = CASE WHEN json_valid(record) THEN json_extract(record, '$.workspace') END,
+        created_at = CASE WHEN json_valid(record) THEN json_extract(record, '$.created_at') END,
+        project_installation = CASE WHEN json_valid(record) THEN json_extract(record, '$.project.installation') END,
+        project_id = CASE WHEN json_valid(record) THEN json_extract(record, '$.project.id') END,
+        status = CASE WHEN json_valid(record) AND json_extract(record, '$.queued_at') IS NOT NULL THEN 'queued' ELSE 'active' END,
+        archived_at = (SELECT archived_at FROM collie_archive WHERE task = collie_tasks.id)
+    `;
+    yield* sql`CREATE INDEX collie_tasks_workspace ON collie_tasks (workspace)`;
+    yield* sql`CREATE INDEX collie_tasks_project ON collie_tasks (project_installation, project_id, created_at DESC)`;
+    yield* sql`CREATE INDEX collie_tasks_live ON collie_tasks (created_at DESC) WHERE archived_at IS NULL`;
+    yield* sql`
+      CREATE TRIGGER IF NOT EXISTS collie_tasks_sync_insert AFTER INSERT ON collie_tasks
+      WHEN NEW.created_at IS NULL
+      BEGIN
+        UPDATE collie_tasks SET
+          workspace = CASE WHEN json_valid(NEW.record) THEN json_extract(NEW.record, '$.workspace') END,
+          created_at = CASE WHEN json_valid(NEW.record) THEN json_extract(NEW.record, '$.created_at') END,
+          project_installation = CASE WHEN json_valid(NEW.record) THEN json_extract(NEW.record, '$.project.installation') END,
+          project_id = CASE WHEN json_valid(NEW.record) THEN json_extract(NEW.record, '$.project.id') END,
+          status = CASE WHEN json_valid(NEW.record) AND json_extract(NEW.record, '$.queued_at') IS NOT NULL THEN 'queued' ELSE 'active' END,
+          archived_at = (SELECT archived_at FROM collie_archive WHERE task = NEW.id)
+        WHERE id = NEW.id;
+      END
+    `;
+    yield* sql`
+      CREATE TRIGGER IF NOT EXISTS collie_archive_sync_task_insert AFTER INSERT ON collie_archive
+      BEGIN
+        UPDATE collie_tasks SET archived_at = NEW.archived_at WHERE id = NEW.task;
+      END
+    `;
+    yield* sql`
+      CREATE TRIGGER IF NOT EXISTS collie_archive_sync_task_update AFTER UPDATE OF archived_at ON collie_archive
+      BEGIN
+        UPDATE collie_tasks SET archived_at = NEW.archived_at WHERE id = NEW.task;
+      END
+    `;
+    yield* sql`
+      CREATE TRIGGER IF NOT EXISTS collie_archive_sync_task_delete AFTER DELETE ON collie_archive
+      BEGIN
+        UPDATE collie_tasks SET archived_at = NULL WHERE id = OLD.task;
+      END
+    `;
+  }),
 });
 
 export const migrate = (stateDir: string | undefined) =>
@@ -1298,17 +1508,6 @@ function makeStore(stateDir: string | undefined) {
     const sql = yield* SqlClient.SqlClient;
     const reactivity = yield* Reactivity.Reactivity;
     yield* migrate(stateDir);
-    yield* sql`
-      INSERT OR IGNORE INTO collie_archive (task)
-      SELECT id FROM collie_tasks
-      WHERE NOT EXISTS (SELECT 1 FROM collie_archive WHERE task = collie_tasks.id)
-    `.pipe(Effect.orDie);
-    yield* sql`
-      CREATE TRIGGER IF NOT EXISTS collie_tasks_archive_live AFTER INSERT ON collie_tasks
-      BEGIN
-        INSERT OR IGNORE INTO collie_archive (task) VALUES (NEW.id);
-      END
-    `.pipe(Effect.orDie);
     let written = 0;
     let dirty: Set<string> | "all" = "all";
     const told = Option.getOrUndefined(yield* Effect.serviceOption(StoreWrites));
@@ -1402,8 +1601,8 @@ function makeStore(stateDir: string | undefined) {
     const decodeRuns = Schema.decodeUnknownEffect(Schema.Array(Run));
     const selected = <E>(rows: Effect.Effect<ReadonlyArray<unknown>, E>) =>
       rows.pipe(Effect.flatMap(decodeRuns), Effect.orDie);
-    const requester = sql.literal(REQUESTER);
-    const branch = sql.literal(BRANCH);
+    const requester = sql.literal("requester_run");
+    const branch = sql.literal("branch");
 
     const unaccepted = SqlSchema.findAll({
       Request: Schema.Void,
@@ -1831,18 +2030,21 @@ function makeStore(stateDir: string | undefined) {
         const asked = canonical(askedFor);
         const at = yield* nowIso;
         // WARNING: the claim is the insert: the database, not a read, decides which caller made it.
+        const placingMeta = placingMetaOf(admission.placing, null);
         const claimed = yield* mutation(
           [admission.run],
           sql`
               INSERT INTO collie_runs
                 (run, request, workflow, project, input, generation, execution,
-                 task, parent, provenance, options, asked, placing, admitted)
+                 task, parent, provenance, options, asked, placing, admitted,
+                 requester_run, report_pending)
               VALUES (
                 ${admission.run}, ${admission.request}, ${admission.workflow},
                 ${admission.project}, ${input}, ${admission.generation},
                 ${admission.execution}, ${admission.task}, ${admission.parent},
                 ${asJsonText(admission.provenance)}, ${asJsonText(admission.options)},
-                ${asked}, ${admission.placing ?? null}, ${at}
+                ${asked}, ${admission.placing ?? null}, ${at},
+                ${placingMeta.requesterRun}, ${placingMeta.reportPending}
               )
               ON CONFLICT(request) DO NOTHING
               RETURNING run
@@ -1881,11 +2083,12 @@ function makeStore(stateDir: string | undefined) {
         }).pipe(Effect.orDie),
 
       place: Effect.fn("Store.place")(function* (run, placed) {
+        const branchName = branchOfCheckout(placed.checkout);
         yield* mutation(
           [run],
           sql`
               UPDATE collie_runs
-              SET checkout = ${placed.checkout}, task = COALESCE(${placed.task}, task)
+              SET checkout = ${placed.checkout}, branch = ${branchName}, task = COALESCE(${placed.task}, task)
               WHERE run = ${run}
             `,
         ).pipe(Effect.orDie);
@@ -1900,11 +2103,19 @@ function makeStore(stateDir: string | undefined) {
         return row;
       }),
 
-      recordPlacing: (run, placing) =>
-        mutation(
+      recordPlacing: (run, placing) => {
+        const placingMeta = placingMetaOf(placing, null);
+        return mutation(
           [run],
-          sql`UPDATE collie_runs SET placing = ${placing} WHERE run = ${run} AND checkout IS NULL`,
-        ).pipe(Effect.asVoid, Effect.orDie),
+          sql`
+            UPDATE collie_runs
+            SET placing = ${placing},
+                requester_run = ${placingMeta.requesterRun},
+                report_pending = ${placingMeta.reportPending}
+            WHERE run = ${run} AND checkout IS NULL
+          `,
+        ).pipe(Effect.asVoid, Effect.orDie);
+      },
 
       forget: (run: string) =>
         mutation([run], sql`DELETE FROM collie_runs WHERE run = ${run} AND accepted IS NULL`).pipe(
@@ -1984,11 +2195,22 @@ function makeStore(stateDir: string | undefined) {
         ),
       pending: unaccepted().pipe(Effect.orDie),
       reportsPending: reportsPending().pipe(Effect.orDie),
-      reported: (run, report) =>
-        mutation(
+      reported: (run, report) => {
+        const encoded = encodeReport(report);
+        return mutation(
           [run],
-          sql`UPDATE collie_runs SET report = ${encodeReport(report)} WHERE run = ${run}`,
-        ).pipe(Effect.asVoid, Effect.orDie),
+          sql`
+            UPDATE collie_runs
+            SET report = ${encoded},
+                report_pending = CASE
+                  WHEN report_pending = 1 AND ${report.closed ? 1 : 0} = 0
+                    AND json_valid(placing) AND json_extract(placing, '$.closes') = 'reported'
+                  THEN 1 ELSE 0
+                END
+            WHERE run = ${run}
+          `,
+        ).pipe(Effect.asVoid, Effect.orDie);
+      },
       runs: all,
       moved: (told) => Effect.sync(() => void moving.add(told)),
       liveOf,
