@@ -1,5 +1,4 @@
 import { Context, Fiber, Tracer } from "effect";
-import type { Effect, Exit } from "effect";
 import * as Arr from "effect/Array";
 import * as Scheduler from "effect/Scheduler";
 
@@ -54,12 +53,9 @@ const switchTo = (span: string | undefined) => {
 
 interface WatchedFiber {
   setContext: (this: RunningFiber, context: RunningFiber["context"]) => void;
-  runLoop: (this: RunningFiber, effect: Effect.Effect<never>) => Exit.Exit<never>;
 }
 
-interface WatchedScheduler {
-  shouldYield: (this: TurnScheduler, fiber: RunningFiber) => boolean;
-}
+const CURRENT_FIBER = "~effect/Fiber/currentFiber";
 
 let unwatch: (() => void) | undefined;
 
@@ -68,33 +64,27 @@ const watchFibers = (fiber: RunningFiber | undefined) => {
     return;
   }
   const fibers: WatchedFiber = Object.getPrototypeOf(fiber);
-  const { setContext, runLoop } = fibers;
-  const turns: WatchedScheduler = TurnScheduler.prototype;
-  const { shouldYield } = turns;
-  // WARNING: a resumed fiber's first instruction and a span's exit skip the yield check, so runLoop and setContext watch too.
-  turns.shouldYield = function (fiber) {
-    switchTo(spanNameOf(fiber));
-    return shouldYield.call(this, fiber);
-  };
+  const { setContext } = fibers;
   fibers.setContext = function (context) {
     setContext.call(this, context);
     if (this === Fiber.getCurrent()) {
       switchTo(spanNameOf(this));
     }
   };
-  fibers.runLoop = function (effect) {
-    const outer = Fiber.getCurrent();
-    switchTo(spanNameOf(this));
-    try {
-      return runLoop.call(this, effect);
-    } finally {
-      switchTo(outer === undefined ? undefined : spanNameOf(outer));
-    }
-  };
+  const held = Object.getOwnPropertyDescriptor(globalThis, CURRENT_FIBER);
+  let current: RunningFiber | undefined = fiber;
+  // WARNING: every run loop, one already running when the window opened included, sets Effect's current fiber on entry and restores it on exit.
+  Object.defineProperty(globalThis, CURRENT_FIBER, {
+    configurable: true,
+    get: () => current,
+    set: (next: RunningFiber | undefined) => {
+      current = next;
+      switchTo(next === undefined ? undefined : spanNameOf(next));
+    },
+  });
   unwatch = () => {
     fibers.setContext = setContext;
-    fibers.runLoop = runLoop;
-    turns.shouldYield = shouldYield;
+    Object.defineProperty(globalThis, CURRENT_FIBER, { ...held, value: current });
     unwatch = undefined;
   };
 };

@@ -412,7 +412,7 @@ test("a profile opener started inline by its parent stops being charged when it 
       const parent = Effect.fn("inline.parent")(function* () {
         yield* Effect.yieldNow;
         const child = yield* Effect.forkChild(opener(), { startImmediately: true });
-        yield* Effect.sync(() => spinFor(40));
+        spinFor(40);
         yield* Fiber.join(child);
         return stopTurnTime();
       });
