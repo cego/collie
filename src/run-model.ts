@@ -14,11 +14,19 @@ import {
 } from "effect";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as PlatformError from "effect/PlatformError";
+import type * as SqlClient from "effect/sql/SqlClient";
 import type { TaskView } from "./board-model";
 import type { PlanCache } from "./views";
 import type { RunFacts } from "./runs";
-import { FactWrites, StoreWrites, TaskWrites, named } from "./store-writes";
-import type { Moved } from "./store-writes";
+import {
+  FactWrites,
+  HeldRecords,
+  StoreWrites,
+  TaskWrites,
+  dataVersion,
+  named,
+} from "./store-writes";
+import type { HeldRecordsApi, Moved } from "./store-writes";
 import { workSourceOf } from "./strategies";
 
 const OWN_DIR = /^(?:runs|agents|evidence)\/([^/]*)/;
@@ -101,6 +109,9 @@ export interface ModelLink {
   readonly touched: (run: string, seq: number, facts: boolean) => void;
   readonly invalidated: (path: string) => void;
   readonly disabled: () => void;
+  // WARNING: the writer's data_version moves only on another connection's commit, so a reader compares it instead of its own.
+  readonly published?: (version: number) => void;
+  readonly writerVersion?: () => number;
 }
 
 export const STRAYS_KEPT = 1024;
@@ -226,6 +237,48 @@ export const makeRunModel = Effect.fn("RunModel.make")(function* (
     return unread !== null ? unread[1]! : "shared";
   };
   const groups = new Map<string, ReturnType<typeof readsOf>>();
+  const keptRecords: Array<Map<string, unknown>> = [];
+  // WARNING: a read in flight while its Run's records are dropped must not keep what it read.
+  let dropped = 0;
+  let cleared = 0;
+  const inFlight = new Map<string, number>();
+  const fences = new Map<string, number>();
+  const dropKept = (runs: Iterable<string> | null) => {
+    if (runs === null) {
+      cleared = ++dropped;
+    }
+    for (const run of runs ?? []) {
+      if (inFlight.has(run)) {
+        fences.set(run, ++dropped);
+      }
+    }
+    for (const byRun of keptRecords) {
+      if (runs === null) {
+        byRun.clear();
+      } else {
+        for (const run of runs) {
+          byRun.delete(run);
+        }
+      }
+    }
+  };
+  const readingFrom = (run: string) =>
+    Effect.acquireRelease(
+      Effect.sync(() => {
+        inFlight.set(run, (inFlight.get(run) ?? 0) + 1);
+        return dropped;
+      }),
+      () =>
+        Effect.sync(() => {
+          const left = (inFlight.get(run) ?? 1) - 1;
+          if (left === 0) {
+            inFlight.delete(run);
+            fences.delete(run);
+          } else {
+            inFlight.set(run, left);
+          }
+        }),
+    );
   let live: Set<string> | null = null;
   const holds = (run: string) => live === null || live.has(run);
   const readsOf = (group: string) => {
@@ -310,6 +363,7 @@ export const makeRunModel = Effect.fn("RunModel.make")(function* (
     enabled = false;
     generation++;
     groups.clear();
+    dropKept(null);
   });
   const read = <A, E>(
     path: string,
@@ -452,11 +506,13 @@ export const makeRunModel = Effect.fn("RunModel.make")(function* (
       factual.delete(run);
       index(run, undefined);
     }
+    dropKept(runs);
   };
   const note = (runs: ReadonlyArray<RunFacts>) =>
     Effect.sync(() => Arr.forEach(runs, (run) => holds(run.id) && seen(run)));
   const leave = (run: string) => {
     facts.delete(run);
+    dropKept([run]);
     hashes.delete(run);
     last.delete(run);
     listed = null;
@@ -467,6 +523,10 @@ export const makeRunModel = Effect.fn("RunModel.make")(function* (
   };
 
   const hold = (present: ReadonlySet<string>) => {
+    const left = Arr.filter(
+      [...new Set([...inFlight.keys(), ...Arr.flatMap(keptRecords, (byRun) => [...byRun.keys()])])],
+      (run) => holds(run) && !present.has(run),
+    );
     live = new Set(present);
     for (const group of groups.keys()) {
       if (Str.startsWith("run/")(group) && !present.has(Str.slice(4)(group))) {
@@ -477,6 +537,9 @@ export const makeRunModel = Effect.fn("RunModel.make")(function* (
       if (!present.has(record.run)) {
         records.delete(key);
       }
+    }
+    if (left.length > 0) {
+      dropKept(left);
     }
     for (const [task, card] of cards) {
       if (!Arr.some(card.from.runs, (run) => present.has(run))) {
@@ -496,7 +559,7 @@ export const makeRunModel = Effect.fn("RunModel.make")(function* (
   };
 
   const held = (joined: ReadonlyArray<string>, left: ReadonlyArray<string>) => {
-    const present = (live ??= new Set());
+    const present = new Set(live);
     for (const run of joined) {
       present.add(run);
     }
@@ -505,6 +568,8 @@ export const makeRunModel = Effect.fn("RunModel.make")(function* (
     }
     if (left.length > 0) {
       hold(present);
+    } else {
+      live = present;
     }
   };
 
@@ -652,6 +717,57 @@ export const makeRunModel = Effect.fn("RunModel.make")(function* (
       : undefined;
     return held;
   };
+  const heldRecords: HeldRecordsApi = {
+    keeps: (run) => enabled && holds(run),
+    kept: <A>(sql?: SqlClient.SqlClient) => {
+      const byRun = new Map<string, Map<string, { readonly at: number; readonly value: A }>>();
+      keptRecords.push(byRun);
+      // WARNING: every answer kept through this one drops when the version moves: the writer's published one when linked, else this connection's.
+      let version = Number.NaN;
+      const writerVersion = link?.writerVersion;
+      const versionNow =
+        writerVersion !== undefined
+          ? Effect.sync(writerVersion)
+          : sql === undefined
+            ? Effect.succeed(0)
+            : dataVersion(sql, link?.published).pipe(Effect.orDie);
+      return (run: string, key: string, read: Effect.Effect<A>) =>
+        Effect.suspend(() => {
+          if (!heldRecords.keeps(run)) {
+            return read;
+          }
+          return Effect.flatMap(versionNow, (now) => {
+            if (now !== version) {
+              byRun.clear();
+              version = now;
+            }
+            const at = revisions.get(run) ?? 0;
+            const hit = byRun.get(run)?.get(key);
+            if (hit?.at === at) {
+              return Effect.succeed(hit.value);
+            }
+            return Effect.scoped(
+              Effect.flatMap(readingFrom(run), (since) =>
+                Effect.tap(read, (value) =>
+                  Effect.sync(() => {
+                    if (
+                      heldRecords.keeps(run) &&
+                      version === now &&
+                      cleared <= since &&
+                      (fences.get(run) ?? 0) <= since &&
+                      (revisions.get(run) ?? 0) === at
+                    ) {
+                      byRun.set(run, (byRun.get(run) ?? new Map()).set(key, { at, value }));
+                    }
+                  }),
+                ),
+              ),
+            );
+          });
+        });
+    },
+    published: (version) => link?.published?.(version),
+  };
   const unfinished = (run: string, step: string) =>
     finishes.delete(`${run}\0${step}`) || (strays.get(run)?.delete(step) ?? false);
 
@@ -686,6 +802,7 @@ export const makeRunModel = Effect.fn("RunModel.make")(function* (
     finishedAt,
     unfinished,
     holds,
+    heldRecords,
     hold,
     held,
     plansOf,
@@ -710,6 +827,7 @@ export const runModelLayer = (dir: string, installation: string, link?: ModelLin
           Layer.succeed(RunModel, model),
           Layer.succeed(FileSystem.FileSystem, model.writing),
           Layer.succeed(StoreWrites, model.wrote),
+          Layer.succeed(HeldRecords, model.heldRecords),
           Layer.succeed(TaskWrites, model.wroteTasks),
           Layer.succeed(FactWrites, model.wroteFacts),
         ),
