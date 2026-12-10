@@ -1342,7 +1342,7 @@ that is another computer. Opening a file shows its retained copy in the page and
 revision seen once it is drawn; opening a link hands it to the browser and marks nothing. Each
 row's **⋯** offers **Open**, **Copy a reference for the description**, and **Remove from the
 Project**. Removing deletes neither the file nor the page, and its notice offers **Undo**, which
-attaches it again. A reference is `[title](artefact:<id>)`: in the description it is a button
+attaches it again. A reference is a Markdown link to `artefact:<id>`: in the description it is a button
 that opens the artefact, and once the artefact is removed it is drawn as its words, marked
 "(no longer attached)". The Project Manager may attach one too, and its row says so; only you
 remove one. An archived Project's list is read-only. A host that does not keep
