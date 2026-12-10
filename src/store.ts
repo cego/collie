@@ -3,6 +3,7 @@ import * as Arr from "effect/Array";
 import * as Str from "effect/String";
 import type { FileSystem, Path, Stream } from "effect";
 import {
+  Clock,
   Context,
   Effect,
   Layer,
@@ -30,17 +31,20 @@ import {
   importRunRecords,
 } from "./records-import";
 import { HeldRecords, MovedFacts, StoreWrites } from "./store-writes";
+import type { RecordTopic } from "./store-writes";
 import { SLOTS_PER_MS } from "./artefact-model";
 import { HOLD, STOP } from "./controls";
 import { asJsonText, canonical } from "./canonical";
 import { RUN_RECORDS_MIGRATION } from "./run-records";
 import { ARCHIVE, archiveMigration, reviveCards, reviveCardsOf, touchCardsOf } from "./archive";
 import { importMrStates } from "./merge-requests";
-import { RequestConflict, RunReport } from "./board-model";
+import { mrId, mrsNamedIn, RequestConflict, RunReport } from "./board-model";
 import type { Solution } from "./board-model";
 import { nowIso } from "./time";
 import { factMoved } from "./costs";
 import { Observed, WatchCursor, Woke } from "./mr-watch-model";
+import { encodeBlob } from "./blob-codec";
+import { entryKeyOf, ledgerOf, UsageEntry } from "./usage-ledger-model";
 import { ShippingGo } from "./shipping";
 import { PROOF_SQL } from "./verify-model";
 
@@ -292,9 +296,18 @@ export interface StoreApi {
   ) => Effect.Effect<ReadonlyArray<RunRow>>;
   readonly mrsUnread: (limit: number) => Effect.Effect<ReadonlyArray<RunRow>>;
   readonly mrsRead: (run: string, mrs: ReadonlyArray<string>) => Effect.Effect<void>;
+  readonly syncRunMrs: (
+    run: string,
+    source: "fact" | "goal" | "placement",
+    mrs: ReadonlyArray<string>,
+  ) => Effect.Effect<void>;
   readonly onBranch: (branches: ReadonlyArray<string>) => Effect.Effect<ReadonlyArray<RunRow>>;
   readonly onMergeRequest: (mr: string) => Effect.Effect<ReadonlyArray<RunRow>>;
-  readonly noteMergeRequest: (run: string, mr: string) => Effect.Effect<void>;
+  readonly noteMergeRequest: (
+    run: string,
+    mr: string,
+    source?: "fact" | "placement",
+  ) => Effect.Effect<void>;
   readonly watching: <A, E>(read: Effect.Effect<A, E>) => Stream.Stream<A, E>;
   readonly changes: Stream.Stream<ReadonlyArray<RunRow>>;
   readonly announce: Effect.Effect<void>;
@@ -334,6 +347,39 @@ const freeSlot = (ms: string) =>
   `(SELECT coalesce(max(slot) + 1, ${ms} * ${SLOTS_PER_MS}) FROM collie_artefact_slots WHERE slot >= ${ms} * ${SLOTS_PER_MS} AND slot < (${ms} + 1) * ${SLOTS_PER_MS})`;
 const artefactFacets = (data: string, run: string) =>
   `'all r' || hex(${run}) || ' k' || hex(coalesce(json_extract(${data}, '$.kind'), '')) || ' o' || hex(coalesce(json_extract(${data}, '$.role'), '')) || CASE WHEN coalesce(json_extract(${data}, '$.seen.revision'), 0) < json_extract(${data}, '$.revision') THEN ' unseen' ELSE '' END`;
+const decodePlacingMeta = Schema.decodeOption(
+  Schema.fromJsonString(
+    Schema.Struct({
+      requestedBy: Schema.optionalKey(Schema.Struct({ run: Schema.optionalKey(Schema.String) })),
+      closes: Schema.optionalKey(Schema.String),
+    }),
+  ),
+);
+const decodeCheckoutMeta = Schema.decodeOption(
+  Schema.fromJsonString(
+    Schema.Struct({ branch: Schema.optionalKey(Schema.NullOr(Schema.String)) }),
+  ),
+);
+const decodeReportMeta = Schema.decodeOption(
+  Schema.fromJsonString(Schema.Struct({ closed: Schema.optionalKey(Schema.Boolean) })),
+);
+
+const branchOfCheckout = (checkout: string | null | undefined) =>
+  checkout == null ? null : (Option.getOrUndefined(decodeCheckoutMeta(checkout))?.branch ?? null);
+
+const placingMetaOf = (placing: string | null | undefined, report: string | null | undefined) => {
+  const parsed = placing == null ? undefined : Option.getOrUndefined(decodePlacingMeta(placing));
+  const requesterRun = parsed?.requestedBy?.run ?? null;
+  const wantsReport = parsed?.requestedBy !== undefined || parsed?.closes === "reported";
+  const parsedReport = report == null ? undefined : Option.getOrUndefined(decodeReportMeta(report));
+  const reportPending =
+    wantsReport &&
+    (report == null || (parsed?.closes === "reported" && parsedReport?.closed === false))
+      ? 1
+      : 0;
+  return { requesterRun, reportPending };
+};
+
 const REQUESTER =
   "CASE WHEN json_valid(placing) THEN json_extract(placing, '$.requestedBy.run') END";
 const BRANCH = "CASE WHEN json_valid(checkout) THEN json_extract(checkout, '$.branch') END";
@@ -781,6 +827,7 @@ export const migrations = (imports: {
   // WARNING: a Task is published once, and its issue id is fixed before Linear is asked.
   "42_linear_publish": Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
+    // oxlint-disable-next-line collie/no-wide-without-rowid -- Historical migration; predates ROWID guardrail.
     yield* sql`
       CREATE TABLE IF NOT EXISTS collie_linear_publications (
         task TEXT PRIMARY KEY,
@@ -792,6 +839,7 @@ export const migrations = (imports: {
   // WARNING: one comment per issue and event, its id fixed before Linear is asked.
   "43_linear_progress": Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
+    // oxlint-disable-next-line collie/no-wide-without-rowid -- Historical migration; predates ROWID guardrail.
     yield* sql`
       CREATE TABLE IF NOT EXISTS collie_linear_progress (
         issue TEXT NOT NULL,
@@ -807,7 +855,7 @@ export const migrations = (imports: {
     yield* indexArtefactWords(artefactWordFields);
   }),
   "45_artefact_observed_at": indexArtefactWords(artefactWordFields, true),
-  "46_archive_ending": Effect.gen(function* () {
+  "52_archive_ending": Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     const columns = yield* sql<{ readonly name: string }>`PRAGMA table_info(collie_archive)`;
     for (const column of ["ending", "mr", "archived_by"]) {
@@ -819,6 +867,7 @@ export const migrations = (imports: {
   // WARNING: a rollback keeps these rows for the next upgrade, which runs this again over them.
   "32_task_context": Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
+    // oxlint-disable-next-line collie/no-wide-without-rowid -- Historical migration; predates ROWID guardrail.
     yield* sql`
       CREATE TABLE IF NOT EXISTS collie_task_specs (
         task TEXT NOT NULL,
@@ -828,6 +877,7 @@ export const migrations = (imports: {
         PRIMARY KEY (task, revision)
       ) WITHOUT ROWID
     `;
+    // oxlint-disable-next-line collie/no-wide-without-rowid -- Historical migration; predates ROWID guardrail.
     yield* sql`
       CREATE TABLE IF NOT EXISTS collie_task_pins (
         run TEXT PRIMARY KEY,
@@ -837,6 +887,7 @@ export const migrations = (imports: {
       ) WITHOUT ROWID
     `;
     yield* sql`CREATE INDEX IF NOT EXISTS collie_task_pins_task ON collie_task_pins (task, revision)`;
+    // oxlint-disable-next-line collie/no-wide-without-rowid -- Historical migration; predates ROWID guardrail.
     yield* sql`
       CREATE TABLE IF NOT EXISTS collie_task_posts (
         task TEXT NOT NULL,
@@ -852,6 +903,7 @@ export const migrations = (imports: {
   // WARNING: a rollback keeps these rows for the next upgrade, which runs this again over them.
   "37_commitments": Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
+    // oxlint-disable-next-line collie/no-wide-without-rowid -- Historical migration; predates ROWID guardrail.
     yield* sql`
       CREATE TABLE IF NOT EXISTS collie_commitments (
         project TEXT NOT NULL,
@@ -881,6 +933,7 @@ export const migrations = (imports: {
   }),
   [RUN_RECORDS_MIGRATION]: Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
+    // oxlint-disable-next-line collie/no-wide-without-rowid -- Historical migration; rebuilt as ROWID in Wave 2.
     yield* sql.unsafe(`
       CREATE TABLE collie_run_lines (
         run TEXT NOT NULL,
@@ -894,6 +947,7 @@ export const migrations = (imports: {
       ) WITHOUT ROWID
     `);
     yield* sql`CREATE INDEX collie_run_lines_kind ON collie_run_lines (journal, kind, run, key) WHERE kind IS NOT NULL`;
+    // oxlint-disable-next-line collie/no-wide-without-rowid -- Historical migration; predates ROWID guardrail.
     yield* sql`
       CREATE TABLE collie_run_facts (
         run TEXT NOT NULL,
@@ -903,6 +957,7 @@ export const migrations = (imports: {
       ) WITHOUT ROWID
     `;
     yield* sql`CREATE TABLE collie_run_activity (run TEXT PRIMARY KEY, at INTEGER NOT NULL) WITHOUT ROWID`;
+    // oxlint-disable-next-line collie/no-wide-without-rowid -- Historical migration; predates ROWID guardrail.
     yield* sql`
       CREATE TABLE collie_controls (
         control TEXT NOT NULL,
@@ -926,10 +981,715 @@ export const migrations = (imports: {
     `;
     yield* imports.runRecords;
   }),
+  "46_relational_run_lines": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`
+      CREATE TABLE IF NOT EXISTS collie_run_blobs (
+        id INTEGER PRIMARY KEY,
+        run TEXT NOT NULL,
+        journal TEXT NOT NULL,
+        seq INTEGER NOT NULL,
+        body TEXT NOT NULL,
+        UNIQUE (run, journal, seq)
+      )
+    `;
+    yield* sql`
+      CREATE TABLE collie_run_lines_v2 (
+        id INTEGER PRIMARY KEY,
+        run TEXT NOT NULL,
+        journal TEXT NOT NULL,
+        seq INTEGER NOT NULL,
+        kind TEXT,
+        key TEXT,
+        line TEXT NOT NULL,
+        UNIQUE (run, journal, seq)
+      )
+    `;
+    yield* sql`
+      INSERT OR REPLACE INTO collie_run_blobs (run, journal, seq, body)
+      SELECT run, journal, seq, line
+      FROM collie_run_lines
+      WHERE journal IN ('steering/cards.jsonl', 'operations.jsonl', 'reviews.jsonl')
+    `;
+    yield* sql`
+      INSERT INTO collie_run_lines_v2 (run, journal, seq, kind, key, line)
+      SELECT
+        run,
+        journal,
+        seq,
+        CASE WHEN json_valid(line) THEN coalesce(json_extract(line, '$.kind'), json_extract(line, '$.operation')) END,
+        CASE WHEN json_valid(line) THEN json_extract(line, '$.key') END,
+        ''
+      FROM collie_run_lines
+      WHERE journal IN ('steering/cards.jsonl', 'operations.jsonl', 'reviews.jsonl')
+    `;
+    yield* sql`
+      INSERT OR REPLACE INTO collie_run_blobs (run, journal, seq, body)
+      SELECT run, journal, seq, line -> '$.tail'
+      FROM collie_run_lines
+      WHERE journal = 'evidence/steering/verifications.jsonl'
+        AND json_valid(line)
+        AND line -> '$.tail' IS NOT NULL
+        AND line -> '$.tail' <> '""'
+        AND line -> '$.tail' <> 'null'
+    `;
+    yield* sql`
+      INSERT INTO collie_run_lines_v2 (run, journal, seq, kind, key, line)
+      SELECT
+        run,
+        journal,
+        seq,
+        CASE WHEN json_valid(line) THEN coalesce(json_extract(line, '$.result'), json_extract(line, '$.kind'), json_extract(line, '$.operation')) END,
+        CASE WHEN json_valid(line) THEN json_extract(line, '$.key') END,
+        CASE
+          WHEN json_valid(line) AND line -> '$.tail' IS NOT NULL AND line -> '$.tail' <> '""' AND line -> '$.tail' <> 'null'
+          THEN json_remove(line, '$.tail')
+          ELSE line
+        END
+      FROM collie_run_lines
+      WHERE journal = 'evidence/steering/verifications.jsonl'
+    `;
+    yield* sql`
+      INSERT INTO collie_run_lines_v2 (run, journal, seq, kind, key, line)
+      SELECT
+        run,
+        journal,
+        seq,
+        CASE WHEN json_valid(line) THEN coalesce(json_extract(line, '$.kind'), json_extract(line, '$.operation')) END,
+        CASE WHEN json_valid(line) THEN json_extract(line, '$.key') END,
+        line
+      FROM collie_run_lines
+      WHERE journal NOT IN ('steering/cards.jsonl', 'operations.jsonl', 'reviews.jsonl', 'evidence/steering/verifications.jsonl')
+    `;
+    yield* sql`DROP TABLE collie_run_lines`;
+    yield* sql`ALTER TABLE collie_run_lines_v2 RENAME TO collie_run_lines`;
+    yield* sql`CREATE INDEX collie_run_lines_kind ON collie_run_lines (journal, kind, run, key) WHERE kind IS NOT NULL`;
+  }),
+  "47_hot_journal_projections": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`
+      CREATE TABLE IF NOT EXISTS collie_run_verifications_latest (
+        run TEXT NOT NULL,
+        name TEXT NOT NULL,
+        result TEXT NOT NULL,
+        at TEXT NOT NULL,
+        step TEXT,
+        seconds REAL,
+        executable TEXT,
+        place TEXT,
+        seq INTEGER NOT NULL,
+        line TEXT NOT NULL,
+        PRIMARY KEY (run, name)
+      )
+    `;
+    yield* sql`
+      CREATE TABLE IF NOT EXISTS collie_run_step_state (
+        run TEXT PRIMARY KEY,
+        current_step TEXT,
+        current_key TEXT,
+        entered_at TEXT,
+        last_kind TEXT,
+        last_at TEXT,
+        step_count INTEGER NOT NULL
+      )
+    `;
+    yield* sql`
+      CREATE TABLE IF NOT EXISTS collie_run_card_latest (
+        run TEXT PRIMARY KEY,
+        seq INTEGER NOT NULL,
+        id TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        step TEXT,
+        readiness TEXT,
+        summary TEXT,
+        cross_run TEXT,
+        at TEXT NOT NULL,
+        final_at TEXT
+      )
+    `;
+    yield* sql`
+      CREATE TABLE IF NOT EXISTS collie_run_recovery_state (
+        run TEXT PRIMARY KEY,
+        last_halt_at TEXT,
+        last_halt_park TEXT,
+        recovery_count INTEGER NOT NULL,
+        recent_json TEXT NOT NULL
+      )
+    `;
+    // oxlint-disable-next-line collie/no-json-extract-in-where -- One-time migration 47 backfill.
+    yield* sql`
+      WITH ranked AS (
+        SELECT
+          l.run,
+          json_extract(l.line, '$.name') AS name,
+          coalesce(json_extract(l.line, '$.result'), '') AS result,
+          coalesce(json_extract(l.line, '$.at'), '') AS at,
+          json_extract(l.line, '$.step') AS step,
+          json_extract(l.line, '$.seconds') AS seconds,
+          json_extract(l.line, '$.executable') AS executable,
+          CASE WHEN json_extract(l.line, '$.place') IS NOT NULL THEN json(l.line -> '$.place') END AS place,
+          l.seq,
+          CASE
+            WHEN l.kind = 'fail' AND b.body IS NOT NULL AND substr(rtrim(l.line), -1) = '}'
+            THEN substr(rtrim(l.line), 1, length(rtrim(l.line)) - 1) || ',"tail":' || b.body || '}'
+            ELSE l.line
+          END AS line,
+          row_number() OVER (PARTITION BY l.run, json_extract(l.line, '$.name') ORDER BY l.seq DESC) AS nth
+        FROM collie_run_lines l
+        LEFT JOIN collie_run_blobs b
+          ON l.kind = 'fail' AND b.run = l.run AND b.journal = l.journal AND b.seq = l.seq
+        WHERE l.journal = 'evidence/steering/verifications.jsonl'
+          AND json_valid(l.line)
+          AND json_extract(l.line, '$.name') IS NOT NULL
+      )
+      INSERT OR REPLACE INTO collie_run_verifications_latest
+        (run, name, result, at, step, seconds, executable, place, seq, line)
+      SELECT run, name, result, at, step, seconds, executable, place, seq, line
+      FROM ranked WHERE nth = 1
+    `;
+    // oxlint-disable-next-line collie/no-json-extract-in-where -- One-time migration 47 backfill.
+    yield* sql`
+      WITH latest AS (
+        SELECT
+          run,
+          kind AS last_kind,
+          CASE WHEN json_valid(line) THEN json_extract(line, '$.at') END AS last_at,
+          row_number() OVER (PARTITION BY run ORDER BY seq DESC) AS nth
+        FROM collie_run_lines
+        WHERE journal = 'steps.jsonl'
+      ),
+      entered AS (
+        SELECT
+          run,
+          CASE WHEN json_valid(line) THEN json_extract(line, '$.step.id') END AS current_step,
+          key AS current_key,
+          CASE WHEN json_valid(line) THEN json_extract(line, '$.at') END AS entered_at,
+          row_number() OVER (PARTITION BY run ORDER BY seq DESC) AS nth
+        FROM collie_run_lines
+        WHERE journal = 'steps.jsonl' AND kind = 'enter'
+      ),
+      counts AS (
+        SELECT run, count(*) AS step_count
+        FROM collie_run_lines
+        WHERE journal = 'steps.jsonl' AND kind = 'enter'
+        GROUP BY run
+      )
+      INSERT OR REPLACE INTO collie_run_step_state
+        (run, current_step, current_key, entered_at, last_kind, last_at, step_count)
+      SELECT
+        latest.run,
+        CASE WHEN latest.last_kind = 'enter' THEN entered.current_step END,
+        CASE WHEN latest.last_kind = 'enter' THEN entered.current_key END,
+        CASE WHEN latest.last_kind = 'enter' THEN entered.entered_at END,
+        latest.last_kind,
+        latest.last_at,
+        coalesce(counts.step_count, 0)
+      FROM latest
+      LEFT JOIN entered ON entered.run = latest.run AND entered.nth = 1
+      LEFT JOIN counts ON counts.run = latest.run
+      WHERE latest.nth = 1
+    `;
+    // oxlint-disable-next-line collie/no-json-extract-in-where -- One-time migration 47 backfill.
+    yield* sql`
+      WITH cards AS (
+        SELECT
+          l.run,
+          l.seq,
+          COALESCE(b.body, l.line) AS raw
+        FROM collie_run_lines l
+        LEFT JOIN collie_run_blobs b ON b.run = l.run AND b.journal = l.journal AND b.seq = l.seq
+        WHERE l.journal = 'steering/cards.jsonl'
+      ),
+      valid AS (
+        SELECT
+          run,
+          seq,
+          coalesce(json_extract(raw, '$.id'), '') AS id,
+          coalesce(json_extract(raw, '$.kind'), '') AS kind,
+          json_extract(raw, '$.step') AS step,
+          json_extract(raw, '$.readiness') AS readiness,
+          json_extract(raw, '$.summary') AS summary,
+          json_extract(raw, '$.cross_run') AS cross_run,
+          coalesce(json_extract(raw, '$.at'), '') AS at,
+          row_number() OVER (PARTITION BY run ORDER BY seq DESC) AS nth
+        FROM cards
+        WHERE json_valid(raw)
+      ),
+      finals AS (
+        SELECT
+          run,
+          json_extract(raw, '$.at') AS final_at,
+          row_number() OVER (PARTITION BY run ORDER BY seq DESC) AS nth
+        FROM cards
+        WHERE json_valid(raw) AND json_extract(raw, '$.kind') = 'final'
+      )
+      INSERT OR REPLACE INTO collie_run_card_latest
+        (run, seq, id, kind, step, readiness, summary, cross_run, at, final_at)
+      SELECT
+        v.run, v.seq, v.id, v.kind, v.step, v.readiness, v.summary, v.cross_run, v.at, f.final_at
+      FROM valid v
+      LEFT JOIN finals f ON f.run = v.run AND f.nth = 1
+      WHERE v.nth = 1
+    `;
+    const metricRows = yield* sql<{
+      readonly run: string;
+      readonly seq: number;
+      readonly kind: string;
+      readonly line: string;
+    }>`
+      SELECT run, seq, kind, line FROM collie_run_lines
+      WHERE journal = 'evidence/metrics.jsonl' AND kind IN ('halt', 'recovery')
+      ORDER BY run, seq
+    `;
+    const byRun = new Map<
+      string,
+      {
+        lastHaltAt: string | null;
+        lastHaltPark: string | null;
+        recoveries: Map<string, string>;
+      }
+    >();
+    const decodeMetricMeta = Schema.decodeOption(
+      Schema.fromJsonString(
+        Schema.Struct({
+          at: Schema.optionalKey(Schema.String),
+          park: Schema.optionalKey(Schema.String),
+          recoveryId: Schema.optionalKey(Schema.String),
+        }),
+      ),
+    );
+    for (const row of metricRows) {
+      let state = byRun.get(row.run);
+      if (state === undefined) {
+        state = { lastHaltAt: null, lastHaltPark: null, recoveries: new Map() };
+        byRun.set(row.run, state);
+      }
+      const parsed = Option.getOrUndefined(decodeMetricMeta(row.line));
+      if (row.kind === "halt") {
+        state.lastHaltAt = parsed?.at ?? null;
+        state.lastHaltPark = parsed?.park ?? null;
+      } else if (row.kind === "recovery") {
+        state.recoveries.set(parsed?.recoveryId ?? `seq:${row.seq}`, row.line);
+      }
+    }
+    for (const [run, state] of byRun) {
+      const recentJson = `[${Arr.join([...state.recoveries.values()], ",")}]`;
+      // oxlint-disable-next-line collie/no-n-plus-one-query -- One-time backfill inside migration 47 transaction.
+      yield* sql`
+        INSERT OR REPLACE INTO collie_run_recovery_state
+          (run, last_halt_at, last_halt_park, recovery_count, recent_json)
+        VALUES (${run}, ${state.lastHaltAt}, ${state.lastHaltPark}, ${state.recoveries.size}, ${recentJson})
+      `;
+    }
+  }),
+  "48_typed_hot_columns": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const xinfo = (table: string) =>
+      sql<{ readonly name: string; readonly hidden: number }>`
+        SELECT name, hidden FROM pragma_table_xinfo(${table})
+      `;
+    const runCols = yield* xinfo("collie_runs");
+    const runCol = (name: string) => Arr.findFirst(runCols, (col) => col.name === name);
+    yield* sql`DROP TRIGGER IF EXISTS collie_runs_sync_insert`;
+    yield* sql`DROP TRIGGER IF EXISTS collie_runs_sync_checkout`;
+    yield* sql`DROP INDEX IF EXISTS collie_runs_reports`;
+    yield* sql`DROP INDEX IF EXISTS collie_runs_branch`;
+    yield* sql`DROP INDEX IF EXISTS collie_runs_requester`;
+    const pendingCol = runCol("report_pending");
+    if (Option.isSome(pendingCol) && pendingCol.value.hidden !== 0) {
+      yield* sql`ALTER TABLE collie_runs DROP COLUMN report_pending`;
+      yield* sql`ALTER TABLE collie_runs ADD COLUMN report_pending INTEGER NOT NULL DEFAULT 0`;
+    } else if (Option.isNone(pendingCol)) {
+      yield* sql`ALTER TABLE collie_runs ADD COLUMN report_pending INTEGER NOT NULL DEFAULT 0`;
+    }
+    if (Option.isNone(runCol("branch"))) {
+      yield* sql`ALTER TABLE collie_runs ADD COLUMN branch TEXT`;
+    }
+    if (Option.isNone(runCol("requester_run"))) {
+      yield* sql`ALTER TABLE collie_runs ADD COLUMN requester_run TEXT`;
+    }
+    // oxlint-disable-next-line collie/no-json-extract-in-where -- One-time migration 48 backfill.
+    yield* sql`
+      UPDATE collie_runs SET
+        branch = CASE WHEN json_valid(checkout) THEN json_extract(checkout, '$.branch') END,
+        requester_run = CASE WHEN json_valid(placing) THEN json_extract(placing, '$.requestedBy.run') END,
+        report_pending = CASE
+          WHEN json_valid(placing) AND (json_extract(placing, '$.requestedBy') IS NOT NULL OR json_extract(placing, '$.closes') = 'reported')
+            AND (report IS NULL OR (json_extract(placing, '$.closes') = 'reported' AND json_extract(report, '$.closed') = 0))
+          THEN 1 ELSE 0
+        END
+    `;
+    yield* sql`CREATE INDEX collie_runs_branch ON collie_runs (branch, admitted, run)`;
+    yield* sql`CREATE INDEX collie_runs_requester ON collie_runs (requester_run, admitted, run)`;
+    yield* sql`CREATE INDEX collie_runs_reports ON collie_runs (admitted, run) WHERE report_pending = 1`;
+    yield* sql`
+      CREATE TRIGGER IF NOT EXISTS collie_runs_sync_insert AFTER INSERT ON collie_runs
+      WHEN (NEW.checkout IS NOT NULL AND NEW.branch IS NULL)
+        OR (NEW.placing IS NOT NULL AND NEW.requester_run IS NULL AND NEW.report_pending = 0)
+      BEGIN
+        UPDATE collie_runs SET
+          branch = CASE WHEN json_valid(NEW.checkout) THEN json_extract(NEW.checkout, '$.branch') ELSE NEW.branch END,
+          requester_run = CASE WHEN json_valid(NEW.placing) THEN json_extract(NEW.placing, '$.requestedBy.run') ELSE NEW.requester_run END,
+          report_pending = CASE
+            WHEN json_valid(NEW.placing) AND (json_extract(NEW.placing, '$.requestedBy') IS NOT NULL OR json_extract(NEW.placing, '$.closes') = 'reported')
+              AND (NEW.report IS NULL OR (json_extract(NEW.placing, '$.closes') = 'reported' AND json_extract(NEW.report, '$.closed') = 0))
+            THEN 1 ELSE 0
+          END
+        WHERE run = NEW.run;
+      END
+    `;
+    yield* sql`
+      CREATE TRIGGER IF NOT EXISTS collie_runs_sync_checkout AFTER UPDATE OF checkout ON collie_runs
+      WHEN OLD.branch IS NEW.branch AND NEW.checkout IS NOT OLD.checkout
+      BEGIN
+        UPDATE collie_runs
+        SET branch = CASE WHEN json_valid(NEW.checkout) THEN json_extract(NEW.checkout, '$.branch') END
+        WHERE run = NEW.run;
+      END
+    `;
+
+    const artCols = yield* xinfo("collie_artefacts");
+    const hasArtCol = (name: string) => Arr.some(artCols, (col) => col.name === name);
+    yield* sql`DROP INDEX IF EXISTS collie_artefacts_tracked`;
+    if (!hasArtCol("tracking")) {
+      yield* sql`ALTER TABLE collie_artefacts ADD COLUMN tracking TEXT`;
+    }
+    if (!hasArtCol("provider")) {
+      yield* sql`ALTER TABLE collie_artefacts ADD COLUMN provider TEXT`;
+    }
+    if (!hasArtCol("observed_at")) {
+      yield* sql`ALTER TABLE collie_artefacts ADD COLUMN observed_at TEXT`;
+    }
+    if (!hasArtCol("availability")) {
+      yield* sql`ALTER TABLE collie_artefacts ADD COLUMN availability TEXT`;
+    }
+    if (!hasArtCol("installation")) {
+      yield* sql`ALTER TABLE collie_artefacts ADD COLUMN installation TEXT`;
+    }
+    yield* sql`
+      UPDATE collie_artefacts SET
+        tracking = CASE WHEN json_valid(data) THEN json_extract(data, '$.tracking') END,
+        provider = CASE WHEN json_valid(data) THEN json_extract(data, '$.provider.name') END,
+        observed_at = CASE WHEN json_valid(data) THEN json_extract(data, '$.observedAt') END,
+        availability = CASE WHEN json_valid(data) THEN json_extract(data, '$.sourceAvailability') END,
+        installation = CASE WHEN json_valid(data) THEN json_extract(data, '$.installation') END
+    `;
+    yield* sql`
+      CREATE INDEX collie_artefacts_tracked ON collie_artefacts (run, observed_at)
+      WHERE tracking = 'local' OR provider IS NOT NULL
+    `;
+
+    const taskCols = yield* xinfo("collie_tasks");
+    const taskCol = (name: string) => Arr.findFirst(taskCols, (col) => col.name === name);
+    yield* sql`DROP TRIGGER IF EXISTS collie_tasks_sync_insert`;
+    yield* sql`DROP INDEX IF EXISTS collie_tasks_workspace`;
+    yield* sql`DROP INDEX IF EXISTS collie_tasks_project`;
+    const wsCol = taskCol("workspace");
+    if (Option.isSome(wsCol) && wsCol.value.hidden !== 0) {
+      yield* sql`ALTER TABLE collie_tasks DROP COLUMN workspace`;
+      yield* sql`ALTER TABLE collie_tasks ADD COLUMN workspace TEXT`;
+    } else if (Option.isNone(wsCol)) {
+      yield* sql`ALTER TABLE collie_tasks ADD COLUMN workspace TEXT`;
+    }
+    const createdCol = taskCol("created_at");
+    if (Option.isSome(createdCol) && createdCol.value.hidden !== 0) {
+      yield* sql`ALTER TABLE collie_tasks DROP COLUMN created_at`;
+      yield* sql`ALTER TABLE collie_tasks ADD COLUMN created_at TEXT`;
+    } else if (Option.isNone(createdCol)) {
+      yield* sql`ALTER TABLE collie_tasks ADD COLUMN created_at TEXT`;
+    }
+    if (Option.isNone(taskCol("project_installation"))) {
+      yield* sql`ALTER TABLE collie_tasks ADD COLUMN project_installation TEXT`;
+    }
+    if (Option.isNone(taskCol("project_id"))) {
+      yield* sql`ALTER TABLE collie_tasks ADD COLUMN project_id TEXT`;
+    }
+    if (Option.isNone(taskCol("status"))) {
+      yield* sql`ALTER TABLE collie_tasks ADD COLUMN status TEXT`;
+    }
+    if (Option.isNone(taskCol("archived_at"))) {
+      yield* sql`ALTER TABLE collie_tasks ADD COLUMN archived_at INTEGER`;
+    }
+    yield* sql`DROP TRIGGER IF EXISTS collie_tasks_archive_live`;
+    yield* sql`DROP TRIGGER IF EXISTS collie_archive_sync_task_insert`;
+    yield* sql`DROP TRIGGER IF EXISTS collie_archive_sync_task_update`;
+    yield* sql`DROP TRIGGER IF EXISTS collie_archive_sync_task_delete`;
+    yield* sql`DROP INDEX IF EXISTS collie_tasks_live`;
+    // oxlint-disable-next-line collie/no-json-extract-in-where -- One-time migration 48 backfill.
+    yield* sql`
+      UPDATE collie_tasks SET
+        workspace = CASE WHEN json_valid(record) THEN json_extract(record, '$.workspace') END,
+        created_at = CASE WHEN json_valid(record) THEN json_extract(record, '$.created_at') END,
+        project_installation = CASE WHEN json_valid(record) THEN json_extract(record, '$.project.installation') END,
+        project_id = CASE WHEN json_valid(record) THEN json_extract(record, '$.project.id') END,
+        status = CASE WHEN json_valid(record) AND json_extract(record, '$.queued_at') IS NOT NULL THEN 'queued' ELSE 'active' END,
+        archived_at = (SELECT archived_at FROM collie_archive WHERE task = collie_tasks.id)
+    `;
+    yield* sql`CREATE INDEX collie_tasks_workspace ON collie_tasks (workspace)`;
+    yield* sql`CREATE INDEX collie_tasks_project ON collie_tasks (project_installation, project_id, created_at DESC)`;
+    yield* sql`CREATE INDEX collie_tasks_live ON collie_tasks (created_at DESC) WHERE archived_at IS NULL`;
+    yield* sql`
+      CREATE TRIGGER IF NOT EXISTS collie_tasks_sync_insert AFTER INSERT ON collie_tasks
+      WHEN NEW.created_at IS NULL
+      BEGIN
+        UPDATE collie_tasks SET
+          workspace = CASE WHEN json_valid(NEW.record) THEN json_extract(NEW.record, '$.workspace') END,
+          created_at = CASE WHEN json_valid(NEW.record) THEN json_extract(NEW.record, '$.created_at') END,
+          project_installation = CASE WHEN json_valid(NEW.record) THEN json_extract(NEW.record, '$.project.installation') END,
+          project_id = CASE WHEN json_valid(NEW.record) THEN json_extract(NEW.record, '$.project.id') END,
+          status = CASE WHEN json_valid(NEW.record) AND json_extract(NEW.record, '$.queued_at') IS NOT NULL THEN 'queued' ELSE 'active' END,
+          archived_at = (SELECT archived_at FROM collie_archive WHERE task = NEW.id)
+        WHERE id = NEW.id;
+      END
+    `;
+    yield* sql`
+      CREATE TRIGGER IF NOT EXISTS collie_archive_sync_task_insert AFTER INSERT ON collie_archive
+      BEGIN
+        UPDATE collie_tasks SET archived_at = NEW.archived_at WHERE id = NEW.task;
+      END
+    `;
+    yield* sql`
+      CREATE TRIGGER IF NOT EXISTS collie_archive_sync_task_update AFTER UPDATE OF archived_at ON collie_archive
+      BEGIN
+        UPDATE collie_tasks SET archived_at = NEW.archived_at WHERE id = NEW.task;
+      END
+    `;
+    yield* sql`
+      CREATE TRIGGER IF NOT EXISTS collie_archive_sync_task_delete AFTER DELETE ON collie_archive
+      BEGIN
+        UPDATE collie_tasks SET archived_at = NULL WHERE id = OLD.task;
+      END
+    `;
+  }),
+  "49_run_mrs_sources": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const cols = yield* sql<{ readonly name: string }>`
+      SELECT name FROM pragma_table_info('collie_run_mrs')
+    `;
+    const hasSource = Arr.some(cols, (col) => col.name === "source");
+    if (!hasSource) {
+      yield* sql`DROP TRIGGER IF EXISTS collie_run_mrs_forgotten`;
+      yield* sql`DROP INDEX IF EXISTS collie_run_mrs_run`;
+      yield* sql`
+        CREATE TABLE collie_run_mrs_v2 (
+          mr TEXT NOT NULL,
+          run TEXT NOT NULL,
+          source TEXT NOT NULL DEFAULT 'fact',
+          PRIMARY KEY (mr, run, source)
+        ) WITHOUT ROWID
+      `;
+      yield* sql`
+        INSERT OR IGNORE INTO collie_run_mrs_v2 (mr, run, source)
+        SELECT mr, run, 'fact' FROM collie_run_mrs
+      `;
+      yield* sql`DROP TABLE collie_run_mrs`;
+      yield* sql`ALTER TABLE collie_run_mrs_v2 RENAME TO collie_run_mrs`;
+    }
+    yield* sql`DROP INDEX IF EXISTS collie_run_mrs_run`;
+    yield* sql`CREATE INDEX IF NOT EXISTS collie_run_mrs_run ON collie_run_mrs (run, source)`;
+    yield* sql`
+      CREATE TRIGGER IF NOT EXISTS collie_run_mrs_forgotten AFTER DELETE ON collie_runs
+      BEGIN
+        DELETE FROM collie_run_mrs WHERE run = old.run;
+        DELETE FROM collie_run_mrs_unread WHERE run = old.run;
+      END
+    `;
+    const factRows = yield* sql<{
+      readonly run: string;
+      readonly name: string;
+      readonly data: string;
+    }>`
+      SELECT run, name, data FROM collie_run_facts
+      WHERE name IN ('merge-request', 'intent.json')
+    `;
+    const decodeIntentGoal = Schema.decodeUnknownOption(
+      Schema.fromJsonString(Schema.Struct({ goal: Schema.NullOr(Schema.String) })),
+    );
+    for (const row of factRows) {
+      if (row.name === "merge-request") {
+        const key = mrId(row.data);
+        if (key !== null) {
+          // oxlint-disable-next-line collie/no-n-plus-one-query -- One-time backfill inside migration 49 transaction.
+          yield* sql`
+            INSERT OR IGNORE INTO collie_run_mrs (mr, run, source) VALUES (${key}, ${row.run}, 'fact')
+          `;
+        }
+      } else {
+        const parsed = Option.getOrUndefined(decodeIntentGoal(row.data));
+        for (const key of mrsNamedIn(parsed?.goal ?? null)) {
+          // oxlint-disable-next-line collie/no-n-plus-one-query -- One-time backfill inside migration 49 transaction.
+          yield* sql`
+            INSERT OR IGNORE INTO collie_run_mrs (mr, run, source) VALUES (${key}, ${row.run}, 'goal')
+          `;
+        }
+      }
+    }
+    yield* sql`INSERT OR IGNORE INTO collie_run_mrs_unread (run) SELECT run FROM collie_runs`;
+  }),
+  "50_token_ledger": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`
+      CREATE TABLE IF NOT EXISTS collie_run_usage_events (
+        id INTEGER PRIMARY KEY,
+        run TEXT NOT NULL,
+        entry_key TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        at TEXT NOT NULL,
+        agent TEXT,
+        model TEXT,
+        data TEXT NOT NULL,
+        UNIQUE (run, entry_key)
+      )
+    `;
+    yield* sql`
+      CREATE INDEX IF NOT EXISTS collie_run_usage_events_run
+      ON collie_run_usage_events (run, id)
+    `;
+    yield* sql`
+      CREATE INDEX IF NOT EXISTS collie_run_usage_events_session
+      ON collie_run_usage_events (run, kind, agent)
+      WHERE kind = 'session'
+    `;
+    yield* sql`
+      CREATE TABLE IF NOT EXISTS collie_run_usage_totals (
+        run TEXT NOT NULL,
+        model TEXT NOT NULL,
+        input_tokens INTEGER NOT NULL,
+        output_tokens INTEGER NOT NULL,
+        cache_read_tokens INTEGER NOT NULL,
+        cache_write_tokens INTEGER NOT NULL,
+        reasoning_tokens INTEGER NOT NULL DEFAULT 0,
+        requests INTEGER NOT NULL,
+        cost_usd REAL NOT NULL,
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (run, model)
+      )
+    `;
+    const runs = yield* sql<{ readonly run: string }>`
+      SELECT DISTINCT run FROM collie_run_lines WHERE journal = 'evidence/usage.jsonl'
+    `;
+    if (runs.length > 0) {
+      const UsageJson = Schema.fromJsonString(UsageEntry);
+      const decodeUsage = Schema.decodeUnknownOption(UsageJson);
+      const encodeUsage = flow(Schema.encodeResult(UsageJson), Result.getOrThrow);
+      const now = yield* nowIso;
+      for (const { run } of runs) {
+        // oxlint-disable-next-line collie/no-n-plus-one-query -- One-time per-run migration 50 read to bound memory across hundreds of thousands of legacy usage rows.
+        const lines = yield* sql<{ readonly line: string }>`
+          SELECT line FROM collie_run_lines
+          WHERE run = ${run} AND journal = 'evidence/usage.jsonl'
+          ORDER BY seq
+        `;
+        const decoded: Array<UsageEntry> = [];
+        for (const row of lines) {
+          const parsed = decodeUsage(row.line);
+          if (Option.isSome(parsed)) {
+            decoded.push(parsed.value);
+          }
+        }
+        const ledger = ledgerOf(decoded);
+        const deduped: ReadonlyArray<UsageEntry> = [
+          ...ledger.requests.values(),
+          ...ledger.happenings.values(),
+          ...ledger.sessions.values(),
+        ];
+        const totals = new Map<
+          string,
+          {
+            input: number;
+            output: number;
+            cacheRead: number;
+            cacheWrite: number;
+            reasoning: number;
+            requests: number;
+            updatedAt: string;
+          }
+        >();
+        for (const entry of deduped) {
+          const entryKey = entryKeyOf(entry);
+          const at = entry.what === "session" ? "" : entry.at;
+          const model = entry.what === "request" ? entry.model : null;
+          // oxlint-disable-next-line collie/no-n-plus-one-query -- One-time backfill inside migration 50 transaction.
+          yield* sql`
+            INSERT OR IGNORE INTO collie_run_usage_events
+              (run, entry_key, kind, at, agent, model, data)
+            VALUES (${run}, ${entryKey}, ${entry.what}, ${at}, ${entry.agent}, ${model}, ${encodeUsage(entry)})
+          `;
+          if (entry.what === "request") {
+            const modelKey = entry.model ?? "";
+            const prev = totals.get(modelKey) ?? {
+              input: 0,
+              output: 0,
+              cacheRead: 0,
+              cacheWrite: 0,
+              reasoning: 0,
+              requests: 0,
+              updatedAt: now,
+            };
+            prev.input += entry.input ?? 0;
+            prev.output += entry.output ?? 0;
+            prev.cacheRead += entry.cacheRead ?? 0;
+            prev.cacheWrite += entry.cacheCreation ?? 0;
+            prev.reasoning += entry.reasoning ?? 0;
+            prev.requests += entry.count ?? 1;
+            if (entry.at !== "") {
+              prev.updatedAt = entry.at;
+            }
+            totals.set(modelKey, prev);
+          }
+        }
+        for (const [modelKey, sum] of totals) {
+          // oxlint-disable-next-line collie/no-n-plus-one-query -- One-time backfill inside migration 50 transaction.
+          yield* sql`
+            INSERT INTO collie_run_usage_totals
+              (run, model, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens, requests, cost_usd, updated_at)
+            VALUES (
+              ${run}, ${modelKey}, ${sum.input}, ${sum.output},
+              ${sum.cacheRead}, ${sum.cacheWrite}, ${sum.reasoning},
+              ${sum.requests}, 0, ${sum.updatedAt}
+            )
+            ON CONFLICT (run, model) DO UPDATE SET
+              input_tokens = excluded.input_tokens,
+              output_tokens = excluded.output_tokens,
+              cache_read_tokens = excluded.cache_read_tokens,
+              cache_write_tokens = excluded.cache_write_tokens,
+              reasoning_tokens = excluded.reasoning_tokens,
+              requests = excluded.requests,
+              updated_at = excluded.updated_at
+          `;
+        }
+      }
+      yield* sql`DELETE FROM collie_run_lines WHERE journal = 'evidence/usage.jsonl'`;
+    }
+  }),
+  "51_compress_run_blobs": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    let lastId = 0;
+    for (;;) {
+      // oxlint-disable-next-line collie/no-n-plus-one-query -- Keyset-paged one-time zstd compression batch inside migration 51 transaction.
+      const rows = yield* sql<{ readonly id: number; readonly body: string }>`
+        SELECT id, body FROM collie_run_blobs
+        WHERE id > ${lastId} AND typeof(body) = 'text'
+        ORDER BY id
+        LIMIT 500
+      `;
+      if (rows.length === 0) {
+        break;
+      }
+      for (const row of rows) {
+        // oxlint-disable-next-line collie/no-n-plus-one-query -- Executed inside migration 51 transaction.
+        yield* sql`
+          UPDATE collie_run_blobs SET body = ${encodeBlob(row.body)} WHERE id = ${row.id}
+        `;
+      }
+      lastId = rows.at(-1)!.id;
+    }
+  }),
 });
 
 export const migrate = (stateDir: string | undefined) =>
   Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
     const files = yield* Effect.context<FileSystem.FileSystem | Path.Path>();
     const imported = (
       read: (
@@ -940,6 +1700,27 @@ export const migrate = (stateDir: string | undefined) =>
         SqlClient.SqlClient | FileSystem.FileSystem | Path.Path
       >,
     ) => (stateDir === undefined ? Effect.void : Effect.provideContext(read(stateDir), files));
+    const hadMigration = (id: number) =>
+      sql<{ readonly n: number }>`
+        SELECT 1 AS n FROM collie_migrations WHERE migration_id = ${id} LIMIT 1
+      `.pipe(
+        Effect.map((rows) => rows.length > 0),
+        Effect.orElseSucceed(() => false),
+      );
+    const had46 = yield* hadMigration(46);
+    const had50 = yield* hadMigration(50);
+    const had51 = yield* hadMigration(51);
+    const bytesOf = sql<{ readonly page_count: number }>`PRAGMA page_count`.pipe(
+      Effect.flatMap(([pages]) =>
+        Effect.map(
+          sql<{ readonly page_size: number }>`PRAGMA page_size`,
+          ([size]) => (pages?.page_count ?? 0) * (size?.page_size ?? 4096),
+        ),
+      ),
+      Effect.orElseSucceed(() => 0),
+    );
+    const beforeBytes = had46 && had50 && had51 ? 0 : yield* bytesOf;
+    const beganAt = yield* Clock.currentTimeMillis;
     // WARNING: a database that will not migrate is a broken host, not a request that failed.
     yield* SqliteMigrator.run({
       loader: Migrator.fromRecord(
@@ -956,6 +1737,24 @@ export const migrate = (stateDir: string | undefined) =>
       ),
       table: "collie_migrations",
     }).pipe(Effect.orDie);
+    if (!had46 || !had50 || !had51) {
+      const migratedRows = yield* sql<{ readonly n: number }>`
+        SELECT (SELECT count(*) FROM collie_run_lines) + (SELECT count(*) FROM collie_run_usage_events) AS n
+      `.pipe(
+        Effect.map(([row]) => row?.n ?? 0),
+        Effect.orElseSucceed(() => 0),
+      );
+      if (migratedRows > 0) {
+        yield* sql`PRAGMA auto_vacuum = INCREMENTAL`.pipe(Effect.ignore);
+        yield* sql`VACUUM`.pipe(Effect.ignore);
+        yield* sql`PRAGMA wal_checkpoint(TRUNCATE)`.pipe(Effect.ignore);
+        const afterBytes = yield* bytesOf;
+        const tookMs = (yield* Clock.currentTimeMillis) - beganAt;
+        yield* Effect.logInfo(
+          `storage migration vacuumed ${migratedRows} rows in ${tookMs} ms, reclaimed ${Math.max(0, beforeBytes - afterBytes)} bytes`,
+        );
+      }
+    }
   });
 
 function makeStore(stateDir: string | undefined) {
@@ -967,20 +1766,24 @@ function makeStore(stateDir: string | undefined) {
     let dirty: Set<string> | "all" = "all";
     const told = Option.getOrUndefined(yield* Effect.serviceOption(StoreWrites));
     const facts = Option.getOrUndefined(yield* Effect.serviceOption(MovedFacts));
-    const keptDecisions = Option.getOrUndefined(yield* Effect.serviceOption(HeldRecords))?.kept<
-      ReadonlyArray<DecisionRow>
-    >(sql);
-    const wrote = (runs: ReadonlyArray<string>) =>
+    const held = Option.getOrUndefined(yield* Effect.serviceOption(HeldRecords));
+    const keptDecisions = held?.kept<ReadonlyArray<DecisionRow>>(sql, "decisions");
+    const keptRun = held?.kept<RunRow | null>(sql, "row");
+    const wrote = (runs: ReadonlyArray<string>, topic: RecordTopic = "row") =>
       Effect.sync(() => {
         written++;
-        told?.(runs);
+        told?.(runs, topic);
         if (dirty !== "all") {
           for (const run of runs) {
             dirty.add(run);
           }
         }
       });
-    const mutation = <A, E, R>(runs: ReadonlyArray<string>, effect: Effect.Effect<A, E, R>) =>
+    const mutation = <A, E, R>(
+      runs: ReadonlyArray<string>,
+      effect: Effect.Effect<A, E, R>,
+      topic: RecordTopic = "row",
+    ) =>
       reactivity.mutation(
         RUNS,
         Effect.ensuring(
@@ -989,14 +1792,14 @@ function makeStore(stateDir: string | undefined) {
               touchCardsOf(runs).pipe(Effect.provideService(SqlClient.SqlClient, sql)),
             ),
           ),
-          wrote(runs),
+          wrote(runs, topic),
         ),
       );
     const decisions = new Map<string, number>();
     const decide = (run: string) =>
       Effect.sync(() => {
         decisions.set(run, (decisions.get(run) ?? 0) + 1);
-        told?.([run]);
+        told?.([run], "decisions");
       });
 
     const columns = sql`run, request, workflow, project, input, generation, execution, task, parent, provenance, options, checkout, asked, placing, report, admitted, accepted`;
@@ -1052,8 +1855,8 @@ function makeStore(stateDir: string | undefined) {
     const decodeRuns = Schema.decodeUnknownEffect(Schema.Array(Run));
     const selected = <E>(rows: Effect.Effect<ReadonlyArray<unknown>, E>) =>
       rows.pipe(Effect.flatMap(decodeRuns), Effect.orDie);
-    const requester = sql.literal(REQUESTER);
-    const branch = sql.literal(BRANCH);
+    const requester = sql.literal("requester_run");
+    const branch = sql.literal("branch");
 
     const unaccepted = SqlSchema.findAll({
       Request: Schema.Void,
@@ -1339,6 +2142,7 @@ function makeStore(stateDir: string | undefined) {
         // WARNING: a superseded workflow question with no revision still takes the messaged agent's answer.
         const settled = yield* mutation(
           [answer.run],
+          // oxlint-disable-next-line collie/no-json-extract-in-where -- Filters a tiny per-row json_each array on a primary-key lookup.
           sql`
               UPDATE collie_decisions
               SET answer = ${answer.value}, request = ${answer.request}, answered = ${at},
@@ -1356,6 +2160,7 @@ function makeStore(stateDir: string | undefined) {
                 ))
               RETURNING decision
             `,
+          "decisions",
         ).pipe(Effect.orDie);
         const [row] = yield* decisionRow({ run: answer.run, decision: answer.decision }).pipe(
           Effect.orDie,
@@ -1391,6 +2196,7 @@ function makeStore(stateDir: string | undefined) {
               AND answer IS NULL AND superseded IS NULL
             RETURNING decision
           `,
+          "decisions",
         ).pipe(Effect.orDie);
         const [row] = yield* decisionRow({
           run: superseding.run,
@@ -1428,6 +2234,7 @@ function makeStore(stateDir: string | undefined) {
             ON CONFLICT(run, decision) DO NOTHING
             RETURNING decision
           `,
+          "decisions",
         ).pipe(Effect.orDie);
         return opened.length > 0;
       }),
@@ -1443,6 +2250,7 @@ function makeStore(stateDir: string | undefined) {
         yield* decide(messaging.run);
         const written = yield* mutation(
           [messaging.run],
+          // oxlint-disable-next-line collie/no-json-extract-in-where -- Filters a tiny per-row json_each array on a primary-key lookup.
           sql`
             UPDATE collie_decisions
             SET messaged = json_insert(
@@ -1458,6 +2266,7 @@ function makeStore(stateDir: string | undefined) {
               )
             RETURNING ${decisionColumns}
           `,
+          "decisions",
         ).pipe(Effect.flatMap(decodeDecisions), Effect.orDie);
         return written[0];
       }),
@@ -1475,18 +2284,21 @@ function makeStore(stateDir: string | undefined) {
         const asked = canonical(askedFor);
         const at = yield* nowIso;
         // WARNING: the claim is the insert: the database, not a read, decides which caller made it.
+        const placingMeta = placingMetaOf(admission.placing, null);
         const claimed = yield* mutation(
           [admission.run],
           sql`
               INSERT INTO collie_runs
                 (run, request, workflow, project, input, generation, execution,
-                 task, parent, provenance, options, asked, placing, admitted)
+                 task, parent, provenance, options, asked, placing, admitted,
+                 requester_run, report_pending)
               VALUES (
                 ${admission.run}, ${admission.request}, ${admission.workflow},
                 ${admission.project}, ${input}, ${admission.generation},
                 ${admission.execution}, ${admission.task}, ${admission.parent},
                 ${asJsonText(admission.provenance)}, ${asJsonText(admission.options)},
-                ${asked}, ${admission.placing ?? null}, ${at}
+                ${asked}, ${admission.placing ?? null}, ${at},
+                ${placingMeta.requesterRun}, ${placingMeta.reportPending}
               )
               ON CONFLICT(request) DO NOTHING
               RETURNING run
@@ -1525,11 +2337,12 @@ function makeStore(stateDir: string | undefined) {
         }).pipe(Effect.orDie),
 
       place: Effect.fn("Store.place")(function* (run, placed) {
+        const branchName = branchOfCheckout(placed.checkout);
         yield* mutation(
           [run],
           sql`
               UPDATE collie_runs
-              SET checkout = ${placed.checkout}, task = COALESCE(${placed.task}, task)
+              SET checkout = ${placed.checkout}, branch = ${branchName}, task = COALESCE(${placed.task}, task)
               WHERE run = ${run}
             `,
         ).pipe(Effect.orDie);
@@ -1544,11 +2357,19 @@ function makeStore(stateDir: string | undefined) {
         return row;
       }),
 
-      recordPlacing: (run, placing) =>
-        mutation(
+      recordPlacing: (run, placing) => {
+        const placingMeta = placingMetaOf(placing, null);
+        return mutation(
           [run],
-          sql`UPDATE collie_runs SET placing = ${placing} WHERE run = ${run} AND checkout IS NULL`,
-        ).pipe(Effect.asVoid, Effect.orDie),
+          sql`
+            UPDATE collie_runs
+            SET placing = ${placing},
+                requester_run = ${placingMeta.requesterRun},
+                report_pending = ${placingMeta.reportPending}
+            WHERE run = ${run} AND checkout IS NULL
+          `,
+        ).pipe(Effect.asVoid, Effect.orDie);
+      },
 
       forget: (run: string) =>
         mutation([run], sql`DELETE FROM collie_runs WHERE run = ${run} AND accepted IS NULL`).pipe(
@@ -1572,6 +2393,18 @@ function makeStore(stateDir: string | undefined) {
                   return null;
                 }
               }
+              const clusterTables = yield* sql<{ readonly name: string }>`
+                SELECT name FROM sqlite_master
+                WHERE type = 'table' AND name IN ('cluster_messages', 'cluster_replies')
+              `.pipe(Effect.orDie);
+              const hasClusterMessages = Arr.some(
+                clusterTables,
+                (table) => table.name === "cluster_messages",
+              );
+              const hasClusterReplies = Arr.some(
+                clusterTables,
+                (table) => table.name === "cluster_replies",
+              );
               const gone: Array<string> = [];
               for (const run of runs) {
                 const row = (yield* byRun(run).pipe(Effect.orDie))[0];
@@ -1580,6 +2413,19 @@ function makeStore(stateDir: string | undefined) {
                 }
                 yield* clear(row);
                 yield* decide(run);
+                if (hasClusterMessages && hasClusterReplies) {
+                  yield* sql`
+                    DELETE FROM cluster_replies
+                    WHERE request_id IN (
+                      SELECT id FROM cluster_messages WHERE entity_id = ${row.execution}
+                    )
+                  `.pipe(Effect.orDie);
+                }
+                if (hasClusterMessages) {
+                  yield* sql`
+                    DELETE FROM cluster_messages WHERE entity_id = ${row.execution}
+                  `.pipe(Effect.orDie);
+                }
                 yield* sql`DELETE FROM collie_decisions WHERE run = ${run}`.pipe(Effect.orDie);
                 yield* sql`DELETE FROM collie_launches WHERE run = ${run}`.pipe(Effect.orDie);
                 yield* sql`DELETE FROM collie_artefact_receipts WHERE run = ${run}`.pipe(
@@ -1596,6 +2442,23 @@ function makeStore(stateDir: string | undefined) {
                 yield* sql`DELETE FROM collie_narratives WHERE run = ${run}`.pipe(Effect.orDie);
                 yield* sql`DELETE FROM collie_narrative_work WHERE run = ${run}`.pipe(Effect.orDie);
                 yield* sql`DELETE FROM collie_watches WHERE run = ${run}`.pipe(Effect.orDie);
+                yield* sql`DELETE FROM collie_run_verifications_latest WHERE run = ${run}`.pipe(
+                  Effect.orDie,
+                );
+                yield* sql`DELETE FROM collie_run_step_state WHERE run = ${run}`.pipe(Effect.orDie);
+                yield* sql`DELETE FROM collie_run_card_latest WHERE run = ${run}`.pipe(
+                  Effect.orDie,
+                );
+                yield* sql`DELETE FROM collie_run_recovery_state WHERE run = ${run}`.pipe(
+                  Effect.orDie,
+                );
+                yield* sql`DELETE FROM collie_run_usage_events WHERE run = ${run}`.pipe(
+                  Effect.orDie,
+                );
+                yield* sql`DELETE FROM collie_run_usage_totals WHERE run = ${run}`.pipe(
+                  Effect.orDie,
+                );
+                yield* sql`DELETE FROM collie_run_blobs WHERE run = ${run}`.pipe(Effect.orDie);
                 yield* sql`DELETE FROM collie_run_lines WHERE run = ${run}`.pipe(Effect.orDie);
                 yield* sql`DELETE FROM collie_run_facts WHERE run = ${run}`.pipe(Effect.orDie);
                 yield* sql`DELETE FROM collie_run_activity WHERE run = ${run}`.pipe(Effect.orDie);
@@ -1606,6 +2469,7 @@ function makeStore(stateDir: string | undefined) {
               return gone;
             }),
           ),
+          "all",
         ).pipe(Effect.catchTag("SqlError", Effect.die)),
       forgotten: (task: string) =>
         sql<{
@@ -1616,11 +2480,23 @@ function makeStore(stateDir: string | undefined) {
         ),
       pending: unaccepted().pipe(Effect.orDie),
       reportsPending: reportsPending().pipe(Effect.orDie),
-      reported: (run, report) =>
-        mutation(
+      reported: (run, report) => {
+        const encoded = encodeReport(report);
+        return mutation(
           [run],
-          sql`UPDATE collie_runs SET report = ${encodeReport(report)} WHERE run = ${run}`,
-        ).pipe(Effect.asVoid, Effect.orDie),
+          // oxlint-disable-next-line collie/no-json-extract-in-where -- Single-row PK update by run; json_extract is in SET, not WHERE.
+          sql`
+            UPDATE collie_runs
+            SET report = ${encoded},
+                report_pending = CASE
+                  WHEN report_pending = 1 AND ${report.closed ? 1 : 0} = 0
+                    AND json_valid(placing) AND json_extract(placing, '$.closes') = 'reported'
+                  THEN 1 ELSE 0
+                END
+            WHERE run = ${run}
+          `,
+        ).pipe(Effect.asVoid, Effect.orDie);
+      },
       runs: all,
       moved: (told) => Effect.sync(() => void moving.add(told)),
       liveOf,
@@ -1690,8 +2566,23 @@ function makeStore(stateDir: string | undefined) {
           .withTransaction(
             Effect.forEach(
               mrs,
-              (mr) => sql`INSERT OR IGNORE INTO collie_run_mrs (mr, run) VALUES (${mr}, ${run})`,
+              (mr) =>
+                sql`INSERT OR IGNORE INTO collie_run_mrs (mr, run, source) VALUES (${mr}, ${run}, 'fact')`,
             ).pipe(Effect.andThen(sql`DELETE FROM collie_run_mrs_unread WHERE run = ${run}`)),
+          )
+          .pipe(Effect.asVoid, Effect.orDie),
+      syncRunMrs: (run, source, mrs) =>
+        sql
+          .withTransaction(
+            sql`DELETE FROM collie_run_mrs WHERE run = ${run} AND source = ${source}`.pipe(
+              Effect.andThen(
+                Effect.forEach(
+                  Arr.dedupe(mrs),
+                  (mr) =>
+                    sql`INSERT OR IGNORE INTO collie_run_mrs (mr, run, source) VALUES (${mr}, ${run}, ${source})`,
+                ),
+              ),
+            ),
           )
           .pipe(Effect.asVoid, Effect.orDie),
       onBranch: (branches) =>
@@ -1703,18 +2594,20 @@ function makeStore(stateDir: string | undefined) {
       onMergeRequest: (mr) =>
         selected(sql`
           SELECT ${columns} FROM collie_runs
-          WHERE run IN (SELECT run FROM collie_run_mrs WHERE mr = ${mr}) ORDER BY admitted, run
+          WHERE run IN (SELECT DISTINCT run FROM collie_run_mrs WHERE mr = ${mr} AND source != 'goal') ORDER BY admitted, run
         `),
-      noteMergeRequest: (run, mr) =>
-        sql`INSERT OR IGNORE INTO collie_run_mrs (mr, run) VALUES (${mr}, ${run})`.pipe(
+      noteMergeRequest: (run, mr, source = "fact") =>
+        sql`INSERT OR IGNORE INTO collie_run_mrs (mr, run, source) VALUES (${mr}, ${run}, ${source})`.pipe(
           Effect.asVoid,
           Effect.orDie,
         ),
-      run: (run: string) =>
-        byRun(run).pipe(
+      run: (run: string) => {
+        const read = byRun(run).pipe(
           Effect.map((rows) => rows[0] ?? null),
           Effect.orDie,
-        ),
+        );
+        return keptRun === undefined ? read : keptRun(run, "", read);
+      },
       requested: (request: string) =>
         byRequest(request).pipe(
           Effect.map((rows) => rows[0] ?? null),

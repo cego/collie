@@ -256,7 +256,10 @@ export const cardRowsLayer = Layer.effect(CardRows)(
       forget: (cards) =>
         cards.length === 0
           ? Effect.void
-          : sql`DELETE FROM collie_archive WHERE task IN ${sql.in(cards)}`.pipe(Effect.orDie),
+          : sql`DELETE FROM collie_archive WHERE task IN ${sql.in(cards)}`.pipe(
+              Effect.andThen(withReactivity(archiveFlipped)),
+              Effect.orDie,
+            ),
     } satisfies CardRowsApi;
   }),
 );

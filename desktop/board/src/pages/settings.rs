@@ -280,6 +280,7 @@ impl Settings {
             chat_model: None,
             chat_effort: None,
             chat_width: None,
+            chat_open: None,
             record_timing: None,
             setup_not_now: None,
             setup_never: None,

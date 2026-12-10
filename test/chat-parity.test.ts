@@ -881,6 +881,7 @@ test("a Machine's Native chat and Desktop's Flock chat are given the same Standi
       const env = rig.pluginEnv();
       let flock = NO_FLOCK_SETTINGS;
       const flockChat = sessionOptions({
+        scope: undefined,
         cwd: "/state/collie-desktop",
         session: { resume: "5c1e6c8e-0000-4000-8000-000000000000" },
         model: "opus",

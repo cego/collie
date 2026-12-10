@@ -296,3 +296,22 @@ These tools inspect the native app without installing it or restarting the human
    Task, and a fresh start opens one of its own unless it is about a Task's work: a merge
    request one of its Runs opened or was given, or a branch one of a Task's Runs was
    placed on ([`CONTEXT.md`](CONTEXT.md), Task).
+
+## Data & Query Rules
+
+Enforced by `collie/no-effect-decode-in-loop`, `collie/no-n-plus-one-query`,
+`collie/no-wide-without-rowid`, `collie/no-json-extract-in-where`, and `test/query-plans.test.ts`:
+
+1. **Relational first, JSON last:** promote hot filter, sort, or join fields to real typed, indexed
+   columns; never declare `WITHOUT ROWID` on tables storing multi-KB `TEXT` payloads (`line`,
+   `data`, `record`, `body`).
+2. **Read deltas or materialized state:** never replay append-only journals from `seq = 0` on hot
+   host or board paths; query `seq > lastSeq` deltas or current-state projection tables.
+3. **One query per batch, zero SQL for warm held Runs:** batch reads with `sql.in(...)`, `factsOf`,
+   `linesOf`, and `withHeldBatch`; avoid single-Run SQL or store point reads inside loops.
+4. **Hoist codecs and cache decoded results:** define `Schema.decode*` / `Schema.encode*` codecs at
+   module or outer scope, never inside loops or iterators, and memoize decoded records by immutable
+   reference.
+5. **Prove new hot queries:** verify every new hot query path with `EXPLAIN QUERY PLAN` in
+   `test/query-plans.test.ts` (zero unindexed `SCAN` or `TEMP B-TREE`) and statement-count
+   assertions (`issued(...)`).

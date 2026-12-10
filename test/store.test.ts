@@ -114,9 +114,19 @@ test("reports are imported once on upgrade and remain authoritative after restar
             placing: '{"from":"/work","taskLabel":null,"closes":"reported"}',
           });
         }
+        yield* sql`DROP TRIGGER IF EXISTS collie_runs_sync_insert`;
+        yield* sql`DROP TRIGGER IF EXISTS collie_runs_sync_checkout`;
+        yield* sql`DROP TRIGGER IF EXISTS collie_tasks_sync_insert`;
         yield* sql`DROP INDEX collie_runs_reports`;
         yield* sql`ALTER TABLE collie_runs DROP COLUMN report_pending`;
         yield* sql`ALTER TABLE collie_runs DROP COLUMN report`;
+        yield* sql`DROP TABLE IF EXISTS collie_run_usage_totals`;
+        yield* sql`DROP TABLE IF EXISTS collie_run_usage_events`;
+        yield* sql`DROP TABLE IF EXISTS collie_run_recovery_state`;
+        yield* sql`DROP TABLE IF EXISTS collie_run_card_latest`;
+        yield* sql`DROP TABLE IF EXISTS collie_run_step_state`;
+        yield* sql`DROP TABLE IF EXISTS collie_run_verifications_latest`;
+        yield* sql`DROP TABLE IF EXISTS collie_run_blobs`;
         yield* sql`DROP TABLE collie_step_times`;
         yield* sql`DROP TABLE collie_controls`;
         yield* sql`DROP TABLE collie_run_activity`;
