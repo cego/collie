@@ -4467,7 +4467,9 @@ which terminals are open and judges a Task again when all terminals that kept it
 closed.
 
 The host spreads these rechecks over 30 minutes. A kept item may stay up to 30 minutes
-after it could go. A checkout kept because of another checkout is kept no longer than that
+after it could go. Of the items first kept in one sweep, a later sweep rechecks at most half
+(or the one, when only one was kept) and leaves the rest to the next sweep, so in a crowd an
+item can stay a sweep or more past those 30 minutes. A checkout kept because of another checkout is kept no longer than that
 one ([#754](https://github.com/cego/collie/issues/754)).
 
 ## Short of memory
