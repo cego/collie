@@ -18,7 +18,14 @@ import type * as SqlClient from "effect/sql/SqlClient";
 import type { TaskView } from "./board-model";
 import type { PlanCache } from "./views";
 import type { RunFacts } from "./runs";
-import { FactWrites, HeldRecords, StoreWrites, TaskWrites, named } from "./store-writes";
+import {
+  FactWrites,
+  HeldRecords,
+  StoreWrites,
+  TaskWrites,
+  dataVersion,
+  named,
+} from "./store-writes";
 import type { HeldRecordsApi, Moved } from "./store-writes";
 import { workSourceOf } from "./strategies";
 
@@ -715,7 +722,7 @@ export const makeRunModel = Effect.fn("RunModel.make")(function* (
     kept: <A>(sql?: SqlClient.SqlClient) => {
       const byRun = new Map<string, Map<string, { readonly at: number; readonly value: A }>>();
       keptRecords.push(byRun);
-      // WARNING: a commit no Run names drops every answer kept through this one.
+      // WARNING: another connection's commit, which no Run names, drops every answer kept through this one.
       let version = Number.NaN;
       const writerVersion = link?.writerVersion;
       const versionNow =
@@ -723,11 +730,7 @@ export const makeRunModel = Effect.fn("RunModel.make")(function* (
           ? Effect.sync(writerVersion)
           : sql === undefined
             ? Effect.succeed(0)
-            : sql<{ readonly data_version: number }>`PRAGMA data_version`.pipe(
-                Effect.map(([row]) => row?.data_version ?? Number.NaN),
-                Effect.tap((now) => Effect.sync(() => link?.published?.(now))),
-                Effect.orDie,
-              );
+            : dataVersion(sql, link?.published).pipe(Effect.orDie);
       return (run: string, key: string, read: Effect.Effect<A>) =>
         Effect.suspend(() => {
           if (!heldRecords.keeps(run)) {
@@ -763,6 +766,7 @@ export const makeRunModel = Effect.fn("RunModel.make")(function* (
           });
         });
     },
+    published: (version) => link?.published?.(version),
   };
   const unfinished = (run: string, step: string) =>
     finishes.delete(`${run}\0${step}`) || (strays.get(run)?.delete(step) ?? false);

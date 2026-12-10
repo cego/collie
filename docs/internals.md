@@ -2175,7 +2175,9 @@ its time.
   host writes before and after the write; a path another process wrote and told the host
   of through the front door's `wrote`; an agent's turn starting or ending, which reads its
   Run's directories again. host.db has one writer, the host's main connection, which checks
-  share; nothing reads `PRAGMA data_version`, and a row another process wrote is not seen.
+  share; the board reads no `PRAGMA data_version`, and a row another process wrote is not seen
+  by it. Only a held Run's kept records read it, to drop what another connection may have
+  changed.
   Nothing is watched
   ([ADR-draft-the-board-is-a-projection-of-facts-the-host-syncs](adr/draft-the-board-is-a-projection-of-facts-the-host-syncs.md)).
   A read overtaken by invalidation retries. A missing file is kept as its error's data, not
@@ -2293,8 +2295,9 @@ its time.
   - A store write moves the revision of the Runs it names.
   - A held Run's facts, controls and journal lines it keeps are dropped by that Run's revision
     moving, and all of them when the engine's writer connection sees another connection's
-    commit: the engine publishes that connection's `PRAGMA data_version` in shared memory each
-    time it reads it, so a host commit drops only the Runs it moved.
+    commit: the engine publishes that connection's `PRAGMA data_version` in shared memory when
+    it links the door and each time it reads it after, so a host commit drops only the Runs it
+    moved.
   - A Step a record first showed finished is told to the engine, which judges acts.
   - At its first listing it reads the first ten Runs' records, for its JIT, and the engine
     logs how long that took ("the door has read 10 records to warm it").

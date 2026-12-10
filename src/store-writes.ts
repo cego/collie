@@ -23,7 +23,14 @@ export interface HeldRecordsApi {
   readonly kept: <A>(
     sql?: SqlClient.SqlClient,
   ) => (run: string, key: string, read: Effect.Effect<A>) => Effect.Effect<A>;
+  readonly published: (version: number) => void;
 }
+
+export const dataVersion = (sql: SqlClient.SqlClient, publish?: (version: number) => void) =>
+  sql<{ readonly data_version: number }>`PRAGMA data_version`.pipe(
+    Effect.map(([row]) => row?.data_version ?? Number.NaN),
+    Effect.tap((now) => Effect.sync(() => publish?.(now))),
+  );
 
 export class HeldRecords extends Context.Service<HeldRecords, HeldRecordsApi>()(
   "collie/HeldRecords",

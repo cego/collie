@@ -69,9 +69,16 @@ import {
   summaryOf,
 } from "./run-list";
 import { hostDatabase } from "./records";
-import { MovedFacts, StoreWrites, movedFactsLayer, named, tellAtGrace } from "./store-writes";
+import {
+  MovedFacts,
+  StoreWrites,
+  dataVersion,
+  movedFactsLayer,
+  named,
+  tellAtGrace,
+} from "./store-writes";
 import type { Moved } from "./store-writes";
-import type * as SqlClient from "effect/sql/SqlClient";
+import * as SqlClient from "effect/sql/SqlClient";
 import type { Records } from "./records";
 import { RUN_RECORDS, RunRecords, runRecordsLayer } from "./run-records";
 import { controlOf, controlSet, HOLD, untilControlSet } from "./controls";
@@ -5490,8 +5497,10 @@ export const serve: (
         const counter = new SharedArrayBuffer(4);
         const version = new SharedArrayBuffer(4);
         const epoch = `${installation}.${yield* (yield* SecureRandom.SecureRandom).uuidV4()}`;
+        const link = door.link(counter, epoch, version);
+        yield* dataVersion(Context.get(writer, SqlClient.SqlClient), link.published);
         const model = modelled
-          ? yield* Layer.build(runModelLayer(dir, installation, door.link(counter, epoch, version)))
+          ? yield* Layer.build(runModelLayer(dir, installation, link))
           : undefined;
         const checks = yield* hostChecks(
           {
