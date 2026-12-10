@@ -1939,7 +1939,7 @@ fn own_view(app: &App, k: &Kit) -> El {
     for (i, one) in owned.iter().enumerate() {
         let value = |v: &Option<String>| match v {
             None => none(),
-            Some(v) if v == "Not set" => small(v.clone(), k.c.text_faint),
+            Some(v) if v == "Not set" || v == "Not reported" => small(v.clone(), k.c.text_faint),
             Some(v) => mono(v.clone(), k.c.text_base),
         };
         let remembered = if one.remembered.is_empty() {
