@@ -1985,7 +1985,9 @@ scope's rule once:
 
 A nav at the left shows one section at a time: Agents, Runs, Board, Chat, Notifications and
 Connections, then Each Machine's own and About under **Elsewhere**, each group with how many
-of its settings you set. A section's heading says "2 set by you · 18 in all"; with **Only what
+of its settings you set. The nav narrows when the page is under 1000 points wide and moves
+above the settings under 680, as with the Flock chat docked in a small window; a row's control
+then goes under its words. A section's heading says "2 set by you · 18 in all"; with **Only what
 is set** on and none set, it says nothing in it is set. A dot marks a row you set. The search
 at the top of the nav runs over every setting's name, key and description in every section,
 and says "2 settings match “quiet”", or "No setting matches" with **Clear the search**.

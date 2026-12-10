@@ -234,7 +234,7 @@ fn choice_select(
         .placeholder(placeholder)
         .label(name)
         .appearance(SelectAppearance::Field)
-        .width(CONTROL)
+        .fill()
         .open(page.open_select.as_deref() == Some(&key))
         .disabled(disabled)
         .on_toggle(select_toggle(key.clone()))
@@ -246,7 +246,7 @@ fn choice_select(
             }
         })
         .build(k, layer);
-    el().key(key).child(select)
+    el().key(key).w_full().max_w(CONTROL).child(select)
 }
 
 /// Every option, a disabled one too: its detail says why it can't be chosen, and an empty
@@ -681,7 +681,8 @@ fn inline_control(
             Some(
                 col()
                     .gap(4.0)
-                    .w(CONTROL)
+                    .w_full()
+                    .max_w(CONTROL)
                     .child(control)
                     .children(warning.map(|w| {
                         text(w)
@@ -752,7 +753,7 @@ fn inline_control(
             Kind::Text | Kind::Number | Kind::List
                 if !row.multiline && row.sub != "Who does the work" =>
             {
-                Some(text_control(page, row, k).w(CONTROL))
+                Some(text_control(page, row, k).w_full().max_w(CONTROL))
             }
             _ => None,
         },
@@ -2210,7 +2211,11 @@ fn nav_view(page: &Settings, shown: &[Shown], total: usize, need_you: usize, k: 
     };
     let search = TextInput::new(&page.query)
         .leading_icon(k.glyph.search)
-        .placeholder(format!("Search {total} settings"))
+        .placeholder(if layout(page) == Layout::Narrow {
+            "Search settings".to_string()
+        } else {
+            format!("Search {total} settings")
+        })
         .label("Search settings")
         .width(None)
         .clear_button()
@@ -2226,17 +2231,27 @@ fn nav_view(page: &Settings, shown: &[Shown], total: usize, need_you: usize, k: 
         })
         .build(k)
         .key("settings-only-set");
-    let mut out = col()
+    let nav = col()
         .key("settings-nav")
         .role("navigation")
         .label("Settings sections")
-        .w(210.0)
-        .h_full()
         .gap(1.0)
         .py(16.0)
-        .px(8.0)
-        .border_sides([0.0, 1.0, 0.0, 0.0], k.c.border_weak)
-        .child(el().w_full().px(4.0).pb(10.0).child(search));
+        .px(8.0);
+    let mut out = match layout(page) {
+        Layout::Stacked => nav
+            .w_full()
+            .border_sides([0.0, 0.0, 1.0, 0.0], k.c.border_weak),
+        Layout::Narrow => nav
+            .w(190.0)
+            .h_full()
+            .border_sides([0.0, 1.0, 0.0, 0.0], k.c.border_weak),
+        Layout::Wide => nav
+            .w(210.0)
+            .h_full()
+            .border_sides([0.0, 1.0, 0.0, 0.0], k.c.border_weak),
+    }
+    .child(el().w_full().px(4.0).pb(10.0).child(search));
     for s in shown {
         out = out.child(entry(
             s.group,
@@ -2416,14 +2431,43 @@ pub fn view(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
     page_frame(app, nav_view(page, &shown, total, need_you, k), main)
 }
 
+#[derive(PartialEq)]
+enum Layout {
+    Wide,
+    Narrow,
+    Stacked,
+}
+
+/// The design narrows the nav at 1180 points of window and stacks it at 860; a docked chat
+/// takes its share of those, so the page's own width decides.
+fn layout(page: &Settings) -> Layout {
+    match page.width {
+        w if w > 0.0 && w < 680.0 => Layout::Stacked,
+        w if w > 0.0 && w < 1000.0 => Layout::Narrow,
+        _ => Layout::Wide,
+    }
+}
+
 fn page_frame(app: &App, nav: El, main: El) -> El {
+    let stacked = layout(&app.pages.settings) == Layout::Stacked;
+    let (beside, above) = if stacked {
+        (None, Some(nav))
+    } else {
+        (Some(nav), None)
+    };
     across()
         .key("settings-page")
         .grow(1.0)
         .min_h(0.0)
         .w_full()
         .items_start()
-        .child(nav)
+        .on_layout(|app: &mut App, [_, _, w, _]: [f32; 4]| {
+            let page = &mut app.pages.settings;
+            if (page.width - w).abs() > 1.0 {
+                page.width = w;
+            }
+        })
+        .children(beside)
         .child(
             el().key(format!(
                 "settings-onboardings-{}",
@@ -2442,6 +2486,7 @@ fn page_frame(app: &App, nav: El, main: El) -> El {
                     stick_bottom: false,
                 })
                 .scroll_edge_fade(16.0)
+                .children(above)
                 .child(main),
             "settings-scroll",
         ))

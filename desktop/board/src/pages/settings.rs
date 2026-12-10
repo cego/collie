@@ -87,6 +87,8 @@ pub struct Settings {
     pub section: String,
     /// The rows whose Details are open, by id.
     pub details: BTreeSet<String>,
+    /// The page's width as last laid out.
+    pub width: f32,
     pub only_set: bool,
     pub advanced_open: bool,
     /// What is typed into a row, by its id, until it is set.

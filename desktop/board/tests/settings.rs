@@ -750,6 +750,11 @@ fn machine(name: &str) -> Shown {
 }
 
 fn opened() -> (Harness<App>, Runtime<App>) {
+    opened_at(1280.0)
+}
+
+/// Settings opened in a window `width` points wide, its Flock chat docked as the shell starts it.
+fn opened_at(width: f32) -> (Harness<App>, Runtime<App>) {
     let harness = Harness::<App>::new();
     let mut app = App::default();
     app.core = Some(harness.core.clone());
@@ -771,7 +776,7 @@ fn opened() -> (Harness<App>, Runtime<App>) {
     let mut runtime = Runtime::new(
         app,
         view,
-        (1280.0, 16000.0),
+        (width, 16000.0),
         Env {
             system_dark: true,
             scale: 1.0,
@@ -1449,6 +1454,48 @@ fn the_harness_select_lists_a_harness_no_machine_reports_and_choosing_it_does_no
 }
 
 /// The keys of every setting row drawn, in order.
+#[test]
+fn at_1180_with_the_chat_docked_nothing_in_a_row_is_drawn_outside_it() {
+    let (_harness, mut runtime) = opened_at(1180.0);
+    runtime.settle_all();
+    runtime.invalidate();
+    runtime.frame(0.0);
+    let shown: Vec<rune::ElementInfo> = runtime
+        .elements()
+        .into_iter()
+        .filter(|e| !e.exiting)
+        .collect();
+    let rect_of = |key: &str| {
+        shown
+            .iter()
+            .find(|e| e.key.as_deref() == Some(key))
+            .map(|e| e.rect)
+    };
+    let mut rows = 0;
+    let mut outside = vec![];
+    for e in &shown {
+        let Some(row) = e
+            .path
+            .split('/')
+            .find(|s| s.starts_with("setting-") && Some(*s) != e.key.as_deref())
+        else {
+            continue;
+        };
+        let [rx, _, rw, _] = rect_of(row).unwrap();
+        let [x, _, w, _] = e.rect;
+        rows += 1;
+        if w > 0.0 && (x < rx - 0.5 || x + w > rx + rw + 0.5) {
+            outside.push(format!("{} at {x}+{w} in {row} at {rx}+{rw}", e.path));
+        }
+    }
+    assert!(rows > 0, "no row drawn");
+    assert!(outside.is_empty(), "{outside:#?}");
+    let [nx, ny, nw, nh] = rect_of("settings-nav").unwrap();
+    let [mx, my, mw, mh] = rect_of("settings-main").unwrap();
+    let overlap = nx < mx + mw && mx < nx + nw && ny < my + mh && my < ny + nh;
+    assert!(!overlap, "the nav overlaps the settings");
+}
+
 fn rows_drawn(runtime: &Runtime<App>) -> Vec<String> {
     runtime
         .elements()
