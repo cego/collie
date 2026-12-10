@@ -1,6 +1,6 @@
 import * as Arr from "effect/Array";
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { Clock, Effect, FileSystem, Result, Schema, Stream, flow } from "effect";
+import { Clock, Effect, FileSystem, Result, Schema, Stream, SubscriptionRef, flow } from "effect";
 import { TestClock } from "effect/testing";
 import { BoardMessage, sectionOf } from "../src/board-model";
 import type { TaskView } from "../src/board-model";
@@ -8,7 +8,6 @@ import { Registry } from "../src/engine";
 import { Wired } from "../src/publication";
 import { newTask, writeTask } from "../src/task";
 import { epochMs, isoAt, nowIso } from "../src/time";
-import { installFakeSkills } from "./support/defs";
 import { runEffect as runLive } from "./support/effect";
 import type { ForgeModel } from "./support/forge";
 import { fixtures } from "./support/host";
@@ -20,7 +19,6 @@ const WORKED = epochMs("2026-09-14T10:00:00Z");
 const HOUR_MS = 60 * 60_000;
 const DAY_MS = 24 * HOUR_MS;
 const REST_MS = 6000;
-const LIVE = Clock.Clock.defaultValue();
 const messageOf = flow(
   Schema.decodeUnknownResult(Wired),
   Result.getOrThrow,
@@ -42,7 +40,6 @@ beforeEach(() =>
       yield* FileSystem.FileSystem.pipe(
         Effect.flatMap((fs) => fs.makeDirectory(rig.projectDir, { recursive: true })),
       );
-      yield* installFakeSkills(rig.root);
     }),
   ),
 );
@@ -52,46 +49,35 @@ afterEach(() => runLive(rig.close()));
 type Session = Parameters<typeof host.session>[1];
 type Needs = Session extends Effect.Effect<unknown, unknown, infer R> ? R : never;
 
-const settled = <A, E, R>(read: () => Effect.Effect<A, E, R>, done: (value: A) => boolean) =>
-  Effect.gen(function* () {
-    for (let tries = 0; tries < 2400; tries++) {
-      const value = yield* read();
-      if (done(value)) {
-        return value;
-      }
-      yield* Effect.sleep(50).pipe(Effect.provideService(Clock.Clock, LIVE));
-    }
-    return yield* Effect.die(new Error("it never came"));
-  });
-
 const following = Effect.gen(function* () {
   const door = yield* host.door;
-  const shown = new Map<string, TaskView>();
-  let snapshots = 0;
+  const drawn = yield* SubscriptionRef.make<ReadonlyMap<string, TaskView> | null>(null);
   yield* door.board().pipe(
     Stream.runForEach((one) =>
-      Effect.sync(() => {
+      SubscriptionRef.update(drawn, (cards) => {
         const message = messageOf(one);
+        const next = new Map(message._tag === "Snapshot" ? [] : (cards ?? []));
         if (message._tag === "Snapshot") {
-          snapshots++;
-          shown.clear();
           for (const task of message.tasks) {
-            shown.set(task.id, task);
+            next.set(task.id, task);
           }
         } else if (message._tag === "Upsert") {
-          shown.set(message.task.id, message.task);
+          next.set(message.task.id, message.task);
         } else if (message._tag === "Remove") {
-          shown.delete(message.id);
+          next.delete(message.id);
         }
+        return next;
       }),
     ),
     Effect.forkScoped,
   );
-  yield* settled(
-    () => Effect.sync(() => snapshots),
-    (drawn) => drawn > 0,
-  );
-  return { door, shown };
+  const until = (done: (cards: ReadonlyMap<string, TaskView>) => boolean) =>
+    SubscriptionRef.changes(drawn).pipe(
+      Stream.filter((cards) => cards !== null && done(cards)),
+      Stream.runHead,
+    );
+  yield* until(() => true);
+  return { door, drawn, until };
 });
 
 const doneDays = (door: Effect.Success<typeof host.door>, value: number, request: string) =>
@@ -101,7 +87,7 @@ const doneDays = (door: Effect.Success<typeof host.door>, value: number, request
 
 const judged = (task: string) =>
   Effect.gen(function* () {
-    const { door, shown } = yield* following;
+    const { door, drawn, until } = yield* following;
     const fresh = Effect.map(door.boardFresh(), (wired) => {
       const message = messageOf(wired);
       return message._tag === "Snapshot" ? Arr.map(message.tasks, (one) => one.id) : [];
@@ -109,7 +95,9 @@ const judged = (task: string) =>
     const archived = Effect.map(door.finishedTasks({}), (read) => read.tasks);
     return {
       door,
-      card: () => Effect.sync(() => shown.get(task)),
+      card: () => Effect.map(SubscriptionRef.get(drawn), (cards) => cards?.get(task)),
+      until: (done: (card: TaskView | undefined) => boolean) =>
+        until((cards) => done(cards.get(task))),
       fresh,
       archived,
       archivedIds: Effect.map(
@@ -141,7 +129,7 @@ const workedThen = <E>(
       const task = yield* host.session(
         forge,
         Effect.gen(function* () {
-          const { door, shown } = yield* following;
+          const { door, until } = yield* following;
           if (days !== undefined) {
             yield* doneDays(door, days, "done-days-first");
           }
@@ -161,10 +149,10 @@ const workedThen = <E>(
             text: {},
             task: made.id,
           });
-          yield* settled(
-            () => Effect.sync(() => shown.get(made.id)),
-            (card) => card !== undefined && sectionOf(card) === "finished",
-          );
+          yield* until((cards) => {
+            const card = cards.get(made.id);
+            return card !== undefined && sectionOf(card) === "finished";
+          });
           expect(yield* Clock.currentTimeMillis).toBe(WORKED);
           return made.id;
         }),
@@ -204,7 +192,7 @@ test("under board.done_days 3 a Finished Task stays Finished at one and two days
           expect(yield* board.fresh).toContain(task);
           expect(yield* board.archivedIds).toEqual([]);
           yield* TestClock.setTime(epochMs("2026-09-17T10:00:00.001Z"));
-          yield* settled(board.card, (card) => card === undefined);
+          yield* board.until((card) => card === undefined);
           const archived = yield* board.archived;
           expect(Arr.map(archived, (one) => [one.task, one.archivedAt])).toEqual([
             [task, epochMs("2026-09-17T10:00:00.001Z")],
@@ -227,7 +215,7 @@ test("lowering board.done_days archives a two-day-old Finished Task with the clo
           expect(yield* board.archivedIds).toEqual([]);
           const held = yield* Clock.currentTimeMillis;
           yield* doneDays(board.door, 1, "done-days-lowered");
-          yield* settled(board.card, (card) => card === undefined);
+          yield* board.until((card) => card === undefined);
           expect(yield* board.fresh).not.toContain(task);
           expect(yield* board.archivedIds).toEqual([task]);
           expect(yield* Clock.currentTimeMillis).toBe(held);
@@ -242,10 +230,7 @@ test("raising board.done_days brings no archived Task back", () =>
       check: (task: string) =>
         Effect.gen(function* () {
           const board = yield* judged(task);
-          yield* settled(
-            () => board.archivedIds,
-            (archived) => archived.includes(task),
-          );
+          yield* board.until((card) => card === undefined);
           yield* board.hold;
           const held = yield* Clock.currentTimeMillis;
           yield* doneDays(board.door, 3, "done-days-raised");
@@ -265,13 +250,13 @@ test("a Task archived by hand and restored stays in Done board.done_days from th
         Effect.gen(function* () {
           const board = yield* judged(task);
           yield* board.door.declare({ frontDoor: "desktop", from: { client: "mk-pc" } });
-          yield* settled(board.card, (card) => card !== undefined && card.confirmed !== false);
+          yield* board.until((card) => card !== undefined && card.confirmed !== false);
           const [archived] = yield* board.door.act({
             actions: [{ kind: "task_archive", task }],
             request: "archive-by-hand",
           });
           expect(archived?.state).toBe("applied");
-          yield* settled(board.card, (card) => card === undefined);
+          yield* board.until((card) => card === undefined);
           expect(yield* board.archivedIds).toEqual([task]);
           const [restored] = yield* board.door.act({
             actions: [{ kind: "task_restore", task }],
@@ -279,10 +264,7 @@ test("a Task archived by hand and restored stays in Done board.done_days from th
           });
           restoredAt = yield* Clock.currentTimeMillis;
           expect(restored?.state).toBe("applied");
-          yield* settled(
-            board.card,
-            (card) => card !== undefined && sectionOf(card) === "finished",
-          );
+          yield* board.until((card) => card !== undefined && sectionOf(card) === "finished");
           expect(yield* board.archivedIds).toEqual([]);
         }),
     },
@@ -299,7 +281,7 @@ test("a Task archived by hand and restored stays in Done board.done_days from th
           expect(yield* board.archivedIds).toEqual([]);
           yield* board.hold;
           yield* TestClock.setTime(restoredAt + 2 * DAY_MS + 60_000);
-          yield* settled(board.card, (shown) => shown === undefined);
+          yield* board.until((shown) => shown === undefined);
           expect(yield* board.archivedIds).toEqual([task]);
         }),
     },

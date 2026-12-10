@@ -1449,7 +1449,9 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
       );
       if (!(yield* archived)) {
         return failed(
-          `${action.task} changed since the board last drew it; nothing was archived. Try again once the board shows it Finished.`,
+          (yield* rows.agentTurns) === drawn.turns
+            ? `${action.task} changed since the board last drew it; nothing was archived. Try again once the board shows it Finished.`
+            : `an agent on this Machine changed state since the board last drew ${action.task}; nothing was archived. Try again once the board redraws.`,
         );
       }
       return { state: "applied" as const, note: `${action.task} archived`, task: action.task };
@@ -2356,7 +2358,6 @@ const AGENT_ARCHIVES =
 
 const RepoOption = Schema.fromJsonString(Schema.Struct({ repo: Schema.optional(Schema.String) }));
 
-// WARNING: a Run admitted since the last board pass is not on the card yet; a repo child never is.
 const undrawn = (task: string, view: TaskView) =>
   Effect.gen(function* () {
     const store = yield* Effect.serviceOption(Store);

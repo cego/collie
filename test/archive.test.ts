@@ -7,6 +7,7 @@ import * as Reactivity from "effect/reactivity/Reactivity";
 import * as SqlClient from "effect/sql/SqlClient";
 import { buildBoard } from "../src/board";
 import type { KeptCards } from "../src/board";
+import * as Scheduler from "effect/Scheduler";
 import { CardRows, cardWrites } from "../src/card-rows";
 import type { Written } from "../src/card-rows";
 import { readEnv } from "../src/env";
@@ -356,7 +357,10 @@ test("a Finished Task whose agent turned since the board drew it is archived by 
           env,
         );
 
-        expect(yield* archive).toMatchObject({ state: "failed" });
+        expect(yield* archive).toMatchObject({
+          state: "failed",
+          note: expect.stringContaining("an agent on this Machine changed state"),
+        });
         expect((yield* archivedNow).get("task-1")?.archived ?? null).toBeNull();
 
         yield* board.pass([run], epochMs(FINISHED) + 2 * HOUR_MS);
@@ -380,6 +384,36 @@ test("an archive written with what the board drew loses to an agent turning afte
         yield* rows.write([], [], [{ task: "task-1", at: 1, ...drawn }]);
 
         expect((yield* archivedNow).get("task-1")?.archived ?? null).toBeNull();
+      }),
+    ),
+  ));
+
+test("an agent turning once a card write has begun waits for it to commit, never landing between its check and its archive", () =>
+  runEffect(
+    inStore(
+      Effect.gen(function* () {
+        const rows = yield* CardRows;
+        const archivedOf = (task: string) =>
+          Effect.map(rows.archiveOf([task]), (read) => read.get(task)?.archived ?? null);
+        for (let delay = 1; delay <= 20; delay++) {
+          const task = `task-${delay}`;
+          const turns = yield* rows.agentTurns;
+          const [, seenByTurn] = yield* Effect.all(
+            [
+              rows.write([], [], [{ task, at: 1, turns }]),
+              Effect.gen(function* () {
+                for (let step = 0; step < delay; step++) {
+                  yield* Effect.yieldNow;
+                }
+                yield* rows.agentTurned;
+                return yield* archivedOf(task);
+              }),
+            ],
+            { concurrency: "unbounded" },
+          ).pipe(Effect.provideService(Scheduler.MaxOpsBeforeYield, 1));
+
+          expect({ delay, seenByTurn }).toEqual({ delay, seenByTurn: 1 });
+        }
       }),
     ),
   ));

@@ -2,7 +2,7 @@ import * as Arr from "effect/Array";
 import * as Option from "effect/Option";
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import * as SqlClient from "effect/sql/SqlClient";
-import { Clock, Effect, FileSystem, Result, Schema, flow } from "effect";
+import { Effect, FileSystem, Result, Schema, Stream, flow } from "effect";
 import { BoardMessage, sectionOf, stillOwes } from "../src/board-model";
 import type { TaskView } from "../src/board-model";
 import { CardRows } from "../src/card-rows";
@@ -13,7 +13,6 @@ import { registerAgent, scopeFor } from "../src/registry";
 import { Wired } from "../src/publication";
 import { markSeenSince } from "../src/seen";
 import { newTask, writeTask } from "../src/task";
-import { installFakeSkills } from "./support/defs";
 import { runEffect as runLive } from "./support/effect";
 import type { ForgeModel } from "./support/forge";
 import { fixtures } from "./support/host";
@@ -23,7 +22,6 @@ import { watching } from "./support/watching";
 
 const NO_FORGE: ForgeModel = { installed: true, loggedIn: [], login: "mk", mrs: [] };
 const MR = "https://gitlab.example.com/payments/api/-/merge_requests/42";
-const LIVE = Clock.Clock.defaultValue();
 const messageOf = flow(
   Schema.decodeUnknownResult(Wired),
   Result.getOrThrow,
@@ -43,7 +41,6 @@ beforeEach(() =>
       const fs = yield* FileSystem.FileSystem;
       yield* fs.makeDirectory(rig.projectDir, { recursive: true });
       yield* fs.makeDirectory(host.dir(), { recursive: true });
-      yield* installFakeSkills(rig.root);
     }),
   ),
 );
@@ -65,17 +62,30 @@ const inHost = <A, E>(work: Effect.Effect<A, E, Needs>, seenSince?: string) =>
     }),
   );
 
-const settled = <A, E, R>(read: () => Effect.Effect<A, E, R>, done: (value: A) => boolean) =>
-  Effect.gen(function* () {
-    for (let tries = 0; tries < 600; tries++) {
-      const value = yield* read();
-      if (done(value)) {
-        return value;
-      }
-      yield* Effect.sleep(50).pipe(Effect.provideService(Clock.Clock, LIVE));
-    }
-    return yield* Effect.die(new Error("it never came"));
-  });
+const drawnWhen = (door: Door, done: (cards: ReadonlyMap<string, TaskView>) => boolean) =>
+  door.board().pipe(
+    Stream.mapAccum(
+      () => new Map<string, TaskView>(),
+      (cards, wired) => {
+        const message = messageOf(wired);
+        if (message._tag === "Snapshot") {
+          cards.clear();
+          for (const task of message.tasks) {
+            cards.set(task.id, task);
+          }
+        } else if (message._tag === "Upsert") {
+          cards.set(message.task.id, message.task);
+        } else if (message._tag === "Remove") {
+          cards.delete(message.id);
+        }
+        return [cards, [cards]] as const;
+      },
+    ),
+    Stream.filter(done),
+    Stream.runHead,
+  );
+const shownWhen = (door: Door, task: string, done: (card: TaskView | null) => boolean) =>
+  drawnWhen(door, (cards) => done(cards.get(task) ?? null));
 
 const cardOf = (door: Door, id: string) =>
   Effect.map(door.boardFresh(), (wired) => {
@@ -124,7 +134,7 @@ const finishedTask = (door: Door, label: string) =>
   Effect.gen(function* () {
     const task = yield* taskOf(label);
     yield* startedIn(task, "plain", { note: label });
-    yield* settled(() => cardOf(door, task), finished);
+    yield* shownWhen(door, task, finished);
     return task;
   });
 
@@ -146,10 +156,10 @@ test("task_archive is refused with a HostRefused naming the merge request owed o
       yield* startedIn(owing, "owns-mr", { mr: MR });
       const asking = yield* taskOf("Rename the ledger");
       const asker = yield* startedIn(asking, "echo", { text: "hi", times: 1 });
-      yield* settled(
-        () => Effect.all([cardOf(door, owing), cardOf(door, asking)]),
-        ([owed, asked]) => owed?.state === "done" && !owed.landed && asked?.state === "blocked",
-      );
+      yield* drawnWhen(door, (cards) => {
+        const owed = cards.get(owing);
+        return owed?.state === "done" && !owed.landed && cards.get(asking)?.state === "blocked";
+      });
 
       for (const [task, named] of [
         [owing, MR],
@@ -172,10 +182,7 @@ test("a Finished card the board drew before a new Run joined its Task is not arc
       const rows = yield* CardRows;
       const before = Option.getOrThrow(Arr.findFirst(yield* rows.all, (row) => row.task === task));
       const joined = yield* startedIn(task, "echo", { text: "hi", times: 1 });
-      yield* settled(
-        () => cardOf(door, task),
-        (card) => card?.state === "blocked",
-      );
+      yield* shownWhen(door, task, (card) => card?.state === "blocked");
       yield* rows.write([before], []);
 
       expect(yield* refusal(door, { kind: "task_archive", task }, "archive-stale")).toMatchObject({
@@ -209,7 +216,7 @@ test("a batch whose archive fails says which earlier action was skipped, not car
       yield* door.declare({ frontDoor: "desktop", from: { client: "mk-pc" } });
       const task = yield* taskOf("Sort the invoices");
       const run = yield* startedIn(task, "plain", { note: "invoices" });
-      yield* settled(() => cardOf(door, task), finished);
+      yield* shownWhen(door, task, finished);
       yield* outran(task);
 
       const refused = yield* door
@@ -242,10 +249,7 @@ test("an Unseen Finished Task is archived by hand, archiving it again changes no
       expect((yield* acted(door, { kind: "task_archive", task: unseen }, "archive-1"))?.state).toBe(
         "applied",
       );
-      yield* settled(
-        () => cardOf(door, unseen),
-        (card) => card === null,
-      );
+      yield* shownWhen(door, unseen, (card) => card === null);
       const archived = (yield* door.finishedTasks({})).tasks;
       expect(Arr.map(archived, (one) => one.task)).toEqual([unseen]);
 
@@ -324,7 +328,7 @@ test("a Run's agent is refused archiving a Task or a Project, by act or by the e
         expect((yield* acted(agent, action, `agent-${action.kind}`))?.state).toBe("applied");
       }
       expect(yield* projectArchived).toBe(false);
-      yield* settled(() => cardOf(chat, task), finished);
+      yield* shownWhen(chat, task, finished);
       expect(yield* archivedIds(chat)).toEqual([]);
     }),
   ));

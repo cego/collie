@@ -1,5 +1,5 @@
 import * as Arr from "effect/Array";
-import { Clock, Context, Effect, Layer, Option, Result, Schema, flow } from "effect";
+import { Clock, Context, Effect, Layer, Option, Result, Schema, Semaphore, flow } from "effect";
 import * as Reactivity from "effect/reactivity/Reactivity";
 import * as SqlClient from "effect/sql/SqlClient";
 import { TaskView } from "./board-model";
@@ -78,6 +78,8 @@ export const cardRowsLayer = Layer.effect(CardRows)(
         ? effect
         : Effect.provideService(effect, Reactivity.Reactivity, reactivity);
     let turned = 0;
+    // WARNING: a turn and a card write never interleave, so an archive's roster check holds until its INSERT.
+    const turning = yield* Semaphore.make(1);
     let drawn: { readonly moved: number; readonly turns: number } | null = null;
     const drew = (moved: number | undefined, turns: number | undefined) =>
       Effect.sync(() => {
@@ -87,9 +89,11 @@ export const cardRowsLayer = Layer.effect(CardRows)(
       });
     return {
       drawn: Effect.sync(() => drawn),
-      agentTurned: Effect.sync(() => {
-        turned++;
-      }),
+      agentTurned: turning.withPermits(1)(
+        Effect.sync(() => {
+          turned++;
+        }),
+      ),
       agentTurns: Effect.sync(() => turned),
       all: sql<Stored>`SELECT task, view, digest, due, at FROM collie_cards`.pipe(
         Effect.map(
@@ -114,44 +118,46 @@ export const cardRowsLayer = Layer.effect(CardRows)(
       write: (put, drop, archive = [], moved, turns) =>
         put.length === 0 && drop.length === 0 && archive.length === 0
           ? drew(moved, turns)
-          : sql
-              .withTransaction(
-                Effect.gen(function* () {
-                  for (const row of put) {
-                    yield* sql`
+          : turning
+              .withPermits(1)(
+                sql.withTransaction(
+                  Effect.gen(function* () {
+                    for (const row of put) {
+                      yield* sql`
                       INSERT INTO collie_cards (task, view, digest, due, at)
                       VALUES (${row.task}, ${encodeView(row.view)},
                         ${row.digest}, ${Number.isFinite(row.due) ? row.due : null}, ${row.at})
                       ON CONFLICT (task) DO UPDATE SET view = excluded.view,
                         digest = excluded.digest, due = excluded.due, at = excluded.at
                     `;
-                  }
-                  for (const one of archive) {
-                    if (one.turns !== undefined && one.turns !== turned) {
-                      continue;
                     }
-                    yield* sql`
+                    for (const one of archive) {
+                      if (one.turns !== undefined && one.turns !== turned) {
+                        continue;
+                      }
+                      yield* sql`
                       INSERT INTO collie_archive (task, archived_at) VALUES (${one.task}, ${one.at})
                       ON CONFLICT (task) DO UPDATE SET archived_at = excluded.archived_at
                       WHERE collie_archive.archived_at IS NULL AND (${one.moved ?? null} IS NULL
                         OR coalesce(collie_archive.moved, 0) <= ${one.moved ?? null})
                     `;
-                  }
-                  for (const chunk of Arr.chunksOf(drop, 500)) {
-                    yield* sql`DELETE FROM collie_cards WHERE task IN ${sql.in(chunk)}`;
-                  }
-                  for (const chunk of Arr.chunksOf(
-                    Arr.map(archive, (one) => one.task),
-                    500,
-                  )) {
-                    yield* sql`
+                    }
+                    for (const chunk of Arr.chunksOf(drop, 500)) {
+                      yield* sql`DELETE FROM collie_cards WHERE task IN ${sql.in(chunk)}`;
+                    }
+                    for (const chunk of Arr.chunksOf(
+                      Arr.map(archive, (one) => one.task),
+                      500,
+                    )) {
+                      yield* sql`
                       DELETE FROM collie_cards WHERE task IN (
                         SELECT task FROM collie_archive
                         WHERE archived_at IS NOT NULL AND task IN ${sql.in(chunk)}
                       )
                     `;
-                  }
-                }),
+                    }
+                  }),
+                ),
               )
               .pipe(
                 Effect.andThen(archive.length === 0 ? Effect.void : withReactivity(archiveFlipped)),
