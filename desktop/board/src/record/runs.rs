@@ -6,12 +6,13 @@ use collie_desktop_protocol::generated::{
     ChangeDid, PushedHead, Settled, TaskChangesSuccess, TaskRun, TaskRunsSuccess,
 };
 
-/// A Disposition's words beside a Run's own status; `to` is the Run they choose, when this
-/// host has it.
+/// A Disposition's words beside a Run's own status; `to` is the Run they choose, on the
+/// Machine named `on` when it is another.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Mark {
     pub said: String,
     pub to: Option<String>,
+    pub on: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -31,8 +32,8 @@ fn did_words(did: &ChangeDid, heads: &[PushedHead], label: &str) -> String {
             1 => format!("pushed 1 head to {label}"),
             n => format!("pushed {n} heads to {label}"),
         },
-        ChangeDid::None => "no change".into(),
-        ChangeDid::NotRecorded => "pushes not recorded".into(),
+        ChangeDid::None => format!("no change to {label}"),
+        ChangeDid::NotRecorded => format!("pushes to {label} not recorded"),
     }
 }
 
@@ -101,20 +102,24 @@ pub fn run_lines(
                 (Settled::Superseded, Some(next)) => match &next.machine {
                     Some(on) => Mark {
                         said: format!("superseded by Run {} on {on}", next.run),
-                        to: None,
+                        to: Some(next.run.clone()),
+                        on: Some(on.clone()),
                     },
                     None => Mark {
                         said: format!("superseded by {}", number(&next.run)),
                         to: Some(next.run.clone()),
+                        on: None,
                     },
                 },
                 (Settled::Superseded, None) => Mark {
                     said: format!("superseded: {}", disposition.r#ref),
                     to: None,
+                    on: None,
                 },
                 (kind, _) => Mark {
                     said: settled(kind).into(),
                     to: None,
+                    on: None,
                 },
             });
         }
@@ -122,6 +127,7 @@ pub fn run_lines(
             marks.push(Mark {
                 said: format!("takes over from {}", number(from)),
                 to: Some(from.clone()),
+                on: None,
             });
         }
         RunLine {

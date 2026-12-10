@@ -223,6 +223,7 @@ impl App {
                 {
                     record.runs = Some(read.map_err(|failed| failed.0));
                     app.read_task_runs();
+                    app.page_to_open_run();
                 }
             },
         );
@@ -336,10 +337,15 @@ impl App {
                     (Ok(Some(more)), Some(Ok(Some(shown))))
                         if shown.runs.last().is_some_and(|one| one.run == before) =>
                     {
-                        let runs = more.runs.iter().map(|one| one.run.clone()).collect();
+                        let runs: Vec<String> =
+                            more.runs.iter().map(|one| one.run.clone()).collect();
+                        let paged = !runs.is_empty();
                         shown.runs.extend(more.runs);
                         shown.older = more.older;
                         app.follow_run_evidence(runs);
+                        if paged {
+                            app.page_to_open_run();
+                        }
                     }
                     (Ok(_), _) => {}
                     (Err(failed), _) => app.warn(failed.0),
@@ -469,6 +475,60 @@ impl App {
             text: text.clone(),
         });
         self.act_in_record(installation, action, After::Posted(text));
+    }
+
+    /// Pages older Runs in until the open one is listed, so its line can be expanded.
+    fn page_to_open_run(&mut self) {
+        let unlisted = self.overview_of().is_some_and(|record| {
+            matches!(&record.runs, Some(Ok(Some(page)))
+                if page.older > 0.0 && !page.runs.iter().any(|one| one.run == record.run))
+        });
+        if unlisted {
+            self.older_task_runs();
+        }
+    }
+
+    /// Opens on Flow the Run a hand-over names: in place where the Task's page lists it, else
+    /// afresh on its own Machine under the Task its board names.
+    pub fn follow_hand_over(&mut self, run: String, on: Option<String>) {
+        let Some(record) = self.record.open.as_ref() else {
+            return;
+        };
+        let listed = matches!(&record.runs, Some(Ok(Some(page)))
+            if on.is_none() && page.runs.iter().any(|one| one.run == run));
+        if listed {
+            return self.choose_run(run);
+        }
+        let installation = match &on {
+            Some(name) => self
+                .machines
+                .iter()
+                .find(|m| &m.machine.name == name)
+                .map(|m| m.machine.installation.clone()),
+            None => Some(record.installation.clone()),
+        };
+        let Some(installation) = installation else {
+            return self.warn(format!(
+                "{} is not reached from here",
+                on.unwrap_or_default()
+            ));
+        };
+        let machine = machine_of(self, &installation);
+        if self.leave(None).is_none() {
+            return;
+        }
+        self.open_record_in(
+            installation,
+            run,
+            machine,
+            None,
+            Some("flow"),
+            super::Kept::default(),
+        );
+        let task = self.task_of_record().map(|task| task.id.clone());
+        if let Some(record) = &mut self.record.open {
+            record.task = task;
+        }
     }
 
     /// Shows `run` of the Task: its record on the tab shown, or on Summary from the Overview.

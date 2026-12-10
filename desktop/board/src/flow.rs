@@ -438,18 +438,18 @@ fn step<S: 'static>(
     }
 }
 
-/// The lane and Step that started `run`'s lane, where that lane is drawn at the top.
-// ponytail: one level deep; a lane started by a nested lane is drawn at the top.
-fn started_under(lanes: &[Lane], run: &str) -> Option<(String, String)> {
+/// The Step of the `open` Run that started `run`'s lane, where the map has that Step.
+fn started_under(lanes: &[Lane], run: &str, open: Option<&str>) -> Option<(String, String)> {
     let by = lanes.iter().find(|l| l.run == run)?.started_by.as_ref()?;
     let step = by.step.as_ref()?;
-    let parent = lanes.iter().find(|l| l.run == by.run && l.run != run)?;
-    let top = parent
-        .started_by
-        .as_ref()
-        .and_then(|b| b.step.as_ref())
-        .is_none();
-    (top && parent.nodes.iter().any(|n| &n.id == step)).then(|| (by.run.clone(), step.clone()))
+    let parent = lanes
+        .iter()
+        .find(|l| Some(l.run.as_str()) == open && l.run == by.run && l.run != run)?;
+    parent
+        .nodes
+        .iter()
+        .any(|n| &n.id == step)
+        .then(|| (by.run.clone(), step.clone()))
 }
 
 /// One lane: its title, its Machine and how it runs, then its Steps, line after line, each
@@ -523,12 +523,13 @@ fn lane<S: 'static>(
 
 /// The Flow as a map: each lane's Steps as cards joined by arrows, wrapping line after line.
 /// `chosen` runs once another Step is chosen; `labels` names each lane's merge request by its
-/// Run.
+/// Run; the lanes Steps of the `open` Run started are drawn under those Steps.
 pub fn flow_map<S: 'static>(
     map: &FlowMap,
     lens: fn(&mut S) -> &mut FlowMap,
     chosen: fn(&mut S),
     labels: &HashMap<String, String>,
+    open: Option<&str>,
     k: &Kit,
 ) -> El {
     let lens = Lens { map: lens, chosen };
@@ -540,7 +541,7 @@ pub fn flow_map<S: 'static>(
             row.name = format!("{}, {label}", row.name);
             row.meta = format!("{} · {label}", row.meta);
         }
-        match started_under(&map.flow.lanes, row.run) {
+        match started_under(&map.flow.lanes, row.run, open) {
             Some(at) => {
                 let drawn = lane(map, lens, row, current.as_ref(), &mut HashMap::new(), k);
                 under.entry(at).or_default().push(drawn);

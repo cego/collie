@@ -925,7 +925,8 @@ fn the_flow_lists_every_run_newest_first_with_the_superseded_one_greyed_beside_i
         seventh.marks,
         [Mark {
             said: "superseded by Run 8".into(),
-            to: Some("r8".into())
+            to: Some("r8".into()),
+            on: None
         }]
     );
     let eighth = line(&lines, "r8");
@@ -934,7 +935,8 @@ fn the_flow_lists_every_run_newest_first_with_the_superseded_one_greyed_beside_i
         eighth.marks,
         [Mark {
             said: "takes over from Run 7".into(),
-            to: Some("r7".into())
+            to: Some("r7".into()),
+            on: None
         }]
     );
     assert!(lines.iter().filter(|l| l.run != "r7").all(|l| !l.greyed));
@@ -959,9 +961,13 @@ fn a_folded_line_says_what_its_run_did_to_each_merge_request_and_an_older_host_s
         "{}",
         said("r5")
     );
-    assert!(said("r4").ends_with(" · no change"), "{}", said("r4"));
     assert!(
-        said("r2").ends_with(" · pushes not recorded"),
+        said("r4").ends_with(" · no change to !609"),
+        "{}",
+        said("r4")
+    );
+    assert!(
+        said("r2").ends_with(" · pushes to !609 not recorded"),
         "{}",
         said("r2")
     );
@@ -993,7 +999,7 @@ fn a_run_only_pushing_to_a_merge_request_is_said_from_its_pushers() {
 }
 
 #[test]
-fn a_successor_on_another_machine_is_named_with_that_machine_and_chooses_nothing_here() {
+fn a_successor_on_another_machine_is_named_with_that_machine_and_chooses_it_there() {
     let mut runs = oxlint_runs();
     runs["runs"][4]["disposition"]["successor"] = json!({"run": "run-9f", "machine": "gpu-box"});
     let lines = lines_of(runs, None, "r11");
@@ -1003,7 +1009,8 @@ fn a_successor_on_another_machine_is_named_with_that_machine_and_chooses_nothing
         seventh.marks,
         [Mark {
             said: "superseded by Run run-9f on gpu-box".into(),
-            to: None
+            to: Some("run-9f".into()),
+            on: Some("gpu-box".into())
         }]
     );
 }
@@ -1015,4 +1022,29 @@ fn runs_paged_out_still_count_toward_each_runs_number() {
     runs["older"] = json!(8.0);
     let lines = lines_of(runs, None, "r11");
     assert_eq!(lines.iter().map(|l| l.n).collect::<Vec<_>>(), [11, 10, 9]);
+}
+
+#[test]
+fn each_merge_request_a_run_touched_keeps_its_own_result() {
+    let mut changes = oxlint_changes();
+    changes["changes"].as_array_mut().unwrap().push(json!({
+        "id": "gitlab:cego/oxlint!610", "label": "!610", "url": null, "runs": [
+            {"installation": "inst-pc", "run": "r4", "workflow": "implement",
+                "relation": "targeted", "said": "!610", "did": "pushed",
+                "heads": [{"head": "h40", "at": "2026-11-11T11:00:00Z"}]},
+            {"installation": "inst-pc", "run": "r5", "workflow": "implement",
+                "relation": "targeted", "said": "!610", "did": "pushed",
+                "heads": [{"head": "h51", "at": "2026-11-11T11:00:00Z"}]}]}));
+    let lines = lines_of(oxlint_runs(), Some(changes), "r11");
+    let said = |run: &str| line(&lines, run).said.clone();
+    assert!(
+        said("r4").ends_with(" · no change to !609 · pushed 1 head to !610"),
+        "{}",
+        said("r4")
+    );
+    assert!(
+        said("r5").ends_with(" · pushed 1 head to !609 · pushed 1 head to !610"),
+        "{}",
+        said("r5")
+    );
 }

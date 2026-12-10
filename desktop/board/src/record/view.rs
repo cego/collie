@@ -1013,10 +1013,11 @@ fn run_marks(line: &RunLine, k: &Kit) -> Vec<El> {
         .map(|mark| match &mark.to {
             Some(to) => {
                 let pick = to.clone();
+                let on = mark.on.clone();
                 Button::new(mark.said.clone())
                     .variant(ButtonVariant::Ghost)
                     .control_size(ControlSize::Small)
-                    .on_press(move |app: &mut App| app.choose_run(pick.clone()))
+                    .on_press(move |app: &mut App| app.follow_hand_over(pick.clone(), on.clone()))
                     .build(k)
                     .key(format!("mark-{to}"))
             }
@@ -1033,6 +1034,7 @@ fn runs_and_map(app: &App, record: &Record, map: &flow::FlowMap, k: &Kit) -> El 
         super::flow_of,
         App::step_chosen,
         &lane_labels(record),
+        Some(&record.run),
         k,
     );
     let read = match &record.runs {
@@ -1049,7 +1051,15 @@ fn runs_and_map(app: &App, record: &Record, map: &flow::FlowMap, k: &Kit) -> El 
     let mut drawn = Some(drawn);
     let mut body = col().key("flow-runs").gap(8.0).w_full();
     if !lines.iter().any(|line| line.open) {
-        body = body.children(drawn.take());
+        body = body.child(
+            col()
+                .key(format!("flow-open-{}", record.run))
+                .role("group")
+                .label("The Run shown")
+                .expanded(true)
+                .w_full()
+                .children(drawn.take()),
+        );
     }
     for line in &lines {
         let words = text(line.said.clone())

@@ -1323,13 +1323,15 @@ A record opened through its Task lists every Run of the Task on **Flow**, newest
 numbered from the Task's first. The Run the record has open is expanded with its map; every
 other Run is folded to one line: its number, Workflow, state, when it started, its Machine,
 what it did to each merge request (**opened !609**, **pushed 3 heads to !609**, **no
-change**, or **pushes not recorded** for a Run from before its host kept the push ledger)
+change to !609**, or **pushes to !609 not recorded** for a Run from before its host kept the
+push ledger), each naming its merge request,
 and its Disposition. Pressing a folded line opens that Run on Flow and folds the one open
 before, so one Run is expanded at a time; **Older Runs** pages in the rest. A superseded Run
 is greyed but keeps its own status: a failed Run still reads **failed**, followed by
 **superseded by Run 8**, which opens Run 8, or **superseded by Run … on <Machine>** when its
-successor is on another Machine. The successor's line reads **takes over from Run 7**,
-linking back. A host older than these facts draws the lines without the merge request words
+successor is on another Machine, which opens that Run on its Machine. The successor's line
+reads **takes over from Run 7**, linking back. A link to a Run on a page not yet read pages
+it in and expands it, and one to a Run of another Task opens that Task's Runs. A host older than these facts draws the lines without the merge request words
 or the Disposition, and a record opened outside a Task shows its map alone.
 
 The map has one row per Run, oldest first, then Release. A Change run's row whose
