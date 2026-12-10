@@ -94,6 +94,138 @@ fn step(app: &mut App) {
     app.nav.chat.set_open(true);
 }
 
+/// The Archived page filtered to a Project whose name is long, with Tasks that ended each way.
+fn archived(app: &mut App) {
+    board(app);
+    let harness = Harness::<App>::new();
+    app.core = Some(harness.core.clone());
+    const DAY: f64 = 86_400_000.0;
+    let now = 1_796_904_000_000.0;
+    let installation = app.machines[0].machine.installation.clone();
+    let long = "project-payments-platform";
+    app.machines[0].projects.push(
+        serde_json::from_value(json!({"installation": installation, "id": long,
+            "name": "Payments platform: checkout, refunds and payouts", "starred": false,
+            "archived": true, "tasks": 2.0, "needs": 0.0, "archivedAt": now - 26.0 * DAY}))
+        .unwrap(),
+    );
+    let project = json!({"installation": installation, "id": long});
+    app.open_archived(serde_json::from_value(project.clone()).unwrap());
+    harness.fake.push(
+        "flockSettings",
+        Ok(json!({"settings": {"board.done_days": {"value": 7,
+            "at": "2026-12-01T00:00:00.000Z", "from": "scene", "differed": false}}})),
+    );
+    let task = |id: &str, label: &str, days: f64, ending: Value, mr: Value, by: &str| {
+        json!({"installation": installation, "task": id, "label": label, "projectId": project,
+            "archivedAt": now - days * DAY, "run": "r1", "runs": 2.0, "workflow": "implement",
+            "ending": ending, "mr": mr, "archivedBy": by})
+    };
+    let tasks = json!([
+        task(
+            "t1",
+            "Show why a Run waits in collie status",
+            7.0,
+            json!("released"),
+            json!("!689"),
+            "age"
+        ),
+        task(
+            "t2",
+            "Checkout v2: cart step",
+            8.0,
+            json!("merged"),
+            json!("!695"),
+            "age"
+        ),
+        task(
+            "t3",
+            "Disk admission: one fixed floor for every Machine",
+            9.0,
+            json!("superseded"),
+            json!("!694"),
+            "age"
+        ),
+        task(
+            "t4",
+            "Try one build cache shared between Runs",
+            21.0,
+            json!("stopped"),
+            Value::Null,
+            "hand"
+        ),
+        task(
+            "t5",
+            "Renovate the payment SDKs, week 41",
+            40.0,
+            Value::Null,
+            json!("!598"),
+            "age"
+        ),
+    ]);
+    harness
+        .fake
+        .answer("finishedTasks", Ok(json!({"tasks": tasks, "next": null})));
+    while harness
+        .fake
+        .answer("finishedTasks", Ok(json!({"tasks": [], "next": null})))
+    {}
+    harness.settle(app);
+}
+
+fn done_days(harness: &Harness<App>, days: f64) {
+    harness.fake.push(
+        "flockSettings",
+        Ok(json!({"settings": {"board.done_days": {"value": days,
+            "at": "2026-12-01T00:00:00.000Z", "from": "scene", "differed": false}}})),
+    );
+}
+
+/// A Finished, landed card's menu, offering Archive, on a board of that card alone.
+fn finished_menu(app: &mut App) {
+    for line in FLOCK.lines() {
+        let mut item: Value = serde_json::from_str(line).unwrap();
+        if let Some(tasks) = item["message"]["tasks"].as_array_mut() {
+            tasks.retain(|task| task["landed"] == true);
+        }
+        app.apply(serde_json::from_value(item).unwrap());
+    }
+    let harness = Harness::<App>::new();
+    app.core = Some(harness.core.clone());
+    let key = app
+        .placed()
+        .into_iter()
+        .find(|card| collie_desktop_board::board::cards::archivable(card.task))
+        .expect("the test Flock has a landed Finished Task")
+        .key;
+    app.board.finished_open = true;
+    app.board.menu = Some(key);
+    app.watch_done_days();
+    done_days(&harness, 7.0);
+    harness.settle(app);
+}
+
+/// An archived Task's record, opened from the Archived page: read-only, with Restore to Done.
+fn archived_task(app: &mut App) {
+    board(app);
+    let harness = Harness::<App>::new();
+    app.core = Some(harness.core.clone());
+    let installation = app.machines[0].machine.installation.clone();
+    let task: collie_desktop_protocol::generated::FinishedTask = serde_json::from_value(json!({
+        "installation": installation, "task": "t-archived",
+        "label": "Show why a Run waits in collie status", "projectId": null,
+        "archivedAt": 1_796_904_000_000.0 - 7.0 * 86_400_000.0, "run": "r1", "runs": 1.0,
+        "workflow": "implement", "ending": "released", "mr": "!689", "archivedBy": "age"}))
+    .unwrap();
+    app.watch_done_days();
+    done_days(&harness, 7.0);
+    app.open_archived_task(task, "r1".into());
+    app.show_tab("flow");
+    let flows: Value = serde_json::from_str(FLOWS).unwrap();
+    harness.fake.push("runDetail", Ok(detail(&flows["asking"])));
+    harness.settle(app);
+}
+
 fn workflow(
     id: &str,
     title: &str,
@@ -254,6 +386,9 @@ const SCENES: &[Scene] = &[
     ("record", record),
     ("asking", asking),
     ("step", step),
+    ("archived", archived),
+    ("finished-menu", finished_menu),
+    ("archived-task", archived_task),
     ("workflows", workflows),
     ("artefacts", artefacts),
 ];

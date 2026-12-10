@@ -574,6 +574,7 @@ export const ProjectView = Schema.Struct({
   starred: Schema.Boolean,
   archived: Schema.Boolean,
   tasks: Schema.Finite,
+  archivedAt: Schema.optionalKey(Schema.Finite),
   // WARNING: Tasks that need the operator, counted once each however many Runs or questions they carry.
   needs: Schema.Finite,
   linear: Schema.optionalKey(
@@ -2039,6 +2040,7 @@ export const FrontDoorRpcs = RpcGroup.make(
   Rpc.make("finishedTasks", {
     payload: {
       project: Schema.optional(Schema.Struct({ installation: Schema.String, id: Schema.String })),
+      q: Schema.optional(Schema.String),
       before: Schema.optional(Schema.String),
       limit: Schema.optional(Schema.Int),
     },
@@ -3101,6 +3103,35 @@ export function sectionOf(view: Pick<TaskView, "state" | "landed" | "shipping" |
   return view.landed ? "finished" : view.shipping == null ? "waiting" : "ready-to-ship";
 }
 
+export const stillOwes = (view: TaskView) => {
+  if (sectionOf(view) === "finished") {
+    return null;
+  }
+  if (view.queued === true) {
+    return "it is queued and has not started";
+  }
+  if (view.state === "blocked") {
+    return view.decision?.kind === "question"
+      ? `${view.decision.run} is asking: ${view.decision.text}`
+      : `${view.run} is waiting on you`;
+  }
+  if (view.state === "active" || view.state === "quiet") {
+    return `${view.run} is still going`;
+  }
+  const open =
+    view.mrs === undefined
+      ? view.mr
+      : Option.getOrNull(
+          Arr.findFirst(
+            view.mrs,
+            (one) => one.settled == null && (one.state === null || !LANDED_STATES.has(one.state)),
+          ).pipe(Option.map((one) => one.url ?? one.mr)),
+        );
+  return open === null
+    ? "it has not landed what it worked on"
+    : `it still owes its merge request ${open}`;
+};
+
 // WARNING: `outcome` is the leading Run's recorded Outcome; a Workflow's name decides nothing.
 export function phaseOf(
   view: Pick<TaskView, "state" | "landed" | "shipping" | "queued" | "planReady" | "branch" | "mr">,
@@ -3141,6 +3172,7 @@ export interface ProjectFacts {
   readonly name: string;
   readonly starred?: boolean;
   readonly archived?: boolean;
+  readonly archivedAt?: number | undefined;
   readonly linear?: { readonly name: string; readonly url: string } | undefined;
   readonly described_at?: string | undefined;
 }
@@ -3171,10 +3203,12 @@ export function projectViews(options: {
       tasks: counted.tasks,
       needs: counted.needs,
     };
+    const dated: ProjectView =
+      project.archivedAt === undefined ? view : { ...view, archivedAt: project.archivedAt };
     const linked: ProjectView =
       project.linear === undefined
-        ? view
-        : { ...view, linear: { name: project.linear.name, url: project.linear.url } };
+        ? dated
+        : { ...dated, linear: { name: project.linear.name, url: project.linear.url } };
     return project.described_at === undefined
       ? linked
       : { ...linked, described_at: project.described_at };

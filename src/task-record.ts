@@ -298,9 +298,12 @@ const cursorOf = (before: string | undefined) =>
     ),
   );
 
+type FinishedTask = FinishedTasksRead["tasks"][number];
+
 export const readFinishedTasks = Effect.fn("FinishedTasks.read")(function* (input: {
   readonly installation: string;
   readonly project?: { readonly installation: string; readonly id: string } | undefined;
+  readonly q?: string | undefined;
   readonly before?: string | undefined;
   readonly limit?: number | undefined;
 }) {
@@ -308,6 +311,7 @@ export const readFinishedTasks = Effect.fn("FinishedTasks.read")(function* (inpu
   const rows = yield* Tasks.use((tasks) =>
     tasks.archived({
       project: input.project,
+      q: input.q === undefined || Str.trim(input.q) === "" ? undefined : Str.trim(input.q),
       after: Option.getOrUndefined(cursorOf(input.before)),
       limit: limit + 1,
     }),
@@ -317,16 +321,24 @@ export const readFinishedTasks = Effect.fn("FinishedTasks.read")(function* (inpu
   return {
     tasks: Arr.flatMap(page, (row) =>
       Option.toArray(
-        Option.map(decodeTaskOption(row.record), (task) => ({
-          installation: input.installation,
-          task: row.task,
-          label: task.label,
-          projectId: task.project ?? null,
-          archivedAt: row.archived_at,
-          run: row.run,
-          runs: row.runs,
-          workflow: row.workflow,
-        })),
+        Option.map(decodeTaskOption(row.record), (task) => {
+          const listed: FinishedTask = {
+            installation: input.installation,
+            task: row.task,
+            label: task.label,
+            projectId: task.project ?? null,
+            archivedAt: row.archived_at,
+            run: row.run,
+            runs: row.runs,
+            workflow: row.workflow,
+          };
+          const ended: FinishedTask =
+            row.ending === null ? listed : { ...listed, ending: row.ending };
+          const merged: FinishedTask = row.mr === null ? ended : { ...ended, mr: row.mr };
+          return row.archived_by === "age" || row.archived_by === "hand"
+            ? { ...merged, archivedBy: row.archived_by }
+            : merged;
+        }),
       ),
     ),
     next: rows.length > limit && last !== undefined ? `${last.archived_at}:${last.task}` : null,
