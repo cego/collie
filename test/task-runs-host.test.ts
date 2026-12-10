@@ -1,9 +1,13 @@
 import * as Arr from "effect/Array";
 import * as Rec from "effect/Record";
 import * as Str from "effect/String";
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- a watch backend registers synchronously, inside watch's stat-to-bind gap.
+import { renameSync } from "node:fs";
 import { afterAll, beforeAll, beforeEach, expect, test } from "bun:test";
 import {
+  Cause,
   Clock,
+  Context,
   ConfigProvider,
   Deferred,
   Fiber,
@@ -446,13 +450,20 @@ const followed = (
     readonly clock?: TestClock.TestClock;
     readonly held?: (path: string) => Effect.Effect<void>;
     readonly arm?: (path: string) => Effect.Effect<void>;
+    readonly backend?: FileSystem.WatchBackend["Service"];
   } = {},
 ) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
     const ready: Array<string> = [];
-    const seen = { listings: 0, watching: 0, ready };
-    const door = yield* host.door.pipe(
+    const events: Array<string> = [];
+    const seen = { listings: 0, watching: 0, ready, events };
+    const { door, artefacts } = yield* Effect.flatMap(host.doorHandlers, (handlers) =>
+      Effect.map(host.doorOver(handlers), (door) => ({
+        door,
+        artefacts: Context.get(handlers, Artefacts),
+      })),
+    ).pipe(
       Effect.provideService(FileSystem.FileSystem, {
         ...fs,
         readDirectory: (path, opts) =>
@@ -480,11 +491,15 @@ const followed = (
                   },
                 })
                 .pipe(
+                  Stream.tap((event) => Effect.sync(() => events.push(`${path}/${event.path}`))),
                   Stream.ensuring(
                     Effect.sync(() => {
                       seen.watching--;
                     }),
                   ),
+                  options.backend === undefined
+                    ? (watch) => watch
+                    : Stream.provideService(FileSystem.WatchBackend, options.backend),
                 ),
             ),
           ),
@@ -510,7 +525,7 @@ const followed = (
         () => Effect.succeed(seen.watching),
         (now) => now >= count,
       ).pipe(Effect.timeout("2 seconds"));
-    return { door, sees, shows, seen, watching };
+    return { door, artefacts, sees, shows, seen, watching };
   });
 
 const delivered = Effect.gen(function* () {
@@ -577,20 +592,32 @@ test("a file written after an archived Run's discovery finished reaches the open
         yield* plant(evidenceDir(host.dir(), "run-kept"), "audit.md", "# Audit\n");
         yield* plant(plan, "SPEC.md", "# Spec\n");
         yield* archive(task);
-        const { clock, quiet } = yield* virtual;
+        const { clock } = yield* virtual;
+        const fs = yield* FileSystem.FileSystem;
         const seen = yield* Effect.scoped(
           Effect.gen(function* () {
-            const { door, shows, seen, watching } = yield* followed("run-kept", { clock });
+            const { door, artefacts, shows, seen, watching } = yield* followed("run-kept", {
+              clock,
+            });
+            const idle = until(
+              () => Effect.succeed(artefacts.discovery("run-kept").idle),
+              (done) => done,
+            ).pipe(Effect.timeout("4 seconds"));
             yield* watching(4);
             yield* door.taskRuns({ task });
             yield* shows(["evidence:audit.md", "plan:SPEC.md"]);
-            yield* quiet;
+            yield* idle;
             const before = seen.listings;
             const holding = seen.watching;
 
-            yield* plant(plan, "later.md", "# Later\n");
+            yield* fs.writeFileString(`${host.dir()}/later.md`, "# Later\n");
+            yield* fs.rename(`${host.dir()}/later.md`, `${plan}/later.md`);
+            yield* until(
+              () => Effect.succeed(seen.events),
+              (events) => events.includes(`${plan}/later.md`),
+            ).pipe(Effect.timeout("2 seconds"));
+            yield* idle;
             yield* shows(["evidence:audit.md", "plan:SPEC.md", "plan:later.md"]);
-            yield* quiet;
             expect(seen.listings).toBe(before + 1);
             expect(seen.watching).toBe(holding);
             return seen;
@@ -703,6 +730,88 @@ test("an archived Run's evidence directory replaced while Overview follows it is
         yield* fs.rename(evidence, `${evidence}-old`);
         yield* plant(evidence, "fresh.md", "# Fresh\n");
         yield* shows(["evidence:fresh.md"]);
+      }).pipe(Effect.scoped),
+    ),
+  ));
+
+test("an archived Run's evidence directory renamed between the watch's stat and its registration is watched again", () =>
+  runEffect(
+    host.session(
+      forge,
+      Effect.gen(function* () {
+        const task = yield* taskWithRun(rig.projectDir, "run-raced");
+        const evidence = evidenceDir(host.dir(), "run-raced");
+        yield* plant(evidence, "audit.md", "# Audit\n");
+        yield* archive(task);
+        const raced = { once: false };
+        const { door, shows } = yield* followed("run-raced", {
+          backend: {
+            register: (at) => {
+              if (!raced.once && at === evidence) {
+                raced.once = true;
+                renameSync(evidence, `${evidence}-old`);
+              }
+              return Option.none();
+            },
+          },
+        });
+        yield* door.taskRuns({ task });
+        yield* until(
+          () => Effect.succeed(raced.once),
+          (done) => done,
+        ).pipe(Effect.timeout("2 seconds"));
+
+        yield* plant(evidence, "fresh.md", "# Fresh\n");
+        yield* shows(["evidence:fresh.md"]);
+      }).pipe(Effect.scoped),
+    ),
+  ));
+
+test("a watch that dies for any reason but a vanished path still ends the Overview's feed", () =>
+  runEffect(
+    host.session(
+      forge,
+      Effect.gen(function* () {
+        const task = yield* taskWithRun(rig.projectDir, "run-broken");
+        const evidence = evidenceDir(host.dir(), "run-broken");
+        yield* plant(evidence, "audit.md", "# Audit\n");
+        yield* archive(task);
+        const ended = yield* followed("run-broken", {
+          backend: {
+            register: (at) => {
+              if (at === evidence) {
+                throw new Error("watch backend broke");
+              }
+              return Option.none();
+            },
+          },
+        }).pipe(
+          Effect.flatMap(({ door, shows }) =>
+            Effect.andThen(door.taskRuns({ task }), shows(["evidence:never.md"])),
+          ),
+          Effect.exit,
+        );
+        expect(Exit.isFailure(ended) && Cause.pretty(ended.cause)).toContain("watch backend broke");
+      }).pipe(Effect.scoped),
+    ),
+  ));
+
+test("an archived Run's drain lets go of its listings once it ends", () =>
+  runEffect(
+    host.session(
+      forge,
+      Effect.gen(function* () {
+        const task = yield* taskWithRun(rig.projectDir, "run-drained");
+        yield* plant(evidenceDir(host.dir(), "run-drained"), "audit.md", "# Audit\n");
+        yield* archive(task);
+        const { door, artefacts, shows } = yield* followed("run-drained");
+        yield* door.taskRuns({ task });
+        yield* shows(["evidence:audit.md"]);
+        yield* until(
+          () => Effect.succeed(artefacts.discovery("run-drained")),
+          (now) => now.idle,
+        ).pipe(Effect.timeout("4 seconds"));
+        expect(artefacts.discovery("run-drained").listing).toBe(false);
       }).pipe(Effect.scoped),
     ),
   ));
