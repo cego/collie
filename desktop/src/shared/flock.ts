@@ -864,6 +864,7 @@ export const DesktopRpcs = RpcGroup.make(
     payload: {
       installation: Schema.String,
       project: Schema.optional(Schema.Struct({ installation: Schema.String, id: Schema.String })),
+      q: Schema.optional(Schema.String),
       before: Schema.optional(Schema.String),
     },
     success: FinishedTasksRead,

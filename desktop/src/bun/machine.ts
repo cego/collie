@@ -1887,8 +1887,9 @@ export const taskChangesOn = (door: Reached, task: string) =>
 export const finishedTasksOn = (
   door: Reached,
   project: { readonly installation: string; readonly id: string } | undefined,
+  q: string | undefined,
   before: string | undefined,
-) => over(door, door.desktop.finishedTasks({ project, before }));
+) => over(door, door.desktop.finishedTasks({ project, q, before }));
 
 export const definitionsIn = (doors: ReadonlyMap<string, Reached>, installation: string) =>
   doorTo(doors, installation).pipe(

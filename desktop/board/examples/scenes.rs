@@ -94,6 +94,85 @@ fn step(app: &mut App) {
     app.nav.chat.set_open(true);
 }
 
+/// The Archived page filtered to a Project whose name is long, with Tasks that ended each way.
+fn archived(app: &mut App) {
+    board(app);
+    let harness = Harness::<App>::new();
+    app.core = Some(harness.core.clone());
+    const DAY: f64 = 86_400_000.0;
+    let now = 1_796_904_000_000.0;
+    let installation = app.machines[0].machine.installation.clone();
+    let long = "project-payments-platform";
+    app.machines[0].projects.push(
+        serde_json::from_value(json!({"installation": installation, "id": long,
+            "name": "Payments platform: checkout, refunds and payouts", "starred": false,
+            "archived": true, "tasks": 2.0, "needs": 0.0, "archivedAt": now - 26.0 * DAY}))
+        .unwrap(),
+    );
+    let project = json!({"installation": installation, "id": long});
+    app.open_archived(serde_json::from_value(project.clone()).unwrap());
+    harness.fake.push(
+        "flockSettings",
+        Ok(json!({"settings": {"board.done_days": {"value": 7,
+            "at": "2026-12-01T00:00:00.000Z", "from": "scene", "differed": false}}})),
+    );
+    let task = |id: &str, label: &str, days: f64, ending: Value, mr: Value, by: &str| {
+        json!({"installation": installation, "task": id, "label": label, "projectId": project,
+            "archivedAt": now - days * DAY, "run": "r1", "runs": 2.0, "workflow": "implement",
+            "ending": ending, "mr": mr, "archivedBy": by})
+    };
+    let tasks = json!([
+        task(
+            "t1",
+            "Show why a Run waits in collie status",
+            7.0,
+            json!("released"),
+            json!("!689"),
+            "age"
+        ),
+        task(
+            "t2",
+            "Checkout v2: cart step",
+            8.0,
+            json!("merged"),
+            json!("!695"),
+            "age"
+        ),
+        task(
+            "t3",
+            "Disk admission: one fixed floor for every Machine",
+            9.0,
+            json!("superseded"),
+            json!("!694"),
+            "age"
+        ),
+        task(
+            "t4",
+            "Try one build cache shared between Runs",
+            21.0,
+            json!("stopped"),
+            Value::Null,
+            "hand"
+        ),
+        task(
+            "t5",
+            "Renovate the payment SDKs, week 41",
+            40.0,
+            Value::Null,
+            json!("!598"),
+            "age"
+        ),
+    ]);
+    harness
+        .fake
+        .answer("finishedTasks", Ok(json!({"tasks": tasks, "next": null})));
+    while harness
+        .fake
+        .answer("finishedTasks", Ok(json!({"tasks": [], "next": null})))
+    {}
+    harness.settle(app);
+}
+
 type Scene = (&'static str, fn(&mut App));
 
 const SCENES: &[Scene] = &[
@@ -101,6 +180,7 @@ const SCENES: &[Scene] = &[
     ("record", record),
     ("asking", asking),
     ("step", step),
+    ("archived", archived),
 ];
 
 fn main() {

@@ -7,7 +7,6 @@ pub mod answers;
 pub mod cards;
 pub mod clicks;
 mod dialogs;
-pub mod finished;
 pub mod model;
 pub mod offer_form;
 pub mod questionnaire;
@@ -53,6 +52,8 @@ pub struct Notice {
     pub title: String,
     pub ok: bool,
     again: Option<Again>,
+    /// What Undo sends: the inverse of the action it said went well.
+    undo: Option<Again>,
     pub shown: crate::toasts::Shown,
 }
 
@@ -66,6 +67,8 @@ struct Again {
     /// A filing: what it carries is worked out again when it is actually sent, so a Machine
     /// that was away gets its own Projects.
     plan: Option<FilePlan>,
+    /// The action that undoes this one, offered once it has gone well.
+    undo: Option<Value>,
 }
 /// What a pick is to be filed into: the Project's identity on the Machine that owns it.
 #[derive(Debug, Clone, PartialEq)]
@@ -214,8 +217,6 @@ pub struct Board {
     told: usize,
     pub finished_open: bool,
     pub older_open: bool,
-    /// The scope's Tasks archived off the board, once asked for.
-    pub finished: finished::Finished,
     /// The board's width, for its columns.
     pub width: f32,
     /// The columns last drawn, so a change of them lands at once rather than springing.
@@ -682,8 +683,22 @@ impl App {
             unsent: None,
             tried: Tried::Plain,
             plan: None,
+            undo: None,
         });
         request
+    }
+
+    /// Acts as `act` does, and offers `undo` on the toast once the action has gone well.
+    pub fn act_undoable(&mut self, installation: &str, action: Value, undo: Value) {
+        self.send(Again {
+            installation: installation.into(),
+            action,
+            request: new_request(),
+            unsent: None,
+            tried: Tried::Plain,
+            plan: None,
+            undo: Some(undo),
+        });
     }
 
     /// Why a Machine's board cannot take an action now, if it cannot: a saved board, whose time
@@ -762,6 +777,24 @@ impl App {
             Ok(said) => {
                 self.tried(&again.tried, &again.request, Some(Ok(())));
                 self.notify(said, true, None);
+                let undo = again.undo.clone().map(|action| Again {
+                    installation: again.installation.clone(),
+                    action,
+                    request: new_request(),
+                    unsent: None,
+                    tried: Tried::Plain,
+                    plan: None,
+                    undo: None,
+                });
+                if let Some(notice) = self.board.notices.last_mut() {
+                    notice.undo = undo;
+                }
+                let tag = again.action["_tag"].as_str().unwrap_or_default();
+                if self.nav.page == crate::shell::Page::Archived
+                    && matches!(tag, "TaskArchive" | "TaskRestore")
+                {
+                    self.read_archived();
+                }
             }
             Err(failed) => {
                 self.tried(&again.tried, &again.request, Some(Err(failed.clone())));
@@ -817,6 +850,7 @@ impl App {
             title,
             ok,
             again,
+            undo: None,
             shown: Default::default(),
         });
         // WARNING: a notice with something to try again is kept until it is tried or dismissed.
@@ -842,6 +876,15 @@ impl App {
         let notice = self.board.notices.remove(at);
         if let Some(again) = notice.again {
             self.send(again);
+        }
+    }
+
+    pub fn undo(&mut self, id: u64) {
+        let Some(at) = self.board.notices.iter().position(|n| n.id == id) else {
+            return;
+        };
+        if let Some(undo) = self.board.notices.remove(at).undo {
+            self.send(undo);
         }
     }
 
@@ -1471,6 +1514,7 @@ impl App {
                 unsent: None,
                 tried: Tried::Plain,
                 plan: Some(plan),
+                undo: None,
             });
         }
     }
@@ -1751,6 +1795,7 @@ impl App {
                 request: request.clone(),
                 unsent,
                 plan: None,
+                undo: None,
                 tried: Tried::Question {
                     installation: installation.into(),
                     question: Box::new(question.clone()),

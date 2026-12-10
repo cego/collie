@@ -5044,6 +5044,8 @@ pub struct FinishedTasksPayload {
     #[serde(default, skip_serializing_if = "Option::is_none", with = "crate::double_option")]
     pub project: Option<Option<ProjectId>>,
     #[serde(default, skip_serializing_if = "Option::is_none", with = "crate::double_option")]
+    pub q: Option<Option<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none", with = "crate::double_option")]
     pub before: Option<Option<String>>,
 }
 
