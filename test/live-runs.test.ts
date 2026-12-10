@@ -2,7 +2,6 @@ import * as Arr from "effect/Array";
 import * as Rec from "effect/Record";
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { Context, Effect, FileSystem, Layer, Schema, Stream } from "effect";
-import * as Statement from "effect/sql/Statement";
 import type { Scope } from "effect";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as WorkflowEngine from "effect/workflow/WorkflowEngine";
@@ -30,7 +29,7 @@ import { factsOfView } from "../src/runs";
 import { fastForward, runEffect as runLive } from "./support/effect";
 import { installFakeSkills } from "./support/defs";
 import { fixtures, until } from "./support/host";
-import { isVersionProbe } from "./support/records";
+import { issued } from "./support/records";
 
 const ROOT = new URL("../", import.meta.url).pathname;
 
@@ -431,23 +430,6 @@ const asStored = (run: string, rows: Effect.Success<ReturnType<typeof stored>>) 
   };
 };
 
-const statementsOf = <A, E, R>(read: Effect.Effect<A, E, R>) =>
-  Effect.gen(function* () {
-    let statements = 0;
-    let probes = 0;
-    const counting: Statement.Transformer = (self) =>
-      Effect.sync(() => {
-        if (isVersionProbe(self)) {
-          probes++;
-        } else {
-          statements++;
-        }
-        return self;
-      });
-    const value = yield* read.pipe(Effect.provideService(Statement.CurrentTransformer, counting));
-    return { value, statements, probes };
-  });
-
 test("a Run the door and the engine's decisions read what SQLite holds while Live, settled, archived and resumed, and from their models only while the host lists it Live", () =>
   runEffect(
     Effect.gen(function* () {
@@ -506,7 +488,7 @@ test("a Run the door and the engine's decisions read what SQLite holds while Liv
               const rows = yield* stored(run);
               expect(rows.lines.length).toBeGreaterThan(0);
               expect(yield* routedAs(records, run, rows)).toEqual(asStored(run, rows));
-              const again = yield* statementsOf(routedAs(records, run, rows));
+              const again = yield* issued(routedAs(records, run, rows));
               expect(again.value).toEqual(asStored(run, rows));
               const kept =
                 rows.facts.length +
@@ -537,7 +519,7 @@ test("a Run the door and the engine's decisions read what SQLite holds while Liv
                 (store) => store.asked(run),
               );
               expect(yield* asked).toEqual(decisions);
-              const askedAgain = yield* statementsOf(asked);
+              const askedAgain = yield* issued(asked);
               expect(askedAgain.value).toEqual(decisions);
               expect({ none: askedAgain.statements === 0, probes: askedAgain.probes }).toEqual({
                 none: live,
@@ -577,7 +559,7 @@ test("a Run the door and the engine's decisions read what SQLite holds while Liv
               });
               const expected = { narratives, launches };
               expect(yield* read).toEqual({ engine: expected, door: expected });
-              const readAgain = yield* statementsOf(read);
+              const readAgain = yield* issued(read);
               expect(readAgain.value).toEqual({ engine: expected, door: expected });
               expect({ none: readAgain.statements === 0, probes: readAgain.probes }).toEqual({
                 none: live,
