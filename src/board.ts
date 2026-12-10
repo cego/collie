@@ -97,6 +97,7 @@ import {
   ENDED_AGENT,
   LANDED_STATES,
   said,
+  phased,
   saidAt,
   sortBoard,
 } from "./board-model";
@@ -792,7 +793,7 @@ const queuedView = (
   const followed: TaskView = isFollowing(task) ? { ...dated, following: true } : dated;
   const marked: TaskView = context > 0 ? { ...followed, contextSeq: context } : followed;
   const herded: TaskView = task.herd ? { ...marked, herd: task.herd } : marked;
-  return linearOf(herded, task);
+  return phased(linearOf(herded, task), "");
 };
 
 const BUILDER_ROLE = "implementer";
@@ -2624,7 +2625,7 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
           task !== null && isFollowing(task) ? { ...withStart, following: true } : withStart;
         const withContext: TaskView = context > 0 ? { ...followed, contextSeq: context } : followed;
         const linked = task === null ? withContext : linearOf(withContext, task);
-        const view: TaskView = mrs.length === 0 ? linked : { ...linked, mrs, offers };
+        const view = phased(mrs.length === 0 ? linked : { ...linked, mrs, offers }, leader.outcome);
         opts.flows?.set(
           id,
           flowActions(
