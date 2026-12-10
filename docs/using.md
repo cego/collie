@@ -848,7 +848,7 @@ branch or merge request puts it back on the board. The forge is not polled about
 Task's merge request; when you open its detail and the read finds it reopened, the Task is
 back on the board.
 An **Unseen** card — a Run that ended by itself with a report and nothing to land, which
-nobody has opened since — is listed first in Done, marked **Unseen** where its card is drawn,
+nobody has opened since — is listed first in Done
 and counted with the rest, however old: it is not archived until it is seen. Its sentence states how the Run ended and then quotes the report as the Run's own:
 `Completed. It reported: “two blockers remain”`. Opening its record, or its **Acknowledge**
 button, records it seen once for the whole Flock, on every board and Desktop, and it takes its place
