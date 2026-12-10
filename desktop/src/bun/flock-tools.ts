@@ -283,6 +283,7 @@ export const FlockTools = Toolkit.make(
   CollieTools.tools.collie_receipts,
   CollieTools.tools.collie_handover,
   CollieTools.tools.collie_linear,
+  CollieTools.tools.collie_backlog,
   CollieTools.tools.collie_task_changes,
   CollieTools.tools.collie_guidance,
   CollieTools.tools.collie_change_diff,
@@ -740,7 +741,7 @@ const askManagers = Effect.fn("FlockTools.askManagers")(function* (
 // WARNING: a Project's records and its Linear key are on the Machine that keeps it, so it is asked there.
 const onProjectOwner = (
   flock: FlockChat,
-  tool: "collie_handover" | "collie_linear",
+  tool: "collie_handover" | "collie_linear" | "collie_backlog",
   input: JsonObject & { readonly project?: string },
 ) => {
   const owner = projectOwner(flock, input.project);
@@ -1946,6 +1947,7 @@ const handlersFor = (flock: FlockChat, sent: JsonObject) =>
       collie_receipts: (input) => answer(receipts(flock, input)),
       collie_handover: (input) => answer(onProjectOwner(flock, "collie_handover", input)),
       collie_linear: (input) => answer(onProjectOwner(flock, "collie_linear", input)),
+      collie_backlog: (input) => answer(onProjectOwner(flock, "collie_backlog", input)),
       collie_task_changes: (input) => answer(taskChanges(flock, input)),
       collie_guidance: (input) => answer(guidance(flock, input)),
       collie_change_diff: (input) => answer(changeDiff(flock, input)),

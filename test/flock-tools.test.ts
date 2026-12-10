@@ -2808,6 +2808,22 @@ test("a Project chat reads its Linear backlog on the Machine that keeps the Proj
     }).pipe(Effect.provide(platformLayer)),
   ));
 
+test("a Project chat reads its backlog on the Machine that keeps the Project", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const asked: Array<Asked> = [];
+      const said = yield* callFlockTool(projectFlock(asked), "collie_backlog", { after: "c-50" });
+      expect(said).toContain("collie_backlog answered by vm-mk");
+      expect(Arr.filter(asked, (one) => one.op === "read")).toEqual([
+        {
+          machine: "vm-mk",
+          op: "read",
+          payload: { tool: "collie_backlog", input: { after: "c-50", project: "payments" } },
+        },
+      ]);
+    }).pipe(Effect.provide(platformLayer)),
+  ));
+
 test("a Project chat's turn carries the handover its own Machine keeps, and the Manager's commitments are kept there", () =>
   Effect.runPromise(
     Effect.gen(function* () {
