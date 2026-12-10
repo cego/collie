@@ -13,6 +13,7 @@ import {
   mrUrlOf,
   mrWords,
   openMrLabel,
+  phased,
   primaryAction,
   PROTOCOL,
   Question,
@@ -902,4 +903,37 @@ test("a Question decodes with every questionnaire key kept, and without any of t
     shortfall: "this workflow recommended none",
   };
   expect(decode(questionnaire)).toEqual(questionnaire);
+});
+
+test("a Task's phase is where its work is, and needs marks only the Needs you section", () => {
+  const nothingBuilt = { branch: null, mr: null };
+  const onlyMr = { branch: null, mr: "https://gitlab.cego.dk/content/app/-/merge_requests/7" };
+  const cases: ReadonlyArray<readonly [string, Partial<Task>, string]> = [
+    ["queued with no branch", { ...nothingBuilt, queued: true, state: "quiet" }, "unspecified"],
+    ["queued with a merge request", { ...onlyMr, queued: true, state: "quiet" }, "unspecified"],
+    ["plan ready", { ...nothingBuilt, state: "done", landed: false, planReady: true }, "feature"],
+    ["working with a merge request", { ...onlyMr, state: "active" }, "feature"],
+    ["blocked on a question with a branch", { state: "blocked" }, "feature"],
+    ["blocked on a question with nothing built", { ...nothingBuilt, state: "blocked" }, "feature"],
+    ["Waiting on you with a merge request", { ...onlyMr, state: "done", landed: false }, "feature"],
+    ["Ready to ship", { ...onlyMr, state: "blocked", shipping: "merge" }, "feature"],
+    ["Finished", { ...onlyMr, state: "done", landed: true }, "feature"],
+  ];
+
+  const read = Arr.map(cases, ([name, over, outcome]) => {
+    const view = phased(task(over), outcome);
+    return `${name}: ${view.phase}${view.needs === true ? ", needs you" : ""}`;
+  });
+
+  expect(read).toEqual([
+    "queued with no branch: planning",
+    "queued with a merge request: review",
+    "plan ready: planning",
+    "working with a merge request: building",
+    "blocked on a question with a branch: review, needs you",
+    "blocked on a question with nothing built: building, needs you",
+    "Waiting on you with a merge request: review",
+    "Ready to ship: review",
+    "Finished: done",
+  ]);
 });

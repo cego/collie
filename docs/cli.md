@@ -1086,6 +1086,7 @@ Task of its own; a Repo run of a fan-out is its parent's `children` rather than 
 | `projectId`, `membershipSeq` | The Project the Task is filed into, qualified by the installation that owns it, or `null`; and the version of that membership a `task file --expected` names. `project` above stays the display label.                    |
 | `following`                  | `true` where the operator follows the Task, so it is in the Following filter of its board. Absent from an older host.                                                                                                     |
 | `run`, `runs[]`              | The Run a card acts on, and every Run of the Task.                                                                                                                                                                        |
+| `phase`, `needs`             | Where the Task is in the loop (`planning`, `building`, `review`, `done`, [ADR-draft-the-board-is-the-loop](adr/draft-the-board-is-the-loop.md) D2); `needs` is `true` in Needs you. Absent from an older host.            |
 | `flow`                       | The card's **Flow** strip: `glyphs`, the leading Run's then the Release row's, `release`, how many are the Release row's, and `current`, or `null`.                                                                       |
 
 A fan-out finds its plan from its work source even where the kind was never recorded with
