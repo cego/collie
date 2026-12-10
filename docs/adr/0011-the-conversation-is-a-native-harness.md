@@ -291,7 +291,7 @@ nothing else changes.
 - **The model is checked as a Run's is**, against the same table and the shared
   `models.<harness>` extras, and Settings refuses one the harness does not take with what
   it would take. A pi model names its provider (`openai-codex/gpt-6.1-sol`): that is the
-  table's rule, and how a fallback knows which Subscription it draws on
+  table's rule, and how ADR-0049 knows which Subscription it draws on
   ([ADR-0049](0049-work-goes-to-an-agent-with-usage-left.md) D6). Unset, claude runs `opus`
   at medium effort ([ADR-0032](0032-a-chat-starts-new-on-the-latest-opus.md)), and pi and
   codex run on the default they are configured with. Pi's configured provider/model and
@@ -331,7 +331,7 @@ nothing else changes.
   go to all three as images; a PDF goes to Pi and Codex by the listing alone, since neither
   takes a document.
 - **The chat can set what the human sets here** (invariant 1): `collie_chat_harness` reads
-  the harness, model and fallback chain, and replaces them when the human asks, checked as
+  the harness, model and effort, and replaces them when the human asks, checked as
   Settings checks them, as `collie_machine_rule` does the rule. Its own change applies
   after the turn it was made in.
 
@@ -478,7 +478,8 @@ and replies in the docked chat and, when opened, the popped-out chat.
 Run `run-8a0118da` keeps the screenshots, window text and revision-bound operator evidence
 under `evidence/pi-desktop/`. `flock-chat/pi-window-turn-and-restart` counts that evidence
 only on its recorded clean revision; a release on another revision must repeat it.
-Subscription-limit recognition and its live proof belong to the fallback piece; neither
+Subscription-limit recognition and its live proof were left to the chat's fallback, since
+withdrawn; neither
 probe reached a limit.
 
 Recorded by `tools/chat-live.ts <harness>` against herdr 0.9.0, Claude Code 2.1.272 and
