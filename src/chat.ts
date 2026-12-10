@@ -489,7 +489,6 @@ export const writeLaunchFiles = Effect.fn("Chat.writeLaunchFiles")(function* (op
   return returned;
 });
 
-// WARNING: a Task chat with no checkout on disk runs in its own folder, where its launch files are.
 export const taskChatLaunch = Effect.fn("Chat.taskChatLaunch")(function* (opts: {
   readonly env: PluginEnv;
   readonly task: string;

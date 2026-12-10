@@ -100,6 +100,7 @@ const notAsked = {
   finishedTasks: () => Effect.die("not asked"),
   say: () => Stream.die("not asked"),
   goToPane: () => Effect.die("not asked"),
+  taskChat: () => Effect.die("not asked"),
   openLink: () => Effect.die("not asked"),
   updates: () => Stream.die("not asked"),
   restart: () => Effect.die("not asked"),

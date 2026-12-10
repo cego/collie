@@ -29,6 +29,8 @@ pub struct Out {
     pub machine: String,
     pub runs: Option<String>,
     pub menu: bool,
+    /// A Task chat's attach command, which its menu copies.
+    pub attach: Option<String>,
 }
 
 /// What the app asks of a pop-out window.
@@ -44,7 +46,7 @@ pub type PopWindow = Box<dyn Fn(usize, Window, &str)>;
 
 /// A pane attached on the core: its terminal, the `opened` count that is its pane id, the
 /// agent it shows (the one asked for, then the one the core focused) and its Run, and what
-/// became of the files last given to it.
+/// became of the files last given to it. A Task chat has no Run: `agent` names its terminal.
 pub struct Held {
     pub id: u64,
     pub agent: Option<String>,

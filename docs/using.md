@@ -1665,7 +1665,17 @@ the board, a Project or another Task, and closing it releases the terminal. The 
 the next agent in its place. Choosing a popped-out agent's tab brings its window forward
 instead of opening it twice. Desktop holds up to sixteen pop-out windows at once; a seventeenth Pop out is refused and says why. A pop-out
 takes dropped and pasted files, placed on its own Machine, and its header keeps following the
-agent's harness and model after the record closes. The tab
+agent's harness and model after the record closes.
+
+A Task whose card carries its live Task chat lists it first in the strip, as "Task chat",
+before its agents; a Task without one lists none. **Chat about this Task** asks the Task's
+host for its Task chat and opens it there, attached to its core terminal by name, with the
+same header: the status core reports, the chat's harness and model, and its Machine. Its
+menu adds **Copy attach command**, which copies the command the host answered (`hc attach
+<task>-chat`), so the same session can be opened from a shell. A host too old to start a
+Task chat opens the chat Desktop draws itself beside the Task, as before, with no error.
+
+The tab
 does not switch by itself when agents start or stop work. **Reconnect** looks up the
 agent the tab showed again, so a recovered agent's new terminal is found, and never moves
 to another agent at work: only picking one does. An agent whose pane ended stays in the

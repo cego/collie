@@ -127,6 +127,44 @@ fn go_to_pane(runtime: &mut Runtime<App>) {
 }
 
 #[test]
+fn the_task_chat_frames_menu_copies_the_attach_command_the_host_answered() {
+    let harness = Harness::new();
+    let (app, asked) = app(&harness, "working");
+    let mut runtime = runtime(app, true);
+    runtime.update(|app, _| {
+        app.open_placed("i-vm".into(), RUN.into(), "vm-mk".into(), "t1".into());
+        app.chat_about_task();
+    });
+    let attach = "hc attach vm-mk/t1-chat";
+    harness.fake.answer(
+        "taskChat",
+        Ok(
+            json!({"_tag": "Opened", "chat": {"terminal": "t1-chat", "harness": "claude",
+            "model": "opus", "attach": attach}}),
+        ),
+    );
+    settle(&harness, &mut runtime);
+    assert_eq!(
+        asked
+            .lock()
+            .unwrap()
+            .last()
+            .and_then(|p| p.terminal.clone()),
+        Some("t1-chat".to_string())
+    );
+    let clipboard = rune::clipboard::memory();
+    clipboard.set_text("what was copied before");
+    runtime.use_clipboard(&clipboard);
+    let mut at = 1.0;
+    tap(&mut runtime, "pane-shown/pane-menu", &mut at);
+    support::tap_label(&mut runtime, "Copy attach command", &mut at);
+    assert_eq!(
+        clipboard.text().as_deref().map(String::as_str),
+        Some(attach)
+    );
+}
+
+#[test]
 fn the_agent_at_work_is_asked_for_under_its_own_run_not_the_cards() {
     let harness = Harness::new();
     let (app, asked) = app(&harness, "working");

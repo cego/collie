@@ -3405,6 +3405,40 @@ pub struct CardDetailSuccessCheck {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum TaskChatSuccess {
+    Opened(TaskChatSuccessOpened),
+    NotOffered(NotOffered),
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TaskChatSuccessOpened {
+    #[serde(rename = "_tag")]
+    pub tag: OpenedTag,
+    pub chat: TaskChatSuccessOpenedChat,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TaskChatSuccessOpenedChat {
+    pub terminal: String,
+    pub harness: String,
+    pub model: String,
+    pub attach: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct NotOffered {
+    #[serde(rename = "_tag")]
+    pub tag: NotOfferedTag,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum NotOfferedTag {
+    #[serde(rename = "NotOffered")]
+    NotOffered,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct GoToPaneSuccess {
     pub at: At,
     pub command: String,

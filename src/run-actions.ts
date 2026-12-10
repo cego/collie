@@ -2524,7 +2524,6 @@ const outsideAuthority = Effect.fn("runActions.outsideAuthority")(function* (
   return null;
 });
 
-// WARNING: carried out without a proposal, because the human already asked for it.
 const openingChat = Semaphore.makeUnsafe(1);
 
 // WARNING: at most one live chat per Task: core's roster is asked under the lock before a launch.
@@ -2571,6 +2570,7 @@ const openTaskChat = (env: PluginEnv, task: string) =>
     }),
   );
 
+// WARNING: carried out without a proposal, because the human already asked for it.
 export const carryOutAsked = Effect.fn("runActions.carryOutAsked")(function* (
   env: PluginEnv,
   actions: ReadonlyArray<Action>,

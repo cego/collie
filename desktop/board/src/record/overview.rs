@@ -15,8 +15,8 @@ use crate::calls::CallError;
 use collie_desktop_protocol::generated::{
     ActPayloadAction, Activity, Artefact, ArtefactCollection, ArtefactsPayload, ChangeRun,
     LinearProgressItemState, Post, Relation, Scope as ChatScope, ScopeKind, Task,
-    TaskChangesSuccess, TaskContextSuccess, TaskPost, TaskPostTag, TaskReview, TaskRun,
-    TaskRunEvidence, TaskRunEvidencePayload, TaskRunsSuccess,
+    TaskChangesSuccess, TaskChatSuccess, TaskChatSuccessOpenedChat, TaskContextSuccess, TaskPost,
+    TaskPostTag, TaskReview, TaskRun, TaskRunEvidence, TaskRunEvidencePayload, TaskRunsSuccess,
 };
 use rune::edit::TextEdit;
 use rune::{El, Key, KeyEvent, Tx, col, row, text};
@@ -509,6 +509,48 @@ impl App {
             .task_of_record()
             .map(|task| task.name.clone())
             .or_else(|| label_read(record));
+        let Some(core) = self.core.clone() else {
+            return self.draw_task_chat(installation, id, name);
+        };
+        core.request(
+            "taskChat",
+            json!({"installation": installation, "task": id}),
+            move |app: &mut App, answer: Result<TaskChatSuccess, CallError>| match answer {
+                Ok(TaskChatSuccess::Opened(opened)) => {
+                    app.task_chat_opened(installation, id, opened.chat)
+                }
+                Ok(TaskChatSuccess::NotOffered(_)) => app.draw_task_chat(installation, id, name),
+                Err(why) => app.warn(format!("The Task chat did not open: {why}")),
+            },
+        );
+    }
+
+    /// Shows the host's Task chat first in the Terminal tab, while its Task's record is open.
+    fn task_chat_opened(
+        &mut self,
+        installation: String,
+        task: String,
+        chat: TaskChatSuccessOpenedChat,
+    ) {
+        let terminal = chat.terminal.clone();
+        self.task_chats
+            .insert((installation.clone(), task.clone()), chat);
+        let Some(record) =
+            self.record.open.as_mut().filter(|r| {
+                r.installation == installation && r.task.as_deref() == Some(task.as_str())
+            })
+        else {
+            return;
+        };
+        if self.terminal.is_none() {
+            record.picked = Some(terminal.clone());
+        }
+        self.open_terminal_from("overview-chat");
+        self.pick_agent(terminal);
+    }
+
+    /// Today's Desktop-drawn Task chat, for a host that does not start one itself.
+    fn draw_task_chat(&mut self, installation: String, id: String, name: Option<String>) {
         let scope = ChatScope {
             installation,
             id,

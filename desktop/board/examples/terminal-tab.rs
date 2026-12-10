@@ -9,6 +9,8 @@
 //! `TAB=flow` draws it inline instead, in the working Build Step's Terminal part on Flow, the
 //! record read from a fake core.
 //!
+//! `CHAT=1` gives b1 a live Task chat and splits it beside the builder.
+//!
 //! `POPPED=1` pops the builder's pane out and goes back to the board; `--window pane-0` snaps
 //! its window.
 
@@ -48,6 +50,10 @@ fn init() -> App {
                 {"operation": "review", "agent": "review-1", "harness": "codex", "model": null}]}))),
         );
         harness.settle(&mut app);
+        if std::env::var("CHAT").is_ok() {
+            app.pick_agent("b1-chat".into());
+            app.toggle_split();
+        }
         if std::env::var("SPLIT").is_ok() {
             app.toggle_split();
         }
@@ -84,6 +90,10 @@ fn with_agents(app: &mut App, agents: serde_json::Value) {
         .unwrap();
     let mut task = snapshot["message"]["tasks"][0].clone();
     task["agents"] = agents;
+    if std::env::var("CHAT").is_ok() {
+        task["chat"] = json!({"terminal": "b1-chat", "harness": "claude", "model": "opus",
+            "status": "working"});
+    }
     let upsert = json!({"machine": snapshot["machine"], "message": {"_tag": "Upsert", "seq": 9,
         "task": task}});
     app.apply(serde_json::from_value(upsert).unwrap());
@@ -123,7 +133,9 @@ fn poll(app: &mut App, t: f64, _: &mut rune::Tx) -> bool {
     }
     [Side::Shown, Side::Beside, Side::Step, Side::Popped(0)]
         .into_iter()
-        .filter(|side| app.pane_mut(*side).is_some_and(|held| replay(held)))
+        .filter(|side| {
+            app.pane(*side).is_some() && app.pane_mut(*side).is_some_and(|held| replay(held))
+        })
         .count()
         > 0
 }

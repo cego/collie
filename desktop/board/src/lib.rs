@@ -20,7 +20,7 @@ pub use shell::view;
 
 use collie_desktop_chat::host::{Done, Each, Ended, Stop};
 use collie_desktop_chat::{Chat, Host};
-use collie_desktop_protocol::generated::{About, AguiEvent};
+use collie_desktop_protocol::generated::{About, AguiEvent, TaskChatSuccessOpenedChat};
 pub use collie_desktop_protocol::log;
 use rune::{El, col};
 use rune_kit::Kit;
@@ -47,6 +47,8 @@ pub struct App {
     /// Counts Open report presses, so only the latest one's read opens its report.
     pub report_presses: u64,
     pub go_to: Option<GoTo>,
+    /// The Task chats each host answered `task_chat` with, by installation and Task.
+    pub task_chats: std::collections::HashMap<(String, String), TaskChatSuccessOpenedChat>,
     pub chat: Chat,
     pub nav: shell::Nav,
     pub pages: pages::Pages,
