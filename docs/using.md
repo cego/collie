@@ -826,6 +826,9 @@ archived. A restored Task stays in Done its full Done-days from the restore. Onl
 is refused archiving a Task or a Project: it reads repositories and trackers, and an
 instruction planted there must not take work out of your sight. A chat acting on your word
 archives as you do, and anyone, a Run's agent included, can restore.
+In Desktop, **Archive** in the menu of a Finished card whose Task landed and owes no open
+merge request archives it now instead of after its Done-days, and its notice's **Undo**
+restores it; a refusal is shown with the host's reason.
 When a Task is archived, by its Done-days or by hand, its host records how it ended, from its
 last card, as the first of these that holds: **Released**, a merge request it carries is in
 production; **Merged**, one is merged or on stage, or a Run recorded it merged; **Superseded**
@@ -1213,8 +1216,12 @@ went after its Done-days in Done or by hand. A search, sent when you press Enter
 chosen from the list, archived Projects included, go to every Machine, each asked for one page;
 **Older** asks only the Machine whose next page could hold the next Task. A Machine that cannot
 answer says so, with **Retry** for it alone. Pressing a Task opens its newest Run's record on
-the Task's Overview, with that Run's Flow, plan, diff, review, evidence and log; Back returns
-to the page as it was. **Restore** puts a Task back in Done, and its notice's **Undo** archives
+the Task's Overview, with that Run's Flow, plan, diff, review, evidence and log; Back, or
+**Archived** in its breadcrumb, returns to the page as it was. An archived Task's record is
+read-only in Desktop: it offers no steer, answer, review, offer, ship or stop, and a note above
+its tabs says how it ended and when and how it was archived, with **Restore to Done**. A steer
+from the CLI still reaches it and brings it back, as any finished Run takes steering
+([ADR-0041](adr/0041-a-finished-run-still-takes-steering.md)). **Restore** puts a Task back in Done, and its notice's **Undo** archives
 it again. Its **Projects** list each archived Project with its open Tasks and when it was
 archived, **Open** to show it and **Restore**, with an **Undo**, to bring it back. The note at
 the top names the Done-days and links to the setting.
@@ -1229,7 +1236,8 @@ Project again returns to what you had there. Choosing a Project or **Board** clo
 that was open and gives its terminal back; its Run carries on.
 A Project's toolbar carries the controls for that Project, beside the Following switch:
 **New Project** names one on this computer, **Star** moves it to the top of the list without
-changing what is filed into it, and **Archive** puts it away. An archived Project is listed
+changing what is filed into it, and **Archive** puts it away, with no question asked; its
+notice says its open Tasks stay on the board and keep running, and its **Undo** restores it. An archived Project is listed
 apart, under **Archive**, until **Restore** brings it back — the same Project, with the same
 Tasks and Runs. Archiving is not deleting: its Runs keep going, and anything waiting on you
 stays in **Needs you** on the global board, so putting the Project away never hides a

@@ -372,7 +372,9 @@ reads nothing again, before it leaves for the board. A Task archived off the boa
 same way from the **Archived** page (`board/src/pages/archived.rs`, `board/tests/finished.rs`),
 which sends its search and Project as `q` and `project` in each Machine's `finishedTasks`,
 reads a page at a time and shows them merged newest first down to the newest last Task of a
-Machine with a page unread; its Restore sends `task_restore` or `project_restore` with an Undo. Large items (a
+Machine with a page unread; its Restore sends `task_restore` or `project_restore` with an Undo.
+Opened from there, the record keeps the `FinishedTask` (`Record::archived`) and, while no card
+holds the Task, `App::record_archived` hides every control that acts on it. Large items (a
 plan file, a report, a shot, each file's patch) are read from `runFile`, paged as Desktop's view
 does. `board/src/flow/` ports `flow-actions.ts` and `flow-inspector.ts`: the next move, lane and
 step actions, notes, questions and proposals are sent through `act` under a request id, and a

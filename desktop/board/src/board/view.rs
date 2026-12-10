@@ -762,6 +762,7 @@ fn label_of(action: &CardAction, primary: bool) -> Option<String> {
             disposition, named, ..
         } => cards::dispose_label(*disposition, named.as_deref()),
         CardAction::Acknowledge => "Acknowledge".into(),
+        CardAction::Archive => "Archive".into(),
     })
 }
 
@@ -852,6 +853,7 @@ fn card(
                 app.board.menu = if app.board.menu.as_deref() == Some(key.as_str()) {
                     None
                 } else {
+                    app.watch_done_days();
                     Some(key.clone())
                 }
             }
@@ -865,11 +867,17 @@ fn card(
         .on_close(|app: &mut App| app.board.menu = None);
     for (action, label) in menu_actions {
         let key = key.clone();
-        let item = MenuItem::new(label)
+        let mut item = MenuItem::new(label)
             .danger(action == CardAction::Stop)
             .disabled(
                 !live || matches!(&action, CardAction::Offer(offer) if offer.unavailable.is_some()),
             );
+        if action == CardAction::Archive {
+            item = item.description(format!(
+                "It leaves Done now instead of after {}.",
+                app.pages.archived.days()
+            ));
+        }
         menu = menu.item(if action == CardAction::Attach {
             item.on_select_tx(move |app: &mut App, tx| {
                 app.attach_to(&key);

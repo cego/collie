@@ -54,20 +54,7 @@ fn newer(a: &FinishedTask, b: &FinishedTask) -> Ordering {
 impl Archived {
     pub fn opened(app: &mut App) {
         app.read_archived();
-        let Some(core) = app.core.clone() else {
-            return;
-        };
-        if app.pages.archived.settings.is_none() {
-            app.pages.archived.settings = Some(core.stream(
-                "flockSettings",
-                (),
-                |app: &mut App, read: Result<FlockSettingsSuccess, CallError>| {
-                    if let Ok(flock) = read {
-                        app.pages.archived.done_days = done_days_of(&flock);
-                    }
-                },
-            ));
-        }
+        app.watch_done_days();
     }
 
     /// The newest last Task of the Machines with a page unread: nothing older can be listed yet,
@@ -115,7 +102,7 @@ impl Archived {
             .collect()
     }
 
-    fn days(&self) -> String {
+    pub(crate) fn days(&self) -> String {
         match self.done_days.unwrap_or(1.0) as i64 {
             1 => "1 day".to_string(),
             n => format!("{n} days"),
@@ -141,7 +128,54 @@ fn ending_said(ending: Option<&str>) -> &'static str {
     }
 }
 
+/// Why a Task was archived, as the page and its read-only record say it.
+fn why_archived(state: &Archived, task: &FinishedTask) -> Option<String> {
+    task.archived_by.as_ref().map(|by| match by {
+        ArchivedBy::Age => format!("after {} in Done", state.days()),
+        ArchivedBy::Hand => "by hand".to_string(),
+    })
+}
+
 impl App {
+    /// Follows the Flock's `board.done_days`, once.
+    pub fn watch_done_days(&mut self) {
+        let Some(core) = self.core.clone() else {
+            return;
+        };
+        if self.pages.archived.settings.is_none() {
+            self.pages.archived.settings = Some(core.stream(
+                "flockSettings",
+                (),
+                |app: &mut App, read: Result<FlockSettingsSuccess, CallError>| {
+                    if let Ok(flock) = read {
+                        app.pages.archived.done_days = done_days_of(&flock);
+                    }
+                },
+            ));
+        }
+    }
+
+    /// What the record of an archived Task says above its tabs: when and why it was archived,
+    /// and how it ended.
+    pub(crate) fn archived_note(&self, task: &FinishedTask) -> String {
+        let at = crate::record::when::when_at(&iso_of(task.archived_at), self.board.now(), |_| {
+            self.offset() as i64
+        });
+        let archived = match why_archived(&self.pages.archived, task) {
+            Some(why) => format!("Archived {at}, {why}."),
+            None => format!("Archived {at}."),
+        };
+        let ending = ending_said(task.ending.as_deref());
+        let ended = match &task.mr {
+            Some(mr) => format!("{ending} · {mr}."),
+            None => format!("{ending}."),
+        };
+        format!(
+            "{archived} {ended} This Task is read-only: its plan, Flow, Evidence and diff are as \
+             they were when it ended."
+        )
+    }
+
     /// Opens the Archived page filtered to `project`, or to every Project.
     pub fn open_archived(&mut self, project: Option<ProjectId>) {
         self.pages.archived.project = project;
@@ -239,12 +273,16 @@ impl App {
         }
     }
 
-    /// Opens an archived Task on its Overview, through its newest Run; Back returns here.
-    pub fn open_archived_task(&mut self, installation: String, task: String, run: String) {
-        let machine = self.machine_name(&installation);
+    /// Opens an archived Task on its Overview, through its newest Run, read-only while it stays
+    /// archived; Back returns here.
+    pub fn open_archived_task(&mut self, task: FinishedTask, run: String) {
+        let machine = self.machine_name(&task.installation);
         // WARNING: no card placed it, so a card opened before must not close it.
         self.board.opened = None;
-        self.open_placed(installation, run, machine, task);
+        self.open_placed(task.installation.clone(), run, machine, task.task.clone());
+        if let Some(record) = &mut self.record.open {
+            record.archived = Some(task);
+        }
         self.nav.page = Page::Board;
         self.nav.returns_to = Some(Page::Archived);
     }
@@ -369,10 +407,7 @@ fn task_row(app: &App, k: &Kit, task: &FinishedTask) -> El {
         app.offset() as i64
     });
     let archived = format!("archived {at}");
-    let why = task.archived_by.as_ref().map(|by| match by {
-        ArchivedBy::Age => format!("after {} in Done", state.days()),
-        ArchivedBy::Hand => "by hand".to_string(),
-    });
+    let why = why_archived(state, task);
     let ending = ending_said(task.ending.as_deref());
     let mr = task
         .mr
@@ -386,10 +421,7 @@ fn task_row(app: &App, k: &Kit, task: &FinishedTask) -> El {
         archived.clone(),
     ];
     said.extend(why.clone());
-    let opens = task
-        .run
-        .clone()
-        .map(|run| (task.installation.clone(), task.task.clone(), run));
+    let opens = task.run.clone().map(|run| (task.clone(), run));
     let (installation, id) = (task.installation.clone(), task.task.clone());
     let mut title = row()
         .key(format!("archived-open-{}-{}", task.installation, task.task))
@@ -405,10 +437,9 @@ fn task_row(app: &App, k: &Kit, task: &FinishedTask) -> El {
         .role("button")
         .label(format!("Open {}", task.label))
         .focusable(true);
-    if let Some((installation, task, run)) = opens {
-        title = title.on_press(move |app: &mut App| {
-            app.open_archived_task(installation.clone(), task.clone(), run.clone())
-        });
+    if let Some((task, run)) = opens {
+        title =
+            title.on_press(move |app: &mut App| app.open_archived_task(task.clone(), run.clone()));
     }
     row()
         .key(format!("archived-task-{}-{}", task.installation, task.task))

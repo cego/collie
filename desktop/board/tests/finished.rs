@@ -580,3 +580,166 @@ fn an_undo_is_offered_only_on_the_toast_of_the_restore_it_undoes() {
         "three failures with Try again fill the toasts, so the restore's own toast is not shown and no failure carries its Undo"
     );
 }
+
+/// A Run asking a question, with Hold and Stop on its lane.
+fn asking(run: &str) -> Value {
+    let mut record = settled(run);
+    record["detail"]["status"] = json!("running");
+    record["detail"]["flow"] = json!({"lanes": [{"run": run, "workflow": "implement",
+        "title": "Build", "machine": "mk-pc", "execution": "running", "declared": true,
+        "actions": ["hold", "stop"], "nodes": [{"id": "ask", "title": "Ask",
+            "state": "needs-you", "primary": "answer", "kind": "agent", "description": "",
+            "declared": true, "offPath": false, "attempts": [], "runs": [],
+            "questions": [{"id": "q-1", "name": "Which way?", "open": true,
+                "text": "Which way?", "options": [{"id": "left", "title": "Left"}]}]}]}],
+        "current": {"run": run, "node": "ask"}});
+    record
+}
+
+fn card_t1() -> Value {
+    json!({"machine": machine("inst-pc", "mk-pc"), "message": {
+        "_tag": "Snapshot", "installation": "inst-pc", "build": "0.118.0", "protocol": 7,
+        "files": true, "herds": [{"id": "h1"}], "seq": 2, "tasks": [{
+            "id": "t1", "name": "Handle duplicate refunds", "project": "payments",
+            "state": "blocked", "steps": [], "sentence": "It asks which way.", "age": "5m",
+            "drift": null, "held": null, "heldBy": null, "decision": null, "agents": [],
+            "children": [], "mr": null, "branch": null, "disposition": null, "landed": false,
+            "ended": null, "mrState": null, "planReady": false, "offer": null,
+            "run": "r-build", "runs": ["r-build"], "at": NOW - 60_000.0}],
+    }})
+}
+
+/// Each control on the open record that would act on its Task.
+fn acting(runtime: &mut Runtime<App>) -> Vec<String> {
+    let mut found = Vec::new();
+    for tab in ["flow", "plan"] {
+        runtime.state.show_tab(tab);
+        runtime.invalidate();
+        runtime.frame(1.0);
+        found.extend(keys(runtime, "").into_iter().filter(|key| {
+            key == "next-action"
+                || key == "send-review"
+                || key == "step-actions"
+                || key.starts_with("form-")
+                || key.starts_with("diff-ship-")
+                || (key.starts_with("lane-") && key != "lane-actions")
+        }));
+    }
+    found.sort();
+    found.dedup();
+    found
+}
+
+fn with_a_plan_draft(runtime: &mut Runtime<App>) {
+    use collie_desktop_board::record::review::{Anchor, Draft};
+    runtime.state.record.drafts.insert(
+        ("inst-pc".to_string(), "r-build".to_string()),
+        vec![Draft {
+            id: "d1".into(),
+            anchor: Anchor::Plan {
+                file: "spec.md".into(),
+                quote: "duplicate refunds".into(),
+                run: None,
+            },
+            text: "Say which refund wins".into(),
+        }],
+    );
+}
+
+#[test]
+fn a_live_tasks_record_offers_its_controls_and_the_same_task_archived_offers_none() {
+    let harness = Harness::new();
+    let mut runtime = runtime_of(&harness);
+    runtime
+        .state
+        .apply(serde_json::from_value(card_t1()).unwrap());
+    runtime.state.open_placed(
+        "inst-pc".into(),
+        "r-build".into(),
+        "mk-pc".into(),
+        "t1".into(),
+    );
+    harness.fake.push("runDetail", Ok(asking("r-build")));
+    settle(&harness, &mut runtime);
+    with_a_plan_draft(&mut runtime);
+    assert_eq!(
+        acting(&mut runtime),
+        vec![
+            "lane-hold-run",
+            "lane-stop-run",
+            "next-action",
+            "send-review",
+            "step-actions"
+        ],
+        "while Live it is answered, held, stopped and sent review"
+    );
+    assert!(keys(&runtime, "archived-task-note").is_empty());
+
+    runtime.state.back();
+    runtime
+        .state
+        .apply(serde_json::from_value(snapshot("inst-pc", "mk-pc")).unwrap());
+    press(&mut runtime, "nav-archived");
+    runtime.state.pages.archived.query = rune::TextEdit::new("refunds");
+    runtime.state.choose_archived_project(Some(
+        serde_json::from_value(json!({
+            "installation": "inst-pc", "id": PAYMENTS}))
+        .unwrap(),
+    ));
+    for _ in 0..3 {
+        harness.fake.answer("finishedTasks", Ok(page(vec![], None)));
+    }
+    harness.fake.answer(
+        "finishedTasks",
+        Ok(page(
+            vec![ended(
+                archived("inst-pc", "t1", "Handle duplicate refunds", 2.0, "r-build"),
+                Some("merged"),
+                Some("!12"),
+                "hand",
+            )],
+            None,
+        )),
+    );
+    settle(&harness, &mut runtime);
+    press(&mut runtime, "archived-open-inst-pc-t1");
+    harness.fake.push("runDetail", Ok(asking("r-build")));
+    settle(&harness, &mut runtime);
+    with_a_plan_draft(&mut runtime);
+    assert_eq!(
+        acting(&mut runtime),
+        Vec::<String>::new(),
+        "an archived Task is read-only"
+    );
+    let note = name(&runtime, "archived-task-note");
+    assert!(
+        note.contains("Merged")
+            && note.contains("!12")
+            && note.contains("Archived 9 Nov, 12:00, by hand"),
+        "{note}"
+    );
+    press(&mut runtime, "archived-task-restore");
+    assert_eq!(
+        acted(&harness).last().unwrap(),
+        &json!({"installation": "inst-pc", "action": {"_tag": "TaskRestore", "task": "t1"}})
+    );
+
+    assert_eq!(name(&runtime, "crumb-project"), "Archived");
+    press(&mut runtime, "crumb-project");
+    assert_eq!(
+        runtime.state.nav.page,
+        collie_desktop_board::shell::Page::Archived
+    );
+    assert_eq!(runtime.state.pages.archived.query.text, "refunds");
+    assert_eq!(
+        runtime
+            .state
+            .pages
+            .archived
+            .project
+            .as_ref()
+            .map(|p| p.id.as_str()),
+        Some(PAYMENTS),
+        "the page is as it was left"
+    );
+}

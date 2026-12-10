@@ -173,6 +173,59 @@ fn archived(app: &mut App) {
     harness.settle(app);
 }
 
+fn done_days(harness: &Harness<App>, days: f64) {
+    harness.fake.push(
+        "flockSettings",
+        Ok(json!({"settings": {"board.done_days": {"value": days,
+            "at": "2026-12-01T00:00:00.000Z", "from": "scene", "differed": false}}})),
+    );
+}
+
+/// A Finished, landed card's menu, offering Archive, on a board of that card alone.
+fn finished_menu(app: &mut App) {
+    for line in FLOCK.lines() {
+        let mut item: Value = serde_json::from_str(line).unwrap();
+        if let Some(tasks) = item["message"]["tasks"].as_array_mut() {
+            tasks.retain(|task| task["landed"] == true);
+        }
+        app.apply(serde_json::from_value(item).unwrap());
+    }
+    let harness = Harness::<App>::new();
+    app.core = Some(harness.core.clone());
+    let key = app
+        .placed()
+        .into_iter()
+        .find(|card| collie_desktop_board::board::cards::archivable(card.task))
+        .expect("the test Flock has a landed Finished Task")
+        .key;
+    app.board.finished_open = true;
+    app.board.menu = Some(key);
+    app.watch_done_days();
+    done_days(&harness, 7.0);
+    harness.settle(app);
+}
+
+/// An archived Task's record, opened from the Archived page: read-only, with Restore to Done.
+fn archived_task(app: &mut App) {
+    board(app);
+    let harness = Harness::<App>::new();
+    app.core = Some(harness.core.clone());
+    let installation = app.machines[0].machine.installation.clone();
+    let task: collie_desktop_protocol::generated::FinishedTask = serde_json::from_value(json!({
+        "installation": installation, "task": "t-archived",
+        "label": "Show why a Run waits in collie status", "projectId": null,
+        "archivedAt": 1_796_904_000_000.0 - 7.0 * 86_400_000.0, "run": "r1", "runs": 1.0,
+        "workflow": "implement", "ending": "released", "mr": "!689", "archivedBy": "age"}))
+    .unwrap();
+    app.watch_done_days();
+    done_days(&harness, 7.0);
+    app.open_archived_task(task, "r1".into());
+    app.show_tab("flow");
+    let flows: Value = serde_json::from_str(FLOWS).unwrap();
+    harness.fake.push("runDetail", Ok(detail(&flows["asking"])));
+    harness.settle(app);
+}
+
 type Scene = (&'static str, fn(&mut App));
 
 const SCENES: &[Scene] = &[
@@ -181,6 +234,8 @@ const SCENES: &[Scene] = &[
     ("asking", asking),
     ("step", step),
     ("archived", archived),
+    ("finished-menu", finished_menu),
+    ("archived-task", archived_task),
 ];
 
 fn main() {

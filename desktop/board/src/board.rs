@@ -776,6 +776,12 @@ impl App {
         match answer {
             Ok(said) => {
                 self.tried(&again.tried, &again.request, Some(Ok(())));
+                let tag = again.action["_tag"].as_str().unwrap_or_default();
+                let said = if tag == "ProjectArchive" {
+                    format!("{said} Its open Tasks stay on the board and keep running.")
+                } else {
+                    said
+                };
                 let id = self.notify(said, true, None);
                 let undo = again.undo.clone().map(|action| Again {
                     installation: again.installation.clone(),
@@ -789,8 +795,8 @@ impl App {
                 if let Some(notice) = self.board.notices.iter_mut().find(|n| n.id == id) {
                     notice.undo = undo;
                 }
-                let tag = again.action["_tag"].as_str().unwrap_or_default();
-                if self.nav.page == crate::shell::Page::Archived
+                let archived = Some(crate::shell::Page::Archived);
+                if (Some(self.nav.page) == archived || self.nav.returns_to == archived)
                     && matches!(tag, "TaskArchive" | "TaskRestore")
                 {
                     self.read_archived();
@@ -1195,6 +1201,16 @@ impl App {
                     self.act(&installation, json!({"_tag": "Seen", "runId": run}), None);
                 }
             }
+            CardAction::Archive => {
+                let task = self.placed_by(key).map(|card| card.task.id.clone());
+                if let Some(task) = task {
+                    self.act_undoable(
+                        &installation,
+                        json!({"_tag": "TaskArchive", "task": task}),
+                        json!({"_tag": "TaskRestore", "task": task}),
+                    );
+                }
+            }
         }
     }
 
@@ -1421,17 +1437,25 @@ impl App {
     }
     /// Stars or unstars a Project, or archives and restores it, on the Machine that owns it.
     pub fn change_project(&mut self, installation: String, project: String, change: &str) {
-        let tag = match change {
-            "star" => "ProjectStar",
-            "unstar" => "ProjectUnstar",
-            "archive" => "ProjectArchive",
-            _ => "ProjectRestore",
+        let action = |tag: &str| json!({"_tag": tag, "project": project});
+        match change {
+            "star" => {
+                self.act(&installation, action("ProjectStar"), None);
+            }
+            "unstar" => {
+                self.act(&installation, action("ProjectUnstar"), None);
+            }
+            "archive" => self.act_undoable(
+                &installation,
+                action("ProjectArchive"),
+                action("ProjectRestore"),
+            ),
+            _ => self.act_undoable(
+                &installation,
+                action("ProjectRestore"),
+                action("ProjectArchive"),
+            ),
         };
-        self.act(
-            &installation,
-            json!({"_tag": tag, "project": project}),
-            None,
-        );
     }
     pub fn follow_task(&mut self, installation: String, task: String, following: bool) {
         let tag = if following {
