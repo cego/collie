@@ -12,7 +12,13 @@ import { parentOf, RunRecords, runRecordsLayer, stepSamplesOf } from "../src/run
 import type { RunRecordsApi } from "../src/run-records";
 import { makeRunModel } from "../src/run-model";
 import type { RunModelApi } from "../src/run-model";
-import { HeldRecords, StoreWrites, dataVersion, withHeldBatch } from "../src/store-writes";
+import {
+  HeldRecords,
+  StoreWrites,
+  dataVersion,
+  journalTopic,
+  withHeldBatch,
+} from "../src/store-writes";
 import { readRunJournalWhole, runJournal } from "../src/journal";
 import { fastForward, runEffect } from "./support/effect";
 import { isVersionProbe, recordsAt, runFacts } from "./support/records";
@@ -1373,5 +1379,30 @@ test("a held Run's latest Disposition is read once, then served decoded with no 
         "abandoned",
         "abandoned",
       ]);
+    }).pipe(Effect.scoped),
+  ));
+
+test("a held Run's Disposition is not kept as current when its journal moves while the read is in flight", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const model = yield* held(["run-a"]);
+      const one = yield* builtBy(model);
+      yield* one.append("run-a", "steering/disposition.jsonl", [
+        '{"at":"2026-12-09T10:00:00Z","by":"mk","kind":"abandoned","ref":"none","note":null}',
+      ]);
+      let moved = false;
+      const racing = yield* one.dispositionsOf(["run-a"]).pipe(
+        Effect.provideService(Statement.CurrentTransformer, (statement) =>
+          Effect.sync(() => {
+            if (!moved && Str.includes("collie_run_disposition_latest")(statement.compile()[0])) {
+              moved = true;
+              model.wrote(["run-a"], journalTopic("steering/disposition.jsonl"));
+            }
+            return statement;
+          }),
+        ),
+      );
+      expect([moved, racing.get("run-a")?.kind]).toEqual([true, "abandoned"]);
+      expect((yield* issued(one.dispositionsOf(["run-a"]))).statements).toBe(1);
     }).pipe(Effect.scoped),
   ));

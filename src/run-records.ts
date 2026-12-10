@@ -1487,19 +1487,28 @@ export const runRecordsLayer = Layer.effect(RunRecords)(
               }
             }
             if (missing.length > 0) {
-              const rows = yield* sql<{ readonly run: string; readonly line: string }>`
+              const read = sql<{ readonly run: string; readonly line: string }>`
                 SELECT run, line FROM collie_run_disposition_latest WHERE run IN ${sql.in(missing)}
-              `.pipe(Effect.orDie);
-              const read = new Map(
-                Arr.map(rows, (row) => [row.run, decodeDispositionProj(row.line)] as const),
+              `.pipe(
+                Effect.map((rows) => {
+                  const lines = new Map(
+                    Arr.map(rows, (row) => [row.run, decodeDispositionProj(row.line)] as const),
+                  );
+                  const answered: ReadonlyMap<string, Disposition | null> = new Map(
+                    Arr.map(
+                      missing,
+                      (run) => [run, Option.getOrNull(lines.get(run) ?? Option.none())] as const,
+                    ),
+                  );
+                  return answered;
+                }),
+                Effect.orDie,
               );
-              for (const run of missing) {
-                const line = Option.getOrNull(read.get(run) ?? Option.none());
+              const readMany = keptDispositions?.readMany;
+              const answered = yield* readMany === undefined ? read : readMany(missing, "", read);
+              for (const [run, line] of answered) {
                 if (line !== null) {
                   byRun.set(run, line);
-                }
-                if (keptDispositions !== undefined && keeps(run)) {
-                  yield* keptDispositions(run, "", Effect.succeed(line));
                 }
               }
             }
