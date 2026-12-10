@@ -131,6 +131,7 @@ test("a card's face leaves its Check tail to the detail read by its revision, an
             artefacts: true,
             faces: true,
             projectDescription: true,
+            projectArtefacts: true,
           });
         }),
       );
