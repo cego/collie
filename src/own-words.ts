@@ -552,7 +552,9 @@ const collieWords = Effect.fn("OwnWords.collie")(function* (stateDir: string, re
         const byRun = new Map<string, Array<string>>();
         for (const { run, line } of decodeTrailLines(
           db
-            .query("SELECT run, line FROM collie_run_lines WHERE journal = ? ORDER BY run, seq")
+            .query(
+              "SELECT l.run, COALESCE(b.body, l.line) AS line FROM collie_run_lines l LEFT JOIN collie_run_blobs b ON b.run = l.run AND b.journal = l.journal AND b.seq = l.seq WHERE l.journal = ? ORDER BY l.run, l.seq",
+            )
             .all("operations.jsonl"),
         )) {
           const trail = byRun.get(run);

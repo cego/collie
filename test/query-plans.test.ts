@@ -167,6 +167,16 @@ test("hot host queries use indexes without unindexed scans or TEMP B-TREE sorts"
         );
         assertIndexed("RunRecords.lines(delta)", linesDeltaPlan);
 
+        const blobLinesPlan = yield* explain(
+          sql,
+          `SELECT l.seq, COALESCE(b.body, l.line) AS line
+           FROM collie_run_lines l
+           LEFT JOIN collie_run_blobs b ON b.run = l.run AND b.journal = l.journal AND b.seq = l.seq
+           WHERE l.run = ? AND l.journal = ? ORDER BY l.seq`,
+          ["run-1", "steering/cards.jsonl"],
+        );
+        assertIndexed("RunRecords.lines(blobs)", blobLinesPlan);
+
         const linesOfPlan = yield* explain(
           sql,
           `SELECT run, line FROM collie_run_lines WHERE journal = ? AND run IN (?, ?) ORDER BY run, seq`,

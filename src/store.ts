@@ -3,6 +3,7 @@ import * as Arr from "effect/Array";
 import * as Str from "effect/String";
 import type { FileSystem, Path, Stream } from "effect";
 import {
+  Clock,
   Context,
   Effect,
   Layer,
@@ -927,10 +928,95 @@ export const migrations = (imports: {
     `;
     yield* imports.runRecords;
   }),
+  "46_relational_run_lines": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`
+      CREATE TABLE IF NOT EXISTS collie_run_blobs (
+        id INTEGER PRIMARY KEY,
+        run TEXT NOT NULL,
+        journal TEXT NOT NULL,
+        seq INTEGER NOT NULL,
+        body TEXT NOT NULL,
+        UNIQUE (run, journal, seq)
+      )
+    `;
+    yield* sql`
+      CREATE TABLE collie_run_lines_v2 (
+        id INTEGER PRIMARY KEY,
+        run TEXT NOT NULL,
+        journal TEXT NOT NULL,
+        seq INTEGER NOT NULL,
+        kind TEXT,
+        key TEXT,
+        line TEXT NOT NULL,
+        UNIQUE (run, journal, seq)
+      )
+    `;
+    yield* sql`
+      INSERT OR REPLACE INTO collie_run_blobs (run, journal, seq, body)
+      SELECT run, journal, seq, line
+      FROM collie_run_lines
+      WHERE journal IN ('steering/cards.jsonl', 'operations.jsonl', 'reviews.jsonl')
+    `;
+    yield* sql`
+      INSERT INTO collie_run_lines_v2 (run, journal, seq, kind, key, line)
+      SELECT
+        run,
+        journal,
+        seq,
+        CASE WHEN json_valid(line) THEN coalesce(json_extract(line, '$.kind'), json_extract(line, '$.operation')) END,
+        CASE WHEN json_valid(line) THEN json_extract(line, '$.key') END,
+        ''
+      FROM collie_run_lines
+      WHERE journal IN ('steering/cards.jsonl', 'operations.jsonl', 'reviews.jsonl')
+    `;
+    yield* sql`
+      INSERT OR REPLACE INTO collie_run_blobs (run, journal, seq, body)
+      SELECT run, journal, seq, line -> '$.tail'
+      FROM collie_run_lines
+      WHERE journal = 'evidence/steering/verifications.jsonl'
+        AND json_valid(line)
+        AND line -> '$.tail' IS NOT NULL
+        AND line -> '$.tail' <> '""'
+        AND line -> '$.tail' <> 'null'
+    `;
+    yield* sql`
+      INSERT INTO collie_run_lines_v2 (run, journal, seq, kind, key, line)
+      SELECT
+        run,
+        journal,
+        seq,
+        CASE WHEN json_valid(line) THEN coalesce(json_extract(line, '$.result'), json_extract(line, '$.kind'), json_extract(line, '$.operation')) END,
+        CASE WHEN json_valid(line) THEN json_extract(line, '$.key') END,
+        CASE
+          WHEN json_valid(line) AND line -> '$.tail' IS NOT NULL AND line -> '$.tail' <> '""' AND line -> '$.tail' <> 'null'
+          THEN json_remove(line, '$.tail')
+          ELSE line
+        END
+      FROM collie_run_lines
+      WHERE journal = 'evidence/steering/verifications.jsonl'
+    `;
+    yield* sql`
+      INSERT INTO collie_run_lines_v2 (run, journal, seq, kind, key, line)
+      SELECT
+        run,
+        journal,
+        seq,
+        CASE WHEN json_valid(line) THEN coalesce(json_extract(line, '$.kind'), json_extract(line, '$.operation')) END,
+        CASE WHEN json_valid(line) THEN json_extract(line, '$.key') END,
+        line
+      FROM collie_run_lines
+      WHERE journal NOT IN ('steering/cards.jsonl', 'operations.jsonl', 'reviews.jsonl', 'evidence/steering/verifications.jsonl')
+    `;
+    yield* sql`DROP TABLE collie_run_lines`;
+    yield* sql`ALTER TABLE collie_run_lines_v2 RENAME TO collie_run_lines`;
+    yield* sql`CREATE INDEX collie_run_lines_kind ON collie_run_lines (journal, kind, run, key) WHERE kind IS NOT NULL`;
+  }),
 });
 
 export const migrate = (stateDir: string | undefined) =>
   Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
     const files = yield* Effect.context<FileSystem.FileSystem | Path.Path>();
     const imported = (
       read: (
@@ -941,6 +1027,23 @@ export const migrate = (stateDir: string | undefined) =>
         SqlClient.SqlClient | FileSystem.FileSystem | Path.Path
       >,
     ) => (stateDir === undefined ? Effect.void : Effect.provideContext(read(stateDir), files));
+    const had46 = yield* sql<{ readonly n: number }>`
+      SELECT 1 AS n FROM collie_migrations WHERE migration_id = 46 LIMIT 1
+    `.pipe(
+      Effect.map((rows) => rows.length > 0),
+      Effect.orElseSucceed(() => false),
+    );
+    const bytesOf = sql<{ readonly page_count: number }>`PRAGMA page_count`.pipe(
+      Effect.flatMap(([pages]) =>
+        Effect.map(
+          sql<{ readonly page_size: number }>`PRAGMA page_size`,
+          ([size]) => (pages?.page_count ?? 0) * (size?.page_size ?? 4096),
+        ),
+      ),
+      Effect.orElseSucceed(() => 0),
+    );
+    const beforeBytes = had46 ? 0 : yield* bytesOf;
+    const beganAt = yield* Clock.currentTimeMillis;
     // WARNING: a database that will not migrate is a broken host, not a request that failed.
     yield* SqliteMigrator.run({
       loader: Migrator.fromRecord(
@@ -957,6 +1060,23 @@ export const migrate = (stateDir: string | undefined) =>
       ),
       table: "collie_migrations",
     }).pipe(Effect.orDie);
+    if (!had46) {
+      const migratedRows = yield* sql<{ readonly n: number }>`
+        SELECT count(*) AS n FROM collie_run_lines
+      `.pipe(
+        Effect.map(([row]) => row?.n ?? 0),
+        Effect.orElseSucceed(() => 0),
+      );
+      if (migratedRows > 0) {
+        yield* sql`PRAGMA auto_vacuum = INCREMENTAL`.pipe(Effect.ignore);
+        yield* sql`VACUUM`.pipe(Effect.ignore);
+        const afterBytes = yield* bytesOf;
+        const tookMs = (yield* Clock.currentTimeMillis) - beganAt;
+        yield* Effect.logInfo(
+          `migration 46 rebuilt collie_run_lines (${migratedRows} rows) in ${tookMs} ms, reclaimed ${Math.max(0, beforeBytes - afterBytes)} bytes`,
+        );
+      }
+    }
   });
 
 function makeStore(stateDir: string | undefined) {
@@ -1618,6 +1738,7 @@ function makeStore(stateDir: string | undefined) {
                 yield* sql`DELETE FROM collie_narratives WHERE run = ${run}`.pipe(Effect.orDie);
                 yield* sql`DELETE FROM collie_narrative_work WHERE run = ${run}`.pipe(Effect.orDie);
                 yield* sql`DELETE FROM collie_watches WHERE run = ${run}`.pipe(Effect.orDie);
+                yield* sql`DELETE FROM collie_run_blobs WHERE run = ${run}`.pipe(Effect.orDie);
                 yield* sql`DELETE FROM collie_run_lines WHERE run = ${run}`.pipe(Effect.orDie);
                 yield* sql`DELETE FROM collie_run_facts WHERE run = ${run}`.pipe(Effect.orDie);
                 yield* sql`DELETE FROM collie_run_activity WHERE run = ${run}`.pipe(Effect.orDie);

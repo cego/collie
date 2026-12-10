@@ -1,7 +1,7 @@
 // WARNING: each record is named by the file an older build kept it in: the import reads and the rollback writes those names.
 import * as Arr from "effect/Array";
 import * as Str from "effect/String";
-import { Clock, Context, Effect, Layer, Option, Stream } from "effect";
+import { Clock, Context, Effect, Layer, Option, Result, Schema, Stream, flow } from "effect";
 import * as Reactivity from "effect/reactivity/Reactivity";
 import * as SqlClient from "effect/sql/SqlClient";
 import { HeldRecords, StoreWrites, journalTopic } from "./store-writes";
@@ -41,6 +41,65 @@ export const LEGACY_JOURNALS: ReadonlyArray<string> = [
 ];
 
 export const TEXT_JOURNALS: ReadonlySet<string> = new Set(["steering/carded"]);
+
+export const BLOB_JOURNALS: ReadonlySet<string> = new Set([
+  "steering/cards.jsonl",
+  "operations.jsonl",
+  "reviews.jsonl",
+]);
+export const VERIFICATIONS_JOURNAL = "evidence/steering/verifications.jsonl";
+
+const LineMetaJson = Schema.fromJsonString(
+  Schema.Struct({
+    kind: Schema.optionalKey(Schema.String),
+    operation: Schema.optionalKey(Schema.String),
+    result: Schema.optionalKey(Schema.String),
+    key: Schema.optionalKey(Schema.String),
+  }),
+);
+const decodeLineMeta = Schema.decodeOption(LineMetaJson);
+const JsonRecordCodec = Schema.fromJsonString(Schema.Record(Schema.String, Schema.Json));
+const decodeJsonRecord = Schema.decodeOption(JsonRecordCodec);
+const encodeJsonRecord = flow(Schema.encodeResult(JsonRecordCodec), Result.getOrThrow);
+const encodeJsonValue = flow(
+  Schema.encodeResult(Schema.fromJsonString(Schema.Json)),
+  Result.getOrThrow,
+);
+
+const reattachTail = (line: string, tailJson: string | null) => {
+  if (tailJson === null) {
+    return line;
+  }
+  const trimmed = Str.trimEnd(line);
+  if (!Str.endsWith("}")(trimmed)) {
+    return line;
+  }
+  return trimmed === "{}"
+    ? `{"tail":${tailJson}}`
+    : `${Str.slice(0, -1)(trimmed)},"tail":${tailJson}}`;
+};
+
+const prepareLine = (journal: string, raw: string) => {
+  const meta = Option.getOrUndefined(decodeLineMeta(raw));
+  const kind =
+    journal === VERIFICATIONS_JOURNAL
+      ? (meta?.result ?? meta?.kind ?? meta?.operation ?? null)
+      : (meta?.kind ?? meta?.operation ?? null);
+  const key = meta?.key ?? null;
+  if (BLOB_JOURNALS.has(journal)) {
+    return { kind, key, line: "", blob: raw };
+  }
+  if (journal === VERIFICATIONS_JOURNAL) {
+    const parsed = decodeJsonRecord(raw);
+    if (Option.isSome(parsed)) {
+      const { tail, ...rest } = parsed.value;
+      if (tail !== undefined && tail !== null && tail !== "") {
+        return { kind, key, line: encodeJsonRecord(rest), blob: encodeJsonValue(tail) };
+      }
+    }
+  }
+  return { kind, key, line: raw, blob: null };
+};
 
 export const LEGACY_FACTS: ReadonlyArray<string> = [
   "intent.json",
@@ -369,16 +428,42 @@ export const runRecordsLayer = Layer.effect(RunRecords)(
             ON CONFLICT (run, name) DO UPDATE SET data = excluded.data
           `
       ).pipe(Effect.andThen(worked(run, name)));
+    const readJournalRows = (run: string, journal: string, afterSeq?: number) => {
+      const since = afterSeq === undefined ? sql`1` : sql`l.seq > ${afterSeq}`;
+      if (BLOB_JOURNALS.has(journal)) {
+        return sql<{ readonly seq: number; readonly line: string }>`
+          SELECT l.seq, COALESCE(b.body, l.line) AS line
+          FROM collie_run_lines l
+          LEFT JOIN collie_run_blobs b ON b.run = l.run AND b.journal = l.journal AND b.seq = l.seq
+          WHERE l.run = ${run} AND l.journal = ${journal} AND ${since}
+          ORDER BY l.seq
+        `.pipe(Effect.orDie);
+      }
+      if (journal === VERIFICATIONS_JOURNAL) {
+        return sql<{ readonly seq: number; readonly line: string; readonly tail: string | null }>`
+          SELECT l.seq, l.line, b.body AS tail
+          FROM collie_run_lines l
+          LEFT JOIN collie_run_blobs b ON b.run = l.run AND b.journal = l.journal AND b.seq = l.seq
+          WHERE l.run = ${run} AND l.journal = ${journal} AND ${since}
+          ORDER BY l.seq
+        `.pipe(
+          Effect.map(Arr.map((row) => ({ seq: row.seq, line: reattachTail(row.line, row.tail) }))),
+          Effect.orDie,
+        );
+      }
+      return sql<{ readonly seq: number; readonly line: string }>`
+        SELECT l.seq, l.line FROM collie_run_lines l
+        WHERE l.run = ${run} AND l.journal = ${journal} AND ${since}
+        ORDER BY l.seq
+      `.pipe(Effect.orDie);
+    };
     const returned: RunRecordsApi = {
       lines: (run, journal) => {
-        const readFull = sql<{ readonly seq: number; readonly line: string }>`
-          SELECT seq, line FROM collie_run_lines WHERE run = ${run} AND journal = ${journal} ORDER BY seq
-        `.pipe(
+        const readFull = readJournalRows(run, journal).pipe(
           Effect.map((rows) => ({
             lastSeq: rows.at(-1)?.seq ?? -1,
             lines: Arr.map(rows, (row) => row.line),
           })),
-          Effect.orDie,
         );
         const readPlain = Effect.map(readFull, (entry) => entry.lines);
         if (keptLines === undefined) {
@@ -392,10 +477,7 @@ export const runRecordsLayer = Layer.effect(RunRecords)(
                     return readFull;
                   }
                   const prev = previous.value;
-                  return sql<{ readonly seq: number; readonly line: string }>`
-                    SELECT seq, line FROM collie_run_lines
-                    WHERE run = ${run} AND journal = ${journal} AND seq > ${prev.lastSeq} ORDER BY seq
-                  `.pipe(
+                  return readJournalRows(run, journal, prev.lastSeq).pipe(
                     Effect.map((delta) => {
                       if (delta.length === 0) {
                         return prev;
@@ -404,7 +486,6 @@ export const runRecordsLayer = Layer.effect(RunRecords)(
                       linePrefixOf.set(nextLines, prev.lines);
                       return { lastSeq: delta.at(-1)!.seq, lines: nextLines };
                     }),
-                    Effect.orDie,
                   );
                 }),
                 (entry) => entry.lines,
@@ -437,10 +518,38 @@ export const runRecordsLayer = Layer.effect(RunRecords)(
                   }
                 }
                 if (missing.length > 0) {
-                  const rows = yield* sql<{ readonly run: string; readonly line: string }>`
-                    SELECT run, line FROM collie_run_lines
-                    WHERE journal = ${journal} AND run IN ${sql.in(missing)} ORDER BY run, seq
-                  `.pipe(Effect.orDie);
+                  const rows = BLOB_JOURNALS.has(journal)
+                    ? yield* sql<{ readonly run: string; readonly line: string }>`
+                        SELECT l.run, COALESCE(b.body, l.line) AS line
+                        FROM collie_run_lines l
+                        LEFT JOIN collie_run_blobs b ON b.run = l.run AND b.journal = l.journal AND b.seq = l.seq
+                        WHERE l.journal = ${journal} AND l.run IN ${sql.in(missing)}
+                        ORDER BY l.run, l.seq
+                      `.pipe(Effect.orDie)
+                    : journal === VERIFICATIONS_JOURNAL
+                      ? yield* sql<{
+                          readonly run: string;
+                          readonly line: string;
+                          readonly tail: string | null;
+                        }>`
+                          SELECT l.run, l.line, b.body AS tail
+                          FROM collie_run_lines l
+                          LEFT JOIN collie_run_blobs b ON b.run = l.run AND b.journal = l.journal AND b.seq = l.seq
+                          WHERE l.journal = ${journal} AND l.run IN ${sql.in(missing)}
+                          ORDER BY l.run, l.seq
+                        `.pipe(
+                          Effect.map(
+                            Arr.map((row) => ({
+                              run: row.run,
+                              line: reattachTail(row.line, row.tail),
+                            })),
+                          ),
+                          Effect.orDie,
+                        )
+                      : yield* sql<{ readonly run: string; readonly line: string }>`
+                          SELECT run, line FROM collie_run_lines
+                          WHERE journal = ${journal} AND run IN ${sql.in(missing)} ORDER BY run, seq
+                        `.pipe(Effect.orDie);
                   for (const [run, lines] of grouped(rows, (row: { line: string }) => row.line)) {
                     byRun.set(run, lines);
                   }
@@ -451,40 +560,128 @@ export const runRecordsLayer = Layer.effect(RunRecords)(
       briefsOf: (runs, journal) =>
         runs.length === 0
           ? Effect.succeed(new Map())
-          : sql<{ readonly run: string; readonly brief: string }>`
-              SELECT run, brief FROM collie_run_lines
-              WHERE journal = ${journal} AND run IN ${sql.in(runs)} AND brief IS NOT NULL
-              ORDER BY run, seq
-            `.pipe(
-              Effect.map((rows) => grouped(rows, (row) => row.brief)),
-              Effect.orDie,
-            ),
-      lastOf: (runs, journal, kinds) =>
-        runs.length === 0
-          ? Effect.succeed(new Map())
-          : (kinds === null
-              ? sql.unsafe<{ readonly run: string; readonly line: string }>(
+          : journal === VERIFICATIONS_JOURNAL
+            ? sql<{
+                readonly run: string;
+                readonly line: string;
+                readonly tail: string | null;
+              }>`
+                SELECT l.run, l.line, CASE WHEN l.kind = 'fail' THEN b.body END AS tail
+                FROM collie_run_lines l
+                LEFT JOIN collie_run_blobs b
+                  ON l.kind = 'fail' AND b.run = l.run AND b.journal = l.journal AND b.seq = l.seq
+                WHERE l.journal = ${journal} AND l.run IN ${sql.in(runs)}
+                ORDER BY l.run, l.seq
+              `.pipe(
+                Effect.map((rows) => grouped(rows, (row) => reattachTail(row.line, row.tail))),
+                Effect.orDie,
+              )
+            : Effect.succeed(new Map()),
+      lastOf: (runs, journal, kinds) => {
+        if (runs.length === 0) {
+          return Effect.succeed(new Map());
+        }
+        const read: Effect.Effect<
+          ReadonlyArray<{ readonly run: string; readonly line: string }>,
+          unknown
+        > = kinds === null
+          ? BLOB_JOURNALS.has(journal)
+            ? sql.unsafe<{ readonly run: string; readonly line: string }>(
+                `WITH asked(run) AS (VALUES ${Arr.join(
+                  Arr.map(runs, () => "(?)"),
+                  ",",
+                )})
+                    SELECT run, line FROM (
+                      SELECT run, (
+                        SELECT COALESCE(b.body, l.line)
+                        FROM collie_run_lines l
+                        LEFT JOIN collie_run_blobs b ON b.run = l.run AND b.journal = l.journal AND b.seq = l.seq
+                        WHERE l.run = asked.run AND l.journal = ? ORDER BY l.seq DESC LIMIT 1
+                      ) AS line FROM asked
+                    ) WHERE line IS NOT NULL`,
+                [...runs, journal],
+              )
+            : journal === VERIFICATIONS_JOURNAL
+              ? sql
+                  .unsafe<{
+                    readonly run: string;
+                    readonly line: string;
+                    readonly tail: string | null;
+                  }>(
+                    `WITH asked(run) AS (VALUES ${Arr.join(
+                      Arr.map(runs, () => "(?)"),
+                      ",",
+                    )}),
+                        latest AS (
+                          SELECT run, (
+                            SELECT max(seq) FROM collie_run_lines
+                            WHERE run = asked.run AND journal = ?
+                          ) AS seq FROM asked
+                        )
+                        SELECT l.run, l.line, b.body AS tail
+                        FROM latest
+                        JOIN collie_run_lines l ON l.run = latest.run AND l.journal = ? AND l.seq = latest.seq
+                        LEFT JOIN collie_run_blobs b ON b.run = l.run AND b.journal = l.journal AND b.seq = l.seq`,
+                    [...runs, journal, journal],
+                  )
+                  .pipe(
+                    Effect.map(
+                      Arr.map((row) => ({
+                        run: row.run,
+                        line: reattachTail(row.line, row.tail),
+                      })),
+                    ),
+                  )
+              : sql.unsafe<{ readonly run: string; readonly line: string }>(
                   `WITH asked(run) AS (VALUES ${Arr.join(
                     Arr.map(runs, () => "(?)"),
                     ",",
                   )})
-                    SELECT run, line FROM (
-                      SELECT run, (
-                        SELECT line FROM collie_run_lines
-                        WHERE run = asked.run AND journal = ? ORDER BY seq DESC LIMIT 1
-                      ) AS line FROM asked
-                    ) WHERE line IS NOT NULL`,
+                      SELECT run, line FROM (
+                        SELECT run, (
+                          SELECT line FROM collie_run_lines
+                          WHERE run = asked.run AND journal = ? ORDER BY seq DESC LIMIT 1
+                        ) AS line FROM asked
+                      ) WHERE line IS NOT NULL`,
                   [...runs, journal],
                 )
-              : sql<{ readonly run: string; readonly line: string }>`
-                  SELECT run, line FROM collie_run_lines
-                  WHERE journal = ${journal} AND kind IN ${sql.in(kinds)} AND run IN ${sql.in(runs)}
-                  ORDER BY run, seq DESC
+          : BLOB_JOURNALS.has(journal)
+            ? sql<{ readonly run: string; readonly line: string }>`
+                  SELECT l.run, COALESCE(b.body, l.line) AS line
+                  FROM collie_run_lines l
+                  LEFT JOIN collie_run_blobs b ON b.run = l.run AND b.journal = l.journal AND b.seq = l.seq
+                  WHERE l.journal = ${journal} AND l.kind IN ${sql.in(kinds)} AND l.run IN ${sql.in(runs)}
+                  ORDER BY l.run, l.seq DESC
                 `
-            ).pipe(
-              Effect.map((rows) => grouped(rows, (row) => row.line)),
-              Effect.orDie,
-            ),
+            : journal === VERIFICATIONS_JOURNAL
+              ? sql<{
+                  readonly run: string;
+                  readonly line: string;
+                  readonly tail: string | null;
+                }>`
+                    SELECT l.run, l.line, b.body AS tail
+                    FROM collie_run_lines l
+                    LEFT JOIN collie_run_blobs b ON b.run = l.run AND b.journal = l.journal AND b.seq = l.seq
+                    WHERE l.journal = ${journal} AND l.kind IN ${sql.in(kinds)} AND l.run IN ${sql.in(runs)}
+                    ORDER BY l.run, l.seq DESC
+                  `.pipe(
+                  Effect.map(
+                    Arr.map((row) => ({
+                      run: row.run,
+                      line: reattachTail(row.line, row.tail),
+                    })),
+                  ),
+                )
+              : sql<{ readonly run: string; readonly line: string }>`
+                    SELECT run, line FROM collie_run_lines
+                    WHERE journal = ${journal} AND kind IN ${sql.in(kinds)} AND run IN ${sql.in(runs)}
+                    ORDER BY run, seq DESC
+                  `;
+        return read.pipe(
+          Effect.map((rows) => grouped(rows, (row) => row.line)),
+          Effect.orDie,
+        );
+      },
       append: (run, journal, lines) =>
         lines.length === 0
           ? Effect.void
@@ -493,12 +690,21 @@ export const runRecordsLayer = Layer.effect(RunRecords)(
                 SELECT max(seq) AS seq FROM collie_run_lines WHERE run = ${run} AND journal = ${journal}
               `;
               let seq = last?.seq ?? -1;
-              for (const line of lines) {
-                // oxlint-disable-next-line collie/no-n-plus-one-query -- Executed inside write()'s sql.withTransaction.
+              for (const raw of lines) {
+                const nextSeq = ++seq;
+                const prepared = prepareLine(journal, raw);
+                // oxlint-disable-next-line collie/no-n-plus-one-query -- Executed inside append()'s sql.withTransaction.
                 yield* sql`
-                  INSERT INTO collie_run_lines (run, journal, seq, line)
-                  VALUES (${run}, ${journal}, ${++seq}, ${line})
+                  INSERT INTO collie_run_lines (run, journal, seq, kind, key, line)
+                  VALUES (${run}, ${journal}, ${nextSeq}, ${prepared.kind}, ${prepared.key}, ${prepared.line})
                 `;
+                if (prepared.blob !== null) {
+                  // oxlint-disable-next-line collie/no-n-plus-one-query -- Executed inside append()'s sql.withTransaction.
+                  yield* sql`
+                    INSERT INTO collie_run_blobs (run, journal, seq, body)
+                    VALUES (${run}, ${journal}, ${nextSeq}, ${prepared.blob})
+                  `;
+                }
               }
               yield* worked(run, journal);
               yield* touched(run);
