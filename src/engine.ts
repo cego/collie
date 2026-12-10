@@ -2,6 +2,7 @@ import { syncerClock } from "./costs";
 import type { ForgeHere } from "./mr";
 import { ShippingGo, writeStageProof } from "./shipping";
 import { Artefacts } from "./artefacts";
+import { hostInstallation } from "./project";
 import { NarrativeReport } from "./narrative-model";
 import * as Struct from "effect/Struct";
 import * as Rec from "effect/Record";
@@ -211,7 +212,14 @@ import {
   recoveryLine,
 } from "./park-cause";
 import { healOn, healRequest, healerFor, passedOver } from "./heal";
-import type { Metrics, Solution, Answered, Controlled, RequestConflict } from "./board-model";
+import type {
+  Metrics,
+  Solution,
+  Answered,
+  Controlled,
+  MrRef,
+  RequestConflict,
+} from "./board-model";
 import {
   forgeOfRef,
   mrId,
@@ -848,7 +856,7 @@ export const SDK_DECLARATIONS = `declare module "collie" {
   export const RollbackReadSchema: Schema.Codec<RollbackRead, unknown, never, never>;
   /** A merge request's head proved on stage, with its stage jobs and environments; its head moved; or why not, with the environments its pipeline reached where read. */
   export type StageRead =
-    | { readonly _tag: "Staged"; readonly jobs: ReadonlyArray<JobLink>; readonly environments: ReadonlyArray<string> }
+    | { readonly _tag: "Staged"; readonly jobs: ReadonlyArray<JobLink>; readonly environments: ReadonlyArray<string>; readonly links?: ReadonlyArray<{ readonly name: string; readonly url?: string }> }
     | { readonly _tag: "Moved"; readonly head: string; readonly environments?: ReadonlyArray<string> }
     | { readonly _tag: "Failed"; readonly why: string; readonly environments?: ReadonlyArray<string> };
   export const StageReadSchema: Schema.Codec<StageRead, unknown, never, never>;
@@ -1435,12 +1443,13 @@ export const SDK_DECLARATIONS = `declare module "collie" {
       readonly pipeline: string;
       readonly jobs: ReadonlyArray<string>;
     }) => Effect.Effect<ProductionRead>;
-    /** The merge request's head on stage: its \`jobs\` passed there, and every stage environment its pipeline deployed to carries it. Take it inside an Activity. */
+    /** The merge request's head on stage: its \`jobs\` passed there, and every stage environment its pipeline deployed to carries it; \`links\` keeps each such environment as a \`stage\` link Artefact on the Run. Take it inside an Activity. */
     readonly readStage: (options: {
       readonly runId: string;
       readonly cwd: string;
       readonly head: string;
       readonly jobs: ReadonlyArray<string>;
+      readonly links?: boolean;
     }) => Effect.Effect<StageRead>;
     /** A merge request as its forge reads it now, from \`cwd\`. Take it inside an Activity. */
     readonly readMergeRequest: (options: {
@@ -5140,6 +5149,38 @@ export const hostLayer: (options: {
           return { mr, ref, read, standing: standingOf(read, asked) };
         });
       const unrecorded = "this Run recorded no merge request to read deployments of";
+      const linkStage = (
+        runId: string,
+        ref: MrRef,
+        links: ReadonlyArray<{ readonly name: string; readonly url?: string }>,
+      ) =>
+        Effect.gen(function* () {
+          const artefacts = Context.get(bun, Artefacts);
+          const installation = (yield* under(hostInstallation(dir))) ?? "";
+          for (const { name, url } of links) {
+            const request = `stage-link:${name}:${url ?? ""}`;
+            yield* artefacts
+              .register(
+                { id: runId, dir: runDir(dir, runId) },
+                installation,
+                {
+                  kind: "link",
+                  role: "stage",
+                  title: name,
+                  provider: { name: forgeOfRef(ref), namespace: ref.project ?? "", resource: name },
+                  url,
+                },
+                request,
+                { origin: "host", requestId: request },
+              )
+              .pipe(
+                Effect.provideContext(bun),
+                Effect.catch((refused) =>
+                  host.record(runId, `${name}'s stage link was not kept: ${refused.reason}`),
+                ),
+              );
+          }
+        });
       const recordedRef = (runId: string) =>
         Effect.map(mergeRequestOf(runId), (mr) => (mr === null ? null : mrRefOf(mr)));
       const readable = (asked: { readonly runId: string; readonly cwd: string }) =>
@@ -6884,6 +6925,9 @@ export const hostLayer: (options: {
               ref === null
                 ? { _tag: "Failed", why: unrecorded }
                 : yield* under(readStage({ ...asked, ref, run: runShell }));
+            if (asked.links === true && ref !== null && read._tag === "Staged") {
+              yield* linkStage(asked.runId, ref, read.links ?? []);
+            }
             yield* under(
               writeStageProof(runDir(dir, asked.runId), {
                 head: asked.head,

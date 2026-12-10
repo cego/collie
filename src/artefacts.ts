@@ -51,7 +51,8 @@ const availabilityOf = (error: CopyFailure) =>
         : "refresh-failed";
 const ASKED = Schema.fromJsonString(RegisterArtefact);
 const JSON_TEXT = Schema.fromJsonString(Schema.Json);
-const blob = (run: RunFacts, digest: string) => `${run.dir}/.artefacts/${digest}`;
+type Owner = Pick<RunFacts, "id" | "dir">;
+const blob = (run: Owner, digest: string) => `${run.dir}/.artefacts/${digest}`;
 type Collection = readonly [prefix: string, root: string, role: string];
 const readCapped = (file: string) =>
   Effect.flatMap(FileSystem.FileSystem, (fs) =>
@@ -179,11 +180,7 @@ const located = (url: string | undefined) => {
 const jsonText = (value: Schema.Json | undefined) =>
   value === undefined ? "" : Option.getOrElse(Schema.encodeOption(JSON_TEXT)(value), () => "");
 
-const retain = Effect.fn("Artefacts.retain")(function* (
-  run: RunFacts,
-  source: string,
-  root: string,
-) {
+const retain = Effect.fn("Artefacts.retain")(function* (run: Owner, source: string, root: string) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const random = yield* SecureRandom.SecureRandom;
@@ -239,7 +236,7 @@ const retain = Effect.fn("Artefacts.retain")(function* (
   };
 });
 
-const copied = Effect.fn("Artefacts.copied")(function* (run: RunFacts, source: string) {
+const copied = Effect.fn("Artefacts.copied")(function* (run: Owner, source: string) {
   const path = yield* Path.Path;
   return yield* retain(run, source, path.dirname(source)).pipe(
     Effect.retry({
@@ -430,7 +427,7 @@ const make = Effect.gen(function* () {
   const refreshRegistered = (run: RunFacts, prior: Artefact) =>
     refreshCopy(run, prior).pipe(Effect.flatMap(observe));
   const register = Effect.fn("Artefacts.register")(function* (
-    run: RunFacts,
+    run: Owner,
     installation: string,
     input: RegisterArtefact,
     request: string,

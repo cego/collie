@@ -1406,14 +1406,16 @@ export interface HostApi {
    * passed on its head's pipeline, and the newest successful deployment of every stage
    * environment that pipeline deployed to, one at least, carries `head`, with each job's
    * address and those environments; `Moved` where its head is no longer `head`; else `Failed`
-   * with why, and the environments the pipeline reached where they could be read. Take it
-   * inside an Activity.
+   * with why, and the environments the pipeline reached where they could be read. With
+   * `links`, each environment it proves carries `head` is kept on the Run as a `stage` link
+   * Artefact at the forge's address for it, where it has one. Take it inside an Activity.
    */
   readonly readStage: (options: {
     readonly runId: string;
     readonly cwd: string;
     readonly head: string;
     readonly jobs: ReadonlyArray<string>;
+    readonly links?: boolean;
   }) => Effect.Effect<StageRead>;
   /**
    * A merge request as its forge reads it now, from `cwd`: its state and the branches it
