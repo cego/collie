@@ -255,7 +255,7 @@ const linkedFrom = Effect.fn("test.linkedFrom")(function* (primary: string, name
 const keysAndTasks = (suggestions: ReadonlyArray<ProjectSuggestion>) =>
   Arr.map(suggestions, (one) => [one.key, one.tasks]);
 
-test("a linked worktree counts by its primary checkout under the Projects root, when that keeps its Git metadata elsewhere", () =>
+test("a linked worktree whose primary checkout keeps its Git metadata elsewhere is not suggested", () =>
   hosting((host, root) =>
     Effect.gen(function* () {
       const primary = yield* checkout(
@@ -263,47 +263,8 @@ test("a linked worktree counts by its primary checkout under the Projects root, 
         "https://github.com/cego/linked.git",
         `${rig.root}/meta/linked.git`,
       );
-      const task = yield* unsorted(yield* linkedFrom(primary, "linked"));
-      expect(
-        keysAndTasks(yield* suggestedNow(yield* host.door, ["repo:github.com/cego/linked"])),
-      ).toEqual([["repo:github.com/cego/linked", [task]]]);
-    }),
-  ));
-
-test("a primary checkout's relative .git pointer is read from the checkout, not the host's directory", () =>
-  hosting((host, root) =>
-    Effect.gen(function* () {
-      const primary = yield* checkout(
-        `${root}/cego/relative`,
-        "https://github.com/cego/relative.git",
-        `${rig.root}/meta/relative.git`,
-      );
-      const linked = yield* linkedFrom(primary, "relative");
-      yield* FileSystem.FileSystem.pipe(
-        Effect.flatMap((fs) =>
-          fs.writeFileString(`${primary}/.git`, "gitdir: ../../../meta/relative.git\n"),
-        ),
-        Effect.orDie,
-      );
-      const task = yield* unsorted(linked);
-      expect(
-        keysAndTasks(yield* suggestedNow(yield* host.door, ["repo:github.com/cego/relative"])),
-      ).toEqual([["repo:github.com/cego/relative", [task]]]);
-    }),
-  ));
-
-test("metadata kept outside the Projects root under the name .git still counts by its primary checkout under it", () =>
-  hosting((host, root) =>
-    Effect.gen(function* () {
-      const primary = yield* checkout(
-        `${root}/cego/dotted`,
-        "https://github.com/cego/dotted.git",
-        `${rig.root}/meta/dotted/.git`,
-      );
-      const task = yield* unsorted(yield* linkedFrom(primary, "dotted"));
-      expect(
-        keysAndTasks(yield* suggestedNow(yield* host.door, ["repo:github.com/cego/dotted"])),
-      ).toEqual([["repo:github.com/cego/dotted", [task]]]);
+      yield* unsorted(yield* linkedFrom(primary, "linked"));
+      expect(yield* (yield* host.door).projectSuggestions().pipe(Effect.orDie)).toEqual([]);
     }),
   ));
 
@@ -382,7 +343,6 @@ test("moving the Projects root over a linked worktree's primary checkout suggest
       const primary = yield* checkout(
         `${rig.root}/other/cego/moved`,
         "https://github.com/cego/moved.git",
-        `${rig.root}/meta/moved.git`,
       );
       const task = yield* unsorted(yield* linkedFrom(primary, "moved"));
       const door = yield* host.door;

@@ -1,7 +1,7 @@
 import * as Arr from "effect/Array";
 import * as Str from "effect/String";
 import { pipe } from "effect/Function";
-import { Effect, FileSystem, Option, Order, Path } from "effect";
+import { Effect, FileSystem, Order } from "effect";
 import type { ProjectSuggestion } from "./board-model";
 import { gitlabHostOf } from "./config";
 import type { PluginEnv } from "./env";
@@ -25,129 +25,27 @@ const realPath = (path: string) =>
     fs.realPath(path).pipe(Effect.orElseSucceed(() => path)),
   );
 
-const metadataOf = (checkout: string) =>
-  Effect.gen(function* () {
-    const fs = yield* FileSystem.FileSystem;
-    const path = yield* Path.Path;
-    const marker = path.join(checkout, ".git");
-    const info = yield* fs.stat(marker).pipe(Effect.option);
-    if (Option.isNone(info)) {
-      return null;
-    }
-    if (info.value.type === "Directory") {
-      return yield* realPath(marker);
-    }
-    const pointer = yield* fs.readFileString(marker).pipe(Effect.option);
-    return Option.isNone(pointer)
-      ? null
-      : yield* realPath(
-          path.resolve(checkout, Str.trim(pipe(pointer.value, Str.replace(/^gitdir:/, "")))),
-        );
-  });
-
-const primaryAt = (candidate: string, metadata: string) =>
-  Effect.gen(function* () {
-    const parsed = yield* shell("git", [
-      "-C",
-      candidate,
-      "rev-parse",
-      "--path-format=absolute",
-      "--show-toplevel",
-      "--git-dir",
-      "--git-common-dir",
-    ]);
-    const [top = "", own = "", common = ""] = Str.split(Str.trim(parsed.stdout), "\n");
-    return parsed.code === 0 && own === common && (yield* realPath(common)) === metadata
-      ? yield* realPath(top)
-      : null;
-  });
-
-// WARNING: Git names no primary checkout for metadata kept apart from it, so every directory under the root is a candidate.
-const candidatesUnder = (root: string) =>
-  Effect.gen(function* () {
-    const fs = yield* FileSystem.FileSystem;
-    const path = yield* Path.Path;
-    const seen = new Set<string>();
-    const found = new Map<string, Array<string>>();
-    let level = [root];
-    while (level.length > 0) {
-      const below = yield* Effect.forEach(
-        level,
-        (dir) =>
-          Effect.gen(function* () {
-            const real = yield* realPath(dir);
-            if (seen.has(real)) {
-              return [];
-            }
-            seen.add(real);
-            const metadata = yield* metadataOf(dir);
-            if (metadata !== null) {
-              found.set(metadata, [...(found.get(metadata) ?? []), dir]);
-            }
-            const names = yield* fs.readDirectory(dir).pipe(Effect.orElseSucceed(() => []));
-            const children = Arr.map(
-              Arr.filter(names, (name) => name !== ".git"),
-              (name) => path.join(dir, name),
-            );
-            return yield* Effect.filter(
-              children,
-              (child) =>
-                fs.stat(child).pipe(
-                  Effect.map((info) => info.type === "Directory"),
-                  Effect.orElseSucceed(() => false),
-                ),
-              { concurrency: 16 },
-            );
-          }),
-        { concurrency: 16 },
-      );
-      level = Arr.flatten(below);
-    }
-    const returned: ReadonlyMap<string, ReadonlyArray<string>> = found;
-    return returned;
-  });
-
-type Candidates = Effect.Effect<
-  ReadonlyMap<string, ReadonlyArray<string>>,
-  never,
-  FileSystem.FileSystem | Path.Path
->;
-
-const mainTree = (
-  revParsed: string,
-  under: (path: string | null) => boolean,
-  candidates: Candidates,
-) =>
+const mainTree = (revParsed: string) =>
   Effect.gen(function* () {
     const [top = "", own = "", common = ""] = Str.split(Str.trim(revParsed), "\n");
     if (own === common) {
       return yield* realPath(top);
     }
-    const metadata = yield* realPath(common);
     const listed = yield* shell("git", ["-C", top, "worktree", "list", "--porcelain"]);
     const named = pipe(Str.split(listed.stdout, "\n")[0] ?? "", Str.replace(/^worktree /, ""));
-    const primary = listed.code === 0 && named !== "" ? yield* primaryAt(named, metadata) : null;
-    if (under(primary)) {
-      return primary;
+    if (listed.code !== 0 || named === "") {
+      return null;
     }
-    for (const candidate of (yield* candidates).get(metadata) ?? []) {
-      const verified = yield* primaryAt(candidate, metadata);
-      if (under(verified)) {
-        return verified;
-      }
-    }
-    return primary;
+    const checked = yield* shell("git", ["-C", named, "rev-parse", "--show-toplevel"]);
+    const resolved = yield* realPath(named);
+    return checked.code === 0 && (yield* realPath(Str.trim(checked.stdout))) === resolved
+      ? resolved
+      : null;
   });
 
-const checkoutAt = (
-  path: string,
-  gitlabHost: string,
-  root: string,
-  candidates: Candidates,
-  runs: number,
-) =>
+const checkoutAt = (path: string, gitlabHost: string, runs: number) =>
   Effect.gen(function* () {
-    const key = `${gitlabHost}:${root}:${path}`;
+    const key = `${gitlabHost}:${path}`;
     const cached = known.get(key);
     if (cached !== undefined && cached.runs === runs) {
       return cached.read;
@@ -172,14 +70,11 @@ const checkoutAt = (
         : {
             repository: forge.project,
             forge: forge.forge.name,
-            main: yield* mainTree(parsed.stdout, underRoot(root), candidates),
+            main: yield* mainTree(parsed.stdout),
           };
     known.set(key, { runs, read });
     return read;
   });
-
-const underRoot = (root: string) => (path: string | null) =>
-  path !== null && (path === root || Str.startsWith(`${root}/`)(path));
 
 const titled = (repository: string) => Str.capitalize(Arr.lastNonEmpty(Str.split(repository, "/")));
 
@@ -205,8 +100,8 @@ export const deriveSuggestions = Effect.fn("Suggestions.derive")(function* (
   const dismissed = new Set(yield* dismissedSuggestions);
   const gitlabHost = yield* gitlabHostOf(env);
   const root = yield* realPath((yield* projectsRoot(env)).path);
-  const under = underRoot(root);
-  const candidates = yield* Effect.cached(candidatesUnder(root));
+  const under = (path: string | null) =>
+    path !== null && (path === root || Str.startsWith(`${root}/`)(path));
   const ran = yield* checkoutsOfTasks(Arr.map(unsorted, (task) => task.id));
   const named = new Set(
     Arr.flatMap(projects, (one) =>
@@ -231,13 +126,9 @@ export const deriveSuggestions = Effect.fn("Suggestions.derive")(function* (
       ...Arr.flatMap(ran, (one) => (one.task === task.id ? [one.path] : [])),
     ]);
     const checkouts = Arr.flatMap(
-      yield* Effect.forEach(
-        paths,
-        (path) => checkoutAt(path, gitlabHost, root, candidates, runsAt.get(path) ?? 0),
-        {
-          concurrency: 8,
-        },
-      ),
+      yield* Effect.forEach(paths, (path) => checkoutAt(path, gitlabHost, runsAt.get(path) ?? 0), {
+        concurrency: 8,
+      }),
       (one) => (one === null ? [] : [one]),
     );
     if (Arr.dedupe(Arr.map(checkouts, (one) => one.repository)).length > 1) {
