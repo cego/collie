@@ -958,6 +958,14 @@ does not, with the proposal's id and hash beside **Confirm** — your yes is con
 payload, and nothing else on the card can give it. **Decline** declines it. Either way the
 card leaves Needs you and the header recounts.
 
+A Choice's options sit on its card, and one click answers it. Desktop holds an answer given
+on a card for five seconds: the card says what you answered, with its own **Undo**, and the
+answer is sent only when that window closes, so the host never gets an answer you took back.
+Undo puts that question back as it was. An answer held while the Choice is answered
+elsewhere is dropped. An answer still held when
+Desktop quits is not sent, and the question stays open. The record's question form,
+`collie run answer` and the chat send at once, and Release keeps its confirmation.
+
 The sentence is the step's own words where its workflow gives it a `summary`
 (the module says what it is doing), and the step kind's own verb where it does not. A
 step id never reaches it.

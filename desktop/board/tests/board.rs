@@ -82,6 +82,7 @@ fn runtime(app: App) -> Runtime<App> {
             scale: 1.0,
         },
     );
+    runtime.poll = Some(collie_desktop_board::poll);
     // The first frame measures the board; its columns are drawn on the next.
     runtime.frame(0.0);
     runtime.frame(0.016);
@@ -160,6 +161,11 @@ fn type_key(runtime: &mut Runtime<App>, key: &str, text: &str) {
 fn settle(harness: &Harness<App>, runtime: &mut Runtime<App>) {
     harness.settle(&mut runtime.state);
     redraw(runtime);
+}
+
+/// A card's held answer is sent once its Undo window closes.
+fn undo_window_closes(runtime: &mut Runtime<App>) {
+    runtime.frame(5.0);
 }
 
 /// Draws again after a test changed the state by hand.
@@ -883,6 +889,7 @@ fn a_question_is_answered_through_act_and_the_card_says_it_is_sending_then_waiti
     press(&mut runtime, "option-0");
     assert!(has_state(&node(&runtime, "option-0").unwrap(), "checked"));
     press(&mut runtime, "submit-answer");
+    undo_window_closes(&mut runtime);
     let sent = acts(&harness);
     assert_eq!(
         sent[0]["action"],
@@ -895,14 +902,14 @@ fn a_question_is_answered_through_act_and_the_card_says_it_is_sending_then_waiti
     runtime.state.board.dialog = None;
     redraw(&mut runtime);
     assert_eq!(
-        node(&runtime, "pending-answer").unwrap()["name"],
-        "Sending Yes to mk-pc…"
+        node(&runtime, "card-t1-receipt-r-t1-c1").unwrap()["name"],
+        "Keep the old path working? (plan · r-t1 on mk-pc · c1) · Sending Yes to mk-pc…"
     );
     harness.fake.answer("act", Ok(json!("Answered")));
     settle(&harness, &mut runtime);
     assert_eq!(
-        node(&runtime, "pending-answer").unwrap()["name"],
-        "Answered Yes; waiting for mk-pc's board"
+        node(&runtime, "card-t1-receipt-r-t1-c1").unwrap()["name"],
+        "Keep the old path working? (plan · r-t1 on mk-pc · c1) · Answered Yes; waiting for mk-pc's board"
     );
 }
 
@@ -920,15 +927,18 @@ fn a_refused_answer_gives_the_question_its_controls_back_and_says_why() {
     press(&mut runtime, "card-t1-answer");
     press(&mut runtime, "option-1");
     press(&mut runtime, "submit-answer");
-    assert!(has_state(
-        &node(&runtime, "submit-answer").unwrap(),
-        "disabled"
-    ));
+    undo_window_closes(&mut runtime);
     harness.fake.answer(
         "act",
         Err(CallError("the question was answered elsewhere".into())),
     );
     settle(&harness, &mut runtime);
+    assert_eq!(
+        node(&runtime, "card-t1-answer").map(|n| n["name"].clone()),
+        Some("Answer…".into()),
+        "a refused answer is no longer in flight"
+    );
+    press(&mut runtime, "card-t1-answer");
     assert_eq!(
         node(&runtime, "answer-state").unwrap()["name"],
         "the question was answered elsewhere"
@@ -937,13 +947,6 @@ fn a_refused_answer_gives_the_question_its_controls_back_and_says_why() {
         &node(&runtime, "submit-answer").unwrap(),
         "disabled"
     ));
-    runtime.state.board.dialog = None;
-    redraw(&mut runtime);
-    assert_eq!(
-        node(&runtime, "card-t1-answer").map(|n| n["name"].clone()),
-        Some("Answer…".into()),
-        "a refused answer is no longer in flight"
-    );
 }
 
 #[test]
@@ -974,8 +977,6 @@ fn two_questions_are_answered_in_one_sitting_moving_on_to_the_next() {
     );
     press(&mut runtime, "option-0");
     press(&mut runtime, "submit-answer");
-    harness.fake.answer("act", Ok(json!("Answered")));
-    settle(&harness, &mut runtime);
     assert_eq!(
         node(&runtime, "question-count").unwrap()["name"],
         "Question 2 of 2"
@@ -984,16 +985,16 @@ fn two_questions_are_answered_in_one_sitting_moving_on_to_the_next() {
     press(&mut runtime, "option-0");
     press(&mut runtime, "submit-answer");
     assert!(
-        node(&runtime, "question-text").is_some(),
-        "open while the last answer is sending"
-    );
-    harness.fake.answer("act", Ok(json!("Answered")));
-    settle(&harness, &mut runtime);
-    assert!(
         runtime.state.board.dialog.is_none(),
         "every question answered closes the sitting"
     );
     assert!(node(&runtime, "question-text").is_none());
+    undo_window_closes(&mut runtime);
+    let answered: Vec<Value> = acts(&harness)
+        .iter()
+        .map(|a| a["action"]["decision"].clone())
+        .collect();
+    assert_eq!(answered, ["c1", "c2"]);
 }
 
 /// One Task whose implement and review Runs both ask `approve`, each through its own agent.
@@ -1032,8 +1033,6 @@ fn two_runs_asking_the_same_question_say_where_each_comes_from_and_each_answer_g
     );
     press(&mut runtime, "option-1");
     press(&mut runtime, "submit-answer");
-    harness.fake.answer("act", Ok(json!("Answered")));
-    settle(&harness, &mut runtime);
     assert_eq!(
         node(&runtime, "question-text").unwrap()["name"],
         "Ship the API change?",
@@ -1041,6 +1040,7 @@ fn two_runs_asking_the_same_question_say_where_each_comes_from_and_each_answer_g
     );
     press(&mut runtime, "option-0");
     press(&mut runtime, "submit-answer");
+    undo_window_closes(&mut runtime);
     let sent: Vec<Value> = acts(&harness).iter().map(|a| a["action"].clone()).collect();
     assert_eq!(
         sent,
@@ -1059,9 +1059,11 @@ fn an_answer_another_actor_gave_first_shows_what_was_settled_and_the_other_run_s
     press(&mut runtime, "card-t1-answer");
     press(&mut runtime, "option-0");
     press(&mut runtime, "submit-answer");
+    undo_window_closes(&mut runtime);
     let settled = r#""approve" was already answered "no" by cli"#;
     harness.fake.refuse("act", settled);
     settle(&harness, &mut runtime);
+    press(&mut runtime, "question-back");
     assert_eq!(node(&runtime, "answer-state").unwrap()["name"], settled);
     let mut answered = task;
     answered["decision"] = review.clone();
@@ -1084,6 +1086,7 @@ fn an_answer_another_actor_gave_first_shows_what_was_settled_and_the_other_run_s
     );
     press(&mut runtime, "option-0");
     press(&mut runtime, "submit-answer");
+    undo_window_closes(&mut runtime);
     assert_eq!(
         acts(&harness).last().unwrap()["action"],
         json!({"_tag": "Answer", "runId": "r-review", "decision": "approve", "value": "yes"})
@@ -1349,15 +1352,18 @@ fn an_answer_the_host_refused_is_sent_again_under_a_new_request() {
     press(&mut runtime, "card-t1-answer");
     press(&mut runtime, "option-1");
     press(&mut runtime, "submit-answer");
+    undo_window_closes(&mut runtime);
     harness
         .fake
         .refuse("act", "the question was answered elsewhere");
     settle(&harness, &mut runtime);
+    press(&mut runtime, "card-t1-answer");
     assert_eq!(
         node(&runtime, "answer-state").unwrap()["name"],
         "the question was answered elsewhere"
     );
     press(&mut runtime, "submit-answer");
+    undo_window_closes(&mut runtime);
     let sent = acts(&harness);
     assert_eq!(sent.len(), 2);
     assert_ne!(sent[1]["request"], sent[0]["request"]);
