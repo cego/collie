@@ -847,6 +847,7 @@ impl App {
         let latest = self
             .machines
             .iter()
+            .filter(|m| Some(m.machine.installation.as_str()) == here.as_deref())
             .flat_map(|m| m.cards.iter().map(move |t| (m, t)))
             .filter(|(_, t)| t.started.is_some())
             .max_by(|(_, a), (_, b)| {
@@ -857,7 +858,6 @@ impl App {
         match latest {
             Some((machine, task)) if new.source.is_none() && on.is_none() => {
                 let installation = machine.machine.installation.clone();
-                new.put_on(&installation, &state.machines, here.as_deref());
                 new.from = format!(
                     "From {}, the latest Task on today's board: its Workflow and checkout.",
                     task.name

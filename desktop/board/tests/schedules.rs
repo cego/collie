@@ -783,14 +783,21 @@ fn a_schedule_on_a_date_reads_in_words_beside_its_expression() {
 
 /// A Task on this computer's board, last started at `started`.
 fn on_this_computers_board(app: &mut App, started: f64) {
-    let task = json!({ "id": "t-docs", "name": "Write the docs", "project": "collie",
+    let pc = json!({ "installation": "i-pc", "profile": "local", "name": "mk-pc" });
+    on_the_board(app, pc, "t-docs", started);
+}
+
+/// A Task `id` on `machine`'s board, last started at `started`.
+fn on_the_board(app: &mut App, machine: Value, id: &str, started: f64) {
+    let installation = machine["installation"].clone();
+    let task = json!({ "id": id, "name": "Write the docs", "project": "collie",
         "state": "active", "steps": [], "sentence": "Write the docs is under way.",
         "age": "5m", "drift": null, "held": null, "heldBy": null, "decision": null,
         "agents": [], "children": [], "mr": null, "branch": null, "disposition": null,
         "landed": false, "ended": null, "mrState": null, "planReady": false, "offer": null,
         "run": "r-docs", "runs": ["r-docs"], "at": 0.0, "started": started });
-    let item = json!({ "machine": { "installation": "i-pc", "profile": "local", "name": "mk-pc" },
-        "message": { "_tag": "Snapshot", "installation": "i-pc", "build": "0.35.0",
+    let item = json!({ "machine": machine,
+        "message": { "_tag": "Snapshot", "installation": installation, "build": "0.35.0",
             "protocol": 5, "herds": [], "tasks": [task], "seq": 1 } });
     app.apply(serde_json::from_value(item).unwrap());
 }
@@ -852,6 +859,33 @@ fn with_no_schedule_to_copy_new_schedule_starts_from_the_latest_task_on_todays_b
         harness.fake.asked_of("changeSchedule")[0]["start"]["workspace"],
         "/home/mk/src/collie"
     );
+}
+
+#[test]
+fn a_first_schedule_starts_from_this_computers_latest_task_not_a_newer_one_elsewhere() {
+    let harness = Harness::<App>::new();
+    let mut app = flock_app(&harness);
+    on_this_computers_board(&mut app, 1000.0);
+    let vm = json!({ "installation": "i-vm", "profile": "vm", "name": "vm" });
+    on_the_board(&mut app, vm, "t-vm", 5000.0);
+    app.open_page(Page::Schedules);
+    let mut runtime = runtime(app);
+    harness.fake.answer(
+        "schedules",
+        Ok(json!([
+            on(json!({ "installation": "i-pc", "profile": "local", "name": "mk-pc" })),
+            on(json!({})),
+        ])),
+    );
+    settle(&harness, &mut runtime);
+    let mut at = 100.0;
+    tap(&mut runtime, "schedule-new", &mut at);
+    assert_eq!(
+        harness.fake.asked_of("taskRuns"),
+        [json!({ "installation": "i-pc", "task": "t-docs" })]
+    );
+    let adding = runtime.state.pages.schedules.adding.as_ref().unwrap();
+    assert_eq!(adding.machine.as_deref(), Some("i-pc"));
 }
 
 #[test]
