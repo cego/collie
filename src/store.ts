@@ -855,7 +855,7 @@ export const migrations = (imports: {
     yield* indexArtefactWords(artefactWordFields);
   }),
   "45_artefact_observed_at": indexArtefactWords(artefactWordFields, true),
-  "52_archive_ending": Effect.gen(function* () {
+  "53_archive_ending": Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     const columns = yield* sql<{ readonly name: string }>`PRAGMA table_info(collie_archive)`;
     for (const column of ["ending", "mr", "archived_by"]) {

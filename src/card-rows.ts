@@ -163,15 +163,26 @@ export const cardRowsLayer = Layer.effect(CardRows)(
                         digest = excluded.digest, due = excluded.due, at = excluded.at
                     `;
                     }
-                    for (const one of archive) {
-                      if (one.turns !== undefined && one.turns !== turned) {
-                        continue;
-                      }
-                      const [last] = yield* sql<{
+                    const archiving = Arr.filter(
+                      archive,
+                      (one) => one.turns === undefined || one.turns === turned,
+                    );
+                    const lastViews = new Map<string, string | null>();
+                    for (const chunk of Arr.chunksOf(
+                      Arr.map(archiving, (one) => one.task),
+                      500,
+                    )) {
+                      const rows = yield* sql<{
+                        readonly task: string;
                         readonly view: string | null;
-                      }>`SELECT view FROM collie_cards WHERE task = ${one.task}`;
+                      }>`SELECT task, view FROM collie_cards WHERE task IN ${sql.in(chunk)}`;
+                      for (const row of rows) {
+                        lastViews.set(row.task, row.view);
+                      }
+                    }
+                    for (const one of archiving) {
                       const ended = Option.map(
-                        Option.flatMap(Option.fromNullishOr(last?.view), decodeView),
+                        Option.flatMap(Option.fromNullishOr(lastViews.get(one.task)), decodeView),
                         endingOf,
                       );
                       yield* sql`
