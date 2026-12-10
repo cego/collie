@@ -45,15 +45,20 @@ Run's own records. The line holds:
 
 A push-only publish writes the line too. **A publish onto an existing merge request is a
 push, not an open**: its line says it did not open the merge request, whatever the Run's
-`merge-request` record says. A failed push writes nothing. The Task keeps no list, and
-`collie_run_mrs` is unchanged.
+`merge-request` record says. A failed push writes nothing. The Task keeps no list.
+
+A line that names a merge request also records the Run on it as a `push` row in
+`collie_run_mrs`, the host's one index of Runs and merge requests, in the same transaction
+as the line. Which Runs pushed to which merge request is read from that index; the journal
+holds only each push's history: its head, its time and whether it opened the merge request.
 
 **D2. What a Run did to a merge request is read, not stored.** For each merge request a
 Run's records name, it is one of:
 
-- `opened`: a journal line says this Run's publish opened it;
-- `pushed`: journal lines name it and none opened it; the read carries their heads,
-  oldest first;
+- `opened`: the index records the Run's push to it and a journal line says this Run's
+  publish opened it;
+- `pushed`: the index records the Run's push to it and none of its journal lines say it
+  opened it; the read carries their heads, oldest first;
 - `none`: the Run was given it and its journal names no push to it;
 - `not-recorded`: the Run was admitted before its host began keeping the journal, and it
   has no line in it.
@@ -79,7 +84,8 @@ Desktop shows either value as fact, so no Run is given one it did not earn.
   (`targeted`). Each row gains optional `did` (`opened | pushed | none | not-recorded`,
   per D2) and optional `heads` (each pushed head with its time, oldest first).
 - A Run that only pushed to the merge request, with neither record, has no truthful
-  `relation`. It goes in a new optional list on the merge request, `pushers`: each entry
+  `relation`. It goes in a new optional list on the merge request, `pushers`, found for all
+  of the Task's Runs in one query on `collie_run_mrs`: each entry
   the Run's installation, id and Workflow, with its `did` (`pushed`, or `opened` where its
   own publish opened it, per D2) and its `heads`. A Run is in `runs` or in `pushers`,
   never both.
@@ -126,8 +132,10 @@ is on, so a Run folded onto an older page still shows its successor and its pred
 - withdrawing or correcting a `superseded` line; Dispositions stay append-only with their
   three kinds;
 - "owed by Run X now" on a merge request; the successor links already show the chain;
-- counting pushers in the merge watch, **Landed** or `collie_run_mrs`. Who carries a merge
-  request, and so what a Task owes, is read as before.
+- counting pushers in the merge watch, **Landed**, an Oversight family or which Task a new
+  Run joins. `familyMrsOf` and `onMergeRequest` skip `push` rows as they skip what a goal
+  names, so a Run that only pushed joins no family and draws no Run into its Task. Who
+  carries a merge request, and so what a Task owes, is read as before.
 
 ## Considered options
 
@@ -135,6 +143,9 @@ is on, so a Run folded onto an older page still shows its successor and its pred
   older than the host refuses the frame. Rejected for optional fields (D3).
 - **A list of the Runs that pushed, kept on the Task or the merge request.** It duplicates
   what each Run's journal says and drifts from it. Rejected by the earlier ADR's D3.
+- **Read who pushed from the journal alone.** It needs no index row, but it is a second
+  relation between Runs and merge requests that no reader of `collie_run_mrs` sees.
+  Rejected; the index says who, the journal says what and when.
 - **Read pushes from git or the forge.** The forge's commits do not say which Run pushed
   them, and a rebased branch loses them. Rejected; the push is recorded where it happens.
 - **Backfill older Runs from their audit lines.** The audit records the operation's request,

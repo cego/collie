@@ -8,6 +8,7 @@ import type { Artefact } from "./artefact-model";
 import type { Disposition } from "./board-model";
 import { latest, readDispositions, refRuns } from "./disposition";
 import { MAX_LIMIT } from "./run-list";
+import { readAhead, RunRecords, runOfDir } from "./run-records";
 import { newestFirst } from "./runs";
 import type { RunFacts } from "./runs";
 import { compareSpecs, doneIn, objectiveIn } from "./task-spec";
@@ -201,6 +202,7 @@ export const readTaskRuns = Effect.fn("TaskRuns.read")(function* <E, R>(input: {
           () => runs.length - 1,
         ) + 1;
   const page = Arr.take(Arr.drop(runs, from), Math.min(Math.max(input.limit ?? 20, 1), 100));
+  const records = yield* RunRecords;
   // WARNING: read for every Run of the Task, so a Run on another page still names its successor.
   const dispositions = Effect.forEach(
     runs,
@@ -211,6 +213,13 @@ export const readTaskRuns = Effect.fn("TaskRuns.read")(function* <E, R>(input: {
       ),
     { concurrency: 4 },
   ).pipe(
+    Effect.provideService(
+      RunRecords,
+      readAhead(
+        records,
+        Arr.map(runs, (run) => runOfDir(run.dir)),
+      ),
+    ),
     Effect.flatMap((latests) => {
       const ours = new Set(Arr.map(runs, (run) => run.id));
       const named = new Set(

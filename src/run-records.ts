@@ -24,8 +24,9 @@ import type { UsageTotalRow } from "./usage-ledger-model";
 
 export const RUN_RECORDS_MIGRATION_ID = 25;
 export const RUN_RECORDS_MIGRATION = `${RUN_RECORDS_MIGRATION_ID}_run_records`;
-export const PUSHES_MIGRATION_ID = 46;
+export const PUSHES_MIGRATION_ID = 52;
 export const PUSHES_MIGRATION = `${PUSHES_MIGRATION_ID}_push_journal`;
+export const PUSHES_JOURNAL = "pushes.jsonl";
 export const MERGE_REQUEST = "merge-request";
 const RUN_MOVED = "collie/run-moved";
 const CONTROL_MOVED = "collie/run-control-moved";
@@ -46,7 +47,7 @@ export const LEGACY_JOURNALS: ReadonlyArray<string> = [
   "link-deliveries.jsonl",
   "link-notices.jsonl",
   "metrics.jsonl",
-  "pushes.jsonl",
+  PUSHES_JOURNAL,
   "steering/cards.jsonl",
   "steering/disposition.jsonl",
   "steering/drift.jsonl",
@@ -147,6 +148,11 @@ const CardProjectionJson = Schema.fromJsonString(
   }),
 );
 const decodeCardProj = Schema.decodeOption(CardProjectionJson);
+
+const PushProjectionJson = Schema.fromJsonString(
+  Schema.Struct({ mr: Schema.NullOr(Schema.String) }),
+);
+const decodePushProj = Schema.decodeOption(PushProjectionJson);
 
 const MetricProjectionJson = Schema.fromJsonString(
   Schema.Struct({
@@ -1013,6 +1019,15 @@ export const runRecordsLayer = Layer.effect(RunRecords)(
                         final_at = COALESCE(excluded.final_at, collie_run_card_latest.final_at)
                     `;
                   }
+                } else if (journal === PUSHES_JOURNAL) {
+                  // WARNING: a push is a `push` row in collie_run_mrs; the journal keeps only its history.
+                  const mr = Option.getOrUndefined(decodePushProj(raw))?.mr ?? null;
+                  if (mr !== null) {
+                    // oxlint-disable-next-line collie/no-n-plus-one-query -- Executed inside append()'s sql.withTransaction.
+                    yield* sql`
+                      INSERT OR IGNORE INTO collie_run_mrs (mr, run, source) VALUES (${mr}, ${run}, 'push')
+                    `;
+                  }
                 } else if (
                   journal === METRICS_JOURNAL &&
                   (prepared.kind === "halt" || prepared.kind === "recovery")
@@ -1368,8 +1383,9 @@ export const runRecordsLayer = Layer.effect(RunRecords)(
       },
       familyMrsOf: (run) =>
         Effect.gen(function* () {
+          // WARNING: a push alone never makes a family, so `push` rows are read on neither side.
           const own = yield* sql<{ readonly mr: string; readonly source: string }>`
-            SELECT mr, source FROM collie_run_mrs WHERE run = ${run}
+            SELECT mr, source FROM collie_run_mrs WHERE run = ${run} AND source != 'push'
           `;
           if (own.length === 0) {
             return [];
@@ -1382,16 +1398,16 @@ export const runRecordsLayer = Layer.effect(RunRecords)(
             factMrs.length === 0
               ? yield* sql<{ readonly run: string }>`
                   SELECT DISTINCT run FROM collie_run_mrs
-                  WHERE mr IN ${sql.in(allMrs)} AND source != 'goal'
+                  WHERE mr IN ${sql.in(allMrs)} AND source NOT IN ('goal', 'push')
                 `
               : factMrs.length === allMrs.length
                 ? yield* sql<{ readonly run: string }>`
                     SELECT DISTINCT run FROM collie_run_mrs
-                    WHERE mr IN ${sql.in(factMrs)}
+                    WHERE mr IN ${sql.in(factMrs)} AND source != 'push'
                   `
                 : yield* sql<{ readonly run: string }>`
                     SELECT DISTINCT run FROM collie_run_mrs
-                    WHERE mr IN ${sql.in(allMrs)}
+                    WHERE mr IN ${sql.in(allMrs)} AND source != 'push'
                       AND (source != 'goal' OR mr IN ${sql.in(factMrs)})
                   `;
           return Arr.map(matched, (row) => row.run);
