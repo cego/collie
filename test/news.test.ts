@@ -14,6 +14,7 @@ import {
   uncertain,
 } from "../src/news";
 import { NEWS_BATCH } from "../src/board-model";
+import type { NewsBatch } from "../src/board-model";
 import { eventsIn, holding } from "../src/proactive";
 import { runFacts as record } from "./support/records";
 import { runEffect } from "./support/effect";
@@ -75,6 +76,27 @@ test("a burst becomes one batch that says what it left out, not a turn each", ()
       expect(asText(batch)).toContain("Run r14 ended.");
     }),
   ));
+
+test("agent News text shows the qualified Project of each owned item", () => {
+  const item = {
+    key: "r1:ended",
+    run: "r1",
+    text: "r1 ended.",
+    at: "",
+    significance: "routine",
+  } as const;
+  const batch: typeof NewsBatch.Type = {
+    items: [
+      { ...item, project: { installation: "east", id: "project-r1" } },
+      { ...item, key: "r2:ended", project: { installation: "west", id: "project-r1" } },
+      { ...item, key: "r3:ended", text: "An unfiled Run ended." },
+    ],
+    omitted: 0,
+  };
+  expect(asText(batch)).toBe(
+    "- [Project east:project-r1] r1 ended.\n- [Project west:project-r1] r1 ended.\n- An unfiled Run ended.",
+  );
+});
 
 test("submitted is not read, and only reading settles anything", () =>
   runEffect(
