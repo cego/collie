@@ -627,6 +627,23 @@ pub fn sentence_at(task: &Task, now: f64) -> String {
     }
 }
 
+/// How long since a card's Task last changed, `asked` while its question is open: "18 min",
+/// "2h", "asked 3d ago".
+pub fn card_age(at: f64, asked: bool, now: f64) -> String {
+    let minutes = ((now - at) / 60_000.0).floor().max(0.0) as i64;
+    let span = match minutes {
+        0 => return (if asked { "asked just now" } else { "just now" }).into(),
+        1..60 => format!("{minutes} min"),
+        60..1440 => format!("{}h", minutes / 60),
+        _ => format!("{}d", minutes / 1440),
+    };
+    if asked {
+        format!("asked {span} ago")
+    } else {
+        span
+    }
+}
+
 /// A card's age at `now`, as `ageAt` in src/board-model.ts.
 pub fn age_at(task: &Task, now: f64) -> String {
     task.started

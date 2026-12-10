@@ -29,7 +29,6 @@ pub fn view_in(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
     let board = &app.board;
     let placed = model::scoped(&app.machines, app.nav.scope.as_ref(), app.following());
     let ids = card_ids(&placed);
-    let mrs: HashMap<String, Vec<cards::FlockMr>> = cards::flock_mrs(&placed).into_iter().collect();
     let room = (board.width - 2.0 * PAD).max(0.0);
     let even = (room - 3.0 * GAP) / 3.7;
     let (lane, last) = if even * 0.7 < DONE_MIN {
@@ -98,10 +97,10 @@ pub fn view_in(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
                 )
             } else {
                 part.child(
-                    col().gap(GAP).w_full().children(
-                        all.iter()
-                            .map(|p| card(app, k, p, &ids[&p.key], mrs.get(&p.key), layer)),
-                    ),
+                    col()
+                        .gap(GAP)
+                        .w_full()
+                        .children(all.iter().map(|p| card(app, k, p, &ids[&p.key], layer))),
                 )
             };
             lanes = lanes.child(part);
@@ -964,17 +963,6 @@ fn dot(k: &Kit, state: &GlyphState) -> El {
     let (glyph, color) = glyph_of(k, state);
     icon(glyph, 13.0).color(color)
 }
-/// A card state's tone, as today's badge colours it: warning, info, success, error or none.
-fn state_tone<'k>(k: &'k Kit, state: &State) -> Option<&'k StateColors> {
-    match state {
-        State::Blocked => Some(&k.c.warning),
-        State::Active => Some(&k.c.info),
-        State::Failed => Some(&k.c.danger),
-        State::Done => Some(&k.c.success),
-        State::Quiet | State::Stopped | State::Abandoned => None,
-    }
-}
-
 /// A small soft pill: a card's state, or Unseen.
 fn pill(k: &Kit, key: &str, said: &str, tone: Option<&StateColors>) -> El {
     let (fill, ink) = match tone {
@@ -1048,43 +1036,10 @@ fn small_button(label: String, variant: ButtonVariant) -> Button {
         .control_size(ControlSize::Small)
 }
 
-/// A small button that narrows to the room it has, cutting its label short but still read
-/// whole, and shown whole on hover.
-fn fitting_button(
-    k: &Kit,
-    label: String,
-    variant: ButtonVariant,
-    press: impl Fn(&mut App) + 'static,
-) -> El {
-    let shown = label.clone();
-    small_button(label, variant)
-        .label_with(move |font, ink| {
-            text(shown.clone())
-                .font(font)
-                .color(ink)
-                .truncate()
-                .help_when_truncated(shown)
-                .min_w(0.0)
-                .shrink()
-        })
-        .on_press(press)
-        .build(k)
-        .min_w(0.0)
-        .shrink()
-}
-
-fn card(
-    app: &App,
-    k: &Kit,
-    p: &Placed<'_>,
-    id: &str,
-    mrs: Option<&Vec<cards::FlockMr>>,
-    layer: &mut Vec<El>,
-) -> El {
+fn card(app: &App, k: &Kit, p: &Placed<'_>, id: &str, layer: &mut Vec<El>) -> El {
     let task = p.task;
     let key = p.key.clone();
     let live = p.as_of.is_none();
-    let queued = task.queued == Some(true);
     let selected = app
         .chat
         .about
@@ -1180,6 +1135,17 @@ fn card(
                 })
                 .on_select(move |app: &mut App| app.select_for_filing(&pick)),
             );
+            if let Some(linear) = &task.linear {
+                let url = linear.url.clone();
+                items.push(
+                    MenuItem::new(format!("Open {} in Linear", linear.identifier)).on_select(
+                        move |app: &mut App| {
+                            app.board.menu = None;
+                            app.open_link(url.clone());
+                        },
+                    ),
+                );
+            }
             let details = key.clone();
             items.push(
                 MenuItem::new("Details").on_select(move |app: &mut App| app.open_details(&details)),
@@ -1207,79 +1173,77 @@ fn card(
     }
     let menu = menu.build(k, layer);
 
-    // Its name, then how it stands and where its work is.
-    let mut status = row().key("status").w_full().gap(6.0).center_y().children(
-        (queued || task.state != State::Blocked).then(|| {
-            pill(
-                k,
-                "state",
-                cards::card_state_label(task),
-                if queued {
-                    None
-                } else {
-                    state_tone(k, &task.state)
-                },
-            )
-        }),
-    );
-    if task.unseen == Some(true) {
-        status = status.child(
-            pill(k, "unseen", "Unseen", Some(&c.info))
+    let needs = needs_you(task);
+    let chip_said = if needs {
+        format!("Needs you · {}", cards::needs_why(task))
+    } else {
+        cards::card_state_label(task).to_string()
+    };
+    let project = task
+        .project_id
+        .as_ref()
+        .and_then(Option::as_ref)
+        .and_then(|id| project_name(app, id));
+    let top = row()
+        .key("top")
+        .w_full()
+        .gap(8.0)
+        .center_y()
+        .child(
+            pill(k, "state", &chip_said, needs.then_some(&c.warning))
                 .role("status")
-                .label("Unseen"),
-        );
-    }
-    let place = cards::repo_and_branch(task);
-    if !place.is_empty() {
-        status = status.child(
-            text(place)
-                .key("repo")
-                .font(k.ty.small)
-                .color(c.text_faint)
-                .truncate()
-                .grow(1.0)
+                .label(chip_said.clone())
                 .shrink(),
-        );
-    }
-    let head = row().w_full().items_start().gap(6.0).child(
-        col()
-            .grow(1.0)
-            .shrink()
-            .gap(6.0)
-            .child({
-                // The name always opens its record, a saved card's too, as stable's does.
-                let opens = key.clone();
-                let name = text(task.name.clone())
+        )
+        .child(
+            row()
+                .key("project")
+                .gap(6.0)
+                .center_y()
+                .grow(1.0)
+                .shrink()
+                .min_w(0.0)
+                .children(project.map(|name| {
+                    row()
+                        .gap(6.0)
+                        .center_y()
+                        .min_w(0.0)
+                        .child(el().w(7.0).h(7.0).radius(3.5).fill(c.text_faint))
+                        .child(
+                            text(name.clone())
+                                .font(k.ty.small)
+                                .color(c.text_muted)
+                                .truncate()
+                                .shrink(),
+                        )
+                        .label(name)
+                })),
+        )
+        .child(el().mr(-4.0).child(menu));
+    let title = {
+        // The name always opens its record, a saved card's too, as stable's does.
+        let opens = key.clone();
+        el().key(format!("{id}-name"))
+            .w_full()
+            .radius(4.0)
+            .hover(c.hover)
+            .cursor(rune::Cursor::Pointer)
+            .focusable(true)
+            .focus_ring(2.0, 0.0, c.border_focus)
+            .role("button")
+            .label(task.name.clone())
+            .on_press(move |app: &mut App| app.open_card(&opens))
+            .child(
+                text(task.name.clone())
                     .key("name")
                     .font(k.ty.ui_medium)
                     .color(c.text_strong)
                     .wrap()
                     .max_lines(2)
                     .w_full()
-                    .a11y_hidden();
-                el().key(format!("{id}-name"))
-                    .w_full()
-                    .radius(4.0)
-                    .hover(c.hover)
-                    .cursor(rune::Cursor::Pointer)
-                    .focusable(true)
-                    .focus_ring(2.0, 0.0, c.border_focus)
-                    .role("button")
-                    .label(task.name.clone())
-                    .on_press(move |app: &mut App| app.open_card(&opens))
-                    .child(name)
-            })
-            .child(status.a11y_hidden()),
-    );
-    let head = head.child(el().mt(-3.0).mr(-4.0).child(menu));
-    let needs = needs_you(task);
-    let badge = needs.then(|| {
-        row().child(
-            pill(k, "needs", "Needs you", Some(&c.warning))
-                .role("status")
-                .label("Needs you"),
-        )
-    });
+                    .a11y_hidden(),
+            )
+    };
 
     let (fill, edge) = if needs {
         // Opaque, so the card's shadow does not show through its wash.
@@ -1301,10 +1265,9 @@ fn card(
     let mut card = col()
         .w_full()
         .min_w(0.0)
-        .gap(10.0)
-        .pt(12.0)
-        .px(14.0)
-        .pb(10.0)
+        .gap(8.0)
+        .px(12.0)
+        .py(12.0)
         .radius(10.0)
         .fill(fill)
         .border(
@@ -1315,160 +1278,17 @@ fn card(
         .shadow(1.0, 3.0, c.black.alpha(if k.dark { 0.3 } else { 0.07 }))
         .hover(c.surface_hover)
         .focus_ring(2.0, 2.0, c.border_focus)
-        .children(badge)
-        .child(head)
-        .child(
-            text(narrative.clone())
-                .key("sentence")
-                .font(k.ty.ui)
-                .color(c.text_muted)
-                .wrap()
-                .max_lines(3)
-                .w_full(),
-        );
-
-    // Its merge requests, where it has several or another Machine holds one too: each one's
-    // line, then its actions on a row of their own that wraps on a narrow card.
-    if let Some(mrs) = mrs {
-        let mut list = col().key("mrs").gap(8.0).w_full();
-        for (at, one) in mrs.iter().enumerate() {
-            let mut actions = row()
-                .key("actions")
-                .w_full()
-                .flex_wrap()
-                .gaps(2.0, 4.0)
-                // Ghost buttons: their labels line up with the line above.
-                .ml(-10.0);
-            if let Some((label, url)) = &one.mr.open {
-                let url = url.clone();
-                actions = actions.child(
-                    fitting_button(k, label.clone(), ButtonVariant::GhostMuted, move |app| {
-                        app.open_link(url.clone())
-                    })
-                    .key(format!("{id}-mr-{at}-open")),
-                );
-            }
-            if one.links.len() > 1 {
-                for (n, link) in one.links.iter().enumerate() {
-                    let to = link.key.clone();
-                    actions = actions.child(
-                        fitting_button(
-                            k,
-                            format!("on {}", link.machine),
-                            ButtonVariant::GhostFaint,
-                            move |app| app.open_card(&to),
-                        )
-                        .key(format!("{id}-mr-{at}-on-{n}")),
-                    );
-                }
-            }
-            list = list.child(
-                col()
-                    .key(format!("mr-{at}"))
-                    .w_full()
-                    .gap(2.0)
-                    .child(
-                        text(one.mr.line.clone())
-                            .key("line")
-                            .font(k.ty.small.lh(16.0))
-                            .color(c.text_muted)
-                            .wrap()
-                            .max_lines(2)
-                            .help_when_truncated(one.mr.line.clone())
-                            .w_full(),
-                    )
-                    .child(actions),
-            );
-        }
-        card = card.child(list);
-    }
-
-    // Its Linear issue, once Linear confirmed it was made or taken in.
-    if let Some(linear) = &task.linear {
-        let url = linear.url.clone();
-        card = card.child(
-            row().key("linear").w_full().ml(-10.0).child(
-                fitting_button(
-                    k,
-                    format!("{} in Linear", linear.identifier),
-                    ButtonVariant::GhostMuted,
-                    move |app| app.open_link(url.clone()),
-                )
-                .key(format!("{id}-linear")),
-            ),
-        );
-    }
-
-    // Its Flow strip, which opens its record.
-    if let Some(strip) = cards::card_flow(task.flow.as_ref()) {
-        let glyphs = row()
-            .gap(2.0)
-            .center_y()
-            .a11y_hidden()
-            .children(strip.run.iter().map(|(g, folded)| {
-                match folded {
-                    Some(n) => row()
-                        .gap(3.0)
-                        .center_y()
-                        .child(dot(k, &g.state))
-                        .child(text(format!("{n}")).font(k.ty.small).color(c.text_faint)),
-                    None => dot(k, &g.state).help(g.title.clone()),
-                }
-            }))
-            .children((!strip.release.is_empty()).then(|| {
-                row()
-                    .gap(2.0)
-                    .ml(6.0)
-                    .center_y()
-                    .children(strip.release.iter().map(|g| dot(k, &g.state)))
-            }));
-        let open = key.clone();
-        card = card.child(
-            row()
-                .key(format!("{id}-flow"))
-                .w_full()
-                .gap(8.0)
-                .h(26.0)
-                .px(6.0)
-                .ml(-6.0)
-                .center_y()
-                .radius(6.0)
-                .hover(c.hover)
-                .focusable(live)
-                .focus_ring(2.0, 0.0, c.border_focus)
-                .on_press(move |app: &mut App| app.open_card_at_flow(&open))
-                .role("button")
-                .label(strip.name.clone())
-                .child(glyphs)
-                .child(
-                    text(strip.label)
-                        .font(k.ty.small)
-                        .color(c.text_muted)
-                        .truncate()
-                        .grow(1.0)
-                        .shrink()
-                        .a11y_hidden(),
-                ),
-        );
-    }
-    if let Some(drift) = &task.drift {
-        card = card.child(
-            text(drift.clone())
-                .key("drift")
-                .font(k.ty.small)
-                .color(c.warning.fg)
-                .wrap()
-                .w_full(),
-        );
-    }
+        .child(top)
+        .child(title);
 
     let recovery = recovery_of(
         task.park.as_ref().and_then(Option::as_ref),
         task.recovery.as_deref(),
         2,
     );
+    let mut reports: Vec<El> = Vec::new();
     if let Some(report) = &latest_report {
-        card = card.child(crate::record::reports::report(
+        reports.push(crate::record::reports::report(
             report,
             p.installation,
             &task.id,
@@ -1490,7 +1310,7 @@ fn card(
         let retry_run = retries.map_or_else(|| task.run.clone(), |(_, run)| run);
         let installation = retry_installation.clone();
         let run = retry_run.clone();
-        card = card.child(
+        reports.push(
             Button::new("Retry report preparation")
                 .on_press(move |app: &mut App| {
                     app.retry_reports(retry_installation.clone(), retry_run.clone())
@@ -1498,7 +1318,7 @@ fn card(
                 .build(k)
                 .key("retry-reports"),
         );
-        card = card.child(
+        reports.push(
             Button::new("Read recovery detail")
                 .on_press(move |app: &mut App| {
                     let machine = app
@@ -1515,7 +1335,6 @@ fn card(
         );
     }
 
-    // What it asks: questions, or a proposal to review.
     let asks = |key: &str, said: String| {
         col().key(key.to_string()).gap(8.0).w_full().child(
             text(said)
@@ -1528,6 +1347,52 @@ fn card(
     };
     if let Some(asked) = answers::card_question(task, p.installation, &app.board.answering) {
         let mut block = asks("question", asked.text);
+        if let Some(question) = &asked.one {
+            block = block.child(
+                row()
+                    .key("options")
+                    .w_full()
+                    .flex_wrap()
+                    .gaps(6.0, 6.0)
+                    .children(question.options.iter().map(|option| {
+                        let starred = option.recommended == Some(true);
+                        let (target, value) = (key.clone(), option.id.clone());
+                        let asked = question.clone();
+                        let mut button = small_button(option.title.clone(), ButtonVariant::Neutral)
+                            .disabled(!live);
+                        if starred {
+                            button = button.icon(&icons::STAR);
+                        }
+                        let button = button
+                            .on_press(move |app: &mut App| {
+                                app.answer_option(&target, &asked, &value)
+                            })
+                            .build(k)
+                            .key(format!("{id}-option-{}", option.id));
+                        if starred {
+                            button.label(format!("{}, recommended", option.title))
+                        } else {
+                            button
+                        }
+                    })),
+            );
+            if let Some(reason) = question
+                .options
+                .iter()
+                .find(|option| option.recommended == Some(true))
+                .and_then(|option| option.detail.clone().or_else(|| option.subtitle.clone()))
+            {
+                block = block.child(
+                    text(reason)
+                        .key("reason")
+                        .font(k.ty.small)
+                        .color(c.text_muted)
+                        .wrap()
+                        .max_lines(2)
+                        .w_full(),
+                );
+            }
+        }
         block = match (asked.pending, asked.label) {
             (Some(pending), _) => block.child(
                 text(pending)
@@ -1541,10 +1406,15 @@ fn card(
             ),
             (None, Some(label)) => {
                 let key = key.clone();
+                let variant = if asked.one.is_some() {
+                    ButtonVariant::GhostMuted
+                } else {
+                    ButtonVariant::Contrast
+                };
                 // In a row, so it is as wide as its label, not the card.
                 block.child(
                     row().child(
-                        small_button(label, ButtonVariant::Contrast)
+                        small_button(label, variant)
                             .disabled(!live)
                             .on_press(move |app: &mut App| app.answer_questions(&key))
                             .build(k)
@@ -1568,80 +1438,132 @@ fn card(
                 ),
             ),
         );
-    }
-
-    // Where it is, how old, as of when, its agents; and the one action that ends its wait.
-    let working = task
-        .agents
-        .iter()
-        .filter(|one| one.status != crate::record::agents::ENDED)
-        .count();
-    let agents = match working {
-        0 => None,
-        1 => Some("1 agent".to_string()),
-        n => Some(format!("{n} agents")),
-    };
-    let foot: Vec<String> = [
-        queued.then(|| "0 Runs".to_string()),
-        (!p.place.is_empty()).then(|| p.place.clone()),
-        Some(super::model::age_at(task, app.board.now())),
-        // A card the host served from its last projection says when it was derived.
-        p.as_of
-            .or(task.as_of.filter(|_| task.confirmed == Some(false)))
-            .map(|at| as_of_said(at, app.offset())),
-        agents,
-    ]
-    .into_iter()
-    .flatten()
-    .collect();
-    let mut footer = row()
-        .key("footer")
-        .w_full()
-        .min_h(28.0)
-        .gap(8.0)
-        .center_y()
-        .child(
-            text(foot.join(" · "))
-                .key("facts")
-                .font(k.ty.small)
-                .color(c.text_faint)
-                .truncate()
-                .grow(1.0)
-                .shrink(),
+    } else {
+        card = card.child(
+            text(narrative.clone())
+                .key("sentence")
+                .font(k.ty.ui)
+                .color(c.text_muted)
+                .wrap()
+                .max_lines(2)
+                .w_full(),
         );
+    }
+    card = card.children(reports);
+
     if let Some((action, label)) =
         cards::primary_action(task).and_then(|a| label_of(&a, true).map(|l| (a, l)))
     {
         let key = key.clone();
         let control = format!("{id}-primary");
-        let mut button = small_button(label, ButtonVariant::Neutral).disabled(
+        let mut button = small_button(label, ButtonVariant::Submit).disabled(
             !live || matches!(&action, CardAction::Offer(offer) if offer.unavailable.is_some()),
         );
         if action == CardAction::GoToTab {
             button = button.icon(&icons::PANE);
         }
-        footer = footer.child(
-            button
-                .on_press_tx(move |app: &mut App, tx| {
-                    app.do_action(&key, &action);
-                    // WARNING: this button leaves with the board, and Rune would hand its focus to the chat.
-                    if action == CardAction::GoToTab {
-                        app.opened_from_board(control.clone());
-                        tx.blur();
-                    }
-                })
-                .build(k)
-                .key(format!("{id}-primary")),
+        card = card.child(
+            row().key("act").child(
+                button
+                    .on_press_tx(move |app: &mut App, tx| {
+                        app.do_action(&key, &action);
+                        // WARNING: this button leaves with the board, and Rune would hand its focus to the chat.
+                        if action == CardAction::GoToTab {
+                            app.opened_from_board(control.clone());
+                            tx.blur();
+                        }
+                    })
+                    .build(k)
+                    .key(format!("{id}-primary")),
+            ),
         );
     }
+
+    let mut footer = row().key("footer").w_full().min_h(26.0).gap(8.0).center_y();
+    if let Some(strip) = cards::card_flow(task.flow.as_ref()) {
+        let glyphs = row()
+            .gap(2.0)
+            .center_y()
+            .a11y_hidden()
+            .children(strip.run.iter().map(|(g, folded)| {
+                match folded {
+                    Some(n) => row()
+                        .gap(3.0)
+                        .center_y()
+                        .child(dot(k, &g.state))
+                        .child(text(format!("{n}")).font(k.ty.small).color(c.text_faint)),
+                    None => dot(k, &g.state).help(g.title.clone()),
+                }
+            }))
+            .children((!strip.release.is_empty()).then(|| {
+                row()
+                    .gap(2.0)
+                    .ml(6.0)
+                    .center_y()
+                    .children(strip.release.iter().map(|g| dot(k, &g.state)))
+            }));
+        let open = key.clone();
+        footer = footer.child(
+            row()
+                .key(format!("{id}-flow"))
+                .min_w(0.0)
+                .shrink()
+                .gap(8.0)
+                .h(26.0)
+                .px(6.0)
+                .ml(-6.0)
+                .center_y()
+                .radius(6.0)
+                .hover(c.hover)
+                .focusable(live)
+                .focus_ring(2.0, 0.0, c.border_focus)
+                .on_press(move |app: &mut App| app.open_card_at_flow(&open))
+                .role("button")
+                .label(strip.name.clone())
+                .child(glyphs)
+                .child(
+                    text(strip.label)
+                        .font(k.ty.small)
+                        .color(c.text_muted)
+                        .truncate()
+                        .shrink()
+                        .a11y_hidden(),
+                ),
+        );
+    }
+    let asking = matches!(task.decision, Some(Decision::Question(_)));
+    let meta = [
+        (app.local_installation() != Some(p.installation)).then(|| ("machine", p.machine.clone())),
+        Some((
+            "age",
+            super::model::card_age(task.at, asking, app.board.now()),
+        )),
+        // A card the host served from its last projection says when it was derived.
+        p.as_of
+            .or(task.as_of.filter(|_| task.confirmed == Some(false)))
+            .map(|at| ("as-of", as_of_said(at, app.offset()))),
+        cards::mr_foot(task).map(|said| ("mr", said)),
+    ];
+    footer = footer
+        .child(el().grow(1.0).a11y_hidden())
+        .children(meta.into_iter().flatten().map(|(key, said)| {
+            text(said.clone())
+                .key(key)
+                .label(said.clone())
+                .font(k.ty.small)
+                .color(c.text_faint)
+                .truncate()
+                .help_when_truncated(said)
+                .min_w(0.0)
+                .shrink()
+        }));
     // Pinned to the card's foot, so a row of cards ends level.
     card = card.child(
         col()
             .w_full()
             .grow(1.0)
             .child(el().grow(1.0).a11y_hidden())
-            .child(el().h(1.0).w_full().fill(c.border_weak).a11y_hidden())
-            .child(footer.pt(8.0)),
+            .child(footer),
     );
 
     let (press, double, enter) = (key.clone(), key.clone(), key.clone());

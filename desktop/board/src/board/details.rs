@@ -46,6 +46,7 @@ fn task_facts(task: &Task, machine: &str, k: &Kit) -> Vec<El> {
         Some(("Reference", format!("{machine}:{}", task.id))),
         task.branch.clone().map(|b| ("Branch", b)),
         Some(("Machine", machine.to_string())),
+        task.drift.clone().map(|d| ("Drift", d)),
         fallback_of(task).map(|f| ("Agents fall back to", f.to_string())),
         task.linear
             .as_ref()

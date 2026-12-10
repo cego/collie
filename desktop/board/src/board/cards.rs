@@ -2,9 +2,9 @@
 //! `dispositionActions` in `src/board-model.ts`), its merge requests (`card-mrs.ts`) and its
 //! Flow strip (`flow-strip.ts`). The TypeScript stays their owner.
 
-use super::model::{Placed, can_resume, is_settled};
+use super::model::{can_resume, is_settled};
 use collie_desktop_protocol::generated::{
-    Action, Flow, Glyph, GlyphState, Mr, MrState, Offer, State, Task,
+    Action, Decision, Flow, Glyph, GlyphState, Mr, MrState, Offer, State, Task,
 };
 
 /// A merge request reference: `host/group/project` (none for an old bare iid) and its number.
@@ -485,48 +485,6 @@ pub fn disposition_actions(task: &Task) -> Vec<CardAction> {
     kinds.into_iter().map(|kind| dispose(task, kind)).collect()
 }
 
-/// One of a Task's merge requests: its state, whether it is ready to release at which head,
-/// and what it waits on.
-pub fn mr_readiness(one: &Mr, mrs: &[Mr]) -> String {
-    let waits: Vec<String> = one
-        .waits_on
-        .iter()
-        .map(|id| {
-            mrs.iter()
-                .find(|other| &other.id == id)
-                .map_or_else(|| id.clone(), |other| other.short.clone())
-        })
-        .collect();
-    let head = one
-        .head
-        .as_ref()
-        .map(|h| format!(" at {}", h.chars().take(8).collect::<String>()))
-        .unwrap_or_default();
-    let mut parts = vec![
-        one.state
-            .as_ref()
-            .map_or("not watched", mr_state_said)
-            .to_string(),
-        if one.ready {
-            format!("ready to release{head}")
-        } else {
-            "not ready to release".into()
-        },
-    ];
-    if !waits.is_empty() {
-        parts.push(format!("waits on {}", waits.join(", ")));
-    }
-    parts.join(", ")
-}
-
-/// A merge request as a card lists it, with its own Open.
-#[derive(Debug, Clone, PartialEq)]
-pub struct CardMr {
-    pub id: String,
-    pub line: String,
-    pub open: Option<(String, String)>,
-}
-
 /// An older host's single merge request, as the list would have named it.
 fn scalar_of(task: &Task) -> Vec<Mr> {
     let (Some(text), Some(one)) = (task.mr.as_ref(), mr_ref_of(task)) else {
@@ -549,88 +507,27 @@ fn scalar_of(task: &Task) -> Vec<Mr> {
     }]
 }
 
-pub fn card_mrs(task: &Task) -> Vec<CardMr> {
+/// The latest merge request's reference, and how many others the Task has, as its foot says.
+pub fn mr_foot(task: &Task) -> Option<String> {
     let mrs = task.mrs.clone().unwrap_or_else(|| scalar_of(task));
-    let several = mrs.len() > 1;
-    mrs.iter()
-        .map(|one| {
-            let found = read_mr_ref(&one.mr).or_else(|| read_mr_ref(&format!("mr:{}", one.id)));
-            let url = one
-                .url
-                .clone()
-                .or_else(|| found.as_ref().and_then(MrRef::url));
-            CardMr {
-                id: one.id.clone(),
-                line: format!("{} · {}", one.short, mr_readiness(one, &mrs)),
-                open: found.zip(url).map(|(mr, url)| {
-                    (
-                        open_mr_label(&mr, false, several.then_some(one.short.as_str())),
-                        url,
-                    )
-                }),
-            }
-        })
-        .collect()
+    let latest = mrs.last()?;
+    Some(match mrs.len() {
+        1 => latest.short.clone(),
+        n => format!("{} +{}", latest.short, n - 1),
+    })
 }
 
-/// A Machine's card holding a merge request, which a link opens.
-#[derive(Debug, Clone, PartialEq)]
-pub struct MrLink {
-    pub key: String,
-    pub machine: String,
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct FlockMr {
-    pub mr: CardMr,
-    pub links: Vec<MrLink>,
-}
-
-/// The merge requests each card draws, by card key: one several cards hold is drawn once, on
-/// the first in board order, with a link to each; a card draws its own only where it has
-/// several or another Machine holds one too.
-pub fn flock_mrs(placed: &[Placed<'_>]) -> Vec<(String, Vec<FlockMr>)> {
-    let mut shown: Vec<FlockMr> = Vec::new();
-    let mut first_on: Vec<(String, Vec<String>)> = Vec::new();
-    let mut held: Vec<(String, usize)> = Vec::new();
-    for one in placed {
-        let mrs = card_mrs(one.task);
-        held.push((one.key.clone(), mrs.len()));
-        for mr in mrs {
-            let link = MrLink {
-                key: one.key.clone(),
-                machine: one.machine.clone(),
-            };
-            match shown.iter_mut().find(|s| s.mr.id == mr.id) {
-                None => {
-                    match first_on.iter_mut().find(|(k, _)| *k == one.key) {
-                        Some((_, ids)) => ids.push(mr.id.clone()),
-                        None => first_on.push((one.key.clone(), vec![mr.id.clone()])),
-                    }
-                    shown.push(FlockMr {
-                        mr,
-                        links: vec![link],
-                    });
-                }
-                Some(seen) => {
-                    if !seen.links.iter().any(|l| l.key == one.key) {
-                        seen.links.push(link);
-                    }
-                }
-            }
-        }
+/// Why a Task needs the human, in a word for its card's chip.
+pub fn needs_why(task: &Task) -> &'static str {
+    if matches!(task.park, Some(Some(_))) {
+        return "Parked";
     }
-    first_on
-        .into_iter()
-        .filter_map(|(key, ids)| {
-            let rows: Vec<FlockMr> = ids
-                .iter()
-                .filter_map(|id| shown.iter().find(|s| &s.mr.id == id).cloned())
-                .collect();
-            let count = held.iter().find(|(k, _)| *k == key).map_or(0, |(_, n)| *n);
-            (count > 1 || rows.iter().any(|r| r.links.len() > 1)).then_some((key, rows))
-        })
-        .collect()
+    match task.decision {
+        Some(Decision::Question(_)) => "Question",
+        Some(Decision::Proposal(_)) => "Proposal",
+        None if task.agents.iter().any(|one| one.status == "blocked") => "Stalled",
+        None => "Blocked",
+    }
 }
 
 /// A card's Flow strip: the Run's glyphs (done Steps folded past ten), the release's, and
@@ -727,10 +624,10 @@ pub fn state_label(state: &State) -> &'static str {
 
 /// A queued Task's own word: it has no Run whose state could be read.
 pub fn card_state_label(task: &Task) -> &'static str {
-    if task.queued == Some(true) {
-        "Queued"
-    } else {
-        state_label(&task.state)
+    match task.state {
+        _ if task.queued == Some(true) => "Queued",
+        State::Blocked => "Asks you",
+        _ => state_label(&task.state),
     }
 }
 

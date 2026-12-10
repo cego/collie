@@ -1785,6 +1785,26 @@ impl App {
         });
     }
 
+    /// Answers a card's question with one of its options, in one press.
+    pub fn answer_option(&mut self, key: &str, question: &Question, option: &str) {
+        let Some(card) = self.placed_by(key) else {
+            return;
+        };
+        let (installation, machine) = (card.installation.to_string(), card.machine.clone());
+        self.step_question(
+            &installation,
+            &machine,
+            question,
+            Event::Pick(option.into()),
+        );
+        self.step_question(
+            &installation,
+            &machine,
+            question,
+            Event::Submit(new_request()),
+        );
+    }
+
     /// The questions a card has open now.
     fn open_of(&self, card: &str) -> Vec<Question> {
         self.placed_by(card)

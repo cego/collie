@@ -668,6 +668,19 @@ the board as the sidebar does. On a narrow board the headline wraps and the filt
 below it. A window too narrow for the four columns scrolls them sideways, with **Back** and
 **More columns**.
 
+Every card reads the same way, top to bottom. A chip says how it stands: `Needs you · Parked`,
+`· Question`, `· Proposal`, `· Stalled` (an agent blocked in its pane) or `· Blocked` in
+amber, otherwise its state in grey; beside it the Project's name, then the menu. Then the
+title, at most two lines. Then an open question with its options as buttons, the recommended
+one starred with its reason under them, and one press answers it (**Answer…** still opens the
+whole form, to hold or steer); a proposal with **Review…**; or else the sentence, at most two
+lines. Then the one action that moves the work, the only filled button; everything else is in
+the menu, a confirmed Linear issue's link and each merge request's Open included. The foot has
+the Flow's pips and words, the Machine only when it is not this computer, how long since the
+Task last changed (`asked 18 min ago` while a question is open), and the latest merge
+request with `+N` for the others. The branch, a drift note and the rest of the raw facts are
+in **Details**.
+
 A **Queued** card is a Task with no Run yet: its name opens the Task's **Overview**, whose
 goal is the instruction exactly as it was given, and **Start a Run…** offers the Workflows
 its **Checkout** can start — `projects-root`
@@ -841,8 +854,8 @@ blocker, and next action. See [reading an agent's report](artefacts.md#reading-a
 for preparation, helper ownership, retry, and exact revision receipts.
 
 A Task whose Runs opened or were given several merge requests — a fan-out across
-repositories, or a Follow-up Run that opened its own — lists each on its card, by wave, with
-its own state, checks and head. Each is judged Ready to release at its own head, and the
+repositories, or a Follow-up Run that opened its own — names the latest on its card with `+N`
+for the others and opens each from the card's menu; each has its own state, checks and head. Each is judged Ready to release at its own head, and the
 Task is when any one of them is. It has landed only once each is settled, judged by itself,
 and none of its Runs is still going. Its sentence says where each stands:
 `1 of 3 merged; app!12 ready to release; api!7 waits on app!12.` A merge request waits on
@@ -1179,8 +1192,8 @@ a run directory: an unsent answer is yours, not the run's.
 **Desktop** is a desktop app, released for Linux (x64) and for Macs with Apple silicon, that shows the **Flock** — every Herd on every
 Machine it reaches — on one board. It lives in `desktop/` and is one more front door over
 the same board: it reads each host's stream and builds nothing of its own. The sections and
-the header sentence are counted across the Flock. Once there is more than one Machine, each
-card names its Machine. An Unseen card is drawn above the collapsed Finished list with an **Unseen** badge
+the header sentence are counted across the Flock. A card from a Machine other than
+this computer names that Machine in its foot. An Unseen card is drawn above the collapsed Finished list with an **Unseen** badge
 and an **Acknowledge** button; opening its record or pressing Acknowledge tells its Machine it
 was seen, which clears it on every Desktop and board.
 

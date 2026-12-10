@@ -110,6 +110,8 @@ pub struct CardQuestion {
     pub text: String,
     pub label: Option<String>,
     pub pending: Option<String>,
+    /// The one question left to answer, where its options can be answered from the card.
+    pub one: Option<Question>,
 }
 
 pub fn card_question(task: &Task, installation: &str, state: &Answering) -> Option<CardQuestion> {
@@ -133,6 +135,10 @@ pub fn card_question(task: &Task, installation: &str, state: &Answering) -> Opti
                 "Answer…".into()
             }),
             pending: None,
+            one: match unanswered.as_slice() {
+                [only] if !only.options.is_empty() => Some((**only).clone()),
+                _ => None,
+            },
         });
     }
     let answers: Vec<&InFlight> = open.iter().filter_map(|q| answer_of(q)).collect();
@@ -151,6 +157,7 @@ pub fn card_question(task: &Task, installation: &str, state: &Answering) -> Opti
         text,
         label: None,
         pending: Some(pending),
+        one: None,
     })
 }
 

@@ -6,7 +6,7 @@ use collie_desktop_board::board::answers::{
     Answering, Condition, Now, Sitting, answer_key, card_question,
 };
 use collie_desktop_board::board::cards::{
-    CardAction, CardMr, card_actions, card_flow, card_mrs, primary_action,
+    CardAction, card_actions, card_flow, mr_foot, primary_action,
 };
 use collie_desktop_board::board::model::{
     Column, Flock, Scope, Shown, apply_item, column_of, fallback_of, needs_of, placed,
@@ -226,51 +226,22 @@ fn a_fan_out_cards_offers_keep_each_owning_run_and_unavailable_reason() {
     }
 }
 
-fn card(id: &str, line: &str, label: &str, url: &str) -> CardMr {
-    CardMr {
-        id: id.into(),
-        line: line.into(),
-        open: Some((label.into(), url.into())),
-    }
-}
-
 #[test]
-fn a_card_of_two_merge_requests_has_a_line_and_an_open_for_each_and_one_from_an_older_host_its_single_one()
- {
-    let app = mr(
-        "spilnu/app",
-        12,
-        json!({"ready": true, "head": "aaaaaaaabbbb"}),
-    );
-    let api = mr("spilnu/api", 7, json!({"waitsOn": [app["id"]]}));
+fn a_cards_foot_names_its_latest_merge_request_and_counts_the_others() {
+    let app = mr("spilnu/app", 12, json!({}));
+    let api = mr("spilnu/api", 7, json!({}));
+    let web = mr("spilnu/web", 3, json!({}));
     let of = |more: Value| -> Task { serde_json::from_value(task("t", "done", more)).unwrap() };
     assert_eq!(
-        card_mrs(&of(json!({"mr": app["mr"], "mrs": [app, api]}))),
-        [
-            card(
-                "gitlab.cego.dk/spilnu/app!12",
-                "app!12 · open, ready to release at aaaaaaaa",
-                "Open MR app!12",
-                "https://gitlab.cego.dk/spilnu/app/-/merge_requests/12"
-            ),
-            card(
-                "gitlab.cego.dk/spilnu/api!7",
-                "api!7 · open, not ready to release, waits on app!12",
-                "Open MR api!7",
-                "https://gitlab.cego.dk/spilnu/api/-/merge_requests/7"
-            ),
-        ]
+        mr_foot(&of(json!({"mr": app["mr"], "mrs": [app, api, web]}))).as_deref(),
+        Some("web!3 +2")
     );
     assert_eq!(
-        card_mrs(&of(json!({"mr": app["mr"], "mrState": "open"}))),
-        [card(
-            "gitlab.cego.dk/spilnu/app!12",
-            "app!12 · open, not ready to release",
-            "Open merge request",
-            "https://gitlab.cego.dk/spilnu/app/-/merge_requests/12"
-        )]
+        mr_foot(&of(json!({"mr": app["mr"], "mrState": "open"}))).as_deref(),
+        Some("app!12"),
+        "an older host's single merge request"
     );
-    assert_eq!(card_mrs(&of(json!({}))), []);
+    assert_eq!(mr_foot(&of(json!({}))), None);
 }
 
 fn question(id: &str, run: &str) -> Question {
