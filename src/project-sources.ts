@@ -5,11 +5,10 @@ import { Effect, FileSystem, Option, Result, Schema } from "effect";
 import * as SqlClient from "effect/sql/SqlClient";
 import type { PluginEnv } from "./env";
 import { linearCredentials, linearOverview } from "./linear";
-import { readProject } from "./project";
+import { hostInstallation, readProject } from "./project";
 import type { LinearLink } from "./project";
 import { DESCRIPTION_LIMIT } from "./project-model";
 import type { DescriptionSource } from "./project-model";
-import { listTasks } from "./task";
 
 const offered = (
   kind: DescriptionSource["kind"],
@@ -48,17 +47,17 @@ const Placed = Schema.Struct({
 });
 const decodePlaced = Schema.decodeUnknownOption(Schema.fromJsonString(Placed));
 
-const readmeSource = Effect.fn("ProjectSources.readme")(function* (project: string) {
-  const tasks = Arr.filterMap(yield* listTasks, (task) =>
-    task.project?.id === project ? Result.succeed(task.id) : Result.failVoid,
-  );
-  if (tasks.length === 0) {
-    return [];
-  }
+// WARNING: the Project's Tasks are found by host.db's typed project columns, never by decoding every Task.
+const readmeSource = Effect.fn("ProjectSources.readme")(function* (
+  installation: string,
+  project: string,
+) {
   const sql = yield* SqlClient.SqlClient;
   const [latest] = yield* sql<{ readonly project: string; readonly checkout: string | null }>`
-    SELECT project, checkout FROM collie_runs WHERE task IN ${sql.in(tasks)}
-    ORDER BY admitted DESC, run DESC LIMIT 1
+    SELECT runs.project, runs.checkout FROM collie_tasks tasks
+    JOIN collie_runs runs ON runs.task = tasks.id
+    WHERE tasks.project_installation = ${installation} AND tasks.project_id = ${project}
+    ORDER BY runs.admitted DESC, runs.run DESC LIMIT 1
   `.pipe(Effect.orDie);
   if (latest === undefined) {
     return [];
@@ -91,5 +90,6 @@ export const descriptionSources = Effect.fn("ProjectSources.read")(function* (
     return null;
   }
   const linear = project.linear === undefined ? [] : [yield* linearSource(env, project.linear)];
-  return [...linear, ...(yield* readmeSource(id))];
+  const installation = yield* hostInstallation(env.stateDir);
+  return [...linear, ...(installation === null ? [] : yield* readmeSource(installation, id))];
 });
