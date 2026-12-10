@@ -204,6 +204,25 @@ export const hostRunRecords: (stateDir: () => string) => RunRecordsApi = (stateD
         Stream.runDrain,
       ),
     runTold: moved,
+    latestVerifications: (run) =>
+      at((records) => records.latestVerifications?.(run) ?? Effect.succeed([])),
+    stepState: (run) => at((records) => records.stepState?.(run) ?? Effect.succeed(null)),
+    cardLatest: (run) => at((records) => records.cardLatest?.(run) ?? Effect.succeed(null)),
+    recoveryState: (run) => at((records) => records.recoveryState?.(run) ?? Effect.succeed(null)),
+    familyMrsOf: (run) => at((records) => records.familyMrsOf?.(run) ?? Effect.succeed([])),
+    usageEvents: (run) => at((records) => records.usageEvents?.(run) ?? Effect.succeed([])),
+    usageTotals: (run) => at((records) => records.usageTotals?.(run) ?? Effect.succeed([])),
+    recordUsageEntries: (run, entries, healAgent) =>
+      at((records) => records.recordUsageEntries?.(run, entries, healAgent) ?? Effect.void),
+    pruneUsageEvents: (runs) =>
+      at((records) => records.pruneUsageEvents?.(runs) ?? Effect.succeed(0)),
+    usageEventsPrunable: (runs, limit) =>
+      at((records) => records.usageEventsPrunable?.(runs, limit) ?? Effect.succeed([])),
+    clusterPrunable: (runs, limit) =>
+      at((records) => records.clusterPrunable?.(runs, limit) ?? Effect.succeed([])),
+    pruneClusterExecution: (execution) =>
+      at((records) => records.pruneClusterExecution?.(execution) ?? Effect.succeed(0)),
+    reclaimSpace: (pages) => at((records) => records.reclaimSpace?.(pages) ?? Effect.void),
   };
 };
 
