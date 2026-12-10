@@ -9,15 +9,48 @@ use collie_desktop_terminal::pane::Pane;
 use collie_desktop_terminal::view::Tab;
 use std::ops::{Deref, DerefMut};
 
-/// Where a pane of the record is drawn: the Terminal tab's shown tab, beside it in a split, or
-/// in a Flow Step's Terminal part.
+/// Where a pane is drawn: the Terminal tab's shown tab, beside it in a split, in a Flow Step's
+/// Terminal part, or in the `n`th pop-out window.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Side {
     #[default]
     Shown,
     Beside,
     Step,
+    Popped(usize),
 }
+
+/// How many panes are popped out at once: a shared window's view is a plain fn, so each slot
+/// has a view of its own.
+pub const POP_OUTS: usize = 4;
+
+/// What a popped-out pane's frame names, kept from the record it left, which may close.
+pub struct Out {
+    pub label: String,
+    pub installation: String,
+    pub machine: String,
+    pub runs: Option<String>,
+    pub menu: bool,
+}
+
+/// What the app asks of a pop-out window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Window {
+    Open,
+    Focus,
+    Close,
+}
+
+/// Opens the `n`th pop-out window under a title, or focuses or closes it.
+pub type PopWindow = Box<dyn Fn(usize, Window, &str)>;
+
+/// Each pop-out window's view, by slot.
+pub const VIEWS: [fn(&App, &mut rune::Cx<App>) -> rune::El; POP_OUTS] = [
+    crate::record::view::popped::<0>,
+    crate::record::view::popped::<1>,
+    crate::record::view::popped::<2>,
+    crate::record::view::popped::<3>,
+];
 
 /// A pane attached on the core: its terminal, the `opened` count that is its pane id, the
 /// agent it shows (the one asked for, then the one the core focused) and its Run, and what
@@ -93,6 +126,7 @@ impl App {
             Side::Shown => self.terminal.as_ref(),
             Side::Beside => self.beside.as_ref(),
             Side::Step => self.step.as_ref(),
+            Side::Popped(n) => self.popped.get(n)?.as_ref(),
         }
     }
 
@@ -105,6 +139,7 @@ impl App {
             Side::Shown => &mut self.terminal,
             Side::Beside => &mut self.beside,
             Side::Step => &mut self.step,
+            Side::Popped(n) => &mut self.popped[n],
         }
     }
 
@@ -112,6 +147,7 @@ impl App {
     pub(crate) fn held_mut(&mut self, opened: u64) -> Option<&mut Held> {
         [&mut self.terminal, &mut self.beside, &mut self.step]
             .into_iter()
+            .chain(self.popped.iter_mut())
             .flatten()
             .find(|held| held.id == opened)
     }
@@ -134,4 +170,49 @@ impl App {
             Heard::Closed => held.tab.closed(),
         }
     }
+}
+
+/// The `N`th pop-out window's own keys, which Rune offers first while nothing has focus: they
+/// go to its pane, as the main window's go to the record's.
+fn popped_key<const N: usize>(app: &mut App, key: &rune::KeyEvent, tx: &mut rune::Tx) -> bool {
+    use collie_desktop_terminal::view::Keyed;
+    let Some(held) = app.popped[N].as_mut().filter(|_| key.key != rune::Key::Tab) else {
+        return false;
+    };
+    match held.tab.key(key) {
+        Keyed::Passed => false,
+        Keyed::Taken => true,
+        Keyed::Copy(text) => {
+            tx.copy(text);
+            true
+        }
+        Keyed::Paste => {
+            tx.request_paste();
+            true
+        }
+    }
+}
+
+fn popped_closed<const N: usize>(app: &mut App, _: &mut rune::Tx) {
+    app.pop_closed(N);
+}
+
+/// The `n`th pop-out window over the app's own state; closing it gives its pane back.
+pub fn window(n: usize, title: &str) -> rune::SharedWindowSpec<App> {
+    const KEYS: [fn(&mut App, &rune::KeyEvent, &mut rune::Tx) -> bool; POP_OUTS] = [
+        popped_key::<0>,
+        popped_key::<1>,
+        popped_key::<2>,
+        popped_key::<3>,
+    ];
+    const CLOSED: [fn(&mut App, &mut rune::Tx); POP_OUTS] = [
+        popped_closed::<0>,
+        popped_closed::<1>,
+        popped_closed::<2>,
+        popped_closed::<3>,
+    ];
+    rune::SharedWindowSpec::new(format!("pane-{n}"), title, (960.0, 640.0), VIEWS[n])
+        .min_size((560.0, 320.0))
+        .on_key(KEYS[n])
+        .on_close(CLOSED[n])
 }

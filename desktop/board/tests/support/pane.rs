@@ -33,7 +33,7 @@ pub struct PaneLog {
 pub type Panes = Arc<Mutex<PaneLog>>;
 
 /// A core whose `terminal` stream opens the pane and draws `BRACKETED`, and which keeps the
-/// text of every `terminalSend` input.
+/// text of every `terminalSend` input and echoes it on that pane, as a shell does.
 pub fn pane_core() -> (Client, Typed) {
     let (client, typed, _) = pane_core_released();
     (client, typed)
@@ -92,6 +92,13 @@ pub fn pane_core_logged() -> (Client, Typed, Released, Panes) {
                             .unwrap()
                             .typed
                             .push((pane.to_string(), text.clone()));
+                        if let Some((stream, _)) = streams.iter().find(|(_, p)| *p == pane) {
+                            use base64::Engine;
+                            let bytes = base64::engine::general_purpose::STANDARD.encode(&text);
+                            let echo = json!({"_tag": "Chunk", "requestId": serde_json::from_str::<Value>(stream).unwrap(),
+                                "values": [{"_tag": "Frame", "bytes": bytes}]});
+                            writeln!(out, "{echo}").unwrap();
+                        }
                         types.lock().unwrap().push(text);
                     }
                     let exit = json!({"_tag": "Exit", "requestId": frame["id"],

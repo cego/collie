@@ -8,6 +8,9 @@
 //!
 //! `TAB=flow` draws it inline instead, in the working Build Step's Terminal part on Flow, the
 //! record read from a fake core.
+//!
+//! `POPPED=1` pops the builder's pane out and goes back to the board; `--window pane-0` snaps
+//! its window.
 
 use collie_desktop_board::calls::testing::Harness;
 use collie_desktop_board::shell::panes::Side;
@@ -47,6 +50,10 @@ fn init() -> App {
         harness.settle(&mut app);
         if std::env::var("SPLIT").is_ok() {
             app.toggle_split();
+        }
+        if std::env::var("POPPED").is_ok() {
+            app.pop_out(Side::Shown);
+            app.back();
         }
     }
     app
@@ -114,7 +121,7 @@ fn poll(app: &mut App, t: f64, _: &mut rune::Tx) -> bool {
     if t <= 0.2 {
         return false;
     }
-    [Side::Shown, Side::Beside, Side::Step]
+    [Side::Shown, Side::Beside, Side::Step, Side::Popped(0)]
         .into_iter()
         .filter(|side| app.pane_mut(*side).is_some_and(|held| replay(held)))
         .count()
@@ -152,11 +159,17 @@ fn replay(tab: &mut Tab) -> bool {
 }
 
 fn main() {
-    rune::App::new(AppSpec {
+    let mut app = rune::App::new(AppSpec {
         fonts: rune_theme_opencode::FONTS,
         families: rune_theme_opencode::FAMILIES,
         poll: Some(poll),
         ..AppSpec::new("Collie", (1280.0, 860.0), init, view)
-    })
-    .run();
+    });
+    if std::env::var("POPPED").is_ok() {
+        app.shared_window(collie_desktop_board::shell::panes::window(
+            0,
+            "builder · Build box",
+        ));
+    }
+    app.run();
 }

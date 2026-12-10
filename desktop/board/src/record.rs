@@ -10,12 +10,12 @@ mod overview;
 pub mod reports;
 pub mod review;
 pub mod tabs;
-mod view;
+pub(crate) mod view;
 pub mod when;
 
 use crate::calls::{CallError, Stop};
 use crate::flow::inspector::{self, PartTab, StepLog};
-use crate::shell::panes::{Held, Side};
+use crate::shell::panes::{Held, Out, POP_OUTS, Side, Window};
 use crate::{App, flow};
 use act::Notice;
 use base64::Engine;
@@ -780,21 +780,29 @@ impl App {
     /// Whether the open record's Machine is reached; one the board does not list is taken as
     /// reached, so the host says why where it is not.
     pub fn record_live(&self) -> bool {
-        let Some(record) = &self.record.open else {
-            return false;
-        };
+        self.record
+            .open
+            .as_ref()
+            .is_some_and(|record| self.installation_live(&record.installation))
+    }
+
+    /// Whether `installation`'s Machine is reached; one the board does not list is taken as reached.
+    pub fn installation_live(&self, installation: &str) -> bool {
         self.machines
             .iter()
-            .find(|m| m.machine.installation == record.installation)
+            .find(|m| m.machine.installation == installation)
             .is_none_or(|m| self.is_live(m))
     }
 
     /// When the open record's Machine was last seen, while it is out of reach.
     pub fn record_seen(&self) -> Option<f64> {
-        let record = self.record.open.as_ref()?;
+        self.installation_seen(&self.record.open.as_ref()?.installation)
+    }
+
+    pub fn installation_seen(&self, installation: &str) -> Option<f64> {
         self.machines
             .iter()
-            .find(|m| m.machine.installation == record.installation)?
+            .find(|m| m.machine.installation == installation)?
             .as_of
     }
 
@@ -1088,7 +1096,7 @@ impl App {
     pub fn reconnect_side(&mut self, side: Side) {
         match side {
             Side::Shown => self.reconnect(),
-            Side::Beside | Side::Step => self.attach(side),
+            Side::Beside | Side::Step | Side::Popped(_) => self.attach(side),
         }
     }
 
@@ -1103,6 +1111,9 @@ impl App {
     /// Asks for the agent's own Run's pane, as `askedFor` does: an agent of a Run under the
     /// card's is found only under its own. Only while a pane is shown, so none is attached unseen.
     fn attach(&mut self, side: Side) {
+        if let Side::Popped(n) = side {
+            return self.attach_popped(n);
+        }
         if !self.pane_shown() || self.go_to.is_none() {
             return;
         }
@@ -1120,10 +1131,18 @@ impl App {
                 Some(agent) => Some(agent),
                 None => return,
             },
+            Side::Popped(_) => return,
         };
         let asked = self
             .task_of_record()
             .and_then(|task| agents::asked_for(&task.agents, &record.run, picked));
+        // WARNING: a pane is drawn in one place at a time; one popped out stays in its window.
+        if asked
+            .as_ref()
+            .is_some_and(|tab| self.popped_at(&record.installation, &tab.name).is_some())
+        {
+            return;
+        }
         let (cols, rows) = self
             .pane(side)
             .map(|held| held.size())
@@ -1253,7 +1272,7 @@ impl App {
         let other = match side {
             Side::Shown => Side::Beside,
             Side::Beside => Side::Shown,
-            Side::Step => return,
+            Side::Step | Side::Popped(_) => return,
         };
         if let Some(record) = &mut self.record.open {
             record.focus = side;
@@ -1266,6 +1285,14 @@ impl App {
     /// Switches the focused pane to another of the Task's agents; an agent already drawn is
     /// focused where it is, keeping its pane.
     pub fn pick_agent(&mut self, agent: String) {
+        let popped = self
+            .record
+            .open
+            .as_ref()
+            .and_then(|record| self.popped_at(&record.installation, &agent));
+        if let Some(n) = popped {
+            return self.show_pop_out(n);
+        }
         let drawn = [Side::Shown, Side::Beside].into_iter().find(|side| {
             self.pane(*side)
                 .is_some_and(|h| h.agent.as_deref() == Some(&agent))
@@ -1279,13 +1306,17 @@ impl App {
         };
         match side {
             Side::Beside => record.split = Some(agent),
-            Side::Shown | Side::Step => record.picked = Some(agent),
+            Side::Shown | Side::Step | Side::Popped(_) => record.picked = Some(agent),
         }
         self.attach(side);
     }
 
     pub fn toggle_pane_menu(&mut self, side: Side) {
-        if let Some(record) = &mut self.record.open {
+        if let Side::Popped(n) = side {
+            if let Some(out) = &mut self.pop_outs[n] {
+                out.menu = !out.menu;
+            }
+        } else if let Some(record) = &mut self.record.open {
             record.pane_menu = (record.pane_menu != Some(side)).then_some(side);
         }
     }
@@ -1294,6 +1325,155 @@ impl App {
         if let Some(record) = &mut self.record.open {
             record.pane_menu = None;
         }
+        for out in self.pop_outs.iter_mut().flatten() {
+            out.menu = false;
+        }
+    }
+
+    /// The pop-out window drawing `agent` of `installation`, if one does.
+    pub fn popped_at(&self, installation: &str, agent: &str) -> Option<usize> {
+        (0..POP_OUTS).find(|n| {
+            self.pop_outs[*n]
+                .as_ref()
+                .is_some_and(|out| out.installation == installation)
+                && self.popped[*n]
+                    .as_ref()
+                    .is_some_and(|held| held.agent.as_deref() == Some(agent))
+        })
+    }
+
+    /// The pop-out window drawing the agent `side` of `record` would show while it draws none.
+    pub(crate) fn popped_agent(&self, record: &Record, side: Side) -> Option<usize> {
+        let picked = match side {
+            Side::Shown => record.picked.as_deref(),
+            Side::Beside => record.split.as_deref(),
+            Side::Step | Side::Popped(_) => None,
+        };
+        self.pane(side)
+            .is_none()
+            .then(|| self.popped_at(&record.installation, picked?))
+            .flatten()
+    }
+
+    /// What ran the agent of the pane on `side`, as its Run's record says: "harness · model".
+    pub(crate) fn runs_of(&self, side: Side) -> Option<String> {
+        let record = self.record.open.as_ref()?;
+        let held = self.pane(side);
+        let name = held.and_then(|held| held.agent.as_deref());
+        let launches = match held.and_then(|held| held.run.as_deref()) {
+            Some(run) if run != record.run => record.launches.get(run).cloned(),
+            _ => record.detail().and_then(|d| d.agents.clone().flatten()),
+        };
+        let ran = launches?
+            .into_iter()
+            .rev()
+            .find(|a| Some(a.agent.as_str()) == name)?;
+        Some(format!(
+            "{} · {}",
+            ran.harness,
+            ran.model.as_deref().unwrap_or("default")
+        ))
+    }
+
+    /// Moves the pane on `side` into a window of its own, still attached, keeping what its
+    /// frame names; the record draws the next of the Task's agents in its place, or says where
+    /// it went.
+    pub fn pop_out(&mut self, side: Side) {
+        let Some(n) = self.popped.iter().position(Option::is_none) else {
+            return self.warn(format!(
+                "Desktop holds {POP_OUTS} pop-out windows at once: close one to pop out another"
+            ));
+        };
+        let (Some(record), Some(held)) = (&self.record.open, self.pane(side)) else {
+            return;
+        };
+        let agent = held.agent.clone();
+        let label = self
+            .task_of_record()
+            .map(|task| agents::agent_tabs(&task.agents, None))
+            .unwrap_or_default()
+            .into_iter()
+            .find(|tab| Some(&tab.name) == agent.as_ref())
+            .map_or_else(|| "Agent".to_string(), |tab| tab.label);
+        let out = Out {
+            label: label.clone(),
+            installation: record.installation.clone(),
+            machine: record.machine.clone(),
+            runs: self.runs_of(side),
+            menu: false,
+        };
+        let title = format!("{label} · {}", record.machine);
+        self.popped[n] = self.slot(side).take();
+        self.pop_outs[n] = Some(out);
+        let next = self.next_agent();
+        if let Some(record) = &mut self.record.open {
+            record.pane_menu = None;
+            record.focus = Side::Shown;
+            if record.split.take().is_some() {
+                if side == Side::Shown {
+                    self.terminal = self.beside.take();
+                    record.picked = self.terminal.as_ref().and_then(|held| held.agent.clone());
+                }
+            } else if side == Side::Shown {
+                record.picked = next.or(agent);
+            }
+        }
+        if let Some(window) = &self.pop_window {
+            window(n, Window::Open, &title);
+        }
+        self.sync_pane();
+    }
+
+    /// Brings the `n`th pop-out window forward.
+    pub fn show_pop_out(&mut self, n: usize) {
+        if let Some(window) = &self.pop_window {
+            window(n, Window::Focus, "");
+        }
+    }
+
+    /// The `n`th pop-out window was closed: its pane is given back, and a record that was
+    /// waiting on it draws it again.
+    pub fn pop_closed(&mut self, n: usize) {
+        self.give_back(Side::Popped(n));
+        self.pop_outs[n] = None;
+        self.sync_pane();
+    }
+
+    /// Opens the `n`th pop-out's pane again on the agent it showed, as Reconnect asks.
+    fn attach_popped(&mut self, n: usize) {
+        let (Some(out), Some(go_to)) = (&self.pop_outs[n], &self.go_to) else {
+            return;
+        };
+        let held = self.popped[n].as_ref();
+        let (agent, run) = (
+            held.and_then(|held| held.agent.clone()),
+            held.and_then(|held| held.run.clone()),
+        );
+        let (cols, rows) = held
+            .map(|held| held.size())
+            .map_or(OPEN_AT, |(cols, rows)| (cols.into(), rows.into()));
+        let opened = self.opened + 1;
+        let payload = TerminalPayload {
+            installation: out.installation.clone(),
+            pane: opened.to_string(),
+            run_id: run.clone(),
+            agent: agent.clone(),
+            terminal: None,
+            cols,
+            rows,
+        };
+        let tab = go_to(payload, out.machine.clone(), opened);
+        if let Some(old) = self.popped[n].take() {
+            old.tab.leave();
+        }
+        self.opened = opened;
+        self.popped[n] = Some(Held {
+            id: opened,
+            agent,
+            run,
+            said: None,
+            tab,
+        });
     }
 
     /// Splits the Terminal tab, drawing the next of the Task's agents beside the one shown; or
@@ -1331,6 +1511,7 @@ impl App {
             .terminal
             .as_ref()
             .and_then(|held| held.agent.as_deref());
+        let installation = &self.record.open.as_ref()?.installation;
         let tabs = agents::agent_tabs(&self.task_of_record()?.agents, None);
         let at = tabs.iter().position(|tab| Some(tab.name.as_str()) == shown);
         let after = at.map_or(0, |at| at + 1);
@@ -1338,7 +1519,10 @@ impl App {
             .cycle()
             .skip(after)
             .take(tabs.len())
-            .find(|tab| Some(tab.name.as_str()) != shown)
+            .find(|tab| {
+                Some(tab.name.as_str()) != shown
+                    && self.popped_at(installation, &tab.name).is_none()
+            })
             .map(|tab| tab.name.clone())
     }
 

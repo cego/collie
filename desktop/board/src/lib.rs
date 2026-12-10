@@ -39,6 +39,10 @@ pub struct App {
     pub beside: Option<shell::panes::Held>,
     /// A working Flow Step's pane, drawn in its Terminal part.
     pub step: Option<shell::panes::Held>,
+    /// The panes popped out into windows of their own, with what each frame names.
+    pub popped: [Option<shell::panes::Held>; shell::panes::POP_OUTS],
+    pub pop_outs: [Option<shell::panes::Out>; shell::panes::POP_OUTS],
+    pub pop_window: Option<shell::panes::PopWindow>,
     /// Counts the terminals opened, so a closed one's late frames are dropped.
     pub opened: u64,
     /// Counts Open report presses, so only the latest one's read opens its report.

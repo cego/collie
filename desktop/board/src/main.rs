@@ -34,6 +34,7 @@ fn go_to_panes(handle: &AppHandle<App>, client: &Client) {
             ticks.update_if(|board, _| {
                 for held in [&mut board.terminal, &mut board.beside, &mut board.step]
                     .into_iter()
+                    .chain(board.popped.iter_mut())
                     .flatten()
                 {
                     held.tick();
@@ -46,6 +47,33 @@ fn go_to_panes(handle: &AppHandle<App>, client: &Client) {
                 collie_desktop_chat::chat::tick(board, epoch_ms()) || expired || released || aged
             });
         }
+    });
+}
+
+/// Opens each popped-out pane's window over the app's own state, and focuses or closes it.
+fn pop_outs(handle: &AppHandle<App>) {
+    let windows = handle.clone();
+    let open: std::cell::RefCell<[Option<rune::WindowHandle>; panes::POP_OUTS]> =
+        Default::default();
+    handle.update(move |board, _| {
+        board.pop_window = Some(Box::new(move |n, asked, title| {
+            let mut open = open.borrow_mut();
+            match asked {
+                panes::Window::Open => {
+                    open[n] = Some(windows.open_shared_window(panes::window(n, title)))
+                }
+                panes::Window::Focus => {
+                    if let Some(window) = &open[n] {
+                        window.focus();
+                    }
+                }
+                panes::Window::Close => {
+                    if let Some(window) = open[n].take() {
+                        window.close();
+                    }
+                }
+            }
+        }))
     });
 }
 
@@ -423,6 +451,7 @@ fn main() {
         }
     }));
     go_to_panes(&handle, &client);
+    pop_outs(&handle);
     chat(&handle);
     chat_window(&mut app, &handle, &client);
     files_in(&handle);

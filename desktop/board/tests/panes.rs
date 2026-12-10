@@ -6,7 +6,7 @@ mod support;
 
 use collie_desktop_board::calls::Post;
 use collie_desktop_board::calls::testing::Harness;
-use collie_desktop_board::shell::panes::{self, Side};
+use collie_desktop_board::shell::panes::{self, Side, Window};
 use collie_desktop_board::{App, view};
 use collie_desktop_protocol::client::Client;
 use collie_desktop_terminal::view::Link;
@@ -376,4 +376,192 @@ fn a_split_draws_and_attaches_two_panes_keys_reach_the_clicked_one_and_closing_k
         std::thread::sleep(Duration::from_millis(5));
     }
     assert_eq!(log.lock().unwrap().released, [shown]);
+}
+
+/// What the app asked of its pop-out windows, slot by slot.
+type Asked = Arc<Mutex<Vec<(usize, Window)>>>;
+
+fn windows(app: &mut App) -> Asked {
+    let asked = Asked::default();
+    let into = asked.clone();
+    app.pop_window = Some(Box::new(move |n, window, _: &str| {
+        into.lock().unwrap().push((n, window))
+    }));
+    asked
+}
+
+/// The `n`th pop-out window over the app's own state, which it is handed for each turn and
+/// gives back, as Rune's shared windows share one state.
+struct PopOut(Runtime<App>);
+
+impl PopOut {
+    fn new(n: usize) -> PopOut {
+        PopOut(Runtime::new(
+            App::default(),
+            panes::VIEWS[n],
+            (900.0, 600.0),
+            Env {
+                system_dark: true,
+                scale: 1.0,
+            },
+        ))
+    }
+
+    fn turn(&mut self, main: &mut Runtime<App>, at: f64, act: impl FnOnce(&mut Runtime<App>)) {
+        std::mem::swap(&mut self.0.state, &mut main.state);
+        self.0.invalidate();
+        self.0.frame_at(at);
+        act(&mut self.0);
+        self.0.invalidate();
+        self.0.frame_at(at + 100.0);
+        std::mem::swap(&mut self.0.state, &mut main.state);
+    }
+
+    fn label(&self, key: &str) -> String {
+        let path = path_of(&self.0, key).unwrap_or_else(|| panic!("no {key} in the window"));
+        self.0
+            .elements()
+            .into_iter()
+            .find(|e| e.path == path)
+            .and_then(|e| e.label)
+            .unwrap_or_default()
+    }
+}
+
+/// The Task's record with its planner's pane popped out into the first window, drawn there.
+fn popped_planner(harness: &Harness<App>) -> (Runtime<App>, Queued, Panes, Asked, PopOut, String) {
+    let (mut runtime, queued, log) = two_panes(harness);
+    let asked = windows(&mut runtime.state);
+    let planner = pane_id(&runtime.state, Side::Shown);
+    let mut at = 2.0;
+    tap(&mut runtime, "pane-shown/pane-pop-out", &mut at);
+    assert_eq!(*asked.lock().unwrap(), [(0, Window::Open)]);
+    let mut window = PopOut::new(0);
+    window.turn(&mut runtime, at, |_| {});
+    (runtime, queued, log, asked, window, planner)
+}
+
+#[test]
+fn a_popped_out_pane_draws_in_its_own_window_and_stays_attached_on_the_board() {
+    let harness = Harness::new();
+    let (mut runtime, queued, log, _, mut window, planner) = popped_planner(&harness);
+    assert!(
+        path_of(&window.0, "pane-popped-0/terminal-grid").is_some(),
+        "the window drew no pane"
+    );
+    assert_eq!(
+        window.label("pane-popped-0/pane-status"),
+        "Status: Waiting on you"
+    );
+    assert_eq!(pane_id(&runtime.state, Side::Popped(0)), planner);
+    drawn_until(&mut runtime, &queued, |app| live(app, Side::Shown));
+    assert_eq!(
+        runtime.state.pane(Side::Shown).unwrap().agent.as_deref(),
+        Some(BUILDER),
+        "the record still draws the popped-out pane"
+    );
+    let builder = pane_id(&runtime.state, Side::Shown);
+    assert_eq!(
+        log.lock().unwrap().asked,
+        [
+            (planner.clone(), Some(PLANNER.to_string())),
+            (builder.clone(), Some(BUILDER.to_string()))
+        ]
+    );
+
+    runtime.state.back();
+    runtime.invalidate();
+    runtime.frame(3.0);
+    assert!(
+        runtime.state.record.open.is_none(),
+        "the record stayed open"
+    );
+    let mut at = 10.0;
+    window.turn(&mut runtime, at, |pop| {
+        let (x, y) = pop
+            .find(&path_of(pop, "pane-popped-0/terminal-grid").unwrap())
+            .unwrap();
+        pop.pointer_down(x, y);
+        pop.frame_at(at + 20.0);
+        pop.pointer_up(x, y);
+        pop.frame_at(at + 40.0);
+        pop.key(rune::KeyEvent {
+            key: rune::Key::Text("x".into()),
+            mods: rune::Mods::default(),
+        });
+    });
+    let by = Instant::now() + Duration::from_secs(5);
+    while !said(&window.0, "$ x") {
+        assert!(
+            Instant::now() < by,
+            "the window never drew what its pane said"
+        );
+        let changes = std::mem::take(&mut *queued.lock().unwrap());
+        changes
+            .into_iter()
+            .for_each(|change| change(&mut runtime.state));
+        at += 200.0;
+        window.turn(&mut runtime, at, |_| {});
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let log = log.lock().unwrap();
+    assert_eq!(log.typed, [(planner, "x".to_string())]);
+    assert_eq!(
+        log.released,
+        [builder],
+        "the popped-out pane was given back"
+    );
+}
+
+#[test]
+fn closing_the_pop_out_window_gives_its_pane_back_and_its_tab_draws_it_again() {
+    let harness = Harness::new();
+    let (mut runtime, queued, log, _, _, planner) = popped_planner(&harness);
+    drawn_until(&mut runtime, &queued, |app| live(app, Side::Shown));
+    runtime.state.pop_closed(0);
+    let by = Instant::now() + Duration::from_secs(5);
+    while !log.lock().unwrap().released.contains(&planner) {
+        assert!(
+            Instant::now() < by,
+            "the closed window's pane was not given back"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(runtime.state.pane(Side::Popped(0)).is_none());
+    let mut at = 20.0;
+    tap(&mut runtime, &format!("agent-{PLANNER}"), &mut at);
+    drawn_until(&mut runtime, &queued, |app| {
+        live(app, Side::Shown) && app.pane(Side::Shown).unwrap().agent.as_deref() == Some(PLANNER)
+    });
+    let again = pane_id(&runtime.state, Side::Shown);
+    assert_ne!(again, planner);
+    assert!(path_of(&runtime, "pane-shown/terminal-grid").is_some());
+    assert_eq!(
+        log.lock().unwrap().asked.last(),
+        Some(&(again, Some(PLANNER.to_string())))
+    );
+}
+
+#[test]
+fn choosing_the_tab_of_a_popped_out_pane_focuses_its_window_and_attaches_nothing_more() {
+    let harness = Harness::new();
+    let (mut runtime, queued, log, asked, _, _) = popped_planner(&harness);
+    drawn_until(&mut runtime, &queued, |app| live(app, Side::Shown));
+    let attached = log.lock().unwrap().asked.len();
+    let mut at = 20.0;
+    tap(&mut runtime, &format!("agent-{PLANNER}"), &mut at);
+    assert_eq!(
+        *asked.lock().unwrap(),
+        [(0, Window::Open), (0, Window::Focus)]
+    );
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(
+        log.lock().unwrap().asked.len(),
+        attached,
+        "a second pane was attached"
+    );
+    assert_eq!(
+        runtime.state.pane(Side::Shown).unwrap().agent.as_deref(),
+        Some(BUILDER)
+    );
 }
