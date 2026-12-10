@@ -3437,7 +3437,6 @@ fn pane_grid(held: Option<&Held>, side: Side, link: &Link, k: &Kit) -> Vec<El> {
         Side::Popped(n) => POPPED_TABS[n],
     };
     let grid = held.map(|held| {
-        // The pane sits on the record's own surface: what a program leaves default is the app's.
         held.set_surface(rgb_of(k.c.text_base), rgb_of(k.c.bg_base));
         terminal(&held.tab, lens)
     });
@@ -3455,8 +3454,6 @@ fn agent_status(state: &str) -> (GlyphState, &'static str) {
 
 /// A record narrower than this, padding included, gives the pane's place a line under its bar.
 const NARROW_RECORD: f32 = 400.0;
-/// A record narrower than this stacks a split's panes one over the other and puts the strip
-/// over the panes, out of the header.
 const NARROW_SPLIT: f32 = 760.0;
 
 fn icon_action(icon: &'static rune::Icon, label: &str) -> IconButton {
@@ -3483,7 +3480,6 @@ struct Framed {
     pops: bool,
 }
 
-/// A record's pane: how its tab stands, and what the record says ran it.
 fn framed_in(app: &App, record: &Record, side: Side, tabs: &[super::agents::AgentTab]) -> Framed {
     let name = app.pane(side).and_then(|held| held.agent.as_deref());
     let tab = tabs.iter().find(|tab| Some(tab.name.as_str()) == name);
@@ -3530,8 +3526,6 @@ fn framed_out(app: &App, n: usize, out: &crate::shell::panes::Out) -> Framed {
     }
 }
 
-/// A pane's frame: a header of whose it is, how it stands, what runs it and where, with its
-/// actions; why it ended; then its grid.
 fn pane_frame(app: &App, side: Side, framed: Framed, lead: El, k: &Kit, layer: &mut Vec<El>) -> El {
     let held = app.pane(side);
     let (glyph, status) = agent_status(&framed.state);

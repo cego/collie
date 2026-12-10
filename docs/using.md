@@ -1597,14 +1597,15 @@ Picking another releases the shown terminal and attaches to the chosen agent; a 
 drawn keeps the status the board serves. Each terminal has a one-line header: the agent's
 role, Working, Waiting on you or Idle, its harness and model ("default" when the harness's
 own), its Machine, **Split**, **Pop out** and a menu with **Reconnect**. **Split** draws the
-next agent's terminal beside the shown one, both live. Keys and dropped files go to the
-terminal last clicked, and closing the split keeps that one. Each terminal ends on its
+next agent's terminal beside the shown one, both live. Keys go to the terminal last clicked,
+and closing the split keeps that one; a dropped file goes to the terminal it is dropped on. Each terminal ends on its
 own, with its reason and **Reconnect**, while the other keeps drawing. **Pop out** moves a
 terminal, still live, into a window of its own with the same header. It stays open while you go to
 the board, a Project or another Task, and closing it releases the terminal. The record draws
 the next agent in its place. Choosing a popped-out agent's tab brings its window forward
-instead of opening it twice. Desktop holds up to four pop-out windows at once. Drop files on a
-terminal in the record, not in a pop-out. The tab
+instead of opening it twice. Desktop holds up to sixteen pop-out windows at once. A pop-out
+takes dropped and pasted files, placed on its own Machine, and its header keeps following the
+agent's harness and model after the record closes. The tab
 does not switch by itself when agents start or stop work. **Reconnect** looks up the
 agent the tab showed again, so a recovered agent's new terminal is found, and never moves
 to another agent at work: only picking one does. An agent whose pane ended stays in the

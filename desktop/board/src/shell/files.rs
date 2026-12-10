@@ -92,7 +92,6 @@ impl App {
         }
     }
 
-    /// A paste into the pane drawn on `side`, as `paste_into_pane` takes one.
     pub fn paste_into(&mut self, side: Side, pasted: &ClipboardContent) {
         match files_in(pasted) {
             Some(given) => self.give(side, given),
@@ -112,7 +111,6 @@ impl App {
         }
     }
 
-    /// Ctrl+V's clipboard, read, for the pane drawn on `side`.
     pub fn ctrl_v_into(&mut self, side: Side, key: &KeyEvent, held: &ClipboardContent) {
         match files_in(held) {
             Some(given) => self.give(side, given),

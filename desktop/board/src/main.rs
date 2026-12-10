@@ -50,7 +50,6 @@ fn go_to_panes(handle: &AppHandle<App>, client: &Client) {
     });
 }
 
-/// Opens each popped-out pane's window over the app's own state, and focuses or closes it.
 fn pop_outs(handle: &AppHandle<App>) {
     let windows = handle.clone();
     let open: std::cell::RefCell<[Option<rune::WindowHandle>; panes::POP_OUTS]> =

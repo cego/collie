@@ -24,7 +24,6 @@ pub enum Side {
 /// has a view of its own.
 pub const POP_OUTS: usize = 16;
 
-/// `$f` instantiated for each pop-out slot, in slot order.
 macro_rules! each_pop_out {
     ($f:ident) => {
         [

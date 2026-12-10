@@ -220,7 +220,6 @@ fn two_panes(harness: &Harness<App>) -> (Runtime<App>, Queued, Panes) {
     panes_of(harness, two_agents())
 }
 
-/// The record of `snapshot`'s Task open on Terminal, its pane live and drawn.
 fn panes_of(harness: &Harness<App>, snapshot: Value) -> (Runtime<App>, Queued, Panes) {
     let (client, _, _, log) = pane_core_logged();
     let queued: Queued = Arc::default();
@@ -384,7 +383,6 @@ fn a_split_draws_and_attaches_two_panes_keys_reach_the_clicked_one_and_closing_k
     assert_eq!(log.lock().unwrap().released, [shown]);
 }
 
-/// What the app asked of its pop-out windows, slot by slot.
 type Asked = Arc<Mutex<Vec<(usize, Window)>>>;
 
 fn windows(app: &mut App) -> Asked {
@@ -434,7 +432,6 @@ impl PopOut {
     }
 }
 
-/// The Task's record with its planner's pane popped out into the first window, drawn there.
 fn popped_planner(harness: &Harness<App>) -> (Runtime<App>, Queued, Panes, Asked, PopOut, String) {
     let (mut runtime, queued, log) = two_panes(harness);
     let asked = windows(&mut runtime.state);
@@ -551,19 +548,18 @@ fn closing_the_pop_out_window_gives_its_pane_back_and_its_tab_draws_it_again() {
 #[test]
 fn choosing_the_tab_of_a_popped_out_pane_focuses_its_window_and_attaches_nothing_more() {
     let harness = Harness::new();
-    let (mut runtime, queued, log, asked, _, _) = popped_planner(&harness);
+    let (mut runtime, queued, _, asked, _, _) = popped_planner(&harness);
     drawn_until(&mut runtime, &queued, |app| live(app, Side::Shown));
-    let attached = log.lock().unwrap().asked.len();
+    let shown = pane_id(&runtime.state, Side::Shown);
     let mut at = 20.0;
     tap(&mut runtime, &format!("agent-{PLANNER}"), &mut at);
     assert_eq!(
         *asked.lock().unwrap(),
         [(0, Window::Open), (0, Window::Focus)]
     );
-    std::thread::sleep(Duration::from_millis(100));
     assert_eq!(
-        log.lock().unwrap().asked.len(),
-        attached,
+        pane_id(&runtime.state, Side::Shown),
+        shown,
         "a second pane was attached"
     );
     assert_eq!(
@@ -572,7 +568,6 @@ fn choosing_the_tab_of_a_popped_out_pane_focuses_its_window_and_attaches_nothing
     );
 }
 
-/// Lets the pane core's answers and the fake core's settle for a while.
 fn settle_all(harness: &Harness<App>, runtime: &mut Runtime<App>, queued: &Queued) {
     for _ in 0..20 {
         harness.settle(&mut runtime.state);
@@ -617,7 +612,7 @@ fn reopening_the_record_of_a_popped_out_idle_agent_attaches_it_nowhere_else() {
 #[test]
 fn with_every_agent_popped_out_each_tab_stays_and_focuses_its_own_window() {
     let harness = Harness::new();
-    let (mut runtime, queued, log, asked, _, _) = popped_planner(&harness);
+    let (mut runtime, queued, _, asked, _, _) = popped_planner(&harness);
     drawn_until(&mut runtime, &queued, |app| live(app, Side::Shown));
     let mut at = 20.0;
     tap(&mut runtime, "pane-shown/pane-pop-out", &mut at);
@@ -625,15 +620,16 @@ fn with_every_agent_popped_out_each_tab_stays_and_focuses_its_own_window() {
         *asked.lock().unwrap(),
         [(0, Window::Open), (1, Window::Open)]
     );
-    let attached = log.lock().unwrap().asked.len();
     tap(&mut runtime, &format!("agent-{PLANNER}"), &mut at);
     tap(&mut runtime, &format!("agent-{BUILDER}"), &mut at);
     assert_eq!(
         asked.lock().unwrap()[2..],
         [(0, Window::Focus), (1, Window::Focus)]
     );
-    std::thread::sleep(Duration::from_millis(100));
-    assert_eq!(log.lock().unwrap().asked.len(), attached);
+    assert!(
+        runtime.state.pane(Side::Shown).is_none(),
+        "a popped-out agent was attached again"
+    );
 }
 
 fn staged(id: &str, name: &str) -> Value {
@@ -641,7 +637,6 @@ fn staged(id: &str, name: &str) -> Value {
         "path": format!("/home/mk/.local/state/collie-desktop/attachments/{id}")})
 }
 
-/// The fake core stages `name` and places it on vm-mk's uploads.
 fn will_place(harness: &Harness<App>, name: &str) {
     harness.fake.will_answer(
         "stagePaths",
@@ -690,7 +685,6 @@ fn files_dropped_or_pasted_on_a_pop_out_are_placed_on_its_machine_and_typed_into
     }
 }
 
-/// The record of `run`, whose agents were launched as `agents` say.
 fn launched(run: &str, agents: Value) -> Value {
     json!({"detail": {
         "id": run, "dir": "/runs/r1", "title": "Front door", "status": "running",

@@ -35,11 +35,9 @@ pub struct App {
     pub ended: Option<String>,
     /// The Terminal tab's shown pane.
     pub terminal: Option<shell::panes::Held>,
-    /// The pane drawn beside the shown tab while the Terminal tab is split.
     pub beside: Option<shell::panes::Held>,
     /// A working Flow Step's pane, drawn in its Terminal part.
     pub step: Option<shell::panes::Held>,
-    /// The panes popped out into windows of their own, with what each frame names.
     pub popped: [Option<shell::panes::Held>; shell::panes::POP_OUTS],
     pub pop_outs: [Option<shell::panes::Out>; shell::panes::POP_OUTS],
     pub pop_window: Option<shell::panes::PopWindow>,
