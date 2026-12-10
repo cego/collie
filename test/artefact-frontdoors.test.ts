@@ -175,7 +175,7 @@ test("CLI and agent registration deliver files through the shared host catalogue
         expect(item).toMatchObject({ owner: project, revision: 1 });
         expect(yield* told("collie_artefacts", { project })).toContain(item!.id);
         expect(yield* told("collie_artefacts", { project, id: item!.id, revision: 1 })).toContain(
-          Buffer.from("Refunds settle once.\n").toString("base64"),
+          "Refunds settle once.",
         );
       }),
     ["plain.workflow.ts"],

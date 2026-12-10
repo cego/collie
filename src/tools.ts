@@ -187,7 +187,7 @@ const handlersFor = Effect.fn("Tools.handlers")(function* (
           }
           const door = yield* toolDoor(env);
           if (input.id !== undefined && input.revision !== undefined) {
-            if (input.offset === undefined && input.project === undefined) {
+            if (input.offset === undefined) {
               const asked = linesAsked(input);
               const badPattern = linesError(asked);
               if (badPattern !== null) {
@@ -195,7 +195,7 @@ const handlersFor = Effect.fn("Tools.handlers")(function* (
               }
               const lines = yield* readArtefactLines(
                 env,
-                runId,
+                input,
                 input.id,
                 input.revision,
                 asked,
