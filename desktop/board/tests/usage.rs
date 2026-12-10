@@ -450,3 +450,138 @@ fn the_page_shows_the_reading_the_minutely_ask_brings() {
         "a minute on, the fresh reading"
     );
 }
+
+fn usage_runtime(harness: &Harness<App>) -> rune::Runtime<App> {
+    let mut app = flock_app(harness);
+    app.board.clock = Some(NOW);
+    app.open_page(Page::Usage);
+    runtime(app)
+}
+
+fn meter_label(runtime: &rune::Runtime<App>, key: &str) -> Option<String> {
+    runtime
+        .elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some(key))
+        .and_then(|e| e.label)
+}
+
+fn text_of(runtime: &rune::Runtime<App>, key: &str) -> Option<String> {
+    runtime
+        .elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some(key))
+        .and_then(|e| e.text)
+}
+
+#[test]
+fn a_session_used_faster_than_its_window_passes_reads_ahead_of_pace_and_a_slower_one_under() {
+    let harness = Harness::<App>::new();
+    let mut runtime = usage_runtime(&harness);
+    harness.fake.answer(
+        "usage",
+        Ok(json!([machine(
+            "vm",
+            vec![reading(json!({ "windows": [
+            window(json!({ "usedPercent": 60, "resetsAt": "2026-10-08T12:00:00Z" })),
+            window(json!({ "usedPercent": 10, "resetsAt": "2026-10-08T09:00:00Z" })),
+        ] }))]
+        )])),
+    );
+    settle(&harness, &mut runtime);
+    runtime.frame_at(100.0);
+    assert_eq!(
+        meter_label(&runtime, "window-0:Session").as_deref(),
+        Some("Session: 60%, ahead of pace, 20% of the window has passed")
+    );
+    assert_eq!(
+        meter_label(&runtime, "window-1:Session").as_deref(),
+        Some("Session: 10%, under pace, 80% of the window has passed")
+    );
+    assert_eq!(
+        text_of(&runtime, "pace-0:Session").as_deref(),
+        Some("ahead of pace")
+    );
+    assert_eq!(
+        text_of(&runtime, "pace-1:Session").as_deref(),
+        Some("under pace")
+    );
+}
+
+#[test]
+fn a_window_of_kind_other_reads_no_pace() {
+    let harness = Harness::<App>::new();
+    let mut runtime = usage_runtime(&harness);
+    harness.fake.answer(
+        "usage",
+        Ok(json!([machine(
+            "vm",
+            vec![reading(json!({ "windows": [
+            window(json!({ "kind": "other", "label": "Credits", "usedPercent": 60,
+                "resetsAt": "2026-10-08T12:00:00Z" })),
+        ] }))]
+        )])),
+    );
+    settle(&harness, &mut runtime);
+    runtime.frame_at(100.0);
+    assert_eq!(
+        meter_label(&runtime, "window-0:Credits").as_deref(),
+        Some("Credits: 60%")
+    );
+    assert_eq!(text_of(&runtime, "pace-0:Credits"), None);
+}
+
+const FOLD: &str = "What happens when an allowance runs out";
+
+fn fold_open(runtime: &rune::Runtime<App>) -> Option<bool> {
+    runtime
+        .elements()
+        .into_iter()
+        .find(|e| e.role == "button" && e.label.as_deref() == Some(FOLD))
+        .and_then(|e| e.expanded)
+}
+
+#[test]
+fn the_fallback_fold_opens_by_itself_while_an_agent_is_on_a_fallback() {
+    let harness = Harness::<App>::new();
+    let mut runtime = usage_runtime(&harness);
+    let setting = |value: Value| {
+        json!({ "value": value, "at": "2026-10-08T07:00:00.000Z",
+        "from": "vm", "differed": false })
+    };
+    harness.fake.push(
+        "flockSettings",
+        Ok(json!({ "settings": {
+            "harness": setting(json!("claude")),
+            "model": setting(json!("opus")),
+            "fallbacks": setting(json!("codex, pi")),
+        } })),
+    );
+    harness.fake.answer("usage", Ok(json!([])));
+    let on = |on: &str| {
+        json!([{ "profile": "p-vm", "name": "vm", "problem": null, "fallbacks": [
+            { "run": "run-1", "agent": "build", "on": on, "next": "pi/default" },
+        ] }])
+    };
+    harness.fake.answer("fallbacks", Ok(on("claude/opus high")));
+    settle(&harness, &mut runtime);
+    runtime.frame_at(100.0);
+    assert_eq!(
+        fold_open(&runtime),
+        Some(false),
+        "every agent on its own choice"
+    );
+    assert!(!said(&runtime, "Run agents"));
+    runtime.update(|app, _| app.read_usage());
+    harness.fake.answer("usage", Ok(json!([])));
+    harness.fake.answer("fallbacks", Ok(on("codex/default")));
+    settle(&harness, &mut runtime);
+    runtime.frame_at(200.0);
+    assert_eq!(
+        fold_open(&runtime),
+        Some(true),
+        "build has fallen back to codex"
+    );
+    assert!(said(&runtime, "claude/opus"));
+    assert!(said(&runtime, "build of run-1 is on codex/default"));
+}

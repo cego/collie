@@ -2176,10 +2176,13 @@ export const artefactSeenOn = (
     request,
   );
 
-export const usageOn = ({ profile, name }: KnownMachine, door: Pick<Door, "usage">) =>
-  door.usage().pipe(
-    Effect.map((readings) => ({ profile, name, readings, problem: null })),
-    Effect.mapError(refusal()),
+const answeredOr = <A, Answered, Unanswered>(
+  ask: Effect.Effect<A, ActionFailed>,
+  answered: (value: A) => Answered,
+  unanswered: (problem: string) => Unanswered,
+) =>
+  ask.pipe(
+    Effect.map(answered),
     Effect.timeoutOrElse({
       duration: "15 seconds",
       orElse: () => Effect.fail(new ActionFailed({ reason: "its host did not answer in time" })),
@@ -2196,8 +2199,22 @@ export const usageOn = ({ profile, name }: KnownMachine, door: Pick<Door, "usage
             pipe_(String(defect.success), Str.startsWith("Unknown request tag"))
           ? UPGRADE_SAID
           : Str.split(Cause.pretty(cause), "\n")[0];
-      return Effect.succeed({ profile, name, readings: [], problem });
+      return Effect.succeed(unanswered(problem ?? ""));
     }),
+  );
+
+export const usageOn = ({ profile, name }: KnownMachine, door: Pick<Door, "usage">) =>
+  answeredOr(
+    door.usage().pipe(Effect.mapError(refusal())),
+    (readings) => ({ profile, name, readings, problem: null }),
+    (problem) => ({ profile, name, readings: [], problem }),
+  );
+
+export const fallbacksOn = ({ profile, name }: KnownMachine, door: Pick<Door, "fallbacks">) =>
+  answeredOr(
+    door.fallbacks().pipe(Effect.mapError(refusal())),
+    (fallbacks) => ({ profile, name, fallbacks, problem: null }),
+    (problem) => ({ profile, name, fallbacks: [], problem }),
   );
 
 export const cataloguesOn = (

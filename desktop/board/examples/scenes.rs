@@ -94,6 +94,64 @@ fn step(app: &mut App) {
     app.nav.chat.set_open(true);
 }
 
+fn usage(app: &mut App) {
+    board(app);
+    let harness = Harness::<App>::new();
+    app.core = Some(harness.core.clone());
+    app.board.clock = Some(1_791_446_400_000.0);
+    app.nav.usage_asked = app.board.clock;
+    app.open_page(collie_desktop_board::shell::Page::Usage);
+    let window = |kind: &str, label: &str, used: u32, resets: &str| {
+        json!({"kind": kind, "label": label, "model": null, "usedPercent": used,
+            "resetsAt": resets, "reached": false})
+    };
+    let reading = |subscription: &str, plan: &str, source: &str, windows: Vec<Value>| {
+        json!({"subscription": subscription, "account": format!("{subscription}:acct"),
+            "accountLabel": "mk@example.com", "plan": plan, "windows": windows,
+            "at": "2026-10-08T07:57:00Z", "source": source, "problem": null})
+    };
+    let claude = reading(
+        "claude",
+        "max",
+        "claude-usage",
+        vec![
+            window("session", "Session", 60, "2026-10-08T12:00:00Z"),
+            window("weekly", "Weekly", 31, "2026-10-12T08:00:00Z"),
+            window("weekly-model", "Weekly Opus", 88, "2026-10-09T08:00:00Z"),
+        ],
+    );
+    let chatgpt = reading(
+        "chatgpt",
+        "team",
+        "codex-app-server",
+        vec![
+            window("session", "Session", 10, "2026-10-08T09:00:00Z"),
+            window("weekly", "Weekly", 2, "2026-10-14T08:00:00Z"),
+        ],
+    );
+    harness.fake.answer(
+        "usage",
+        Ok(json!([
+            {"profile": "local", "name": "Local", "readings": [claude, chatgpt], "problem": null},
+            {"profile": "build", "name": "Build box", "readings": [claude], "problem": null},
+        ])),
+    );
+    let setting = |value: Value| {
+        json!({"value": value, "at": "2026-10-08T07:00:00.000Z",
+        "from": "Local", "differed": false})
+    };
+    harness.fake.push(
+        "flockSettings",
+        Ok(json!({"settings": {
+            "harness": setting(json!("claude")), "model": setting(json!("opus")),
+            "fallbacks": setting(json!("codex/gpt-6.2, claude")),
+        }})),
+    );
+    harness.fake.answer("fallbacks", Ok(json!([{"profile": "local", "name": "Local", "problem": null,
+        "fallbacks": [{"run": "r1", "agent": "builder", "on": "codex/gpt-6.2", "next": "claude/default"}]}])));
+    harness.settle(app);
+}
+
 type Scene = (&'static str, fn(&mut App));
 
 const SCENES: &[Scene] = &[
@@ -101,6 +159,7 @@ const SCENES: &[Scene] = &[
     ("record", record),
     ("asking", asking),
     ("step", step),
+    ("usage", usage),
 ];
 
 fn main() {

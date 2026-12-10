@@ -112,6 +112,7 @@ import {
   offersOn,
   cardDetailOn,
   usageOn,
+  fallbacksOn,
   cataloguesOn,
   machineOwnOn,
   schedulesOn,
@@ -1485,6 +1486,10 @@ const main = Effect.gen(function* () {
     runDetail: ({ installation, runId }) => records.open(installation, runId),
     usage: () =>
       Effect.forEach(doors.values(), (door) => usageOn(door.machine, door.desktop), {
+        concurrency: "unbounded",
+      }),
+    fallbacks: () =>
+      Effect.forEach(doors.values(), (door) => fallbacksOn(door.machine, door.desktop), {
         concurrency: "unbounded",
       }),
     schedules: () =>

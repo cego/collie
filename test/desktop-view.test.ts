@@ -141,6 +141,7 @@ const notAsked = {
   artefactRegister: () => Effect.die("not asked"),
   artefactImport: () => Effect.die("not asked"),
   usage: () => Effect.die("not asked"),
+  fallbacks: () => Effect.die("not asked"),
   catalogues: () => Effect.die("not asked"),
   connectionReadings: () => Effect.die("not asked"),
   reuseConnection: () => Effect.die("not asked"),
