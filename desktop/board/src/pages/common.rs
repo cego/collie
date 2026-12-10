@@ -187,7 +187,7 @@ pub fn code(k: &Kit, said: impl Into<String>) -> El {
         .selection_color(k.selection())
 }
 
-/// The page's scrolling column, as wide as reads well.
+/// The page's scrolling column, as wide as its pane.
 pub fn page(key: &str, label: &str, children: Vec<El>) -> El {
     let scroller = col()
         .key(key.to_string())
@@ -201,8 +201,8 @@ pub fn page(key: &str, label: &str, children: Vec<El>) -> El {
         .scroll_edge_fade(16.0)
         .child(
             col()
+                .key("page-content")
                 .w_full()
-                .max_w(920.0)
                 .padding(20.0)
                 .gap(20.0)
                 .children(children),

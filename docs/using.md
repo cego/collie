@@ -1200,8 +1200,11 @@ with that Run's Flow, plan, diff, review, evidence and log; Back returns to the 
 
 ### Projects, Following and the archive
 
-The sidebar lists the **Projects** one Machine made, below the pages and above Settings,
-which stays at the foot however long the list runs. Choose one and the board shows only its
+The sidebar has **Board**, then the **Projects** one Machine made, then **Flock** (Machines,
+Schedules, Usage) and **Playbook** (Workflows, Guidance, Artefacts); Settings stays at the
+foot however long the list runs. In a window narrower than 1300 points the sidebar folds to
+a rail of icons that keeps each entry's name and count; the toolbar's sidebar button unfolds
+it, or folds it at any width. Pages use the width of their pane. Choose one and the board shows only its
 Tasks, and the sidebar keeps that Project's place, its Following and its chat as you left
 them; **Board** is one press away and comes back to the whole Flock, and choosing the
 Project again returns to what you had there. Choosing a Project or **Board** closes the record
@@ -1289,7 +1292,7 @@ reads the Linear MCP server that agents use, as before.
 
 A Project's **Manager**, or any agent, can propose an instruction for a Project: guidance,
 with the rationale for it and the Task it came out of. Nothing becomes guidance until you
-accept it. **Proposals** in the sidebar lists each one: **Accept** keeps its wording,
+accept it. **Proposals**, opened from the switcher (Ctrl K), lists each one: **Accept** keeps its wording,
 **Edit and accept** opens the wording for you to change and accepts yours instead, and
 **Reject** says no. Each answer names the proposal's exact contents, so a proposal that
 changed since you read it is refused, and a proposal already answered cannot be answered
@@ -1455,11 +1458,10 @@ is up to date", "Downloading 0.35.0", the ready notice below, or why the check f
 check asked for while one runs joins it rather than downloading twice. It installs nothing until the
 tar it would install verifies against the same key, because the updater's bundle hash is
 not authentication. An update that is unsigned or does not match is thrown away and said
-so. One that verifies is announced above whichever page is open, the board, a record or
-Settings, with the chat open or not: "Collie 0.33.0 is ready", with **Restart now** and
-**Later**. The notice takes no focus. **Later** puts it away until a newer version is ready;
-meanwhile the toolbar's **Update ready** brings it back, and Settings keeps **Restart
-Collie**. While an update downloads the toolbar says so. **Restart now** is asked once
+so. One that verifies is announced by a small notice at the sidebar's foot, whichever page is
+open: "0.33.0 ready". Pressing it opens **Restart now** and **Later**. The notice takes no
+focus. **Later** puts it away until a newer version is ready; meanwhile Settings, under
+**About**, keeps **Restart Collie**. While an update downloads the toolbar says so. **Restart now** is asked once
 however often it is pressed, and a restart that did not happen says why in the notice.
 Desktop never restarts itself: an update that is ready when
 you quit is installed the next time you start Desktop. It updates itself the same way on a

@@ -42,7 +42,7 @@ fn tap(runtime: &mut Runtime<App>, key: &str, at: f64) {
 fn each_sidebar_row_opens_its_page_and_the_toolbar_names_it() {
     let mut runtime = runtime(App::default());
     let mut at = 100.0;
-    for page in Page::ALL.iter().rev() {
+    for page in Page::ALL.iter().rev().filter(|p| **p != Page::Proposals) {
         tap(&mut runtime, page.key(), at);
         at += 400.0;
         assert_eq!(runtime.state.nav.page, *page);
@@ -661,6 +661,105 @@ fn the_status_button_says_what_is_unreached_and_the_busiest_usage_and_opens_thei
         element(&runtime, "status-machines").is_none(),
         "the popover closed"
     );
+}
+
+fn sized(app: App, width: f32) -> Runtime<App> {
+    let mut runtime = Runtime::new(
+        app,
+        view,
+        (width, 900.0),
+        Env {
+            system_dark: true,
+            scale: 1.0,
+        },
+    );
+    runtime.on_key = Some(collie_desktop_board::shell::on_key);
+    settled(&mut runtime);
+    runtime
+}
+
+fn settled(runtime: &mut Runtime<App>) {
+    for _ in 0..3 {
+        runtime.settle_all();
+        runtime.frame(0.0);
+    }
+}
+
+/// The sidebar as a screen reader walks it: each group's name with a colon, then each row's
+/// name and, in brackets, the count it says.
+fn sidebar_said(runtime: &Runtime<App>) -> Vec<String> {
+    let tree = runtime.accessibility_json();
+    let mut said = Vec::new();
+    for part in ["sidebar-list", "sidebar-footer"] {
+        let part = keyed(&tree, part).unwrap_or_else(|| panic!("no {part}"));
+        for entry in part["children"].as_array().into_iter().flatten() {
+            let label = entry["name"].as_str().unwrap_or_default();
+            let count = entry["description"].as_str().unwrap_or_default();
+            said.push(match (entry["role"].as_str(), count) {
+                (Some("group"), _) => format!("{label}:"),
+                (_, "") => label.to_string(),
+                _ => format!("{label} ({count})"),
+            });
+        }
+    }
+    said
+}
+
+fn sidebar_width(runtime: &Runtime<App>) -> f64 {
+    within_bounds(&runtime.accessibility_json(), "sidebar-list").expect("the sidebar")
+}
+
+#[test]
+fn the_sidebar_groups_its_pages_under_flock_and_playbook() {
+    let runtime = sized(App::default(), 1600.0);
+    assert_eq!(
+        sidebar_said(&runtime),
+        [
+            "Board",
+            "Projects:",
+            "Flock:",
+            "Machines",
+            "Schedules",
+            "Usage",
+            "Playbook:",
+            "Workflows",
+            "Guidance",
+            "Artefacts",
+            "Settings",
+        ]
+    );
+}
+
+#[test]
+fn below_1300_points_the_sidebar_is_a_rail_that_says_what_it_did_and_the_toggle_unfolds_it() {
+    let mut runtime = sized(support::busy_board(), 1600.0);
+    let rows = |said: Vec<String>| -> Vec<String> {
+        said.into_iter().filter(|s| !s.ends_with(':')).collect()
+    };
+    let full = sidebar_said(&runtime);
+    assert!(full.contains(&"Board (1)".to_string()), "{full:?}");
+    assert!(sidebar_width(&runtime) > 160.0);
+
+    runtime.set_viewport((1200.0, 900.0), 1.0);
+    settled(&mut runtime);
+    assert!(sidebar_width(&runtime) < 60.0, "a rail");
+    assert_eq!(rows(sidebar_said(&runtime)), rows(full.clone()));
+
+    tap(&mut runtime, "sidebar-toggle", 100.0);
+    settled(&mut runtime);
+    assert!(sidebar_width(&runtime) > 160.0, "the full sidebar at 1200");
+    assert_eq!(sidebar_said(&runtime), full);
+}
+
+#[test]
+fn a_page_uses_the_width_of_a_wide_window() {
+    let mut runtime = sized(App::default(), 1720.0);
+    runtime.update(|app, _| app.open_page(Page::Machines));
+    settled(&mut runtime);
+    let tree = runtime.accessibility_json();
+    let page = keyed(&tree, "machines-page").expect("the Machines page");
+    let content = within_bounds(page, "page-content").expect("its content");
+    assert!(content > 920.0, "{content}");
 }
 
 #[test]

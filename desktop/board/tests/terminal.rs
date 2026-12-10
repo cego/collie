@@ -768,6 +768,7 @@ fn at_320_points_the_pane_names_its_agent_and_place_and_back_returns_to_the_butt
         Some("overview-agent-run-1-imp-build-r1")
     );
 
+    runtime.state.nav.rail = Some(false);
     runtime.set_viewport((592.0, 860.0), 1.0);
     runtime.frame_at(at);
     at += 100.0;

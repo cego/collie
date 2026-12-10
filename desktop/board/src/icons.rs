@@ -83,6 +83,11 @@ icon!(
     r#"<path d="M8 2.5L14 13H2L8 2.5Z" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round" fill="none"/><path d="M8 6.5V9.2" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/><circle cx="8" cy="11" r=".7" fill="currentColor"/>"#
 );
 icon!(
+    SIDEBAR,
+    "collie-sidebar",
+    r#"<rect x="2" y="3" width="12" height="10" rx="1.5" stroke="currentColor" stroke-width="1.2" fill="none"/><path d="M6 3V13" stroke="currentColor" stroke-width="1.2" fill="none"/>"#
+);
+icon!(
     PANE,
     "collie-pane",
     r#"<rect x="2" y="3" width="12" height="10" rx="1.5" stroke="currentColor" stroke-width="1.2" fill="none"/><path d="M4.5 6.5L6.5 8L4.5 9.5M8 10H11" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#

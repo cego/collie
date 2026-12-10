@@ -1407,6 +1407,7 @@ fn at_320_points_the_overview_keeps_every_control_inside_the_record_and_says_whe
     let mut runtime = runtime_of(&harness, vec![snapshot(vec![task])]);
     overview_read(&harness, &mut runtime, refunds_runs());
     runtime.state.nav.chat.set_open(false);
+    runtime.state.nav.rail = Some(false);
     runtime.set_viewport((592.0, 4000.0), 1.0);
     runtime.invalidate();
     runtime.frame(2.0);
