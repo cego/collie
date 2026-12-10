@@ -7,7 +7,7 @@ import { readLaunches, runAgents } from "../../src/launches";
 import { hostDatabase, recordsAt, recordsLayer, recordsReadLayer } from "../../src/records";
 import { storeLayer } from "../../src/store";
 import * as Reactivity from "effect/reactivity/Reactivity";
-import type * as Statement from "effect/sql/Statement";
+import * as Statement from "effect/sql/Statement";
 import type { Records } from "../../src/records";
 import { everyRegistered } from "../../src/registry";
 import { deliveriesOf, readLedger } from "../../src/steering";
@@ -71,6 +71,25 @@ export { recordsAt };
 // WARNING: the check a held Run's kept read makes before it answers; any other statement reads a record.
 export const isVersionProbe = (statement: Statement.Statement<unknown>) =>
   Str.trim(statement.compile()[0]) === "PRAGMA data_version";
+
+export const issued = <A, E, R>(read: Effect.Effect<A, E, R>) =>
+  Effect.gen(function* () {
+    let statements = 0;
+    let probes = 0;
+    const value = yield* read.pipe(
+      Effect.provideService(Statement.CurrentTransformer, (statement) =>
+        Effect.sync(() => {
+          if (isVersionProbe(statement)) {
+            probes++;
+          } else {
+            statements++;
+          }
+          return statement;
+        }),
+      ),
+    );
+    return { value, statements, probes };
+  });
 
 export class NoHostDb extends Data.TaggedError("NoHostDb")<{ readonly stateDir: string }> {}
 

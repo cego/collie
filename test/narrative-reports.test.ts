@@ -1,6 +1,5 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { Context, Deferred, Effect, Exit, Fiber, FileSystem, Layer, Option } from "effect";
-import * as Statement from "effect/sql/Statement";
 import { HeldRecords, StoreWrites } from "../src/store-writes";
 import { makeRunModel } from "../src/run-model";
 import * as Arr from "effect/Array";
@@ -14,7 +13,7 @@ import type { Card } from "../src/cards";
 import * as PlatformError from "effect/PlatformError";
 import { runEffect } from "./support/effect";
 import { Rig } from "./support/recorder";
-import { isVersionProbe, madeRun, recordsAt } from "./support/records";
+import { issued, madeRun, recordsAt } from "./support/records";
 import { RunRecords } from "../src/run-records";
 
 let rig: Rig;
@@ -340,25 +339,6 @@ test("bounded background migration rotates past eight failed reports and leaves 
     }),
   ));
 
-const issued = <A, E, R>(read: Effect.Effect<A, E, R>) =>
-  Effect.gen(function* () {
-    let statements = 0;
-    let probes = 0;
-    const value = yield* read.pipe(
-      Effect.provideService(Statement.CurrentTransformer, (statement) =>
-        Effect.sync(() => {
-          if (isVersionProbe(statement)) {
-            probes++;
-          } else {
-            statements++;
-          }
-          return statement;
-        }),
-      ),
-    );
-    return { value, statements, probes };
-  });
-
 test("a held Run's narratives are read from SQLite once until one is reconciled; any other Run's every time", () =>
   runEffect(
     Effect.gen(function* () {
@@ -407,24 +387,20 @@ test("a held Run's narratives are read from SQLite once until one is reconciled;
     }),
   ));
 
-test("a narrative the engine reconciles is read by the door's very next read of a held Run, after the door's first read issued its only statement", () =>
+test("a narrative the engine reconciles is read by a held Run's next read on another connection, after its first read issued its only statement, with no word from the engine", () =>
   runEffect(
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const counter = new Int32Array(new SharedArrayBuffer(4));
-      const unlinked = { counter, epoch: "e", invalidated: () => {}, disabled: () => {} };
-      const doorModel = yield* makeRunModel(rig.stateDir, "installation", {
-        ...unlinked,
+      const silent = {
+        counter,
+        epoch: "e",
         touched: () => {},
-      });
-      let readWhenTold = () => {};
-      const model = yield* makeRunModel(rig.stateDir, "installation", {
-        ...unlinked,
-        touched: (run, seq, facts) => {
-          doorModel.heard(run, seq, facts);
-          readWhenTold();
-        },
-      });
+        invalidated: () => {},
+        disabled: () => {},
+      };
+      const model = yield* makeRunModel(rig.stateDir, "installation", silent);
+      const doorModel = yield* makeRunModel(rig.stateDir, "installation", silent);
       model.hold(new Set(["run-a"]));
       doorModel.hold(new Set(["run-a"]));
       const engine = yield* Layer.build(recordsAt(rig.stateDir)).pipe(
@@ -446,16 +422,11 @@ test("a narrative the engine reconciles is read by the door's very next read of 
         probes: read.probes,
       }));
       expect((yield* shown).keys).toEqual(["card:first-finding"]);
-      expect(yield* shown).toMatchObject({ statements: 0, probes: 1 });
+      expect(yield* shown).toEqual({ keys: ["card:first-finding"], statements: 0, probes: 1 });
 
-      const seenWhenTold: Array<ReadonlyArray<string>> = [];
-      const runSync = Effect.runSyncWith(yield* Effect.context<never>());
-      readWhenTold = () => {
-        seenWhenTold.push(Arr.map(runSync(door.reports(run.id)), (report) => report.key));
-      };
       yield* appendCard(run.dir, legacyCard(run.id, "second-finding"));
       yield* engine.reconcile(run);
-      expect(seenWhenTold.at(-1)).toEqual(["card:first-finding", "card:second-finding"]);
+      expect((yield* shown).keys).toEqual(["card:first-finding", "card:second-finding"]);
       expect(yield* shown).toEqual({
         keys: ["card:first-finding", "card:second-finding"],
         statements: 0,
