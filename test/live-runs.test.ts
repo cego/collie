@@ -18,6 +18,8 @@ import type { RunModelApi } from "../src/run-model";
 import { RunRecords } from "../src/run-records";
 import type { RunRecordsApi } from "../src/run-records";
 import { HeldRecords, StoreWrites, named } from "../src/store-writes";
+import { decodeBlob } from "../src/blob-codec";
+import type { BlobValue } from "../src/blob-codec";
 import { heldAsListed, listDoor, modelListing } from "../src/door";
 import type { Unlisted } from "../src/door";
 import { recordsReadLayer } from "../src/records";
@@ -375,9 +377,13 @@ const stored = (run: string) =>
       controls: sql<{ readonly control: string; readonly key: string; readonly data: string }>`
         SELECT control, key, data FROM collie_controls WHERE run = ${run} ORDER BY control, key
       `,
-      lines: sql<{ readonly journal: string; readonly line: string }>`
-        SELECT journal, line FROM collie_run_lines WHERE run = ${run} ORDER BY journal, seq
-      `,
+      lines: sql<{ readonly journal: string; readonly line: BlobValue }>`
+        SELECT l.journal, COALESCE(b.body, l.line) AS line
+        FROM collie_run_lines l
+        LEFT JOIN collie_run_blobs b ON b.run = l.run AND b.journal = l.journal AND b.seq = l.seq
+        WHERE l.run = ${run}
+        ORDER BY l.journal, l.seq
+      `.pipe(Effect.map(Arr.map((row) => ({ journal: row.journal, line: decodeBlob(row.line) })))),
       decisions: sql<Record<string, string | null>>`
         SELECT run, decision, prompt, options, answer, request, asker, answerer, asked, answered,
           superseded, cause, superseder, messaged, revises, reached, shortfall, shipping
