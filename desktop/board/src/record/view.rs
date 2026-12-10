@@ -3798,7 +3798,7 @@ fn terminal_tab(app: &App, record: &Record, k: &Kit, layer: &mut Vec<El>) -> El 
     for gone in gone.iter().filter(|g| Some(&g.name) != shown.as_ref()) {
         tabs.extend(agent_tabs(std::slice::from_ref(gone), None));
     }
-    let strip = (tabs.len() > 1).then(|| {
+    let strip = (tabs.len() > 1 || tabs.iter().any(|tab| tab.chat)).then(|| {
         segments(k)
             .key("agent-tabs")
             .role("tablist")

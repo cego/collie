@@ -519,7 +519,10 @@ impl App {
                 Ok(TaskChatSuccess::Opened(opened)) => {
                     app.task_chat_opened(installation, id, opened.chat)
                 }
-                Ok(TaskChatSuccess::NotOffered(_)) => app.draw_task_chat(installation, id, name),
+                Ok(TaskChatSuccess::NotOffered(_)) if app.on_task(&installation, &id) => {
+                    app.draw_task_chat(installation, id, name)
+                }
+                Ok(TaskChatSuccess::NotOffered(_)) => {}
                 Err(why) => app.warn(format!("The Task chat did not open: {why}")),
             },
         );
@@ -533,8 +536,10 @@ impl App {
         chat: TaskChatSuccessOpenedChat,
     ) {
         let terminal = chat.terminal.clone();
-        self.task_chats
-            .insert((installation.clone(), task.clone()), chat);
+        if !self.serves_task_chat(&installation, &task) {
+            self.task_chats
+                .insert((installation.clone(), task.clone()), chat);
+        }
         let Some(record) =
             self.record.open.as_mut().filter(|r| {
                 r.installation == installation && r.task.as_deref() == Some(task.as_str())
@@ -547,6 +552,32 @@ impl App {
         }
         self.open_terminal_from("overview-chat");
         self.pick_agent(terminal);
+    }
+
+    fn on_task(&self, installation: &str, task: &str) -> bool {
+        self.record
+            .open
+            .as_ref()
+            .is_some_and(|r| r.installation == installation && r.task.as_deref() == Some(task))
+    }
+
+    fn serves_task_chat(&self, installation: &str, task: &str) -> bool {
+        self.machines
+            .iter()
+            .filter(|m| m.machine.installation == installation)
+            .flat_map(|m| &m.cards)
+            .any(|card| card.id == task && card.chat.is_some())
+    }
+
+    /// Forgets each held `task_chat` answer once the board carries that chat, so the board
+    /// alone says when it ends.
+    pub(crate) fn settle_task_chats(&mut self) {
+        let held: Vec<_> = self.task_chats.keys().cloned().collect();
+        for key in held {
+            if self.serves_task_chat(&key.0, &key.1) {
+                self.task_chats.remove(&key);
+            }
+        }
     }
 
     /// Today's Desktop-drawn Task chat, for a host that does not start one itself.

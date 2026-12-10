@@ -108,7 +108,7 @@ import {
   DoorMap,
   doorTo,
   focusOn,
-  taskChatOn,
+  taskChatOver,
   offersOn,
   cardDetailOn,
   usageOn,
@@ -1410,11 +1410,7 @@ const main = Effect.gen(function* () {
         const request = again ?? (yield* uuid);
         return yield* actOn(doors, installation, request, action, logged, unsent);
       }),
-    taskChat: ({ installation, task }) =>
-      Effect.gen(function* () {
-        const door = yield* doorTo(doors, installation);
-        return yield* taskChatOn(door, yield* uuid, task);
-      }),
+    taskChat: taskChatOver(doors, uuid),
     goToPane: ({ installation, runId }) =>
       Effect.gen(function* () {
         const door = yield* doorTo(doors, installation);

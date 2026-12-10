@@ -856,7 +856,12 @@ impl App {
             loading: false,
         });
         if record.run.is_empty() {
-            return overview.into_iter().collect();
+            let terminal = self.chat_tab().map(|_| tabs::Tab {
+                label: "Terminal".into(),
+                value: "terminal".into(),
+                loading: false,
+            });
+            return overview.into_iter().chain(terminal).collect();
         }
         let mr = self.task_of_record().and_then(|task| task.mr.clone());
         let mut tabs = tabs::record_tabs(&facts_of(
@@ -1167,7 +1172,8 @@ impl App {
                 let free = own.clone().rev().find(|tab| !popped(&tab.name));
                 free.or_else(|| own.clone().find(|tab| popped(&tab.name)))
                     .cloned()
-            });
+            })
+            .or_else(|| self.chat_tab().filter(|_| side == Side::Shown));
         // WARNING: a pane is drawn in one place at a time; one popped out stays in its window.
         if let Some(name) = asked
             .as_ref()

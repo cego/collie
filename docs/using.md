@@ -1668,7 +1668,8 @@ takes dropped and pasted files, placed on its own Machine, and its header keeps 
 agent's harness and model after the record closes.
 
 A Task whose card carries its live Task chat lists it first in the strip, as "Task chat",
-before its agents; a Task without one lists none. **Chat about this Task** asks the Task's
+before its agents; a Task without one lists none. A Task with no Run yet, or no live agent, opens on its
+Task chat; once its harness exits and the card stops carrying it, the tab is gone. **Chat about this Task** asks the Task's
 host for its Task chat and opens it there, attached to its core terminal by name, with the
 same header: the status core reports, the chat's harness and model, and its Machine. Its
 menu adds **Copy attach command**, which copies the command the host answered (`hc attach

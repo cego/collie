@@ -9,7 +9,7 @@
 //! `TAB=flow` draws it inline instead, in the working Build Step's Terminal part on Flow, the
 //! record read from a fake core.
 //!
-//! `CHAT=1` gives b1 a live Task chat and splits it beside the builder.
+//! `CHAT=1` gives b1 a plan and a live Task chat, and splits the chat beside the builder.
 //!
 //! `POPPED=1` pops the builder's pane out and goes back to the board; `--window pane-0` snaps
 //! its window.
@@ -43,9 +43,14 @@ fn init() -> App {
         let harness = Harness::<App>::new();
         app.core = Some(harness.core.clone());
         app.go_to_pane("inst-build".into(), "r1".into(), "Build box".into());
+        let plan = if std::env::var("CHAT").is_ok() {
+            json!({"spec": {"_tag": "Text", "text": "# Nightly evidence sweep\n\nSweep the night's evidence into one report.", "truncated": false}, "tickets": []})
+        } else {
+            serde_json::Value::Null
+        };
         harness.fake.push(
             "runDetail",
-            Ok(record(json!({"agents": [
+            Ok(record(json!({"plan": plan, "agents": [
                 {"operation": "build", "agent": "build-1", "harness": "claude", "model": "opus-5.5"},
                 {"operation": "review", "agent": "review-1", "harness": "codex", "model": null}]}))),
         );

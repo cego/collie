@@ -1888,6 +1888,14 @@ export const doorTo: <D>(
 
 const UNKNOWN_TASK_CHAT = 'has kind "task_chat"';
 
+export const taskChatOver =
+  <D extends Reached>(doors: ReadonlyMap<string, D>, uuid: Effect.Effect<string>) =>
+  ({ installation, task }: { readonly installation: string; readonly task: string }) =>
+    Effect.gen(function* () {
+      const door = yield* doorTo(doors, installation);
+      return yield* taskChatOn(door, yield* uuid, task);
+    });
+
 export const taskChatOn = (door: Reached, request: string, task: string) =>
   over(door, door.desktop.act({ actions: [{ kind: "task_chat", task }], request }), request).pipe(
     Effect.flatMap(([done]) => {
