@@ -722,3 +722,64 @@ fn an_archive_the_read_says_before_the_board_does_makes_about_read_only_until_re
         "restored, it can be edited again"
     );
 }
+
+#[test]
+fn a_read_asked_before_an_archive_or_restore_does_not_undo_it() {
+    let harness = Harness::<App>::new();
+    let (mut runtime, mut at) = opened(&harness, about(json!({})));
+    tap(&mut runtime, "about-edit", &mut at);
+    typed(&mut runtime, "# Payments\n\nKept across both.");
+    let snapshot = |seq: u32, archived: bool, described_at: &str| {
+        let mut pay = project("pay", "Payments");
+        pay["archived"] = json!(archived);
+        pay["described_at"] = json!(described_at);
+        vm(
+            json!({ "_tag": "Snapshot", "installation": "i-vm", "build": "0.35.0",
+            "protocol": 5, "herds": [], "tasks": [], "seq": seq, "projects": [pay] }),
+        )
+    };
+    let frame = |runtime: &mut Runtime<App>| {
+        runtime.invalidate();
+        runtime.frame_at(at);
+    };
+
+    runtime
+        .state
+        .apply(snapshot(2, false, "2026-12-02T09:00:00.000Z"));
+    runtime
+        .state
+        .apply(snapshot(3, true, "2026-12-02T09:00:00.000Z"));
+    harness
+        .fake
+        .answer("projectAbout", Ok(about(json!({ "archived": false }))));
+    settle(&harness, &mut runtime);
+    frame(&mut runtime);
+    assert!(
+        !shows(&runtime, "about-save"),
+        "a reply from before the archive"
+    );
+    runtime.update(|app, _| app.save_description());
+    assert!(acted(&harness).is_empty(), "nothing is saved to it");
+
+    runtime
+        .state
+        .apply(snapshot(4, true, "2026-12-03T09:00:00.000Z"));
+    runtime
+        .state
+        .apply(snapshot(5, false, "2026-12-03T09:00:00.000Z"));
+    for _ in 0..2 {
+        harness
+            .fake
+            .answer("projectAbout", Ok(about(json!({ "archived": true }))));
+    }
+    settle(&harness, &mut runtime);
+    frame(&mut runtime);
+    assert!(
+        shows(&runtime, "about-save"),
+        "a reply from before the restore"
+    );
+    assert_eq!(
+        runtime.state.pages.about.editor.as_ref().unwrap().text.text,
+        "# Payments\n\nKept across both."
+    );
+}

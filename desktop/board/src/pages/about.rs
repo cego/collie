@@ -312,14 +312,16 @@ impl App {
     pub(crate) fn about_heard(&mut self) {
         let board = self.scoped_project().map(|(_, p)| p.archived);
         let state = &mut self.pages.about;
-        if board.is_some() && board != state.board_archived {
+        let moved = board.is_some() && board != state.board_archived;
+        if moved {
             state.board_archived = board;
             state.archived = board == Some(true);
         }
         let state = &self.pages.about;
+        // A read asked before an archive or restore is dropped for one asked after it.
         if self.nav.page == Page::About
             && state.capable == Some(true)
-            && self.described_at() != state.asked_at
+            && (moved || self.described_at() != state.asked_at)
         {
             self.read_about();
         }
