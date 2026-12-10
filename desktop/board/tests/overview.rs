@@ -1824,6 +1824,11 @@ fn change_runs_nest_under_the_open_runs_steps_alone_and_follow_the_run_chosen() 
 
 /// oxlint's Task on its Overview, with `changes` as its host reads them.
 fn oxlint_overview(harness: &Harness<App>, changes: Value) -> Runtime<App> {
+    oxlint_overview_with(harness, oxlint("runs"), changes)
+}
+
+/// oxlint's Task on its Overview, its first page of Runs `runs_read`.
+fn oxlint_overview_with(harness: &Harness<App>, runs_read: Value, changes: Value) -> Runtime<App> {
     let runs: Vec<String> = (1..=11).map(|n| format!("r{n}")).collect();
     let task = task(
         "t9",
@@ -1837,7 +1842,7 @@ fn oxlint_overview(harness: &Harness<App>, changes: Value) -> Runtime<App> {
     let mut read = context(json!([]));
     read["task"] = json!("t9");
     harness.fake.answer("taskContext", Ok(read));
-    harness.fake.answer("taskRuns", Ok(oxlint("runs")));
+    harness.fake.answer("taskRuns", Ok(runs_read));
     harness.fake.answer("taskChanges", Ok(changes));
     harness.fake.push("runDetail", Ok(own_flow("r11")));
     settle(harness, &mut runtime);
@@ -1850,22 +1855,49 @@ fn mr609_run(runtime: &Runtime<App>, run: &str) -> String {
     name(runtime, &format!("{MR609}/{MR609}-run-{run}"))
 }
 
+/// !609 as Runs 2–11 all pushed to it, Run 1 having opened it.
+fn every_run_pushed_to_609() -> Value {
+    let mut changes = oxlint("changes");
+    let runs = changes["changes"][0]["runs"].as_array_mut().unwrap();
+    runs[1]["did"] = json!("pushed");
+    runs[3]["did"] = json!("pushed");
+    runs[3]["heads"] = json!([{"head": "h40", "at": "2026-11-11T11:00:00Z"}]);
+    runs[7]["heads"] = json!([{"head": "h80", "at": "2026-11-11T11:00:00Z"}]);
+    changes
+}
+
 #[test]
 fn the_merge_request_panel_names_who_opened_and_who_pushed_with_the_superseded_marked() {
     let harness = Harness::new();
-    let mut runtime = oxlint_overview(&harness, oxlint("changes"));
+    let mut runtime = oxlint_overview(&harness, every_run_pushed_to_609());
+    let said: Vec<String> = (1..=11)
+        .map(|n| mr609_run(&runtime, &format!("r{n}")))
+        .collect();
     assert_eq!(
-        mr609_run(&runtime, "r1"),
-        "implement r1 · opened · 1 head · on mk-pc"
+        said,
+        [
+            "implement r1 · opened · 1 head · on mk-pc",
+            "implement r2 · pushed · 2 heads · on mk-pc",
+            "implement r3 · pushed · 3 heads · on mk-pc",
+            "implement r4 · pushed · 1 head · on mk-pc",
+            "implement r5 · pushed · 1 head · on mk-pc",
+            "implement r6 · pushed · 2 heads · on mk-pc",
+            "implement r7 · pushed · 3 heads · on mk-pc · superseded by Run 8",
+            "implement r8 · pushed · 1 head · on mk-pc",
+            "implement r9 · pushed · 1 head · on mk-pc",
+            "implement r10 · pushed · 2 heads · on mk-pc",
+            "implement r11 · pushed · 3 heads · on mk-pc",
+        ]
     );
-    assert_eq!(
-        mr609_run(&runtime, "r3"),
-        "implement r3 · pushed · 3 heads · on mk-pc"
-    );
-    assert_eq!(
-        mr609_run(&runtime, "r7"),
-        "implement r7 · pushed · 3 heads · on mk-pc · superseded by Run 8"
-    );
+
+    press(&mut runtime, &format!("{MR609}/{MR609}-run-r7"));
+    assert_eq!(runtime.state.record.open.as_ref().unwrap().run, "r7");
+}
+
+#[test]
+fn a_run_whose_pushes_were_not_recorded_or_that_changed_nothing_says_so() {
+    let harness = Harness::new();
+    let runtime = oxlint_overview(&harness, oxlint("changes"));
     assert_eq!(
         mr609_run(&runtime, "r2"),
         "implement r2 · pushes not recorded · on mk-pc"
@@ -1874,12 +1906,29 @@ fn the_merge_request_panel_names_who_opened_and_who_pushed_with_the_superseded_m
         mr609_run(&runtime, "r4"),
         "implement r4 · no change · on mk-pc"
     );
-    for n in 5..=11 {
-        assert!(mr609_run(&runtime, &format!("r{n}")).contains(" · pushed"));
-    }
+}
 
-    press(&mut runtime, &format!("{MR609}/{MR609}-run-r7"));
-    assert_eq!(runtime.state.record.open.as_ref().unwrap().run, "r7");
+#[test]
+fn a_superseded_contributor_on_an_older_page_is_marked_without_paging_by_hand() {
+    let harness = Harness::new();
+    let mut first = oxlint("runs");
+    let older_runs = first["runs"].as_array_mut().unwrap().split_off(4);
+    first["older"] = json!(7.0);
+    let mut runtime = oxlint_overview_with(&harness, first, every_run_pushed_to_609());
+    assert_eq!(
+        harness.fake.asked_of("taskRuns").last().unwrap()["before"],
+        "r8",
+        "the page past the last Run shown is read"
+    );
+
+    let mut older = oxlint("runs");
+    older["runs"] = json!(older_runs);
+    harness.fake.answer("taskRuns", Ok(older));
+    settle(&harness, &mut runtime);
+    assert_eq!(
+        mr609_run(&runtime, "r7"),
+        "implement r7 · pushed · 3 heads · on mk-pc · superseded by Run 8"
+    );
 }
 
 #[test]

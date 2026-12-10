@@ -2200,11 +2200,12 @@ Run is listed; its
 **Evidence**, every artefact its Runs hold, each named with its kind, revision, Run and
 Machine and opening on that Run's **Artefacts** with it chosen; its **Changes**, each merge
 request once by its repository and number, with every Run that opened it, pushed to it or was
-pointed at it, each opening on that Run's **MR**. Where its host keeps the push ledger, each Run
-says what it did there: "opened" or "pushed" with the number of heads it pushed, "no change",
-or "pushes not recorded" for a Run from before the ledger, and a superseded Run is marked
-"superseded by Run N" beside it; an older host's Runs say "opened" or "targeted", and a bare number whose repository is not recorded left on its
-own Run; its **Reviews**, every reviewer's report and the synthesis apart, each with its
+pointed at it, each choosing that Run: on its **MR** tab where the Run records just one merge
+request, and on its first tab where it records none or several. Where its host keeps the push ledger, each Run says what it did there:
+"opened" or "pushed" with the number of heads it pushed, "no change", or "pushes not recorded"
+for a Run from before the ledger, and a superseded Run is marked "superseded by Run N" beside
+it, the Task's older Runs being read in for that without asking; an older host's Runs say
+"opened" or "targeted", and a bare number whose repository is not recorded left on its own Run; its **Reviews**, every reviewer's report and the synthesis apart, each with its
 verdict, findings, the revision it recorded (never the merge request's current head) and its
 merge request, opening that Run's **Review**. Under a report, each finding its reviewer placed
 on a file and line of a merge request at a recorded head opens straight in that Run's Diff

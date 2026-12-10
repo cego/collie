@@ -224,7 +224,7 @@ impl App {
                 {
                     record.runs = Some(read.map_err(|failed| failed.0));
                     app.read_task_runs();
-                    app.page_to_open_run();
+                    app.page_to_runs_shown();
                 }
             },
         );
@@ -248,6 +248,7 @@ impl App {
             move |app: &mut App, read: Result<Option<TaskChangesSuccess>, CallError>| {
                 if let Some(record) = app.record.open.as_mut().filter(|r| r.serial == serial) {
                     record.changes = Some(read.map_err(|failed| failed.0));
+                    app.page_to_runs_shown();
                 }
             },
         );
@@ -345,7 +346,7 @@ impl App {
                         shown.older = more.older;
                         app.follow_run_evidence(runs);
                         if paged {
-                            app.page_to_open_run();
+                            app.page_to_runs_shown();
                         }
                     }
                     (Ok(_), _) => {}
@@ -478,11 +479,30 @@ impl App {
         self.act_in_record(installation, action, After::Posted(text));
     }
 
-    /// Pages older Runs in until the open one is listed, so its line can be expanded.
-    fn page_to_open_run(&mut self) {
+    /// Pages older Runs in until the open one and every Run the Changes panel names are listed,
+    /// so the open line can be expanded and each contributor's Disposition is known.
+    fn page_to_runs_shown(&mut self) {
         let unlisted = self.overview_of().is_some_and(|record| {
-            matches!(&record.runs, Some(Ok(Some(page)))
-                if page.older > 0.0 && !page.runs.iter().any(|one| one.run == record.run))
+            let Some(Ok(Some(page))) = &record.runs else {
+                return false;
+            };
+            let listed = |run: &String| page.runs.iter().any(|one| &one.run == run);
+            let contributors = match &record.changes {
+                Some(Ok(Some(read))) => read
+                    .changes
+                    .iter()
+                    .flat_map(|change| {
+                        let runs = change.runs.iter().map(|one| (&one.installation, &one.run));
+                        let pushers = change.pushers.iter().flatten();
+                        runs.chain(pushers.map(|one| (&one.installation, &one.run)))
+                    })
+                    .filter(|(installation, _)| **installation == record.installation)
+                    .map(|(_, run)| run)
+                    .collect(),
+                _ => Vec::new(),
+            };
+            page.older > 0.0
+                && (!listed(&record.run) || contributors.into_iter().any(|run| !listed(run)))
         });
         if unlisted {
             self.older_task_runs();
