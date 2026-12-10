@@ -1357,13 +1357,17 @@ export const migrations = (imports: {
     if (!hasArtCol("installation")) {
       yield* sql`ALTER TABLE collie_artefacts ADD COLUMN installation TEXT`;
     }
+    if (!hasArtCol("removed_at")) {
+      yield* sql`ALTER TABLE collie_artefacts ADD COLUMN removed_at TEXT`;
+    }
     yield* sql`
       UPDATE collie_artefacts SET
         tracking = CASE WHEN json_valid(data) THEN json_extract(data, '$.tracking') END,
         provider = CASE WHEN json_valid(data) THEN json_extract(data, '$.provider.name') END,
         observed_at = CASE WHEN json_valid(data) THEN json_extract(data, '$.observedAt') END,
         availability = CASE WHEN json_valid(data) THEN json_extract(data, '$.sourceAvailability') END,
-        installation = CASE WHEN json_valid(data) THEN json_extract(data, '$.installation') END
+        installation = CASE WHEN json_valid(data) THEN json_extract(data, '$.installation') END,
+        removed_at = CASE WHEN json_valid(data) THEN json_extract(data, '$.removed.at') END
     `;
     yield* sql`
       CREATE INDEX collie_artefacts_tracked ON collie_artefacts (run, observed_at)

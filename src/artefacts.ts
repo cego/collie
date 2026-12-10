@@ -356,6 +356,7 @@ const make = Effect.gen(function* () {
     observedAt: item.observedAt,
     availability: item.sourceAvailability,
     installation: item.installation ?? null,
+    removedAt: item.removed?.at ?? null,
   });
   const put = (item: Artefact) =>
     Effect.gen(function* () {
@@ -368,7 +369,7 @@ const make = Effect.gen(function* () {
           UPDATE collie_artefacts
           SET data = ${data}, tracking = ${meta.tracking}, provider = ${meta.provider},
               observed_at = ${meta.observedAt}, availability = ${meta.availability},
-              installation = ${meta.installation}
+              installation = ${meta.installation}, removed_at = ${meta.removedAt}
           WHERE run = ${owner} AND id = ${item.id}
         `;
       } else {
@@ -404,13 +405,13 @@ const make = Effect.gen(function* () {
             if (hasTypedCols) {
               const meta = metaOf(item);
               yield* sql`
-                INSERT INTO collie_artefacts (run, id, origin, data, tracking, provider, observed_at, availability, installation)
-                VALUES (${owner}, ${item.id}, ${item.ref}, ${data}, ${meta.tracking}, ${meta.provider}, ${meta.observedAt}, ${meta.availability}, ${meta.installation})
+                INSERT INTO collie_artefacts (run, id, origin, data, tracking, provider, observed_at, availability, installation, removed_at)
+                VALUES (${owner}, ${item.id}, ${item.ref}, ${data}, ${meta.tracking}, ${meta.provider}, ${meta.observedAt}, ${meta.availability}, ${meta.installation}, ${meta.removedAt})
                 ON CONFLICT(run, id) DO UPDATE SET
                   origin = excluded.origin, data = excluded.data,
                   tracking = excluded.tracking, provider = excluded.provider,
                   observed_at = excluded.observed_at, availability = excluded.availability,
-                  installation = excluded.installation
+                  installation = excluded.installation, removed_at = excluded.removed_at
               `;
             } else {
               yield* sql`
@@ -992,12 +993,12 @@ const make = Effect.gen(function* () {
                   if (hasTypedCols) {
                     const meta = metaOf(item);
                     yield* sql`
-                      INSERT INTO collie_artefacts (run, id, origin, data, tracking, provider, observed_at, availability, installation)
-                      VALUES (${run.id}, ${item.id}, ${ref}, ${data}, ${meta.tracking}, ${meta.provider}, ${meta.observedAt}, ${meta.availability}, ${meta.installation})
+                      INSERT INTO collie_artefacts (run, id, origin, data, tracking, provider, observed_at, availability, installation, removed_at)
+                      VALUES (${run.id}, ${item.id}, ${ref}, ${data}, ${meta.tracking}, ${meta.provider}, ${meta.observedAt}, ${meta.availability}, ${meta.installation}, ${meta.removedAt})
                       ON CONFLICT(run, origin) DO UPDATE SET
                         data = excluded.data, tracking = excluded.tracking, provider = excluded.provider,
                         observed_at = excluded.observed_at, availability = excluded.availability,
-                        installation = excluded.installation
+                        installation = excluded.installation, removed_at = excluded.removed_at
                     `;
                   } else {
                     yield* sql`
@@ -1311,7 +1312,7 @@ const make = Effect.gen(function* () {
           : sql`collie_artefact_words.rowid < coalesce((SELECT slot FROM collie_artefact_slots WHERE run = ${after.run} AND id = ${after.id} AND slot / ${SLOTS_PER_MS} = ${detected}), (${detected} + 1) * ${SLOTS_PER_MS})`;
     const kept =
       asked.project !== undefined || asked.projects === true
-        ? sql`NOT EXISTS (SELECT 1 FROM collie_artefacts AS gone WHERE gone.run = collie_artefact_slots.run AND gone.id = collie_artefact_slots.id AND json_extract(gone.data, '$.removed') IS NOT NULL)`
+        ? sql`NOT EXISTS (SELECT 1 FROM collie_artefacts AS gone WHERE gone.run = collie_artefact_slots.run AND gone.id = collie_artefact_slots.id AND gone.removed_at IS NOT NULL)`
         : sql`1`;
     const hits = sql`collie_artefact_words JOIN collie_artefact_slots ON collie_artefact_slots.slot = collie_artefact_words.rowid WHERE collie_artefact_words MATCH ${match} AND ${older} AND ${kept}`;
     const rows = yield* (
