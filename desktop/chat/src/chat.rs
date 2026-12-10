@@ -88,6 +88,8 @@ struct Scoped {
 }
 
 pub struct Unsent {
+    /// Tells this held answer from others to the same question.
+    pub n: u64,
     pub id: String,
     answers: BTreeMap<String, String>,
     pub typed: String,
@@ -178,6 +180,7 @@ pub struct Chat {
     /// What the core keeps as the shown scope's draft; none until it is read.
     draft_kept: Option<String>,
     queued: u64,
+    unsent_n: u64,
     subscriptions: HashMap<&'static str, Subscription>,
     /// Takings of subscriptions so far, so each has its own number.
     takings: u64,
@@ -557,9 +560,10 @@ impl Chat {
     }
 
     /// The refused answer's question is still open, so sending it again can reach it.
-    pub fn can_answer_again(&self, id: &str) -> bool {
-        self.unsent.iter().any(|u| u.id == id)
-            && self.open_question().is_some_and(|(open, _)| open == id)
+    pub fn can_answer_again(&self, n: u64) -> bool {
+        self.unsent
+            .iter()
+            .any(|u| u.n == n && self.open_question().is_some_and(|(open, _)| open == u.id))
     }
 
     /// The question the live turn is waiting on an answer to, as its tool call's id and
@@ -1357,7 +1361,14 @@ fn answer_with<S: Host>(
                         if chat.composer.text.trim().is_empty() {
                             chat.composer = TextEdit::new(&typed);
                         } else {
-                            chat.unsent.push(Unsent { id, answers, typed });
+                            chat.unsent_n += 1;
+                            let n = chat.unsent_n;
+                            chat.unsent.push(Unsent {
+                                n,
+                                id,
+                                answers,
+                                typed,
+                            });
                         }
                     }
                 });
@@ -1372,21 +1383,23 @@ pub fn dismiss_failed<S: Host>(s: &mut S) {
 }
 
 /// Sends again the typed answer the core refused while a newer draft was being written.
-pub fn answer_again<S: Host>(s: &mut S, id: &str) {
-    if !s.chat().can_answer_again(id) {
+pub fn answer_again<S: Host>(s: &mut S, n: u64) {
+    if !s.chat().can_answer_again(n) {
         return;
     }
     let chat = s.chat_mut();
-    let Some(at) = chat.unsent.iter().position(|u| u.id == id) else {
+    let Some(at) = chat.unsent.iter().position(|u| u.n == n) else {
         return;
     };
-    let Unsent { id, answers, typed } = chat.unsent.remove(at);
+    let Unsent {
+        id, answers, typed, ..
+    } = chat.unsent.remove(at);
     answer_with(s, &id, answers, Some(typed));
 }
 
-/// Drops the refused answer to tool call `id`.
-pub fn discard_unsent<S: Host>(s: &mut S, id: &str) {
-    s.chat_mut().unsent.retain(|u| u.id != id);
+/// Drops the held answer `n`.
+pub fn discard_unsent<S: Host>(s: &mut S, n: u64) {
+    s.chat_mut().unsent.retain(|u| u.n != n);
 }
 
 /// Picks an option; one question with one choice is answered by the pick.

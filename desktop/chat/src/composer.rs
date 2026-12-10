@@ -120,10 +120,10 @@ pub(crate) fn footer<S: Host>(chat: &Chat, k: &Kit, layer: &mut Vec<El>) -> El {
     });
     let unsent = chat.unsent.iter().map(|u| {
         let typed = u.typed.clone();
-        let (again, discard) = (u.id.clone(), u.id.clone());
+        let n = u.n;
         notice(
             k,
-            &format!("chat-unsent-{}", u.id),
+            &format!("chat-unsent-{n}"),
             &icons::ALERT,
             k.c.danger,
             &format!("Your answer was not sent: {}", u.typed),
@@ -131,11 +131,11 @@ pub(crate) fn footer<S: Host>(chat: &Chat, k: &Kit, layer: &mut Vec<El>) -> El {
             Some(
                 row()
                     .gap(4.0)
-                    .children(chat.can_answer_again(&u.id).then(|| {
+                    .children(chat.can_answer_again(n).then(|| {
                         Button::new("Send again")
                             .control_size(ControlSize::Small)
                             .variant(ButtonVariant::Ghost)
-                            .on_press(move |s: &mut S| answer_again(s, &again))
+                            .on_press(move |s: &mut S| answer_again(s, n))
                             .build(k)
                             .key("chat-unsent-again")
                     }))
@@ -151,7 +151,7 @@ pub(crate) fn footer<S: Host>(chat: &Chat, k: &Kit, layer: &mut Vec<El>) -> El {
                         Button::new("Discard")
                             .control_size(ControlSize::Small)
                             .variant(ButtonVariant::Ghost)
-                            .on_press(move |s: &mut S| discard_unsent(s, &discard))
+                            .on_press(move |s: &mut S| discard_unsent(s, n))
                             .build(k)
                             .key("chat-unsent-discard"),
                     ),

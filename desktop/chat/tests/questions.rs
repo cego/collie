@@ -188,7 +188,8 @@ fn a_typed_answer_the_core_refuses_comes_back_to_an_empty_composer_or_waits_to_b
 
     chat::dismiss_failed(&mut alone);
     assert_eq!(alone.chat.failed, None);
-    chat::answer_again(&mut alone, "ask-1");
+    let n = alone.chat.unsent[0].n;
+    chat::answer_again(&mut alone, n);
     assert_eq!(tags(&asked), ["answer", "answer", "answer"]);
     assert_eq!(
         asked.lock().unwrap()[2].1["answers"],
@@ -207,7 +208,8 @@ fn a_refused_answer_whose_question_has_closed_is_kept_and_not_sent_again() {
     done(&mut alone, Err("core went away".into()));
     alone.chat.transcript.running = false;
 
-    chat::answer_again(&mut alone, "ask-1");
+    let n = alone.chat.unsent[0].n;
+    chat::answer_again(&mut alone, n);
     assert_eq!(tags(&asked), ["answer"]);
     assert_eq!(
         alone
@@ -243,6 +245,42 @@ fn a_refused_answer_whose_question_has_closed_is_kept_and_not_sent_again() {
     let done = asked.lock().unwrap()[1].2.take().expect("B answered");
     done(&mut alone, Err("core went away".into()));
     assert_eq!(held(&alone), ["Again", "Answer to B"]);
+}
+
+#[test]
+fn two_refused_answers_to_one_question_are_sent_again_or_discarded_one_at_a_time() {
+    let (mut alone, asked, _) = asking(&["Merge as is", "Rebase first"]);
+    for (i, typed) in ["First reply", "Second reply"].into_iter().enumerate() {
+        alone.chat.composer = TextEdit::new(typed);
+        chat::send(&mut alone, false);
+        alone.chat.composer = TextEdit::new("newer words");
+        let done = asked.lock().unwrap()[i].2.take().expect("answer asked");
+        done(&mut alone, Err("core went away".into()));
+    }
+    let held = |alone: &Alone| {
+        alone
+            .chat
+            .unsent
+            .iter()
+            .map(|u| u.typed.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(held(&alone), ["First reply", "Second reply"]);
+
+    let second = alone.chat.unsent[1].n;
+    chat::answer_again(&mut alone, second);
+    assert_eq!(
+        asked.lock().unwrap()[2].1["answers"],
+        json!({ "How should ticket 03 land?": "Second reply" })
+    );
+    assert_eq!(held(&alone), ["First reply"]);
+
+    let done = asked.lock().unwrap()[2].2.take().expect("answered again");
+    alone.chat.composer = TextEdit::new("newer words");
+    done(&mut alone, Err("core went away".into()));
+    let first = alone.chat.unsent[0].n;
+    chat::discard_unsent(&mut alone, first);
+    assert_eq!(held(&alone), ["Second reply"]);
 }
 
 #[test]
