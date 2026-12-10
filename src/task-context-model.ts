@@ -144,6 +144,13 @@ export const TaskRunsRead = Schema.Struct({
 });
 export type TaskRunsRead = typeof TaskRunsRead.Type;
 
+export const TaskEvidenceRuns = Schema.Array(Schema.String).check(Schema.isMaxLength(100));
+export const TaskRunEvidence = Schema.Struct({
+  run: TaskRunView.fields.run,
+  evidence: TaskRunView.fields.evidence,
+}).annotate({ identifier: "TaskRunEvidence" });
+export type TaskRunEvidence = typeof TaskRunEvidence.Type;
+
 export const FinishedTaskView = Schema.Struct({
   installation: Schema.String,
   task: Schema.String,

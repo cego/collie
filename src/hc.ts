@@ -138,8 +138,8 @@ export const HcNote = Schema.Union([EventNote, MissedNote, HeartbeatNote]);
 export type HcNote = typeof HcNote.Type;
 
 export interface HcSnapshot {
-  readonly seq: number;
-  readonly terminals: ReadonlyMap<string, HcTerminal>;
+  seq: number;
+  readonly terminals: Map<string, HcTerminal>;
 }
 
 export const snapshotOf: (reply: HcReply<"events.subscribe">) => HcSnapshot = (reply) => ({
@@ -161,7 +161,7 @@ export function applyNote(snapshot: HcSnapshot, note: HcNote) {
     return snapshot;
   }
   const { seq, type, terminal: at = "", data } = note.params;
-  const terminals = new Map(snapshot.terminals);
+  const { terminals } = snapshot;
   const current = terminals.get(at);
   const patch = (fields: Partial<HcTerminal> | undefined) => {
     if (current && fields) {
@@ -207,7 +207,8 @@ export function applyNote(snapshot: HcSnapshot, note: HcNote) {
       patch(decodeOr(Patch, data));
       break;
   }
-  return { seq, terminals };
+  snapshot.seq = seq;
+  return snapshot;
 }
 
 export const Kind = { DATA: 0, CREDIT: 1, CLOSE: 2, RESIZE: 3 } as const;
@@ -220,8 +221,8 @@ export interface Frame {
 const Message = Schema.Struct({
   id: opt(Schema.Finite),
   method: opt(Schema.String),
-  params: opt(Schema.Json),
-  result: opt(Schema.Json),
+  params: opt(Schema.Unknown),
+  result: opt(Schema.Unknown),
   error: opt(
     Schema.Struct({
       message: Schema.String,
@@ -299,7 +300,8 @@ export const connectOver = Effect.fn("Hc.connectOver")(function* (
     });
   let framed = false;
   let nextId = 1;
-  let buffer = new Uint8Array(0);
+  let buffer: Uint8Array = new Uint8Array(0);
+  const decoder = new TextDecoder();
 
   const receive = (message: Message) => {
     const reply = message.id === undefined ? undefined : pending.get(message.id);
@@ -322,7 +324,7 @@ export const connectOver = Effect.fn("Hc.connectOver")(function* (
         if (end < 0) {
           return;
         }
-        const line = new TextDecoder().decode(buffer.subarray(0, end));
+        const line = decoder.decode(buffer.subarray(0, end));
         buffer = buffer.subarray(end + 1);
         const message = decodeMessage(line);
         if (Option.isSome(message)) {
@@ -340,16 +342,16 @@ export const connectOver = Effect.fn("Hc.connectOver")(function* (
       if (buffer.length < 9 + length) {
         return;
       }
-      const payload = buffer.slice(9, 9 + length);
+      const payload = buffer.subarray(9, 9 + length);
       buffer = buffer.subarray(9 + length);
       if (id === 0 && kind === Kind.DATA) {
-        const message = decodeMessage(new TextDecoder().decode(payload));
+        const message = decodeMessage(decoder.decode(payload));
         if (Option.isSome(message)) {
           yield* receive(message.value);
         }
         continue;
       }
-      yield* Queue.offer(yield* channel(id), { kind, payload });
+      yield* Queue.offer(yield* channel(id), { kind, payload: new Uint8Array(payload) });
       if (kind === Kind.DATA && credit === "on read") {
         yield* write(frame(id, Kind.CREDIT, u32(payload.length)));
       }
@@ -368,7 +370,7 @@ export const connectOver = Effect.fn("Hc.connectOver")(function* (
     Effect.forever(
       Effect.gen(function* () {
         for (const chunk of yield* pull) {
-          buffer = join(buffer, chunk);
+          buffer = buffer.length === 0 ? chunk : join(buffer, chunk);
         }
         yield* drain;
       }),
@@ -395,7 +397,7 @@ export const connectOver = Effect.fn("Hc.connectOver")(function* (
         });
       }
       const decoder: Schema.Decoder<HcReply<M>> = replies[method];
-      return yield* Schema.decodeEffect(decoder)(message.result).pipe(
+      return yield* Schema.decodeUnknownEffect(decoder)(message.result).pipe(
         Effect.mapError(
           (cause) =>
             new HcError({
