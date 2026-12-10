@@ -2110,7 +2110,7 @@ const seconds = (ms: number) => `${(ms / 1000).toFixed(1)} s`;
 const percentOf = (part: number, whole: number) =>
   `${whole === 0 ? 0 : Math.round((part / whole) * 100)}%`;
 
-const profileSaid = ({ path, windowMs, cpu, functions, statements }: HostProfile) =>
+const profileSaid = ({ path, windowMs, cpu, functions, statements, turns }: HostProfile) =>
   Arr.join("\n")([
     `Profiled the host for ${seconds(windowMs)}: the process used ${seconds(cpu.processMs)} of CPU (${percentOf(cpu.processMs, windowMs)} of a core), its main thread ${seconds(cpu.mainThreadMs)} (${percentOf(cpu.mainThreadMs, windowMs)}).`,
     `Kept at ${path}.`,
@@ -2126,6 +2126,16 @@ const profileSaid = ({ path, windowMs, cpu, functions, statements }: HostProfile
       statements,
       (one) =>
         `  ${Str.padStart(9, " ")(one.ms.toFixed(1))} ms  ${Str.padStart(7, " ")(String(one.calls))}  ${Str.padStart(9, " ")(String(one.rows))}  ${one.span}  ${Str.replaceAll(/\s+/g, " ")(one.sql)}`,
+    ),
+    ...(turns.length === 0
+      ? []
+      : [
+          "Main-thread time in scheduler turns, per span of the fiber that ran (ms, share of the main thread, span):",
+        ]),
+    ...Arr.map(
+      turns,
+      (one) =>
+        `  ${Str.padStart(9, " ")(one.ms.toFixed(1))} ms  ${Str.padStart(5, " ")((one.share * 100).toFixed(1))}%  ${one.span}`,
     ),
   ]);
 

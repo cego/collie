@@ -36,8 +36,8 @@ import type { AgentEntry } from "./registry";
 import { listRuns, newestFirst, settled as ended } from "./runs";
 import type { RunFacts, RunState } from "./runs";
 import type { PluginEnv } from "./env";
-import { isFollowing, isQueued, listTasks, membershipOf } from "./task";
-import { contextMark } from "./task-context";
+import { isFollowing, isQueued, listLiveTasks, membershipOf } from "./task";
+import { contextMark, contextMarks } from "./task-context";
 import type { TaskRecord } from "./task";
 import { agoShort, spanned, epochMs } from "./time";
 import {
@@ -45,7 +45,7 @@ import {
   ranOneTest,
   ranCommand,
   passed,
-  readProofsOf,
+  readLatestProofs,
   readVerifications,
 } from "./verify";
 import type { CheckCommand, Verification } from "./verify";
@@ -64,7 +64,7 @@ import type { Recorded } from "./standing";
 import { offersOf } from "./lifecycle";
 import { mrIdWith, needsProject } from "./mr";
 import { Branches, branchKey } from "./branches";
-import { named } from "./store-writes";
+import { named, withHeldBatch } from "./store-writes";
 import type { Moved } from "./store-writes";
 import type { Branch, BranchesApi } from "./branches";
 import type {
@@ -1565,7 +1565,7 @@ export const buildBoard = Effect.fn("Board.build")(
     return yield* drawBoard(
       listed ? opts : { ...opts, runs: yield* listRuns(opts.env, { _tag: "live" }) },
       records,
-    ).pipe(withSyncedBranches);
+    ).pipe(withSyncedBranches, withHeldBatch);
   },
   (build, opts) => (opts.only === undefined ? timedBuild(build) : build),
 );
@@ -1611,7 +1611,7 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
     get: (id) => lookup!.run(id),
     has: (id) => lookup!.run(id) !== undefined,
   };
-  const tasks = new Map(Arr.map(opts.tasks ?? (yield* listTasks), (task) => [task.id, task]));
+  const tasks = new Map(Arr.map(opts.tasks ?? (yield* listLiveTasks), (task) => [task.id, task]));
   const proposals = opts.proposals ?? (yield* everyProposal);
   const mergeFacts =
     opts.mrStates === undefined || opts.forge === undefined
@@ -2136,7 +2136,7 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
         const settledNow =
           state === "done" || state === "failed" || state === "stopped" || state === "abandoned";
         const failure =
-          state === "failed" ? lastFailure(yield* readProofsOf([leader.evidence])) : null;
+          state === "failed" ? lastFailure(yield* readLatestProofs(leader.evidence)) : null;
         const open = openReports(yield* readDrift(leader.dir).pipe(Effect.orElseSucceed(() => [])));
         const task = leader.task === null ? null : (tasks.get(leader.task) ?? null);
         const membership = task === null ? null : membershipOf(task);
@@ -2738,19 +2738,26 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
       : Arr.flatMap([...keptCards!.kept], ([id, card]) =>
           touched.has(id) || groups.has(id) || card.view === null ? [] : [card.view],
         );
-  return sortBoard([
-    ...(opts.only === undefined
-      ? yield* Effect.forEach(
-          Arr.filter(
-            [...tasks.values()],
-            (task) => isQueued(task) && !groups.has(task.id) && !standing(task.id),
-          ),
-          (task) =>
-            Effect.map(contextMark(task.id), (context) =>
-              queuedView(task, now, context, escalationsFor(proposals, task.id, now)[0]),
-            ),
+  const queuedTasks =
+    opts.only === undefined
+      ? Arr.filter(
+          [...tasks.values()],
+          (task) => isQueued(task) && !groups.has(task.id) && !standing(task.id),
         )
-      : []),
+      : [];
+  const queuedMarks =
+    queuedTasks.length === 0
+      ? new Map<string, number>()
+      : yield* contextMarks(Arr.map(queuedTasks, (task) => task.id));
+  return sortBoard([
+    ...Arr.map(queuedTasks, (task) =>
+      queuedView(
+        task,
+        now,
+        queuedMarks.get(task.id) ?? 0,
+        escalationsFor(proposals, task.id, now)[0],
+      ),
+    ),
     ...Arr.filter([...views, ...standingViews], (view) => view !== null),
   ]);
 });
