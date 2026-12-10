@@ -153,6 +153,9 @@ fn a_rows_pause_resume_and_remove_ask_its_machines_host_and_move_opens_the_dialo
             installation: "i-vm".into(),
             change,
             name: "daily".into(),
+            cron: None,
+            tz: None,
+            start: None,
             request: None,
         };
         assert_eq!(
@@ -470,4 +473,126 @@ fn a_machine_that_connects_while_the_page_is_open_has_its_schedules_read() {
         said(&runtime, "self-improve in /src/collie"),
         "vm's Schedule is listed"
     );
+}
+
+// New Schedule: one line copied from the latest Schedule, one Create, and "Change…".
+
+fn start() -> Value {
+    json!({ "workflow": "self-improve", "inputs": {}, "workspace": "/src/collie", "verify": [] })
+}
+
+#[test]
+fn new_schedule_reads_the_latest_schedule_in_one_line_and_create_adds_it() {
+    let harness = Harness::<App>::new();
+    let mut runtime = schedules_page(&harness);
+    let mut at = 100.0;
+    tap(&mut runtime, "schedule-new", &mut at);
+    assert!(said(
+        &runtime,
+        "Start self-improve on vm every day at 07:00, in /src/collie."
+    ));
+    assert!(said(&runtime, "0 7 * * * Europe/Copenhagen"));
+    tap(&mut runtime, "new-schedule-create", &mut at);
+    assert_eq!(
+        harness.fake.asked_of("changeSchedule"),
+        [
+            json!({ "installation": "i-vm", "change": "add", "name": "self-improve",
+            "cron": "0 7 * * *", "tz": "Europe/Copenhagen", "start": start() })
+        ]
+    );
+    harness.fake.answer(
+        "changeSchedule",
+        Ok(json!(
+            "Added schedule self-improve on vm (i-vm); next 2026-10-15T05:00:00.000Z."
+        )),
+    );
+    settle(&harness, &mut runtime);
+    assert!(
+        runtime.state.pages.schedules.adding.is_none(),
+        "done, it closes"
+    );
+    assert_eq!(
+        harness.fake.asked_of("schedules").len(),
+        2,
+        "it reads again"
+    );
+}
+
+#[test]
+fn changing_new_schedule_to_weekdays_at_nine_adds_the_weekday_cron() {
+    let harness = Harness::<App>::new();
+    let mut runtime = schedules_page(&harness);
+    let mut at = 100.0;
+    tap(&mut runtime, "schedule-new", &mut at);
+    tap(&mut runtime, "new-schedule-change", &mut at);
+    tap(&mut runtime, "new-schedule-repeats/segment1", &mut at);
+    runtime
+        .state
+        .pages
+        .schedules
+        .adding
+        .as_mut()
+        .unwrap()
+        .at
+        .replace_text("09:00");
+    runtime.invalidate();
+    runtime.frame_at(at);
+    assert!(said(&runtime, "weekdays at 09:00"));
+    tap(&mut runtime, "new-schedule-create", &mut at);
+    let asked = harness.fake.asked_of("changeSchedule");
+    assert_eq!(asked.len(), 1);
+    assert_eq!(asked[0]["change"], "add");
+    assert_eq!(asked[0]["cron"], "0 9 * * 1-5");
+}
+
+#[test]
+fn new_schedule_with_no_schedule_to_copy_starts_on_this_computer_and_asks_what_to_start() {
+    use collie_desktop_board::pages::schedules::NewSchedule;
+    let none = NewSchedule::prefill(
+        &[machine(
+            json!({ "installation": "i-pc", "profile": "local", "name": "mk-pc" }),
+        )],
+        Some("i-pc"),
+    );
+    assert_eq!(none.machine.as_deref(), Some("i-pc"));
+    assert_eq!(none.payload(&[]), None, "nothing to start yet");
+}
+
+#[test]
+fn a_new_schedules_name_is_its_workflow_and_never_one_its_machine_has() {
+    use collie_desktop_board::pages::schedules::NewSchedule;
+    let listed = [machine(json!({ "schedules": [
+        entry(json!({ "name": "self-improve" })),
+        entry(json!({ "name": "self-improve-2", "last": { "occurrence": "2026-10-14T05:00:00.000Z",
+            "outcome": { "kind": "run", "run": "run-1", "status": "complete" } }, "cron": "30 6 * * 5" })),
+    ] }))];
+    let new = NewSchedule::prefill(&listed, None);
+    assert_eq!(
+        new.summary(&listed),
+        "Start self-improve on vm every Friday at 06:30, in /src/collie.",
+        "the latest to run is copied"
+    );
+    let payload = new.payload(&listed).unwrap();
+    assert_eq!(
+        (payload.name.as_str(), payload.cron),
+        ("self-improve-3", Some(Some("30 6 * * 5".into())))
+    );
+}
+
+#[test]
+fn a_schedule_on_a_day_of_the_month_reads_in_words_beside_its_expression() {
+    let harness = Harness::<App>::new();
+    let mut app = flock_app(&harness);
+    app.open_page(Page::Schedules);
+    let mut runtime = runtime(app);
+    harness.fake.answer(
+        "schedules",
+        Ok(json!([on(
+            json!({ "schedules": [entry(json!({ "cron": "0 7 1 * *" }))] })
+        )])),
+    );
+    settle(&harness, &mut runtime);
+    runtime.frame_at(100.0);
+    assert!(said(&runtime, "Runs: On day 1 of each month at 07:00"));
+    assert!(said(&runtime, "0 7 1 * * Europe/Copenhagen"));
 }

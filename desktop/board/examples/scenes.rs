@@ -94,6 +94,32 @@ fn step(app: &mut App) {
     app.nav.chat.set_open(true);
 }
 
+fn schedules(app: &mut App) {
+    board(app);
+    let harness = Harness::<App>::new();
+    app.core = Some(harness.core.clone());
+    let entry = |name: &str, cron: &str, paused: bool| {
+        json!({
+            "machine": {"installation": "inst-build", "hostname": "build"}, "name": name,
+            "workflow": "self-improve", "checkout": "/src/collie", "cron": cron, "tz": "Europe/Copenhagen",
+            "paused": paused, "start": {"workflow": "self-improve", "inputs": {}, "workspace": "/src/collie", "verify": []},
+            "next": if paused { Value::Null } else { json!("2026-12-11T05:00:00.000Z") },
+            "last": {"occurrence": "2026-12-04T05:00:00.000Z", "outcome": {"kind": "run", "run": "run-1", "status": "complete"}},
+        })
+    };
+    app.open_page(collie_desktop_board::shell::Page::Schedules);
+    harness.fake.answer("schedules", Ok(json!([
+        {"installation": "inst-build", "profile": "build", "name": "Build box", "problem": null, "unreachable": false,
+            "schedules": [entry("self-improve", "0 6 * * 5", false), entry("renovate", "0 7 1 * *", true)]},
+        {"installation": "inst-local", "profile": "local", "name": "Local", "problem": null, "unreachable": false, "schedules": []},
+    ])));
+    harness.settle(app);
+    app.open_new_schedule();
+    if let Some(new) = app.pages.schedules.adding.as_mut() {
+        new.changing = std::env::var_os("SCENE_CHANGING").is_some();
+    }
+}
+
 type Scene = (&'static str, fn(&mut App));
 
 const SCENES: &[Scene] = &[
@@ -101,6 +127,7 @@ const SCENES: &[Scene] = &[
     ("record", record),
     ("asking", asking),
     ("step", step),
+    ("schedules", schedules),
 ];
 
 fn main() {

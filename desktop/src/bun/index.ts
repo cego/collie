@@ -101,6 +101,7 @@ import {
 import type { FlockSettings } from "../shared/flock-settings";
 import { nowIso } from "../../../src/time";
 import { changedLine } from "../../../src/schedule-model";
+import { scheduleChangeOf } from "../shared/schedules";
 import { SettingValue, settingText } from "../../../src/settings";
 import { isString } from "../../../src/schema";
 import { keepOwn } from "../shared/machine-own";
@@ -1614,11 +1615,18 @@ const main = Effect.gen(function* () {
     cleanup: ({ profile }) => cleanupOn(doors, profile),
     sweep: ({ installation, machine, request }) =>
       sweepOn(doors, { installation, machine }, request, logged),
-    changeSchedule: ({ installation, change, name, request: again }) =>
+    changeSchedule: ({ installation, request: again, ...asked }) =>
       Effect.gen(function* () {
         const request = again ?? (yield* uuid);
+        const change = scheduleChangeOf(asked);
+        if (change === undefined) {
+          return yield* new ActionFailed({
+            request,
+            reason: "A new Schedule needs its cron and what it starts.",
+          });
+        }
         const door = yield* doorTo(doors, installation);
-        const changed = yield* changeScheduleOn(door, { change, name }, request);
+        const changed = yield* changeScheduleOn(door, change, request);
         return changedLine(changed);
       }),
     moveSchedule: ({ from, to, name, checkout, request: again }) =>
