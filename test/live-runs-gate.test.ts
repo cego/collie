@@ -54,7 +54,7 @@ test("a host whose cost per moved fact stays within 10 % plus its floor from 5 t
   expect(
     judged(
       small,
-      at(20, 100, { files_read: 530, commands_spawned: 70, rows_read: 8500, derivations: 180 }),
+      at(20, 100, { files_read: 530, commands_spawned: 70, rows_read: 7300, derivations: 180 }),
     ),
   ).toEqual([]));
 
@@ -67,16 +67,16 @@ test("each gated count is judged on its own floor", () =>
   expect(
     judged(
       small,
-      at(20, 100, { files_read: 400, commands_spawned: 85, rows_read: 8700, derivations: 190 }),
+      at(20, 100, { files_read: 400, commands_spawned: 85, rows_read: 7500, derivations: 190 }),
     ),
   ).toEqual([
     "commands_per_fact grows with live Runs: 0.85 at 20 against 0.5 at 5, more than 0.8",
-    "rows_per_fact grows with live Runs: 87 at 20 against 60 at 5, more than 86",
+    "rows_per_fact grows with live Runs: 75 at 20 against 60 at 5, more than 74",
     "derivations_per_fact grows with live Runs: 1.9 at 20 against 1.2 at 5, more than 1.82",
   ]));
 
 const twoNine = { files_read: 580, commands_spawned: 580, rows_read: 580, derivations: 580 };
-const atLimit = { files_read: 3352, commands_spawned: 2752, rows_read: 18_552, derivations: 2952 };
+const atLimit = { files_read: 3352, commands_spawned: 2752, rows_read: 8_952, derivations: 2952 };
 
 test("a cost exactly at its limit passes", () =>
   expect(judged(at(5, 200, twoNine), at(20, 800, atLimit))).toEqual([]));
@@ -88,14 +88,14 @@ test("a cost one count past its limit fails", () =>
       at(20, 800, {
         files_read: 3353,
         commands_spawned: 2753,
-        rows_read: 18_553,
+        rows_read: 8_953,
         derivations: 2953,
       }),
     ),
   ).toEqual([
     "files_read_per_fact grows with live Runs: 4.191 at 20 against 2.9 at 5, more than 4.19",
     "commands_per_fact grows with live Runs: 3.441 at 20 against 2.9 at 5, more than 3.44",
-    "rows_per_fact grows with live Runs: 23.191 at 20 against 2.9 at 5, more than 23.19",
+    "rows_per_fact grows with live Runs: 11.191 at 20 against 2.9 at 5, more than 11.19",
     "derivations_per_fact grows with live Runs: 3.691 at 20 against 2.9 at 5, more than 3.69",
   ]));
 

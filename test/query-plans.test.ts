@@ -1,0 +1,318 @@
+import { expect, test } from "bun:test";
+import { Effect, FileSystem, Layer } from "effect";
+import * as Arr from "effect/Array";
+import * as Str from "effect/String";
+import * as ShardingConfig from "effect/cluster/ShardingConfig";
+import * as SqlMessageStorage from "effect/cluster/SqlMessageStorage";
+import * as Digest from "effect/crypto/Digest";
+import * as Reactivity from "effect/reactivity/Reactivity";
+import * as SqlClient from "effect/sql/SqlClient";
+import * as SqliteClient from "@effect/sql-sqlite-bun/SqliteClient";
+import { HeldRecords, StoreWrites, withHeldBatch } from "../src/store-writes";
+import { makeRunModel } from "../src/run-model";
+import { RunRecords, runRecordsLayer } from "../src/run-records";
+import { storeLayer } from "../src/store";
+import { runEffect } from "./support/effect";
+
+interface PlanRow {
+  readonly id: number;
+  readonly parent: number;
+  readonly notused: number;
+  readonly detail: string;
+}
+
+const explain = (sql: SqlClient.SqlClient, query: string, params: ReadonlyArray<unknown> = []) =>
+  sql
+    .unsafe<PlanRow>(`EXPLAIN QUERY PLAN ${query}`, params)
+    .pipe(Effect.map(Arr.map((row) => row.detail)));
+
+const assertIndexed = (
+  name: string,
+  details: ReadonlyArray<string>,
+  opts: {
+    readonly allowTempOrder?: boolean;
+    readonly allowScanTables?: ReadonlyArray<string>;
+    readonly requireSubstrings?: ReadonlyArray<string>;
+  } = {},
+) => {
+  const joined = Arr.join(details, "\n");
+  const allowedScans = opts.allowScanTables ?? [];
+  for (const detail of details) {
+    const isIndexedScan =
+      Str.includes("USING INDEX")(detail) ||
+      Str.includes("USING COVERING INDEX")(detail) ||
+      Str.includes("USING VIRTUAL TABLE")(detail);
+    if (Str.startsWith("SCAN ")(detail) && !isIndexedScan) {
+      const ok = Arr.some(
+        allowedScans,
+        (table) =>
+          Str.startsWith(`SCAN ${table}`)(detail) || Str.startsWith(`SCAN CONSTANT`)(detail),
+      );
+      if (!ok) {
+        throw new Error(`${name} performed an unindexed table scan:\n${joined}`);
+      }
+    }
+    if (!opts.allowTempOrder && Str.includes("USE TEMP B-TREE FOR ORDER BY")(detail)) {
+      throw new Error(`${name} used a TEMP B-TREE FOR ORDER BY:\n${joined}`);
+    }
+  }
+  const hasSearch = Arr.some(
+    details,
+    (detail) => Str.includes("SEARCH ")(detail) || Str.includes("USING INDEX")(detail),
+  );
+  if (!hasSearch) {
+    throw new Error(`${name} did not use an index search:\n${joined}`);
+  }
+  for (const sub of opts.requireSubstrings ?? []) {
+    if (!Str.includes(sub)(joined)) {
+      throw new Error(`${name} expected plan to include "${sub}", got:\n${joined}`);
+    }
+  }
+};
+
+test("hot host queries use indexes without unindexed scans or TEMP B-TREE sorts", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const dir = yield* fs.makeTempDirectoryScoped({ prefix: "collie-query-plans-" });
+      const dbFile = `${dir}/host.db`;
+      const sqlite = SqliteClient.layer({ filename: dbFile });
+      const clusterStorage = SqlMessageStorage.layer.pipe(
+        Layer.provide(sqlite),
+        Layer.provide(Reactivity.layer),
+        Layer.provide(ShardingConfig.layerDefaults),
+        Layer.provide(Digest.layerWebCrypto),
+      );
+      const base = storeLayer(dir).pipe(
+        Layer.provideMerge(sqlite),
+        Layer.provideMerge(Reactivity.layer),
+      );
+      const full = Layer.mergeAll(base, clusterStorage);
+
+      yield* Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        yield* sql`
+          CREATE INDEX IF NOT EXISTS cluster_messages_wake_idx
+          ON cluster_messages (shard_id, entity_type, entity_id, deliver_at)
+          WHERE processed = 0
+        `;
+        yield* sql`ANALYZE`;
+
+        const wakePlan = yield* explain(
+          sql,
+          `SELECT deliver_at FROM cluster_messages
+           WHERE shard_id = ? AND processed = 0
+             AND entity_type = 'Workflow/-/DurableClock' AND entity_id = ?
+           ORDER BY deliver_at LIMIT 1`,
+          ["default:1", "exec-1"],
+        );
+        assertIndexed("Engine.wakeOf", wakePlan, {
+          requireSubstrings: ["cluster_messages_wake_idx"],
+        });
+
+        const polledPlan = yield* explain(sql, `SELECT * FROM cluster_messages WHERE id = ?`, [1]);
+        assertIndexed("Engine.polled", polledPlan);
+
+        const livePlan = yield* explain(
+          sql,
+          `SELECT run FROM collie_runs WHERE run IN (
+             SELECT runs.run FROM collie_archive live CROSS JOIN collie_runs runs
+             WHERE live.archived_at IS NULL AND runs.task = live.task
+             UNION ALL
+             SELECT runs.run FROM collie_archive live CROSS JOIN collie_runs runs
+             WHERE live.archived_at IS NULL AND runs.run = live.task AND runs.task IS NULL
+           ) ORDER BY admitted, run`,
+        );
+        assertIndexed("Store.live", livePlan, {
+          allowTempOrder: true,
+          requireSubstrings: ["collie_archive_live"],
+        });
+
+        const reportsPendingPlan = yield* explain(
+          sql,
+          `SELECT run FROM collie_runs WHERE report_pending = 1 ORDER BY admitted, run`,
+        );
+        assertIndexed("Store.reportsPending", reportsPendingPlan, { allowTempOrder: true });
+
+        const inTaskPlan = yield* explain(
+          sql,
+          `SELECT run FROM collie_runs WHERE task = ? ORDER BY admitted, run`,
+          ["task-1"],
+        );
+        assertIndexed("Store.inTask", inTaskPlan, { allowTempOrder: true });
+
+        const onMrPlan = yield* explain(
+          sql,
+          `SELECT run FROM collie_runs WHERE run IN (SELECT run FROM collie_run_mrs WHERE mr = ?) ORDER BY admitted, run`,
+          ["github.com/o/r!1"],
+        );
+        assertIndexed("Store.onMergeRequest", onMrPlan, {
+          allowTempOrder: true,
+          requireSubstrings: ["collie_run_mrs"],
+        });
+
+        const linesPlan = yield* explain(
+          sql,
+          `SELECT line FROM collie_run_lines WHERE run = ? AND journal = ? ORDER BY seq`,
+          ["run-1", "steps.jsonl"],
+        );
+        assertIndexed("RunRecords.lines", linesPlan);
+
+        const linesOfPlan = yield* explain(
+          sql,
+          `SELECT run, line FROM collie_run_lines WHERE journal = ? AND run IN (?, ?) ORDER BY run, seq`,
+          ["steps.jsonl", "run-1", "run-2"],
+        );
+        assertIndexed("RunRecords.linesOf", linesOfPlan);
+
+        const factsOfPlan = yield* explain(
+          sql,
+          `SELECT run, data FROM collie_run_facts WHERE name = ? AND run IN (?, ?)`,
+          ["intent.json", "run-1", "run-2"],
+        );
+        assertIndexed("RunRecords.factsOf", factsOfPlan);
+
+        const lastOfSinglePlan = yield* explain(
+          sql,
+          `SELECT line FROM collie_run_lines WHERE run = ? AND journal = ? ORDER BY seq DESC LIMIT 1`,
+          ["run-1", "steps.jsonl"],
+        );
+        assertIndexed("RunRecords.lastOf(null)", lastOfSinglePlan);
+
+        const lastOfKindPlan = yield* explain(
+          sql,
+          `SELECT run, line FROM collie_run_lines WHERE journal = ? AND kind IN (?) AND run IN (?, ?) ORDER BY run, seq DESC`,
+          ["steps.jsonl", "enter", "run-1", "run-2"],
+        );
+        assertIndexed("RunRecords.lastOf(kinds)", lastOfKindPlan, {
+          allowTempOrder: true,
+          requireSubstrings: ["collie_run_lines_kind"],
+        });
+
+        const controlsInPlan = yield* explain(
+          sql,
+          `SELECT run, control, key, data FROM collie_controls WHERE run IN (?, ?)`,
+          ["run-1", "run-2"],
+        );
+        assertIndexed("RunRecords.controlsIn", controlsInPlan, {
+          requireSubstrings: ["collie_controls_run"],
+        });
+
+        const artefactListPlan = yield* explain(
+          sql,
+          `SELECT data FROM collie_artefacts WHERE run = ? ORDER BY origin`,
+          ["run-1"],
+        );
+        assertIndexed("Artefacts.list", artefactListPlan);
+
+        const artefactGetOnePlan = yield* explain(
+          sql,
+          `SELECT data FROM collie_artefacts WHERE run = ? AND id = ?`,
+          ["run-1", "art-1"],
+        );
+        assertIndexed("Artefacts.getOne", artefactGetOnePlan);
+
+        const artefactSearchPlan = yield* explain(
+          sql,
+          `SELECT data FROM collie_artefact_words
+           JOIN collie_artefact_slots ON collie_artefact_slots.slot = collie_artefact_words.rowid
+           JOIN collie_artefacts USING (run, id)
+           WHERE collie_artefact_words MATCH ?
+           ORDER BY collie_artefact_words.rowid DESC LIMIT 20`,
+          ["all"],
+        );
+        assertIndexed("Artefacts.search", artefactSearchPlan, {
+          allowScanTables: ["collie_artefact_words"],
+        });
+
+        const taskPostsMarksPlan = yield* explain(
+          sql,
+          `SELECT task, COALESCE(MAX(seq), 0) AS m FROM collie_task_posts WHERE task IN (?, ?) GROUP BY task`,
+          ["task-1", "task-2"],
+        );
+        assertIndexed("TaskContext.marksOf(posts)", taskPostsMarksPlan);
+
+        const taskSpecsMarksPlan = yield* explain(
+          sql,
+          `SELECT task, COALESCE(MAX(revision), 0) AS m FROM collie_task_specs WHERE task IN (?, ?) GROUP BY task`,
+          ["task-1", "task-2"],
+        );
+        assertIndexed("TaskContext.marksOf(specs)", taskSpecsMarksPlan);
+      }).pipe(Effect.provide(full));
+    }).pipe(Effect.scoped),
+  ));
+
+test("withHeldBatch caps PRAGMA data_version probes at <= 2 across many warm held reads", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const dir = yield* fs.makeTempDirectoryScoped({ prefix: "collie-dv-budget-" });
+      const rawSqlite = SqliteClient.layer({ filename: `${dir}/host.db` });
+      let probes = 0;
+      const isDataVersion = (text: string) => Str.includes("data_version")(text);
+      const countingSql = Layer.effect(SqlClient.SqlClient)(
+        Effect.map(SqlClient.SqlClient, (inner) => {
+          const counted = new Proxy(inner, {
+            apply(target, thisArg, argArray) {
+              const first = argArray[0];
+              if (Array.isArray(first) && isDataVersion(Arr.join(first, ""))) {
+                probes += 1;
+              }
+              return Reflect.apply(target, thisArg, argArray);
+            },
+            get(target, prop, receiver) {
+              if (prop === "unsafe") {
+                return (query: string, params?: ReadonlyArray<unknown>) => {
+                  if (isDataVersion(query)) {
+                    probes += 1;
+                  }
+                  return target.unsafe(query, params);
+                };
+              }
+              return Reflect.get(target, prop, receiver);
+            },
+          });
+          return counted;
+        }),
+      ).pipe(Layer.provide(rawSqlite));
+      const model = yield* makeRunModel(dir, "installation");
+      const layer = runRecordsLayer.pipe(
+        Layer.provideMerge(storeLayer(dir)),
+        Layer.provideMerge(Layer.succeed(HeldRecords, model.heldRecords)),
+        Layer.provideMerge(Layer.succeed(StoreWrites, model.wrote)),
+        Layer.provideMerge(countingSql),
+        Layer.provideMerge(Reactivity.layer),
+      );
+      yield* Effect.gen(function* () {
+        const records = yield* RunRecords;
+        const runs = ["run-a", "run-b", "run-c", "run-d", "run-e"];
+        model.hold(new Set(runs));
+        for (const run of runs) {
+          yield* records.append(run, "steps.jsonl", ['{"kind":"enter"}']);
+          yield* records.put(run, "intent.json", '{"version":1}');
+        }
+        yield* withHeldBatch(
+          Effect.gen(function* () {
+            for (const run of runs) {
+              yield* records.lines(run, "steps.jsonl");
+              yield* records.fact(run, "intent.json");
+            }
+          }),
+        );
+        probes = 0;
+        yield* withHeldBatch(
+          Effect.gen(function* () {
+            for (const run of runs) {
+              yield* records.lines(run, "steps.jsonl");
+              yield* records.fact(run, "intent.json");
+              yield* records.control("hold", run);
+            }
+            yield* records.linesOf(runs, "steps.jsonl");
+            yield* records.factsOf(runs, "intent.json");
+          }),
+        );
+        expect(probes).toBeGreaterThanOrEqual(1);
+        expect(probes).toBeLessThanOrEqual(2);
+      }).pipe(Effect.provide(layer));
+    }).pipe(Effect.scoped),
+  ));
