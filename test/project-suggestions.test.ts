@@ -307,6 +307,75 @@ test("metadata kept outside the Projects root under the name .git still counts b
     }),
   ));
 
+test("a linked worktree counts by its primary checkout wherever that lies under the Projects root: hidden, deep or inside another checkout", () =>
+  hosting((host, root) =>
+    Effect.gen(function* () {
+      yield* checkout(`${root}/cego/outer`, "https://github.com/cego/outer.git");
+      const linkedTask = (dir: string, origin: string, name: string) =>
+        Effect.flatMap(checkout(dir, origin), (primary) =>
+          Effect.flatMap(linkedFrom(primary, name), unsorted),
+        );
+      const hidden = yield* linkedTask(
+        `${root}/.hidden/cego/hidden`,
+        "https://github.com/cego/hidden.git",
+        "hidden",
+      );
+      const deep = yield* linkedTask(
+        `${root}/a/b/c/d/e/f/g/h/deep`,
+        "https://github.com/cego/deep.git",
+        "deep",
+      );
+      const nested = yield* linkedTask(
+        `${root}/cego/outer/nested`,
+        "https://github.com/cego/nested.git",
+        "nested",
+      );
+      const expected = [
+        ["repo:github.com/cego/deep", [deep]],
+        ["repo:github.com/cego/hidden", [hidden]],
+        ["repo:github.com/cego/nested", [nested]],
+      ];
+      expect(
+        keysAndTasks(
+          yield* suggestedNow(
+            yield* host.door,
+            Arr.map(expected, ([key]) => String(key)),
+          ),
+        ),
+      ).toEqual(expected);
+    }),
+  ));
+
+test("a .git file under the Projects root without a gitdir: line does not make an outside primary checkout count", () =>
+  hosting((host, root) =>
+    Effect.gen(function* () {
+      const primary = yield* checkout(
+        `${rig.root}/outside/plain`,
+        "https://github.com/cego/plain.git",
+      );
+      const fs = yield* FileSystem.FileSystem;
+      yield* fs.makeDirectory(`${root}/cego/plain`, { recursive: true }).pipe(Effect.orDie);
+      yield* fs.writeFileString(`${root}/cego/plain/.git`, `${primary}/.git\n`).pipe(Effect.orDie);
+      yield* unsorted(yield* linkedFrom(primary, "plain"));
+      expect(yield* (yield* host.door).projectSuggestions().pipe(Effect.orDie)).toEqual([]);
+    }),
+  ));
+
+test("a symlink under the Projects root to a primary checkout outside it does not make that checkout count", () =>
+  hosting((host, root) =>
+    Effect.gen(function* () {
+      const primary = yield* checkout(
+        `${rig.root}/outside/linked`,
+        "https://github.com/cego/symlinked.git",
+      );
+      const fs = yield* FileSystem.FileSystem;
+      yield* fs.makeDirectory(`${root}/cego`, { recursive: true }).pipe(Effect.orDie);
+      yield* fs.symlink(primary, `${root}/cego/symlinked`).pipe(Effect.orDie);
+      yield* unsorted(yield* linkedFrom(primary, "symlinked"));
+      expect(yield* (yield* host.door).projectSuggestions().pipe(Effect.orDie)).toEqual([]);
+    }),
+  ));
+
 test("moving the Projects root over a linked worktree's primary checkout suggests it on the next read, with no new Run", () =>
   hosting((host) =>
     Effect.gen(function* () {
