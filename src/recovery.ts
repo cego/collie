@@ -214,13 +214,11 @@ export const recoveryFrom = Effect.fn("Recovery.from")(
       Arr.flatMap(readings, (one) => one.lines),
       Order.mapInput(Str.Order, (one: typeof ReviewedWork.Type) => one.at),
     );
+    const encodeReviewed = Schema.encodeEffect(ReviewedJson);
     // WARNING: the recovering agent cannot read the host's database, so its input is a file.
     yield* (yield* FileSystem.FileSystem).writeFileString(
       `${options.dir}/recovery-reviews.jsonl`,
-      Arr.join(
-        [...(yield* Effect.forEach(records, (one) => Schema.encodeEffect(ReviewedJson)(one))), ""],
-        "\n",
-      ),
+      Arr.join([...(yield* Effect.forEach(records, (one) => encodeReviewed(one))), ""], "\n"),
     );
     const final = yield* readFinalCard(options.parent);
     const prior = Arr.findLast(records, (one) => one.source === options.source);

@@ -81,8 +81,12 @@ Run directories again. A process other than the host says what it wrote with the
 `wrote`: the question hook, and the workflow commands. A 5-minute backstop poll covers git
 checkouts and workflow layers changed outside Collie, and offers what peers share again. A file
 written under the state directory by anything else moves nothing until one of those happens.
-Under `COLLIE_HOST_REFUSES`, which the suite sets, the host's file system refuses `watch`, and a
-card's derivation runs with a process spawner and HTTP client that refuse.
+One exception: while Overview's `taskRunEvidence` follows Runs of an archived Task, the host
+watches those Runs' four artefact collections, since archived Runs get no other pass and agents
+write handoffs and plans directly; the watch ends with that subscription and moves only
+artefact discovery, never the board.
+Under `COLLIE_HOST_REFUSES`, which the suite sets, the host's file system refuses every other
+`watch`, and a card's derivation runs with a process spawner and HTTP client that refuse.
 
 **D5. Sweepers read only this host's builds.** Cleanup's Task closing, worktree settling and idle
 agents read the boards this host derived, never the rows a previous host left.

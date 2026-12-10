@@ -21,6 +21,7 @@ import type * as RpcMessage from "effect/rpc/RpcMessage";
 import * as RpcSchema from "effect/rpc/RpcSchema";
 import * as RpcSerialization from "effect/rpc/RpcSerialization";
 import * as RpcServer from "effect/rpc/RpcServer";
+import { rpcServer } from "./rpc-server";
 import * as SocketServer from "effect/socket/SocketServer";
 import * as BunSocketServer from "@effect/platform-bun/BunSocketServer";
 import { CapabilitiesRpc, IdentityRpc, OFFERED, RunDetailRpc, sortBoard } from "./board-model";
@@ -46,7 +47,8 @@ import { firstValueTimed } from "./first-value";
 import { markFirst } from "./record-marks";
 import { RunModel, runModelLayer } from "./run-model";
 import type { ModelLink, RunModelApi } from "./run-model";
-import type { Moved } from "./store-writes";
+import { HeldRecords } from "./store-writes";
+import type { Moved, RecordTopic } from "./store-writes";
 import type { RunFacts } from "./runs";
 
 export interface Listed {
@@ -61,6 +63,7 @@ export interface Opened {
   readonly model:
     | {
         readonly counter: SharedArrayBuffer;
+        readonly version: SharedArrayBuffer;
         readonly epoch: string;
         readonly installation: string;
       }
@@ -85,6 +88,7 @@ export type ToDoor =
       readonly run: string;
       readonly seq: number;
       readonly facts: boolean;
+      readonly topic?: RecordTopic;
     }
   | { readonly _tag: "Invalidated"; readonly path: string }
   | { readonly _tag: "Disabled" }
@@ -177,6 +181,17 @@ export const listDoor = (
   };
 };
 
+export const heldAsListed = (
+  model: Pick<RunModelApi, "gone" | "held">,
+  listed: Pick<ListedMessage, "runs" | "gone">,
+) => {
+  model.gone(listed.gone);
+  model.held(
+    Arr.map(listed.runs, (one) => one.fact.id),
+    listed.gone,
+  );
+};
+
 export const modelListing = <A, E, R>(
   model: RunModelApi,
   unlisted: Unlisted,
@@ -233,6 +248,7 @@ export type FromDoor =
       readonly run: string;
       readonly seq: number;
       readonly facts: boolean;
+      readonly topic?: RecordTopic;
     }
   | { readonly _tag: "Finished"; readonly run: string; readonly step: string; readonly seq: number }
   | { readonly _tag: "Unfinished"; readonly run: string; readonly step: string }
@@ -276,7 +292,7 @@ export const passFrames = <Frame>(
   );
 
 export interface EngineModel {
-  readonly heard: (run: string, seq: number, facts: boolean) => void;
+  readonly heard: (run: string, seq: number, facts: boolean, topic?: RecordTopic) => void;
   readonly finishedAt: (run: string, step: string, seq: number) => number;
   readonly unfinished: (run: string, step: string) => void;
 }
@@ -311,7 +327,7 @@ export const engineEnd = <R extends Rpc.AnyWithProps>(
           clients.delete(message.conn);
           return Queue.offerUnsafe(disconnects, message.conn);
         case "Touched":
-          return model?.heard(message.run, message.seq, message.facts);
+          return model?.heard(message.run, message.seq, message.facts, message.topic);
         case "Finished":
           return void model?.finishedAt(message.run, message.step, message.seq);
         case "Unfinished":
@@ -351,13 +367,26 @@ export const engineEnd = <R extends Rpc.AnyWithProps>(
         };
       }),
     );
-    const link: (counter: SharedArrayBuffer, epoch: string) => ModelLink = (counter, epoch) => ({
-      counter: new Int32Array(counter),
-      epoch,
-      touched: (run, seq, facts) => port.post({ _tag: "Touched", run, seq, facts }),
-      invalidated: (path) => port.post({ _tag: "Invalidated", path }),
-      disabled: () => port.post({ _tag: "Disabled" }),
-    });
+    const link: (
+      counter: SharedArrayBuffer,
+      epoch: string,
+      version: SharedArrayBuffer,
+    ) => ModelLink = (counter, epoch, version) => {
+      const published = new Int32Array(version);
+      return {
+        counter: new Int32Array(counter),
+        epoch,
+        touched: (run, seq, facts, topic) =>
+          port.post(
+            topic === undefined
+              ? { _tag: "Touched", run, seq, facts }
+              : { _tag: "Touched", run, seq, facts, topic },
+          ),
+        invalidated: (path) => port.post({ _tag: "Invalidated", path }),
+        disabled: () => port.post({ _tag: "Disabled" }),
+        published: (now) => Atomics.store(published, 0, now),
+      };
+    };
     return {
       protocol: Layer.effect(RpcServer.Protocol)(protocol),
       open: (opened: Opened) => port.post({ _tag: "Open", ...opened }),
@@ -430,6 +459,11 @@ export const relatedOf = (
   );
 };
 
+const writerVersionOf = (version: SharedArrayBuffer) => {
+  const published = new Int32Array(version);
+  return () => Atomics.load(published, 0);
+};
+
 export const door = (port: Port<FromDoor, ToDoor>) =>
   Effect.gen(function* () {
     const inbox = yield* Queue.unbounded<ToDoor>();
@@ -452,9 +486,15 @@ export const door = (port: Port<FromDoor, ToDoor>) =>
               runModelLayer(env.stateDir, first.model.installation, {
                 counter: new Int32Array(first.model.counter),
                 epoch: first.model.epoch,
-                touched: (run, seq, facts) => port.post({ _tag: "Touched", run, seq, facts }),
+                touched: (run, seq, facts, topic) =>
+                  port.post(
+                    topic === undefined
+                      ? { _tag: "Touched", run, seq, facts }
+                      : { _tag: "Touched", run, seq, facts, topic },
+                  ),
                 invalidated: () => {},
                 disabled: () => {},
+                writerVersion: writerVersionOf(first.model.version),
               }),
             ),
             RunModel,
@@ -518,7 +558,9 @@ export const door = (port: Port<FromDoor, ToDoor>) =>
         case "Response":
           return Queue.offer(engineFrames, message);
         case "Touched":
-          return Effect.sync(() => model?.heard(message.run, message.seq, message.facts));
+          return Effect.sync(() =>
+            model?.heard(message.run, message.seq, message.facts, message.topic),
+          );
         case "Invalidated":
           return model?.forget(message.path) ?? Effect.void;
         case "Disabled":
@@ -534,11 +576,9 @@ export const door = (port: Port<FromDoor, ToDoor>) =>
             for (const [run, offered] of message.offers) {
               offers.set(run, offered);
             }
-            model?.gone(message.gone);
-            model?.held(
-              Arr.map(message.runs, (one) => one.fact.id),
-              message.gone,
-            );
+            if (model !== undefined) {
+              heldAsListed(model, message);
+            }
             if (message.order !== null) {
               order = message.order;
             }
@@ -644,7 +684,17 @@ export const door = (port: Port<FromDoor, ToDoor>) =>
     const bun = yield* Effect.context<PlatformServices>();
     const withRecords = yield* Effect.cached(
       Deferred.await(migrated).pipe(
-        Effect.andThen(Layer.buildWithScope(recordsReadLayer(env.stateDir), scope)),
+        Effect.andThen(
+          Layer.buildWithScope(
+            model === undefined
+              ? recordsReadLayer(env.stateDir)
+              : Layer.provide(
+                  recordsReadLayer(env.stateDir),
+                  Layer.succeed(HeldRecords, model.heldRecords),
+                ),
+            scope,
+          ),
+        ),
         Effect.map((records) =>
           Context.add(Context.merge(bun, records), Branches, {
             ...Context.get(records, Branches),
@@ -811,7 +861,7 @@ export const door = (port: Port<FromDoor, ToDoor>) =>
       }),
     );
     yield* Layer.build(
-      RpcServer.layer(DoorRpcs).pipe(
+      rpcServer(DoorRpcs).pipe(
         Layer.provide(handlers),
         Layer.provide(Layer.effect(RpcServer.Protocol)(localProtocol)),
       ),

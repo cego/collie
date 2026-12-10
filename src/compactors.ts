@@ -8,6 +8,7 @@ import {
   Clock,
   Context,
   Data,
+  Deferred,
   Duration,
   Effect,
   Exit,
@@ -19,6 +20,7 @@ import {
   Schema,
   flow,
 } from "effect";
+import type { PlatformError } from "effect/PlatformError";
 import type { Source } from "./usage-ledger-model";
 import { ChildProcess, ChildProcessSpawner, CommandLine } from "effect/process";
 import {
@@ -169,29 +171,72 @@ const lostSince = Effect.fn("Compactors.lostSince")(function* (dir: string, sinc
   });
 });
 
+// WARNING: keyed by the file's identity, not by the host's own writes: hooks and status lines in other processes write it too.
+const readEventsCache = new Map<
+  string,
+  {
+    readonly identity: string;
+    readonly events: Deferred.Deferred<ReadonlyArray<TelemetryEvent>, PlatformError>;
+  }
+>();
+const READ_EVENTS_AGENTS = 256;
+
+const decodeBound = (text: string) => {
+  const decoded = Arr.getSomes(Arr.map(Str.split(text, "\n"), (line) => decodeEvent(line)));
+  const bound = Option.getOrUndefined(Arr.findLast(decoded, (event) => event.kind === "session"));
+  const events: ReadonlyArray<TelemetryEvent> =
+    bound === undefined ? [] : Arr.filter(decoded, (event) => event.session === bound.session);
+  return events;
+};
+
 // WARNING: the newest session line binds; an older session's samples and outcomes are stale, not merely old.
-const readEvents = Effect.fn("Compactors.readEvents")(function* (dir: string) {
+const readEvents: (
+  dir: string,
+) => Effect.Effect<
+  ReadonlyArray<TelemetryEvent>,
+  PlatformError,
+  FileSystem.FileSystem | Path.Path
+> = Effect.fn("Compactors.readEvents")(function* (dir: string) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const file = path.join(dir, TELEMETRY);
-  if (!(yield* fs.exists(file))) {
+  const info = yield* fs.stat(file).pipe(
+    Effect.asSome,
+    Effect.catchReason("PlatformError", "NotFound", () => Effect.succeedNone),
+  );
+  if (Option.isNone(info)) {
+    readEventsCache.delete(dir);
     return [];
   }
-  const lines = yield* fs
-    .readFileString(file)
-    .pipe(Effect.map((text) => Arr.filter(Str.split(text, "\n"), (line) => Str.trim(line) !== "")));
-  const bound = boundSession(lines);
-  if (bound === undefined) {
-    return [];
+  const identity = `${Option.getOrUndefined(info.value.ino)}:${Option.getOrUndefined(Option.map(info.value.mtime, (at) => at.getTime()))}:${info.value.size}`;
+  const known = readEventsCache.get(dir);
+  readEventsCache.delete(dir);
+  if (known?.identity === identity) {
+    readEventsCache.set(dir, known);
+    return yield* Deferred.await(known.events).pipe(Effect.catchCause(() => readEvents(dir)));
   }
-  const events: Array<TelemetryEvent> = [];
-  for (const line of lines) {
-    const decoded = decodeEvent(line);
-    if (decoded._tag === "Some" && decoded.value.session === bound) {
-      events.push(decoded.value);
-    }
+  const entry = {
+    identity,
+    events: Deferred.makeUnsafe<ReadonlyArray<TelemetryEvent>, PlatformError>(),
+  };
+  readEventsCache.set(dir, entry);
+  const oldest = readEventsCache.keys().next().value;
+  if (readEventsCache.size > READ_EVENTS_AGENTS && oldest !== undefined) {
+    readEventsCache.delete(oldest);
   }
-  return events;
+  return yield* fs.readFileString(file).pipe(
+    Effect.map(decodeBound),
+    Effect.onExit((exit) =>
+      Effect.andThen(
+        Effect.sync(() => {
+          if (!Exit.isSuccess(exit) && readEventsCache.get(dir) === entry) {
+            readEventsCache.delete(dir);
+          }
+        }),
+        Deferred.done(entry.events, exit),
+      ),
+    ),
+  );
 });
 
 // WARNING: a status line writes on every event, so an append-only file would be tens of thousands of lines by lunchtime.

@@ -332,7 +332,10 @@ fn a_tasks_overview_opens_its_current_projects_guidance_and_the_manager_keeps_it
     assert!(!said(&runtime, LEDGER), "only the Task's own Project's");
 
     runtime.update(|app, tx| app.open_scope(Some(payments()), tx));
+    runtime.state.nav.chat.set_open(true);
     runtime.state.open_chat();
+    runtime.frame_at(at);
+    at += 1000.0;
     runtime.frame_at(at);
     let shown = guidance_from(&harness, &mut runtime, "chat-guidance", &mut at);
     assert_eq!(shown, "Payments Guidance", "the Manager's own shortcut");
@@ -350,6 +353,8 @@ fn a_tasks_overview_opens_its_current_projects_guidance_and_the_manager_keeps_it
     assert!(!said(&runtime, CHOSEN));
 
     runtime.update(|app, tx| app.open_scope(Some(payments()), tx));
+    runtime.frame_at(at);
+    at += 1000.0;
     runtime.frame_at(at);
     let shown = guidance_from(&harness, &mut runtime, "chat-guidance", &mut at);
     assert_eq!(

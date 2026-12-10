@@ -1,13 +1,17 @@
 import * as Arr from "effect/Array";
 import * as Str from "effect/String";
 import { expect, test } from "bun:test";
-import { Effect, FileSystem } from "effect";
+import { Clock, Effect, FileSystem } from "effect";
 import { runEffect } from "./support/effect";
 import { fakeChannel } from "./support/compaction";
+import { runFacts } from "./support/records";
 import { readMetrics } from "../src/metrics";
-import { readUsage, recordFrom } from "../src/usage-ledger";
+import { readUsage, readUsageTotals, recordFrom } from "../src/usage-ledger";
 import { usageOf } from "../src/usage-ledger-model";
 import type { Source } from "../src/usage-ledger-model";
+import { sweep, usageLedgerSweeper } from "../src/cleanup";
+import type { Archived } from "../src/card-rows";
+import { RunRecords } from "../src/run-records";
 import { COMPACTION_PORTS, writeEvent } from "../src/compactors";
 import { opencodeUsage } from "../src/harness";
 import type { JsonObject } from "../src/schema";
@@ -298,5 +302,47 @@ test("OpenCode's usage plugin writes what the reader counts: finished messages, 
         ["o1", 12],
       ]);
       expect(Arr.map(usage.sessions[0]!.subagents, (one) => one.session)).toEqual(["o2"]);
+    }),
+  ));
+
+test("token ledger totals survive 30-day raw event pruning and readUsage falls back gracefully", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const root = yield* fs.makeTempDirectoryScoped();
+      yield* recordFrom(
+        { dir: root },
+        { run: "r1", agent: "build" },
+        { harness: "codex", cwd: root, dir: `${root}/controls` },
+        [at("codex.jsonl")],
+      );
+      const before = usageOf(yield* readUsage(`${root}/evidence/r1`));
+      const totals = yield* readUsageTotals(`${root}/evidence/r1`);
+      expect(totals.length).toBeGreaterThan(0);
+      expect(Arr.reduce(totals, 0, (sum, row) => sum + row.requests)).toBe(before.totals.requests);
+
+      const now = yield* Clock.currentTimeMillis;
+      const dayMs = 24 * 60 * 60_000;
+      const archived = new Map<string, Archived>([
+        ["task-r1", { archived: now - 31 * dayMs, revived: null }],
+      ]);
+      const report = yield* sweep(
+        [
+          usageLedgerSweeper({
+            facts: Effect.succeed({
+              archived,
+              runs: [runFacts({ id: "r1", task: "task-r1", state: "succeeded" })],
+            }),
+          }),
+        ],
+        root,
+        "host",
+      );
+      expect(Arr.map(report.remove, (one) => one.target)).toEqual(["r1"]);
+      expect(
+        yield* RunRecords.use((records) => records.usageEvents?.("r1") ?? Effect.succeed([])),
+      ).toEqual([]);
+      const after = usageOf(yield* readUsage(`${root}/evidence/r1`));
+      expect(after.totals).toEqual(before.totals);
     }),
   ));

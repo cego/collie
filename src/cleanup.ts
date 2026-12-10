@@ -59,6 +59,7 @@ import { humanBytes } from "./bytes";
 import { holderLives, lockHolder, withLock } from "./lock";
 import { machineLockOf } from "./measurement";
 import { once } from "./audit";
+import { stringifyJson } from "./json";
 
 export interface Sweeper {
   readonly kind: string;
@@ -114,23 +115,98 @@ const lastJudged = new Map<string, CleanupReport>();
 
 const KEEP_RECHECK_MS = 30 * 60_000;
 
+type Cohort = { size: number };
+type Pass = {
+  readonly firsts: Record<"checkouts" | "runs" | "caches" | "tasks", Cohort>;
+  readonly lapsed: Map<Cohort, Set<string>>;
+};
+const newPass = () => {
+  const pass: Pass = {
+    firsts: { checkouts: { size: 0 }, runs: { size: 0 }, caches: { size: 0 }, tasks: { size: 0 } },
+    lapsed: new Map(),
+  };
+  return pass;
+};
+
 export const keptVerdicts = (limitMs = KEEP_RECHECK_MS) => ({
   limitMs,
   checkouts: new Map<
     string,
     {
       readonly stamp: string;
-      readonly at: number;
+      readonly until: number;
       readonly reason: string;
       readonly on: string | undefined;
+      readonly cohort?: Cohort;
     }
   >(),
   runs: new Map<
     string,
-    { readonly ending: string; readonly at: number; readonly checkouts: ReadonlyArray<string> }
+    {
+      readonly ending: string;
+      readonly until: number;
+      readonly checkouts: ReadonlyArray<string>;
+      readonly cohort?: Cohort;
+    }
   >(),
+  caches: new Map<
+    string,
+    {
+      readonly stamp: string;
+      readonly until: number;
+      readonly live: string | undefined;
+      readonly caches: ReadonlyArray<string>;
+      readonly cohort?: Cohort;
+    }
+  >(),
+  tasks: new Map<
+    string,
+    {
+      readonly stamp: string;
+      readonly until: number;
+      readonly reason: string;
+      readonly terminals: ReadonlyArray<string>;
+      readonly cohort?: Cohort;
+    }
+  >(),
+  pass: Option.none<Pass>(),
+  outside: { at: Number.NaN, pass: newPass() },
 });
 export type KeptVerdicts = ReturnType<typeof keptVerdicts>;
+
+export const beginPass = (kept: KeptVerdicts) =>
+  Effect.sync(() => {
+    const inPass: KeptVerdicts = { ...kept, pass: Option.some(newPass()) };
+    return inPass;
+  });
+
+const passAt = (kept: KeptVerdicts, now: number) =>
+  Option.getOrElse(kept.pass, () => {
+    if (kept.outside.at !== now) {
+      kept.outside.at = now;
+      kept.outside.pass = newPass();
+    }
+    return kept.outside.pass;
+  });
+
+const lapses = (
+  kept: KeptVerdicts,
+  key: string,
+  known: { readonly until: number; readonly cohort?: Cohort },
+  now: number,
+) => {
+  const first = known.cohort;
+  if (now < known.until || first === undefined) {
+    return now >= known.until;
+  }
+  const { lapsed } = passAt(kept, now);
+  const keys = lapsed.get(first) ?? new Set<string>();
+  if (!keys.has(key) && keys.size >= Math.max(Math.floor(first.size / 2), 1)) {
+    return false;
+  }
+  lapsed.set(first, keys.add(key));
+  return true;
+};
 
 const UNASKED = "could not ask core what is live";
 
@@ -169,7 +245,13 @@ const checkoutStamp = (target: string) =>
     const commits = Effect.gen(function* () {
       const refs: Array<string> = [];
       for (let ref = symbolic(head); ref !== undefined && refs.length < 5;) {
-        const at = yield* read(`${perWorktree.test(ref) ? gitDir : common}/${ref}`, "-");
+        const main = /^main-worktree\/(.+)$/.exec(ref)?.[1];
+        const at = yield* read(
+          main !== undefined
+            ? `${common}/${main}`
+            : `${perWorktree.test(ref) ? gitDir : common}/${ref}`,
+          "-",
+        );
         refs.push(at);
         ref = symbolic(at);
       }
@@ -190,7 +272,7 @@ const rememberedKeep: (
     const known = kept.checkouts.get(target);
     if (
       known === undefined ||
-      now - known.at >= kept.limitMs ||
+      lapses(kept, target, known, now) ||
       (yield* checkoutStamp(target)) !== known.stamp
     ) {
       return undefined;
@@ -200,15 +282,47 @@ const rememberedKeep: (
       : undefined;
   });
 
+type FirstKeep = { readonly key: string; readonly settle: (until: number, cohort: Cohort) => void };
+
+const settleIn =
+  <V extends { readonly until: number; readonly cohort?: Cohort }>(
+    map: Map<string, V>,
+    key: string,
+  ) =>
+  (until: number, cohort: Cohort) => {
+    const entry = map.get(key);
+    if (entry !== undefined) {
+      map.set(key, { ...entry, until, cohort });
+    }
+  };
+
+const spreadFirstLapses = (
+  kept: KeptVerdicts,
+  kind: keyof Pass["firsts"],
+  firsts: ReadonlyArray<FirstKeep>,
+  now: number,
+) => {
+  const limitMs = kept.limitMs;
+  if (limitMs <= 0) {
+    return;
+  }
+  const first = passAt(kept, now).firsts[kind];
+  first.size += firsts.length;
+  for (const one of firsts) {
+    const phase = Number(BigInt(Bun.hash(one.key)) % BigInt(limitMs));
+    one.settle(now + ((((phase - now) % limitMs) + limitMs) % limitMs || limitMs), first);
+  }
+};
+
 // WARNING: stamped after judging, since judging may itself touch the index; a change it hides only keeps longer.
 const rememberKeep = (
   kept: KeptVerdicts,
   target: string,
   keep: { readonly reason: string; readonly on: string | undefined },
-  now: number,
+  until: number,
 ) =>
   Effect.map(checkoutStamp(target), (stamp) => {
-    kept.checkouts.set(target, { stamp, at: now, ...keep });
+    kept.checkouts.set(target, { stamp, until, ...keep });
   });
 
 export const cleanupLines = (report: CleanupReport, applied: boolean) =>
@@ -334,6 +448,8 @@ const JournalLine = Schema.Struct({
 });
 const JournalJson = Schema.fromJsonString(JournalLine);
 
+const DB_SWEEPER_KINDS: ReadonlySet<string> = new Set(["task", "usage-events", "cluster-messages"]);
+
 export const sweep = <E = never, R = never>(
   sweepers: Sweepers<E, R>,
   stateDir: string,
@@ -345,6 +461,7 @@ export const sweep = <E = never, R = never>(
       const journal = path.join(stateDir, JOURNAL);
       const removed: Array<CleanupItem> = [];
       const keep: Array<CleanupKept> = [];
+      let freedDbRows = false;
       for (const sweeper of sweepers) {
         const judged = yield* judgeOf(sweeper);
         const retried = new Set(Arr.map(judged.retry ?? [], (item) => item.target));
@@ -359,6 +476,9 @@ export const sweep = <E = never, R = never>(
             });
             continue;
           }
+          if (DB_SWEEPER_KINDS.has(item.kind)) {
+            freedDbRows = true;
+          }
           const gone = { ...item, bytes: outcome.freed };
           removed.push(gone);
           yield* appendJournal(journal, JournalJson, {
@@ -367,6 +487,11 @@ export const sweep = <E = never, R = never>(
             ...gone,
           }).pipe(Effect.ignore);
         }
+      }
+      if (freedDbRows) {
+        yield* RunRecords.use((records) => records.reclaimSpace?.(2000) ?? Effect.void).pipe(
+          Effect.ignore,
+        );
       }
       yield* trimJournal(journal);
       const returned: CleanupReport = {
@@ -668,15 +793,27 @@ export const worktreesSweeper: (opts: {
                 return reason;
               }),
       });
+      const firsts: Array<FirstKeep> = [];
       for (const one of round.judged) {
         if (kept === undefined || served.has(one.path)) {
           continue;
         }
         if (one.why === undefined && one.keep !== undefined && one.keep !== UNASKED) {
-          yield* rememberKeep(kept, one.path, { reason: one.keep, on: undefined }, now);
+          if (!kept.checkouts.has(one.path)) {
+            firsts.push({ key: one.path, settle: settleIn(kept.checkouts, one.path) });
+          }
+          yield* rememberKeep(
+            kept,
+            one.path,
+            { reason: one.keep, on: undefined },
+            now + kept.limitMs,
+          );
         } else {
           kept.checkouts.delete(one.path);
         }
+      }
+      if (kept !== undefined) {
+        spreadFirstLapses(kept, "checkouts", firsts, now);
       }
       const remove: Array<CleanupItem> = [];
       const keep: Array<CleanupKept> = [];
@@ -1679,21 +1816,33 @@ export const runCheckoutsSweeper: (opts: {
     kind,
     judge: Effect.gen(function* () {
       const liveOnce = yield* Effect.cached(open);
+      const fs = yield* FileSystem.FileSystem;
+      const stillCheckouts = (paths: ReadonlyArray<string>) =>
+        Effect.map(
+          Effect.forEach(paths, (path) =>
+            fs.exists(`${path}/.git`).pipe(Effect.orElseSucceed(() => false)),
+          ),
+          Arr.every(Boolean),
+        );
       const kept = opts.kept;
       const now = yield* Clock.currentTimeMillis;
       const remembered = (target: string) =>
         kept === undefined ? Effect.undefined : rememberedKeep(kept, target, now);
       const remove: Array<CleanupItem> = [];
       const keep: Array<CleanupKept> = [];
+      const firstWalks: Array<FirstKeep> = [];
+      const firstKeeps: Array<FirstKeep> = [];
       for (const run of ended) {
         const ending = `${run.state}|${run.finished}`;
-        const walked = kept?.runs.get(run.dir);
-        if (
+        const known = kept?.runs.get(run.dir);
+        const walked =
+          known !== undefined &&
+          known.ending === ending &&
           kept !== undefined &&
-          walked !== undefined &&
-          walked.ending === ending &&
-          now - walked.at < kept.limitMs
-        ) {
+          !lapses(kept, run.dir, known, now)
+            ? known
+            : undefined;
+        if (walked !== undefined) {
           const still = yield* Effect.forEach(walked.checkouts, (target) =>
             Effect.map(remembered(target), (reason) =>
               reason === undefined ? undefined : { kind, target, reason },
@@ -1705,7 +1854,11 @@ export const runCheckoutsSweeper: (opts: {
             continue;
           }
         }
-        const found = yield* checkoutsIn(run.dir);
+        const reused =
+          walked !== undefined && (yield* stillCheckouts(walked.checkouts))
+            ? walked.checkouts
+            : undefined;
+        const found = reused ?? (yield* checkoutsIn(run.dir));
         const pending = new Set(found);
         const fresh = new Map<string, { reason: string; on: string | undefined }>();
         let allKept = true;
@@ -1759,14 +1912,24 @@ export const runCheckoutsSweeper: (opts: {
         }
         if (kept !== undefined) {
           for (const [target, keep] of fresh) {
-            yield* rememberKeep(kept, target, keep, now);
+            if (!kept.checkouts.has(target)) {
+              firstKeeps.push({ key: target, settle: settleIn(kept.checkouts, target) });
+            }
+            yield* rememberKeep(kept, target, keep, now + kept.limitMs);
           }
-          if (allKept) {
-            kept.runs.set(run.dir, { ending, at: now, checkouts: found });
-          } else {
+          if (!allKept) {
             kept.runs.delete(run.dir);
+          } else if (reused === undefined) {
+            if (!kept.runs.has(run.dir)) {
+              firstWalks.push({ key: run.dir, settle: settleIn(kept.runs, run.dir) });
+            }
+            kept.runs.set(run.dir, { ending, until: now + kept.limitMs, checkouts: found });
           }
         }
+      }
+      if (kept !== undefined) {
+        spreadFirstLapses(kept, "runs", firstWalks, now);
+        spreadFirstLapses(kept, "checkouts", firstKeeps, now);
       }
       const sizes = yield* sizesOf(Arr.map(remove, (item) => item.target));
       return {
@@ -1785,6 +1948,9 @@ export const runCheckoutsSweeper: (opts: {
         const fs = yield* FileSystem.FileSystem;
         if (!(yield* fs.exists(item.target).pipe(Effect.orElseSucceed(() => false)))) {
           return { kept: "nothing to remove any more" };
+        }
+        if (!(yield* fs.exists(`${item.target}/.git`).pipe(Effect.orElseSucceed(() => false)))) {
+          return { kept: "it is not a checkout any more" };
         }
         const nested = yield* checkoutsIn(item.target);
         if (nested.length > 0) {
@@ -1813,7 +1979,8 @@ const CACHE_SIGNATURE = "Signature: 8a477f597d28d172789f06886806bc55";
 
 export const buildCachesSweeper: (
   runs: Effect.Effect<ReadonlyArray<RunFacts>, never, PlatformServices>,
-) => Sweeper = (runs) => {
+  kept?: KeptVerdicts,
+) => Sweeper = (runs, kept) => {
   const kind = "build-cache";
   const checkouts = Effect.gen(function* () {
     const all = yield* runs;
@@ -1827,7 +1994,11 @@ export const buildCachesSweeper: (
     }
     const made = new Set<string>();
     for (const run of all) {
-      if (run.worktree !== null && (yield* isTheOneMade(run.worktree.path, run.worktree))) {
+      if (
+        run.worktree !== null &&
+        !made.has(run.worktree.path) &&
+        (yield* isTheOneMade(run.worktree.path, run.worktree))
+      ) {
         made.add(run.worktree.path);
       }
     }
@@ -1842,7 +2013,7 @@ export const buildCachesSweeper: (
         checkout,
       );
       if (listed.code !== 0) {
-        return [];
+        return null;
       }
       const caches: Array<string> = [];
       for (const entry of Str.split(listed.stdout, "\0")) {
@@ -1867,7 +2038,7 @@ export const buildCachesSweeper: (
       const checkout = Option.getOrUndefined(
         Arr.findFirst(yield* checkouts, (one) => pipe(target, Str.startsWith(`${one.path}/`))),
       );
-      if (checkout === undefined || !(yield* cachesIn(checkout.path)).includes(target)) {
+      if (checkout === undefined || (yield* cachesIn(checkout.path))?.includes(target) !== true) {
         return null;
       }
       return reasonOf(checkout.live);
@@ -1877,15 +2048,62 @@ export const buildCachesSweeper: (
     judge: Effect.gen(function* () {
       const remove: Array<CleanupItem> = [];
       const keep: Array<CleanupKept> = [];
-      for (const checkout of yield* checkouts) {
-        for (const target of yield* cachesIn(checkout.path)) {
-          const judged = reasonOf(checkout.live);
+      const now = yield* Clock.currentTimeMillis;
+      const firsts: Array<FirstKeep> = [];
+      const current = yield* checkouts;
+      for (const checkout of current) {
+        const stamp = kept === undefined ? undefined : yield* checkoutStamp(checkout.path);
+        const known = kept?.caches.get(checkout.path);
+        const reused =
+          known !== undefined &&
+          known.live === checkout.live &&
+          stamp === known.stamp &&
+          kept !== undefined &&
+          !lapses(kept, checkout.path, known, now)
+            ? known.caches
+            : undefined;
+        const found = reused ?? (yield* cachesIn(checkout.path));
+        if (found === null) {
+          kept?.caches.delete(checkout.path);
+          continue;
+        }
+        const judged = reasonOf(checkout.live);
+        for (const target of found) {
           if ("keep" in judged) {
             keep.push({ kind, target, reason: judged.keep });
           } else {
             remove.push({ kind, target, bytes: 0, reason: judged.remove });
           }
         }
+        if (kept === undefined || reused !== undefined) {
+          continue;
+        }
+        if (
+          stamp !== undefined &&
+          ("keep" in judged || found.length === 0) &&
+          (yield* checkoutStamp(checkout.path)) === stamp
+        ) {
+          if (!kept.caches.has(checkout.path)) {
+            firsts.push({ key: checkout.path, settle: settleIn(kept.caches, checkout.path) });
+          }
+          kept.caches.set(checkout.path, {
+            stamp,
+            until: now + kept.limitMs,
+            live: checkout.live,
+            caches: found,
+          });
+        } else {
+          kept.caches.delete(checkout.path);
+        }
+      }
+      if (kept !== undefined) {
+        const present = new Set(Arr.map(current, (checkout) => checkout.path));
+        for (const path of kept.caches.keys()) {
+          if (!present.has(path)) {
+            kept.caches.delete(path);
+          }
+        }
+        spreadFirstLapses(kept, "caches", firsts, now);
       }
       const sizes = yield* sizesOf(Arr.map(remove, (item) => item.target));
       return {
@@ -1901,6 +2119,103 @@ export const buildCachesSweeper: (
 };
 
 const RETAIN_MS = 365 * DAY_MS;
+const USAGE_EVENTS_KEEP_MS = 30 * DAY_MS;
+const USAGE_EVENTS_BATCH = 50;
+const CLUSTER_KEEP_MS = 7 * DAY_MS;
+const CLUSTER_PRUNE_BATCH = 50;
+const TERMINAL_CLUSTER_STATES: ReadonlySet<string> = new Set(["succeeded", "ended", "failed"]);
+
+export const clusterMessagesSweeper: (opts: {
+  facts: Effect.Effect<RetentionFacts, never, PlatformServices>;
+}) => Sweeper = (opts) => {
+  const kind = "cluster-messages";
+  return {
+    kind,
+    judge: Effect.gen(function* () {
+      const now = yield* Clock.currentTimeMillis;
+      const facts = yield* opts.facts;
+      const candidates: Array<string> = [];
+      for (const run of facts.runs) {
+        // WARNING: never prune stopped or parked History Runs; they remain resumable until forgotten.
+        if (!TERMINAL_CLUSTER_STATES.has(run.state) || run.parked !== null || run.park != null) {
+          continue;
+        }
+        const card = run.task ?? run.id;
+        const archived = facts.archived.get(card)?.archived ?? null;
+        if (archived !== null && now - archived >= CLUSTER_KEEP_MS) {
+          candidates.push(run.id);
+        }
+      }
+      if (candidates.length === 0) {
+        return { remove: [], keep: [] };
+      }
+      const prunable = yield* RunRecords.use((records) =>
+        records.clusterPrunable !== undefined
+          ? records.clusterPrunable(candidates, CLUSTER_PRUNE_BATCH)
+          : Effect.succeed([]),
+      );
+      return {
+        remove: Arr.map(prunable, (one) => ({
+          kind,
+          target: one.execution,
+          bytes: one.bytes,
+          reason: "terminal Run archived over 7 days ago",
+        })),
+        keep: [],
+      };
+    }),
+    remove: (item) =>
+      RunRecords.use((records) =>
+        records.pruneClusterExecution !== undefined
+          ? records.pruneClusterExecution(item.target)
+          : Effect.succeed(0),
+      ).pipe(Effect.as({ freed: item.bytes })),
+  };
+};
+
+export const usageLedgerSweeper: (opts: {
+  facts: Effect.Effect<RetentionFacts, never, PlatformServices>;
+}) => Sweeper = (opts) => {
+  const kind = "usage-events";
+  return {
+    kind,
+    judge: Effect.gen(function* () {
+      const now = yield* Clock.currentTimeMillis;
+      const facts = yield* opts.facts;
+      const candidates: Array<string> = [];
+      for (const run of facts.runs) {
+        const card = run.task ?? run.id;
+        const archived = facts.archived.get(card)?.archived ?? null;
+        if (archived !== null && now - archived >= USAGE_EVENTS_KEEP_MS) {
+          candidates.push(run.id);
+        }
+      }
+      if (candidates.length === 0) {
+        return { remove: [], keep: [] };
+      }
+      const prunable = yield* RunRecords.use((records) =>
+        records.usageEventsPrunable !== undefined
+          ? records.usageEventsPrunable(candidates, USAGE_EVENTS_BATCH)
+          : Effect.succeed([]),
+      );
+      return {
+        remove: Arr.map(prunable, (one) => ({
+          kind,
+          target: one.run,
+          bytes: one.bytes,
+          reason: "archived over 30 days ago; summary totals kept",
+        })),
+        keep: [],
+      };
+    }),
+    remove: (item) =>
+      RunRecords.use((records) =>
+        records.pruneUsageEvents !== undefined
+          ? records.pruneUsageEvents([item.target])
+          : Effect.succeed(0),
+      ).pipe(Effect.as({ freed: item.bytes })),
+  };
+};
 
 export interface RetentionFacts {
   readonly archived: ReadonlyMap<string, Archived>;
@@ -1916,6 +2231,7 @@ export const retentionSweeper: (opts: {
     runs: ReadonlyArray<string>,
     still: StillArchived,
   ) => Effect.Effect<ReadonlyArray<string> | null, never, PlatformServices>;
+  kept?: KeptVerdicts;
 }) => Sweeper = (opts) => {
   const kind = "task";
   const runsDir = `${opts.stateDir}/runs/`;
@@ -1966,7 +2282,9 @@ export const retentionSweeper: (opts: {
     index: ReturnType<typeof indexOf>,
     open: typeof openNow,
   ) => Effect.Effect<
-    { keep: string } | { remove: string; ids: ReadonlyArray<string>; archived: number } | null,
+    | { keep: string; terminals?: ReadonlyArray<string> }
+    | { remove: string; ids: ReadonlyArray<string>; archived: number }
+    | null,
     never,
     PlatformServices | Records
   > = (card, facts, index, open) =>
@@ -1988,8 +2306,11 @@ export const retentionSweeper: (opts: {
       const mine = index.byCard[card] ?? [];
       const ids = Arr.map(mine, (run) => run.id);
       const launched = [...(yield* launchesOf(ids)).values()].flat();
-      if (Arr.some(launched, (one) => one.terminalId !== undefined && seen.has(one.terminalId))) {
-        return { keep: "an agent of it is alive" };
+      const alive = Arr.flatMap(launched, ({ terminalId }) =>
+        terminalId !== undefined && seen.has(terminalId) ? [terminalId] : [],
+      );
+      if (alive.length > 0) {
+        return { keep: "an agent of it is alive", terminals: alive };
       }
       for (const run of mine) {
         if (
@@ -2019,15 +2340,63 @@ export const retentionSweeper: (opts: {
       const remove: Array<CleanupItem> = [];
       const keep: Array<CleanupKept> = [];
       const facts = yield* opts.facts;
-      const open = yield* Effect.cached(openNow);
+      const open = yield* openNow;
+      const openForVerdict = Effect.succeed(open);
       const index = indexOf(facts);
+      const kept = opts.kept;
+      const now = yield* Clock.currentTimeMillis;
+      const firsts: Array<FirstKeep> = [];
       for (const card of facts.archived.keys()) {
-        const judged = yield* verdict(card, facts, index, open);
+        const archived = facts.archived.get(card)?.archived ?? null;
+        const stamp =
+          kept !== undefined && open !== null && archived !== null && now - archived >= RETAIN_MS
+            ? stringifyJson([
+                archived,
+                Arr.map(index.byCard[card] ?? [], (run) => [
+                  run.id,
+                  run.state,
+                  run.finished,
+                  run.worktree?.path ?? null,
+                  run.worktree?.created_by_collie ?? false,
+                  Arr.map(index.pointers.get(run.id) ?? [], (pointing) => [
+                    pointing.id,
+                    pointing.task,
+                  ]),
+                ]),
+              ])
+            : undefined;
+        const known = kept?.tasks.get(card);
+        if (
+          open !== null &&
+          known !== undefined &&
+          known.stamp === stamp &&
+          kept !== undefined &&
+          !lapses(kept, card, known, now) &&
+          (known.terminals.length === 0 || Arr.some(known.terminals, (id) => open.has(id)))
+        ) {
+          keep.push({ kind, target: card, reason: known.reason });
+          continue;
+        }
+        const judged = yield* verdict(card, facts, index, openForVerdict);
+        if (kept !== undefined && (stamp === undefined || judged === null || "remove" in judged)) {
+          kept.tasks.delete(card);
+        }
         if (judged === null) {
           continue;
         }
         if ("keep" in judged) {
           keep.push({ kind, target: card, reason: judged.keep });
+          if (kept !== undefined && stamp !== undefined) {
+            if (!kept.tasks.has(card)) {
+              firsts.push({ key: card, settle: settleIn(kept.tasks, card) });
+            }
+            kept.tasks.set(card, {
+              stamp,
+              until: now + kept.limitMs,
+              reason: judged.keep,
+              terminals: judged.terminals ?? [],
+            });
+          }
           continue;
         }
         const sizes = yield* sizesOf(filesOf(judged.ids));
@@ -2037,6 +2406,9 @@ export const retentionSweeper: (opts: {
           bytes: Arr.reduce(sizes, 0, (sum, one) => sum + one),
           reason: judged.remove,
         });
+      }
+      if (kept !== undefined) {
+        spreadFirstLapses(kept, "tasks", firsts, now);
       }
       return { remove, keep };
     }),

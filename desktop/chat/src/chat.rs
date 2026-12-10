@@ -1,6 +1,6 @@
 //! The Flock chat's state, and what each thing the human does asks of Desktop's core.
 
-use crate::agui::{Part, Transcript};
+use crate::agui::{Part, Role, Transcript};
 use crate::attachments::{Attached, cap_refusal, pasted_name, transfer_key};
 use crate::choices::{
     ChatStatus, Draft, Queued, SetChoice, chat_announcement, choice_notices, refusal_said,
@@ -9,7 +9,7 @@ use crate::choices::{
 use crate::host::{Host, Stop, ask, listen, log};
 use crate::images;
 use crate::policy::{Opened, opened};
-use crate::words::questions_of;
+use crate::words::{Question, questions_of};
 use base64::Engine;
 use collie_desktop_protocol::generated::{
     About, AguiEvent, ChatChoicesSuccess, Choice, Conversation, ConversationsSuccess,
@@ -35,6 +35,24 @@ pub enum Open {
     Earlier,
     Harness,
     Effort,
+    Working,
+    Waiting,
+}
+
+/// A Task the status line lists, and the card it opens.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Listed {
+    /// The board's key for its card.
+    pub key: String,
+    pub about: About,
+    pub title: String,
+}
+
+/// The Tasks of the chat's scope in the board's Working and Needs you sections.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Background {
+    pub working: Vec<Listed>,
+    pub waiting: Vec<Listed>,
 }
 
 /// The standing-direction offer as the chat holds it.
@@ -80,10 +98,19 @@ struct Scoped {
     earlier: Option<Result<ConversationsSuccess, String>>,
     picked: HashMap<String, BTreeMap<String, Vec<String>>>,
     answered: HashSet<String>,
+    unsent: Vec<Unsent>,
     expanded: HashSet<String>,
     turn: Option<Box<dyn FnOnce()>>,
     live: Option<u64>,
     draft_kept: Option<String>,
+}
+
+pub struct Unsent {
+    /// Tells this held answer from others to the same question.
+    pub n: u64,
+    pub id: String,
+    answers: BTreeMap<String, String>,
+    pub typed: String,
 }
 
 #[derive(Default)]
@@ -95,6 +122,10 @@ pub struct Chat {
     pub scope_name: Option<String>,
     /// Shows the board's scope in the chat's own window while it is popped out.
     pub follow: Option<Follow>,
+    /// What the status line counts, as the board last gave it.
+    pub background: Background,
+    /// Gives the chat's own window what the status line counts.
+    pub tell_background: Option<Box<dyn Fn(Background)>>,
     /// Every other scope's conversation, by `scope_key`, kept as it was left.
     parked: HashMap<String, Scoped>,
     pub transcript: Transcript,
@@ -142,6 +173,8 @@ pub struct Chat {
     /// The options picked for each question the chat asks, by tool call and question.
     pub picked: HashMap<String, BTreeMap<String, Vec<String>>>,
     pub answered: HashSet<String>,
+    /// A typed answer the core refused while a newer draft was in the composer.
+    pub unsent: Vec<Unsent>,
     /// The tool rows and thoughts the human opened.
     pub expanded: HashSet<String>,
     /// Why the chat's subscriptions stopped, until they are taken again.
@@ -169,6 +202,7 @@ pub struct Chat {
     /// What the core keeps as the shown scope's draft; none until it is read.
     draft_kept: Option<String>,
     queued: u64,
+    unsent_n: u64,
     subscriptions: HashMap<&'static str, Subscription>,
     /// Takings of subscriptions so far, so each has its own number.
     takings: u64,
@@ -198,6 +232,7 @@ impl Chat {
             earlier: self.earlier.take(),
             picked: std::mem::take(&mut self.picked),
             answered: std::mem::take(&mut self.answered),
+            unsent: std::mem::take(&mut self.unsent),
             expanded: std::mem::take(&mut self.expanded),
             turn: self.turn.take(),
             live: self.live.take(),
@@ -222,6 +257,7 @@ impl Chat {
         self.earlier = held.earlier;
         self.picked = held.picked;
         self.answered = held.answered;
+        self.unsent = held.unsent;
         self.expanded = held.expanded;
         self.turn = held.turn;
         self.live = held.live;
@@ -296,6 +332,7 @@ impl Chat {
             chat_model: None,
             chat_effort: None,
             chat_width: None,
+            chat_open: None,
             record_timing: None,
             setup_not_now: None,
             setup_never: None,
@@ -502,11 +539,12 @@ impl Chat {
         }
     }
 
-    /// Picks `label` for `question` of the tool call `id`: one only, or one more of many.
-    pub fn pick_option(&mut self, id: &str, question: &str, label: &str, many: bool) {
+    /// Picks `label` for question `q` of the tool call `id`: one only, or one more of many.
+    pub fn pick_option(&mut self, id: &str, q: &Question, label: &str) {
+        let shown = self.picks(id, q);
         let picks = self.picked.entry(id.into()).or_default();
-        let now = picks.entry(question.into()).or_default();
-        if !many {
+        let now = picks.entry(q.question.clone()).or_insert(shown);
+        if !q.multi_select {
             *now = vec![label.into()];
         } else if let Some(at) = now.iter().position(|l| l == label) {
             now.remove(at);
@@ -515,16 +553,71 @@ impl Chat {
         }
     }
 
+    /// What is picked for question `q` of tool call `id`: until the human picks, its one
+    /// recommended option.
+    pub fn picks(&self, id: &str, q: &Question) -> Vec<String> {
+        if let Some(picked) = self.picked.get(id).and_then(|p| p.get(&q.question)) {
+            return picked.clone();
+        }
+        let recommended: Vec<String> = q
+            .options
+            .iter()
+            .filter(|o| o.label.ends_with("(Recommended)"))
+            .map(|o| o.label.clone())
+            .collect();
+        if recommended.len() != 1 {
+            return Vec::new();
+        }
+        recommended
+    }
+
     /// The answers to the questions of tool call `id`, once each has a pick.
     pub fn answers(&self, id: &str, args: &str) -> Option<BTreeMap<String, String>> {
-        let picks = self.picked.get(id)?;
         questions_of(args)
             .iter()
             .map(|q| {
-                let picked = picks.get(&q.question).filter(|p| !p.is_empty())?;
-                Some((q.question.clone(), picked.join(", ")))
+                let picked = self.picks(id, q);
+                (!picked.is_empty()).then(|| (q.question.clone(), picked.join(", ")))
             })
             .collect()
+    }
+
+    /// The refused answer's question is still open, so sending it again can reach it.
+    pub fn can_answer_again(&self, n: u64) -> bool {
+        self.unsent
+            .iter()
+            .any(|u| u.n == n && self.open_question().is_some_and(|(open, _)| open == u.id))
+    }
+
+    /// The question the live turn is waiting on an answer to, as its tool call's id and
+    /// arguments; one a stopped turn left unanswered is not.
+    pub fn open_question(&self) -> Option<(String, String)> {
+        if !self.transcript.running {
+            return None;
+        }
+        let messages = &self.transcript.messages;
+        let turn = messages
+            .iter()
+            .rposition(|m| m.role == Role::User)
+            .map_or(0, |at| at + 1);
+        messages[turn..]
+            .iter()
+            .flat_map(|m| &m.parts)
+            .rev()
+            .find_map(|p| match p {
+                Part::ToolCall {
+                    id,
+                    name,
+                    arguments,
+                    output: None,
+                } if name == "AskUserQuestion"
+                    && !self.answered.contains(id)
+                    && !questions_of(arguments).is_empty() =>
+                {
+                    Some((id.clone(), arguments.clone()))
+                }
+                _ => None,
+            })
     }
 }
 
@@ -714,9 +807,25 @@ fn next_queued<S: Host>(s: &mut S) {
 }
 
 /// Sends the composer's message: queued while a turn is under way, or `now`, interrupting it.
+/// While a question is open, Enter confirms its picks and typed words answer it.
 pub fn send<S: Host>(s: &mut S, now: bool) {
     let chat = s.chat_mut();
     let draft = chat.draft();
+    if let Some((id, args)) = chat.open_question() {
+        if !draft.text.is_empty() {
+            chat.composer.clear();
+            let answers = questions_of(&args)
+                .into_iter()
+                .map(|q| (q.question, draft.text.clone()))
+                .collect();
+            answer_with(s, &id, answers, Some(draft.text));
+            return;
+        }
+        if let Some(answers) = chat.answers(&id, &args) {
+            answer_with(s, &id, answers, None);
+            return;
+        }
+    }
     if draft.text.is_empty() && draft.files.is_empty() {
         return;
     }
@@ -1242,10 +1351,20 @@ pub fn set_proactive<S: Host>(s: &mut S, proactive: bool) {
 
 /// Answers the question the chat asked in tool call `id`.
 pub fn answer<S: Host>(s: &mut S, id: &str, args: &str) {
-    let Some(answers) = s.chat().answers(id, args) else {
-        return;
-    };
-    s.chat_mut().answered.insert(id.into());
+    if let Some(answers) = s.chat().answers(id, args) {
+        answer_with(s, id, answers, None);
+    }
+}
+
+/// Answers tool call `id`; a refused answer gives `typed` back to an empty composer, or holds it to send again.
+fn answer_with<S: Host>(
+    s: &mut S,
+    id: &str,
+    answers: BTreeMap<String, String>,
+    typed: Option<String>,
+) {
+    let chat = s.chat_mut();
+    chat.answered.insert(id.into());
     let id = id.to_string();
     let key = s.chat().key();
     let mut payload = scoped(s.chat());
@@ -1261,21 +1380,59 @@ pub fn answer<S: Host>(s: &mut S, id: &str, args: &str) {
                     let chat = s.chat_mut();
                     chat.answered.remove(&id);
                     chat.failed = Some(why);
+                    if let Some(typed) = typed {
+                        if chat.composer.text.trim().is_empty() {
+                            chat.composer = TextEdit::new(&typed);
+                        } else {
+                            chat.unsent_n += 1;
+                            let n = chat.unsent_n;
+                            chat.unsent.push(Unsent {
+                                n,
+                                id,
+                                answers,
+                                typed,
+                            });
+                        }
+                    }
                 });
             }
         },
     );
 }
 
+/// Dismisses the failure notice; a refused answer stays with its own conversation.
+pub fn dismiss_failed<S: Host>(s: &mut S) {
+    s.chat_mut().failed = None;
+}
+
+/// Sends again the typed answer the core refused while a newer draft was being written.
+pub fn answer_again<S: Host>(s: &mut S, n: u64) {
+    if !s.chat().can_answer_again(n) {
+        return;
+    }
+    let chat = s.chat_mut();
+    let Some(at) = chat.unsent.iter().position(|u| u.n == n) else {
+        return;
+    };
+    let Unsent {
+        id, answers, typed, ..
+    } = chat.unsent.remove(at);
+    answer_with(s, &id, answers, Some(typed));
+}
+
+/// Drops the held answer `n`.
+pub fn discard_unsent<S: Host>(s: &mut S, n: u64) {
+    s.chat_mut().unsent.retain(|u| u.n != n);
+}
+
 /// Picks an option; one question with one choice is answered by the pick.
 pub fn pick_option<S: Host>(s: &mut S, id: &str, args: &str, question: &str, label: &str) {
     let questions = questions_of(args);
-    let many = questions
-        .iter()
-        .find(|q| q.question == question)
-        .is_some_and(|q| q.multi_select);
-    s.chat_mut().pick_option(id, question, label, many);
-    if questions.len() == 1 && !many {
+    let Some(q) = questions.iter().find(|q| q.question == question) else {
+        return;
+    };
+    s.chat_mut().pick_option(id, q, label);
+    if questions.len() == 1 && !q.multi_select {
         answer(s, id, args);
     }
 }
@@ -1517,6 +1674,9 @@ pub fn pop<S: Host>(s: &mut S, out: bool) {
     chat.popped = out;
     if let (true, Some(follow)) = (out, &chat.follow) {
         follow(chat.scope.clone(), chat.scope_name.clone());
+    }
+    if let (true, Some(tell)) = (out, &chat.tell_background) {
+        tell(chat.background.clone());
     }
     if let Some(pop) = &chat.pop {
         pop(out);

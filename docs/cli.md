@@ -3435,10 +3435,16 @@ wait is judged by the version and installation rules like any other, a newer bui
 time, each with its share of the samples and its location, after the process's and the main
 thread's CPU over the window and the path of the `.cpuprofile` it kept under the state
 directory's `profiles/`. Then it prints the `--top` SQL statements by the time they took to
-run, each with its calls and the rows it returned: a sampled stack ends in the run loop, so this
-names the reads the functions above were doing. `data` under `--json` is `{ "path",
+run, each with its calls, the rows it returned and the innermost span that issued it: a sampled
+stack ends in the run loop, so this names the reads the functions above were doing and the
+traced function that drove them. The same SQL from two spans is two entries; one run outside
+any span is listed under `(no span)`. Last it prints the `--top` spans by the main thread's CPU the host's scheduler used inside `turn`
+running their fibers, each with that CPU time and its share of the main thread's: the time goes
+to the innermost span running as it is used, a fiber in no span's to `(no span)`, and a turn's
+work outside any fiber to none. Only turns inside the window are counted. `data` under `--json` is `{ "path",
 "windowMs", "cpu": { "processMs", "mainThreadMs" }, "functions": [{ "name", "location",
-"selfMs", "share" }], "statements": [{ "sql", "calls", "rows", "ms" }] }`. A window over 10
+"selfMs", "share" }], "statements": [{ "sql", "span", "calls", "rows", "ms" }], "turns": [{ "span",
+"ms", "share" }] }`. A window over 10
 minutes, or a `--for` that is not a duration, is `invalid_input`; a second profile asked for while
 one runs is `invalid_state`. Neither refusal stops the profile running. The client, here or through
 `--machine`, waits for the window and a minute more, since a host ranking a long profile answers
