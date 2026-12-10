@@ -758,14 +758,11 @@ fn sixteen_panes_pop_out_each_into_a_window_of_its_own_and_a_seventeenth_is_refu
         (0..16).map(|n| (n, Window::Open)).collect::<Vec<_>>()
     );
     assert_eq!(pane_id(&runtime.state, Side::Shown), seventeenth);
+    runtime.invalidate();
+    runtime.frame_at(at);
     assert!(
-        runtime
-            .state
-            .board
-            .notices
-            .iter()
-            .any(|notice| notice.title.contains("16 pop-out windows")),
-        "the refusal gives no reason"
+        said(&runtime, "Desktop holds 16 pop-out windows at once"),
+        "the record does not say why the seventeenth stayed"
     );
     let mut window = PopOut::new(15);
     window.turn(&mut runtime, at, |_| {});

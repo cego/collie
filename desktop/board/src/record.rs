@@ -1413,9 +1413,14 @@ impl App {
             .position(Option::is_none)
             .unwrap_or(self.popped.len());
         if n == POP_OUTS {
-            return self.warn(format!(
-                "Desktop holds {POP_OUTS} pop-out windows at once: close one to pop out another"
-            ));
+            self.record.notice = Some(Notice {
+                said: format!(
+                    "Desktop holds {POP_OUTS} pop-out windows at once: close one to pop out another"
+                ),
+                failed: true,
+                again: None,
+            });
+            return;
         }
         let agent = held.agent.clone();
         let label = self
