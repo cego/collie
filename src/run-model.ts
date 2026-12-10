@@ -771,10 +771,14 @@ export const makeRunModel = Effect.fn("RunModel.make")(function* (
             ? Effect.succeed(0)
             : dataVersion(sql, link?.published).pipe(Effect.orDie);
       const resolveTopic = (key: string) => (typeof topic === "function" ? topic(key) : topic);
-      const lookup = (run: string, key: string, read: Effect.Effect<A>) =>
+      const extend = (
+        run: string,
+        key: string,
+        read: (previous: Option.Option<A>) => Effect.Effect<A>,
+      ) =>
         Effect.suspend(() => {
           if (!heldRecords.keeps(run)) {
-            return read;
+            return read(Option.none());
           }
           const resolvedTopic = resolveTopic(key);
           const check = (now: number) => {
@@ -787,9 +791,17 @@ export const makeRunModel = Effect.fn("RunModel.make")(function* (
             if (hit?.at === at) {
               return Effect.succeed(hit.value);
             }
+            const wild = wildcardRevisions.get(run) ?? 0;
+            const prev =
+              hit !== undefined &&
+              resolvedTopic !== undefined &&
+              resolvedTopic !== "all" &&
+              wild <= hit.at
+                ? Option.some(hit.value)
+                : Option.none<A>();
             return Effect.scoped(
               Effect.flatMap(readingFrom(run), (since) =>
-                Effect.tap(read, (value) =>
+                Effect.tap(read(prev), (value) =>
                   Effect.sync(() => {
                     if (
                       heldRecords.keeps(run) &&
@@ -817,6 +829,8 @@ export const makeRunModel = Effect.fn("RunModel.make")(function* (
           }
           return Effect.flatMap(versionNow, check);
         });
+      const lookup = (run: string, key: string, read: Effect.Effect<A>) =>
+        extend(run, key, () => read);
       const peek = (run: string, key: string) =>
         Effect.suspend(() => {
           if (!heldRecords.keeps(run)) {
@@ -844,7 +858,7 @@ export const makeRunModel = Effect.fn("RunModel.make")(function* (
           }
           return Effect.flatMap(versionNow, check);
         });
-      return Object.assign(lookup, { peek });
+      return Object.assign(lookup, { peek, extend });
     },
     published: (version) => link?.published?.(version),
     batch: <A, E, R>(sql: SqlClient.SqlClient, effect: Effect.Effect<A, E, R>) => {

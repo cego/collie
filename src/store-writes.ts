@@ -38,6 +38,11 @@ export class FactWrites extends Context.Service<
 export interface KeptLookup<A> {
   (run: string, key: string, read: Effect.Effect<A>): Effect.Effect<A>;
   readonly peek?: (run: string, key: string) => Effect.Effect<Option.Option<A>>;
+  readonly extend?: (
+    run: string,
+    key: string,
+    read: (previous: Option.Option<A>) => Effect.Effect<A>,
+  ) => Effect.Effect<A>;
 }
 
 // WARNING: a kept answer is current only while its Run's facts revision and its connection's data_version have not moved since its read began.

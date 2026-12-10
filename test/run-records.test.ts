@@ -1181,3 +1181,81 @@ test("per-topic invalidation keeps unrelated journals, facts, and controls warm 
       expect((yield* issued(one.control("hold", "run-a"))).statements).toBe(1);
     }).pipe(Effect.scoped),
   ));
+
+test("appending to a held journal reads only seq > lastSeq deltas, reuses decoded prefix objects, and preserves half-written-line corruption parity", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const model = yield* held(["run-a"]);
+      const one = yield* builtBy(model);
+      const schema = Schema.fromJsonString(Schema.Struct({ n: Schema.Finite }));
+      const at = runJournal(`${stateDir}/runs/run-a`, "delta.jsonl");
+      const initial = Arr.map(Arr.range(1, 50), (n) => `{"n":${n}}`);
+      yield* one.append("run-a", "delta.jsonl", initial);
+
+      const first = yield* readRunJournalWhole(at, schema).pipe(
+        Effect.provideService(RunRecords, one),
+      );
+      expect(first.lines).toHaveLength(50);
+      expect(first.corrupt).toBe(0);
+
+      const captured: Array<readonly [string, ReadonlyArray<unknown>]> = [];
+      const captureSql: Statement.Transformer = (self) =>
+        Effect.sync(() => {
+          if (!isVersionProbe(self)) {
+            const [sqlText, params] = self.compile();
+            captured.push([sqlText, params]);
+          }
+          return self;
+        });
+
+      yield* one.append("run-a", "delta.jsonl", ['{"n":51}']);
+      const second = yield* readRunJournalWhole(at, schema).pipe(
+        Effect.provideService(RunRecords, one),
+        Effect.provideService(Statement.CurrentTransformer, captureSql),
+      );
+      expect(second.lines).toHaveLength(51);
+      expect(second.lines[0]).toBe(first.lines[0]);
+      expect(second.lines[49]).toBe(first.lines[49]);
+      expect(second.lines[50]).toEqual({ n: 51 });
+      expect(captured).toHaveLength(1);
+      expect(captured[0]![0]).toContain("seq > ?");
+      expect(captured[0]![1]).toContain(49);
+
+      const badAt = runJournal(`${stateDir}/runs/run-a`, "half.jsonl");
+      yield* one.append("run-a", "half.jsonl", ['{"n":1}', '{"bad']);
+      const h1 = yield* readRunJournalWhole(badAt, schema).pipe(
+        Effect.provideService(RunRecords, one),
+      );
+      expect(h1).toEqual({ lines: [{ n: 1 }], corrupt: 0 });
+
+      yield* one.append("run-a", "half.jsonl", ['{"n":2}']);
+      const h2 = yield* readRunJournalWhole(badAt, schema).pipe(
+        Effect.provideService(RunRecords, one),
+      );
+      expect(h2).toEqual({ lines: [{ n: 1 }, { n: 2 }], corrupt: 1 });
+      expect(h2.lines[0]).toBe(h1.lines[0]);
+
+      yield* one.append("run-a", "half.jsonl", ['{"bad2']);
+      const h3 = yield* readRunJournalWhole(badAt, schema).pipe(
+        Effect.provideService(RunRecords, one),
+      );
+      expect(h3).toEqual({ lines: [{ n: 1 }, { n: 2 }], corrupt: 1 });
+
+      yield* one.append("run-a", "half.jsonl", ['{"n":3}']);
+      const h4 = yield* readRunJournalWhole(badAt, schema).pipe(
+        Effect.provideService(RunRecords, one),
+      );
+      expect(h4).toEqual({ lines: [{ n: 1 }, { n: 2 }, { n: 3 }], corrupt: 2 });
+
+      captured.length = 0;
+      model.hold(new Set());
+      model.hold(new Set(["run-a"]));
+      const afterEvict = yield* readRunJournalWhole(badAt, schema).pipe(
+        Effect.provideService(RunRecords, one),
+        Effect.provideService(Statement.CurrentTransformer, captureSql),
+      );
+      expect(afterEvict).toEqual({ lines: [{ n: 1 }, { n: 2 }, { n: 3 }], corrupt: 2 });
+      expect(captured).toHaveLength(1);
+      expect(captured[0]![0]).not.toContain("seq > ?");
+    }).pipe(Effect.scoped),
+  ));

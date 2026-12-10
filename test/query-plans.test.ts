@@ -153,10 +153,17 @@ test("hot host queries use indexes without unindexed scans or TEMP B-TREE sorts"
 
         const linesPlan = yield* explain(
           sql,
-          `SELECT line FROM collie_run_lines WHERE run = ? AND journal = ? ORDER BY seq`,
+          `SELECT seq, line FROM collie_run_lines WHERE run = ? AND journal = ? ORDER BY seq`,
           ["run-1", "steps.jsonl"],
         );
         assertIndexed("RunRecords.lines", linesPlan);
+
+        const linesDeltaPlan = yield* explain(
+          sql,
+          `SELECT seq, line FROM collie_run_lines WHERE run = ? AND journal = ? AND seq > ? ORDER BY seq`,
+          ["run-1", "steps.jsonl", 49],
+        );
+        assertIndexed("RunRecords.lines(delta)", linesDeltaPlan);
 
         const linesOfPlan = yield* explain(
           sql,

@@ -284,6 +284,14 @@ export const markWorked = (run: string) =>
     `;
   });
 
+// WARNING: maps an incrementally extended journal array to the prior prefix array so Journal can decode only newly appended lines.
+export const linePrefixOf = new WeakMap<ReadonlyArray<string>, ReadonlyArray<string>>();
+
+interface KeptJournalLines {
+  readonly lastSeq: number;
+  readonly lines: ReadonlyArray<string>;
+}
+
 export const runRecordsLayer = Layer.effect(RunRecords)(
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
@@ -292,7 +300,7 @@ export const runRecordsLayer = Layer.effect(RunRecords)(
     const held = Option.getOrUndefined(yield* Effect.serviceOption(HeldRecords));
     // WARNING: "" owns rows written for another Run, and no write names it.
     const keeps = (run: string) => run !== "" && (held?.keeps(run) ?? false);
-    const keptLines = held?.kept<ReadonlyArray<string>>(sql, (journal) => journalTopic(journal));
+    const keptLines = held?.kept<KeptJournalLines>(sql, (journal) => journalTopic(journal));
     const keptFacts = held?.kept<{
       readonly rows: ReadonlyArray<{ readonly name: string; readonly data: string }>;
       readonly byName: ReadonlyMap<string, string>;
@@ -363,10 +371,46 @@ export const runRecordsLayer = Layer.effect(RunRecords)(
       ).pipe(Effect.andThen(worked(run, name)));
     const returned: RunRecordsApi = {
       lines: (run, journal) => {
-        const read = sql<{ readonly line: string }>`
-          SELECT line FROM collie_run_lines WHERE run = ${run} AND journal = ${journal} ORDER BY seq
-        `.pipe(Effect.map(Arr.map((row) => row.line)), Effect.orDie);
-        return keptLines === undefined ? read : routed(run, keptLines(run, journal, read), read);
+        const readFull = sql<{ readonly seq: number; readonly line: string }>`
+          SELECT seq, line FROM collie_run_lines WHERE run = ${run} AND journal = ${journal} ORDER BY seq
+        `.pipe(
+          Effect.map((rows) => ({
+            lastSeq: rows.at(-1)?.seq ?? -1,
+            lines: Arr.map(rows, (row) => row.line),
+          })),
+          Effect.orDie,
+        );
+        const readPlain = Effect.map(readFull, (entry) => entry.lines);
+        if (keptLines === undefined) {
+          return readPlain;
+        }
+        const readHeld =
+          keptLines.extend !== undefined
+            ? Effect.map(
+                keptLines.extend(run, journal, (previous) => {
+                  if (Option.isNone(previous)) {
+                    return readFull;
+                  }
+                  const prev = previous.value;
+                  return sql<{ readonly seq: number; readonly line: string }>`
+                    SELECT seq, line FROM collie_run_lines
+                    WHERE run = ${run} AND journal = ${journal} AND seq > ${prev.lastSeq} ORDER BY seq
+                  `.pipe(
+                    Effect.map((delta) => {
+                      if (delta.length === 0) {
+                        return prev;
+                      }
+                      const nextLines = [...prev.lines, ...Arr.map(delta, (row) => row.line)];
+                      linePrefixOf.set(nextLines, prev.lines);
+                      return { lastSeq: delta.at(-1)!.seq, lines: nextLines };
+                    }),
+                    Effect.orDie,
+                  );
+                }),
+                (entry) => entry.lines,
+              )
+            : Effect.map(keptLines(run, journal, readFull), (entry) => entry.lines);
+        return routed(run, readHeld, readPlain);
       },
       linesOf: (runs, journal) =>
         runs.length === 0
@@ -380,8 +424,8 @@ export const runRecordsLayer = Layer.effect(RunRecords)(
                   for (const run of runs) {
                     const hit = keeps(run) ? yield* peek(run, journal) : Option.none();
                     if (Option.isSome(hit)) {
-                      if (hit.value.length > 0) {
-                        byRun.set(run, hit.value);
+                      if (hit.value.lines.length > 0) {
+                        byRun.set(run, hit.value.lines);
                       }
                     } else {
                       missing.push(run);
