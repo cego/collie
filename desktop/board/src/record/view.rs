@@ -3570,7 +3570,7 @@ fn pane_frame(
                 .gap(if narrow { 2.0 } else { 6.0 })
                 .center_y()
                 .shrink()
-                .min_w(0.0)
+                .min_w(12.0)
                 .child(crate::flow::glyph::glyph(&glyph, 12.0, k))
                 .child(cut(text(status)
                     .key("pane-status-said")

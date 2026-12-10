@@ -1183,6 +1183,25 @@ fn at_720_points_with_the_chat_open_each_header_line_still_names_status_harness_
 }
 
 #[test]
+fn at_720_points_with_the_chat_open_each_headers_status_glyph_is_drawn_whole() {
+    let harness = Harness::new();
+    let (mut runtime, _) = split(&harness);
+    runtime.state.nav.chat.set_open(true);
+    runtime.set_viewport((720.0, 480.0), 1.0);
+    runtime.frame(1.0);
+    runtime.frame(1.1);
+    for pane in ["pane-shown", "pane-beside"] {
+        let status = in_pane(&runtime, pane, "pane-status")
+            .expect("its status")
+            .rect[2];
+        assert!(
+            status >= 12.0 - 0.01,
+            "{pane}'s status glyph is cut to {status}"
+        );
+    }
+}
+
+#[test]
 fn a_panes_run_is_read_only_while_one_of_its_panes_is_drawn() {
     let harness = Harness::new();
     let (mut runtime, _) = split(&harness);
