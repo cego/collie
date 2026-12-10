@@ -1145,3 +1145,29 @@ test("a History Run's artefact is found, and Desktop finds the Machine holding a
     }),
   );
 });
+
+test("the Flock's search asks a named Project's Machine alone for its own artefacts, and a search without the flag asks for none", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const askedA: Array<ArtefactSearch> = [];
+      const askedB: Array<ArtefactSearch> = [];
+      const sources: Array<SearchSource<never>> = [
+        { machine: "alpha", reach: Effect.succeed(hostOf("inst-a", [], [], askedA)) },
+        { machine: "beta", reach: Effect.succeed(hostOf("inst-b", [], [], askedB)) },
+      ];
+      yield* searchFlock(sources, { query: "brief" });
+      yield* searchFlock(sources, { projects: true });
+      yield* searchFlock(sources, { project: "beta:project-1", projects: true });
+      const owners = (asked: ReadonlyArray<ArtefactSearch>) =>
+        Arr.map(asked, (one) => [one.project, one.projects]);
+      expect(owners(askedA)).toEqual([
+        [undefined, undefined],
+        [undefined, true],
+      ]);
+      expect(owners(askedB)).toEqual([
+        [undefined, undefined],
+        [undefined, true],
+        ["project-1", true],
+      ]);
+    }),
+  ));

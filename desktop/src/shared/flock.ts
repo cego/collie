@@ -327,6 +327,8 @@ export const DesktopAction = Schema.Union([
     base: Schema.Int,
     source: Schema.optionalKey(Schema.String),
   }),
+  Schema.TaggedStruct("ProjectArtefactRemove", { project: Schema.String, id: Schema.String }),
+  Schema.TaggedStruct("ProjectArtefactRestore", { project: Schema.String, id: Schema.String }),
   Schema.TaggedStruct("TaskFile", {
     filings: Schema.Array(
       Schema.Struct({
@@ -742,7 +744,7 @@ export const DesktopRpcs = RpcGroup.make(
   Rpc.make("artefactImport", {
     payload: {
       installation: Schema.String,
-      runId: Schema.String,
+      ...ArtefactOwner,
       path: Schema.String,
       request: Schema.String,
     },

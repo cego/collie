@@ -1700,9 +1700,9 @@ const main = Effect.gen(function* () {
       ),
     artefactRegister: ({ installation, ...asked }) =>
       doorTo(doors, installation).pipe(Effect.flatMap((door) => artefactRegisterOn(door, asked))),
-    artefactImport: ({ installation, runId, path, request }) =>
+    artefactImport: ({ installation, runId, project, path, request }) =>
       doorTo(doors, installation).pipe(
-        Effect.flatMap((door) => artefactImportOn(door, runId, path, request)),
+        Effect.flatMap((door) => artefactImportOn(door, { runId, project }, path, request)),
       ),
     artefactSeen: ({ installation, runId, project, id, revision, request }) =>
       doorTo(doors, installation).pipe(

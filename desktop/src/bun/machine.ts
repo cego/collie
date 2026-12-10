@@ -1509,6 +1509,8 @@ const collieAction = (
     | Extract<DesktopAction, { _tag: "ProjectArchive" }>
     | Extract<DesktopAction, { _tag: "ProjectRestore" }>
     | Extract<DesktopAction, { _tag: "ProjectDescribe" }>
+    | Extract<DesktopAction, { _tag: "ProjectArtefactRemove" }>
+    | Extract<DesktopAction, { _tag: "ProjectArtefactRestore" }>
     | Extract<DesktopAction, { _tag: "TaskFile" }>
     | Extract<DesktopAction, { _tag: "Start" }>
     | Extract<DesktopAction, { _tag: "TaskFollow" }>
@@ -1538,6 +1540,10 @@ const collieAction = (
         }
         return describe;
       }
+      case "ProjectArtefactRemove":
+        return { kind: "project_artefact_remove", project: action.project, id: action.id };
+      case "ProjectArtefactRestore":
+        return { kind: "project_artefact_restore", project: action.project, id: action.id };
       case "TaskFile":
         return { kind: "task_file", filings: action.filings };
       case "Start":
@@ -1584,6 +1590,10 @@ const aboutOf = (action: DesktopAction) => {
       };
     case "ProjectDescribe":
       return { about: action.project, what: `the description of ${action.project}` };
+    case "ProjectArtefactRemove":
+      return { about: action.project, what: `removing ${action.id} from ${action.project}` };
+    case "ProjectArtefactRestore":
+      return { about: action.project, what: `restoring ${action.id} to ${action.project}` };
     case "TaskFile":
       return {
         about: Arr.join(
@@ -1764,6 +1774,8 @@ export const act = (
       case "ProjectArchive":
       case "ProjectRestore":
       case "ProjectDescribe":
+      case "ProjectArtefactRemove":
+      case "ProjectArtefactRestore":
       case "TaskFollow":
       case "TaskUnfollow":
         return door.act({ actions: [collieAction(action)], request }).pipe(
@@ -2195,9 +2207,14 @@ export const artefactRegisterOn = (
     ),
     asked.request,
   );
-export const artefactImportOn = (door: Reached, runId: string, path: string, request: string) =>
+export const artefactImportOn = (
+  door: Reached,
+  owner: ArtefactOwned,
+  path: string,
+  request: string,
+) =>
   door.machine.profile === "local"
-    ? artefactRegisterOn(door, { runId, request, path })
+    ? artefactRegisterOn(door, { ...owner, request, path })
     : over(
         door,
         withArtefacts(
@@ -2205,7 +2222,7 @@ export const artefactImportOn = (door: Reached, runId: string, path: string, req
           door.desktop.board(),
           uploadArtefact(door.desktop, path).pipe(
             Effect.flatMap((uploaded) =>
-              door.desktop.artefactRegister({ runId, request, path: uploaded, snapshot: true }),
+              door.desktop.artefactRegister({ ...owner, request, path: uploaded, snapshot: true }),
             ),
           ),
         ),

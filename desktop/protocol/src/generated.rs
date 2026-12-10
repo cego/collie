@@ -2714,6 +2714,10 @@ pub struct ArtefactSearchPayload {
     #[serde(default, skip_serializing_if = "Option::is_none", with = "crate::double_option")]
     pub run: Option<Option<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none", with = "crate::double_option")]
+    pub project: Option<Option<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none", with = "crate::double_option")]
+    pub projects: Option<Option<bool>>,
+    #[serde(default, skip_serializing_if = "Option::is_none", with = "crate::double_option")]
     pub kind: Option<Option<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none", with = "crate::double_option")]
     pub role: Option<Option<String>>,
@@ -2856,8 +2860,10 @@ pub struct Retained {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ArtefactImportPayload {
     pub installation: String,
-    #[serde(rename = "runId")]
-    pub run_id: String,
+    #[serde(rename = "runId", default, skip_serializing_if = "Option::is_none", with = "crate::double_option")]
+    pub run_id: Option<Option<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none", with = "crate::double_option")]
+    pub project: Option<Option<String>>,
     pub path: String,
     pub request: String,
 }
@@ -2995,6 +3001,8 @@ pub enum ActPayloadAction {
     ProjectArchive(ProjectArchive),
     ProjectRestore(ProjectRestore),
     ProjectDescribe(ProjectDescribe),
+    ProjectArtefactRemove(ProjectArtefactRemove),
+    ProjectArtefactRestore(ProjectArtefactRestore),
     TaskFile(TaskFile),
     Start(Start),
     TaskFollow(TaskFollow),
@@ -3292,6 +3300,34 @@ pub struct ProjectDescribe {
 pub enum ProjectDescribeTag {
     #[serde(rename = "ProjectDescribe")]
     ProjectDescribe,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProjectArtefactRemove {
+    #[serde(rename = "_tag")]
+    pub tag: ProjectArtefactRemoveTag,
+    pub project: String,
+    pub id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum ProjectArtefactRemoveTag {
+    #[serde(rename = "ProjectArtefactRemove")]
+    ProjectArtefactRemove,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProjectArtefactRestore {
+    #[serde(rename = "_tag")]
+    pub tag: ProjectArtefactRestoreTag,
+    pub project: String,
+    pub id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum ProjectArtefactRestoreTag {
+    #[serde(rename = "ProjectArtefactRestore")]
+    ProjectArtefactRestore,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

@@ -10,6 +10,7 @@ pub mod guidance;
 pub mod in_sync;
 pub mod machines;
 pub mod onboard;
+pub mod project_artefacts;
 pub mod schedules;
 pub mod settings;
 pub mod usage;
