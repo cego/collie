@@ -52,22 +52,24 @@ fn go_to_panes(handle: &AppHandle<App>, client: &Client) {
 
 fn pop_outs(handle: &AppHandle<App>) {
     let windows = handle.clone();
-    let open: std::cell::RefCell<[Option<rune::WindowHandle>; panes::POP_OUTS]> =
-        Default::default();
+    let open: std::cell::RefCell<Vec<Option<rune::WindowHandle>>> = Default::default();
     handle.update(move |board, _| {
         board.pop_window = Some(Box::new(move |n, asked, title| {
             let mut open = open.borrow_mut();
             match asked {
                 panes::Window::Open => {
+                    if open.len() <= n {
+                        open.resize_with(n + 1, || None);
+                    }
                     open[n] = Some(windows.open_shared_window(panes::window(n, title)))
                 }
                 panes::Window::Focus => {
-                    if let Some(window) = &open[n] {
+                    if let Some(Some(window)) = open.get(n) {
                         window.focus();
                     }
                 }
                 panes::Window::Close => {
-                    if let Some(window) = open[n].take() {
+                    if let Some(window) = open.get_mut(n).and_then(Option::take) {
                         window.close();
                     }
                 }

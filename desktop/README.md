@@ -219,10 +219,11 @@ Machine, Split, Pop out and a menu holding Reconnect. Split (`toggle_split`) dra
 next agent beside the shown one, both attached (`App::terminal` and `App::beside`, each a
 `Held` in `shell/panes.rs`); keys go to the pane last clicked, and closing the split keeps
 that one; a dropped file goes to the pane under it (`drop_on`). Choosing an agent already drawn focuses its pane and opens nothing.
-Pop out (`App::pop_out`) moves a pane, still attached, into one of `POP_OUTS` (16) slots
-(`App::popped`), each its own Rune shared window over `App` (`shell::panes::window`, opened by
-`pop_window` in `main.rs`), drawn in the same frame by `record::view::popped`. A shared
-window's view is a plain fn, so each slot has its own. The frame keeps the label and Machine
+Pop out (`App::pop_out`) moves a pane, still attached, into a slot of `App::popped`, which grows
+as panes pop out. Each slot is its own Rune shared window over `App`, keyed `pane-<slot>`
+(`shell::panes::window`, opened by `pop_window` in `main.rs`). Its view (`record::view::popped`),
+keys and close read their slot from `Cx::window_key` and `Tx::window_key`, and the view draws the
+pane in the same frame as the record does. The frame keeps the label and Machine
 from the record it left, reads its status from the board, and reads harness · model from its
 agent's Run, followed for it after the record closes. Leaving the record
 leaves pop-outs attached. The record draws the next agent in the popped pane's place, or says

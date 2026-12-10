@@ -400,15 +400,17 @@ struct PopOut(Runtime<App>);
 
 impl PopOut {
     fn new(n: usize) -> PopOut {
-        PopOut(Runtime::new(
+        let mut window = Runtime::new(
             App::default(),
-            panes::VIEWS[n],
+            panes::popped,
             (900.0, 600.0),
             Env {
                 system_dark: true,
                 scale: 1.0,
             },
-        ))
+        );
+        window.set_window_key(Some(&format!("pane-{n}")));
+        PopOut(window)
     }
 
     fn turn(&mut self, main: &mut Runtime<App>, at: f64, act: impl FnOnce(&mut Runtime<App>)) {
@@ -722,24 +724,37 @@ fn a_pop_outs_harness_and_model_arrive_after_its_record_has_closed() {
 }
 
 #[test]
-fn a_fifth_pane_pops_out_into_a_window_of_its_own() {
+fn as_many_panes_pop_out_as_there_are_agents_each_into_a_window_of_its_own() {
     let harness = Harness::new();
-    let mut five = two_agents();
-    five["message"]["tasks"][0]["agents"] = (1..=5)
+    let mut many = two_agents();
+    many["message"]["tasks"][0]["agents"] = (1..=17)
         .map(|n| {
             json!({"name": format!("run-1-imp-r{n}"), "role": "implementer",
             "status": "idle", "now": null, "run": RUN})
         })
         .collect();
-    let (mut runtime, queued, _) = panes_of(&harness, five);
+    let (mut runtime, queued, _) = panes_of(&harness, many);
     let asked = windows(&mut runtime.state);
     let mut at = 2.0;
-    for _ in 0..5 {
+    let mut popped = Vec::new();
+    for _ in 0..17 {
         drawn_until(&mut runtime, &queued, |app| live(app, Side::Shown));
+        popped.push(pane_id(&runtime.state, Side::Shown));
         tap(&mut runtime, "pane-shown/pane-pop-out", &mut at);
     }
     assert_eq!(
         *asked.lock().unwrap(),
-        (0..5).map(|n| (n, Window::Open)).collect::<Vec<_>>()
+        (0..17).map(|n| (n, Window::Open)).collect::<Vec<_>>()
     );
+    assert_eq!(
+        runtime
+            .state
+            .pane(Side::Popped(16))
+            .map(|held| held.id.to_string()),
+        popped.last().cloned(),
+        "the seventeenth window does not hold the seventeenth pane"
+    );
+    let mut window = PopOut::new(16);
+    window.turn(&mut runtime, at, |_| {});
+    assert!(path_of(&window.0, "pane-popped-16/terminal-grid").is_some());
 }

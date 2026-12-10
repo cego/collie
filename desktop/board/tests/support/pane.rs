@@ -120,10 +120,10 @@ pub fn pane_core_logged() -> (Client, Typed, Released, Panes) {
 /// Every `terminal.input` the drawn panes sent, once each has sent all it was given: a mark
 /// pasted into each arrives after the rest, as each pane sends in order.
 pub fn typed_settled(runtime: &mut Runtime<App>, log: &Panes) -> Vec<(String, String)> {
-    use collie_desktop_board::shell::panes::{POP_OUTS, Side};
+    use collie_desktop_board::shell::panes::Side;
     const MARK: &str = "all-sent";
     let mut marked = Vec::new();
-    let popped = (0..POP_OUTS).map(Side::Popped);
+    let popped = (0..runtime.state.popped.len()).map(Side::Popped);
     for side in [Side::Shown, Side::Beside, Side::Step]
         .into_iter()
         .chain(popped)

@@ -12,7 +12,7 @@ use super::{Form, Item, Record};
 use crate::board::cards::{self, CardAction};
 use crate::flow::actions::{ActionView, Tone, lane_actions, next_move, step_actions};
 use crate::flow::inspector::{self, Part};
-use crate::shell::panes::{Held, POP_OUTS, Side};
+use crate::shell::panes::{Held, Side};
 use crate::{App, flow, icons};
 use collie_desktop_protocol::generated::{
     Agent, Category, DetailMr, EvidenceItem, Finding, GlyphState, Lane, Node, NodeRun, Review,
@@ -3397,12 +3397,9 @@ fn step_tab(app: &mut App) -> Option<&mut Pane> {
     app.step.as_mut().map(|held| &mut held.tab)
 }
 
-fn popped_tab<const N: usize>(app: &mut App) -> Option<&mut Pane> {
-    app.popped[N].as_mut().map(|held| &mut held.tab)
+fn popped_tab(app: &mut App, n: usize) -> Option<&mut Pane> {
+    app.popped.get_mut(n)?.as_mut().map(|held| &mut held.tab)
 }
-
-const POPPED_TABS: [fn(&mut App) -> Option<&mut Pane>; POP_OUTS] =
-    crate::shell::panes::each_pop_out!(popped_tab);
 
 /// The pane's grid, and what is said over it while there is nothing to draw.
 fn pane_grid(held: Option<&Held>, side: Side, link: &Link, k: &Kit) -> Vec<El> {
@@ -3430,15 +3427,14 @@ fn pane_grid(held: Option<&Held>, side: Side, link: &Link, k: &Kit) -> Vec<El> {
         Link::Failed(_) => Some(waiting("terminal-not-connected", "Not connected")),
         Link::Live | Link::Ended(_) => None,
     };
-    let lens: fn(&mut App) -> Option<&mut Pane> = match side {
-        Side::Shown => shown_tab,
-        Side::Beside => beside_tab,
-        Side::Step => step_tab,
-        Side::Popped(n) => POPPED_TABS[n],
-    };
     let grid = held.map(|held| {
         held.set_surface(rgb_of(k.c.text_base), rgb_of(k.c.bg_base));
-        terminal(&held.tab, lens)
+        match side {
+            Side::Shown => terminal(&held.tab, shown_tab),
+            Side::Beside => terminal(&held.tab, beside_tab),
+            Side::Step => terminal(&held.tab, step_tab),
+            Side::Popped(n) => terminal(&held.tab, move |app: &mut App| popped_tab(app, n)),
+        }
     });
     grid.into_iter().chain(over).collect()
 }
@@ -4258,17 +4254,20 @@ fn elsewhere(n: usize, lead: Option<El>, k: &Kit) -> El {
         .child(said)
 }
 
-/// The `N`th pop-out window: its pane in the same frame as on the record.
-pub fn popped<const N: usize>(app: &App, cx: &mut rune::Cx<App>) -> El {
+/// A pop-out window, the slot its key names: its pane in the same frame as on the record.
+pub fn popped(app: &App, cx: &mut rune::Cx<App>) -> El {
     let k = collie_desktop_theme::kit(cx.system_dark());
     let mut layer = Vec::new();
-    let body = match (&app.popped[N], &app.pop_outs[N]) {
-        (Some(held), Some(out)) => {
+    let Some(n) = crate::shell::panes::popped_slot(cx.window_key()) else {
+        return rune::el();
+    };
+    let body = match (app.pane(Side::Popped(n)), app.pop_outs.get(n)) {
+        (Some(held), Some(Some(out))) => {
             held.set_scale(cx.env().scale);
             pane_frame(
                 app,
-                Side::Popped(N),
-                framed_out(app, N, out),
+                Side::Popped(n),
+                framed_out(app, n, out),
                 pane_title(out.label.clone(), k),
                 k,
                 &mut layer,
@@ -4288,8 +4287,8 @@ pub fn popped<const N: usize>(app: &App, cx: &mut rune::Cx<App>) -> El {
         layer,
     );
     root.on_paste_content(
-        |app: &mut App, pasted: &rune::ClipboardContent, _: &mut Tx| {
-            app.paste_into(Side::Popped(N), pasted)
+        move |app: &mut App, pasted: &rune::ClipboardContent, _: &mut Tx| {
+            app.paste_into(Side::Popped(n), pasted)
         },
     )
 }

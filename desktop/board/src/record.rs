@@ -15,7 +15,7 @@ pub mod when;
 
 use crate::calls::{CallError, Stop};
 use crate::flow::inspector::{self, PartTab, StepLog};
-use crate::shell::panes::{Held, Out, POP_OUTS, Side, Window};
+use crate::shell::panes::{Held, Out, Side, Window};
 use crate::{App, flow};
 use act::Notice;
 use base64::Engine;
@@ -1365,7 +1365,7 @@ impl App {
 
     /// The pop-out window drawing `agent` of `installation`, if one does.
     pub fn popped_at(&self, installation: &str, agent: &str) -> Option<usize> {
-        (0..POP_OUTS).find(|n| {
+        (0..self.pop_outs.len()).find(|n| {
             self.pop_outs[*n]
                 .as_ref()
                 .is_some_and(|out| out.installation == installation)
@@ -1404,14 +1404,14 @@ impl App {
     /// frame names; the record draws the next of the Task's agents in its place, or says where
     /// it went.
     pub fn pop_out(&mut self, side: Side) {
-        let Some(n) = self.popped.iter().position(Option::is_none) else {
-            return self.warn(format!(
-                "Desktop holds {POP_OUTS} pop-out windows at once: close one to pop out another"
-            ));
-        };
         let (Some(record), Some(held)) = (&self.record.open, self.pane(side)) else {
             return;
         };
+        let n = self
+            .popped
+            .iter()
+            .position(Option::is_none)
+            .unwrap_or(self.popped.len());
         let agent = held.agent.clone();
         let label = self
             .task_of_record()
@@ -1428,6 +1428,10 @@ impl App {
             menu: false,
         };
         let title = format!("{label} · {}", record.machine);
+        if n == self.popped.len() {
+            self.popped.push(None);
+            self.pop_outs.push(None);
+        }
         self.popped[n] = self.slot(side).take();
         self.pop_outs[n] = Some(out);
         let next = self.next_agent();

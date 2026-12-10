@@ -981,13 +981,20 @@ fn color(Rgb(r, g, b): Rgb) -> Color {
 
 /// The terminal of `tab`, which `lens` finds in the app's state, drawn at display `scale`
 /// (`cx.env().scale`).
-pub fn terminal_at<S: 'static>(tab: &Tab, lens: fn(&mut S) -> Option<&mut Tab>, scale: f32) -> El {
+pub fn terminal_at<S: 'static>(
+    tab: &Tab,
+    lens: impl Fn(&mut S) -> Option<&mut Tab> + Copy + 'static,
+    scale: f32,
+) -> El {
     tab.set_scale(scale);
     terminal(tab, lens)
 }
 
 /// The terminal of `tab`, which `lens` finds in the app's state, at the scale last set.
-pub fn terminal<S: 'static>(tab: &Tab, lens: fn(&mut S) -> Option<&mut Tab>) -> El {
+pub fn terminal<S: 'static>(
+    tab: &Tab,
+    lens: impl Fn(&mut S) -> Option<&mut Tab> + Copy + 'static,
+) -> El {
     let drawing = tab.draw();
     let frame_cursor = tab.drawn.borrow().frame.cursor;
     let cursor = frame_cursor.map_or("hidden".to_string(), |c| {
