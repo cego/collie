@@ -3384,6 +3384,158 @@ fn a_detail_read_for_one_round_that_answers_with_the_next_shows_no_tail_under_th
     assert!(node(&runtime, "check-log").is_none());
 }
 
+fn menu_items(runtime: &mut Runtime<App>, card: &str) -> Vec<Value> {
+    press(runtime, &format!("card-{card}-menu"));
+    let tree = runtime.accessibility_json();
+    let items = within(&tree)
+        .into_iter()
+        .filter(|n| n["role"] == "menu-item")
+        .cloned()
+        .collect();
+    runtime.state.board.menu = None;
+    redraw(runtime);
+    items
+}
+
+fn finished_cards() -> Vec<Value> {
+    let lone = task(
+        "r-lone",
+        "Lone",
+        "done",
+        json!({"landed": true, "unseen": true, "run": "r-lone", "runs": ["r-lone"]}),
+    );
+    vec![
+        task(
+            "t-done",
+            "Read",
+            "done",
+            json!({"landed": true, "unseen": true}),
+        ),
+        task(
+            "t-mr",
+            "Reviewing",
+            "done",
+            json!({"landed": true, "unseen": true, "mr": "!12", "mrState": "open"}),
+        ),
+        task("t-busy", "Busy", "active", json!({})),
+        lone,
+    ]
+}
+
+#[test]
+fn archive_is_offered_only_on_a_landed_finished_task_card_and_its_undo_restores_it() {
+    let harness = Harness::new();
+    let mut runtime = runtime_of(&harness, vec![snapshot(&pc(), finished_cards())]);
+    let named = |items: &[Value]| -> Vec<String> {
+        items
+            .iter()
+            .filter_map(|n| n["name"].as_str().map(String::from))
+            .collect()
+    };
+    for card in ["t-mr", "t-busy", "r-lone"] {
+        assert!(
+            !named(&menu_items(&mut runtime, card)).contains(&"Archive".to_string()),
+            "{card} offers no Archive"
+        );
+    }
+    let items = menu_items(&mut runtime, "t-done");
+    let archive = items
+        .iter()
+        .find(|n| n["name"] == "Archive")
+        .expect("a Finished Task's card offers Archive");
+    assert_eq!(
+        archive["description"], "It leaves Done now instead of after 1 day.",
+        "the note says what Archive changes"
+    );
+
+    press(&mut runtime, "card-t-done-menu");
+    harness.fake.push(
+        "flockSettings",
+        Ok(json!({"settings": {"board.done_days": {"value": 3,
+            "at": "2026-11-01T00:00:00.000Z", "from": "mk-pc", "differed": false}},
+            "synced": []})),
+    );
+    settle(&harness, &mut runtime);
+    let tree = runtime.accessibility_json();
+    let archive = within(&tree)
+        .into_iter()
+        .find(|n| n["role"] == "menu-item" && n["name"] == "Archive")
+        .expect("Archive is still offered");
+    assert_eq!(
+        archive["description"], "It leaves Done now instead of after 3 days.",
+        "the note follows the Flock's Days in Done"
+    );
+    choose(&mut runtime, "Archive");
+    assert_eq!(
+        acts(&harness).last().unwrap()["action"],
+        json!({"_tag": "TaskArchive", "task": "t-done"})
+    );
+    harness.fake.answer("act", Ok(json!("Archived Read")));
+    settle(&harness, &mut runtime);
+    press_named(&mut runtime, "button", "Undo");
+    assert_eq!(
+        acts(&harness).last().unwrap()["action"],
+        json!({"_tag": "TaskRestore", "task": "t-done"})
+    );
+}
+
+#[test]
+fn a_refused_archive_says_the_hosts_reason_and_offers_no_undo() {
+    let harness = Harness::new();
+    let mut runtime = runtime_of(&harness, vec![snapshot(&pc(), finished_cards())]);
+    press(&mut runtime, "card-t-done-menu");
+    choose(&mut runtime, "Archive");
+    harness
+        .fake
+        .refuse("act", "Read still has a Run asking a question");
+    settle(&harness, &mut runtime);
+    let notice = runtime.state.board.notices.last().expect("a notice");
+    assert_eq!(notice.title, "Read still has a Run asking a question");
+    redraw(&mut runtime);
+    runtime.settle_all();
+    runtime.frame(0.0);
+    let offered: Vec<String> = runtime
+        .elements()
+        .into_iter()
+        .filter(|e| e.role == "button")
+        .filter_map(|e| e.label)
+        .filter(|label| label == "Undo" || label == "Try again")
+        .collect();
+    assert!(offered.is_empty(), "a refusal offers {offered:?}");
+}
+
+#[test]
+fn archiving_a_project_says_its_open_tasks_keep_running_and_undo_restores_it() {
+    let harness = Harness::new();
+    let items = vec![snapshot_with(
+        &pc(),
+        Vec::new(),
+        vec![project("project-payments", "Payments", false, false)],
+    )];
+    let mut runtime = runtime_of(&harness, items);
+    press(&mut runtime, "project-inst-pc-project-payments");
+    press(&mut runtime, "archive-project");
+    assert_eq!(
+        acts(&harness).last().unwrap()["action"],
+        json!({"_tag": "ProjectArchive", "project": "project-payments"})
+    );
+    harness.fake.answer("act", Ok(json!("Archived Payments.")));
+    settle(&harness, &mut runtime);
+    let notice = runtime.state.board.notices.last().expect("a toast");
+    assert!(
+        notice
+            .title
+            .contains("Its open Tasks stay on the board and keep running."),
+        "{}",
+        notice.title
+    );
+    press_named(&mut runtime, "button", "Undo");
+    assert_eq!(
+        acts(&harness).last().unwrap()["action"],
+        json!({"_tag": "ProjectRestore", "project": "project-payments"})
+    );
+}
+
 /// A glyph as greyscale shows it, pixel by pixel: 0 where nothing is drawn, 1 in the mark's own
 /// ink, 2 where the mark is cut out in another shade.
 fn greyscale_shape<S: 'static>(runtime: &mut Runtime<S>, key: &str) -> Vec<u8> {

@@ -65,6 +65,7 @@ export interface TasksApi {
   // WARNING: keyset-paged on (archived_at, task), so a Task revived between pages shifts none after it.
   readonly archived: (opts: {
     readonly project?: ProjectRef | undefined;
+    readonly q?: string | undefined;
     readonly after?: { readonly at: number; readonly task: string } | undefined;
     readonly limit: number;
   }) => Effect.Effect<ReadonlyArray<ArchivedRow>>;
@@ -87,7 +88,13 @@ export interface ArchivedRow {
   readonly run: string | null;
   readonly workflow: string | null;
   readonly runs: number;
+  readonly ending: string | null;
+  readonly mr: string | null;
+  readonly archived_by: string | null;
 }
+
+const likeOf = (q: string) =>
+  `%${pipe_(q, Str.replaceAll("\\", String.raw`\\`), Str.replaceAll("%", String.raw`\%`), Str.replaceAll("_", String.raw`\_`))}%`;
 
 interface TaskRow {
   readonly record: string;
@@ -223,9 +230,10 @@ export const tasksLayer = Layer.effect(Tasks)(
             ),
           )
           .pipe(Effect.andThen(changed(id)), Effect.orDie),
-      archived: ({ project, after, limit }) =>
+      archived: ({ project, q, after, limit }) =>
         sql<ArchivedRow>`
           SELECT archive.task, tasks.record, archive.archived_at, newest.run, newest.workflow,
+            archive.ending, archive.mr, archive.archived_by,
             (SELECT count(*) FROM collie_runs WHERE task = archive.task) AS runs
           FROM collie_archive archive
           JOIN collie_tasks tasks ON tasks.id = archive.task
@@ -242,6 +250,12 @@ export const tasksLayer = Layer.effect(Tasks)(
               ? sql`1`
               : sql`tasks.project_installation = ${project.installation}
                   AND tasks.project_id = ${project.id}`,
+            q === undefined
+              ? sql`1`
+              : // oxlint-disable-next-line collie/no-json-extract-in-where -- typed search over a page of archived Tasks; a leading % needs a scan anyway.
+                sql`(json_extract(tasks.record, '$.label') LIKE ${likeOf(q)} ESCAPE '\\'
+                  OR archive.mr LIKE ${likeOf(q)} ESCAPE '\\'
+                  OR archive.ending LIKE ${likeOf(q)} ESCAPE '\\')`,
           ])}
           ORDER BY archive.archived_at DESC, archive.task DESC LIMIT ${limit}
         `.pipe(Effect.orDie),

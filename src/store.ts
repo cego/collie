@@ -856,6 +856,15 @@ export const migrations = (imports: {
     yield* indexArtefactWords(artefactWordFields);
   }),
   "45_artefact_observed_at": indexArtefactWords(artefactWordFields, true),
+  "53_archive_ending": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const columns = yield* sql<{ readonly name: string }>`PRAGMA table_info(collie_archive)`;
+    for (const column of ["ending", "mr", "archived_by"]) {
+      if (!Arr.some(columns, (one) => one.name === column)) {
+        yield* sql.unsafe(`ALTER TABLE collie_archive ADD COLUMN ${column} TEXT`);
+      }
+    }
+  }),
   // WARNING: a rollback keeps these rows for the next upgrade, which runs this again over them.
   "32_task_context": Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;

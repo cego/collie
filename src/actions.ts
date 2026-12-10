@@ -150,6 +150,8 @@ export const ActionSchema = Schema.Union([
   ...Arr.map(["task_follow", "task_unfollow"] as const, (kind) =>
     Schema.Struct({ kind: Schema.Literal(kind), task: Schema.String }),
   ),
+  Schema.Struct({ kind: Schema.Literal("task_archive"), task: Schema.String }),
+  Schema.Struct({ kind: Schema.Literal("task_restore"), task: Schema.String }),
   Schema.Struct({
     kind: Schema.Literal("task_edit_spec"),
     task: Schema.String,

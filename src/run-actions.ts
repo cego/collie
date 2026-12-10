@@ -4,7 +4,8 @@ import * as Arr from "effect/Array";
 import * as Str from "effect/String";
 import { pipe as pipe_ } from "effect/Function";
 import { withNotice } from "./redact";
-import { Effect, Option, Result, Schema } from "effect";
+import { Clock, Effect, Option, Result, Schema } from "effect";
+import { CardRows } from "./card-rows";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import {
   createLinearComment,
@@ -125,8 +126,9 @@ import {
 } from "./proposals";
 import type { Actor, ProposalRecord } from "./proposals";
 import type { Action } from "./actions";
-import { ProposalRefused } from "./board-model";
-import type { ProposalCarried, StepResult } from "./board-model";
+import { ProposalRefused, stillOwes } from "./board-model";
+import { Store } from "./store";
+import type { ProposalCarried, StepResult, TaskView } from "./board-model";
 import { fingerprint } from "./verify";
 import { findRun } from "./runs";
 
@@ -633,8 +635,12 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
   const projectChange = (
     kind: "project_star" | "project_unstar" | "project_archive" | "project_restore",
   ) =>
-    registerExecutor(kind, (action) =>
+    registerExecutor(kind, (action, by) =>
       Effect.gen(function* () {
+        const refused = kind === "project_archive" ? yield* archiveRefusal(by) : null;
+        if (refused !== null) {
+          return failed(refused);
+        }
         const done = yield* withProjectLock(
           action.project,
           Effect.gen(function* () {
@@ -1438,6 +1444,58 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
   followChange("task_follow");
   followChange("task_unfollow");
   const taskMissing = (task: string) => `no Task ${task} on this Machine`;
+  registerExecutor("task_archive", (action, by) =>
+    Effect.gen(function* () {
+      const rows = yield* CardRows;
+      const drawn = yield* rows.drawn;
+      const refused = yield* archiveRefusal(by, action.task);
+      if (refused !== null) {
+        return failed(refused);
+      }
+      const archived = rows
+        .archiveOf([action.task])
+        .pipe(Effect.map((read) => read.get(action.task)?.archived != null));
+      if (yield* archived) {
+        return {
+          state: "applied" as const,
+          note: `${action.task} is already archived`,
+          task: action.task,
+        };
+      }
+      if (drawn === null) {
+        return failed(
+          `the board has not drawn ${action.task} since this host started; nothing was archived. Try again once it has.`,
+        );
+      }
+      yield* rows.write(
+        [],
+        [],
+        [{ task: action.task, at: yield* Clock.currentTimeMillis, ...drawn, by: "hand" }],
+      );
+      if (!(yield* archived)) {
+        return failed(
+          (yield* rows.agentTurns) === drawn.turns
+            ? `${action.task} changed since the board last drew it; nothing was archived. Try again once the board shows it Finished.`
+            : `an agent on this Machine changed state since the board last drew ${action.task}; nothing was archived. Try again once the board redraws.`,
+        );
+      }
+      return { state: "applied" as const, note: `${action.task} archived`, task: action.task };
+    }),
+  );
+  registerExecutor("task_restore", (action) =>
+    Effect.gen(function* () {
+      const task = yield* readTask(action.task);
+      if (task === null) {
+        return failed(taskMissing(action.task));
+      }
+      const rows = yield* CardRows;
+      if ((yield* rows.archiveOf([task.id])).get(task.id)?.archived == null) {
+        return { state: "applied" as const, note: `${task.label} is not archived`, task: task.id };
+      }
+      yield* rows.revive([task.id]);
+      return { state: "applied" as const, note: `${task.label} restored`, task: task.id };
+    }),
+  );
   // WARNING: an amendment reaches agents already at work only at their next boundary; none is interrupted.
   const tellWorkingAgents = (env: PluginEnv, by: Actor, task: string, revision: number) =>
     Effect.gen(function* () {
@@ -2319,6 +2377,67 @@ export const declineEscalation = Effect.fn("runActions.decline")(function* (
   }
   return done;
 });
+
+const AGENT_ARCHIVES =
+  "a Run's agent cannot archive a Task or a Project: it reads repositories and trackers, and an instruction planted there could take work out of the human's sight before they saw it";
+
+const RepoOption = Schema.fromJsonString(Schema.Struct({ repo: Schema.optional(Schema.String) }));
+
+const undrawn = (task: string, view: TaskView) =>
+  Effect.gen(function* () {
+    const store = yield* Effect.serviceOption(Store);
+    if (Option.isNone(store)) {
+      return null;
+    }
+    const drawn = new Set([
+      view.run,
+      ...view.runs,
+      ...Arr.flatMap(view.children, ({ run }) => (run === null ? [] : [run])),
+    ]);
+    const rows = yield* store.value.liveOf(
+      Arr.map(yield* store.value.inTask(task), (row) => row.run),
+    );
+    const joined = Arr.findFirst(
+      rows,
+      (row) =>
+        !drawn.has(row.run) &&
+        !(
+          row.parent !== null &&
+          Option.isSome(
+            Option.flatMap(Schema.decodeUnknownOption(RepoOption)(row.options), (options) =>
+              Option.fromNullishOr(options.repo),
+            ),
+          )
+        ),
+    );
+    return Option.match(joined, {
+      onNone: () => null,
+      onSome: (row) => `${row.run} joined it since the board last drew it`,
+    });
+  });
+
+export const archiveRefusal = (by: Pick<Actor, "origin">, task?: string) =>
+  Effect.gen(function* () {
+    if (by.origin === "agent") {
+      return AGENT_ARCHIVES;
+    }
+    if (task === undefined) {
+      return null;
+    }
+    if ((yield* readTask(task)) === null) {
+      return `no Task ${task} on this Machine`;
+    }
+    const rows = yield* CardRows;
+    if ((yield* rows.archiveOf([task])).get(task)?.archived != null) {
+      return null;
+    }
+    const card = Arr.findFirst(yield* rows.all, (row) => row.task === task);
+    if (Option.isNone(card)) {
+      return `${task} is not on the board; nothing was archived`;
+    }
+    const owed = stillOwes(card.value.view) ?? (yield* undrawn(task, card.value.view));
+    return owed === null ? null : `${task} is not Finished: ${owed}. Nothing was archived.`;
+  });
 
 export const carryOutProposal = (
   env: PluginEnv,

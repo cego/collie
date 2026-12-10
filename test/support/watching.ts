@@ -383,6 +383,7 @@ export const watching = (
   const runEffect = <A, E>(
     effect: Effect.Effect<A, E, PlatformServices | Scope.Scope>,
     paced = true,
+    ticking?: () => boolean,
   ) =>
     runLive(
       fastForward(
@@ -391,6 +392,7 @@ export const watching = (
         ),
         250,
         paced,
+        ticking,
       ),
     );
 

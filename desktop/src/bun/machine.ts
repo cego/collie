@@ -1511,7 +1511,9 @@ const collieAction = (
     | Extract<DesktopAction, { _tag: "TaskFile" }>
     | Extract<DesktopAction, { _tag: "Start" }>
     | Extract<DesktopAction, { _tag: "TaskFollow" }>
-    | Extract<DesktopAction, { _tag: "TaskUnfollow" }>,
+    | Extract<DesktopAction, { _tag: "TaskUnfollow" }>
+    | Extract<DesktopAction, { _tag: "TaskArchive" }>
+    | Extract<DesktopAction, { _tag: "TaskRestore" }>,
 ) => {
   const returned: Action = (() => {
     switch (action._tag) {
@@ -1535,6 +1537,10 @@ const collieAction = (
         return { kind: "task_follow", task: action.task };
       case "TaskUnfollow":
         return { kind: "task_unfollow", task: action.task };
+      case "TaskArchive":
+        return { kind: "task_archive", task: action.task };
+      case "TaskRestore":
+        return { kind: "task_restore", task: action.task };
     }
   })();
   return returned;
@@ -1580,6 +1586,8 @@ const aboutOf = (action: DesktopAction) => {
         : { about: action.task, what: `starting ${action.workflow} in ${action.task}` };
     case "TaskFollow":
     case "TaskUnfollow":
+    case "TaskArchive":
+    case "TaskRestore":
       return { about: action.task, what: `${Str.toLowerCase(action._tag)} ${action.task}` };
     case "TaskPost":
       return { about: action.task, what: `a post to ${action.task}` };
@@ -1749,6 +1757,8 @@ export const act = (
       case "ProjectRestore":
       case "TaskFollow":
       case "TaskUnfollow":
+      case "TaskArchive":
+      case "TaskRestore":
         return door.act({ actions: [collieAction(action)], request }).pipe(
           Effect.flatMap(([done]) =>
             done?.state === "applied"
@@ -1876,8 +1886,9 @@ export const taskChangesOn = (door: Reached, task: string) =>
 export const finishedTasksOn = (
   door: Reached,
   project: { readonly installation: string; readonly id: string } | undefined,
+  q: string | undefined,
   before: string | undefined,
-) => over(door, door.desktop.finishedTasks({ project, before }));
+) => over(door, door.desktop.finishedTasks({ project, q, before }));
 
 export const definitionsIn = (doors: ReadonlyMap<string, Reached>, installation: string) =>
   doorTo(doors, installation).pipe(
