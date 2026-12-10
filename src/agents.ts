@@ -2559,9 +2559,10 @@ const makeAgents: (
       let since: number | null = null;
       const next = yield* nextWake(stateMoves(launched));
       for (;;) {
-        const status = yield* host.herdr
-          .agentStatus(launched.agent)
-          .pipe(Effect.orElseSucceed(() => "unknown" as const));
+        const status = yield* host.herdr.agentTurn(launched.agent).pipe(
+          Effect.map((turn) => turn.status),
+          Effect.orElseSucceed(() => "unknown" as const),
+        );
         if (status !== "working" && status !== "blocked") {
           break;
         }
@@ -3918,6 +3919,8 @@ const makeAgents: (
             (yield* may) &&
             !(yield* holdsBudgetOf(launched.runId, launched.agent)) &&
             (openQuestions.get(launched.agent)?.size ?? 0) === 0 &&
+            // WARNING: an Output already written needs no confirming read from core.
+            (yield* absent) &&
             // WARNING: `unasked` can wait out a delivery of answers, which starts a turn.
             (yield* settled) &&
             // WARNING: read last, after the turn is confirmed ended, or an Output written meanwhile is missed.
@@ -4732,6 +4735,7 @@ const makeAgents: (
         const launches = yield* launchesOf(runId);
         const atWork = settling ? steerTarget(yield* candidatesOf(runId), {})?.agent : undefined;
         for (const agent of Arr.dedupe(Arr.map(launches, (one) => one.agent))) {
+          // oxlint-disable-next-line collie/no-n-plus-one-query -- Bounded to the few agents of one held Run; served from HeldRecords.
           if ((yield* records.fact(runId, acceptedFact(agent))) === null) {
             continue;
           }
