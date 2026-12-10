@@ -743,7 +743,9 @@ test("a Run's facts the engine moves reach the door's next read through the link
 
       listed = { fact: { ...run, state: "waiting" }, seq: 1_000_000 };
       const end = yield* engineEnd({ post: tell, listen: () => {} }, RpcGroup.make());
-      end.link(new SharedArrayBuffer(4), "e").touched(run.id, 1_000_000, true);
+      end
+        .link(new SharedArrayBuffer(4), "e", new SharedArrayBuffer(4))
+        .touched(run.id, 1_000_000, true);
       yield* Effect.yieldNow;
       expect(yield* status).toBe("waiting");
     }).pipe(Effect.scoped),
