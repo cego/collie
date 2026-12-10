@@ -1246,6 +1246,20 @@ suggestions, with the keys its actions take, in its board read. An issue taken
 in from Linear keeps its Linear project from then on, for suggestions; Tasks taken in earlier
 are not read again.
 
+### A Project's backlog
+
+A Project's backlog is read from what it is linked to, with no setting of its own: its Linear
+project's open issues when it has one, else the open issues of its repository on GitHub or
+GitLab, else nothing, with what to link. Desktop's Backlog tab, `collie project backlog` and
+`collie_backlog` in chat show the same rows, each with the Task it was taken in as. Reading
+takes nothing in. Linear is read with the Machine's own key (below), and a repository with the
+Machine's `gh` or `glab` sign-in; a missing key or a forge that refuses says why and what to do.
+
+`collie task intake-issue --issue '#12' --project <id>`, or `issue_intake` in chat, takes a
+repository's issue in as a Task of the Project, as `linear_intake` does for Linear. The same
+issue again opens its Task on this Machine unless `--distinct`; unlike Linear, Machines do not
+agree among themselves on a forge issue's Task.
+
 ### A Project's Linear project
 
 A Project can be linked to a Linear project, its planning backlog. The Machine that keeps the

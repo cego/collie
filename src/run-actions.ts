@@ -17,6 +17,7 @@ import {
   resolveLinearTeam,
 } from "./linear";
 import { LinearIndex } from "./linear-index";
+import { issueKey, parseIssue, readIssues } from "./backlog";
 import type { LinearAdmission, LinearProgress } from "./linear-index";
 import { leaksIn, refusal } from "./public-text";
 import { latest, readDispositions } from "./disposition";
@@ -1035,6 +1036,85 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
       return answer.receipt.installation === here
         ? { ...answer, task: answer.receipt.task }
         : answer;
+    }).pipe(Effect.catch((cause) => Effect.succeed(failed(reason(cause))))),
+  );
+  registerExecutor("issue_intake", (action, by, env) =>
+    Effect.gen(function* () {
+      const here = (yield* hostInstallation(env.stateDir)) ?? "";
+      const distinct = action.distinct === true;
+      const refused = (note: string) => ({ state: "failed" as const, note });
+      const answer = yield* once(
+        env.stateDir,
+        {
+          operation: "issue_intake",
+          request: by.requestId,
+          ...by,
+          asked: { issue: action.issue, project: action.project ?? null, distinct },
+          result: IntakeAnswer,
+          settles: (kept) => kept.state === "applied",
+        },
+        Effect.gen(function* () {
+          const project = action.project === undefined ? null : yield* readProject(action.project);
+          if (action.project !== undefined && (project === null || isArchived(project))) {
+            return refused(`no Project ${action.project} here, or it is archived`);
+          }
+          const named = parseIssue(action.issue, project?.repository);
+          if ("error" in named) {
+            return refused(named.error);
+          }
+          const read = yield* readIssues(env, named.repository, [named.number]);
+          const issue = read.ok ? read.issues[0] : undefined;
+          if (issue === undefined) {
+            return refused(
+              `${named.repository}${issueKey(named.number)} could not be read${read.ok ? "" : `: ${read.reason}`}; nothing was taken in`,
+            );
+          }
+          const ref = issueKey(named.number);
+          const candidate = yield* newQueuedTask({
+            instruction: `${named.repository}${ref} ${issue.title}\n${issue.url}`,
+            label: `${ref} ${issue.title}`,
+            cwd: env.cwd,
+          });
+          const receipt = yield* LinearIndex.use((index) =>
+            index.admit({
+              workspace: named.repository,
+              issue: ref,
+              identifier: `${named.repository}${ref}`,
+              installation: here,
+              task: candidate.id,
+              intent: `${here}:${by.requestId}`,
+              distinct,
+            }),
+          );
+          const kept = yield* withTaskLock(
+            receipt.task,
+            Effect.gen(function* () {
+              const existing = yield* readTask(receipt.task);
+              if (existing !== null) {
+                return existing;
+              }
+              const queued = { ...candidate, id: receipt.task };
+              return yield* writeTask(
+                project === null
+                  ? queued
+                  : { ...queued, project: { installation: here, id: project.id } },
+              );
+            }),
+          );
+          const elsewhere =
+            kept.project?.id === project?.id ? "" : `, in ${kept.project?.id ?? "no Project"}`;
+          return {
+            state: "applied" as const,
+            note: receipt.made
+              ? `${named.repository}${ref} is taken in as ${distinct ? "a separate " : ""}Task ${receipt.task}`
+              : `${named.repository}${ref} is already Task ${receipt.task}${elsewhere}, so that Task opens`,
+            receipt: { installation: receipt.installation, task: receipt.task },
+          };
+        }),
+      );
+      return answer.receipt === undefined
+        ? failed(answer.note)
+        : { ...answer, task: answer.receipt.task };
     }).pipe(Effect.catch((cause) => Effect.succeed(failed(reason(cause))))),
   );
   // WARNING: the journal, then the reservation, then Linear: a lost reply or a restart finds the same issue id again.

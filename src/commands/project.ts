@@ -2,7 +2,13 @@ import * as Arr from "effect/Array";
 import * as Str from "effect/String";
 import { Effect, Option, Path } from "effect";
 import { Argument, Command, Flag } from "effect/cli";
-import { hostProjectRepositories, hostProjectSuggestions, hostProjects } from "../lifecycle";
+import {
+  hostProjectBacklog,
+  hostProjectRepositories,
+  hostProjectSuggestions,
+  hostProjects,
+} from "../lifecycle";
+import { backlogText } from "../backlog";
 import { actAsked } from "../lifecycle";
 import { mutation } from "../envelope";
 import type { Call, CollieError, Result as CommandResult } from "../envelope";
@@ -360,6 +366,24 @@ const linear = Command.make(
       ),
     ),
 ).pipe(Command.withDescription("The open issues of the Linear project a Project is linked to"));
+const backlog = Command.make(
+  "backlog",
+  {
+    project: Flag.String("project").pipe(Flag.withDescription("The Project's id")),
+    after: optional("after", "The cursor the previous page ended with"),
+  },
+  (asked) =>
+    answering((env) =>
+      Effect.map(
+        hostProjectBacklog(env, asked.project, Option.getOrUndefined(asked.after)),
+        (read) => ({ ok: true as const, data: read, human: backlogText(asked.project, read) }),
+      ),
+    ),
+).pipe(
+  Command.withDescription(
+    "A Project's backlog: its Linear project's open issues, else its repository's, with the Task each was taken in as",
+  ),
+);
 export const project = Command.make("project").pipe(
   Command.withDescription("The Projects this Machine owns"),
   Command.withSubcommands([
@@ -376,6 +400,7 @@ export const project = Command.make("project").pipe(
     linkLinear,
     change("unlink-linear", "project_unlink_linear", "unlink", "Unlink the Linear project from"),
     linear,
+    backlog,
     handover,
     guidance,
   ]),

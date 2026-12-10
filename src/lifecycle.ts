@@ -458,6 +458,11 @@ export const hostProjectRepositories = (env: PluginEnv) =>
 export const hostProjectSuggestions = (env: PluginEnv) =>
   hostRead(env, (client) => client.projectSuggestions());
 
+export const hostProjectBacklog = (env: PluginEnv, project: string, after?: string) =>
+  hostRead(env, (client) =>
+    client.projectBacklog(after === undefined ? { project } : { project, after }),
+  );
+
 export const hostRegistered: (
   env: PluginEnv,
 ) => Effect.Effect<ReadonlyArray<AgentEntry>, HostUnread, Client> = (env) =>

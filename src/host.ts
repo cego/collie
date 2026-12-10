@@ -338,6 +338,7 @@ import type { ProposalLine, ProposalRecord, Asker, Voice } from "./proposals";
 import { carryOut, carryOutAsked, declineEscalation, followUpField, startIn } from "./run-actions";
 import { projectRepositories, projectsRoot } from "./projects";
 import { projectSuggestions } from "./suggestions";
+import { projectBacklog } from "./backlog";
 import { retitleGenericTasks } from "./tasknames";
 import { VerifySpecSchema } from "./verify-spec";
 import {
@@ -1646,6 +1647,7 @@ const ACTED_KINDS = new Set<string>([
   "project_suggestion_dismiss",
   "project_unlink_linear",
   "linear_intake",
+  "issue_intake",
   "linear_publish",
   "linear_progress",
   "task_file",
@@ -3742,6 +3744,11 @@ export const frontDoorHandlers = (
           ),
         projectSuggestions: () =>
           projectSuggestions(env).pipe(
+            Effect.mapError((cause) => new HostRefused({ reason: reason(cause) })),
+            Effect.provideContext(bun),
+          ),
+        projectBacklog: ({ project, after }) =>
+          projectBacklog(env, project, after).pipe(
             Effect.mapError((cause) => new HostRefused({ reason: reason(cause) })),
             Effect.provideContext(bun),
           ),

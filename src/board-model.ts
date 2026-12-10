@@ -599,6 +599,34 @@ export const ProjectRepository = Schema.Struct({
   project: Schema.optionalKey(Schema.Struct({ id: Schema.String, name: Schema.String })),
 });
 export type ProjectRepository = typeof ProjectRepository.Type;
+export const ProjectBacklog = Schema.Struct({
+  source: Schema.NullOr(
+    Schema.Union([
+      Schema.Struct({ kind: Schema.Literal("linear"), name: Schema.String, url: Schema.String }),
+      Schema.Struct({
+        kind: Schema.Literal("issues"),
+        repository: Schema.String,
+        forge: RepositoryForge,
+        url: Schema.String,
+      }),
+    ]),
+  ),
+  items: Schema.Array(
+    Schema.Struct({
+      ref: Schema.String,
+      title: Schema.String,
+      state: Schema.String,
+      url: Schema.String,
+      assignee: Schema.optionalKey(Schema.String),
+      task: Schema.optionalKey(
+        Schema.Struct({ installation: Schema.String, id: Schema.String, name: Schema.String }),
+      ),
+    }),
+  ),
+  next: Schema.NullOr(Schema.String),
+  unreadable: Schema.optionalKey(Schema.Struct({ reason: Schema.String, fix: Schema.String })),
+});
+export type ProjectBacklog = typeof ProjectBacklog.Type;
 
 export const Panel = Schema.Union([
   Schema.TaggedStruct("None", { reason: Schema.String }),
@@ -1590,6 +1618,7 @@ export const FLOCK_READS = [
   "collie_guidance",
   "collie_change_diff",
   "collie_linear",
+  "collie_backlog",
 ] as const;
 
 export const ShellResult = Schema.Struct({
@@ -1646,6 +1675,7 @@ export const Capabilities = Schema.Struct({
   artefacts: Schema.Boolean,
   faces: Schema.Boolean,
   projectSuggestions: Schema.optionalKey(Schema.Boolean),
+  projectBacklog: Schema.optionalKey(Schema.Boolean),
 });
 export type Capabilities = typeof Capabilities.Type;
 export const OFFERED: Capabilities = {
@@ -1653,6 +1683,7 @@ export const OFFERED: Capabilities = {
   artefacts: true,
   faces: true,
   projectSuggestions: true,
+  projectBacklog: true,
 };
 export const CapabilitiesRpc = Rpc.make("capabilities", { success: Capabilities });
 
@@ -2037,6 +2068,11 @@ export const FrontDoorRpcs = RpcGroup.make(
   }),
   Rpc.make("projectRepositories", { success: Schema.Array(ProjectRepository), error: HostRefused }),
   Rpc.make("projectSuggestions", { success: Schema.Array(ProjectSuggestion), error: HostRefused }),
+  Rpc.make("projectBacklog", {
+    payload: { project: Schema.String, after: Schema.optional(Schema.String) },
+    success: ProjectBacklog,
+    error: HostRefused,
+  }),
   Rpc.make("finishedTasks", {
     payload: {
       project: Schema.optional(Schema.Struct({ installation: Schema.String, id: Schema.String })),

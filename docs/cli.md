@@ -712,6 +712,30 @@ suggestions after the board's cards.
 While the Suggested Projects setting is "ask me", both are carried out only for the human:
 Desktop, the CLI on a terminal, or chat carrying the human's words. An agent, or the CLI in a
 script, is refused `operation_failed` with that reason.
+
+```sh
+collie --json project backlog --project project-1a2b3c4d
+collie --json project backlog --project project-1a2b3c4d --after <next>
+collie --json task intake-issue --issue '#12' --project project-1a2b3c4d
+collie --json task intake-issue --issue https://github.com/cego/collie/issues/12 --distinct
+```
+
+`project backlog` reads a Project's backlog on the host that keeps it (see
+[A Project's backlog](using.md#a-projects-backlog)). It answers `source`: `{kind: "linear",
+name, url}` for a linked Linear project, else `{kind: "issues", repository, forge, url}` for its
+repository's open issues, else `null`. Each of its `items` has `ref` (`PAY-12` or `#12`),
+`title`, `state`, `url`, `assignee` when Linear names one, and `task` (`installation`, `id`,
+`name`) once it was taken in. `next` is the cursor for `--after`, or `null`; Linear pages by 50
+and a repository's open issues come in one page. When the source cannot be read, or there is
+none, `unreadable` carries the `reason` and the `fix`, and `items` is empty. `capabilities`
+reports `projectBacklog: true`, and chat reads the same answer with `collie_backlog`.
+`task intake-issue` takes a GitHub or GitLab issue in, as `task intake` does a Linear one: by
+its URL, `host/path#n`, or `#n` against `--project`'s repository. It reads the issue, queues a
+Task with no Run whose instruction is its reference, title and URL, files it in `--project`,
+and answers its `installation` and `task`. The same issue again opens the Task it already has
+on this Machine; `--distinct` makes a separate one, and the first stays the one the backlog
+shows. An issue the forge does not give is refused `operation_failed` with its reason, and
+nothing is queued.
 File or move a Task with `task file`, which names the Project and the Machine that owns it:
 
 ```sh

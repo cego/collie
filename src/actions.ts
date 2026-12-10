@@ -157,6 +157,14 @@ export const ActionSchema = Schema.Union([
     distinct: Schema.optionalKey(Schema.Boolean),
   }),
   Schema.Struct({
+    kind: Schema.Literal("issue_intake"),
+    issue: Schema.String.annotate({
+      description: "The forge issue's URL, host/path#n, or #n against the Project's repository",
+    }),
+    project: Schema.optionalKey(Schema.String),
+    distinct: Schema.optionalKey(Schema.Boolean),
+  }),
+  Schema.Struct({
     kind: Schema.Literal("linear_publish"),
     task: Schema.String,
     team: Schema.String.annotate({

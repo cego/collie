@@ -469,6 +469,21 @@ export const CollieTools = Toolkit.make(
       after: Schema.optionalKey(Schema.String),
     }),
   }),
+  collieTool("collie_backlog", {
+    readOnly: true,
+    title: "A Project's backlog",
+    description:
+      "The open work a Project's backlog shows: its linked Linear project's open issues, else " +
+      "its repository's open forge issues, each with the Task it was taken in as. Nothing is " +
+      "taken in by reading. Take one in with collie_do and `linear_intake` or `issue_intake`. " +
+      "Pages by `after`, the cursor the previous answer ended with.",
+    parameters: Schema.Struct({
+      project: Schema.optionalKey(
+        Schema.String.annotate({ description: "The Project's id; a Project's chat means its own" }),
+      ),
+      after: Schema.optionalKey(Schema.String),
+    }),
+  }),
   collieTool("collie_guidance", {
     readOnly: true,
     title: "Project guidance",
@@ -667,6 +682,7 @@ export const TAKES: Record<ToolName, string> = {
     'It takes {"project": "<project id>"}, with "about", "task", "source", "closed", "after" or "limit".',
   collie_guidance: 'It takes nothing, or {"project": "<project id>"}.',
   collie_linear: 'It takes {"project": "<project id>"}, with "after".',
+  collie_backlog: 'It takes {"project": "<project id>"}, with "after".',
   collie_report: 'It takes nothing, or {"since": "<ISO date>"}.',
   collie_news: "It takes nothing.",
   collie_definitions: 'It takes {"workflow": "<name>"} or {"persona": "<name>"}.',
