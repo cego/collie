@@ -76,7 +76,7 @@ test("each gated count is judged on its own floor", () =>
   ]));
 
 const twoNine = { files_read: 580, commands_spawned: 580, rows_read: 580, derivations: 580 };
-const atLimit = { files_read: 3352, commands_spawned: 2752, rows_read: 8_952, derivations: 2952 };
+const atLimit = { files_read: 3352, commands_spawned: 2752, rows_read: 8952, derivations: 2952 };
 
 test("a cost exactly at its limit passes", () =>
   expect(judged(at(5, 200, twoNine), at(20, 800, atLimit))).toEqual([]));
@@ -88,7 +88,7 @@ test("a cost one count past its limit fails", () =>
       at(20, 800, {
         files_read: 3353,
         commands_spawned: 2753,
-        rows_read: 8_953,
+        rows_read: 8953,
         derivations: 2953,
       }),
     ),

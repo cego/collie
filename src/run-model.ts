@@ -6,6 +6,7 @@ import {
   FileSystem,
   Layer,
   Option,
+  Predicate,
   PubSub,
   Result,
   Schema,
@@ -770,7 +771,7 @@ export const makeRunModel = Effect.fn("RunModel.make")(function* (
           : sql === undefined
             ? Effect.succeed(0)
             : dataVersion(sql, link?.published).pipe(Effect.orDie);
-      const resolveTopic = (key: string) => (typeof topic === "function" ? topic(key) : topic);
+      const resolveTopic = (key: string) => (Predicate.isFunction(topic) ? topic(key) : topic);
       const extend = (
         run: string,
         key: string,

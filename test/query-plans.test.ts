@@ -7,12 +7,14 @@ import * as SqlMessageStorage from "effect/cluster/SqlMessageStorage";
 import * as Digest from "effect/crypto/Digest";
 import * as Reactivity from "effect/reactivity/Reactivity";
 import * as SqlClient from "effect/sql/SqlClient";
+import * as Statement from "effect/sql/Statement";
 import * as SqliteClient from "@effect/sql-sqlite-bun/SqliteClient";
 import { HeldRecords, StoreWrites, withHeldBatch } from "../src/store-writes";
 import { makeRunModel } from "../src/run-model";
 import { RunRecords, runRecordsLayer } from "../src/run-records";
 import { storeLayer } from "../src/store";
 import { runEffect } from "./support/effect";
+import { isVersionProbe } from "./support/records";
 
 interface PlanRow {
   readonly id: number;
@@ -269,38 +271,19 @@ test("withHeldBatch caps PRAGMA data_version probes at <= 2 across many warm hel
       const dir = yield* fs.makeTempDirectoryScoped({ prefix: "collie-dv-budget-" });
       const rawSqlite = SqliteClient.layer({ filename: `${dir}/host.db` });
       let probes = 0;
-      const isDataVersion = (text: string) => Str.includes("data_version")(text);
-      const countingSql = Layer.effect(SqlClient.SqlClient)(
-        Effect.map(SqlClient.SqlClient, (inner) => {
-          const counted = new Proxy(inner, {
-            apply(target, thisArg, argArray) {
-              const first = argArray[0];
-              if (Array.isArray(first) && isDataVersion(Arr.join(first, ""))) {
-                probes += 1;
-              }
-              return Reflect.apply(target, thisArg, argArray);
-            },
-            get(target, prop, receiver) {
-              if (prop === "unsafe") {
-                return (query: string, params?: ReadonlyArray<unknown>) => {
-                  if (isDataVersion(query)) {
-                    probes += 1;
-                  }
-                  return target.unsafe(query, params);
-                };
-              }
-              return Reflect.get(target, prop, receiver);
-            },
-          });
-          return counted;
-        }),
-      ).pipe(Layer.provide(rawSqlite));
+      const counting: Statement.Transformer = (self) =>
+        Effect.sync(() => {
+          if (isVersionProbe(self)) {
+            probes += 1;
+          }
+          return self;
+        });
       const model = yield* makeRunModel(dir, "installation");
       const layer = runRecordsLayer.pipe(
         Layer.provideMerge(storeLayer(dir)),
         Layer.provideMerge(Layer.succeed(HeldRecords, model.heldRecords)),
         Layer.provideMerge(Layer.succeed(StoreWrites, model.wrote)),
-        Layer.provideMerge(countingSql),
+        Layer.provideMerge(rawSqlite),
         Layer.provideMerge(Reactivity.layer),
       );
       yield* Effect.gen(function* () {
@@ -330,7 +313,7 @@ test("withHeldBatch caps PRAGMA data_version probes at <= 2 across many warm hel
             yield* records.linesOf(runs, "steps.jsonl");
             yield* records.factsOf(runs, "intent.json");
           }),
-        );
+        ).pipe(Effect.provideService(Statement.CurrentTransformer, counting));
         expect(probes).toBeGreaterThanOrEqual(1);
         expect(probes).toBeLessThanOrEqual(2);
       }).pipe(Effect.provide(layer));

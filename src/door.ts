@@ -377,13 +377,11 @@ export const engineEnd = <R extends Rpc.AnyWithProps>(
         counter: new Int32Array(counter),
         epoch,
         touched: (run, seq, facts, topic) =>
-          port.post({
-            _tag: "Touched",
-            run,
-            seq,
-            facts,
-            ...(topic === undefined ? {} : { topic }),
-          }),
+          port.post(
+            topic === undefined
+              ? { _tag: "Touched", run, seq, facts }
+              : { _tag: "Touched", run, seq, facts, topic },
+          ),
         invalidated: (path) => port.post({ _tag: "Invalidated", path }),
         disabled: () => port.post({ _tag: "Disabled" }),
         published: (now) => Atomics.store(published, 0, now),
@@ -489,13 +487,11 @@ export const door = (port: Port<FromDoor, ToDoor>) =>
                 counter: new Int32Array(first.model.counter),
                 epoch: first.model.epoch,
                 touched: (run, seq, facts, topic) =>
-                  port.post({
-                    _tag: "Touched",
-                    run,
-                    seq,
-                    facts,
-                    ...(topic === undefined ? {} : { topic }),
-                  }),
+                  port.post(
+                    topic === undefined
+                      ? { _tag: "Touched", run, seq, facts }
+                      : { _tag: "Touched", run, seq, facts, topic },
+                  ),
                 invalidated: () => {},
                 disabled: () => {},
                 writerVersion: writerVersionOf(first.model.version),

@@ -7663,7 +7663,7 @@ const decodeReportOption = Schema.decodeOption(Schema.fromJsonString(RunReport))
 interface DecodedRunRowFields {
   readonly input: Readonly<Record<string, Schema.Json>>;
   readonly placing: typeof PlacingJson.Type | undefined;
-  readonly report: typeof RunReport.Type | undefined;
+  readonly report: RunReport | undefined;
   readonly provenance: Readonly<Record<string, string>>;
   readonly options: Readonly<Record<string, string>>;
 }
