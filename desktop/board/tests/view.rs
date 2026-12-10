@@ -183,7 +183,7 @@ fn a_cards_record_reaches_its_pane_only_on_terminal_and_back_leaves_it_for_the_b
 }
 
 #[test]
-fn the_chat_is_open_beside_the_board_at_start_and_closes_and_opens_again() {
+fn the_chat_is_closed_at_start_and_opens_beside_the_board_and_closes_again() {
     let mut runtime = Runtime::new(
         board(),
         view,
@@ -196,14 +196,15 @@ fn the_chat_is_open_beside_the_board_at_start_and_closes_and_opens_again() {
     runtime.frame(0.0);
     let shown = keys(&runtime);
     assert!(
-        shown.iter().any(|k| k == "chat"),
-        "open at start: {shown:?}"
+        !shown.iter().any(|k| k == "chat"),
+        "closed at start: {shown:?}"
     );
     assert!(shown.iter().any(|k| k == "card-b2"), "{shown:?}");
     tap(&mut runtime, "open-chat", 100.0);
-    assert!(!keys(&runtime).iter().any(|k| k == "chat"));
-    tap(&mut runtime, "open-chat", 1000.0);
     assert!(keys(&runtime).iter().any(|k| k == "chat"));
+    tap(&mut runtime, "open-chat", 1000.0);
+    runtime.frame_at(3000.0);
+    assert!(!keys(&runtime).iter().any(|k| k == "chat"));
 }
 
 #[test]

@@ -4673,6 +4673,8 @@ pub struct SettingsSuccess {
     pub chat_effort: Option<String>,
     #[serde(rename = "chatWidth", default, skip_serializing_if = "Option::is_none")]
     pub chat_width: Option<f64>,
+    #[serde(rename = "chatOpen", default, skip_serializing_if = "Option::is_none")]
+    pub chat_open: Option<bool>,
     #[serde(rename = "recordTiming", default, skip_serializing_if = "Option::is_none")]
     pub record_timing: Option<bool>,
     #[serde(rename = "setupNotNow", default, skip_serializing_if = "Option::is_none")]
@@ -4805,6 +4807,8 @@ pub struct SetSettingsPayload {
     pub chat_effort: Option<String>,
     #[serde(rename = "chatWidth", default, skip_serializing_if = "Option::is_none", with = "crate::double_option")]
     pub chat_width: Option<Option<f64>>,
+    #[serde(rename = "chatOpen", default, skip_serializing_if = "Option::is_none")]
+    pub chat_open: Option<bool>,
     #[serde(rename = "recordTiming", default, skip_serializing_if = "Option::is_none")]
     pub record_timing: Option<bool>,
     #[serde(rename = "setupNotNow", default, skip_serializing_if = "Option::is_none")]

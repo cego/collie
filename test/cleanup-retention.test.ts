@@ -1,11 +1,12 @@
 import { Launches, recordLaunch } from "../src/launches";
 import * as Arr from "effect/Array";
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { Clock, Effect, FileSystem } from "effect";
+import { Clock, Effect, FileSystem, Layer } from "effect";
 import { TestClock } from "effect/testing";
 import { CardRows } from "../src/card-rows";
 import type { Archived } from "../src/card-rows";
-import { keptVerdicts, retentionSweeper, sweep } from "../src/cleanup";
+import { clusterMessagesSweeper, keptVerdicts, retentionSweeper, sweep } from "../src/cleanup";
+import * as SqlClient from "effect/sql/SqlClient";
 import type { KeptVerdicts } from "../src/cleanup";
 import { Herdr } from "../src/herdr";
 import type { RunFacts } from "../src/runs";
@@ -13,7 +14,10 @@ import { readTask, writeTask } from "../src/task";
 import type { TaskRecord } from "../src/task";
 import { appendLine, deliveriesOf, readLedger } from "../src/steering";
 import type { Delivery } from "../src/steering";
-import { Store } from "../src/store";
+import { Store, storeLayer } from "../src/store";
+import { recordsLayer } from "../src/records";
+import * as SqliteClient from "@effect/sql-sqlite-bun/SqliteClient";
+import * as Reactivity from "effect/reactivity/Reactivity";
 import { memoryRecords, runEffect } from "./support/effect";
 import { Rig } from "./support/recorder";
 import { runFacts } from "./support/records";
@@ -415,4 +419,170 @@ test("a Task whose terminal closed is judged afresh on the next sweep", () =>
       ]);
       expect(lookups).toEqual([["r1"], ["r1"]]);
     }),
+  ));
+
+test("store.retire deletes cluster_messages and cluster_replies for the retired execution only", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const store = yield* Store;
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`
+        CREATE TABLE IF NOT EXISTS cluster_messages (
+          id INTEGER PRIMARY KEY,
+          entity_type TEXT NOT NULL,
+          entity_id TEXT NOT NULL,
+          processed BOOLEAN NOT NULL DEFAULT FALSE,
+          request_id INTEGER NOT NULL,
+          payload TEXT
+        )
+      `;
+      yield* sql`
+        CREATE TABLE IF NOT EXISTS cluster_replies (
+          id INTEGER PRIMARY KEY,
+          request_id INTEGER NOT NULL,
+          payload TEXT NOT NULL
+        )
+      `;
+      const base = (run: string, execution: string) => ({
+        request: `req-${run}`,
+        run,
+        workflow: "implement",
+        project: "/project",
+        input: {},
+        provenance: {},
+        options: {},
+        generation: "implement@1",
+        execution,
+        task: `task-${run}`,
+        parent: null,
+      });
+      yield* store.admit(base("r-gone", "exec-gone"));
+      yield* store.accepted("r-gone");
+      yield* store.admit(base("r-keep", "exec-keep"));
+      yield* store.accepted("r-keep");
+      yield* sql`
+        INSERT INTO cluster_messages (id, entity_type, entity_id, processed, request_id, payload)
+        VALUES
+          (101, 'Workflow/implement@1', 'exec-gone', 1, 101, '{"a":1}'),
+          (102, 'Workflow/implement@1', 'exec-keep', 1, 102, '{"b":2}')
+      `;
+      yield* sql`
+        INSERT INTO cluster_replies (id, request_id, payload)
+        VALUES (201, 101, '{"ok":true}'), (202, 102, '{"ok":true}')
+      `;
+      const gone = yield* store.retire(["r-gone"], () => Effect.void);
+      expect(gone).toEqual(["r-gone"]);
+      expect(
+        yield* sql<{ readonly entity_id: string }>`SELECT entity_id FROM cluster_messages`,
+      ).toEqual([{ entity_id: "exec-keep" }]);
+      expect(
+        yield* sql<{ readonly request_id: number }>`SELECT request_id FROM cluster_replies`,
+      ).toEqual([{ request_id: 102 }]);
+    }).pipe(
+      Effect.provide(
+        recordsLayer.pipe(
+          Layer.provideMerge(storeLayer()),
+          Layer.provideMerge(Layer.orDie(SqliteClient.layer({ filename: ":memory:" }))),
+          Layer.provide(Reactivity.layer),
+        ),
+      ),
+    ),
+  ));
+
+test("clusterMessagesSweeper prunes terminal Archived Runs > 7d and leaves stopped/parked Runs resumable", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const store = yield* Store;
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`
+        CREATE TABLE IF NOT EXISTS cluster_messages (
+          id INTEGER PRIMARY KEY,
+          entity_type TEXT NOT NULL,
+          entity_id TEXT NOT NULL,
+          processed BOOLEAN NOT NULL DEFAULT FALSE,
+          request_id INTEGER NOT NULL,
+          payload TEXT
+        )
+      `;
+      yield* sql`
+        CREATE TABLE IF NOT EXISTS cluster_replies (
+          id INTEGER PRIMARY KEY,
+          request_id INTEGER NOT NULL,
+          payload TEXT NOT NULL
+        )
+      `;
+      const admit = (run: string, execution: string) =>
+        store.admit({
+          request: `req-${run}`,
+          run,
+          workflow: "implement",
+          project: "/project",
+          input: {},
+          provenance: {},
+          options: {},
+          generation: "implement@1",
+          execution,
+          task: `task-${run}`,
+          parent: null,
+        });
+      yield* admit("r-term", "exec-term");
+      yield* admit("r-stop", "exec-stop");
+      yield* admit("r-park", "exec-park");
+      yield* admit("r-fresh", "exec-fresh");
+      yield* sql`
+        INSERT INTO cluster_messages (id, entity_type, entity_id, processed, request_id, payload)
+        VALUES
+          (1, 'Workflow/implement@1', 'exec-term', 1, 1, '{"done":true}'),
+          (2, 'Workflow/implement@1', 'exec-stop', 1, 2, '{"stopped":true}'),
+          (3, 'Workflow/implement@1', 'exec-park', 1, 3, '{"parked":true}'),
+          (4, 'Workflow/implement@1', 'exec-fresh', 1, 4, '{"recent":true}')
+      `;
+      yield* sql`
+        INSERT INTO cluster_replies (id, request_id, payload)
+        VALUES (11, 1, '{}'), (12, 2, '{}'), (13, 3, '{}'), (14, 4, '{}')
+      `;
+      const now = yield* Clock.currentTimeMillis;
+      const archived = new Map<string, Archived>([
+        ["task-r-term", { archived: now - 10 * DAY_MS, revived: null }],
+        ["task-r-stop", { archived: now - 10 * DAY_MS, revived: null }],
+        ["task-r-park", { archived: now - 10 * DAY_MS, revived: null }],
+        ["task-r-fresh", { archived: now - 3 * DAY_MS, revived: null }],
+      ]);
+      const runs: ReadonlyArray<RunFacts> = [
+        runFacts({ id: "r-term", task: "task-r-term", state: "succeeded" }),
+        runFacts({ id: "r-stop", task: "task-r-stop", state: "stopped" }),
+        runFacts({ id: "r-park", task: "task-r-park", state: "ended", parked: "ci-red" }),
+        runFacts({ id: "r-fresh", task: "task-r-fresh", state: "succeeded" }),
+      ];
+      const report = yield* sweep(
+        [clusterMessagesSweeper({ facts: Effect.succeed({ archived, runs }) })],
+        rig.stateDir,
+        "host",
+      );
+      expect(Arr.map(report.remove, (one) => one.target)).toEqual(["exec-term"]);
+      expect(
+        Arr.map(
+          yield* sql<{ readonly entity_id: string }>`
+            SELECT entity_id FROM cluster_messages ORDER BY id
+          `,
+          (row) => row.entity_id,
+        ),
+      ).toEqual(["exec-stop", "exec-park", "exec-fresh"]);
+      expect(
+        Arr.map(
+          yield* sql<{ readonly request_id: number }>`
+            SELECT request_id FROM cluster_replies ORDER BY id
+          `,
+          (row) => row.request_id,
+        ),
+      ).toEqual([2, 3, 4]);
+    }).pipe(
+      Effect.provide(
+        recordsLayer.pipe(
+          Layer.provideMerge(storeLayer()),
+          Layer.provideMerge(Layer.orDie(SqliteClient.layer({ filename: ":memory:" }))),
+          Layer.provide(Reactivity.layer),
+        ),
+      ),
+    ),
   ));

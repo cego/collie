@@ -30,6 +30,8 @@
 
 **Usage reading** — A Subscription's windows on one Machine. Each window has its length (a 5-hour session, a week, a week of one model), how much of it is used, and when it resets. A reading also says when it was read and from where: Claude Code's own usage endpoint, Codex's app server, or the status line of a Claude agent Collie started. The host calls each endpoint at most once every five minutes, and backs off when one refuses. Running agents' status lines keep the reading current between calls. Every door asks the host. A window whose reset has passed counts as unused.
 
+**Token ledger** — A Run's model-call telemetry: per-request token events (`collie_run_usage_events`) and per-model summary totals (`collie_run_usage_totals`) kept in `host.db`, deduplicated by request and session key and updated atomically per turn. Distinct from a Subscription's **Usage reading**, which measures plan quota windows rather than per-Run model-call counts. Live Runs and History Runs archived for 30 days or less keep full per-request events; older History Runs retain their per-model summary totals until **Cleanup** forgets the Task.
+
 **Exhausted** — A Subscription with a window that applies to the Model and is used up: fully used, or reported by its source as reached (Codex's `rateLimitReachedType`, or its saying ordinary included usage is not allowed; a spend limit on credits beyond included usage is not used up). Its reset must still be ahead. A Subscription with no reading is never Exhausted. Being Exhausted never refuses or delays work. It only decides which agent does the work.
 
 **Fallback chain** — The human's `fallbacks` setting: an ordered list of `harness` or `harness/model` entries, shared across the Flock. It is tried after whatever the work itself prefers, including a Workflow's own `otherwise`. It is empty by default. The **Flock chat** has a chain of its own, `chatFallbacks` in Desktop's Settings, for this computer only. It is tried after the chat's own harness and model, judged by the same rules.
@@ -210,14 +212,20 @@ _Avoid_: steering a pane, injecting a message.
 **Task chat** — A conversation about one **Task**, held by a fresh agent opened on demand in the Task's worktree, seeded from its **Task context** and given the same setup as **Project chat**. It is how a human talks about a Task's work: a Run's own agents are never spoken to, and opening "an agent" from a Task opens a Task chat, never a Run's agent resumed.
 _Avoid_: takeover, resuming a Run's agent, loop agent.
 
-**Flock chat** — Desktop's conversation about the **Flock**: one live per Desktop (earlier
-ones can be reopened, never two at once), a session of the harness Desktop's Settings name
+**Flock chat** — Desktop's conversation about the **Flock**: one live conversation per scope
+at once (earlier ones can be reopened), a session of the harness Desktop's Settings name
 for it — the user's own Claude Code (the default), Pi or Codex — driven from Desktop's main
 process, on the model Settings name or else the harness's own default. A conversation is
-held on one harness: a new model keeps it, a new harness starts a fresh one. It reaches
-Collie through **Collie tools**, this computer through that harness's own file and shell
-tools, and each Machine's files through `collie_read`, `collie_glob`, `collie_grep`,
-`collie_write` and `collie_edit`; none of them asks first. Its Collie and file tools are
+held on one harness: a new model keeps it, a new harness starts a fresh one. It is the
+human's overseer: it answers, decides and routes, and does no work itself. Real work
+becomes a Task, and a question about a **Project** goes to that Project's Manager through
+`collie_ask_managers`, saying so. It reaches Collie through **Collie tools**, every one
+that starts or acts on work included, this computer through that harness's own read-only
+file tools, and each Machine's files through `collie_read`, `collie_glob` and
+`collie_grep`; none of them asks first. It has no write, edit or shell tool on any harness,
+so a job never holds the conversation the human needs
+([ADR-0011](docs/adr/0011-the-conversation-is-a-native-harness.md), amended 2026-12-09). It
+hears the **News** no listening **Project chat** can take. Its Collie and file tools are
 answered by each Machine's host over that Machine's `chat` channel, and name everything
 `<machine>:<id>`, a file `<machine>:<path>`. Beside each Home's Native chat, never instead
 of it.
@@ -244,9 +252,13 @@ the approved wording for agents; the **Project handover** is the Manager's open 
 by the operator and agents working on one **Task**. It can exist before the first **Run**
 and spans later Runs and agents working in parallel.
 
-**Project chat** — The **Flock chat** focused on one **Project**: the same reach, with its
-own history and each turn starting with that Project's **Tasks**. Opening that Project
-brings its conversation back beside its board.
+**Project chat** — The **Flock chat** focused on one **Project**, with its own history and
+each turn starting with that Project's **Tasks**. It is not an overseer: it keeps this
+computer's write, edit and shell tools and each Machine's `collie_write` and `collie_edit`.
+It hears its Project's **News** and speaks first about it, even when nobody has opened it
+since Desktop started: Desktop keeps one for every unarchived Project, and its harness
+starts on its first turn. Opening that Project brings its conversation back beside its
+board.
 
 **Project Manager** — An agent responsible for the long-term health of a **Project** and
 its **Tasks**. Operators and agents can consult it about a Task in the context of that
@@ -282,6 +294,16 @@ is an item whose cause no longer holds — a halt resumed, a question answered, 
 Run whose work has a disposition — settled by the host for every conversation that has
 not read it; it drops out of batches, an `uncertain` send of it included, and stays in the
 journal. A cause that holds again later is news again.
+An item is owned by the **Project** its Run's Task is in when the host answers `news`, or
+by none when its Task is in no Project or it has no Run; nothing about the owner is
+stored, so a moved Task's News follows it. A **Project chat** hears its Project's items,
+the **Flock chat** every item no listening Project chat can take (no Project, an archived
+one, or one unknown to that Desktop), and a **Task chat** none; a Herd's Native chat still
+hears its whole Herd. While Desktop's "speaks first" setting is on, a decision or
+consequential item starts a turn at once, and a routine or try-it one only while the
+conversation's last turn ended less than 5 minutes ago; otherwise an item goes with the
+conversation's next turn
+([ADR-draft-news-wakes-the-project-that-owns-it](docs/adr/draft-news-wakes-the-project-that-owns-it.md)).
 
 **Collie tools** — What a chat may reach, over Collie's own shared operations. Most read — `collie_herd`, `collie_run`, `collie_workspaces`,
 `collie_receipts`, `collie_definitions`, `collie_installation`, `collie_report`, `collie_news` — Herd-wide,
@@ -299,8 +321,8 @@ the host of the Machine it names (`desktop/src/bun/flock-tools.ts`); `collie_run
 Native chat's `collie_installation` reads its Machine's Schedules through their shared list shape;
 the Flock chat's own `collie_schedules` names each `<machine>:<name>`. Schedule changes are `collie_propose` actions
 over the same host operation the CLI uses.
-It also has five file tools of its own that are not the Toolkit's, so Native chat's reach
-is unchanged.
+It also has file tools of its own that are not the Toolkit's (a Project chat five, the
+overseer only the three that read), so Native chat's reach is unchanged.
 
 **Redirect notice** — What a per-workspace Collie pane from an older release shows on its
 next launch: one line and "Open Collie". No board, no chat.
@@ -501,7 +523,7 @@ It is never hidden (ADR-draft-an-offer-is-made-on-the-run-that-owns-its-work-and
 
 **Run** — One execution of a Workflow: its Inputs, its operations' Outputs and its status, kept as an audit trail. The host holds it. A restart or a resume re-enters the Workflow's current code and reuses every Activity already done, so finished work is not done again and a pending question is still pending; a Run whose code has since changed shape has no such promise, and one whose module is missing waits, naming the file. Nothing the previous engine recorded is carried over (ADR-0027). Its **slug** — `<workflow>-<what it is named after>` — names its agents, its tab and its row on the board, and for a mutating Run it is named after the task half of the Worktree's branch — the branch without the login it is namespaced under — so two Runs on different work can never read as the same row.
 
-**Run model** — What a host holds in memory of each Run it serves: the Run's view and its disk inputs, indexed by Task, parent, requester and plan. A change dirties only the Runs it names, and the board is derived from the model rather than from a fresh read of every Run. Never persisted: a host start fills it from disk. `run_model: false` turns it off (ADR-draft-a-runs-record-is-read-from-its-hosts-run-model).
+**Run model** — What a host holds in memory of each Run it serves: the Run's view and its disk and database inputs, indexed by Task, parent, requester and plan. Internally, dirtying is per `(Run, topic)` (each journal, facts, controls, artefacts, narratives, launches, decisions, and run row carries its own revision counter alongside the wildcard revision for external or full-Run invalidation), and append-only journals read incremental `seq > lastSeq` deltas rather than replaying from `seq = 0`. Externally, each Run still exposes one monotonic **Run revision** so **Kept record** and the `door` thread behave identically. The board is derived from the model rather than from a fresh read of every Run. Never persisted: a host start fills it from disk and `host.db`. `run_model: false` turns it off (ADR-draft-a-runs-record-is-read-from-its-hosts-run-model, ADR-draft-run-model-dirties-by-topic-and-reads-deltas).
 
 **Run revision** — Where a Run is in its host's changes, not a commit: the host's epoch (its installation id and that host start's id) and the number its latest change took from one sequence. It only grows within an epoch; a restarted host has another epoch. A Task's revision is the highest of its Runs'.
 
@@ -804,8 +826,7 @@ now. In order:
 
 1. A **Finished** Task's record closes after an hour.
 2. Its Worktrees go once **Settled**, never while a Task still owes anything on them.
-3. Thirty days after its last Run ended, the Task and every one of its Runs are forgotten
-   together: rows first, then files.
+3. For Archived (**History**) Tasks: 7 days after archival, processed cluster messages of terminal Runs are pruned (leaving stopped or parked resumable Runs untouched); 30 days after archival, raw per-request **Token ledger** events are pruned while per-model summary totals remain; 1 year after archival, the Task and every one of its Runs are forgotten together: rows first, then files.
 
 What each kind keeps and why is canonical in
 [ADR-0045](docs/adr/0045-collie-removes-what-it-made-once-nothing-needs-it.md). Every

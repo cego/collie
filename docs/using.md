@@ -2460,6 +2460,16 @@ what it read and its earlier messages stay in its own chat. A Manager answers an
 nothing. The Flock chat acts on the answers with its own tools. Only the Flock chat asks;
 a Project's or a Task's chat is refused.
 
+The Flock chat is your overseer: it answers, decides and routes, and does no work itself,
+so it is free to talk while the work runs. It reads files but has no tool that writes or
+edits one and no shell, on any harness. Asked for real work, it makes a Task with
+`create_task` and starts a Workflow on it, and the Task reports to the conversation that owns
+its News: its Project's chat, or the Flock chat for a Task in no Project. Asked about a
+Project, it asks that Project's Manager with `collie_ask_managers` and says the answer came
+from there. When it needs your choice, it asks with the option it recommends first, labelled
+"(Recommended)", and each option's evidence in its description. A Project's or a Task's chat
+keeps every tool below.
+
 A Project chat's Manager acts on its own only on the Tasks in its Project now. The Project
 chat names its Project with each request it sends a Machine. When the Manager acts without
 your words, as in a turn the Flock chat asked of it, the Machine checks each Task the action
@@ -2468,11 +2478,12 @@ Project, or never in this one, is refused with "not in this Project", and nothin
 you say in a Project chat carries your own authority, so the Manager can still act anywhere you
 ask it to.
 
-It reaches files as you could, and asks first for none of it. On this computer it has
-Claude Code's own Read, Glob, Grep, Write, Edit and Bash, naming files by absolute path: its
+It reaches files as you could, and asks first for none of it. On this computer a Project's
+or a Task's chat has Claude Code's own Read, Glob, Grep, Write, Edit and Bash, and the Flock
+chat only Read, Glob and Grep, naming files by absolute path: its
 working directory is Desktop's state directory, where Claude Code keeps the transcript. On
-every Machine it has `collie_read`, `collie_glob`, `collie_grep`, `collie_write` and
-`collie_edit`, which take the arguments Claude Code's tools of those names take, with a path
+every Machine a Project's or a Task's chat has `collie_read`, `collie_glob`, `collie_grep`,
+`collie_write` and `collie_edit`, and the Flock chat only the first three; they take the arguments Claude Code's tools of those names take, with a path
 written `vm-mk:/var/log/app.log`. That Machine's host answers each over the chat's channel,
 never ssh around it. A read gives numbered lines, from at most the first 8 MB and 2000
 characters of each line; an image as the image where it is at most 2000 px on its long
@@ -2563,7 +2574,7 @@ Desktop starts `pi --mode rpc` on its login PATH, with Collie's system prompt an
 Explicit system and append sources exclude your `SYSTEM.md` and `APPEND_SYSTEM.md` files.
 None of your Pi extensions, skills, prompt templates or context files loads. Its own
 `read`, `bash`, `edit`, `write`, `grep`, `find` and `ls` tools reach this computer without
-asking first. Pi missing from PATH is said in the chat.
+asking first; the Flock chat's Pi is given only `read`, `grep`, `find` and `ls`. Pi missing from PATH is said in the chat.
 
 On Pi the chat has your MCP servers too: those in Pi's own `~/.pi/agent/mcp.json`, and the
 user-scope servers Claude Code has in `~/.claude.json`, which Desktop gives Pi when each
@@ -2602,8 +2613,12 @@ for another reason is reported as `<server>: could not connect: <Codex's error>`
 it, since the server is not in Codex's own config; a server Codex's config has is Codex's to report.
 Its threads run with no approval prompts and
 no sandbox, so its shell and file edits reach this computer without asking first, as on the
-other harnesses, and Collie's system prompt goes in as developer instructions. Collie's tools,
-the five Machine file tools and AskUserQuestion reach it through the same loopback MCP endpoint
+other harnesses, and Collie's system prompt goes in as developer instructions. The Flock
+chat's thread instead runs in Codex's `read-only` sandbox with `features.shell_tool = false`:
+with no shell it still views a local image with Codex's own `view_image`, reads other files
+only on a Machine, through `collie_read`, `collie_glob` and `collie_grep`, and cannot read a
+PDF by the path Desktop lists. Collie's tools,
+the Machine file tools and AskUserQuestion reach it through the same loopback MCP endpoint
 as Pi's, under the private server name `collie_desktop`, given to each thread with the others, with the token in the child's
 environment and the 24-hour tool timeout. Unset, the model is Codex's own configured one, at
 its own effort; a set model runs at `medium` or the effort set, as on Claude Code, passed with
@@ -2616,9 +2631,9 @@ ends the session with what it printed. A question Codex's App Server asks the cl
 such as an elicitation, is refused, so the turn goes on.
 
 What Codex cannot take is said here rather than dropped: it has no PDF input, so a PDF goes by
-the path Desktop lists in the message, which Codex reads with its shell; claude.ai connectors
-do not reach it; and nothing stops its
-shell reading your agents' session stores (`~/.claude/projects`, `~/.codex/sessions` and the
+the path Desktop lists in the message, which a Project or Task chat's Codex reads with its
+shell and the Flock chat's cannot; claude.ai connectors do not reach it; and nothing stops a
+Project or Task chat's shell reading your agents' session stores (`~/.claude/projects`, `~/.codex/sessions` and the
 like), which Claude Code's and Pi's chats refuse. Codex could refuse them only with its
 sandbox, which needs user namespaces this computer may not give it.
 
@@ -2635,7 +2650,7 @@ Before a session opens, Desktop checks a saved explicit effort against the model
 it obtained. If a choice saved before that read is unsupported, the message is refused
 with the available levels; the saved choice stays set for you to change or clear.
 
-Pi reaches Collie's tools, the five Machine file tools and AskUserQuestion through one
+Pi reaches Collie's tools, the Machine file tools and AskUserQuestion through one
 streamable-HTTP MCP endpoint on `127.0.0.1`, started on its first session. A random bearer
 token protects every request. Only the child process's environment carries the token;
 the generated extension reads it there. A private MCP server name keeps your Pi MCP
@@ -2708,7 +2723,9 @@ directory's `attachments/`. The model is handed your words, then a block of Desk
 listing each file's name, type, size and the path of that copy, then each image as an image,
 each PDF up to 4 MB as a document on Claude, and each UTF-8 text up to 100 KB as text headed with its
 name; Pi receives PDFs by the listing alone. Anything else, or anything larger, is in the listing alone, so the model can read it
-there. An image whose long edge is over 2000 px is scaled to 2000 px first, and never up, and the
+there with its file tools or shell. The Flock chat's Codex cannot open an attachment by its bare
+path; it reads the lines of a text too large to inline with `collie_read` while Desktop's own
+Machine is connected. An image whose long edge is over 2000 px is scaled to 2000 px first, and never up, and the
 original is what a Run gets. The message shows its chips at once, and again when the
 conversation is read back after a restart; a copy Desktop no longer has shows its name alone. An image
 whose size Desktop cannot read, or that is still over 2000 px, goes by the listing alone.
@@ -2744,17 +2761,25 @@ whole address. A markdown link keeps its words. Long addresses, paths and ids wr
 the message, so nothing in the chat scrolls sideways at any width; only a code block, a
 table or a diagram scrolls, within itself. The record's markdown wraps the same way.
 
-News reaches it from every Herd on every Machine as one batch: what matters most first —
+Each conversation hears its own News. A Project's chat hears its Project's items; the Flock
+chat hears every other item, and says why it came there: no Project owns it, its Project is
+archived, or its Project is not reachable from here (no board Desktop holds lists it). A
+Task's chat hears none. Each item names its Machine, Run and Task. Desktop keeps a chat for
+every unarchived Project from the start, and its harness starts only with its first turn, so
+a Project's chat nobody has opened still hears and speaks first. News reaches a chat from
+every Herd on every Machine as one batch: what matters most first —
 decisions, then consequential outcomes, then what is worth trying, then the routine — and
 by time within each, a screen's worth, saying per Machine what it left out ("and 7 older
 items on vm-mk"). Desktop looks a few seconds after a board changes, and every two minutes
-regardless. When the chat is idle, a decision or a consequential outcome starts a turn of
-Desktop's own: it shows as **Desktop**, never as you, so anything Collie does in it
+regardless. When the chat is idle and **Flock chat speaks first** is on, a decision or a
+consequential outcome starts a turn of Desktop's own, in the Flock chat or a Project's alike:
+it shows as **Desktop**, never as you, so anything Collie does in it
 carries no words of yours, and its usage is written to `flock-usage.jsonl` beside the
 session (data, never a limit). Nobody is there to click in it, so a choice it needs is
 asked in its reply and you answer in your next message. News arriving mid-turn waits for
-that turn to end; what is worth trying and routine News waits for your next message and
-goes with it as context. An item counts as read once the model has it, so a turn that
+that turn to end. What is worth trying and routine News starts a turn only while that
+conversation's last turn ended under five minutes ago, when its prompt cache is still warm;
+otherwise it waits for your next message and goes with it as context. An item counts as read once the model has it, so a turn that
 fails first (a usage limit, an outage) leaves it waiting; Desktop tries again at the next
 two-minute look. A Machine whose host does not answer a News look within ten seconds is
 said to be unread rather than holding up the rest.
@@ -2828,12 +2853,14 @@ can read what you typed, on this computer and on each connected Machine:
 Before any text is read, Desktop only counts: which stores it found, where, and how many
 sessions each holds. The text itself is released only on your click in Desktop's own dialog:
 a Machine's host gives it to Desktop's door alone and refuses every other (a chat's tools,
-a Run's agent, the CLI) without a word of it. No chat has a tool that reads it, and the Flock
-chat's file tools are refused those stores and `~/.claude/history.jsonl` and
+a Run's agent, the CLI) without a word of it. No chat has a tool that reads it, and a chat's
+file tools are refused those stores and `~/.claude/history.jsonl` and
 `~/.codex/history.jsonl`: `collie_read`, `collie_glob` and `collie_grep` on every Machine,
-and its own file tools and shell on this computer, where a file's path leads into one, through
-`~`, `.` or a link, a grep starts above one, or a shell command names one. Other tools, such
-as `collie_direction`, may mention a store freely. A shell command that reaches one without
+and, on Claude Code and Pi, its own file tools on this computer and a Project or Task chat's
+shell, where a file's path leads into one, through `~`, `.` or a link, a grep starts above one,
+or a shell command names one; the Flock chat has no shell, and a Codex chat's shell is not
+guarded at all, as the Codex paragraph above says. Other tools, such
+as `collie_direction`, may mention a store freely. A Claude Code or Pi shell command that reaches one without
 naming it, such as `grep -r` over your home, is not caught: only an OS sandbox around the
 shell could catch it.
 
@@ -2867,7 +2894,17 @@ chat into its own window, which follows the same conversation (between turns: a 
 the chat leaves would take its turn with it) and opens no board of its own, so no Machine is
 reached again for it; **Put back**, or closing
 that window, returns it beside the board. **Hide the chat** folds the panel away, and the
-chat button in the board's header brings it back.
+chat button in the board's header brings it back. Whether the panel is open is kept in
+Desktop's `settings.json` as `chatOpen`, so the next start shows it as you left it; a new
+install starts with it closed. Each Project and the Flock keep their own open or closed
+panel while Desktop runs; one you have not visited yet follows `chatOpen`. While it is closed, the chat button carries how many of the
+page's Tasks wait on you, and nothing when none do.
+
+One line above the message box says **Free to type**, or what the chat is doing, then
+**N working** and **N wait on you**: the Tasks of the chat's scope in the board's Working and
+Needs you sections, every Machine's in the Flock chat and only its Project's in a Project's
+chat. Each count opens the list of those Tasks, and choosing one opens its record. The line
+is the same in the chat's own window.
 
 Drag the edge between the board and the chat to make the chat wider or narrower; the
 board's cards re-lay out for the width left them. With the edge focused, ← widens the chat
