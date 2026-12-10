@@ -324,7 +324,8 @@ test("a launch the engine records reaches the door's read of a held Run through 
       );
       const end = yield* engineEnd(engineSide, RpcGroup.make());
       const counter = new SharedArrayBuffer(4);
-      const model = yield* makeRunModel(stateDir, "installation", end.link(counter, "e"));
+      const version = new SharedArrayBuffer(4);
+      const model = yield* makeRunModel(stateDir, "installation", end.link(counter, "e", version));
       model.hold(new Set(["run-a"]));
       const engine = yield* Layer.build(recordsAt(stateDir)).pipe(
         Effect.map((built) => Context.get(built, Launches)),
@@ -341,7 +342,7 @@ test("a launch the engine records reaches the door's read of a held Run through 
         socket,
         env: readEnv({ COLLIE_STATE_DIR: stateDir, COLLIE_CWD: "/project" }),
         identity: { build: "test", pid: 1, dir: stateDir, protocol: 1, installation: "i" },
-        model: { counter, epoch: "e", installation: "installation" },
+        model: { counter, version, epoch: "e", installation: "installation" },
       });
       end.post({
         _tag: "Listed",
