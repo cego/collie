@@ -3813,8 +3813,8 @@ const recordedMergeRequest = (runId: string) =>
     Effect.map((url) => (url === null ? null : Str.trim(url) || null)),
   );
 
-const startOf = (cwd: string, onto: string | null = null) =>
-  defaultStart(cwd, runShell, onto).pipe(
+const startOf = (cwd: string) =>
+  defaultStart(cwd, runShell).pipe(
     Effect.flatMap((ref) =>
       runShell("git", ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`], cwd).pipe(
         Effect.map((found) => (found.code === 0 ? ref : null)),
@@ -4164,8 +4164,8 @@ const targetMergeBase = (cwd: string, branch: string | null) =>
     if (branch === null) {
       return { found: false, why: "no default branch" } as const;
     }
-    const remote = yield* git("merge-base", "HEAD", `origin/${branch}`);
-    const merged = remote.code === 0 ? remote : yield* git("merge-base", "HEAD", branch);
+    const ref = yield* defaultStart(cwd, runShell, branch);
+    const merged = yield* git("merge-base", "--", "HEAD", ref);
     if (merged.code !== 0) {
       return { found: false, why: `no merge-base with ${branch}` } as const;
     }
@@ -5300,7 +5300,7 @@ export const hostLayer: (options: {
             }
             const carried = yield* runShell(
               "git",
-              ["merge-base", "--is-ancestor", sha, `refs/remotes/origin/${branch}`],
+              ["merge-base", "--is-ancestor", sha, fetched.ref],
               cwd,
             );
             const returned: MrLanding = { _tag: "Merged", onTarget: carried.code === 0 };
@@ -6207,19 +6207,10 @@ export const hostLayer: (options: {
               if (!target) {
                 return yield* fail("origin's default branch could not be read; name --onto");
               }
-              const remote = named == null ? target : `refs/remotes/origin/${target}`;
-              const tracked =
-                named == null
-                  ? null
-                  : yield* runShell("git", ["rev-parse", "--verify", remote], cwd);
+              const ref = named == null ? target : yield* defaultStart(cwd, runShell, named);
               const base = yield* runShell(
                 "git",
-                [
-                  "merge-base",
-                  "--",
-                  tracked === null || tracked.code === 0 ? remote : target,
-                  asked.head ?? "HEAD",
-                ],
+                ["merge-base", "--", ref, asked.head ?? "HEAD"],
                 cwd,
               );
               if (base.code !== 0 || !Str.trim(base.stdout)) {
@@ -8260,7 +8251,7 @@ const checksOfStart = Effect.fn("Engine.checksOfStart")(function* (o: {
   readonly project: string;
   readonly verify: ReadonlyArray<VerifySpec> | undefined;
   readonly userDir: string;
-  readonly start: Effect.Effect<string | null, never, PlatformServices>;
+  readonly start: Effect.Effect<string | null, HostRefused, PlatformServices>;
 }) {
   const readApproved = (cwd: string, ref: string | null) =>
     approvedAt(cwd, o.userDir, ref).pipe(Effect.catch((cause) => refusedInput(cause.message)));
@@ -8828,9 +8819,12 @@ const makeRegistry: (
     generation: Generation,
     settled: Settled,
     cwd: string,
+    fresh = true,
   ) {
     yield* refuseElsewhere(generation, settled, cwd);
-    yield* refuseUnknownTarget(generation, settled, cwd);
+    if (fresh) {
+      yield* refuseUnknownTarget(generation, settled, cwd);
+    }
     const field = fieldWith(generation.hints, "diff-target");
     const value = field === undefined ? undefined : settled.input[field];
     if (field === undefined || !isText(value) || Str.trim(value) === "") {
@@ -9299,10 +9293,15 @@ const makeRegistry: (
     }
     const field = fieldWith(generation.hints, "target-branch");
     const onto = field === undefined ? undefined : ask.input[field];
-    return yield* startOf(
-      ask.project,
-      isText(onto) && Str.trim(onto) !== "" ? Str.trim(onto) : null,
-    );
+    if (!isText(onto) || Str.trim(onto) === "") {
+      return yield* startOf(ask.project);
+    }
+    const branch = Str.trim(onto);
+    const fetched = yield* fetchOriginBranch(runShell, ask.project, branch);
+    if (fetched.code !== 0) {
+      return yield* refusedInput(`could not fetch ${branch} from origin: ${whatItSaid(fetched)}`);
+    }
+    return fetched.ref;
   });
 
   // WARNING: a checkout that cannot be cut is refused now, before anything exists to clean up.
@@ -9638,18 +9637,18 @@ const makeRegistry: (
         });
   };
 
+  const placeAdmission = Effect.fn("Engine.placeAdmission")(function* (admission: Admission) {
+    const claimed = yield* store.admit(admission);
+    const row = yield* placeClaimed(claimed.row, claimed.fresh);
+    if (claimed.fresh || liveExecutions.has(row.execution)) {
+      remember(row);
+    }
+    yield* pinToTask(row);
+    return { row, fresh: claimed.fresh };
+  });
+
   const claimAndPlace = (admission: Admission) =>
-    claimingOf(admission.request).withPermits(1)(
-      Effect.gen(function* () {
-        const claimed = yield* store.admit(admission);
-        const row = yield* placeClaimed(claimed.row, claimed.fresh);
-        if (claimed.fresh || liveExecutions.has(row.execution)) {
-          remember(row);
-        }
-        yield* pinToTask(row);
-        return { row, fresh: claimed.fresh };
-      }),
-    );
+    claimingOf(admission.request).withPermits(1)(placeAdmission(admission));
 
   const executions: typeof Executions.Service = {
     stop: (runId) => stopTree(runId).pipe(Effect.provideContext(hostServices), Effect.orDie),
@@ -9674,6 +9673,14 @@ const makeRegistry: (
       return yield* refused("a child is started from inside a Run");
     }
     const ask = { ...given, runId: parentId };
+    const runId = childRunId(ask);
+    return yield* claimingOf(runId).withPermits(1)(admitInvocation(ask, runId));
+  });
+
+  const admitInvocation = Effect.fn("Engine.children.admitInvocation")(function* (
+    ask: ChildAsk & { readonly runId: string },
+    runId: string,
+  ) {
     const parent = yield* store.run(ask.runId);
     if (parent === null) {
       return yield* refused(`no run "${ask.runId}" was started here`);
@@ -9682,7 +9689,6 @@ const makeRegistry: (
       project: parent.project,
       id: ask.workflow === "self" ? parent.workflow : ask.workflow,
     }).pipe(Effect.mapError((failure) => refused(failure.reason)));
-    const runId = childRunId(ask);
     const parentOptions = yield* decodeStrings(parent.options ?? "{}").pipe(
       Effect.orElseSucceed(() => {
         const none: Record<string, string> = {};
@@ -9716,16 +9722,30 @@ const makeRegistry: (
       Effect.mapError((failure) => refused(failure.reason)),
     );
     const from = request.kind === "existing" ? request.path : placedOf(parent, parentOptions).cwd;
-    const parentTarget = yield* inheritedTarget(generation, {
-      input: ask.input,
-      parent: parent.run,
-      task: ask.ownTask === true ? null : parent.task,
-    }).pipe(Effect.mapError((failure) => refused(failure.reason)));
+    const previous = yield* store.requested(runId);
+    const parentTarget: Record<string, string> =
+      previous === null
+        ? yield* inheritedTarget(generation, {
+            input: ask.input,
+            parent: parent.run,
+            task: ask.ownTask === true ? null : parent.task,
+          }).pipe(Effect.mapError((failure) => refused(failure.reason)))
+        : {};
+    const field = fieldWith(generation.hints, "target-branch");
+    if (previous !== null && field !== undefined && unnamedTarget(ask.input[field])) {
+      const sources = yield* decodeStrings(previous.provenance ?? "{}").pipe(Effect.orDie);
+      if (sources[field] === TYPED) {
+        const saved = (yield* decodeInput(previous.input).pipe(Effect.orDie))[field];
+        if (isText(saved)) {
+          parentTarget[field] = saved;
+        }
+      }
+    }
     const settled = yield* settleInput(generation.fields, {
       json: Rec.filter(ask.input, (_, name) => !(name in parentTarget)),
       text: parentTarget,
     }).pipe(
-      Effect.flatMap((given) => settleTargets(generation, given, from)),
+      Effect.flatMap((given) => settleTargets(generation, given, from, previous === null)),
       Effect.mapError((failure) => refused(failure.reason)),
     );
     const payload = yield* Schema.decodeEffect(generation.registration.workflow.payloadSchema)({
@@ -9738,7 +9758,7 @@ const makeRegistry: (
       ),
     )?.[0];
     const taskLabel =
-      ask.ownTask === true && (yield* store.run(runId)) === null
+      ask.ownTask === true && previous === null
         ? yield* freshTaskLabel(
             { ...placing.env, cwd: from },
             {
@@ -9748,7 +9768,7 @@ const makeRegistry: (
             options?.namesTasks === true,
           ).pipe(Effect.provideContext(bun))
         : null;
-    const claimed = yield* claimAndPlace({
+    const claimed = yield* placeAdmission({
       // WARNING: the invocation is the claim; changed input is refused, not run twice.
       request: runId,
       run: runId,
@@ -11587,6 +11607,9 @@ const makeRegistry: (
     ];
   });
 
+  const unnamedTarget = (value: Schema.Json | undefined) =>
+    value === undefined || (isText(value) && Str.trim(value) === "");
+
   // WARNING: a start naming no target takes the one of the Run it recovers, else its Task's.
   const inheritedTarget = Effect.fn("Engine.Registry.inheritedTarget")(function* (
     generation: Generation,
@@ -11596,10 +11619,7 @@ const makeRegistry: (
     const none: Record<string, string> = {};
     const given = field === undefined ? undefined : (options.text?.[field] ?? options.input[field]);
     // WARNING: an agent's start gives every Input, so an empty one names no branch and still inherits.
-    if (
-      field === undefined ||
-      (given !== undefined && !(isText(given) && Str.trim(given) === ""))
-    ) {
+    if (field === undefined || !unnamedTarget(given)) {
       return none;
     }
     const recovers = fieldWith(generation.hints, "recovers");
@@ -11611,11 +11631,11 @@ const makeRegistry: (
       if (predecessor === null) {
         continue;
       }
-      const target = yield* chosenTarget(
-        store,
-        predecessor.run,
-        placedOf(predecessor, {}).cwd,
-      ).pipe(
+      const checkout = placedOf(predecessor, {}).cwd;
+      const cwd = (yield* fs.exists(checkout).pipe(Effect.orElseSucceed(() => false)))
+        ? checkout
+        : predecessor.project;
+      const target = yield* chosenTarget(store, predecessor.run, cwd).pipe(
         Effect.provideService(RunRecords, runRecords),
         Effect.provideContext(hostServices),
         Effect.mapError((failure) => new HostRefused({ reason: failure.reason })),

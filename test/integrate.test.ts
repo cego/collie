@@ -129,6 +129,28 @@ test("integration follows the fetched target in a narrow checkout with a stale l
     }),
   ));
 
+test("integration follows an origin branch renamed below a stale tracking ref", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const { run, upstream } = yield* repositories;
+      const built = yield* git(run, "rev-parse", "HEAD");
+      yield* git(upstream, "switch", "-qc", "shared");
+      yield* git(upstream, "push", "-q", "origin", "shared");
+      yield* git(run, "fetch", "-q", "origin", "shared");
+      const old = yield* git(run, "rev-parse", "refs/remotes/origin/shared");
+      yield* git(upstream, "push", "-q", "origin", "--delete", "shared");
+      yield* git(upstream, "branch", "-m", "shared/x");
+      yield* commit(upstream, "from-target.txt", "shared work\n");
+      yield* git(upstream, "push", "-q", "origin", "shared/x");
+      const head = yield* git(upstream, "rev-parse", "HEAD");
+
+      const integrated = yield* integrateDefault(shell, run, "shared/x");
+      expect(integrated).toMatchObject({ status: "merged", branch: "shared/x", sha: head });
+      expect(yield* parents(run)).toEqual([built, head]);
+      expect(yield* git(run, "rev-parse", "refs/remotes/origin/shared")).toBe(old);
+    }),
+  ));
+
 test("a conflict is left for the builder to finish, naming the conflicted files", () =>
   runEffect(
     Effect.gen(function* () {

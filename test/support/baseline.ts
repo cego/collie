@@ -5202,6 +5202,7 @@ const mergedOnlyInto = (runId: string, onto: Readonly<Record<string, string>>) =
   Effect.gen(function* () {
     const { git, bin, forge, open, other, run } = yield* awaitingPrerequisite(runId);
     const upstream = `${rig.root}/upstream`;
+    yield* git(rig.projectDir, "update-ref", "refs/remotes/origin/shared", "master");
     yield* git(upstream, "branch", "shared/x");
     yield* git(upstream, "push", "-q", "origin", "shared/x");
     yield* git(

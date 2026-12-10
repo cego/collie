@@ -33,18 +33,35 @@ export interface Ran {
   readonly stderr?: string;
 }
 
+export const fetchedBranchRef = (branch: string) =>
+  `refs/collie/targets/${new Bun.CryptoHasher("sha256").update(branch).digest("hex")}`;
+
 export const fetchOriginBranch = <R>(run: Runner<R>, cwd: string, branch: string) =>
   Effect.gen(function* () {
     const source = `refs/heads/${branch}`;
+    const ref = fetchedBranchRef(branch);
     const legal = yield* run("git", ["check-ref-format", source], cwd);
     if (legal.code !== 0) {
-      return { code: legal.code, stdout: "", stderr: `${branch} is not a branch name` };
+      return { ref, code: legal.code, stdout: "", stderr: `${branch} is not a branch name` };
     }
-    return yield* run(
-      "git",
-      ["fetch", "--quiet", "origin", `+${source}:refs/remotes/origin/${branch}`],
-      cwd,
-    );
+    const fetch = (...options: Array<string>) =>
+      run(
+        "git",
+        [
+          "fetch",
+          "--quiet",
+          "--atomic",
+          "--no-write-fetch-head",
+          ...options,
+          "origin",
+          `+${source}:${ref}`,
+        ],
+        cwd,
+      );
+    const tracked = yield* fetch();
+    // WARNING: a stale origin/feature can block origin/feature/x, so retry without the configured refmap.
+    const fetched = tracked.code === 0 ? tracked : yield* fetch("--refmap=");
+    return { ...fetched, ref };
   });
 
 export function whatItSaid(result: Ran) {

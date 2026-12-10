@@ -45,20 +45,18 @@ export const integrateDefault = (
       return { ...none, status: "unavailable", reason: "no default branch" } satisfies Integration;
     }
     const remote = (yield* git("remote", "get-url", "origin")).code === 0;
-    if (remote) {
-      const fetched = yield* fetchOriginBranch(run, cwd, branch);
-      if (fetched.code !== 0) {
-        return {
-          ...none,
-          status: "unavailable",
-          branch,
-          reason: `could not fetch ${branch} from origin: ${whatItSaid(fetched)}`,
-          cause: "remote-unavailable",
-        } satisfies Integration;
-      }
+    const fetched = remote ? yield* fetchOriginBranch(run, cwd, branch) : null;
+    if (fetched !== null && fetched.code !== 0) {
+      return {
+        ...none,
+        status: "unavailable",
+        branch,
+        reason: `could not fetch ${branch} from origin: ${whatItSaid(fetched)}`,
+        cause: "remote-unavailable",
+      } satisfies Integration;
     }
     const ref = remote ? `origin/${branch}` : branch;
-    const source = remote ? `refs/remotes/${ref}` : ref;
+    const source = fetched?.ref ?? ref;
     const resolved = yield* git("rev-parse", "--verify", "-q", `${source}^{commit}`);
     if (resolved.code !== 0) {
       return {
@@ -105,7 +103,7 @@ export const integrateDefault = (
           reason: `could not mark the dependencies owed at ${owing}: ${owed.failure.message}`,
         } satisfies Integration;
       }
-      const merged = yield* git("merge", "--no-ff", "--no-edit", source);
+      const merged = yield* git("merge", "--no-ff", "--no-edit", at.sha);
       if (merged.code !== 0) {
         yield* fs.remove(owing).pipe(Effect.ignore);
         const files = yield* unmerged;

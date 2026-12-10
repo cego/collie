@@ -13,6 +13,7 @@ import { runningChecks } from "./check-processes";
 import { defaultBase, linearIssueOf } from "./inputs";
 import {
   branchTargetHead,
+  fetchedBranchRef,
   fetchOriginBranch,
   projectFromRemote,
   forgeHere,
@@ -353,7 +354,7 @@ const baseFor = Effect.fn("worktree.baseFor")(function* (
   if (opts.onto !== null && opts.fetches) {
     const fetched = yield* fetchOriginBranch(run, cwd, opts.onto);
     return fetched.code === 0
-      ? { base: `refs/remotes/origin/${opts.onto}` }
+      ? { base: fetched.ref }
       : { refused: `could not fetch ${opts.onto} from origin: ${whatItSaid(fetched)}` };
   }
   return { base: yield* defaultStart(cwd, run, opts.onto) };
@@ -388,6 +389,12 @@ export const defaultStart = Effect.fn("worktree.defaultStart")(function* (
   onto: string | null = null,
 ) {
   const head = onto ?? (yield* defaultBase(run, cwd)) ?? "master";
+  if (onto !== null) {
+    const fetched = fetchedBranchRef(onto);
+    if ((yield* run("git", ["rev-parse", "--verify", fetched], cwd)).code === 0) {
+      return fetched;
+    }
+  }
   const tracked = (yield* run("git", ["rev-parse", "--verify", `origin/${head}`], cwd)).code === 0;
   return tracked ? `origin/${head}` : head;
 });

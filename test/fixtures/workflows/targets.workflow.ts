@@ -1,5 +1,5 @@
-import { Children, Host, Run, defineWorkflow } from "collie";
-import { Effect, Schema } from "effect";
+import { Children, Host, Run, ask, defineWorkflow } from "collie";
+import { Effect, Result, Schema } from "effect";
 import * as Activity from "effect/workflow/Activity";
 
 export default defineWorkflow({
@@ -11,13 +11,32 @@ export default defineWorkflow({
   output: Schema.String,
   run: ({ input }) =>
     Effect.gen(function* () {
-      if (input.note === "chain") {
+      if (input.note === "chain" || input.note === "replay") {
         const children = yield* Children;
-        const child = yield* children.start({
+        const invocation = {
           invocation: "child",
           workflow: "targets",
           input: { note: "child" },
-        });
+        };
+        if (input.note === "replay") {
+          yield* ask({ name: "start-child", prompt: "Start the child?" });
+        }
+        const child = yield* children.start(invocation);
+        if (input.note === "replay") {
+          yield* ask({ name: "replay-child", prompt: "Replay the child?" });
+          const replayed = yield* children.start(invocation);
+          const other = yield* children
+            .start({ ...invocation, input: { ...invocation.input, onto: "master" } })
+            .pipe(Effect.result);
+          if (
+            replayed.runId !== child.runId ||
+            replayed.fresh ||
+            !Result.isFailure(other) ||
+            !other.failure.reason.includes("with other arguments")
+          ) {
+            return "The invocation changed";
+          }
+        }
         return String(yield* children.result(child));
       }
       const host = yield* Host;

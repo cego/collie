@@ -4,15 +4,14 @@ import * as Option from "effect/Option";
 import * as Str from "effect/String";
 import { Effect, FileSystem, Result, Schema, flow } from "effect";
 import { Registry, runDir } from "../src/engine";
-import { exec } from "./support/command";
+import { Host } from "../src/sdk";
 import { installFakeSkills } from "./support/defs";
 import { fastForward, runEffect } from "./support/effect";
 import { FORGE_HOST, PROJECT } from "./support/forge";
 import { Rig } from "./support/recorder";
+import { PREVIOUS_MR, SHARED, commit, git, repo } from "./support/target-branch.fixture";
 import { ROOT, until, watching } from "./support/watching";
 
-const SHARED = "feature/x";
-const PREVIOUS_MR = `https://${PROJECT.gitlab}/-/merge_requests/10`;
 const OWED = { writes: [], output: null, owed: true };
 const CLEAN = {
   verdict: "clean",
@@ -23,44 +22,6 @@ const CLEAN = {
   scope_met: true,
 };
 const json = flow(Schema.encodeResult(Schema.fromJsonString(Schema.Json)), Result.getOrThrow);
-const git = (cwd: string, ...args: ReadonlyArray<string>) =>
-  exec(["git", ...args], { cwd }).pipe(
-    Effect.map((done) => {
-      expect(done.exitCode, done.stderr).toBe(0);
-      return Str.trim(done.stdout);
-    }),
-  );
-const commit = (cwd: string, title: string) =>
-  git(cwd, "-c", "user.name=Tester", "-c", "user.email=t@example.com", "commit", "-qm", title);
-
-const repo = (rig: Rig) =>
-  Effect.gen(function* () {
-    const fs = yield* FileSystem.FileSystem;
-    const cwd = rig.projectDir;
-    const origin = `${rig.root}/origin.git`;
-    yield* git(cwd, "init", "-q", "-b", "master");
-    yield* git(cwd, "init", "-q", "--bare", "-b", "master", origin);
-    yield* git(cwd, "remote", "add", "origin", origin);
-    yield* git(cwd, "remote", "add", "upstream", `https://${PROJECT.gitlab}.git`);
-    yield* fs.writeFileString(`${cwd}/base.txt`, "base\n");
-    yield* git(cwd, "add", ".");
-    yield* commit(cwd, "Start repository");
-    yield* git(cwd, "switch", "-qc", SHARED);
-    yield* fs.writeFileString(`${cwd}/shared.txt`, "shared\n");
-    yield* git(cwd, "add", ".");
-    yield* commit(cwd, "Build shared foundation");
-    yield* git(cwd, "switch", "-q", "master");
-    yield* fs.writeFileString(`${cwd}/default.txt`, "master moved\n");
-    yield* git(cwd, "add", ".");
-    yield* commit(cwd, "Move default");
-    yield* git(cwd, "push", "-q", "origin", "master", SHARED);
-    yield* git(cwd, "remote", "set-head", "origin", "master");
-    yield* fs.writeFileString(
-      `${rig.userDir}/verify.json`,
-      '[{"name":"unit","executable":"true","argv":[],"cwd":"worktree"}]',
-    );
-  });
-
 const planAt = (at: string) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
@@ -118,7 +79,7 @@ const publishFrom = (prompt: string) => {
 test.each([
   "shared",
   "default",
-  "plan chain",
+  "renamed plan chain",
   "forge plan chain",
   "plan offer",
   "recovery",
@@ -133,7 +94,8 @@ test.each([
           const host = watching(rig);
           yield* rig.startCore();
           yield* installFakeSkills(rig.root);
-          yield* repo(rig);
+          const narrow = mode === "renamed plan chain";
+          yield* repo(rig, narrow);
           const forgeTarget = mode === "forge recovery" || mode === "forge plan chain";
           const forge = yield* host.gitlab({
             installed: true,
@@ -151,8 +113,7 @@ test.each([
                 ]
               : [],
           });
-          const planning =
-            mode === "plan chain" || mode === "forge plan chain" || mode === "plan offer";
+          const planning = narrow || mode === "forge plan chain" || mode === "plan offer";
           yield* rig.queueOutputs([
             ...(planning
               ? [OWED, { verdict: "clean", findings: [], issues_dir: "plan/issues", tickets: 1 }]
@@ -161,6 +122,30 @@ test.each([
             CLEAN,
             OWED,
           ]);
+          const previous =
+            mode === "forge recovery"
+              ? yield* host.session(
+                  forge,
+                  Effect.gen(function* () {
+                    const registry = yield* Registry;
+                    const implement = yield* registry.load(
+                      `${ROOT}workflows/implement.workflow.ts`,
+                    );
+                    const { runId } = yield* registry.start({
+                      generation: implement,
+                      project: rig.projectDir,
+                      request: "predecessor",
+                      handsOver: true,
+                      input: { plan: yield* planAt(`${rig.root}/earlier`) },
+                    });
+                    yield* registry.mergeRequest(runId, PREVIOUS_MR);
+                    return { runId, cwd: (yield* registry.view(runId))!.cwd };
+                  }),
+                )
+              : null;
+          if (previous !== null) {
+            yield* git(rig.projectDir, "worktree", "remove", previous.cwd);
+          }
           yield* host.session(
             forge,
             Effect.gen(function* () {
@@ -172,7 +157,10 @@ test.each([
               const project = rig.projectDir;
               const dir = host.dir();
               const target = mode === "default" ? "master" : SHARED;
-              const base = yield* git(project, "rev-parse", `origin/${target}`);
+              const base = Str.split(
+                yield* git(project, "ls-remote", "origin", `refs/heads/${target}`),
+                "\t",
+              )[0];
               const start = { project, request: "start" };
               const recovering = mode === "recovery" || mode === "forge recovery";
               let runId: string;
@@ -227,20 +215,16 @@ test.each([
                   runId = `${parent.runId}.implement`;
                 }
               } else {
-                let recovery: string | undefined;
-                if (recovering) {
+                let recovery = previous === null ? undefined : runDir(dir, previous.runId);
+                if (mode === "recovery") {
                   const earlier = yield* planAt(`${rig.root}/earlier`);
                   const predecessor = yield* registry.start({
                     generation: implement,
                     project,
                     request: "predecessor",
                     handsOver: true,
-                    input:
-                      mode === "recovery" ? { plan: earlier, onto: SHARED } : { plan: earlier },
+                    input: { plan: earlier, onto: SHARED },
                   });
-                  if (mode === "forge recovery") {
-                    yield* registry.mergeRequest(predecessor.runId, PREVIOUS_MR);
-                  }
                   recovery = runDir(dir, predecessor.runId);
                 }
                 const plan = yield* planAt(`${rig.root}/picker`);
@@ -260,6 +244,12 @@ test.each([
               const build = yield* prompt(dir, runId, recovering ? "recovery" : "01-first.md");
               const view = (yield* registry.view(runId))!;
               expect(yield* git(view.cwd, "rev-parse", "HEAD")).toBe(base);
+              if (narrow) {
+                expect(Arr.map(yield* (yield* Host).approved(runId), (one) => one.name)).toEqual([
+                  "unit",
+                  "shared",
+                ]);
+              }
               yield* fs.writeFileString(`${view.cwd}/ours.txt`, "the picker\n");
               yield* git(view.cwd, "add", "ours.txt");
               yield* commit(view.cwd, "Build the picker");

@@ -604,10 +604,14 @@ The Run's branch is cut from the target branch's head on origin. Integration mer
 review reads the diff against it and its merge request targets it. A Task created with
 `--onto` gives it to every Run started into it that names none, and the same Task asked of
 a Project onto another branch is a Task of its own. A recovery or child start that names
-no target inherits the preceding Run's target, including one read from its merge request.
-Admission is refused if the forge cannot supply that target. Admission requires an exact
-branch name that origin lists.
-If the branch is missing or origin cannot be read, the refusal names the branch.
+no target inherits the preceding Run's target, including one read from its merge request
+after its checkout has been removed. A replayed child invocation keeps the target it was
+admitted with. A plan with a named target reads its approved checks from that branch on
+origin and passes them to its chained build.
+
+Admission requires an exact branch name that origin lists, even in a checkout that tracks
+only the default branch. If the branch is missing or origin cannot be read, the refusal
+names the branch. Admission is refused if the forge cannot supply an inherited target.
 A Run without `onto` uses the target of its merge request when it has one. Integration
 waits as `remote-unavailable` while the forge cannot supply that target.
 
