@@ -31,6 +31,7 @@ import type { RunFacts } from "./runs";
 import { epochMs, isoAt, nowIso } from "./time";
 import type { PlatformError } from "effect/PlatformError";
 import { HeldRecords, StoreWrites } from "./store-writes";
+import type { RecordTopic } from "./store-writes";
 import { refreshJobs } from "./artefact-refresh";
 import { narrativeReports } from "./narrative-reports";
 
@@ -263,7 +264,7 @@ const make = Effect.gen(function* () {
   const catalogueWrites = yield* Reactivity.make;
   const writes = Option.getOrUndefined(yield* Effect.serviceOption(StoreWrites));
   const held = Option.getOrUndefined(yield* Effect.serviceOption(HeldRecords));
-  const keptLists = held?.kept<{ gen: number; items: ReadonlyArray<Artefact> }>(sql);
+  const keptLists = held?.kept<{ gen: number; items: ReadonlyArray<Artefact> }>(sql, "artefacts");
   const listGen = new Map<string, number>();
   const bumpList = (run: string) => {
     listGen.set(run, (listGen.get(run) ?? 0) + 1);
@@ -327,10 +328,10 @@ const make = Effect.gen(function* () {
       yield* sql`UPDATE collie_artefacts SET data = ${data} WHERE run = ${item.run} AND id = ${item.id}`;
       bumpList(item.run);
     }).pipe(Effect.tap(() => remember(item)));
-  const notify = (run: string) =>
+  const notify = (run: string, topic: RecordTopic = "artefacts") =>
     Effect.sync(() => {
       catalogueWrites.invalidateUnsafe([run]);
-      writes?.([run]);
+      writes?.([run], topic);
     });
   const tracked = new Map<string, ReadonlyArray<Artefact>>();
   const trackedOf = (items: ReadonlyArray<Artefact>) =>
@@ -698,7 +699,7 @@ const make = Effect.gen(function* () {
           }),
         ),
       ),
-    notify,
+    (run) => notify(run, "narratives"),
   );
   const refreshedThrough = new Map<string, string>();
   const reconcile = Effect.fn("Artefacts.reconcile")(function* (

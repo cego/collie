@@ -54,7 +54,7 @@ export const narrativeReports = (
     const encodeReport = Schema.encodeEffect(json);
     const kept = Option.getOrUndefined(yield* Effect.serviceOption(HeldRecords))?.kept<
       ReadonlyArray<NarrativeReport>
-    >(sql);
+    >(sql, "narratives");
     const reports = (run: string) => {
       const read = sql<{
         data: string;

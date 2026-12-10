@@ -30,6 +30,7 @@ import {
   importRunRecords,
 } from "./records-import";
 import { HeldRecords, MovedFacts, StoreWrites } from "./store-writes";
+import type { RecordTopic } from "./store-writes";
 import { SLOTS_PER_MS } from "./artefact-model";
 import { HOLD, STOP } from "./controls";
 import { asJsonText, canonical } from "./canonical";
@@ -969,18 +970,22 @@ function makeStore(stateDir: string | undefined) {
     const facts = Option.getOrUndefined(yield* Effect.serviceOption(MovedFacts));
     const keptDecisions = Option.getOrUndefined(yield* Effect.serviceOption(HeldRecords))?.kept<
       ReadonlyArray<DecisionRow>
-    >(sql);
-    const wrote = (runs: ReadonlyArray<string>) =>
+    >(sql, "decisions");
+    const wrote = (runs: ReadonlyArray<string>, topic: RecordTopic = "row") =>
       Effect.sync(() => {
         written++;
-        told?.(runs);
+        told?.(runs, topic);
         if (dirty !== "all") {
           for (const run of runs) {
             dirty.add(run);
           }
         }
       });
-    const mutation = <A, E, R>(runs: ReadonlyArray<string>, effect: Effect.Effect<A, E, R>) =>
+    const mutation = <A, E, R>(
+      runs: ReadonlyArray<string>,
+      effect: Effect.Effect<A, E, R>,
+      topic: RecordTopic = "row",
+    ) =>
       reactivity.mutation(
         RUNS,
         Effect.ensuring(
@@ -989,14 +994,14 @@ function makeStore(stateDir: string | undefined) {
               touchCardsOf(runs).pipe(Effect.provideService(SqlClient.SqlClient, sql)),
             ),
           ),
-          wrote(runs),
+          wrote(runs, topic),
         ),
       );
     const decisions = new Map<string, number>();
     const decide = (run: string) =>
       Effect.sync(() => {
         decisions.set(run, (decisions.get(run) ?? 0) + 1);
-        told?.([run]);
+        told?.([run], "decisions");
       });
 
     const columns = sql`run, request, workflow, project, input, generation, execution, task, parent, provenance, options, checkout, asked, placing, report, admitted, accepted`;
@@ -1357,6 +1362,7 @@ function makeStore(stateDir: string | undefined) {
                 ))
               RETURNING decision
             `,
+          "decisions",
         ).pipe(Effect.orDie);
         const [row] = yield* decisionRow({ run: answer.run, decision: answer.decision }).pipe(
           Effect.orDie,
@@ -1392,6 +1398,7 @@ function makeStore(stateDir: string | undefined) {
               AND answer IS NULL AND superseded IS NULL
             RETURNING decision
           `,
+          "decisions",
         ).pipe(Effect.orDie);
         const [row] = yield* decisionRow({
           run: superseding.run,
@@ -1429,6 +1436,7 @@ function makeStore(stateDir: string | undefined) {
             ON CONFLICT(run, decision) DO NOTHING
             RETURNING decision
           `,
+          "decisions",
         ).pipe(Effect.orDie);
         return opened.length > 0;
       }),
@@ -1460,6 +1468,7 @@ function makeStore(stateDir: string | undefined) {
               )
             RETURNING ${decisionColumns}
           `,
+          "decisions",
         ).pipe(Effect.flatMap(decodeDecisions), Effect.orDie);
         return written[0];
       }),
@@ -1608,6 +1617,7 @@ function makeStore(stateDir: string | undefined) {
               return gone;
             }),
           ),
+          "all",
         ).pipe(Effect.catchTag("SqlError", Effect.die)),
       forgotten: (task: string) =>
         sql<{

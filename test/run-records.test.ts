@@ -1137,3 +1137,47 @@ test("untilControl ignores non-control writes and wakes as soon as a waited cont
       yield* Fiber.join(waiting);
     }).pipe(Effect.scoped),
   ));
+
+test("per-topic invalidation keeps unrelated journals, facts, and controls warm while advancing external Run revision", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const model = yield* held(["run-a"]);
+      const one = yield* builtBy(model);
+      yield* one.append("run-a", "steps.jsonl", ["s1"]);
+      yield* one.append("run-a", "evidence/metrics.jsonl", ["m1"]);
+      yield* one.put("run-a", "intent.json", '{"v":1}');
+      yield* one.setControl("hold", "run-a", "1");
+
+      expect(yield* one.lines("run-a", "steps.jsonl")).toEqual(["s1"]);
+      expect(yield* one.lines("run-a", "evidence/metrics.jsonl")).toEqual(["m1"]);
+      expect(yield* one.fact("run-a", "intent.json")).toBe('{"v":1}');
+      expect(yield* one.control("hold", "run-a")).toBe("1");
+
+      const revBefore = model.revision("run-a").seq;
+      yield* one.append("run-a", "steps.jsonl", ["s2"]);
+      expect(model.revision("run-a").seq).toBeGreaterThan(revBefore);
+
+      const metricsAfterStep = yield* issued(one.lines("run-a", "evidence/metrics.jsonl"));
+      const factAfterStep = yield* issued(one.fact("run-a", "intent.json"));
+      const controlAfterStep = yield* issued(one.control("hold", "run-a"));
+      expect(metricsAfterStep.statements).toBe(0);
+      expect(factAfterStep.statements).toBe(0);
+      expect(controlAfterStep.statements).toBe(0);
+      expect(yield* one.lines("run-a", "steps.jsonl")).toEqual(["s1", "s2"]);
+
+      yield* one.setControl("hold", "run-a", null);
+      expect((yield* issued(one.lines("run-a", "steps.jsonl"))).statements).toBe(0);
+      expect((yield* issued(one.fact("run-a", "intent.json"))).statements).toBe(0);
+      expect(yield* one.control("hold", "run-a")).toBeNull();
+
+      yield* one.put("run-a", "intent.json", '{"v":2}');
+      expect((yield* issued(one.lines("run-a", "steps.jsonl"))).statements).toBe(0);
+      expect((yield* issued(one.control("hold", "run-a"))).statements).toBe(0);
+      expect(yield* one.fact("run-a", "intent.json")).toBe('{"v":2}');
+
+      model.wrote(["run-a"], "all");
+      expect((yield* issued(one.lines("run-a", "steps.jsonl"))).statements).toBe(1);
+      expect((yield* issued(one.fact("run-a", "intent.json"))).statements).toBe(1);
+      expect((yield* issued(one.control("hold", "run-a"))).statements).toBe(1);
+    }).pipe(Effect.scoped),
+  ));

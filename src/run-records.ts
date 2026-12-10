@@ -4,7 +4,8 @@ import * as Str from "effect/String";
 import { Clock, Context, Effect, Layer, Option, Stream } from "effect";
 import * as Reactivity from "effect/reactivity/Reactivity";
 import * as SqlClient from "effect/sql/SqlClient";
-import { HeldRecords, StoreWrites } from "./store-writes";
+import { HeldRecords, StoreWrites, journalTopic } from "./store-writes";
+import type { RecordTopic } from "./store-writes";
 import { touchCardsOf } from "./archive";
 
 export const RUN_RECORDS_MIGRATION_ID = 25;
@@ -291,12 +292,12 @@ export const runRecordsLayer = Layer.effect(RunRecords)(
     const held = Option.getOrUndefined(yield* Effect.serviceOption(HeldRecords));
     // WARNING: "" owns rows written for another Run, and no write names it.
     const keeps = (run: string) => run !== "" && (held?.keeps(run) ?? false);
-    const keptLines = held?.kept<ReadonlyArray<string>>(sql);
+    const keptLines = held?.kept<ReadonlyArray<string>>(sql, (journal) => journalTopic(journal));
     const keptFacts = held?.kept<{
       readonly rows: ReadonlyArray<{ readonly name: string; readonly data: string }>;
       readonly byName: ReadonlyMap<string, string>;
-    }>(sql);
-    const keptControls = held?.kept<ReadonlyArray<ControlRow>>(sql);
+    }>(sql, "facts");
+    const keptControls = held?.kept<ReadonlyArray<ControlRow>>(sql, "controls");
     const inBatch = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
       held?.batch === undefined ? effect : held.batch(sql, effect);
     const routed = <A>(run: string, kept: Effect.Effect<A>, plain: Effect.Effect<A>) =>
@@ -321,9 +322,9 @@ export const runRecordsLayer = Layer.effect(RunRecords)(
     };
     const touched = (run: string) =>
       touchCardsOf(run === "" ? [] : [run]).pipe(Effect.provideService(SqlClient.SqlClient, sql));
-    const moved = (run: string) =>
+    const moved = (run: string, topic: RecordTopic) =>
       Effect.andThen(
-        Effect.sync(() => told?.(run === "" ? [] : [run])),
+        Effect.sync(() => told?.(run === "" ? [] : [run], topic)),
         Effect.andThen(
           reactivity.invalidate([RUN_RECORDS]),
           reactivity.invalidate({ [RUN_MOVED]: [run] }),
@@ -460,7 +461,11 @@ export const runRecordsLayer = Layer.effect(RunRecords)(
               if (journal === STEPS) {
                 yield* keepStepTimes(run).pipe(Effect.provideService(SqlClient.SqlClient, sql));
               }
-            }).pipe(sql.withTransaction, Effect.andThen(moved(run)), Effect.orDie),
+            }).pipe(
+              sql.withTransaction,
+              Effect.andThen(moved(run, journalTopic(journal))),
+              Effect.orDie,
+            ),
       fact: (run, name) =>
         routed(
           run,
@@ -518,7 +523,7 @@ export const runRecordsLayer = Layer.effect(RunRecords)(
         writeFact(run, name, value).pipe(
           Effect.andThen(touched(run)),
           sql.withTransaction,
-          Effect.andThen(moved(run)),
+          Effect.andThen(moved(run, "facts")),
           Effect.orDie,
         ),
       update: (run, name, change) =>
@@ -532,7 +537,7 @@ export const runRecordsLayer = Layer.effect(RunRecords)(
         }).pipe(
           sql.withTransaction,
           Effect.catchTag("SqlError", Effect.die),
-          Effect.tap(() => moved(run)),
+          Effect.tap(() => moved(run, "facts")),
         ),
       activity: (runs) =>
         runs.length === 0
@@ -550,7 +555,7 @@ export const runRecordsLayer = Layer.effect(RunRecords)(
         worked(run, "").pipe(
           Effect.andThen(touched(run)),
           sql.withTransaction,
-          Effect.andThen(moved(run)),
+          Effect.andThen(moved(run, "activity")),
           Effect.orDie,
         ),
       control: (control, run, key = "") =>
@@ -638,12 +643,12 @@ export const runRecordsLayer = Layer.effect(RunRecords)(
               ? Effect.void
               : Effect.andThen(
                   Effect.andThen(
-                    moved(moves),
+                    moved(moves, "controls"),
                     run === moves
                       ? Effect.void
                       : run === ""
                         ? reactivity.invalidate({ [RUN_MOVED]: [run] })
-                        : moved(run),
+                        : moved(run, "controls"),
                   ),
                   reactivity.invalidate({ [CONTROL_MOVED]: [run] }),
                 ),
