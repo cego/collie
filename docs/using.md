@@ -674,7 +674,7 @@ amber, otherwise its state in grey (`Ready to ship` for work waiting to be relea
 it the Project's name, then the menu. Then the title, at most two lines. Then the question it
 shows with its options as buttons, the recommended one starred with its reason under them,
 and one press answers that question; with several open, **Answer N questions…** opens the
-form for the rest, as **Answer…** does to hold or steer. A proposal lists each action it would
+form for the rest, and with one, **Answer…** in the menu opens it to hold or steer. A proposal lists each action it would
 carry out, `✓` where it is allowed now and `?` where it needs your yes, with **Review…**;
 otherwise the sentence, at most two lines. Then the one action that moves the work, the only
 filled button; everything else is in the menu — each merge request's Open (usable on a saved
@@ -682,7 +682,8 @@ card too), a confirmed Linear issue's link, **Open report**, and while a report 
 **Retry report preparation** and **Read recovery detail**. The foot has the Flow's pips and
 words, the Machine only when it is not this computer, how long since the Task last changed
 (`asked 18 min ago` while a question is open), and the merge request the latest Run carried
-with `+N` for the others. The branch, a drift note, the report's blocker, next action and
+with `+N` for the others, wrapping onto a second line rather than cutting any of them; only a
+long Machine name is shortened, whole on hover. The branch, a drift note, the report's blocker, next action and
 state, and the rest of the raw facts are in **Details**.
 
 A **Queued** card is a Task with no Run yet: its name opens the Task's **Overview**, whose
@@ -1560,8 +1561,9 @@ dimmed, marked "as of", until each Machine's connection is live; a board saved t
 Machine no longer reached or listed is not shown.
 
 Every Decision and action a card has is on Desktop's cards, and goes to the Machine
-the card is on. A question card shows the first two lines of the question and one button,
-**Answer…**, or **Answer 3 questions…** where the Task's Runs have three open. It opens a
+the card is on. A question card shows the first two lines of the question and its options; **Answer…**,
+in the card's menu, or **Answer 3 questions…** on the card where the Task's Runs have three
+open, opens a
 dialog that takes you through them one at a time: "Question 1 of 3" with the Workflow and
 Run that asks, the Machine it runs on and the agent that asked, where an agent did. Two Runs
 asking a question of the same name are two entries, and each answer goes to its own Run.

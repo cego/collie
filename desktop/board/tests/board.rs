@@ -179,6 +179,12 @@ fn choose(runtime: &mut Runtime<App>, name: &str) {
     press(runtime, &key);
 }
 
+/// Opens the question form from a card's menu, where it is when the card's options answer it.
+fn answer_from_menu(runtime: &mut Runtime<App>, card: &str) {
+    press(runtime, &format!("{card}-menu"));
+    choose(runtime, "Answer…");
+}
+
 /// Each `act` the board sent, checked to be one the core's protocol takes.
 fn acts(harness: &Harness<App>) -> Vec<Value> {
     harness
@@ -794,8 +800,11 @@ fn a_question_is_answered_through_act_and_the_card_says_it_is_sending_then_waiti
             )],
         )],
     );
-    assert_eq!(node(&runtime, "card-t1-answer").unwrap()["name"], "Answer…");
-    press(&mut runtime, "card-t1-answer");
+    assert!(
+        node(&runtime, "card-t1-answer").is_none(),
+        "its options answer it from the card, so the form is in the menu"
+    );
+    answer_from_menu(&mut runtime, "card-t1");
     assert_eq!(
         node(&runtime, "question-text").unwrap()["name"],
         "Keep the old path working?"
@@ -841,7 +850,7 @@ fn a_refused_answer_gives_the_question_its_controls_back_and_says_why() {
             vec![task("t1", "Fix", "blocked", json!({"decision": asked}))],
         )],
     );
-    press(&mut runtime, "card-t1-answer");
+    answer_from_menu(&mut runtime, "card-t1");
     press(&mut runtime, "option-1");
     press(&mut runtime, "submit-answer");
     assert!(has_state(
@@ -863,9 +872,9 @@ fn a_refused_answer_gives_the_question_its_controls_back_and_says_why() {
     ));
     runtime.state.board.dialog = None;
     redraw(&mut runtime);
-    assert_eq!(
-        node(&runtime, "card-t1-answer").map(|n| n["name"].clone()),
-        Some("Answer…".into()),
+    assert!(
+        node(&runtime, "pending-answer").is_none()
+            && node(&runtime, "card-t1-option-yes").is_some(),
         "a refused answer is no longer in flight"
     );
 }
@@ -1270,7 +1279,7 @@ fn an_answer_the_host_refused_is_sent_again_under_a_new_request() {
             vec![task("t1", "Fix", "blocked", json!({"decision": asked}))],
         )],
     );
-    press(&mut runtime, "card-t1-answer");
+    answer_from_menu(&mut runtime, "card-t1");
     press(&mut runtime, "option-1");
     press(&mut runtime, "submit-answer");
     harness
@@ -1970,7 +1979,13 @@ fn foot_fits(
             .filter(|e| e.path.starts_with(&format!("{}/", foot.path)))
             .find(|e| e.key.as_deref() == Some(key))
             .unwrap_or_else(|| panic!("{card} has no {key} at {at}: {parts:?}"));
-        let readable = part.text_size.map_or(24.0, |[w, _]| w.min(24.0));
+        // Only the Machine may be cut; it says the whole name on hover.
+        let readable = part.text_size.map_or(
+            24.0,
+            |[w, _]| {
+                if *key == "machine" { w.min(24.0) } else { w }
+            },
+        );
         assert!(
             part.rect[2] >= readable - 0.5 && part.rect[3] > 0.0,
             "{key} of {card} is cut to {:?}, its text {:?} ({at})",
@@ -2024,7 +2039,7 @@ fn a_cards_foot_fits_a_narrow_card_at_every_width_and_scale_and_its_pull_request
                 "card-pr400",
                 size,
                 scale,
-                &["card-pr400-flow", "age", "mr"],
+                &["card-pr400-flow", "flow-words", "age", "mr"],
             ));
         }
     }
@@ -2084,7 +2099,7 @@ fn a_cards_foot_keeps_a_long_machine_name_and_several_merge_requests_inside_the_
                 "card-pr400",
                 size,
                 scale,
-                &["card-pr400-flow", "machine", "age", "mr"],
+                &["card-pr400-flow", "flow-words", "machine", "age", "mr"],
             );
         }
     }

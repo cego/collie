@@ -1126,6 +1126,20 @@ fn card(app: &App, k: &Kit, p: &Placed<'_>, id: &str, layer: &mut Vec<El>) -> El
             &[]
         };
         if group == cards::MenuGroup::Open {
+            if answers::card_question(task, p.installation, &app.board.answering)
+                .is_some_and(|asked| asked.in_menu)
+            {
+                let ask = key.clone();
+                items.insert(
+                    0,
+                    MenuItem::new("Answer…")
+                        .disabled(!live)
+                        .on_select(move |app: &mut App| {
+                            app.board.menu = None;
+                            app.answer_questions(&ask);
+                        }),
+                );
+            }
             items.extend(report_open.take());
         }
         if group == cards::MenuGroup::Last {
@@ -1356,6 +1370,7 @@ fn card(app: &App, k: &Kit, p: &Placed<'_>, id: &str, layer: &mut Vec<El>) -> El
                     .wrap()
                     .w_full(),
             ),
+            (None, Some(_)) if asked.in_menu => block,
             (None, Some(label)) => {
                 let key = key.clone();
                 let variant = if asked.one.is_some() {
@@ -1455,7 +1470,13 @@ fn card(app: &App, k: &Kit, p: &Placed<'_>, id: &str, layer: &mut Vec<El>) -> El
         );
     }
 
-    let mut footer = row().key("footer").w_full().min_h(26.0).gap(8.0).center_y();
+    let mut footer = row()
+        .key("footer")
+        .w_full()
+        .min_h(26.0)
+        .flex_wrap()
+        .gaps(8.0, 0.0)
+        .center_y();
     if let Some(strip) = cards::card_flow(task.flow.as_ref()) {
         let glyphs = row()
             .gap(2.0)
@@ -1482,8 +1503,6 @@ fn card(app: &App, k: &Kit, p: &Placed<'_>, id: &str, layer: &mut Vec<El>) -> El
         footer = footer.child(
             row()
                 .key(format!("{id}-flow"))
-                .min_w(56.0)
-                .shrink()
                 .gap(8.0)
                 .h(26.0)
                 .px(6.0)
@@ -1499,10 +1518,9 @@ fn card(app: &App, k: &Kit, p: &Placed<'_>, id: &str, layer: &mut Vec<El>) -> El
                 .child(glyphs)
                 .child(
                     text(strip.label)
+                        .key("flow-words")
                         .font(k.ty.small)
                         .color(c.text_muted)
-                        .truncate()
-                        .shrink()
                         .a11y_hidden(),
                 ),
         );
@@ -1528,13 +1546,14 @@ fn card(app: &App, k: &Kit, p: &Placed<'_>, id: &str, layer: &mut Vec<El>) -> El
                 .label(said.clone())
                 .font(k.ty.small)
                 .color(c.text_faint);
-            match key {
-                "age" | "as-of" => shown,
-                _ => shown
+            if key == "machine" {
+                shown
                     .truncate()
                     .help_when_truncated(said)
-                    .min_w(if key == "mr" { 56.0 } else { 40.0 })
-                    .shrink(),
+                    .min_w(40.0)
+                    .shrink()
+            } else {
+                shown
             }
         }));
     // Pinned to the card's foot, so a row of cards ends level.

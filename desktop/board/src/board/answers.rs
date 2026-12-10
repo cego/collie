@@ -112,6 +112,8 @@ pub struct CardQuestion {
     pub pending: Option<String>,
     /// The question the card shows, where its options answer it from the card.
     pub one: Option<Question>,
+    /// The options answer every open question, so the form opens from the menu.
+    pub in_menu: bool,
 }
 
 pub fn card_question(task: &Task, installation: &str, state: &Answering) -> Option<CardQuestion> {
@@ -139,6 +141,7 @@ pub fn card_question(task: &Task, installation: &str, state: &Answering) -> Opti
                 .first()
                 .filter(|q| !q.options.is_empty())
                 .map(|q| (**q).clone()),
+            in_menu: unanswered.len() == 1 && !unanswered[0].options.is_empty(),
         });
     }
     let answers: Vec<&InFlight> = open.iter().filter_map(|q| answer_of(q)).collect();
@@ -158,6 +161,7 @@ pub fn card_question(task: &Task, installation: &str, state: &Answering) -> Opti
         label: None,
         pending: Some(pending),
         one: None,
+        in_menu: false,
     })
 }
 
