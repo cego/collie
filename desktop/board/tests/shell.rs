@@ -53,13 +53,13 @@ fn each_sidebar_row_opens_its_page_and_the_toolbar_names_it() {
 }
 
 #[test]
-fn the_chat_pane_starts_open_and_closes_and_opens_from_the_toolbar() {
+fn the_chat_pane_starts_closed_and_opens_and_closes_from_the_toolbar() {
     let mut runtime = runtime(App::default());
-    assert!(runtime.state.nav.chat.is_open());
-    tap(&mut runtime, "open-chat", 100.0);
     assert!(!runtime.state.nav.chat.is_open());
-    tap(&mut runtime, "open-chat", 2000.0);
+    tap(&mut runtime, "open-chat", 100.0);
     assert!(runtime.state.nav.chat.is_open());
+    tap(&mut runtime, "open-chat", 2000.0);
+    assert!(!runtime.state.nav.chat.is_open());
 }
 
 #[derive(Default)]
@@ -459,4 +459,66 @@ fn within_bounds(node: &Value, key: &str) -> Option<f64> {
         .into_iter()
         .flatten()
         .find_map(|child| within_bounds(child, key))
+}
+
+#[test]
+fn the_chat_dock_starts_closed_unless_settings_say_it_was_left_open() {
+    let mut app = App::default();
+    app.chat.settings = Some(app.chat.settings());
+    app.keep_chat_width();
+    assert!(!app.nav.chat.is_open());
+
+    let mut app = App::default();
+    let mut settings = app.chat.settings();
+    settings.chat_open = Some(true);
+    app.chat.settings = Some(settings);
+    app.keep_chat_width();
+    assert!(app.nav.chat.is_open());
+}
+
+#[test]
+fn opening_and_closing_the_dock_is_saved_for_the_next_start() {
+    let harness = Harness::<App>::new();
+    let mut app = App::default();
+    app.core = Some(harness.core.clone());
+    app.chat.settings = Some(app.chat.settings());
+    app.keep_chat_width();
+    let mut runtime = runtime(app);
+    tap(&mut runtime, "open-chat", 100.0);
+    tap(&mut runtime, "open-chat", 2000.0);
+    assert_eq!(
+        harness.fake.asked_of("setSettings"),
+        [json!({ "chatOpen": true }), json!({ "chatOpen": false })]
+    );
+}
+
+#[test]
+fn the_closed_chat_toggle_carries_what_waits_on_you_in_the_pages_scope() {
+    let mut runtime = runtime(support::busy_board());
+    let toggle = |runtime: &Runtime<App>| {
+        let elements = runtime.elements();
+        let label = |key: &str| {
+            elements
+                .iter()
+                .find(|e| e.key.as_deref() == Some(key) && !e.exiting)
+                .map(|e| e.label.clone().or(e.text.clone()).unwrap_or_default())
+        };
+        (label("open-chat").unwrap(), label("open-chat-waiting"))
+    };
+    assert_eq!(
+        toggle(&runtime),
+        ("Show the chat: 1 waits on you".into(), Some("1".into()))
+    );
+    runtime.update(|app, tx| {
+        app.open_scope(
+            Some(collie_desktop_board::board::model::Scope {
+                installation: "inst-pc".into(),
+                id: "ledger".into(),
+            }),
+            tx,
+        )
+    });
+    runtime.settle_all();
+    runtime.frame(0.0);
+    assert_eq!(toggle(&runtime), ("Show the chat".into(), None));
 }

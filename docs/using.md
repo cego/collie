@@ -2831,7 +2831,16 @@ chat into its own window, which follows the same conversation (between turns: a 
 the chat leaves would take its turn with it) and opens no board of its own, so no Machine is
 reached again for it; **Put back**, or closing
 that window, returns it beside the board. **Hide the chat** folds the panel away, and the
-chat button in the board's header brings it back.
+chat button in the board's header brings it back. Whether the panel is open is kept in
+Desktop's `settings.json` as `chatOpen`, so the next start shows it as you left it; a new
+install starts with it closed. While it is closed, the chat button carries how many of the
+page's Tasks wait on you, and nothing when none do.
+
+One line above the message box says **Free to type**, or what the chat is doing, then
+**N working** and **N wait on you**: the Tasks of the chat's scope in the board's Working and
+Needs you sections, every Machine's in the Flock chat and only its Project's in a Project's
+chat. Each count opens the list of those Tasks, and choosing one opens its record. The line
+is the same in the chat's own window.
 
 Drag the edge between the board and the chat to make the chat wider or narrower; the
 board's cards re-lay out for the width left them. With the edge focused, ← widens the chat

@@ -35,6 +35,24 @@ pub enum Open {
     Earlier,
     Harness,
     Effort,
+    Working,
+    Waiting,
+}
+
+/// A Task the status line lists, and the card it opens.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Listed {
+    /// The board's key for its card.
+    pub key: String,
+    pub about: About,
+    pub title: String,
+}
+
+/// The Tasks of the chat's scope in the board's Working and Needs you sections.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Background {
+    pub working: Vec<Listed>,
+    pub waiting: Vec<Listed>,
 }
 
 /// The standing-direction offer as the chat holds it.
@@ -104,6 +122,10 @@ pub struct Chat {
     pub scope_name: Option<String>,
     /// Shows the board's scope in the chat's own window while it is popped out.
     pub follow: Option<Follow>,
+    /// What the status line counts, as the board last gave it.
+    pub background: Background,
+    /// Gives the chat's own window what the status line counts.
+    pub tell_background: Option<Box<dyn Fn(Background)>>,
     /// Every other scope's conversation, by `scope_key`, kept as it was left.
     parked: HashMap<String, Scoped>,
     pub transcript: Transcript,
@@ -310,6 +332,7 @@ impl Chat {
             chat_model: None,
             chat_effort: None,
             chat_width: None,
+            chat_open: None,
             record_timing: None,
             setup_not_now: None,
             setup_never: None,
@@ -1651,6 +1674,9 @@ pub fn pop<S: Host>(s: &mut S, out: bool) {
     chat.popped = out;
     if let (true, Some(follow)) = (out, &chat.follow) {
         follow(chat.scope.clone(), chat.scope_name.clone());
+    }
+    if let (true, Some(tell)) = (out, &chat.tell_background) {
+        tell(chat.background.clone());
     }
     if let Some(pop) = &chat.pop {
         pop(out);

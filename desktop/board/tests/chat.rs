@@ -13,6 +13,7 @@ use rune::{ClipboardContent, ClipboardImage, Env, Key, KeyEvent, Mods, Runtime};
 use serde_json::{Value, json};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
+use support::busy_board;
 
 const FLOCK: &str = include_str!("../../fixtures/flock.ndjson");
 const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../fixtures/chat");
@@ -1492,4 +1493,77 @@ fn a_projects_chat_opens_with_its_board_and_the_flocks_comes_back_as_it_was_left
     window
         .rt
         .update(|board, _| assert_eq!(board.chat.composer.text, "half a thought"));
+}
+
+impl Window {
+    /// The board scoped to `project`, or the whole Flock, with the chat told what it counts.
+    fn scoped(&mut self, project: Option<&str>) {
+        let scope = project.map(|id| collie_desktop_board::board::model::Scope {
+            installation: "inst-pc".into(),
+            id: id.into(),
+        });
+        self.rt.update(move |board, tx| {
+            board.open_scope(scope, tx);
+            board.keep_chat_background();
+        });
+        self.settle();
+    }
+
+    /// The names of the rows the status line's open list shows.
+    fn listed(&self, which: &str) -> Vec<String> {
+        let prefix = format!("chat-status-{which}-task-");
+        self.rt
+            .elements()
+            .into_iter()
+            .filter(|e| e.key.as_deref().is_some_and(|k| k.starts_with(&prefix)))
+            .filter_map(|e| e.label)
+            .collect()
+    }
+}
+
+#[test]
+fn the_status_line_counts_what_works_and_what_waits_in_the_chats_scope() {
+    let mut window = Window::open(busy_board());
+    window.answer("transcript", json!([]));
+    window.scoped(None);
+    assert_eq!(window.node("chat-status-working")["name"], "2 working");
+    assert_eq!(window.node("chat-status-waiting")["name"], "1 waits on you");
+
+    window.scoped(Some("payments"));
+    assert_eq!(window.node("chat-status-working")["name"], "1 working");
+    assert_eq!(window.node("chat-status-waiting")["name"], "1 waits on you");
+
+    window.scoped(Some("ledger"));
+    assert_eq!(window.node("chat-status-working")["name"], "0 working");
+    assert_eq!(window.node("chat-status-waiting")["name"], "0 wait on you");
+}
+
+#[test]
+fn each_count_lists_its_tasks_and_a_task_chosen_opens_its_record() {
+    let mut window = Window::open(busy_board());
+    window.answer("transcript", json!([]));
+    window.scoped(None);
+    window.tap("chat-status-working");
+    let mut working = window.listed("working");
+    working.sort();
+    assert_eq!(working, ["Nightly", "Refunds"]);
+
+    window.tap("chat-status-working");
+    window.tap("chat-status-waiting");
+    assert_eq!(window.listed("waiting"), ["Payout"]);
+    window.tap("chat-status-waiting-task-inst-pc:t-3");
+    assert_eq!(
+        window.rt.state.open_run,
+        Some(("inst-pc".into(), "r-t-3".into()))
+    );
+}
+
+#[test]
+fn the_status_line_is_free_to_type_until_a_turn_runs() {
+    let mut window = Window::reading(json!([]));
+    assert_eq!(window.node("chat-status-doing")["name"], "Free to type");
+    window.type_in("one");
+    window.key(Key::Enter, Mods::default());
+    assert_eq!(window.asked("say").len(), 1);
+    assert_ne!(window.node("chat-status-doing")["name"], "Free to type");
 }
