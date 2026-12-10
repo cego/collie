@@ -97,7 +97,6 @@ export const deriveSuggestions = Effect.fn("Suggestions.derive")(function* (
     return [];
   }
   const projects = yield* listProjects;
-  const dismissed = new Set(yield* dismissedSuggestions);
   const gitlabHost = yield* gitlabHostOf(env);
   const root = yield* realPath((yield* projectsRoot(env)).path);
   const under = (path: string | null) =>
@@ -193,6 +192,9 @@ export const deriveSuggestions = Effect.fn("Suggestions.derive")(function* (
       return [{ suggestion, members: membersOf(tasks) }];
     }),
   ];
+  const dismissed = new Set(
+    yield* dismissedSuggestions(Arr.map(made, (one) => one.suggestion.key)),
+  );
   return Arr.sort(
     Arr.filter(made, (one) => !dismissed.has(one.suggestion.key)),
     byTasks,

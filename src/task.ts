@@ -247,13 +247,26 @@ export const tasksLayer = Layer.effect(Tasks)(
       checkouts: (ids) =>
         ids.length === 0
           ? Effect.succeed([])
-          : sql<{ readonly task: string; readonly run: string; readonly path: string }>`
-              SELECT task, run, json_extract(checkout, '$.cwd') AS path FROM collie_runs
-              WHERE task IN ${sql.in(ids)} AND json_valid(checkout) AND path IS NOT NULL
-              UNION
-              SELECT task, run, json_extract(checkout, '$.worktree.path') AS path FROM collie_runs
-              WHERE task IN ${sql.in(ids)} AND json_valid(checkout) AND path IS NOT NULL
-            `.pipe(Effect.orDie),
+          : sql<{
+              readonly task: string;
+              readonly run: string;
+              readonly cwd: string | null;
+              readonly worktree: string | null;
+            }>`
+              SELECT task, run, json_extract(checkout, '$.cwd') AS cwd,
+                json_extract(checkout, '$.worktree.path') AS worktree
+              FROM collie_runs WHERE task IN ${sql.in(ids)} AND json_valid(checkout)
+            `.pipe(
+              Effect.map(
+                Arr.flatMap(({ task, run, cwd, worktree }) =>
+                  Arr.map(
+                    Arr.dedupe(Arr.filter([cwd, worktree], (path) => path !== null)),
+                    (path) => ({ task, run, path }),
+                  ),
+                ),
+              ),
+              Effect.orDie,
+            ),
       archived: ({ project, after, limit }) =>
         sql<ArchivedRow>`
           SELECT archive.task, tasks.record, archive.archived_at, newest.run, newest.workflow,

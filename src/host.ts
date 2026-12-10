@@ -3901,6 +3901,10 @@ export const frontDoorHandlers = (
                     "a Run's agent cannot set standing_direction: it reads repositories and trackers, and what it wrote there would reach every chat as the human's words",
                 });
               }
+              const createAgain = Arr.some(settings, ({ key }) => key === CREATE_SUGGESTED);
+              if (createAgain) {
+                failedSuggestions.clear();
+              }
               const trail = (yield* Path.Path).join(env.stateDir, "settings");
               const taken = yield* once(
                 trail,
@@ -3934,8 +3938,7 @@ export const frontDoorHandlers = (
               );
               yield* trimAudit(trail, SETTINGS_TRAIL).pipe(Effect.orDie);
               yield* offerShared;
-              if (Arr.some(settings, ({ key }) => key === CREATE_SUGGESTED)) {
-                failedSuggestions.clear();
+              if (createAgain) {
                 yield* Effect.forkIn(createWaiting, layerScope);
               }
               return taken;

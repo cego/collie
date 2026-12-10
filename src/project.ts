@@ -61,7 +61,7 @@ export interface ProjectsApi {
   readonly put: (project: ProjectRecord) => Effect.Effect<ProjectRecord>;
   // WARNING: held from reading a Project to writing it back, so a star and an archive cannot lose each other.
   readonly locked: <A, E, R>(id: string, effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>;
-  readonly dismissed: Effect.Effect<ReadonlyArray<string>>;
+  readonly dismissed: (keys: ReadonlyArray<string>) => Effect.Effect<ReadonlyArray<string>>;
   readonly dismiss: (key: string, by: string, at: string) => Effect.Effect<void>;
 }
 export class Projects extends Context.Service<Projects, ProjectsApi>()("collie/Projects") {}
@@ -92,10 +92,12 @@ export const projectsLayer = Layer.effect(Projects)(
           ON CONFLICT (id) DO UPDATE SET record = excluded.record
         `.pipe(Effect.andThen(reactivity.invalidate([PROJECTS])), Effect.as(project), Effect.orDie),
       locked: (id, effect) => Effect.suspend(() => lockOf(id).withPermits(1)(effect)),
-      dismissed: sql<{ readonly key: string }>`SELECT key FROM collie_suggestion_dismissals`.pipe(
-        Effect.map(Arr.map((row) => row.key)),
-        Effect.orDie,
-      ),
+      dismissed: (keys) =>
+        keys.length === 0
+          ? Effect.succeed([])
+          : sql<{ readonly key: string }>`
+              SELECT key FROM collie_suggestion_dismissals WHERE key IN ${sql.in(keys)}
+            `.pipe(Effect.map(Arr.map((row) => row.key)), Effect.orDie),
       dismiss: (key, by, at) =>
         sql`
           INSERT OR IGNORE INTO collie_suggestion_dismissals (key, by, at) VALUES (${key}, ${by}, ${at})
@@ -109,7 +111,8 @@ export const writeProject = (project: ProjectRecord) =>
   Projects.use((projects) => projects.put(project));
 export const withProjectLock = <A, E, R>(id: string, effect: Effect.Effect<A, E, R>) =>
   Projects.use((projects) => projects.locked(id, effect));
-export const dismissedSuggestions = Projects.use((projects) => projects.dismissed);
+export const dismissedSuggestions = (keys: ReadonlyArray<string>) =>
+  Projects.use((projects) => projects.dismissed(keys));
 export const dismissSuggestion = (key: string, by: string, at: string) =>
   Projects.use((projects) => projects.dismiss(key, by, at));
 export const isStarred = (project: ProjectRecord) => project.starred_at !== undefined;
