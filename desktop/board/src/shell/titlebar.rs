@@ -4,7 +4,7 @@
 
 use super::Page;
 use crate::board::answers::open_questions;
-use crate::board::model::{Scope, Section, project_rows, section_of};
+use crate::board::model::{Scope, Section, project_rows, scoped, section_of};
 use crate::pages::flock::{MachineRow, RowState, not_live_said};
 use crate::pages::machines::{reach, rows};
 use crate::pages::usage::{Level, WindowView, usage_page};
@@ -105,7 +105,7 @@ impl App {
 
     /// The board's open questions, which the chat toggle counts.
     pub fn decisions_waiting(&self) -> usize {
-        self.placed()
+        scoped(&self.machines, self.nav.scope.as_ref(), false)
             .iter()
             .map(|p| open_questions(p.task).len())
             .sum()

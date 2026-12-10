@@ -2614,6 +2614,12 @@ const finishTakenOver = (stateDir: string) =>
     return followed;
   });
 
+export const newsOwner = Effect.fn("Host.newsOwner")(function* (runId: string) {
+  const run = yield* Store.use((store) => store.run(runId));
+  const task = run === null || run.task === null ? null : yield* readTask(run.task);
+  return task?.project ?? null;
+});
+
 export const frontDoorHandlers = (
   dir: string,
   installation: string,
@@ -4879,7 +4885,12 @@ export const frontDoorHandlers = (
                 }),
               );
               yield* trimAudit(trail, NEWS_TRAIL).pipe(Effect.orDie);
-              return batch;
+              const items = yield* Effect.forEach(batch.items, (item) =>
+                Effect.map(newsOwner(item.run), (project) =>
+                  project === null ? item : { ...item, project },
+                ),
+              );
+              return { ...batch, items };
             }),
           ),
         dispose: ({ runId, kind, ref, note, request }, { client }) =>

@@ -10,11 +10,13 @@ pub use files::shell_quoted;
 pub use usage::{UsageEntry, usage_due, usage_entries};
 
 use crate::board::model::{
-    Ordered, ProjectRow, Scope, Section, needs_by_project, project_rows, section_of,
+    Ordered, ProjectRow, Scope, Section, needs_by_project, project_rows, scoped, section_of,
+    sort_board,
 };
 use crate::calls::CallError;
 use crate::{App, board_pane, chat_pane_in, icons, pages};
-use collie_desktop_protocol::generated::Scope as ChatScope;
+use collie_desktop_chat::chat::{Background, Listed};
+use collie_desktop_protocol::generated::{About, Scope as ChatScope};
 use collie_desktop_terminal::view::Keyed;
 use rune::{Cx, El, Icon, Tx, col, row, text};
 use rune_kit::shell::{PaneState, Sidebar, SidebarHeader, SidebarRow, SplitView, Toolbar};
@@ -96,20 +98,11 @@ const CHAT_MAX: f32 = 820.0;
 /// The window the chat leaves to the sidebar and the board: 224 and stable's `boardMin`, 480.
 const CHAT_BESIDE: f32 = 224.0 + 480.0;
 
-/// How one scope of the board is left: whether it shows followed Tasks only, and its chat beside
-/// the board.
+/// The chat's width is the window's, not a scope's.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ScopeView {
     pub following: bool,
-    pub chat: PaneState,
-}
-impl Default for ScopeView {
-    fn default() -> Self {
-        ScopeView {
-            following: false,
-            chat: default_chat(),
-        }
-    }
+    pub chat_open: bool,
 }
 pub struct Nav {
     pub page: Page,
@@ -138,7 +131,9 @@ pub struct Nav {
 }
 
 fn default_chat() -> PaneState {
-    PaneState::new(440.0).range(CHAT_MIN, CHAT_MAX)
+    let mut chat = PaneState::new(440.0).range(CHAT_MIN, CHAT_MAX);
+    chat.set_open(false);
+    chat
 }
 impl Default for Nav {
     fn default() -> Self {
@@ -170,7 +165,15 @@ impl App {
             .views
             .get(&self.view_key())
             .copied()
-            .unwrap_or_default()
+            .unwrap_or(ScopeView {
+                following: false,
+                chat_open: self
+                    .chat
+                    .settings
+                    .as_ref()
+                    .and_then(|s| s.chat_open)
+                    .unwrap_or(false),
+            })
     }
     pub fn following(&self) -> bool {
         self.view_of().following
@@ -180,24 +183,23 @@ impl App {
         let key = self.view_key();
         let mut view = self.view_of();
         view.following = !view.following;
-        view.chat = self.nav.chat;
+        view.chat_open = self.nav.chat.is_open();
         self.nav.views.set(&key, view);
     }
     /// Scopes the board and its chat to `scope`, keeping what the one left had and restoring
-    /// what the one entered had: its Following, its chat, and where its board was scrolled.
+    /// what the one entered had: its Following, its chat's openness, and where its board was scrolled.
     pub fn open_scope(&mut self, scope: Option<Scope>, tx: &mut Tx) {
         // WARNING: an open record and its pane belong to the scope left; its Run carries on.
         self.back();
         let leaving = self.view_key();
         let mut left = self.view_of();
-        left.chat = self.nav.chat;
+        left.chat_open = self.nav.chat.is_open();
         self.nav.views.set(&leaving, left);
         self.nav.scope = scope;
         self.finished_rescoped();
         self.nav.page = Page::Board;
         self.nav.returns_to = None;
-        let entering = self.view_of();
-        self.nav.chat = entering.chat;
+        self.nav.chat.set_open(self.view_of().chat_open);
         self.chat_to_board();
         let scroll = self
             .nav
@@ -283,6 +285,13 @@ impl App {
             return;
         }
         self.nav.chat.toggle();
+        if let Some(core) = &self.core {
+            core.request(
+                "setSettings",
+                json!({ "chatOpen": self.nav.chat.is_open() }),
+                |_: &mut App, _: Result<Value, CallError>| {},
+            );
+        }
     }
 
     /// Keeps the chat to what a `window` points wide leaves the board, as `chatWidthMax` in
@@ -298,13 +307,48 @@ impl App {
         }
     }
 
-    /// Takes the chat's saved width once settings are read, then saves each width a drag
-    /// leaves it at.
+    /// Gives the chat what its status line counts in the board's scope; whether that changed.
+    pub fn keep_chat_background(&mut self) -> bool {
+        let mut placed = scoped(&self.machines, self.nav.scope.as_ref(), false);
+        sort_board(&mut placed);
+        let listed = |section: Section| -> Vec<Listed> {
+            placed
+                .iter()
+                .filter(|p| section_of(p.task) == section)
+                .map(|p| Listed {
+                    key: p.key.clone(),
+                    about: About {
+                        machine: p.machine.clone(),
+                        task: p.task.id.clone(),
+                        run: p.task.run.clone(),
+                        name: p.task.name.clone(),
+                    },
+                    title: p.task.name.clone(),
+                })
+                .collect()
+        };
+        let now = Background {
+            working: listed(Section::Working),
+            waiting: listed(Section::NeedsYou),
+        };
+        if now == self.chat.background {
+            return false;
+        }
+        if let Some(tell) = &self.chat.tell_background {
+            tell(now.clone());
+        }
+        self.chat.background = now;
+        true
+    }
+
+    /// Takes the chat's saved width and whether its dock was open once settings are read, then
+    /// saves each width a drag leaves it at.
     pub fn keep_chat_width(&mut self) {
         let Some(settings) = &self.chat.settings else {
             return;
         };
         let Some(saved) = self.nav.chat_saved else {
+            self.nav.chat.set_open(settings.chat_open.unwrap_or(false));
             if let Some(width) = settings.chat_width {
                 self.nav.chat.set_width(width as f32);
             }

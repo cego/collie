@@ -7,7 +7,8 @@ below, which replaces this ADR's original rule that chat's write tools carry not
 "Amended 2026-09-29: chat may choose what proves a Run", "Amended 2026-10-02: the
 tools are one Effect Toolkit", and "Amended 2026-10-05: a Herd's chat per Home, and one
 Flock chat per Desktop", "Amended 2026-10-07: the Flock chat reaches files", and
-"Amended 2026-10-09: the Flock chat runs on the harness Settings names".
+"Amended 2026-10-09: the Flock chat runs on the harness Settings names", and
+"Amended 2026-12-09: the Flock chat oversees and does no work itself".
 
 The Herd's conversation is an ordinary Claude Code or Pi session running in the Home's
 right-hand pane. Collie does not implement a chat.
@@ -215,6 +216,10 @@ chat is idle and Desktop's `proactive` switch is on. That turn shows as Desktop'
 tool host declares no human words for it, so nothing it does is recorded as said by the
 human. Anything else waits for the human's next message and goes with it as context. The
 host settles only the items the model was given (the `news` operation's `keys`).
+_Superseded in part by
+[ADR-draft-news-wakes-the-project-that-owns-it](draft-news-wakes-the-project-that-owns-it.md):
+the Flock chat hears only News no listening Project chat can take, and a routine item
+starts a turn while the conversation's prompt cache is warm._
 
 ## Amended 2026-10-07: a Machine's host answers the Flock chat's reads
 
@@ -393,6 +398,53 @@ directory with the human's own `.claude.json` and logins: on Pi `/mcp` lists `li
 as needing sign-in and the chat answers that `/mcp login linear-server` opens it, starting
 no Run; on Claude the chat reads FRO-828 with `mcp__linear-server__get_issue`. Pi's read
 after sign-in waits for the human's own sign-in.
+
+## Amended 2026-12-09: the Flock chat oversees and does no work itself
+
+The Flock chat had this computer's write, edit and shell tools and each Machine's
+`collie_write` and `collie_edit` ("the Flock chat reaches files", above). Asked for a
+change, it sometimes made it itself instead of delegating it, and the human could not talk
+to it until the job was done. The Flock chat is the human's overseer: it answers, decides
+and routes, and real work runs elsewhere.
+
+**The chat with no scope, the Flock chat, has no write, edit or shell tool on any
+harness.**
+
+- Claude: the built-in tools are `Read`, `Glob`, `Grep` and AskUserQuestion. `Write`,
+  `Edit` and `Bash` are off.
+- Codex: the thread runs with `features.shell_tool = false` and the `read-only` sandbox.
+- Pi: `--tools` leaves out `bash`, `edit` and `write`, and keeps `read`, `grep`, `find`
+  and `ls`.
+- Every harness: Collie's server does not offer it `collie_write` or `collie_edit`.
+  `collie_read`, `collie_glob` and `collie_grep` stay.
+
+It keeps every Collie tool that starts work or acts on it, because those are how it
+delegates: `collie_do`, with its `create_task` and `start` actions among the rest,
+`collie_propose`, `collie_hold` and `collie_ask_managers`. Everything the human can do on the board it can
+still do through them. Its prompt says three things:
+
+- Real work becomes a Task: a `create_task`, then a Workflow started on it. That Task's News
+  reports to whichever conversation owns it
+  ([ADR-draft-news-wakes-the-project-that-owns-it](draft-news-wakes-the-project-that-owns-it.md)).
+- A question about a Project goes to that Project's Manager through `collie_ask_managers`,
+  and the reply says the answer came from there.
+- A question for the human is guided, through AskUserQuestion: the recommended option
+  first, labelled "(Recommended)", and each option's description carrying that side's
+  evidence.
+
+**The harm this binds against** (invariant 1): a Flock chat that does a job itself holds
+its conversation until the job is done, which locks the human out of their own overseer.
+A human at the board is never locked out of the board by work they start. Only the chat
+holds the human's one way in to every Herd while it works, so the binding is on the
+overseer alone.
+
+**Project and Task chats keep their tools.** A Project chat stands in for its Project's
+Manager until that Manager runs on its host, and a Task chat works in its Task's worktree.
+Both need to write and run commands. The Native chat in a Herd's Home is unchanged.
+
+What no longer holds for the Flock chat: on Pi, GitLab and GitHub are no longer reached
+with `glab` and `gh` in its shell ("Amended 2026-11-11", above); that work is a Task's.
+The human's own MCP servers and `collie_helle` are unchanged.
 
 ## What has actually been proven
 

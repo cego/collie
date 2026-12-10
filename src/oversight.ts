@@ -68,6 +68,7 @@ import { pendingFor, proposalsOf, record as recordProposal } from "./proposals";
 import { appendLine, deliveriesOf, newestById, overrideActive, readLedger } from "./steering";
 import type { Records } from "./records";
 import { MERGE_REQUEST, RunRecords, runOfDir } from "./run-records";
+import { withHeldBatch } from "./store-writes";
 import { capabilitiesOf } from "./steering-caps";
 import { externalSubmissions } from "./compactors";
 import { controlDir } from "./compaction";
@@ -86,7 +87,7 @@ export interface Watched {
   readonly mr: string | null;
   readonly asking: boolean;
   readonly held: boolean;
-  readonly family: ReadonlyArray<string>;
+  readonly family: Effect.Effect<ReadonlyArray<string>>;
   readonly dirOf: (runId: string) => string;
   readonly cwdOf: (runId: string) => Effect.Effect<string>;
   readonly herd: string | null;
@@ -637,32 +638,40 @@ export const familyOf = Effect.fn("Oversight.familyOf")(function* (
       related.add(one.run);
     }
   }
-  const runs = [row.run, ...Arr.map(rows, (one) => one.run)];
-  const mergeRequests = yield* RunRecords.use((records) => records.factsOf(runs, MERGE_REQUEST));
-  const recordedBy = (runId: string) => {
-    const url = mergeRequests.get(runId);
-    return url === undefined ? null : mrId(url);
-  };
-  const recorded = recordedBy(row.run);
-  const goals = yield* readGoalsOf(recorded === null ? [row.run] : runs);
-  const namedBy = (runId: string) => namedIn(goals.get(runId) ?? null);
-  const about = new Set([...(recorded === null ? [] : [recorded]), ...namedBy(row.run)]);
-  if (about.size === 0) {
-    return [...related];
-  }
-  for (const one of rows) {
-    if (related.has(one.run)) {
-      continue;
-    }
-    const theirs = recordedBy(one.run);
-    if (
-      (theirs !== null && about.has(theirs)) ||
-      (recorded !== null && namedBy(one.run).includes(recorded))
-    ) {
-      related.add(one.run);
-    }
-  }
-  return [...related];
+  return yield* withHeldBatch(
+    Effect.gen(function* () {
+      const ownMr = yield* RunRecords.use((records) => records.fact(row.run, MERGE_REQUEST));
+      const recorded = ownMr === null ? null : mrId(ownMr);
+      const ownGoals = yield* readGoalsOf([row.run]);
+      const about = new Set([
+        ...(recorded === null ? [] : [recorded]),
+        ...namedIn(ownGoals.get(row.run) ?? null),
+      ]);
+      if (about.size === 0) {
+        return [...related];
+      }
+      const others = Arr.flatMap(rows, (one) => (related.has(one.run) ? [] : [one.run]));
+      if (others.length === 0) {
+        return [...related];
+      }
+      const mergeRequests = yield* RunRecords.use((records) =>
+        records.factsOf(others, MERGE_REQUEST),
+      );
+      const goals =
+        recorded === null ? new Map<string, string | null>() : yield* readGoalsOf(others);
+      for (const id of others) {
+        const url = mergeRequests.get(id);
+        const theirs = url === undefined ? null : mrId(url);
+        if (
+          (theirs !== null && about.has(theirs)) ||
+          (recorded !== null && namedIn(goals.get(id) ?? null).includes(recorded))
+        ) {
+          related.add(id);
+        }
+      }
+      return [...related];
+    }),
+  );
 });
 
 const versionVector = Effect.fn("Oversight.versionVector")(function* (
@@ -843,16 +852,17 @@ export const standForElection = Effect.fn("Oversight.standForElection")(function
   leaving: boolean,
   deps: JudgementDeps | null,
 ) {
+  const family = yield* at.family;
   const key = at.herd;
   if (key === null) {
-    if (at.family.length > 1) {
+    if (family.length > 1) {
       yield* said(at, `cross-run check not stood for at ${where}: this host has no Herd`);
     }
     return;
   }
   const file = yield* electionsPath(at.stateDir, key);
   const standing = yield* readElections(file).pipe(Effect.orElseSucceed(() => []));
-  if (!shouldStand(standing, at.family.length > 1)) {
+  if (!shouldStand(standing, family.length > 1)) {
     return;
   }
   const now = yield* nowIso;
@@ -869,10 +879,10 @@ export const standForElection = Effect.fn("Oversight.standForElection")(function
       ) {
         return;
       }
-      yield* appendElection(file, { kind: "pending", since: now, runs: [...at.family] }).pipe(
+      yield* appendElection(file, { kind: "pending", since: now, runs: [...family] }).pipe(
         Effect.ignore({ log: "Unhandled" }),
       );
-      yield* said(at, `cross-run evaluation pending for ${Arr.join(at.family, ", ")}: ${why}`);
+      yield* said(at, `cross-run evaluation pending for ${Arr.join(family, ", ")}: ${why}`);
     });
   yield* withLock(
     `${file}.evaluator.lock`,
@@ -882,7 +892,7 @@ export const standForElection = Effect.fn("Oversight.standForElection")(function
     Effect.gen(function* () {
       let snapshotAt = now;
       for (let passes = 0; ; passes += 1) {
-        const targets = yield* versionVector(at, [...at.family, ...owed]);
+        const targets = yield* versionVector(at, [...family, ...owed]);
         if (
           Arr.every(targets, (target) => {
             const shown = shownOf(target);
