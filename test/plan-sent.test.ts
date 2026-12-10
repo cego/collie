@@ -291,6 +291,39 @@ test("a delivery replayed with the mark after a newer send leaves the newer send
     ["stepped.workflow.ts"],
   ));
 
+test("a marked send nobody takes leaves the last send", () =>
+  proves(
+    "collie-plan-untaken-",
+    (world) =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const { runId, plan } = yield* planned(world, "untaken");
+        const door = yield* desktop(world);
+        yield* sent(door, runId, "send-first", true);
+        const first = (yield* planPanel(door, runId))?.sent;
+        yield* fs.writeFileString(`${plan}/issues/04-d.md`, "# D\n\n- [ ] A fourth criterion.\n");
+        yield* tellHost(world.state, [`${plan}/issues/04-d.md`]);
+        const [result] = yield* door.act({
+          request: "send-nowhere",
+          actions: [
+            {
+              kind: "deliver",
+              run: runId,
+              agent: "nobody",
+              text: "Say what proves it.",
+              plan: true,
+            },
+          ],
+        });
+        expect(result).not.toMatchObject({ state: "applied" });
+        const after = (yield* planPanel(door, runId))?.sent;
+        expect(after).toMatchObject({ added: ["issues/04-d.md"], revised: [], removed: [] });
+        expect(after?.at).toBe(first?.at ?? "");
+        yield* stopHost(world.state);
+      }).pipe(Effect.orDie),
+    ["stepped.workflow.ts"],
+  ));
+
 test("a plan file too large to keep stops the marked send", () =>
   proves(
     "collie-plan-vast-",
