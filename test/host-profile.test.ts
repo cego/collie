@@ -401,6 +401,30 @@ test("a turn whose task throws leaves no turn running for a profile opened after
     }),
   ));
 
+test("a profile opener started inline by its parent stops being charged when it yields back to that parent", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const opener = Effect.fn("inline.opener")(function* () {
+        startTurnTime();
+        spinFor(20);
+        yield* Effect.yieldNow;
+      });
+      const parent = Effect.fn("inline.parent")(function* () {
+        yield* Effect.yieldNow;
+        const child = yield* Effect.forkChild(opener(), { startImmediately: true });
+        yield* Effect.sync(() => spinFor(40));
+        yield* Fiber.join(child);
+        return stopTurnTime();
+      });
+      const { bySpan } = yield* parent().pipe(
+        Effect.provideService(Scheduler.Scheduler, new TurnScheduler()),
+      );
+      expect(bySpan.get("inline.opener") ?? 0).toBeGreaterThanOrEqual(18);
+      expect(bySpan.get("inline.opener") ?? 0).toBeLessThan(30);
+      expect(bySpan.get("inline.parent") ?? 0).toBeGreaterThanOrEqual(38);
+    }),
+  ));
+
 test("the instruction a fiber resumes with after an automatic yield counts to that fiber's span", () =>
   runEffect(
     Effect.gen(function* () {

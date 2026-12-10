@@ -57,6 +57,10 @@ interface WatchedFiber {
   runLoop: (this: RunningFiber, effect: Effect.Effect<never>) => Exit.Exit<never>;
 }
 
+interface WatchedScheduler {
+  shouldYield: (this: TurnScheduler, fiber: RunningFiber) => boolean;
+}
+
 let unwatch: (() => void) | undefined;
 
 const watchFibers = (fiber: RunningFiber | undefined) => {
@@ -65,7 +69,13 @@ const watchFibers = (fiber: RunningFiber | undefined) => {
   }
   const fibers: WatchedFiber = Object.getPrototypeOf(fiber);
   const { setContext, runLoop } = fibers;
-  // WARNING: a resumed fiber's first instruction and a span's exit skip the yield check, so only runLoop and setContext see which span runs.
+  const turns: WatchedScheduler = TurnScheduler.prototype;
+  const { shouldYield } = turns;
+  // WARNING: a resumed fiber's first instruction and a span's exit skip the yield check, so runLoop and setContext watch too.
+  turns.shouldYield = function (fiber) {
+    switchTo(spanNameOf(fiber));
+    return shouldYield.call(this, fiber);
+  };
   fibers.setContext = function (context) {
     setContext.call(this, context);
     if (this === Fiber.getCurrent()) {
@@ -84,6 +94,7 @@ const watchFibers = (fiber: RunningFiber | undefined) => {
   unwatch = () => {
     fibers.setContext = setContext;
     fibers.runLoop = runLoop;
+    turns.shouldYield = shouldYield;
     unwatch = undefined;
   };
 };
