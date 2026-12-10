@@ -1980,13 +1980,13 @@ fn foot_fits(
             .filter(|e| e.path.starts_with(&format!("{}/", foot.path)))
             .find(|e| e.key.as_deref() == Some(key))
             .unwrap_or_else(|| panic!("{card} has no {key} at {at}: {parts:?}"));
-        // Only the Machine may be cut; it says the whole name on hover.
-        let readable = part.text_size.map_or(
-            24.0,
-            |[w, _]| {
-                if *key == "machine" { w.min(24.0) } else { w }
-            },
-        );
+        let readable = part.text_size.map_or(24.0, |[w, _]| {
+            if may_cut.contains(key) {
+                w.min(24.0)
+            } else {
+                w
+            }
+        });
         assert!(
             part.rect[2] >= readable - 0.5 && part.rect[3] > 0.0,
             "{key} of {card} is cut to {:?}, its text {:?} ({at})",
