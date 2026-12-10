@@ -110,6 +110,7 @@ import {
   RunView,
   Steered,
   foundationLayer,
+  PinnedPublishHead,
   registryLayer,
   Registry,
   Reliance,
@@ -3557,10 +3558,12 @@ export const frontDoorHandlers = (
                     pushOnly,
                     skipCi,
                     replaceDescription,
-                    head: pin.head,
                     branch: pin.branch,
                   })
-                  .pipe(Effect.mapError((error) => new HostRefused({ reason: error.reason })));
+                  .pipe(
+                    Effect.provideService(PinnedPublishHead, pin.head),
+                    Effect.mapError((error) => new HostRefused({ reason: error.reason })),
+                  );
                 if (!pushOnly) {
                   yield* registry.mergeRequest(runId, published.url);
                 }
@@ -3672,9 +3675,14 @@ export const frontDoorHandlers = (
           Effect.gen(function* () {
             const read = yield* readTaskRuns({
               installation,
+              machine: env.machine ?? machineName(),
               runs: registry
                 .scoped({ _tag: "task", task })
                 .pipe(Effect.map(Arr.map(shared.factsOf))),
+              known: (runs) =>
+                registry
+                  .scoped({ _tag: "runs", runs })
+                  .pipe(Effect.map(Arr.map((view) => shared.factsOf(view).id))),
               evidence: (run) => Effect.map(artefacts.cached(run), (read) => read.items),
               task,
               before,

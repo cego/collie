@@ -349,7 +349,7 @@ fn a_window_past_its_reset_is_unused_and_a_full_one_is_out() {
         .collect();
     assert_eq!(
         windows,
-        [(0, Level::Ok), (100, Level::Out), (95, Level::Warn)]
+        [(0, Level::Ok), (100, Level::Out), (95, Level::High)]
     );
 }
 

@@ -171,6 +171,82 @@ fn workflows(app: &mut App) {
     app.pages.workflows.chosen = Some("workflow:implement".into());
 }
 
+fn artefact(
+    run: &str,
+    id: &str,
+    title: &str,
+    role: &str,
+    media: &str,
+    bytes: &[u8],
+    seen: bool,
+) -> Value {
+    use sha2::Digest;
+    json!({"installation": "inst-local", "machine": "Local", "item": {
+        "installation": "inst-local", "id": id, "run": run, "kind": "file", "role": role,
+        "title": title, "ref": format!("{role}:{title}"), "source": format!("/runs/{run}/{role}s/{title}"),
+        "mediaType": media, "size": bytes.len(), "revision": 1,
+        "digest": format!("{:x}", sha2::Sha256::digest(bytes)),
+        "created": null, "updated": null, "registeredAt": "2026-12-08T09:00:00Z",
+        "observedAt": "2026-12-08T09:00:00Z", "detectedAt": "2026-12-08T09:00:00Z",
+        "seen": if seen { json!({"revision": 1, "at": "2026-12-08T10:00:00Z"}) } else { Value::Null },
+        "sourceAvailability": "available", "retainedAvailability": "available", "reason": null}})
+}
+
+fn artefacts(app: &mut App) {
+    use base64::Engine;
+    board(app);
+    let harness = Harness::<App>::new();
+    app.core = Some(harness.core.clone());
+    app.open_page(collie_desktop_board::shell::Page::Artefacts);
+    let plan = b"# Seed the Strapi content\n\nThe seeder runs once per environment and is idempotent.\n\n## Steps\n\n1. Read the fixtures.\n2. Upsert each entry by slug.\n";
+    let items = vec![
+        artefact("r1", "a1", "plan.md", "plan", "text/markdown", plan, false),
+        artefact(
+            "r1",
+            "a2",
+            "review-findings.md",
+            "handoff",
+            "text/markdown",
+            b"# Findings\n",
+            false,
+        ),
+        artefact(
+            "r2",
+            "b1",
+            "verify-typecheck.log",
+            "evidence",
+            "text/plain",
+            b"$ bun run typecheck\n",
+            true,
+        ),
+        artefact(
+            "r77",
+            "c1",
+            "notes.txt",
+            "report",
+            "text/plain",
+            b"notes\n",
+            true,
+        ),
+    ];
+    harness.fake.answer(
+        "artefactSearch",
+        Ok(json!({"items": items, "next": null, "complete": true,
+            "machines": [{"installation": "inst-local", "machine": "Local", "state": "searched",
+                "reason": null, "runs": 3, "indexed": 3}]})),
+    );
+    harness.settle(app);
+    app.select_found(0);
+    harness.fake.answer(
+        "artefactRead",
+        Ok(
+            json!({"ref": "artefact:a1:1", "encoding": "base64", "size": plan.len(),
+            "content": base64::engine::general_purpose::STANDARD.encode(plan)}),
+        ),
+    );
+    harness.settle(app);
+}
+
 type Scene = (&'static str, fn(&mut App));
 
 const SCENES: &[Scene] = &[
@@ -179,6 +255,7 @@ const SCENES: &[Scene] = &[
     ("asking", asking),
     ("step", step),
     ("workflows", workflows),
+    ("artefacts", artefacts),
 ];
 
 fn main() {
