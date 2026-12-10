@@ -2356,8 +2356,9 @@ one the agent would see as more than 3 lines or 700 characters arrives as a file
 under a line saying it is from the human in Desktop. Only the drafts that were sent are
 cleared; if the host refuses, its words are shown and every draft is kept, as is one you
 edited while it was sending. A successful **Try again** clears the original sent drafts
-and keeps any later edits. With no live agent on a Run whose host offers a follow-up, the
-only choice is **A follow-up Run**, and its button is **Send back with N comments…**: it opens
+and keeps any later edits. With no live agent on a Run whose host offers a follow-up it can start
+now — asked once the tray has drafts, and again when the Run's status changes, so a Workflow
+that declares none or work already disposed does not count — the only choice is **A follow-up Run**, and its button is **Send back with N comments…**: it opens
 **Send back to the builder**, a note Desktop drafts and you edit. The note names each Check
 whose newest attempt is not what it should be, gives each draft as one line, and lists the
 Task's acceptance criteria no human has ticked. **Send back** starts one follow-up Run on the
