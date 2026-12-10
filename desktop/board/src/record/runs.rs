@@ -3,7 +3,7 @@
 
 use super::when::when_of;
 use collie_desktop_protocol::generated::{
-    ChangeDid, PushedHead, Settled, TaskChangesSuccess, TaskRun, TaskRunsSuccess,
+    ChangeDid, Offer, PushedHead, Settled, Task, TaskChangesSuccess, TaskRun, TaskRunsSuccess,
 };
 
 /// A Disposition's words beside a Run's own status; `to` is the Run they choose, on the
@@ -144,4 +144,51 @@ pub fn run_lines(
         .enumerate()
         .map(|(at, one)| line(at, one))
         .collect()
+}
+
+/// A Run of the Task the "Mark superseded by…" picker offers.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Later {
+    pub run: String,
+    pub said: String,
+}
+
+fn total_of(read: &TaskRunsSuccess) -> usize {
+    read.runs.len() + read.older.max(0.0) as usize
+}
+
+/// `run`'s number in the Task and its state, where the read lists it.
+pub fn numbered(read: &TaskRunsSuccess, run: &str) -> Option<(usize, String)> {
+    let at = read.runs.iter().position(|one| one.run == run)?;
+    Some((total_of(read) - at, read.runs[at].state.clone()))
+}
+
+/// The Task's Runs admitted after `run`, newest first: none for its newest.
+pub fn later_runs(read: &TaskRunsSuccess, run: &str) -> Vec<Later> {
+    let total = total_of(read);
+    let at = read.runs.iter().position(|one| one.run == run).unwrap_or(0);
+    read.runs[..at]
+        .iter()
+        .enumerate()
+        .map(|(i, one)| Later {
+            run: one.run.clone(),
+            said: format!("Run {} · {} · {}", total - i, one.workflow, one.state),
+        })
+        .collect()
+}
+
+/// The offer that takes over `run`, while it is the Task's latest Run and parked or failed.
+pub fn take_over(read: &TaskRunsSuccess, run: &str, card: Option<&Task>) -> Option<Offer> {
+    let latest = read.runs.first().filter(|one| one.run == run)?;
+    let card = card?;
+    let parked = card.run == run && matches!(card.park, Some(Some(_)));
+    if latest.state != "failed" && !parked {
+        return None;
+    }
+    card.offers
+        .as_deref()
+        .unwrap_or(card.offer.as_slice())
+        .iter()
+        .find(|one| one.takes_over == Some(true) && one.run.as_deref().unwrap_or(&card.run) == run)
+        .cloned()
 }

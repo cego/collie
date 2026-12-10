@@ -1394,6 +1394,16 @@ reads **takes over from Run 7**, linking back. A link to a Run on a page not yet
 it in and expands it, and one to a Run of another Task opens that Task's Runs. A host older than these facts draws the lines without the merge request words
 or the Disposition, and a record opened outside a Task shows its map alone.
 
+Every Run but the Task's newest offers **Mark superseded by…**: a picker of the Task's Runs
+admitted after it, the newest picked, which records `superseded` naming the Run you pick.
+The Run's own status stays as it is; what it owes moves to the Run picked. The Task's latest
+Run, while it is parked or failed and its host offers the follow-up that takes over its
+directory, also offers **Take over in a new Run…**: one confirmation starts that follow-up and
+then marks the Run superseded by the Run it started. Should the second step fail, the record
+says the new Run started but the old one was not marked, and **Mark superseded by…** is still
+there to do it. A card's **Mark superseded**, for a Task with a Run later than the card's,
+opens the same picker on the Task's Flow; with none, it is recorded as before.
+
 The map has one row per Run, oldest first, then Release. A Change run's row whose
 starting Step is a Step of the open Run is drawn beneath that Step, with its merge request
 named beside its Machine; any other row is drawn as its own. A row

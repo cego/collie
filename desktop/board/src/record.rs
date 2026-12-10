@@ -93,6 +93,23 @@ pub enum Form {
         /// The change it is taken on, at the head its tab showed, for an offer that ships it.
         change: Option<review::Change>,
     },
+    /// "Mark superseded by…": the Task's later Runs, one picked.
+    Supersede {
+        installation: String,
+        run: String,
+        n: usize,
+        state: String,
+        later: Vec<runs::Later>,
+        picked: usize,
+    },
+    /// "Take over in a new Run…": the offer started once confirmed.
+    TakeOver {
+        installation: String,
+        run: String,
+        n: usize,
+        state: String,
+        offer: collie_desktop_protocol::generated::Offer,
+    },
     /// A proposal waiting for a yes or a no.
     Proposal {
         installation: String,
