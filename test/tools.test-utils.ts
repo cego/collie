@@ -214,7 +214,6 @@ export const register = (share: number) => {
       "collie_hold",
       "collie_installation",
       "collie_news",
-      "collie_project",
       "collie_propose",
     ]);
   });

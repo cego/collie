@@ -126,7 +126,12 @@ test("a card's face leaves its Check tail to the detail read by its revision, an
             "lint: third",
           );
           expect(yield* door.cardDetail({ task: "task-none" })).toBeNull();
-          expect(yield* door.capabilities()).toEqual({ files: true, artefacts: true, faces: true });
+          expect(yield* door.capabilities()).toEqual({
+            files: true,
+            artefacts: true,
+            faces: true,
+            projectDescription: true,
+          });
         }),
       );
     }),
