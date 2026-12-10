@@ -27,7 +27,7 @@ impl Tab {
 #[derive(Debug, Clone, Default)]
 pub struct TabFacts {
     pub flow: bool,
-    /// Whether the Run's details are loaded; every tab but Log, Terminal and Facts needs them.
+    /// Whether the Run's details are loaded; every tab but Log and Terminal needs them.
     pub loaded: bool,
     pub plan: bool,
     pub review_text: bool,
@@ -80,7 +80,6 @@ pub fn record_tabs(facts: &TabFacts) -> Vec<Tab> {
     } else {
         present.extend(facts.mrs.iter().map(|tab| (loaded, tab.clone(), None)));
     }
-    present.push((true, Tab::new("Facts", "facts"), None));
     present
         .into_iter()
         .filter_map(|(shown, tab, part)| match part {

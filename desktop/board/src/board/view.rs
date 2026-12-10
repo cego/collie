@@ -993,8 +993,13 @@ fn pill(k: &Kit, key: &str, said: &str, tone: Option<&StateColors>) -> El {
 /// A card action as this board does it, or none where Desktop has no way to yet.
 fn label_of(action: &CardAction, primary: bool) -> Option<String> {
     Some(match action {
-        CardAction::GoToTab => "Go to pane".into(),
-        CardAction::OpenTask => "Open Task".into(),
+        CardAction::GoToTab => (if primary {
+            "Go to pane"
+        } else {
+            "Go to its terminals"
+        })
+        .into(),
+        CardAction::OpenTask => "Open the Task".into(),
         CardAction::ChatAboutTask => "Chat about this Task".into(),
         CardAction::CheckOutput => "Check output…".into(),
         CardAction::Attach => "Attach files…".into(),
@@ -1015,7 +1020,7 @@ fn label_of(action: &CardAction, primary: bool) -> Option<String> {
         CardAction::Dispose {
             disposition, named, ..
         } => cards::dispose_label(*disposition, named.as_deref()),
-        CardAction::Acknowledge => "Acknowledge".into(),
+        CardAction::Acknowledge => (if primary { "Acknowledge" } else { "Mark seen" }).into(),
     })
 }
 
@@ -1087,10 +1092,16 @@ fn card(
         .is_some_and(|about| about.machine == p.machine && about.task == task.id);
     let c = &k.c;
 
-    // What the card can be asked for, behind its menu.
+    let notes = cards::offer_notes(task);
+    let noted = |action: &CardAction| {
+        matches!(action, CardAction::Offer(offer)
+            if offer.unavailable.is_some()
+                && notes.iter().any(|(_, titles)| titles.contains(&offer.title)))
+    };
     let menu_actions: Vec<(CardAction, String)> = cards::card_actions(task)
         .into_iter()
         .chain(cards::disposition_actions(task))
+        .filter(|a| !noted(a))
         .filter_map(|a| label_of(&a, false).map(|l| (a, l)))
         .collect();
     let open = app.board.menu.as_deref() == Some(key.as_str());
@@ -1117,14 +1128,14 @@ fn card(
         .open(open)
         .placement(rune_kit::Placement::BottomEnd)
         .on_close(|app: &mut App| app.board.menu = None);
-    for (action, label) in menu_actions {
+    let item_of = |action: CardAction, label: String| {
         let key = key.clone();
         let item = MenuItem::new(label)
             .danger(action == CardAction::Stop)
             .disabled(
                 !live || matches!(&action, CardAction::Offer(offer) if offer.unavailable.is_some()),
             );
-        menu = menu.item(if action == CardAction::Attach {
+        if action == CardAction::Attach {
             item.on_select_tx(move |app: &mut App, tx| {
                 app.attach_to(&key);
                 collie_desktop_chat::chat::pick(app, tx);
@@ -1137,19 +1148,63 @@ fn card(
                     app.opened_from_board(trigger.clone());
                 }
             })
-        });
-    }
-    // Picking a card asks no host, so it is offered on a saved board too.
-    let picked = app.picked_for_filing(&key);
-    let pick = key.clone();
-    menu = menu.item(
-        MenuItem::new(if picked {
-            "Deselect from filing"
+        }
+    };
+    let mut first = true;
+    for group in cards::MenuGroup::ALL {
+        let (mut items, mut after): (Vec<MenuItem>, Vec<MenuItem>) = (Vec::new(), Vec::new());
+        for (action, label) in menu_actions.iter().cloned() {
+            if cards::MenuGroup::of(&action) != group {
+                continue;
+            }
+            if action == CardAction::Offers {
+                after.push(item_of(action, label));
+            } else {
+                items.push(item_of(action, label));
+            }
+        }
+        let lines: &[(String, Vec<String>)] = if group == cards::MenuGroup::Offers {
+            &notes
         } else {
-            "Select for filing"
-        })
-        .on_select(move |app: &mut App| app.select_for_filing(&pick)),
-    );
+            &[]
+        };
+        if group == cards::MenuGroup::Last {
+            let picked = app.picked_for_filing(&key);
+            let pick = key.clone();
+            items.insert(
+                0,
+                MenuItem::new(if picked {
+                    "Deselect from filing"
+                } else {
+                    "Select for filing"
+                })
+                .on_select(move |app: &mut App| app.select_for_filing(&pick)),
+            );
+            let details = key.clone();
+            items.push(
+                MenuItem::new("Details").on_select(move |app: &mut App| app.open_details(&details)),
+            );
+        }
+        if items.is_empty() && after.is_empty() && lines.is_empty() {
+            continue;
+        }
+        if !first {
+            menu = menu.separator();
+        }
+        first = false;
+        if let Some(heading) = group.heading() {
+            menu = menu.group_label(heading);
+        }
+        for item in items {
+            menu = menu.item(item);
+        }
+        for (line, _) in lines {
+            menu = menu.group_label(line.clone());
+        }
+        for item in after {
+            menu = menu.item(item);
+        }
+    }
     let menu = menu.build(k, layer);
 
     // Its name, then how it stands and where its work is.
@@ -1271,16 +1326,6 @@ fn card(
                 .max_lines(3)
                 .w_full(),
         );
-    if let Some(line) = super::model::fallback_line(task) {
-        card = card.child(
-            text(line)
-                .key("fallback")
-                .font(k.ty.ui)
-                .color(c.text_faint)
-                .max_lines(1)
-                .w_full(),
-        );
-    }
 
     // Its merge requests, where it has several or another Machine holds one too: each one's
     // line, then its actions on a row of their own that wraps on a narrow card.
@@ -1406,16 +1451,6 @@ fn card(
                 ),
         );
     }
-    if let Some(held) = &task.held {
-        card = card.child(
-            text(held.clone())
-                .key("held")
-                .font(k.ty.small)
-                .color(c.text_muted)
-                .wrap()
-                .w_full(),
-        );
-    }
     if let Some(drift) = &task.drift {
         card = card.child(
             text(drift.clone())
@@ -1432,17 +1467,6 @@ fn card(
         task.recovery.as_deref(),
         2,
     );
-    if let Some(park) = recovery.park {
-        card = card.child(
-            text(park.clone())
-                .key(format!("{id}-park"))
-                .label(park)
-                .font(k.ty.small)
-                .color(c.text_muted)
-                .wrap()
-                .w_full(),
-        );
-    }
     if let Some(report) = &latest_report {
         card = card.child(crate::record::reports::report(
             report,
@@ -1450,18 +1474,6 @@ fn card(
             &task.id,
             k,
         ));
-    }
-    if !recovery.history.is_empty() {
-        let count = task.recovery.as_ref().map_or(0, Vec::len);
-        card = card.child(
-            text(format!(
-                "{count} recent recovery outcomes; full chronology in the reports."
-            ))
-            .font(k.ty.small)
-            .color(c.text_muted)
-            .wrap()
-            .w_full(),
-        );
     }
     if (latest_report.is_some() || !recovery.history.is_empty())
         && latest_report.as_ref().is_none_or(|report| {

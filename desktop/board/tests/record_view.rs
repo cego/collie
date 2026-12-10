@@ -916,7 +916,7 @@ fn with_diff() -> Value {
 }
 
 #[test]
-fn facts_list_each_offer_with_its_owner_and_refusal_even_while_details_are_loading() {
+fn details_list_each_offer_with_its_owner_and_refusal_even_while_the_run_is_loading() {
     for run in ["r1", "r-app", "r-api"] {
         let harness = Harness::<App>::new();
         let mut runtime = opened(&harness);
@@ -942,7 +942,7 @@ fn facts_list_each_offer_with_its_owner_and_refusal_even_while_details_are_loadi
             app.open_record("inst-build".into(), run.into(), "Build box".into(), None);
         });
         runtime.frame_at(100.0);
-        tap(&mut runtime, "tab-facts", 200.0);
+        tap(&mut runtime, "record-details", 200.0);
         for reading in [true, false] {
             if !reading {
                 harness
@@ -993,10 +993,7 @@ fn a_card_opens_its_tasks_overview_first_never_its_terminal_streaming_until_back
         .filter(|k| k.starts_with("tab-"))
         .cloned()
         .collect();
-    assert_eq!(
-        tabs,
-        ["tab-overview", "tab-log", "tab-terminal", "tab-facts"]
-    );
+    assert_eq!(tabs, ["tab-overview", "tab-log", "tab-terminal"]);
 
     harness.fake.push("runDetail", Ok(with_diff()));
     settle(&mut runtime, &harness, 1000.0);
@@ -1013,8 +1010,7 @@ fn a_card_opens_its_tasks_overview_first_never_its_terminal_streaming_until_back
             "tab-evidence",
             "tab-artefacts",
             "tab-log",
-            "tab-terminal",
-            "tab-facts"
+            "tab-terminal"
         ]
     );
     let states = named(&runtime, "tab-overview")["states"].clone();
@@ -2021,4 +2017,53 @@ fn review_comments_with_one_destination_say_where_they_go() {
     runtime.frame_at(900.0);
     assert_eq!(runtime.state.delivery_choices().len(), 1);
     assert_eq!(named(&runtime, "deliver-to")["name"], "Send to implementer");
+}
+
+#[test]
+fn a_task_has_no_facts_tab_and_its_headers_details_shows_what_facts_did() {
+    let harness = Harness::<App>::new();
+    let mut runtime = opened(&harness);
+    runtime.update(|app, _| app.open_card("inst-build:b2"));
+    harness.fake.push("runDetail", Ok(detail(json!({}))));
+    settle(&mut runtime, &harness, 100.0);
+    assert!(!keys(&runtime).iter().any(|k| k == "tab-facts"));
+    tap(&mut runtime, "record-details", 200.0);
+    harness.settle(&mut runtime.state);
+    runtime.update(|_, _| {});
+    runtime.frame_at(300.0);
+    let drawer = named(&runtime, "details");
+    let said: Vec<String> = within(&drawer)
+        .into_iter()
+        .filter_map(|n| n["name"].as_str().map(String::from))
+        .collect();
+    for line in [
+        "Run",
+        "r1",
+        "Machine",
+        "Build box",
+        "Directory",
+        "/runs/r1",
+        "Status",
+        "running",
+    ] {
+        assert!(said.iter().any(|s| s == line), "no {line} in {said:?}");
+    }
+}
+
+#[test]
+fn a_link_to_the_facts_tab_opens_the_task_with_details_open() {
+    let harness = Harness::<App>::new();
+    let mut runtime = opened(&harness);
+    runtime.update(|app, _| {
+        app.open_record(
+            "inst-build".into(),
+            "r1".into(),
+            "Build box".into(),
+            Some("facts"),
+        )
+    });
+    harness.fake.push("runDetail", Ok(detail(json!({}))));
+    settle(&mut runtime, &harness, 100.0);
+    assert_ne!(runtime.state.record_tab(), "facts");
+    assert!(keys(&runtime).iter().any(|k| k == "details"));
 }

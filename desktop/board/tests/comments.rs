@@ -432,7 +432,7 @@ fn escape_cancel_a_press_elsewhere_and_leaving_the_tab_or_file_each_close_the_bo
     closed_saving_nothing(&runtime, "a press elsewhere in the diff");
 
     let mut runtime = writing(&harness, &[], "half a thought");
-    press(&mut runtime, "tab-facts", 400.0);
+    press(&mut runtime, "tab-log", 400.0);
     press(&mut runtime, "tab-diff", 500.0);
     closed_saving_nothing(&runtime, "leaving the tab");
 
@@ -572,7 +572,7 @@ fn the_plans_box_closes_on_escape_cancel_and_leaving_the_tab_saving_nothing() {
             0 => key(&mut runtime, Key::Escape, 600.0),
             1 => press(&mut runtime, "cancel-plan-comment", 600.0),
             _ => {
-                press(&mut runtime, "tab-facts", 600.0);
+                press(&mut runtime, "tab-log", 600.0);
                 press(&mut runtime, "tab-plan", 700.0);
             }
         }

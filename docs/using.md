@@ -1005,8 +1005,9 @@ open, and adds **Mark merged** and **Mark abandoned** once the work is over — 
 as the reference where the board knows one. A Task with several merge requests has one of
 each per merge request, `Mark merged app!12`, and `Open MR app!12`, with no key of their
 own. A finished delivery's card menu lists **Release** and **Stage** for each merge request,
-on the Run that owns it: **Release app!12**, for example. Available offers come first;
-an unavailable offer shows its reason. **What it offers…** lists the same owning Runs' offers.
+on the Run that owns it: **Release app!12**, for example, in its **What it offers** group.
+Offers held back for one shared reason read as one line; a lone one shows its reason.
+**What it offers…** lists the same owning Runs' offers.
 An offer that takes anything asks for it with a control drawn from what its workflow
 declares: a checkbox or a Yes / No / Not set choice for a flag, a choice of the declared
 values, a number, one item per line for a list, and the field's own description beside it.
@@ -1563,15 +1564,34 @@ is open joins it, and one answered elsewhere stays, marked "No longer open". Esc
 at any time and keeps your pick and your words. The record's Flow shows its open question
 the same way. A proposal is read in a record whose Confirm stays off until all of it has been on
 screen, then sent with its id
-and content hash. Each card's `⋯` menu offers the card's items, by the same rules —
-Steer…, the Run's offers (asked of its host when opened, with a field for each argument),
-Resume, Follow-up, Hold or Release, Stop, and Mark merged, abandoned or superseded — and
-its first action is the one the board's card leads with. Following a check's output is not on Desktop
-yet. Open merge request — Open pull request on GitHub — opens it in your browser.
+and content hash. Each card's `⋯` menu offers every one of the card's actions once, in
+groups:
+
+- **Open** — Open the Task, Go to its terminals (while an agent is live), Chat about this
+  Task, and Open merge request (Open pull request on GitHub) for each one, which opens it in
+  your browser.
+- **Guide** — Steer…, Attach files… and Check output….
+- **What it offers** — each offer the Run can take, asked of its host when opened, with a
+  field for each argument, then **What it offers…**. Offers held back for one shared reason
+  read as one line: while the Run is still going, "Release, Merge, Stage and Keep going open
+  when this Run finishes." A lone offer it cannot take stays visible with its reason and
+  cannot be selected.
+- **Run** — Hold run or Resume, Stop run, and Mark merged, abandoned or superseded.
+- Then Select for filing, Mark seen while the card is unseen, and **Details**.
+
+The card leads with the same first action. Following a check's output is not on Desktop yet.
 
 A finished delivery's menu lists Release and Stage for each merge request, on its owning
-Run. Unavailable actions stay visible with their reason and cannot be selected. The record's
-Facts tab lists these offers, their owning Runs, and any refusal, even while its details load.
+Run.
+
+**Details** opens a drawer beside the board with the Task's raw facts, each only when it is
+known: its Reference (`machine:task-id`), Branch, Machine, what its agents fall back to,
+and its Linear issue; why it is held and by whom; its park's recorded text and recovery
+attempts; its Runs, numbered oldest first, with each one's workflow, id and how long it
+took; and the paths its Runs worked in on the Machine. The card itself no longer shows the
+park text, the recovery list, the holder or the fallback; it keeps the park's sentence and
+its retry. The record's header has a **Details** button that opens the same drawer, with the
+Run's offers, their owning Runs and any refusal, even while its details load.
 
 Each card names its merge request as its forge does: "merge request `group/app!42`" and
 "its pipeline" on GitLab, "pull request `cego/collie#30`" and "its checks" on GitHub. The
@@ -2120,7 +2140,7 @@ card go.
 The record takes the board's place in its column, under the header bar and beside the Flock
 chat, so you can ask the chat about the Run you are reading while its diff has the column's
 whole width — the window's, with the chat collapsed or popped out. What you read is
-centred in one of three columns: Plan, Review, Facts and Merge request, like Settings and
+centred in one of three columns: Plan, Review and Merge request, like Settings and
 Machines, in a reading column of about 80 characters; Evidence and Log in a wider one, with
 room for a 120-column log line; and Diff and Terminal across the full width. The page's
 header, the record's banner and its tabs sit in the reading column on every tab, so they do
@@ -2279,10 +2299,12 @@ line matches <search>." when the search keeps none. **Full log** reads the whole
 on request. Each Step run starts with `── <title> ──`, with its item or round after
 the title where present; recovery does not write that start again. **Merge request** (**Pull request** for one on GitHub) shows what the host's
 merge watch last read — title, state, pipeline or checks, approvals and comments — with
-Open in browser. **Facts** shows the files the Run was
+Open in browser. The header's **Details** opens the Task's Details drawer: besides what the
+board's card menu's Details shows (below), it holds the files the Run was
 given, when it was given any (an image as a thumbnail, any other file by its name, type and
 size), its **Agents** — one row per agent the Run started, in launch order, with the
-harness, model and effort it ran on — its intent, its steering cards and, folded until you open it, the card's TaskView as the host sent it. Markdown is rendered with
+harness, model and effort it ran on — its intent, its steering cards and, folded until you open it, the card's TaskView as the host sent it. There is no Facts
+tab any more: a link or a remembered tab that names `facts` opens the Task with Details open. Markdown is rendered with
 Comark: tables, Shiki-highlighted code and mermaid diagrams, with anything that could run
 and every inline style removed, because agents write it. The view's own policy lets nothing
 on a page load from the network, and nothing may move Desktop's window off its own page;

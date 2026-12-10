@@ -6,6 +6,7 @@
 pub mod answers;
 pub mod cards;
 pub mod clicks;
+mod details;
 mod dialogs;
 pub mod finished;
 pub mod model;
@@ -26,7 +27,7 @@ use cards::CardAction;
 use clicks::{BoardState, Gesture, Landed};
 use collie_desktop_protocol::generated::{
     CardDetailSuccess, CardDetailSuccessCheck, CredentialsSuccess, FlockItem, OffersSuccessItem,
-    Proposal, Question, WorkflowsSuccessItem,
+    Proposal, Question, TaskRunsSuccess, WorkflowsSuccessItem,
 };
 use questionnaire::{Does, Event, Questionnaire};
 use rune::TextEdit;
@@ -168,6 +169,15 @@ pub enum Dialog {
         /// Which read of this checkout's Workflows is the one that counts.
         opened: u64,
         read_for: Option<String>,
+    },
+    /// A Task's raw facts, and its record's where it was opened from one (`run`).
+    Details {
+        card: Option<String>,
+        installation: String,
+        machine: String,
+        task: String,
+        run: Option<String>,
+        runs: Option<Result<Option<TaskRunsSuccess>, String>>,
     },
     Proposal {
         card: String,
@@ -667,6 +677,55 @@ impl App {
         } else {
             Gesture::Click(landed)
         });
+    }
+
+    /// Opens the Details drawer on the card `key`.
+    pub fn open_details(&mut self, key: &str) {
+        let Some(p) = self.placed_by(key) else {
+            return;
+        };
+        let (installation, machine, task) = (
+            p.installation.to_string(),
+            p.machine.clone(),
+            p.task.id.clone(),
+        );
+        self.board.menu = None;
+        self.show_details(Some(key.to_string()), installation, machine, task, None);
+    }
+
+    pub(crate) fn show_details(
+        &mut self,
+        card: Option<String>,
+        installation: String,
+        machine: String,
+        task: String,
+        run: Option<String>,
+    ) {
+        self.board.dialog = Some(Dialog::Details {
+            card,
+            installation: installation.clone(),
+            machine,
+            task: task.clone(),
+            run,
+            runs: None,
+        });
+        let Some(core) = self.core.clone().filter(|_| !task.is_empty()) else {
+            return;
+        };
+        core.request(
+            "taskRuns",
+            json!({"installation": installation, "task": task}),
+            move |app: &mut App, read: Result<Option<TaskRunsSuccess>, CallError>| {
+                if let Some(Dialog::Details {
+                    task: open, runs, ..
+                }) = &mut app.board.dialog
+                    && *open == task
+                    && runs.is_none()
+                {
+                    *runs = Some(read.map_err(|failed| failed.0));
+                }
+            },
+        );
     }
 
     pub fn open_card(&mut self, key: &str) {

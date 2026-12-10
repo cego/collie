@@ -676,12 +676,10 @@ pub fn headline(tasks: &[&Task]) -> (String, bool) {
 }
 
 /// Where a Fallback would move the card's work, its own Run's agent first.
-pub fn fallback_line(task: &Task) -> Option<String> {
+pub fn fallback_of(task: &Task) -> Option<&str> {
     let own = task.agents.iter().filter(|one| one.run == task.run);
     let others = task.agents.iter().filter(|one| one.run != task.run);
-    own.chain(others)
-        .find_map(|one| one.fallback.as_ref())
-        .map(|fallback| format!("Falls back to {fallback}"))
+    own.chain(others).find_map(|one| one.fallback.as_deref())
 }
 
 /// How the board's alert says a route is not live.

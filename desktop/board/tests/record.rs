@@ -59,7 +59,7 @@ fn flow_comes_before_summary_when_the_host_supplies_it() {
 }
 
 #[test]
-fn a_run_with_everything_starts_with_summary_and_ends_with_facts() {
+fn a_run_with_everything_starts_with_summary_and_ends_with_its_merge_request() {
     let tabs: Vec<(String, String)> = record_tabs(&everything())
         .into_iter()
         .map(|t| (t.label, t.value))
@@ -74,7 +74,6 @@ fn a_run_with_everything_starts_with_summary_and_ends_with_facts() {
         ("Log", "log"),
         ("Terminal", "terminal"),
         ("MR !12", "mr"),
-        ("Facts", "facts"),
     ];
     assert_eq!(tabs, want.map(|(l, v)| (l.to_string(), v.to_string())));
     assert_eq!(
@@ -90,8 +89,7 @@ fn a_run_with_everything_starts_with_summary_and_ends_with_facts() {
             "artefacts",
             "log",
             "terminal",
-            "mr",
-            "facts"
+            "mr"
         ]
     );
 }
@@ -141,15 +139,7 @@ fn a_part_still_coming_is_a_loading_tab_and_goes_once_it_came_empty() {
     assert!(came.iter().all(|t| !t.loading));
     assert_eq!(
         came.iter().map(|t| t.value.as_str()).collect::<Vec<_>>(),
-        [
-            "summary",
-            "evidence",
-            "artefacts",
-            "log",
-            "terminal",
-            "mr",
-            "facts"
-        ]
+        ["summary", "evidence", "artefacts", "log", "terminal", "mr"]
     );
 }
 
@@ -180,14 +170,13 @@ fn several_merge_requests_each_get_a_tab_in_place_of_the_one() {
                 "Pull request web#8".into(),
                 "mr:github.com/cego/web#8".into()
             ),
-            ("Facts".into(), "facts".into()),
         ]
     );
     assert!(mr_tabs_of(None).is_empty());
 }
 
 #[test]
-fn without_the_runs_details_only_log_terminal_and_facts_show() {
+fn without_the_runs_details_only_log_and_terminal_show() {
     let bare = TabFacts {
         loaded: false,
         plan: false,
@@ -197,14 +186,14 @@ fn without_the_runs_details_only_log_terminal_and_facts_show() {
         mr: None,
         ..everything()
     };
-    assert_eq!(values(bare.clone()), ["log", "terminal", "facts"]);
+    assert_eq!(values(bare.clone()), ["log", "terminal"]);
     assert_eq!(
         values(TabFacts {
             target: true,
             terminal: false,
             ..bare
         }),
-        ["log", "facts"]
+        ["log"]
     );
 }
 

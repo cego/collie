@@ -9,7 +9,7 @@ use collie_desktop_board::board::cards::{
     CardAction, CardMr, card_actions, card_flow, card_mrs, primary_action,
 };
 use collie_desktop_board::board::model::{
-    Column, Flock, Scope, Shown, apply_item, column_of, fallback_line, needs_of, placed,
+    Column, Flock, Scope, Shown, apply_item, column_of, fallback_of, needs_of, placed,
     project_rows, reaching, reaching_said, scoped,
 };
 use collie_desktop_board::board::questionnaire::{Does, Event, HOLD, Questionnaire, Where};
@@ -712,24 +712,21 @@ fn a_card_names_where_a_fallback_would_move_its_runs_work() {
         serde_json::from_value(task("t", "active", json!({"agents": agents}))).unwrap()
     };
     assert_eq!(
-        fallback_line(&of(json!([
+        fallback_of(&of(json!([
             agent("child-build", "r-2", Some("pi/default")),
             agent("build", "r-1", Some("codex/gpt-5.5 high")),
         ]))),
-        Some("Falls back to codex/gpt-5.5 high".to_string())
+        Some("codex/gpt-5.5 high")
     );
     assert_eq!(
-        fallback_line(&of(json!([agent(
+        fallback_of(&of(json!([agent(
             "child-build",
             "r-2",
             Some("pi/default")
         )]))),
-        Some("Falls back to pi/default".to_string())
+        Some("pi/default")
     );
-    assert_eq!(
-        fallback_line(&of(json!([agent("build", "r-1", None)]))),
-        None
-    );
+    assert_eq!(fallback_of(&of(json!([agent("build", "r-1", None)]))), None);
 }
 
 #[test]

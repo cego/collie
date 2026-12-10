@@ -284,7 +284,15 @@ pub fn card_actions(task: &Task) -> Vec<CardAction> {
     if task.queued == Some(true) {
         return vec![CardAction::OpenTask, CardAction::ChatAboutTask];
     }
-    let mut actions = vec![CardAction::GoToTab, CardAction::ChatAboutTask];
+    let mut actions = vec![CardAction::OpenTask];
+    if task
+        .agents
+        .iter()
+        .any(|one| one.status != crate::record::agents::ENDED)
+    {
+        actions.push(CardAction::GoToTab);
+    }
+    actions.push(CardAction::ChatAboutTask);
     let settled = is_settled(&task.state);
     if !settled {
         actions.extend([CardAction::Steer, CardAction::Attach]);
@@ -319,7 +327,86 @@ pub fn card_actions(task: &Task) -> Vec<CardAction> {
         });
         actions.push(CardAction::Stop);
     }
+    if task.unseen == Some(true) {
+        actions.push(CardAction::Acknowledge);
+    }
     actions
+}
+
+/// The groups of a card's menu, in the order it shows them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MenuGroup {
+    Open,
+    Guide,
+    Offers,
+    Run,
+    Last,
+}
+
+impl MenuGroup {
+    pub const ALL: [MenuGroup; 5] = [
+        MenuGroup::Open,
+        MenuGroup::Guide,
+        MenuGroup::Offers,
+        MenuGroup::Run,
+        MenuGroup::Last,
+    ];
+
+    pub fn heading(self) -> Option<&'static str> {
+        match self {
+            MenuGroup::Open => Some("Open"),
+            MenuGroup::Guide => Some("Guide"),
+            MenuGroup::Offers => Some("What it offers"),
+            MenuGroup::Run => Some("Run"),
+            MenuGroup::Last => None,
+        }
+    }
+
+    pub fn of(action: &CardAction) -> MenuGroup {
+        match action {
+            CardAction::OpenTask
+            | CardAction::GoToTab
+            | CardAction::ChatAboutTask
+            | CardAction::OpenMr { .. } => MenuGroup::Open,
+            CardAction::Steer | CardAction::Attach | CardAction::CheckOutput => MenuGroup::Guide,
+            CardAction::Offer(_) | CardAction::Offers | CardAction::FollowUp => MenuGroup::Offers,
+            CardAction::Resume
+            | CardAction::Hold { .. }
+            | CardAction::Stop
+            | CardAction::Dispose { .. } => MenuGroup::Run,
+            CardAction::Acknowledge => MenuGroup::Last,
+        }
+    }
+}
+
+/// Offers refused for one shared reason, said as one line in place of a row each: the line,
+/// and the titles it stands for.
+pub fn offer_notes(task: &Task) -> Vec<(String, Vec<String>)> {
+    let mut by_reason: Vec<(&str, Vec<String>)> = Vec::new();
+    for offer in task.offers.as_deref().unwrap_or(task.offer.as_slice()) {
+        let Some(why) = offer.unavailable.as_deref() else {
+            continue;
+        };
+        match by_reason.iter_mut().find(|(reason, _)| *reason == why) {
+            Some((_, titles)) => titles.push(offer.title.clone()),
+            None => by_reason.push((why, vec![offer.title.clone()])),
+        }
+    }
+    let going = !is_settled(&task.state);
+    by_reason
+        .into_iter()
+        .filter(|(_, titles)| titles.len() > 1)
+        .map(|(why, titles)| {
+            let (last, rest) = titles.split_last().expect("two or more");
+            let named = format!("{} and {last}", rest.join(", "));
+            let line = if going {
+                format!("{named} open when this Run finishes.")
+            } else {
+                format!("{named}: {why}.")
+            };
+            (line, titles)
+        })
+        .collect()
 }
 
 pub fn ships_by_merge(task: &Task) -> bool {

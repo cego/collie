@@ -33,6 +33,7 @@ use tabs::{Landing, TabFacts};
 
 pub use diff::DiffTab;
 pub use view::view;
+pub(crate) use view::{fact, facts_tab};
 
 /// Opens a pane's terminal on the core, named for its Machine, as the `opened`th.
 pub type GoTo = Box<dyn Fn(TerminalPayload, String, u64) -> Tab>;
@@ -602,6 +603,8 @@ impl App {
         tab: Option<&str>,
         kept: Kept,
     ) {
+        let details = tab == Some("facts");
+        let tab = tab.filter(|_| !details);
         self.close_record();
         self.opened += 1;
         self.open_run = Some((installation.clone(), run.clone()));
@@ -637,6 +640,29 @@ impl App {
             self.read_card_detail();
         }
         self.tab_opened();
+        if details {
+            self.open_record_details();
+        }
+    }
+
+    /// Opens the Details drawer on the open record's Task and Run.
+    pub fn open_record_details(&mut self) {
+        let Some(record) = &self.record.open else {
+            return;
+        };
+        let (installation, machine, run) = (
+            record.installation.clone(),
+            record.machine.clone(),
+            record.run.clone(),
+        );
+        let task = self
+            .task_of_record()
+            .map(|task| task.id.clone())
+            .or_else(|| record.task.clone())
+            .unwrap_or_default();
+        let card = self.placed_at(&machine, &task).map(|p| p.key);
+        self.read_card_detail();
+        self.show_details(card, installation, machine, task, Some(run));
     }
 
     fn read_card_detail(&mut self) {
@@ -897,7 +923,6 @@ impl App {
             "plan" => self.read_plan_file(),
             "evidence" => self.read_shots(),
             "artefacts" => self.read_artefacts(false),
-            "facts" => self.read_card_detail(),
             _ => {}
         }
     }

@@ -2,12 +2,13 @@
 //! pressed, and its calls read off a fake core. Nothing here reaches a real host.
 
 use collie_desktop_board::board::Dialog;
+use collie_desktop_board::board::cards::{self, CardAction};
 use collie_desktop_board::board::offer_form::OfferEntry;
 use collie_desktop_board::calls::CallError;
 use collie_desktop_board::calls::testing::Harness;
 use collie_desktop_board::shell::Page;
 use collie_desktop_board::{App, view};
-use collie_desktop_protocol::generated::{ActPayload, TerminalPayload};
+use collie_desktop_protocol::generated::{ActPayload, Task, TerminalPayload};
 use collie_desktop_terminal::view::Tab;
 use rune::{Env, Key, KeyEvent, Mods, Runtime, TextEdit};
 use serde_json::{Value, json};
@@ -1869,37 +1870,6 @@ fn a_shipping_card_keeps_the_release_title_and_owning_run() {
     );
 }
 
-#[test]
-fn a_parked_card_keeps_its_cause_and_count_with_access_to_full_legacy_recovery() {
-    let harness = Harness::new();
-    let runtime = runtime(app(
-        &harness,
-        vec![snapshot(
-            &pc(),
-            vec![task(
-                "t1",
-                "Waiting for CI",
-                "blocked",
-                json!({"park": {"cause": "ci-job-absent", "kind": "rechecks"},
-                    "recovery": ["first", "second", "third"]}),
-            )],
-        )],
-    ));
-    let park = node(&runtime, "card-t1-park").expect("its park");
-    assert_eq!(park["name"], "Parked: ci-job-absent · Collie rechecks");
-    assert!(node(&runtime, "card-t1-recovery").is_none());
-    let tree = runtime.accessibility_json().to_string();
-    assert!(tree.contains("3 recent recovery outcomes"));
-    assert!(!tree.contains("second"));
-    assert!(!tree.contains("third"));
-    let legacy = node(&runtime, "legacy-recovery").expect("full detail stays reachable");
-    assert_eq!(legacy["role"], "button");
-    assert_eq!(
-        legacy["name"],
-        "Read complete legacy recovery detail; report preparing or unavailable"
-    );
-}
-
 const PR400: &str = "https://github.com/cego/collie/pull/400";
 
 /// The Working card the human's screenshot shows, holding PR collie#400.
@@ -3734,5 +3704,283 @@ fn header_fits(runtime: &Runtime<App>, when: &str) {
             at[0] >= board[0] - 0.5 && at[0] + at[2] <= board[0] + board[2] + 0.5,
             "{when}, {key} {at:?} inside {board:?}"
         );
+    }
+}
+
+/// The open menu read top to bottom: an item by its name, any other line it says as `# line`.
+fn menu_said(runtime: &Runtime<App>) -> Vec<String> {
+    fn walk(node: &Value, said: &mut Vec<String>) {
+        if node["role"] == "menu-item" {
+            said.push(node["name"].as_str().unwrap_or_default().to_string());
+            return;
+        }
+        let children = node["children"].as_array().map_or(&[][..], Vec::as_slice);
+        if children.is_empty()
+            && let Some(name) = node["name"].as_str().filter(|n| !n.is_empty())
+        {
+            said.push(format!("# {name}"));
+        }
+        for child in children {
+            walk(child, said);
+        }
+    }
+    let tree = runtime.accessibility_json();
+    let menu = within(&tree)
+        .into_iter()
+        .find(|n| n["role"] == "menu")
+        .unwrap_or_else(|| panic!("no menu is open: {tree:#}"))
+        .clone();
+    let mut said = Vec::new();
+    walk(&menu, &mut said);
+    said
+}
+
+fn live_agent(run: &str) -> Value {
+    json!({"name": format!("{run}-build"), "status": "working", "now": null, "run": run})
+}
+
+#[test]
+fn a_running_cards_menu_reads_in_five_groups_with_one_line_for_offers_it_cannot_take_yet() {
+    let harness = Harness::new();
+    let going = "the Run is still going";
+    let mut runtime = runtime_of(
+        &harness,
+        vec![snapshot(
+            &pc(),
+            vec![task(
+                "t1",
+                "Fix the redirect",
+                "active",
+                json!({"agents": [live_agent("r-t1")], "offers": [
+                    {"id": "release", "title": "Release", "run": "r-t1", "unavailable": going},
+                    {"id": "merge", "title": "Merge", "run": "r-t1", "unavailable": going},
+                    {"id": "stage", "title": "Stage", "run": "r-t1", "unavailable": going},
+                    {"id": "keep-going", "title": "Keep going", "run": "r-t1", "unavailable": going}
+                ]}),
+            )],
+        )],
+    );
+    press(&mut runtime, "card-t1-menu");
+    assert_eq!(
+        menu_said(&runtime),
+        [
+            "# Open",
+            "Open the Task",
+            "Go to its terminals",
+            "Chat about this Task",
+            "# Guide",
+            "Steer…",
+            "Attach files…",
+            "# What it offers",
+            "# Release, Merge, Stage and Keep going open when this Run finishes.",
+            "What it offers…",
+            "# Run",
+            "Hold run",
+            "Stop run",
+            "Select for filing",
+            "Details",
+        ]
+    );
+}
+
+#[test]
+fn a_finished_cards_menu_lists_each_offer_it_can_take_as_its_own_item() {
+    let harness = Harness::new();
+    let mut runtime = runtime_of(
+        &harness,
+        vec![snapshot(
+            &pc(),
+            vec![task(
+                "t1",
+                "Deliver changes",
+                "done",
+                json!({"offers": [
+                    {"id": "release", "title": "Release app!12", "run": "r-t1"},
+                    {"id": "stage", "title": "Stage app!12", "run": "r-t1"}
+                ]}),
+            )],
+        )],
+    );
+    press(&mut runtime, "card-t1-menu");
+    let said = menu_said(&runtime);
+    let offers = said
+        .iter()
+        .position(|s| s == "# What it offers")
+        .expect("its offers");
+    assert_eq!(
+        said[offers + 1..offers + 5],
+        [
+            "Release app!12",
+            "Stage app!12",
+            "Follow-up run",
+            "What it offers…"
+        ]
+    );
+    let tree = runtime.accessibility_json();
+    for title in ["Release app!12", "Stage app!12"] {
+        let item = within(&tree)
+            .into_iter()
+            .find(|n| n["role"] == "menu-item" && n["name"] == title)
+            .unwrap();
+        assert!(!has_state(item, "disabled"), "{title} can be taken");
+    }
+}
+
+/// What each action `card_actions` returns is called in a card's menu.
+fn menu_name(action: &CardAction) -> Option<String> {
+    Some(match action {
+        CardAction::OpenTask => "Open the Task".into(),
+        CardAction::GoToTab => "Go to its terminals".into(),
+        CardAction::ChatAboutTask => "Chat about this Task".into(),
+        CardAction::Steer => "Steer…".into(),
+        CardAction::Attach => "Attach files…".into(),
+        CardAction::CheckOutput => "Check output…".into(),
+        CardAction::OpenMr { .. } => "Open merge request".into(),
+        CardAction::Offer(offer) => offer.title.clone(),
+        CardAction::Offers => "What it offers…".into(),
+        CardAction::Resume => "Resume run".into(),
+        CardAction::FollowUp => "Follow-up run".into(),
+        CardAction::Hold { set: true } => "Hold run".into(),
+        CardAction::Hold { set: false } => "Release hold".into(),
+        CardAction::Stop => "Stop run".into(),
+        CardAction::Dispose { .. } => return None,
+        CardAction::Acknowledge => "Mark seen".into(),
+    })
+}
+
+#[test]
+fn every_action_a_card_offers_is_in_exactly_one_group_of_its_menu_in_every_state() {
+    let mr = "https://gitlab.example.com/group/app/-/merge_requests/12";
+    let mut states: Vec<(String, Value)> = [
+        "blocked",
+        "active",
+        "quiet",
+        "failed",
+        "stopped",
+        "abandoned",
+        "done",
+    ]
+    .into_iter()
+    .map(|state| (state.to_string(), json!({})))
+    .collect();
+    states.push(("queued".into(), json!({"queued": true})));
+    for (state, more) in states {
+        let mut extra = json!({
+            "mr": mr, "unseen": true, "agents": [live_agent("r-t1")],
+            "check": {"name": "unit", "pass": "gate", "round": null, "revision": "abc", "base": null,
+                "log": "/tmp/unit.log", "lastLines": ["ok"], "others": 0, "sentence": ""},
+            "offers": [
+                {"id": "release", "title": "Release", "run": "r-t1"},
+                {"id": "merge", "title": "Merge", "run": "r-t1", "unavailable": "it is not green"}
+            ],
+        });
+        for (key, value) in more.as_object().unwrap() {
+            extra[key] = value.clone();
+        }
+        let fixture = task(
+            "t1",
+            "Fix the redirect",
+            if state == "queued" { "active" } else { &state },
+            extra,
+        );
+        let card: Task = serde_json::from_value(fixture.clone()).unwrap();
+        let harness = Harness::new();
+        let mut runtime = runtime_of(&harness, vec![snapshot(&pc(), vec![fixture])]);
+        press(&mut runtime, "card-t1-menu");
+        let said = menu_said(&runtime);
+        let groups: Vec<&[String]> = said
+            .split(|line| {
+                ["# Open", "# Guide", "# What it offers", "# Run"].contains(&line.as_str())
+            })
+            .collect();
+        for action in cards::card_actions(&card) {
+            let Some(name) = menu_name(&action) else {
+                continue;
+            };
+            let holding: Vec<usize> = groups
+                .iter()
+                .enumerate()
+                .filter(|(_, group)| {
+                    group.iter().any(|line| {
+                        line == &name
+                            || line.starts_with(&format!("{name} "))
+                            || (line.starts_with("# ") && line.contains(&name))
+                    })
+                })
+                .map(|(at, _)| at)
+                .collect();
+            assert_eq!(holding.len(), 1, "{state}: {name} in {said:?}");
+        }
+    }
+}
+
+#[test]
+fn details_shows_a_parked_tasks_recorded_park_and_its_runs_which_its_card_face_leaves_out() {
+    let harness = Harness::new();
+    let mut runtime = runtime(app(
+        &harness,
+        vec![snapshot(
+            &pc(),
+            vec![task(
+                "t1",
+                "Waiting for CI",
+                "blocked",
+                json!({"park": {"cause": "ci-job-absent", "kind": "rechecks"},
+                    "recovery": ["first", "second", "third"],
+                    "heldBy": {"by": "mk", "reason": "waiting on the release"},
+                    "agents": [{"name": "r-t1-build", "status": "ended", "now": null,
+                        "run": "r-t1", "fallback": "codex/gpt-6.2-sol"}]}),
+            )],
+        )],
+    ));
+    let card = node(&runtime, "card-t1").expect("its card").to_string();
+    for raw in [
+        "Parked: ci-job-absent",
+        "recovery outcomes",
+        "Falls back to",
+        "waiting on the release",
+    ] {
+        assert!(!card.contains(raw), "the card face says {raw}: {card}");
+    }
+    let legacy = node(&runtime, "legacy-recovery").expect("full detail stays reachable");
+    assert_eq!(legacy["role"], "button");
+
+    press(&mut runtime, "card-t1-menu");
+    choose(&mut runtime, "Details");
+    assert_eq!(
+        harness.fake.asked_of("taskRuns"),
+        [json!({"installation": "inst-pc", "task": "t1"})]
+    );
+    harness.fake.answer(
+        "taskRuns",
+        Ok(json!({"task": "t1", "older": 0, "unreadable": null, "runs": [
+            {"installation": "inst-pc", "run": "r-t1", "workflow": "implement", "state": "parked",
+                "created": "2026-11-11T10:00:00Z", "finished": null, "evidence": [], "unavailable": null},
+            {"installation": "inst-pc", "run": "r-t1-plan", "workflow": "plan", "state": "done",
+                "created": "2026-11-11T08:00:00Z", "finished": "2026-11-11T09:12:00Z",
+                "evidence": [], "unavailable": null}
+        ]})),
+    );
+    settle(&harness, &mut runtime);
+    let drawer = node(&runtime, "details").expect("the Details drawer");
+    let said: Vec<String> = within(&drawer)
+        .into_iter()
+        .filter_map(|n| n["name"].as_str().map(String::from))
+        .collect();
+    for line in [
+        "Parked: ci-job-absent · Collie rechecks",
+        "first",
+        "second",
+        "third",
+        "Held by mk: waiting on the release",
+        "codex/gpt-6.2-sol",
+        "mk-pc:t1",
+        "implement",
+        "r-t1",
+        "plan",
+        "r-t1-plan",
+        "1 h 12 min",
+    ] {
+        assert!(said.iter().any(|s| s == line), "no {line} in {said:?}");
     }
 }

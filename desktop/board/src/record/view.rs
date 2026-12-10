@@ -20,7 +20,7 @@ use collie_desktop_protocol::generated::{
 use collie_desktop_terminal::view::{Link, rgb_of, terminal};
 use rune::{El, Key, KeyEvent, ScrollSpec, SurfaceFit, Transition, Tx, col, row, text};
 use rune_kit::markdown::Markdown;
-use rune_kit::{Badge, Button, ButtonVariant, IconButton, Kit, TextArea, TextInput};
+use rune_kit::{Badge, Button, ButtonVariant, ControlSize, IconButton, Kit, TextArea, TextInput};
 
 fn scrolled(key: &str, content: El) -> El {
     let scroller = col()
@@ -96,7 +96,7 @@ pub(super) fn ruled(into: El, sections: impl IntoIterator<Item = El>, k: &Kit) -
 /// The width of a fact's label, so a list of facts lines up.
 const LABEL_W: f32 = 112.0;
 
-fn fact(label: &str, value: impl Into<String>, k: &Kit) -> El {
+pub(crate) fn fact(label: &str, value: impl Into<String>, k: &Kit) -> El {
     row()
         .gap(16.0)
         .w_full()
@@ -462,7 +462,6 @@ pub fn view(app: &App, k: &Kit) -> Option<El> {
         "artefacts" => scrolled("artefacts-scroll", super::artefacts::view(record, k)),
         "log" => log_tab(record, k),
         "terminal" => terminal_tab(app, record, k),
-        "facts" => scrolled("facts-scroll", facts_tab(app, record, k)),
         mr => scrolled("mr-scroll", mr_tab(record, mr, k)),
     };
     let mut panel = col()
@@ -612,6 +611,14 @@ fn header(app: &App, record: &Record, k: &Kit) -> El {
                 })),
         )
         .children(status)
+        .child(
+            Button::new("Details")
+                .variant(ButtonVariant::Ghost)
+                .control_size(ControlSize::Small)
+                .on_press(App::open_record_details)
+                .build(k)
+                .key("record-details"),
+        )
 }
 
 /// What a record the host sent without its details says, as `RunRecord.vue` does.
@@ -3632,7 +3639,7 @@ fn pill(key: &str, said: &str, label: &str, tone: rune_kit::StateColors, k: &Kit
         )
 }
 
-fn facts_tab(app: &App, record: &Record, k: &Kit) -> El {
+pub(crate) fn facts_tab(app: &App, record: &Record, k: &Kit) -> El {
     let offered: Vec<_> = app
         .task_of_record()
         .into_iter()
