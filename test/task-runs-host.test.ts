@@ -816,6 +816,46 @@ test("an archived Run's drain lets go of its listings once it ends", () =>
     ),
   ));
 
+test("an archived Run's drain cut off by its check's timeout lets go of its listings", () =>
+  runEffect(
+    host.session(
+      forge,
+      Effect.gen(function* () {
+        const task = yield* taskWithRun(rig.projectDir, "run-cut");
+        const evidence = evidenceDir(host.dir(), "run-cut");
+        yield* plant(evidence, "audit.md", "# Audit\n");
+        yield* archive(task);
+        const { clock, advance } = yield* virtual;
+        const reads = { late: 0 };
+        const retried = yield* Deferred.make<void>();
+        const resume = yield* Deferred.make<void>();
+        const { door, artefacts, shows, watching } = yield* followed("run-cut", {
+          clock,
+          held: (path) =>
+            !Str.endsWith("/late.md")(path)
+              ? Effect.void
+              : ++reads.late === 1
+                ? Effect.never
+                : Effect.andThen(Deferred.succeed(retried, undefined), Deferred.await(resume)),
+        });
+        yield* watching(4);
+        yield* door.taskRuns({ task });
+        yield* shows(["evidence:audit.md"]);
+
+        yield* plant(evidence, "late.md", "# Late\n");
+        yield* until(
+          () => Effect.succeed(reads.late),
+          (count) => count >= 1,
+        ).pipe(Effect.timeout("4 seconds"));
+        yield* advance(5000);
+        yield* Deferred.await(retried).pipe(Effect.timeout("4 seconds"));
+        expect(artefacts.discovery("run-cut").listing).toBe(false);
+        yield* Deferred.succeed(resume, undefined);
+        yield* shows(["evidence:audit.md", "evidence:late.md"]);
+      }).pipe(Effect.scoped),
+    ),
+  ));
+
 test("an archived Run's evidence directory replaced before its parent was watched is watched once the parent is", () =>
   runEffect(
     host.session(
