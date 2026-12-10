@@ -40,7 +40,9 @@ older Desktop, which expects `run` on every artefact, never receives one it cann
 **D4. A Run started in the Project is given them as inputs, by reference.** Its Task briefing
 lists each artefact the Project has not removed, with its title, kind and revision and how to
 read it: a link's URL, or a file's `collie_artefacts` call and retained path. Nothing is
-copied into the Run, and the Run cannot change them. A Run's own **Attachments** are
+copied into the Run, and the Run cannot change them. A Run on a Machine that does not keep
+the Project gets one pointer to the read (`collie_project` on the Machine that keeps it)
+instead of the list. A Run's own **Attachments** are
 unchanged: they are still what that Run was given, uploaded once and owned by it.
 
 **D5. Any Actor may register one, and the registration is a receipt.** A human, the Project

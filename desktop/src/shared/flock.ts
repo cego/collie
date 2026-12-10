@@ -10,6 +10,7 @@ import { AguiEvent } from "./agui";
 import {
   Artefact,
   ArtefactCollection,
+  ArtefactOwner,
   ArtefactRegistered,
   RegisterArtefact,
 } from "../../../src/artefact-model";
@@ -704,7 +705,7 @@ export const DesktopRpcs = RpcGroup.make(
   Rpc.make("artefacts", {
     payload: {
       installation: Schema.String,
-      runId: Schema.String,
+      ...ArtefactOwner,
       refresh: Schema.optional(Schema.Boolean),
     },
     success: ArtefactCollection,
@@ -718,7 +719,7 @@ export const DesktopRpcs = RpcGroup.make(
   Rpc.make("artefactRead", {
     payload: {
       installation: Schema.String,
-      runId: Schema.String,
+      ...ArtefactOwner,
       id: Schema.String,
       revision: Schema.Int,
       offset: Schema.Int,
@@ -729,7 +730,7 @@ export const DesktopRpcs = RpcGroup.make(
   Rpc.make("artefactRegister", {
     payload: {
       installation: Schema.String,
-      runId: Schema.String,
+      ...ArtefactOwner,
       request: Schema.String,
       ...RegisterArtefact.fields,
     },
@@ -749,7 +750,7 @@ export const DesktopRpcs = RpcGroup.make(
   Rpc.make("artefactSeen", {
     payload: {
       installation: Schema.String,
-      runId: Schema.String,
+      ...ArtefactOwner,
       id: Schema.String,
       revision: Schema.NullOr(Schema.Int),
       request: Schema.String,

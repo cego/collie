@@ -88,6 +88,7 @@ import { clearOverride, collieOwnRefusal, err, workspaceNamed } from "./operatio
 import type { Failure, OpResult } from "./operations";
 import { Herdr } from "./herdr";
 import { runDir } from "./engine";
+import { Artefacts, projectOwner } from "./artefacts";
 import {
   amend as amendIntent,
   constraintId,
@@ -1801,6 +1802,47 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
         ? failed(done.note)
         : { state: "applied" as const, note: done.note, project: action.project };
     }).pipe(Effect.catch((cause) => Effect.succeed(failed(reason(cause)))));
+  const Marked = Schema.Struct({ note: Schema.String, failed: Schema.Boolean });
+  // WARNING: removing takes the human's context from every later Run in the Project, so only a door speaking for them does.
+  const markArtefact =
+    (removing: boolean) =>
+    (action: { readonly project: string; readonly id: string }, by: Actor, env: PluginEnv) =>
+      Effect.gen(function* () {
+        if (removing && !speaksForHuman(by)) {
+          return failed(
+            `only the human removes a Project artefact; ask them. ${action.id} stays in Project ${action.project}`,
+          );
+        }
+        const done = yield* once(
+          projectOwner(env.stateDir, action.project).dir,
+          {
+            operation: removing ? "project_artefact_remove" : "project_artefact_restore",
+            request: by.requestId,
+            ...by,
+            asked: { project: action.project, id: action.id },
+            result: Marked,
+          },
+          Effect.gen(function* () {
+            const removed = removing ? { at: yield* nowIso, by: actorName(by) } : undefined;
+            return yield* Artefacts.use((catalogue) =>
+              catalogue.mark(action.project, action.id, removed),
+            ).pipe(
+              Effect.map((item) => ({
+                failed: false,
+                note: `"${item.title}" is ${removing ? "removed from" : "back in"} Project ${action.project}`,
+              })),
+              Effect.catchTag("HostRefused", (refused) =>
+                Effect.succeed({ failed: true, note: refused.reason }),
+              ),
+            );
+          }),
+        );
+        return done.failed
+          ? failed(done.note)
+          : { state: "applied" as const, note: done.note, project: action.project };
+      }).pipe(Effect.catch((cause) => Effect.succeed(failed(reason(cause)))));
+  registerExecutor("project_artefact_remove", markArtefact(true));
+  registerExecutor("project_artefact_restore", markArtefact(false));
   registerExecutor("project_describe", describe);
   registerExecutor("project_description", describe);
   // WARNING: the operator's confirmed answer is the guidance, so nothing else is written.

@@ -177,7 +177,8 @@ impl App {
             "artefacts",
             ArtefactsPayload {
                 installation: record.installation.clone(),
-                run_id: record.run.clone(),
+                run_id: Some(Some(record.run.clone())),
+                project: None,
                 refresh: Some(Some(refresh)),
             },
             move |app: &mut App, answer: Result<ArtefactCollection, _>| {
@@ -315,7 +316,8 @@ impl App {
         };
         let payload = |path, url| ArtefactRegisterPayload {
             installation: installation.clone(),
-            run_id: run_id.clone(),
+            run_id: Some(Some(run_id.clone())),
+            project: None,
             request: request.clone(),
             path,
             url,
@@ -405,7 +407,7 @@ impl App {
         let Some(core) = self.core.clone() else {
             return;
         };
-        core.request("artefactRead", ArtefactReadPayload { installation: key.installation.clone(), run_id: key.run.clone(), id: key.id.clone(), revision: key.revision, offset: bytes.len() as i64 }, move |app: &mut App, answer: Result<RunFile, _>| {
+        core.request("artefactRead", ArtefactReadPayload { installation: key.installation.clone(), run_id: Some(Some(key.run.clone())), project: None, id: key.id.clone(), revision: key.revision, offset: bytes.len() as i64 }, move |app: &mut App, answer: Result<RunFile, _>| {
             if !key.current(app) { return; }
             let part = answer.map_err(|e| e.to_string()).and_then(|part| {
                 if part.size != item.size || part.size < 0 || part.size as usize > LIMIT || part.encoding != collie_desktop_protocol::generated::Encoding::Base64 {
@@ -484,7 +486,8 @@ impl App {
             "artefactSeen",
             ArtefactSeenPayload {
                 installation: key.installation.clone(),
-                run_id: key.run.clone(),
+                run_id: Some(Some(key.run.clone())),
+                project: None,
                 id: key.id.clone(),
                 revision: seen.then_some(key.revision),
                 request: act::new_request(),

@@ -2085,9 +2085,19 @@ export const changeThreadsOn = (door: Reached, runId: string, mr: string) =>
 export const changeThreadWriteOn = (door: Reached, runId: string, mr: string, write: ThreadWrite) =>
   over(door, door.desktop.changeThreadWrite({ runId, mr, write }));
 
-export const artefactsOn = (door: Reached, supported: boolean, runId: string, refresh?: boolean) =>
+interface ArtefactOwned {
+  readonly runId?: string;
+  readonly project?: string;
+}
+
+export const artefactsOn = (
+  door: Reached,
+  supported: boolean,
+  owner: ArtefactOwned,
+  refresh?: boolean,
+) =>
   supported
-    ? over(door, door.desktop.artefacts({ runId, refresh }))
+    ? over(door, door.desktop.artefacts({ ...owner, refresh }))
     : Effect.fail(
         new ActionFailed({
           reason:
@@ -2159,7 +2169,7 @@ export const runOwnerOn = (
 ) => runOwner(searchSources(doors, known), named).pipe(Effect.mapError(failedAction));
 export const artefactReadOn = (
   door: Reached,
-  runId: string,
+  owner: ArtefactOwned,
   id: string,
   revision: number,
   offset: number,
@@ -2169,12 +2179,12 @@ export const artefactReadOn = (
     withArtefacts(
       door.desktop.capabilities(),
       door.desktop.board(),
-      door.desktop.artefactRead({ runId, id, revision, offset }),
+      door.desktop.artefactRead({ ...owner, id, revision, offset }),
     ),
   );
 export const artefactRegisterOn = (
   door: Reached,
-  asked: RegisterArtefact & { readonly runId: string; readonly request: string },
+  asked: RegisterArtefact & ArtefactOwned & { readonly request: string },
 ) =>
   over(
     door,
@@ -2203,7 +2213,7 @@ export const artefactImportOn = (door: Reached, runId: string, path: string, req
       );
 export const artefactSeenOn = (
   door: Reached,
-  runId: string,
+  owner: ArtefactOwned,
   id: string,
   revision: number | null,
   request: string,
@@ -2213,7 +2223,7 @@ export const artefactSeenOn = (
     withArtefacts(
       door.desktop.capabilities(),
       door.desktop.board(),
-      door.desktop.artefactSeen({ runId, id, revision, request }),
+      door.desktop.artefactSeen({ ...owner, id, revision, request }),
     ),
     request,
   );

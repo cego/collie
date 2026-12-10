@@ -22,7 +22,13 @@ import * as Reactivity from "effect/reactivity/Reactivity";
 import * as Arr from "effect/Array";
 import * as Str from "effect/String";
 import * as SecureRandom from "effect/crypto/SecureRandom";
-import { Artefact, RegisterArtefact, SLOTS_PER_MS } from "./artefact-model";
+import {
+  Artefact,
+  RegisterArtefact,
+  SLOTS_PER_MS,
+  isProjectOwner,
+  ownerOf,
+} from "./artefact-model";
 import type { ArtefactMatches, ArtefactSearch } from "./artefact-model";
 import { ATTACHMENT_BYTES, mediaTypeOf, sha256Hex } from "./attachments";
 import { HostRefused, PART_BYTES, RequestConflict } from "./board-model";
@@ -37,7 +43,13 @@ import { narrativeReports } from "./narrative-reports";
 const json = Schema.fromJsonString(Artefact);
 const decodeOne = Schema.decodeEffect(json);
 const encodeOne = Schema.encodeEffect(json);
-const decode = (data: string) => decodeOne(data).pipe(Effect.orDie);
+const decode = (data: string) =>
+  decodeOne(data).pipe(
+    Effect.map((item) =>
+      item.owner === undefined && item.run !== undefined ? { ...item, owner: item.run } : item,
+    ),
+    Effect.orDie,
+  );
 const encode = (item: Artefact) => encodeOne(item).pipe(Effect.orDie);
 const refused = (reason: string) => new HostRefused({ reason });
 type CopyFailure = HostRefused | PlatformError | Cause.TimeoutError;
@@ -53,7 +65,13 @@ const availabilityOf = (error: CopyFailure) =>
         : "refresh-failed";
 const ASKED = Schema.fromJsonString(RegisterArtefact);
 const JSON_TEXT = Schema.fromJsonString(Schema.Json);
-const blob = (run: RunFacts, digest: string) => `${run.dir}/.artefacts/${digest}`;
+export type Owner = Pick<RunFacts, "id" | "dir">;
+export const projectOwner: (stateDir: string, project: string) => Owner = (stateDir, project) => ({
+  id: project,
+  dir: `${stateDir}/projects/${project}`,
+});
+export const blob = (owner: Pick<Owner, "dir">, digest: string) =>
+  `${owner.dir}/.artefacts/${digest}`;
 type DiscoveryListings = Map<string, ReadonlyArray<string>>;
 // WARNING: the one watch a host may hold; COLLIE_HOST_REFUSES lets only it through.
 export const WatchesCollections = Context.Reference<boolean>("collie/WatchesCollections", {
@@ -175,11 +193,7 @@ const located = (url: string | undefined) => {
 const jsonText = (value: Schema.Json | undefined) =>
   value === undefined ? "" : Option.getOrElse(Schema.encodeOption(JSON_TEXT)(value), () => "");
 
-const retain = Effect.fn("Artefacts.retain")(function* (
-  run: RunFacts,
-  source: string,
-  root: string,
-) {
+const retain = Effect.fn("Artefacts.retain")(function* (run: Owner, source: string, root: string) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const random = yield* SecureRandom.SecureRandom;
@@ -235,7 +249,7 @@ const retain = Effect.fn("Artefacts.retain")(function* (
   };
 });
 
-const copied = Effect.fn("Artefacts.copied")(function* (run: RunFacts, source: string) {
+const copied = Effect.fn("Artefacts.copied")(function* (run: Owner, source: string) {
   const path = yield* Path.Path;
   return yield* retain(run, source, path.dirname(source)).pipe(
     Effect.retry({
@@ -322,10 +336,11 @@ const make = Effect.gen(function* () {
     });
   const put = (item: Artefact) =>
     Effect.gen(function* () {
-      bumpList(item.run);
+      const owner = ownerOf(item);
+      bumpList(owner);
       const data = yield* encode(item);
-      yield* sql`UPDATE collie_artefacts SET data = ${data} WHERE run = ${item.run} AND id = ${item.id}`;
-      bumpList(item.run);
+      yield* sql`UPDATE collie_artefacts SET data = ${data} WHERE run = ${owner} AND id = ${item.id}`;
+      bumpList(owner);
     }).pipe(Effect.tap(() => remember(item)));
   const notify = (run: string) =>
     Effect.sync(() => {
@@ -337,23 +352,24 @@ const make = Effect.gen(function* () {
     Arr.filter(items, (item) => item.tracking === "local" || item.provider !== undefined);
   const remember = (item: Artefact) =>
     Effect.sync(() => {
-      const items = tracked.get(item.run);
+      const items = tracked.get(ownerOf(item));
       if (items !== undefined) {
-        tracked.set(item.run, [
+        tracked.set(ownerOf(item), [
           ...Arr.filter(items, (one) => one.id !== item.id),
           ...trackedOf([item]),
         ]);
       }
     });
-  const save = (item: Artefact) =>
-    Effect.sync(() => bumpList(item.run)).pipe(
+  const save = (item: Artefact) => {
+    const owner = ownerOf(item);
+    return Effect.sync(() => bumpList(owner)).pipe(
       Effect.andThen(
         sql.withTransaction(
           Effect.gen(function* () {
             const data = yield* encode(item);
-            yield* sql`INSERT INTO collie_artefacts (run, id, origin, data) VALUES (${item.run}, ${item.id}, ${item.ref}, ${data}) ON CONFLICT(run, id) DO UPDATE SET origin = excluded.origin, data = excluded.data`;
+            yield* sql`INSERT INTO collie_artefacts (run, id, origin, data) VALUES (${owner}, ${item.id}, ${item.ref}, ${data}) ON CONFLICT(run, id) DO UPDATE SET origin = excluded.origin, data = excluded.data`;
             if (item.digest !== "") {
-              yield* sql`INSERT OR IGNORE INTO collie_artefact_revisions (run, id, revision, digest, size) VALUES (${item.run}, ${item.id}, ${item.revision}, ${item.digest}, ${item.size})`;
+              yield* sql`INSERT OR IGNORE INTO collie_artefact_revisions (run, id, revision, digest, size) VALUES (${owner}, ${item.id}, ${item.revision}, ${item.digest}, ${item.size})`;
             }
           }),
         ),
@@ -361,10 +377,11 @@ const make = Effect.gen(function* () {
       Effect.orDie,
       Effect.tap(() =>
         Effect.sync(() => {
-          bumpList(item.run);
+          bumpList(owner);
         }).pipe(Effect.andThen(remember(item))),
       ),
     );
+  };
   // WARNING: an external entry whose export fails leaves its hosted source's state alone.
   const failed = (prior: Artefact, error: CopyFailure) =>
     Effect.gen(function* () {
@@ -379,7 +396,7 @@ const make = Effect.gen(function* () {
         (prior.export?.availability ?? prior.sourceAvailability) !== availability ||
         prior.reason !== reason
       ) {
-        yield* notify(prior.run);
+        yield* notify(ownerOf(prior));
       }
       return item;
     });
@@ -447,7 +464,7 @@ const make = Effect.gen(function* () {
       };
       yield* put(item).pipe(Effect.orDie);
       if (item.sourceAvailability !== prior.sourceAvailability) {
-        yield* notify(prior.run);
+        yield* notify(ownerOf(prior));
       }
       return item;
     }
@@ -477,14 +494,14 @@ const make = Effect.gen(function* () {
     };
     yield* save(item);
     if (changed || prior.sourceAvailability !== "available") {
-      yield* notify(prior.run);
+      yield* notify(ownerOf(prior));
     }
     return item;
   });
   const refreshRegistered = (run: RunFacts, prior: Artefact) =>
     refreshCopy(run, prior).pipe(Effect.flatMap(observe));
   const register = Effect.fn("Artefacts.register")(function* (
-    run: RunFacts,
+    run: Owner,
     installation: string,
     input: RegisterArtefact,
     request: string,
@@ -592,16 +609,19 @@ const make = Effect.gen(function* () {
       jsonText(prior.metadata) === jsonText(metadata);
     const revision = prior === undefined ? 1 : prior.revision + (unchanged ? 0 : 1);
     const description = input.description ?? prior?.description;
-    const tracking =
-      input.snapshot === undefined
+    const project = isProjectOwner(run.id);
+    // WARNING: nothing follows a Project's sources; a new revision is registered on purpose.
+    const tracking = project
+      ? "snapshot"
+      : input.snapshot === undefined
         ? (prior?.tracking ?? "local")
         : input.snapshot
           ? "snapshot"
           : "local";
-    const common = {
+    const shared = {
       installation,
       id: prior?.id ?? (yield* (yield* SecureRandom.SecureRandom).uuidV4()),
-      run: run.id,
+      owner: run.id,
       ref,
       role: input.role ?? prior?.role ?? "deliverable",
       revision,
@@ -612,6 +632,7 @@ const make = Effect.gen(function* () {
       reason: input.path === undefined ? (prior?.reason ?? null) : null,
       registeredBy: prior?.registeredBy ?? actor,
     };
+    const common = project ? shared : { ...shared, run: run.id };
     const described: Fields<"description" | "metadata"> = {};
     if (description !== undefined) {
       described.description = description;
@@ -885,6 +906,7 @@ const make = Effect.gen(function* () {
               ...prior,
               id: prior?.id ?? (yield* random.uuidV4()),
               run: run.id,
+              owner: run.id,
               kind: prior?.kind ?? "file",
               role: prior?.role ?? role,
               title: prior?.title ?? name,
@@ -1190,7 +1212,7 @@ const make = Effect.gen(function* () {
     const query = asked.query === undefined ? "" : Str.trim(asked.query);
     const facet = (letter: string, value: string) =>
       `facets : ${letter}${Buffer.from(value).toString("hex")}`;
-    const match = Arr.join(
+    const matched = Arr.join(
       [
         "facets : all",
         ...(query === ""
@@ -1199,12 +1221,18 @@ const make = Effect.gen(function* () {
               `{title description url source export_source} : "${Str.replaceAll('"', '""')(query)}" *`,
             ]),
         ...(asked.run === undefined ? [] : [facet("r", asked.run)]),
+        ...(asked.project === undefined ? [] : [facet("r", asked.project)]),
         ...(asked.kind === undefined ? [] : [facet("k", asked.kind)]),
         ...(asked.role === undefined ? [] : [facet("o", asked.role)]),
         ...(asked.unseen === true ? ["facets : unseen"] : []),
       ],
       " AND ",
     );
+    // WARNING: an older Desktop decodes run on every item, so a Project's own are sent only when asked for.
+    const match =
+      asked.project !== undefined || asked.projects === true
+        ? matched
+        : `(${matched}) NOT facets : r${Buffer.from("project-").toString("hex")}*`;
     const after = asked.after;
     const detected = after === undefined ? 0 : epochMs(after.detectedAt) || 0;
     const ms = sql`collie_artefact_words.rowid / ${SLOTS_PER_MS}`;
@@ -1233,28 +1261,29 @@ const make = Effect.gen(function* () {
             Effect.orDie,
           ))[0]!.held;
     const now = yield* Clock.currentTimeMillis;
-    return {
-      items: yield* Effect.forEach(Arr.take(rows, limit), (row) =>
-        decode(row.data).pipe(
-          Effect.map((item) =>
-            item.tracking === "local"
-              ? {
-                  ...item,
-                  ...refreshing.status(
-                    { key: `${item.run}:${item.id}`, observed: epochMs(item.observedAt) },
-                    now,
-                  ),
-                }
-              : item,
-          ),
+    const found = yield* Effect.forEach(Arr.take(rows, limit), (row) =>
+      decode(row.data).pipe(
+        Effect.map((item) =>
+          item.tracking === "local"
+            ? {
+                ...item,
+                ...refreshing.status(
+                  { key: `${ownerOf(item)}:${item.id}`, observed: epochMs(item.observedAt) },
+                  now,
+                ),
+              }
+            : item,
         ),
       ),
+    );
+    return {
+      items: Arr.filter(found, (item) => item.removed === undefined),
       more: rows.length > limit,
       coverage: { runs: held, indexed: held },
     } satisfies ArtefactMatches;
   });
   const read = Effect.fn("Artefacts.read")(function* (
-    run: RunFacts,
+    run: Owner,
     id: string,
     revision: number,
     offset: number,
@@ -1354,8 +1383,24 @@ const make = Effect.gen(function* () {
     }
     return answer;
   });
+  const mark = Effect.fn("Artefacts.mark")(function* (
+    owner: string,
+    id: string,
+    removed: Artefact["removed"],
+  ) {
+    const item = yield* getOne(owner, id);
+    if (item === undefined) {
+      return yield* refused(`No artefact ${id} in ${owner}`);
+    }
+    const { removed: _, ...kept } = item;
+    const next: Artefact = removed === undefined ? kept : { ...kept, removed };
+    yield* put(next).pipe(Effect.orDie);
+    yield* notify(owner);
+    return next;
+  });
   return {
     reports: narratives.reports,
+    mark: (...args: Parameters<typeof mark>) => reconciling(args[0]).withPermit(mark(...args)),
     prepareReports: (run: RunFacts) => reconciling(run.id).withPermit(narratives.reconcile(run, 8)),
     list,
     cached,

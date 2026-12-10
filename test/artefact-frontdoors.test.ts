@@ -167,7 +167,7 @@ test("CLI, tools, terminal board and Desktop use one catalogue and the inspected
           machine: { installation: "local", profile: "local", name: "Local" },
           desktop,
         };
-        const first = yield* artefactsOn(door, true, runId, true);
+        const first = yield* artefactsOn(door, true, { runId }, true);
         const item = first.items[0]!;
         expect(item.ref).toBe("handoff:note.md");
         const listed = yield* collie(world, ["run", "artefacts", runId]);
@@ -190,17 +190,17 @@ test("CLI, tools, terminal board and Desktop use one catalogue and the inspected
         expect(tool.text).toContain(item.id);
         expect(tool.text).toContain('"seen":null');
         yield* fs.writeFileString(`${dir}/note.md`, "# Second\n");
-        yield* artefactsOn(door, true, runId, true);
-        const old = yield* artefactReadOn(door, runId, item.id, 1, 0);
+        yield* artefactsOn(door, true, { runId }, true);
+        const old = yield* artefactReadOn(door, { runId }, item.id, 1, 0);
         expect(Buffer.from(old.content, "base64").toString()).toBe("# First\n");
-        const seen = yield* artefactSeenOn(door, runId, item.id, 1, "desktop-old");
+        const seen = yield* artefactSeenOn(door, { runId }, item.id, 1, "desktop-old");
         expect(seen).toMatchObject({ revision: 2, seen: { revision: 1 } });
         const data = yield* Schema.encodeEffect(Schema.fromJsonString(Schema.Json))({
           actions: [{ kind: "artefact_seen", run: runId, id: item.id, revision: 2 }],
         });
         const marked = yield* collie(world, ["tools", "call", "collie_do", "--input", data]);
         expect(marked.envelope.ok).toBe(true);
-        expect((yield* artefactsOn(door, true, runId)).items[0]!.seen?.revision).toBe(2);
+        expect((yield* artefactsOn(door, true, { runId })).items[0]!.seen?.revision).toBe(2);
         const clear = yield* collie(world, [
           "run",
           "artefact",
@@ -211,7 +211,7 @@ test("CLI, tools, terminal board and Desktop use one catalogue and the inspected
           "cli-clear",
         ]);
         expect(clear.envelope.ok).toBe(true);
-        expect((yield* artefactsOn(door, true, runId)).items[0]!.seen).toBeNull();
+        expect((yield* artefactsOn(door, true, { runId })).items[0]!.seen).toBeNull();
       }),
     ["plain.workflow.ts"],
   ));

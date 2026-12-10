@@ -674,8 +674,11 @@ A Run in a Project is briefed with the Project's
 [description](cli.md#projects), the human's own context, as it stood when the Run was admitted,
 with who wrote it and when; it is context, not an instruction. When another Machine keeps
 the Project, the briefing names that Machine and has the Run read it there with
-`collie_project` instead. A Project's chat reads the description whole on its first turn and
-whenever its revision changes, and otherwise only its revision line.
+`collie_project` instead. The briefing also lists the Project's [artefacts](cli.md#projects):
+a link by its title, kind, revision and URL, and a file by the `collie_artefacts` call that
+reads it and the path its retained copy is kept at; one removed is left out. A Project's chat
+reads the description and its artefacts' titles and kinds whole on its first turn and
+whenever either changes, and otherwise only the description's revision line.
 Each Run keeps the revision and the briefing it was admitted with, so an amendment never
 rewrites what a Run was asked to do; a Run still working is told of the amendment at its
 next decision. **Activity** sits at the bottom of the record: comments, decisions,

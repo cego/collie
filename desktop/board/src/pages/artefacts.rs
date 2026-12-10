@@ -162,7 +162,7 @@ impl App {
         self.board.opened = None;
         self.open_record(
             found.installation,
-            found.item.run,
+            found.item.run.unwrap_or_default(),
             found.machine,
             Some("artefacts"),
         );
@@ -193,7 +193,8 @@ impl App {
             "artefactSeen",
             ArtefactSeenPayload {
                 installation: found.installation.clone(),
-                run_id: found.item.run.clone(),
+                run_id: Some(found.item.run.clone()),
+                project: None,
                 id: found.item.id.clone(),
                 revision: seen.then_some(found.item.revision),
                 request: request_id(),
@@ -274,7 +275,7 @@ fn result(k: &Kit, index: usize, one: &Found, machines: &[MachineSearched]) -> E
                 .font(k.ty.body_medium)
                 .color(k.c.text_strong),
         )
-        .child(muted(k, format!("{} · {}", one.found.machine, item.run)))
+        .child(muted(k, format!("{} · {}", one.found.machine, item.run.as_deref().unwrap_or_default())))
         .child(muted(
             k,
             format!("{} · {} · {}", item.kind, item.role, status_of(item)),
@@ -300,7 +301,7 @@ fn result(k: &Kit, index: usize, one: &Found, machines: &[MachineSearched]) -> E
     row()
         .key(format!(
             "found-{}-{}-{}",
-            one.found.installation, item.run, item.id
+            one.found.installation, item.run.as_deref().unwrap_or_default(), item.id
         ))
         .w_full()
         .gap(8.0)
@@ -437,7 +438,7 @@ pub fn view(app: &App, k: &Kit, _layer: &mut Vec<El>) -> El {
     let runs: Vec<(String, String)> = state
         .found
         .iter()
-        .map(|one| (one.found.installation.clone(), one.found.item.run.clone()))
+        .map(|one| (one.found.installation.clone(), one.found.item.run.clone().unwrap_or_default()))
         .collect();
     if let Some(related) = super::common::related_tasks(app, k, &[], &runs) {
         children.push(related);

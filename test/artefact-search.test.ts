@@ -22,7 +22,7 @@ import { epochMs } from "../src/time";
 import { Store, migrate, migrations } from "../src/store";
 import { StoreWrites } from "../src/store-writes";
 import { Artefacts, artefactsLayer } from "../src/artefacts";
-import { SLOTS_PER_MS } from "../src/artefact-model";
+import { SLOTS_PER_MS, ownerOf } from "../src/artefact-model";
 import { hostDatabase } from "../src/records";
 import * as SqliteMigrator from "@effect/sql-sqlite-bun/SqliteMigrator";
 import * as Migrator from "effect/sql/Migrator";
@@ -233,7 +233,7 @@ test("search filters by name, description, URL, path, Run, kind, role and unseen
           break;
         }
         const last = page.items.at(-1)!;
-        after = { detectedAt: last.detectedAt, run: last.run, id: last.id };
+        after = { detectedAt: last.detectedAt, run: ownerOf(last), id: last.id };
       }
       expect(paged).toEqual(Arr.map(whole.items, (item) => item.id));
       expect(new Set(paged).size).toBe(14);
@@ -277,7 +277,7 @@ const hostOf = (
         [...items].sort(
           (a, b) =>
             Str.localeCompare(a.detectedAt)(b.detectedAt) ||
-            Str.localeCompare(b.run)(a.run) ||
+            Str.localeCompare(ownerOf(b))(ownerOf(a)) ||
             Str.localeCompare(b.id)(a.id),
         ),
         (item) =>
@@ -285,7 +285,7 @@ const hostOf = (
           (query.after === undefined ||
             item.detectedAt < query.after.detectedAt ||
             (item.detectedAt === query.after.detectedAt &&
-              (item.run > query.after.run ||
+              (ownerOf(item) > query.after.run ||
                 (item.run === query.after.run && item.id > query.after.id)))),
       );
       const limit = query.limit ?? 50;
@@ -554,7 +554,7 @@ test("a Task's earlier Run off the board, its active Run and a Run with no Task 
         );
         expect(
           Arr.sort(
-            Arr.map(searched.items, (item) => [item.run, item.title]),
+            Arr.map(searched.items, (item) => [ownerOf(item), item.title]),
             byRow,
           ),
         ).toEqual(
@@ -826,7 +826,7 @@ test("a page after an artefact refreshed or removed since still pages every matc
       }
       const after = (item: ArtefactMatches["items"][number]) => ({
         detectedAt: item.detectedAt,
-        run: item.run,
+        run: ownerOf(item),
         id: item.id,
       });
       const titles = (page: ArtefactMatches) => Arr.map(page.items, (one) => one.title);
@@ -869,7 +869,7 @@ test("a caller from before the index pages ties by Run and id, once each; a curr
       const runs = (page: ArtefactMatches) => Arr.map(page.items, (one) => one.run);
       const cursor = (page: ArtefactMatches) => {
         const last = page.items.at(-1)!;
-        return { detectedAt: last.detectedAt, run: last.run, id: last.id };
+        return { detectedAt: last.detectedAt, run: ownerOf(last), id: last.id };
       };
 
       const old = yield* catalogue.search({ limit: 2 });
@@ -913,7 +913,7 @@ test("a legacy-order continuation page bounds every words scan at its cursor's m
       const first = ordered[0]!;
       const after = {
         detectedAt: first.detectedAt,
-        run: first.run,
+        run: ownerOf(first),
         id: first.id,
       };
       const statements: Array<readonly [string, ReadonlyArray<unknown>]> = [];

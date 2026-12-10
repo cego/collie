@@ -2,7 +2,7 @@
 import { Cause, Data, Effect, Option, Schema } from "effect";
 import * as Arr from "effect/Array";
 import * as Str from "effect/String";
-import { Artefact, ArtefactKey } from "./artefact-model";
+import { Artefact, ArtefactKey, ownerOf } from "./artefact-model";
 import type { ArtefactMatches, ArtefactSearch } from "./artefact-model";
 import { HostRefused } from "./board-model";
 
@@ -286,7 +286,7 @@ export const searchFlock = Effect.fn("ArtefactSearch.flock")(function* <R>(
     } else if (last !== undefined) {
       cursor[installation] = {
         detectedAt: last.item.detectedAt,
-        run: last.item.run,
+        run: ownerOf(last.item),
         id: last.item.id,
       };
     }
