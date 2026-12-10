@@ -35,7 +35,12 @@ import type { RecordTopic } from "./store-writes";
 import { SLOTS_PER_MS } from "./artefact-model";
 import { HOLD, STOP } from "./controls";
 import { asJsonText, canonical } from "./canonical";
-import { PUSHES_MIGRATION, RUN_RECORDS_MIGRATION } from "./run-records";
+import {
+  PROJECTIONS_MIGRATION,
+  projectPushesAndDispositions,
+  PUSHES_MIGRATION,
+  RUN_RECORDS_MIGRATION,
+} from "./run-records";
 import { ARCHIVE, archiveMigration, reviveCards, reviveCardsOf, touchCardsOf } from "./archive";
 import { importMrStates } from "./merge-requests";
 import { mrId, mrsNamedIn, RequestConflict, RunReport } from "./board-model";
@@ -1678,6 +1683,7 @@ export const migrations = (imports: {
     }
   }),
   [PUSHES_MIGRATION]: Effect.void,
+  [PROJECTIONS_MIGRATION]: projectPushesAndDispositions,
 });
 
 export const migrate = (stateDir: string | undefined) =>
@@ -2440,6 +2446,10 @@ function makeStore(stateDir: string | undefined) {
                 );
                 yield* sql`DELETE FROM collie_run_step_state WHERE run = ${run}`.pipe(Effect.orDie);
                 yield* sql`DELETE FROM collie_run_card_latest WHERE run = ${run}`.pipe(
+                  Effect.orDie,
+                );
+                yield* sql`DELETE FROM collie_run_pushes WHERE run = ${run}`.pipe(Effect.orDie);
+                yield* sql`DELETE FROM collie_run_disposition_latest WHERE run = ${run}`.pipe(
                   Effect.orDie,
                 );
                 yield* sql`DELETE FROM collie_run_recovery_state WHERE run = ${run}`.pipe(

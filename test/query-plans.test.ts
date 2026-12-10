@@ -49,7 +49,9 @@ const assertIndexed = (
       const ok = Arr.some(
         allowedScans,
         (table) =>
-          Str.startsWith(`SCAN ${table}`)(detail) || Str.startsWith(`SCAN CONSTANT`)(detail),
+          Str.startsWith(`SCAN ${table}`)(detail) ||
+          Str.startsWith(`SCAN CONSTANT`)(detail) ||
+          /^SCAN \d+ CONSTANT ROWS$/.test(detail),
       );
       if (!ok) {
         throw new Error(`${name} performed an unindexed table scan:\n${joined}`);
@@ -247,6 +249,38 @@ test("hot host queries use indexes without unindexed scans or TEMP B-TREE sorts"
           allowTempOrder: true,
           requireSubstrings: ["collie_run_lines_kind"],
         });
+
+        const lastOfBatchPlan = yield* explain(
+          sql,
+          `WITH asked(run) AS (VALUES (?), (?))
+           SELECT run, line FROM (
+             SELECT run, (
+               SELECT line FROM collie_run_lines
+               WHERE run = asked.run AND journal = ? ORDER BY seq DESC LIMIT 1
+             ) AS line FROM asked
+           ) WHERE line IS NOT NULL`,
+          ["run-1", "run-2", "steps.jsonl"],
+        );
+        assertIndexed("RunRecords.lastOf(null) batched", lastOfBatchPlan, {
+          allowScanTables: ["asked"],
+        });
+
+        const pushesOfPlan = yield* explain(
+          sql,
+          `SELECT run, at, branch, head, mr, url, opened FROM collie_run_pushes AS p
+           WHERE run IN (?, ?)
+             AND (mr IS NOT NULL OR seq = (SELECT max(seq) FROM collie_run_pushes WHERE run = p.run))
+           ORDER BY run, seq`,
+          ["run-1", "run-2"],
+        );
+        assertIndexed("Pushes.pushesOf", pushesOfPlan);
+
+        const dispositionsPlan = yield* explain(
+          sql,
+          `SELECT run, line FROM collie_run_disposition_latest WHERE run IN (?, ?)`,
+          ["run-1", "run-2"],
+        );
+        assertIndexed("Disposition.latestOf", dispositionsPlan);
 
         const controlsInPlan = yield* explain(
           sql,

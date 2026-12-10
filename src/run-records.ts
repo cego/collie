@@ -11,7 +11,7 @@ import type { RecordTopic } from "./store-writes";
 import { touchCardsOf } from "./archive";
 import { decodeBlob, decodeOptionalBlob, encodeBlob } from "./blob-codec";
 import type { BlobValue } from "./blob-codec";
-import { mrId, mrsNamedIn } from "./board-model";
+import { Disposition, mrId, mrsNamedIn } from "./board-model";
 import { nowIso } from "./time";
 import {
   entryKeyOf,
@@ -27,6 +27,8 @@ export const RUN_RECORDS_MIGRATION = `${RUN_RECORDS_MIGRATION_ID}_run_records`;
 export const PUSHES_MIGRATION_ID = 52;
 export const PUSHES_MIGRATION = `${PUSHES_MIGRATION_ID}_push_journal`;
 export const PUSHES_JOURNAL = "pushes.jsonl";
+export const DISPOSITION_JOURNAL = "steering/disposition.jsonl";
+export const PROJECTIONS_MIGRATION = "53_push_and_disposition_projections";
 export const MERGE_REQUEST = "merge-request";
 const RUN_MOVED = "collie/run-moved";
 const CONTROL_MOVED = "collie/run-control-moved";
@@ -149,10 +151,85 @@ const CardProjectionJson = Schema.fromJsonString(
 );
 const decodeCardProj = Schema.decodeOption(CardProjectionJson);
 
-const PushProjectionJson = Schema.fromJsonString(
-  Schema.Struct({ mr: Schema.NullOr(Schema.String) }),
-);
-const decodePushProj = Schema.decodeOption(PushProjectionJson);
+export const Push = Schema.Struct({
+  at: Schema.String,
+  branch: Schema.String,
+  head: Schema.String,
+  mr: Schema.NullOr(Schema.String),
+  url: Schema.NullOr(Schema.String),
+  opened: Schema.Boolean,
+});
+export type Push = typeof Push.Type;
+const decodePushProj = Schema.decodeOption(Schema.fromJsonString(Push));
+const decodeDispositionProj = Schema.decodeOption(Schema.fromJsonString(Disposition));
+
+// WARNING: a push is a `push` row in collie_run_mrs and a row of collie_run_pushes; the journal keeps only its text.
+const projectPush = (sql: SqlClient.SqlClient, run: string, seq: number, push: Push) =>
+  Effect.gen(function* () {
+    yield* sql`
+      INSERT OR REPLACE INTO collie_run_pushes (run, seq, at, branch, head, mr, url, opened)
+      VALUES (${run}, ${seq}, ${push.at}, ${push.branch}, ${push.head}, ${push.mr}, ${push.url}, ${push.opened ? 1 : 0})
+    `;
+    if (push.mr !== null) {
+      yield* sql`
+        INSERT OR IGNORE INTO collie_run_mrs (mr, run, source) VALUES (${push.mr}, ${run}, 'push')
+      `;
+    }
+  });
+
+const projectDisposition = (sql: SqlClient.SqlClient, run: string, seq: number, line: string) =>
+  sql`
+    INSERT INTO collie_run_disposition_latest (run, seq, line) VALUES (${run}, ${seq}, ${line})
+    ON CONFLICT (run) DO UPDATE SET seq = excluded.seq, line = excluded.line
+    WHERE excluded.seq >= collie_run_disposition_latest.seq
+  `;
+
+// WARNING: only lines that decode are projected, so each projection keeps a Run's last valid record.
+export const projectPushesAndDispositions = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  yield* sql`
+    CREATE TABLE IF NOT EXISTS collie_run_pushes (
+      run TEXT NOT NULL,
+      seq INTEGER NOT NULL,
+      at TEXT NOT NULL,
+      branch TEXT NOT NULL,
+      head TEXT NOT NULL,
+      mr TEXT,
+      url TEXT,
+      opened INTEGER NOT NULL,
+      PRIMARY KEY (run, seq)
+    )
+  `;
+  yield* sql`
+    CREATE TABLE IF NOT EXISTS collie_run_disposition_latest (
+      run TEXT PRIMARY KEY,
+      seq INTEGER NOT NULL,
+      line TEXT NOT NULL
+    )
+  `;
+  yield* sql`DELETE FROM collie_run_pushes`;
+  yield* sql`DELETE FROM collie_run_disposition_latest`;
+  const rows = yield* sql<{
+    readonly run: string;
+    readonly journal: string;
+    readonly seq: number;
+    readonly line: string;
+  }>`
+    SELECT run, journal, seq, line FROM collie_run_lines
+    WHERE journal IN (${PUSHES_JOURNAL}, ${DISPOSITION_JOURNAL})
+    ORDER BY run, journal, seq
+  `;
+  for (const row of rows) {
+    if (row.journal === PUSHES_JOURNAL) {
+      const push = Option.getOrUndefined(decodePushProj(row.line));
+      if (push !== undefined) {
+        yield* projectPush(sql, row.run, row.seq, push);
+      }
+    } else if (Option.isSome(decodeDispositionProj(row.line))) {
+      yield* projectDisposition(sql, row.run, row.seq, row.line);
+    }
+  }
+});
 
 const MetricProjectionJson = Schema.fromJsonString(
   Schema.Struct({
@@ -1020,13 +1097,13 @@ export const runRecordsLayer = Layer.effect(RunRecords)(
                     `;
                   }
                 } else if (journal === PUSHES_JOURNAL) {
-                  // WARNING: a push is a `push` row in collie_run_mrs; the journal keeps only its history.
-                  const mr = Option.getOrUndefined(decodePushProj(raw))?.mr ?? null;
-                  if (mr !== null) {
-                    // oxlint-disable-next-line collie/no-n-plus-one-query -- Executed inside append()'s sql.withTransaction.
-                    yield* sql`
-                      INSERT OR IGNORE INTO collie_run_mrs (mr, run, source) VALUES (${mr}, ${run}, 'push')
-                    `;
+                  const push = Option.getOrUndefined(decodePushProj(raw));
+                  if (push !== undefined) {
+                    yield* projectPush(sql, run, nextSeq, push);
+                  }
+                } else if (journal === DISPOSITION_JOURNAL) {
+                  if (Option.isSome(decodeDispositionProj(raw))) {
+                    yield* projectDisposition(sql, run, nextSeq, raw);
                   }
                 } else if (
                   journal === METRICS_JOURNAL &&

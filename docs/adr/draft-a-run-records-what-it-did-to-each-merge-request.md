@@ -49,8 +49,11 @@ push, not an open**: its line says it did not open the merge request, whatever t
 
 A line that names a merge request also records the Run on it as a `push` row in
 `collie_run_mrs`, the host's one index of Runs and merge requests, in the same transaction
-as the line. Which Runs pushed to which merge request is read from that index; the journal
-holds only each push's history: its head, its time and whether it opened the merge request.
+as the line. Which Runs pushed to which merge request is read from that index. Each line
+that decodes is also a row of `collie_run_pushes` (its head, its time, its merge request
+and whether it opened it), and a Task's pushes are read from those rows in one query, never
+by replaying journals; a line that does not decode is kept in the journal but not projected,
+so it never hides an earlier push.
 
 **D2. What a Run did to a merge request is read, not stored.** For each merge request a
 Run's records name, it is one of:
@@ -104,6 +107,9 @@ from".** `TaskRunView` gains:
 
 Both are read from the Disposition records of all of the Task's Runs, whatever page a Run
 is on, so a Run folded onto an older page still shows its successor and its predecessor.
+Each Run's latest line that decodes is kept in `collie_run_disposition_latest` as it is
+appended, and the Task's are read from there in one query: a line that does not decode
+leaves the earlier one standing.
 
 **D5. Take over is a follow-up that hands over the Run's own directory, followed by
 `superseded` naming the new Run.**
