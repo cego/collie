@@ -11807,7 +11807,7 @@ const makeRegistry: (
   const unnamedTarget = (value: Schema.Json | undefined) =>
     value === undefined || (isText(value) && Str.trim(value) === "");
 
-  // WARNING: a start naming no target takes the one of the Run it recovers, else its Task's.
+  // WARNING: a start naming no target takes the one of the Run it recovers, else its Task's; a default-branch one is not named, so admission never asks origin for the branch a Run lands on anyway.
   const inheritedTarget = Effect.fn("Engine.Registry.inheritedTarget")(function* (
     generation: Generation,
     options: Pick<StartOptions, "input" | "text" | "parent" | "task">,
@@ -11842,7 +11842,8 @@ const makeRegistry: (
         Effect.mapError((failure) => new HostRefused({ reason: failure.reason })),
       );
       if (target !== null) {
-        return { [field]: target };
+        const fallback = yield* defaultBase(runShell, cwd).pipe(Effect.provideContext(bun));
+        return target === fallback ? none : { [field]: target };
       }
     }
     const onto =
