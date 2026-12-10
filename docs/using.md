@@ -1228,7 +1228,7 @@ card names its Machine. An Unseen card is drawn above the collapsed Finished lis
 and an **Acknowledge** button; opening its record or pressing Acknowledge tells its Machine it
 was seen, which clears it on every Desktop and board.
 
-**Archived**, in the sidebar after Guidance, is where archived Tasks and Projects are kept;
+**Archived**, in the sidebar under the Projects, is where archived Tasks and Projects are kept;
 nothing there is deleted. **Archived Tasks** under the board's Finished list opens it on the
 Project shown. Its **Tasks** list each archived Task, newest first, with its Project, how it
 ended (Released, Merged, Superseded, Abandoned, Stopped or Finished; one archived before Endings
@@ -1249,7 +1249,7 @@ the top names the Done-days and links to the setting.
 
 ### Projects, Following and the archive
 
-The sidebar has **Board**, then the **Projects** one Machine made, then **Flock** (Machines,
+The sidebar has **Board**, then the **Projects** one Machine made and **Archived**, then **Flock** (Machines,
 Schedules, Usage) and **Playbook** (Workflows, Guidance, Proposals, Artefacts); Settings stays at the
 foot however long the list runs. In a window narrower than 1300 points the sidebar folds to
 a rail of icons that keeps each entry's name and count; the toolbar's sidebar button unfolds

@@ -300,6 +300,11 @@ impl App {
             .unwrap_or_else(|| self.nav.window.is_some_and(|w| w < RAIL_BELOW))
     }
 
+    /// The rail as a window `width` wide draws it, before a layout has reported that width.
+    pub fn rail_at(&self, width: f32) -> bool {
+        self.nav.rail.unwrap_or(width < RAIL_BELOW)
+    }
+
     pub fn toggle_rail(&mut self) {
         self.nav.rail = Some(!self.rail());
     }
@@ -653,8 +658,7 @@ fn nav_entry(app: &App, page: Page) -> Entry {
 
 /// Board, the Projects, the Flock's pages and the Playbook's, then the update and Settings at
 /// the foot; on the rail each row keeps its name and count for the keyboard and screen readers.
-fn sidebar(app: &App, k: &Kit, side: &Kit, layer: &mut Vec<El>) -> El {
-    let rail = app.rail();
+fn sidebar(app: &App, k: &Kit, side: &Kit, rail: bool, layer: &mut Vec<El>) -> El {
     let draw = |entry: Entry| {
         if rail {
             entry.rail(side)
@@ -689,6 +693,7 @@ fn sidebar(app: &App, k: &Kit, side: &Kit, layer: &mut Vec<El>) -> El {
             sidebar = sidebar.child(draw(project_entry(app, row, &needs)));
         }
     }
+    sidebar = sidebar.child(draw(nav_entry(app, Page::Archived)));
     for (key, title, pages) in [
         (
             "flock",
@@ -720,9 +725,9 @@ fn sidebar(app: &App, k: &Kit, side: &Kit, layer: &mut Vec<El>) -> El {
 }
 
 /// Folds the sidebar to its rail or unfolds it, whatever the window's width.
-fn rail_toggle(app: &App, k: &Kit) -> El {
+fn rail_toggle(rail: bool, k: &Kit) -> El {
     IconButton::new(&icons::SIDEBAR)
-        .label(if app.rail() {
+        .label(if rail {
             "Show the sidebar"
         } else {
             "Fold the sidebar"
@@ -767,14 +772,15 @@ pub fn view(app: &App, cx: &mut Cx<App>) -> El {
     let k = collie_desktop_theme::kit(cx.system_dark());
     let side = collie_desktop_theme::sidebar(cx.system_dark());
     let mut layer = Vec::new();
-    let sidebar = sidebar(app, k, side, &mut layer);
+    let rail = app.rail_at(cx.window_size().0);
+    let sidebar = sidebar(app, k, side, rail, &mut layer);
     if let Some(tab) = &app.terminal {
         tab.set_scale(cx.env().scale);
     }
     let main = page_pane(app, k, &mut layer, cx);
     let split = SplitView::new(main)
         .sidebar(
-            if app.rail() {
+            if rail {
                 &app.nav.rail_pane
             } else {
                 &app.nav.sidebar
@@ -796,7 +802,7 @@ pub fn view(app: &App, cx: &mut Cx<App>) -> El {
         )
         .toolbar({
             let mut toolbar = Toolbar::new()
-                .leading(rail_toggle(app, k))
+                .leading(rail_toggle(rail, k))
                 .leading(titlebar::breadcrumb(app, k))
                 .trailing(titlebar::switcher_button(k));
             if let Some(update) = crate::updates::toolbar(app, k) {

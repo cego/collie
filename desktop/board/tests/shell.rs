@@ -717,6 +717,7 @@ fn the_sidebar_groups_its_pages_under_flock_and_playbook() {
         [
             "Board",
             "Projects:",
+            "Archived",
             "Flock:",
             "Machines",
             "Schedules",
