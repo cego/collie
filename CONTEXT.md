@@ -319,12 +319,17 @@ is required. Questions about a Herd are Native chat's, and about the whole Flock
 
 **Review comment** — A human's words about a quoted span of a Run's plan, or a line
 range of one file in its diff, written where Desktop's record shows it. A draft held by
-Desktop until it is sent, never a Collie record. Sent together, a Task's private comments
-are one **Delivery**, word for word, to one live agent of the Run they are sent from: not a
-Steer, because no model reads them first (ADR-0051). On a merge request's lines, the human
+Desktop until it is sent, never a Collie record. Sent together to one live agent of the Run they are sent from, a Task's private comments
+are one **Delivery**, word for word: not a Steer, because no model reads them first
+(ADR-0051). On a merge request's lines, the human
 can post one as a forge thread instead, or post one on the Task's Activity
-(ADR-draft-a-review-comment-goes-where-the-human-sends-it). Not a finding, which is an
-agent's.
+(ADR-draft-a-review-comment-goes-where-the-human-sends-it). A draft comments, suggests a
+replacement, or marks the quoted text for deletion. Diff comments go to the Run's live
+builder by default; with no live agent on a finished Run whose host offers a Follow-up, they
+are not a Delivery: Send back starts its **Follow-up Run** with one `followUp` carrying a
+drafted note and the comments word for word. Sending plan comments records the plan as it was, so the Plan view shows what
+changed since (ADR-draft-review-comments-go-to-the-builder-or-start-a-follow-up). Not a
+finding, which is an agent's.
 
 **Proposal** — A durable, hash-bound set of actions. Explicit requests execute through
 this record immediately. Unsolicited background suggestions remain pending.
@@ -903,7 +908,8 @@ is free. Collie proves stage per environment from the forge. It holds stage unti
 human says `Done`, which rolls stage back, or `Leave it on stage`, and `Stage again` takes
 the head as it is then. A failed stage is rolled back. It starts from implement's "What
 next?", from a succeeded implement Run's `Stage` offer, or on its own, and it is the
-**Task**'s whose merge request it is
+**Task**'s whose merge request it is. Each environment it proves on stage is a link
+Artefact on the Run with the role `stage`
 (ADR-draft-an-open-merge-request-is-staged-by-a-run-of-its-own).
 
 **External review comment** — A comment on a merge request by anyone but the forge login
@@ -974,7 +980,7 @@ resource within its namespace, or by its URL; what a caller says of it is
 
 **Integration** — The default branch merged into a Run's branch where it has moved since, with a merge commit in the Run's own checkout: never a rebase and never a force push. It never touches uncommitted work, never counts a default branch it could not fetch, leaves a conflict for the builder to finish, and is recorded in the Run log as `integrated <branch>@<sha>`. A review is diffed against the merge-base it leaves. Until its merge commit is made, drift reads only the Run's side of it: the default branch's incoming changes are never the Run's evidence, and a work boundary reached with its conflicts open is not judged.
 
-**Acceptance criterion** — One checkbox under a ticket's Acceptance criteria heading: something the implement Run can show before its merge request. The builder's Output answers each with how it is met (a test, a file), `not met: <reason>`, or `after merge: <reason>` where only CI, a merge or a deploy can show it. One unanswered or not met goes back to the builder before any reviewer sees the work, and the criteria are read again before each hand-back, so an amended ticket is judged as it reads now. The reviewer is shown every answer, and raises as blocking an `after merge` the Run could have shown. An outcome the planner already knows only a merge or a deploy can show is listed under the ticket's `## After merge` heading instead, and is not a criterion. Both reach the merge request under **Not settled by the run** (ADR-draft-a-criterion-is-what-the-run-can-show-before-its-merge-request).
+**Acceptance criterion** — One checkbox under a ticket's Acceptance criteria heading: something the implement Run can show before its merge request. The builder's Output answers each with how it is met (a test, a file), `not met: <reason>`, or `after merge: <reason>` where only CI, a merge or a deploy can show it. One unanswered or not met goes back to the builder before any reviewer sees the work, and the criteria are read again before each hand-back, so an amended ticket is judged as it reads now. The reviewer is shown every answer, and raises as blocking an `after merge` the Run could have shown. An outcome the planner already knows only a merge or a deploy can show is listed under the ticket's `## After merge` heading instead, and is not a criterion. Both reach the merge request under **Not settled by the run** (ADR-draft-a-criterion-is-what-the-run-can-show-before-its-merge-request). Anyone may **tick** a criterion to record that they checked it by hand: a Task record naming who and when, which holds while the criterion reads the same. Only a human's tick counts as checked; an agent's reads as that agent saying it is met. A tick is not proof: Release warns about criteria no human ticked and never refuses for them (that ADR's D5).
 
 **Check pass** — One run of one of a Run's **Checks** by Collie, or the pass on this tree it
 relies on instead, with why it runs: `gate` on the

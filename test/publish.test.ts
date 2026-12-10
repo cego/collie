@@ -318,7 +318,17 @@ test("a publish refuses when the checkout leaves its branch while the forge is l
         expect((yield* exec(["mkfifo", holdRemote])).exitCode).toBe(0);
         yield* fs.writeFileString(calls, "");
         const pending = yield* Effect.forkChild(push("switched"));
-        yield* until(() => fs.readFileString(calls), Str.includes("remote get-url origin"));
+        yield* until(
+          () => fs.readFileString(calls),
+          (ran) =>
+            Arr.some(
+              Arr.dropWhile(
+                Str.split(ran, "\n"),
+                (line) => line !== "rev-parse refs/heads/fix/cache",
+              ),
+              (line) => line === "remote get-url origin",
+            ),
+        );
         expect((yield* git(["checkout", "-q", "-b", "elsewhere"])).exitCode).toBe(0);
         yield* fs.writeFileString(holdRemote, "go\n");
         yield* fs.remove(holdRemote);
