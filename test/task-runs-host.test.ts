@@ -367,3 +367,52 @@ test("a superseded line names as successor only a Run this host has, whatever Ru
       }),
     ["plain.workflow.ts"],
   ));
+
+test("a successor outside the Task is still named however many other words the Task's lines hold", () =>
+  proves(
+    "collie-task-runs-many-words-",
+    (world) =>
+      Effect.gen(function* () {
+        yield* collie(world, ["board"]);
+        const door = yield* frontDoor(socketOf(world.state)).pipe(Effect.orDie);
+        const [made] = yield* door.act({
+          actions: [{ kind: "create_task" as const, instruction: "Retry the refund import" }],
+          request: "create-1",
+        });
+        const task = made?.task ?? "";
+        const start = (request: string, into?: string) =>
+          door.start({
+            project: world.project,
+            id: "plain",
+            request,
+            input: { note: request },
+            ...(into !== undefined && { task: into }),
+          });
+        const outside = yield* start("start-outside");
+        const earlier = yield* start("start-earlier", task);
+        const stray = yield* start("start-stray", task);
+        yield* door.dispose({
+          runId: stray.runId,
+          kind: "superseded",
+          ref: Arr.join(
+            Arr.makeBy(600, (at) => `word-${at}`),
+            " ",
+          ),
+          note: null,
+          request: "dispose-1",
+        });
+        yield* door.dispose({
+          runId: earlier.runId,
+          kind: "superseded",
+          ref: outside.runId,
+          note: null,
+          request: "dispose-2",
+        });
+        const read = yield* door.taskRuns({ task });
+        expect(Arr.map(read?.runs ?? [], (one) => [one.run, one.disposition?.successor])).toEqual([
+          [stray.runId, undefined],
+          [earlier.runId, { run: outside.runId }],
+        ]);
+      }),
+    ["plain.workflow.ts"],
+  ));

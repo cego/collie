@@ -219,7 +219,10 @@ export const readTaskRuns = Effect.fn("TaskRuns.read")(function* <E, R>(input: {
         ),
       );
       return Effect.map(
-        named.size === 0 ? Effect.succeed([]) : input.known(Arr.take([...named], MAX_LIMIT)),
+        Effect.map(
+          Effect.forEach(Arr.chunksOf([...named], MAX_LIMIT), input.known, { concurrency: 1 }),
+          Arr.flatten,
+        ),
         (found) => {
           const known = new Set([...ours, ...found]);
           return Arr.map(
