@@ -94,6 +94,35 @@ fn step(app: &mut App) {
     app.nav.chat.set_open(true);
 }
 
+fn proposal(id: &str, state: &str, proposed: &str, more: Value) -> Value {
+    let mut item = json!({
+        "id": id, "hash": format!("h-{id}"), "project": "content", "project_name": "Content",
+        "archived": false, "task": "t1", "proposed": proposed,
+        "rationale": "The seeder ran twice against prod last week and nobody noticed until the counts drifted.",
+        "proposed_by": "the Project Manager", "proposed_at": "2026-12-08T09:12:00.000Z",
+        "state": state, "text": null, "approver": null, "answered_at": null,
+    });
+    for (key, value) in more.as_object().into_iter().flatten() {
+        item[key] = value.clone();
+    }
+    item
+}
+
+fn guidance_with(app: &mut App, guidance: Value) {
+    board(app);
+    let harness = Harness::<App>::new();
+    app.core = Some(harness.core.clone());
+    app.open_page(collie_desktop_board::shell::Page::Guidance);
+    harness.fake.answer(
+        "guidance",
+        Ok(
+            json!([{"installation": "inst-local", "profile": "local", "name": "Local",
+            "guidance": guidance, "problem": null, "unreachable": false}]),
+        ),
+    );
+    harness.settle(app);
+}
+
 /// The Archived page filtered to a Project whose name is long, with Tasks that ended each way.
 fn archived(app: &mut App) {
     board(app);
@@ -379,6 +408,59 @@ fn artefacts(app: &mut App) {
     harness.settle(app);
 }
 
+fn guidance(app: &mut App) {
+    let answered = json!({"approver": "mk", "answered_at": "2026-12-08T10:40:00.000Z"});
+    let mut edited = answered.clone();
+    edited["text"] =
+        json!("Seed prod only from a tagged release, and say which tag in the Run's summary.");
+    guidance_with(
+        app,
+        json!([
+            proposal(
+                "g1",
+                "pending",
+                "Run the Strapi seeder against prod only from a tagged release.",
+                json!({})
+            ),
+            proposal(
+                "g2",
+                "accepted",
+                "Seed prod only from a tagged release.",
+                edited
+            ),
+            proposal(
+                "g3",
+                "rejected",
+                "Skip review for seeder-only changes.",
+                answered
+            ),
+        ]),
+    );
+}
+
+fn guidance_empty(app: &mut App) {
+    guidance_with(app, json!([]));
+}
+
+fn guidance_write(app: &mut App) {
+    guidance(app);
+    let mut local: Value = serde_json::from_str(
+        FLOCK
+            .lines()
+            .find(|line| line.contains("\"Snapshot\""))
+            .unwrap(),
+    )
+    .unwrap();
+    local["message"]["projects"] = json!([{"installation": "inst-local", "id": "content",
+        "name": "Content", "starred": false, "archived": false, "tasks": 1.0, "needs": 0.0}]);
+    app.apply(serde_json::from_value(local).unwrap());
+    app.write_guidance();
+    if let Some(writing) = app.pages.guidance.writing.as_mut() {
+        writing.text =
+            rune::TextEdit::new(String::from("Keep each seeder run under its own Task."));
+    }
+}
+
 type Scene = (&'static str, fn(&mut App));
 
 const SCENES: &[Scene] = &[
@@ -386,6 +468,9 @@ const SCENES: &[Scene] = &[
     ("record", record),
     ("asking", asking),
     ("step", step),
+    ("guidance", guidance),
+    ("guidance-empty", guidance_empty),
+    ("guidance-write", guidance_write),
     ("archived", archived),
     ("finished-menu", finished_menu),
     ("archived-task", archived_task),

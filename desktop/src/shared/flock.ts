@@ -289,6 +289,7 @@ export const DesktopAction = Schema.Union([
     text: Schema.optionalKey(Schema.String),
   }),
   Schema.TaggedStruct("Decline", { proposal: Schema.String, hash: Schema.String }),
+  Schema.TaggedStruct("Guidance", { project: Schema.String, text: Schema.String }),
   Schema.TaggedStruct("Dispose", {
     runId: Schema.String,
     kind: Schema.Literals(["merged", "abandoned", "superseded"]),
