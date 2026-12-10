@@ -64,6 +64,18 @@ export const fetchOriginBranch = <R>(run: Runner<R>, cwd: string, branch: string
     return { ...fetched, ref };
   });
 
+// WARNING: only a start may fall back to the last fetch; Integration needs origin's current head.
+export const fetchStartBranch = <R>(run: Runner<R>, cwd: string, branch: string) =>
+  Effect.gen(function* () {
+    const fetched = yield* fetchOriginBranch(run, cwd, branch);
+    if (fetched.code === 0) {
+      return fetched;
+    }
+    const last = `refs/remotes/origin/${branch}`;
+    const kept = yield* run("git", ["rev-parse", "--verify", "--quiet", `${last}^{commit}`], cwd);
+    return kept.code === 0 ? { ...fetched, code: 0, ref: last } : fetched;
+  });
+
 export function whatItSaid(result: Ran) {
   return Arr.join(
     Arr.filter(

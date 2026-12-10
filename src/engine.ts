@@ -184,6 +184,7 @@ import {
   autoMergingHere,
   branchTargetHead,
   fetchOriginBranch,
+  fetchStartBranch,
   whatItSaid,
   forgeHere,
   forgeOfProject,
@@ -8943,6 +8944,11 @@ const makeRegistry: (
       return;
     }
     if (listed.code !== 0 && listed.code !== 2) {
+      if (
+        (yield* git("rev-parse", "--verify", "--quiet", `refs/remotes/origin/${named}`)).code === 0
+      ) {
+        return;
+      }
       return yield* refusedInput(
         `"${field}" names ${named}, but origin could not be read: ${whatItSaid(listed)}`,
       );
@@ -9432,7 +9438,7 @@ const makeRegistry: (
       return yield* startOf(ask.project);
     }
     const branch = Str.trim(onto);
-    const fetched = yield* fetchOriginBranch(runShell, ask.project, branch);
+    const fetched = yield* fetchStartBranch(runShell, ask.project, branch);
     if (fetched.code !== 0) {
       return yield* refusedInput(`could not fetch ${branch} from origin: ${whatItSaid(fetched)}`);
     }
