@@ -776,7 +776,7 @@ impl App {
         match answer {
             Ok(said) => {
                 self.tried(&again.tried, &again.request, Some(Ok(())));
-                self.notify(said, true, None);
+                let id = self.notify(said, true, None);
                 let undo = again.undo.clone().map(|action| Again {
                     installation: again.installation.clone(),
                     action,
@@ -786,7 +786,7 @@ impl App {
                     plan: None,
                     undo: None,
                 });
-                if let Some(notice) = self.board.notices.last_mut() {
+                if let Some(notice) = self.board.notices.iter_mut().find(|n| n.id == id) {
                     notice.undo = undo;
                 }
                 let tag = again.action["_tag"].as_str().unwrap_or_default();
@@ -841,7 +841,7 @@ impl App {
         self.notify(title, false, None);
     }
 
-    fn notify(&mut self, title: String, ok: bool, again: Option<Again>) {
+    fn notify(&mut self, title: String, ok: bool, again: Option<Again>) -> u64 {
         // What went well is said once; the next news takes its place.
         self.board.notices.retain(|n| !n.ok);
         let id = self.board.notices.iter().map(|n| n.id).max().unwrap_or(0) + 1;
@@ -863,6 +863,7 @@ impl App {
                 true
             }
         });
+        id
     }
 
     pub fn dismiss(&mut self, id: u64) {
@@ -1275,7 +1276,9 @@ impl App {
                         *detail = got.and_then(|got| got.check);
                     }
                 }
-                Err(failed) => app.notify(failed.0, false, None),
+                Err(failed) => {
+                    app.notify(failed.0, false, None);
+                }
             },
         );
     }

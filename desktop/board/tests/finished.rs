@@ -3,6 +3,7 @@
 //! restored with an undo; and the Flock's archived Projects.
 
 use collie_desktop_board::App;
+use collie_desktop_board::calls::CallError;
 use collie_desktop_board::calls::testing::Harness;
 use collie_desktop_board::view;
 use rune::{Env, Key, KeyEvent, Mods, Runtime};
@@ -543,5 +544,39 @@ fn the_projects_section_lists_each_archived_project_and_restores_it_with_an_undo
         acted(&harness)[1..].to_vec(),
         vec![json!({"installation": "inst-pc",
             "action": {"_tag": "ProjectArchive", "project": LEDGER}})]
+    );
+}
+
+#[test]
+fn an_undo_is_offered_only_on_the_toast_of_the_restore_it_undoes() {
+    let harness = Harness::new();
+    let mut runtime = runtime_of(&harness);
+    press(&mut runtime, "nav-archived");
+    for _ in 0..3 {
+        press(
+            &mut runtime,
+            "archived-project-restore-inst-pc-project-ledger",
+        );
+        harness
+            .fake
+            .answer("act", Err(CallError("mk-pc did not answer".into())));
+        settle(&harness, &mut runtime);
+    }
+    press(
+        &mut runtime,
+        "archived-project-restore-inst-pc-project-ledger",
+    );
+    harness.fake.answer("act", Ok(json!("Restored")));
+    settle(&harness, &mut runtime);
+    runtime.settle_all();
+    runtime.frame(0.0);
+    let undos = runtime
+        .elements()
+        .into_iter()
+        .filter(|e| e.role == "button" && e.label.as_deref() == Some("Undo"))
+        .count();
+    assert_eq!(
+        undos, 0,
+        "three failures with Try again fill the toasts, so the restore's own toast is not shown and no failure carries its Undo"
     );
 }
