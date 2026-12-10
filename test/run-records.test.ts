@@ -13,9 +13,12 @@ import { parentOf, RunRecords, runRecordsLayer, stepSamplesOf } from "../src/run
 import type { RunRecordsApi } from "../src/run-records";
 import { makeRunModel } from "../src/run-model";
 import type { RunModelApi } from "../src/run-model";
-import { HeldRecords, StoreWrites } from "../src/store-writes";
-import { runEffect } from "./support/effect";
+import { HeldRecords, StoreWrites, dataVersion } from "../src/store-writes";
+import { fastForward, runEffect } from "./support/effect";
 import { isVersionProbe, recordsAt, runFacts } from "./support/records";
+import { recordsReadLayer } from "../src/records";
+import { Registered } from "../src/registry";
+import type { RegisteredApi } from "../src/registry";
 import { LAST_KNOWN_MIGRATION_ID, rollbackAt } from "../src/records-import";
 import { Store } from "../src/store";
 import { encodeStepLine, STEPS_FILE } from "../src/steps";
@@ -914,3 +917,115 @@ test("facts under a prefix past the Basic Multilingual Plane are the same held o
       expect(yield* one.factsUnder("run-a", "\u{1F600}/")).toEqual(under);
     }).pipe(Effect.scoped),
   ));
+
+const linked = Effect.fn("test.linked")(function* (runs: ReadonlyArray<string>) {
+  const counter = new Int32Array(new SharedArrayBuffer(4));
+  const version = new Int32Array(new SharedArrayBuffer(4));
+  const told: Array<Effect.Effect<void>> = [];
+  let door: RunModelApi | undefined;
+  const engine = yield* makeRunModel(stateDir, "installation", {
+    counter,
+    epoch: "shared",
+    touched: (id, seq, facts) => void told.push(Effect.sync(() => door!.heard(id, seq, facts))),
+    invalidated: () => {},
+    disabled: () => {},
+    published: (now) => Atomics.store(version, 0, now),
+  });
+  door = yield* makeRunModel(stateDir, "installation", {
+    counter,
+    epoch: "shared",
+    touched: () => {},
+    invalidated: () => {},
+    disabled: () => {},
+    writerVersion: () => Atomics.load(version, 0),
+  });
+  const facts = Arr.map(runs, (id) => runFacts({ id }));
+  yield* engine.observe(facts);
+  yield* door.observe(facts);
+  const built = yield* Layer.build(recordsAt(stateDir)).pipe(
+    Effect.provideService(StoreWrites, engine.wrote),
+    Effect.provideService(HeldRecords, engine.heldRecords),
+  );
+  const writer = Context.get(built, RunRecords);
+  yield* dataVersion(Context.get(built, SqlClient.SqlClient), (now) =>
+    Atomics.store(version, 0, now),
+  );
+  const reader = yield* Layer.build(recordsReadLayer(stateDir)).pipe(
+    Effect.map((read) => Context.get(read, RunRecords)),
+    Effect.provideService(HeldRecords, door.heldRecords),
+  );
+  const deliver = Effect.suspend(() => Effect.all(told.splice(0), { discard: true }));
+  for (const run of runs) {
+    yield* written(writer, run);
+  }
+  yield* deliver;
+  for (const run of runs) {
+    expect(yield* everyRead(reader, run)).toEqual(asWritten(run));
+  }
+  return { writer, registered: Context.get(built, Registered), reader, deliver };
+});
+
+test("a host commit that moves one held Run leaves the door's kept answers for the other in place", () =>
+  runEffect(
+    fastForward(
+      Effect.gen(function* () {
+        const { writer, reader, deliver } = yield* linked(["run-a", "run-b"]);
+        yield* writer.put("run-a", "intent.json", '{"v":2}');
+        yield* deliver;
+        yield* everyRead(writer, "run-a");
+        expect(yield* issued(everyRead(reader, "run-b"))).toMatchObject({
+          value: asWritten("run-b"),
+          statements: 0,
+        });
+        expect((yield* everyRead(reader, "run-a"))[0]).toBe('{"v":2}');
+      }).pipe(Effect.scoped),
+    ),
+  ));
+
+test("a host commit that moves no Run leaves every answer the door kept in place", () =>
+  runEffect(
+    fastForward(
+      Effect.gen(function* () {
+        const { writer, registered, reader, deliver } = yield* linked(["run-a", "run-b"]);
+        yield* writer.setControl("check", "", "v", "c1");
+        yield* deliver;
+        yield* everyRead(writer, "run-a");
+        yield* registered.all;
+        for (const run of ["run-a", "run-b"]) {
+          expect(yield* issued(everyRead(reader, run))).toMatchObject({
+            value: asWritten(run),
+            statements: 0,
+          });
+        }
+      }).pipe(Effect.scoped),
+    ),
+  ));
+
+for (const [through, looks] of [
+  [
+    "a held read",
+    (one: { writer: RunRecordsApi }) => Effect.asVoid(one.writer.fact("run-a", "intent.json")),
+  ],
+  [
+    "its agents' register",
+    (one: { registered: RegisteredApi }) => Effect.asVoid(one.registered.all),
+  ],
+] as const) {
+  test(`a commit by another writer drops every answer the door kept once the host's writer has looked through ${through}`, () =>
+    runEffect(
+      fastForward(
+        Effect.gen(function* () {
+          const one = yield* linked(["run-a", "run-b"]);
+          const other = yield* plainly();
+          yield* other.put("run-a", "intent.json", '{"v":3}');
+          yield* other.put("run-b", "intent.json", '{"v":3}');
+          yield* looks(one);
+          for (const run of ["run-a", "run-b"]) {
+            const again = yield* issued(everyRead(one.reader, run));
+            expect(again.value[0]).toBe('{"v":3}');
+            expect(again.statements).toBeGreaterThan(0);
+          }
+        }).pipe(Effect.scoped),
+      ),
+    ));
+}

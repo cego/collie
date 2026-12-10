@@ -63,6 +63,7 @@ export interface Opened {
   readonly model:
     | {
         readonly counter: SharedArrayBuffer;
+        readonly version: SharedArrayBuffer;
         readonly epoch: string;
         readonly installation: string;
       }
@@ -364,13 +365,21 @@ export const engineEnd = <R extends Rpc.AnyWithProps>(
         };
       }),
     );
-    const link: (counter: SharedArrayBuffer, epoch: string) => ModelLink = (counter, epoch) => ({
-      counter: new Int32Array(counter),
-      epoch,
-      touched: (run, seq, facts) => port.post({ _tag: "Touched", run, seq, facts }),
-      invalidated: (path) => port.post({ _tag: "Invalidated", path }),
-      disabled: () => port.post({ _tag: "Disabled" }),
-    });
+    const link: (
+      counter: SharedArrayBuffer,
+      epoch: string,
+      version: SharedArrayBuffer,
+    ) => ModelLink = (counter, epoch, version) => {
+      const published = new Int32Array(version);
+      return {
+        counter: new Int32Array(counter),
+        epoch,
+        touched: (run, seq, facts) => port.post({ _tag: "Touched", run, seq, facts }),
+        invalidated: (path) => port.post({ _tag: "Invalidated", path }),
+        disabled: () => port.post({ _tag: "Disabled" }),
+        published: (now) => Atomics.store(published, 0, now),
+      };
+    };
     return {
       protocol: Layer.effect(RpcServer.Protocol)(protocol),
       open: (opened: Opened) => port.post({ _tag: "Open", ...opened }),
@@ -443,6 +452,11 @@ export const relatedOf = (
   );
 };
 
+const writerVersionOf = (version: SharedArrayBuffer) => {
+  const published = new Int32Array(version);
+  return () => Atomics.load(published, 0);
+};
+
 export const door = (port: Port<FromDoor, ToDoor>) =>
   Effect.gen(function* () {
     const inbox = yield* Queue.unbounded<ToDoor>();
@@ -468,6 +482,7 @@ export const door = (port: Port<FromDoor, ToDoor>) =>
                 touched: (run, seq, facts) => port.post({ _tag: "Touched", run, seq, facts }),
                 invalidated: () => {},
                 disabled: () => {},
+                writerVersion: writerVersionOf(first.model.version),
               }),
             ),
             RunModel,

@@ -9,8 +9,8 @@ import * as RpcGroup from "effect/rpc/RpcGroup";
 import * as RpcSerialization from "effect/rpc/RpcSerialization";
 import { IdentityRpc, recordIn } from "../src/board-model";
 import type { OfferView, RunDetail } from "../src/board-model";
-import { door, listDoor, modelListing, relatedOf } from "../src/door";
-import type { FromDoor, ToDoor, Unlisted } from "../src/door";
+import { door, engineEnd, listDoor, modelListing, relatedOf } from "../src/door";
+import type { FromDoor, Listed, ToDoor, Unlisted } from "../src/door";
 import { readEnv } from "../src/env";
 import type { AgentInfo } from "../src/herdr";
 import { frontDoor } from "../src/host";
@@ -32,6 +32,7 @@ const silentEngine = (
   socket: string,
   runs: ReadonlyArray<RunFacts>,
   offers: ReadonlyArray<readonly [string, ReadonlyArray<OfferView>]> = [],
+  related?: () => ReadonlyArray<Listed>,
 ) =>
   Effect.gen(function* () {
     // WARNING: The engine lists its Runs only once it has migrated host.db.
@@ -43,6 +44,9 @@ const silentEngine = (
       door({
         post: (message) => {
           heard.push(message);
+          if (related !== undefined && message._tag === "Ask" && message.asked._tag === "Related") {
+            queueMicrotask(() => tell({ _tag: "Answer", ask: message.ask, value: related() }));
+          }
           if (message._tag === "Listening") {
             Deferred.doneUnsafe(listening, Effect.void);
           }
@@ -58,7 +62,12 @@ const silentEngine = (
       socket,
       env: readEnv({ COLLIE_STATE_DIR: dir, COLLIE_CWD: "/project" }),
       identity,
-      model: { counter: new SharedArrayBuffer(4), epoch: "e", installation: "i" },
+      model: {
+        counter: new SharedArrayBuffer(4),
+        version: new SharedArrayBuffer(4),
+        epoch: "e",
+        installation: "i",
+      },
     });
     tell({
       _tag: "Listed",
@@ -671,7 +680,10 @@ test("the door reads a Live Run's record from its model again until the engine s
       const dir = yield* fs.makeTempDirectoryScoped({ prefix: "collie-door-held-" });
       const run = yield* madeRun(dir, { id: "r1" });
       const socket = `${dir}/host.sock`;
-      const { tell } = yield* silentEngine(dir, socket, [run], [[run.id, []]]);
+      let seq = 0;
+      const { tell } = yield* silentEngine(dir, socket, [run], [[run.id, []]], () => [
+        { fact: run, seq },
+      ]);
       const client = yield* frontDoor(socket);
       const record = client
         .runDetail({ runId: run.id, tail: false, pages: 1, refreshMr: false, parts: true })
@@ -694,7 +706,8 @@ test("the door reads a Live Run's record from its model again until the engine s
         steps: [step],
         at: "2026-10-30T09:00:00Z",
       }).pipe(Effect.provide(recordsAt(dir)));
-      tell({ _tag: "Touched", run: run.id, seq: 1_000_000, facts: true });
+      seq = 1_000_000;
+      tell({ _tag: "Touched", run: run.id, seq, facts: true });
       tell({
         _tag: "Listed",
         runs: [{ fact: run, seq: 1_000_000 }],
@@ -703,5 +716,35 @@ test("the door reads a Live Run's record from its model again until the engine s
         offers: [[run.id, []]],
       });
       expect(flowIds(yield* record)).toEqual(["build"]);
+    }).pipe(Effect.scoped),
+  ));
+
+test("a Run's facts the engine moves reach the door's next read through the link the host ships, before any listing", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const dir = yield* fs.makeTempDirectoryScoped({ prefix: "collie-door-touched-" });
+      const run = yield* madeRun(dir, { id: "r1" });
+      const socket = `${dir}/host.sock`;
+      let listed: Listed = { fact: run, seq: 0 };
+      const { tell } = yield* silentEngine(dir, socket, [run], [[run.id, []]], () => [listed]);
+      const client = yield* frontDoor(socket);
+      const status = client
+        .runDetail({ runId: run.id, tail: false, pages: 1, refreshMr: false, parts: true })
+        .pipe(
+          Stream.runHead,
+          // WARNING: a record of a Run the door was told of is a record, not null or Unchanged.
+          Effect.map(
+            (shown) => (shown._tag === "Some" ? (shown.value as RunDetail) : null)?.status,
+          ),
+          Effect.timeout("5 seconds"),
+        );
+      expect(yield* status).toBe("running");
+
+      listed = { fact: { ...run, state: "waiting" }, seq: 1_000_000 };
+      const end = yield* engineEnd({ post: tell, listen: () => {} }, RpcGroup.make());
+      end.link(new SharedArrayBuffer(4), "e").touched(run.id, 1_000_000, true);
+      yield* Effect.yieldNow;
+      expect(yield* status).toBe("waiting");
     }).pipe(Effect.scoped),
   ));

@@ -18,7 +18,14 @@ import type * as SqlClient from "effect/sql/SqlClient";
 import type { TaskView } from "./board-model";
 import type { PlanCache } from "./views";
 import type { RunFacts } from "./runs";
-import { FactWrites, HeldRecords, StoreWrites, TaskWrites, named } from "./store-writes";
+import {
+  FactWrites,
+  HeldRecords,
+  StoreWrites,
+  TaskWrites,
+  dataVersion,
+  named,
+} from "./store-writes";
 import type { HeldRecordsApi, Moved } from "./store-writes";
 import { workSourceOf } from "./strategies";
 
@@ -102,6 +109,9 @@ export interface ModelLink {
   readonly touched: (run: string, seq: number, facts: boolean) => void;
   readonly invalidated: (path: string) => void;
   readonly disabled: () => void;
+  // WARNING: the writer's data_version moves only on another connection's commit, so a reader compares it instead of its own.
+  readonly published?: (version: number) => void;
+  readonly writerVersion?: () => number;
 }
 
 export const STRAYS_KEPT = 1024;
@@ -712,15 +722,15 @@ export const makeRunModel = Effect.fn("RunModel.make")(function* (
     kept: <A>(sql?: SqlClient.SqlClient) => {
       const byRun = new Map<string, Map<string, { readonly at: number; readonly value: A }>>();
       keptRecords.push(byRun);
-      // WARNING: another connection's commit names no Run, so it drops every answer kept through this one.
+      // WARNING: every answer kept through this one drops when the version moves: the writer's published one when linked, else this connection's.
       let version = Number.NaN;
+      const writerVersion = link?.writerVersion;
       const versionNow =
-        sql === undefined
-          ? Effect.succeed(0)
-          : sql<{ readonly data_version: number }>`PRAGMA data_version`.pipe(
-              Effect.map(([row]) => row?.data_version ?? Number.NaN),
-              Effect.orDie,
-            );
+        writerVersion !== undefined
+          ? Effect.sync(writerVersion)
+          : sql === undefined
+            ? Effect.succeed(0)
+            : dataVersion(sql, link?.published).pipe(Effect.orDie);
       return (run: string, key: string, read: Effect.Effect<A>) =>
         Effect.suspend(() => {
           if (!heldRecords.keeps(run)) {
@@ -756,6 +766,7 @@ export const makeRunModel = Effect.fn("RunModel.make")(function* (
           });
         });
     },
+    published: (version) => link?.published?.(version),
   };
   const unfinished = (run: string, step: string) =>
     finishes.delete(`${run}\0${step}`) || (strays.get(run)?.delete(step) ?? false);
