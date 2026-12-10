@@ -132,6 +132,7 @@ impl Settings {
     /// The sidebar has opened this page: asks again for what it shows, which syncs every
     /// connected Machine's settings and so shows their edits.
     pub fn opened(app: &mut App) {
+        app.pages.settings.reveal = None;
         let Some(core) = app.core.clone() else {
             return;
         };

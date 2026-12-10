@@ -4,12 +4,13 @@
 mod support;
 
 use collie_desktop_board::App;
+use collie_desktop_board::calls::CallError;
 use collie_desktop_board::calls::testing::Harness;
 use collie_desktop_board::notify::{Clicked, Notifier, deliver};
 use collie_desktop_board::shell::Page;
 use collie_desktop_protocol::client::Client;
 use collie_desktop_protocol::rpc::{FromCore, Notice};
-use rune::Runtime;
+use rune::{Runtime, TextEdit};
 use serde_json::json;
 use std::sync::mpsc::channel;
 use std::sync::{Arc, Mutex};
@@ -129,30 +130,74 @@ fn the_bell_lists_what_was_posted_newest_first_and_opening_it_clears_the_unseen_
     );
 }
 
+/// Answers the Settings page's reads and returns where its Notifications section's top is drawn.
+fn notifications_top(harness: &Harness<App>, runtime: &mut Runtime<App>, at: f64) -> f32 {
+    harness
+        .fake
+        .push("flockSettings", Ok(json!({ "settings": {}, "synced": [] })));
+    harness.fake.push("settings", Ok(json!({})));
+    settle(harness, runtime);
+    runtime.frame_at(at);
+    runtime.settle_all();
+    runtime.frame_at(at + 100.0);
+    assert_eq!(runtime.state.nav.page, Page::Settings);
+    runtime
+        .elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some("settings-Notifications"))
+        .expect("the Notifications section")
+        .rect[1]
+}
+
+fn choose_what_notifies(runtime: &mut Runtime<App>, at: &mut f64) {
+    tap(runtime, "bell", at);
+    tap(runtime, "bell-choose", at);
+}
+
 #[test]
 fn choose_what_notifies_opens_settings_at_its_notifications_section() {
     let (harness, mut runtime) = heard_two();
     runtime.state.core = Some(harness.core.clone());
     let mut at = 100.0;
-    tap(&mut runtime, "bell", &mut at);
-    tap(&mut runtime, "bell-choose", &mut at);
-    harness
-        .fake
-        .push("flockSettings", Ok(json!({ "settings": {}, "synced": [] })));
-    harness.fake.push("settings", Ok(json!({})));
-    settle(&harness, &mut runtime);
-    runtime.frame_at(at);
-    runtime.settle_all();
-    runtime.frame_at(at + 100.0);
-    assert_eq!(runtime.state.nav.page, Page::Settings);
-    let section = runtime
-        .elements()
-        .into_iter()
-        .find(|e| e.key.as_deref() == Some("settings-Notifications"))
-        .expect("the Notifications section");
-    let top = section.rect[1];
+    choose_what_notifies(&mut runtime, &mut at);
+    let top = notifications_top(&harness, &mut runtime, at);
     assert!(
         (0.0..200.0).contains(&top),
         "Notifications is scrolled to the top of the page, at {top}"
+    );
+}
+
+#[test]
+fn choose_what_notifies_clears_a_search_that_would_hide_notifications() {
+    let (harness, mut runtime) = heard_two();
+    runtime.state.core = Some(harness.core.clone());
+    runtime.state.pages.settings.query = TextEdit::new("model");
+    runtime.state.pages.settings.only_set = true;
+    let mut at = 100.0;
+    choose_what_notifies(&mut runtime, &mut at);
+    let top = notifications_top(&harness, &mut runtime, at);
+    assert!(
+        (0.0..200.0).contains(&top),
+        "Notifications is shown and scrolled to the top, at {top}"
+    );
+}
+
+#[test]
+fn a_reveal_the_failed_read_left_waiting_is_dropped_when_settings_is_opened_again() {
+    let (harness, mut runtime) = heard_two();
+    runtime.state.core = Some(harness.core.clone());
+    let mut at = 100.0;
+    choose_what_notifies(&mut runtime, &mut at);
+    harness.fake.push(
+        "flockSettings",
+        Err(CallError("the core is not running.".into())),
+    );
+    settle(&harness, &mut runtime);
+    runtime.state.open_page(Page::Board);
+    runtime.state.open_page(Page::Settings);
+    let top = notifications_top(&harness, &mut runtime, at + 200.0);
+    assert!(
+        top >= 200.0,
+        "Settings opened from the sidebar starts at its top, Notifications at {top}"
     );
 }

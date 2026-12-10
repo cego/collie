@@ -127,7 +127,10 @@ impl App {
     fn choose_what_notifies(&mut self) {
         self.nav.bell.open = false;
         self.open_page(Page::Settings);
-        self.pages.settings.reveal = Some("Notifications");
+        let settings = &mut self.pages.settings;
+        settings.query = rune::TextEdit::new("");
+        settings.only_set = false;
+        settings.reveal = Some("Notifications");
     }
 
     /// The board's open questions, which the chat toggle counts.
