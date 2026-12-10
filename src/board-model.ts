@@ -22,11 +22,14 @@ import { Park } from "./park-cause";
 import { VerifyEvent, Pass, PrepareSchema, VerificationSchema } from "./verify-model";
 import { MeasureEvent } from "./measurement-model";
 import { FilingSchema } from "./task";
+import { ProjectRef } from "./project";
 import {
   FinishedTasksRead,
   ReviewFinding,
   TaskChangesRead,
   TaskContextRead,
+  TaskEvidenceRuns,
+  TaskRunEvidence,
   TaskRunsRead,
 } from "./task-context-model";
 
@@ -37,7 +40,7 @@ import { UsageReading } from "./usage-model";
 import { HarnessCatalogue } from "./catalogue-model";
 import { ConnectionLogin, HostConnections } from "./connection-model";
 import { HostDefinitions, SharedDefinition } from "./definitions-model";
-import { VerifySpecSchema } from "./verify-spec";
+import { VerifySpecSchema } from "./verify-model";
 import { OwnInventory, OwnWords } from "./own-words-model";
 import { MERGE_POLL_MS, ShippingAction, ShippingGo } from "./shipping";
 import { agoMs, agoShort, spanned } from "./time";
@@ -1513,10 +1516,14 @@ export const NewsBatch = Schema.Struct({
       text: Schema.String,
       at: Schema.String,
       significance: Significance.pipe(Schema.withDecodingDefaultKey(Effect.succeed("routine"))),
+      project: Schema.optionalKey(ProjectRef),
     }),
   ),
   omitted: Schema.Int,
 });
+
+export const newsItemText = ({ text, project }: (typeof NewsBatch.Type)["items"][number]) =>
+  project === undefined ? text : `[Project ${project.installation}:${project.id}] ${text}`;
 
 export const PaneAt = Schema.Struct({
   session: Schema.NullOr(Schema.String),
@@ -1989,6 +1996,12 @@ export const FrontDoorRpcs = RpcGroup.make(
     success: Schema.NullOr(TaskRunsRead),
     error: HostRefused,
   }),
+  Rpc.make("taskRunEvidence", {
+    payload: { runs: TaskEvidenceRuns },
+    success: Schema.Array(TaskRunEvidence),
+    error: HostRefused,
+    stream: true,
+  }),
   Rpc.make("taskChanges", {
     payload: { task: Schema.String },
     success: Schema.NullOr(TaskChangesRead),
@@ -2260,6 +2273,21 @@ export function mrId(text: string, typedIn?: { readonly project: string | null }
 }
 
 export const mrIdProject = (id: string) => pipe(id, Str.replace(/[!#]\d+$/, ""));
+
+export const mrsNamedIn = (goal: string | null) =>
+  Arr.dedupe(
+    Arr.flatMap(
+      Option.getOrUndefined(
+        Option.map(Option.fromNullishOr(goal), (present) =>
+          Option.getOrNull(pipe(present, Str.match(/https?:\/\/\S+/g))),
+        ),
+      ) ?? [],
+      (url) => {
+        const key = mrId(pipe(url, Str.replace(/[.,;:!?)\]'"]+$/, "")));
+        return key === null ? [] : [key];
+      },
+    ),
+  );
 
 export const mrRefsIn = (text: string) =>
   Arr.filter(Str.split(Str.trim(text), /[\s,]+/), Str.isNonEmpty);

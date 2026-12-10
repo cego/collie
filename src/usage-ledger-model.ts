@@ -47,6 +47,7 @@ export const UsageEntry = Schema.Union([
     model: Schema.NullOr(Schema.String),
     effort: Schema.NullOr(Schema.String),
     head: Schema.NullOr(Schema.String),
+    count: Schema.optionalKey(Schema.Int),
     ...CategoryFields,
   }),
   Schema.Struct({ what: Happening, ...Keys, chars: Count }),
@@ -599,6 +600,62 @@ export const happeningKey = (one: { readonly what: string; readonly key: string 
 export const sessionKey = (one: { readonly agent: string; readonly session: string }) =>
   `${one.agent}\u0000${one.session}`;
 
+export const entryKeyOf = (entry: UsageEntry) =>
+  entry.what === "request"
+    ? `request:${entry.key}`
+    : entry.what === "session"
+      ? `session:${sessionKey(entry)}`
+      : happeningKey(entry);
+
+export const mergeUsageEntry = (kept: UsageEntry, more: UsageEntry) => {
+  if (kept.what === "request" && more.what === "request") {
+    const merged: UsageEntry = mergeRequest(kept, more);
+    return merged;
+  }
+  if (kept.what === "session" && more.what === "session") {
+    const merged: UsageEntry = { ...kept, recovery: kept.recovery || more.recovery };
+    return merged;
+  }
+  if (kept.what !== "request" && kept.what !== "session" && more.what === kept.what) {
+    const merged: UsageEntry = { ...kept, chars: larger(kept.chars, more.chars) };
+    return merged;
+  }
+  return kept;
+};
+
+export const usageEntryChanged = (kept: UsageEntry, merged: UsageEntry) => {
+  if (kept.what === "request" && merged.what === "request") {
+    return (
+      merged.input !== kept.input ||
+      merged.cacheRead !== kept.cacheRead ||
+      merged.cacheCreation !== kept.cacheCreation ||
+      merged.output !== kept.output ||
+      merged.reasoning !== kept.reasoning ||
+      merged.model !== kept.model
+    );
+  }
+  if (kept.what === "session" && merged.what === "session") {
+    return merged.recovery !== kept.recovery;
+  }
+  if (kept.what !== "request" && kept.what !== "session" && merged.what === kept.what) {
+    return merged.chars !== kept.chars;
+  }
+  return false;
+};
+
+export interface UsageTotalRow {
+  readonly run: string;
+  readonly model: string;
+  readonly input_tokens: number;
+  readonly output_tokens: number;
+  readonly cache_read_tokens: number;
+  readonly cache_write_tokens: number;
+  readonly reasoning_tokens: number;
+  readonly requests: number;
+  readonly cost_usd: number;
+  readonly updated_at: string;
+}
+
 export const ledgerOf = (entries: ReadonlyArray<UsageEntry>) => {
   const requests = new Map<string, RequestEntry>();
   const happenings = new Map<string, HappeningEntry>();
@@ -699,11 +756,11 @@ const noneOf: (totals: Tally) => Tally = (totals) => ({
   reasoning: totals.reasoning === null ? null : 0,
 });
 
-const tally: (rows: ReadonlyArray<Categories>) => Tally = (rows) =>
+const tally: (rows: ReadonlyArray<Categories & { readonly count?: number }>) => Tally = (rows) =>
   rows.length === 0
     ? NOTHING
     : Arr.reduce(rows, ZERO, (sum, one) => ({
-        requests: sum.requests + 1,
+        requests: sum.requests + (one.count ?? 1),
         input: plus(sum.input, one.input),
         cacheRead: plus(sum.cacheRead, one.cacheRead),
         cacheCreation: plus(sum.cacheCreation, one.cacheCreation),
