@@ -4,6 +4,8 @@ Superseded: the terminal board was removed; Desktop draws the board.
 
 Amended by [ADR-draft-collie-runs-its-agents-in-herdr-core](draft-collie-runs-its-agents-in-herdr-core.md): there is no Home workspace; the board is Desktop's, and the Ink board is a core terminal.
 
+Amended by [ADR-draft-the-board-is-the-loop](draft-the-board-is-the-loop.md): Desktop's board is columns by Phase, and Needs you is a mark across them.
+
 **Status: accepted.** Built with the Control Plane redesign: three sections of cards, a
 decision answered on its own card, the record drawer, the card menu, and the nav rail,
 the views, the marks column and the key footer gone.

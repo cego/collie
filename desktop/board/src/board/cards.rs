@@ -210,6 +210,7 @@ pub enum CardAction {
         named: Option<String>,
     },
     Acknowledge,
+    Archive,
 }
 
 /// The Open action's label, in the merge request's own forge's words.
@@ -320,6 +321,9 @@ pub fn card_actions(task: &Task) -> Vec<CardAction> {
         });
         actions.push(CardAction::Stop);
     }
+    if archivable(task) {
+        actions.push(CardAction::Archive);
+    }
     actions
 }
 
@@ -341,6 +345,21 @@ pub fn step_left(park: &Park, task: Option<&Task>) -> CardAction {
         },
         CardAction::Offer,
     )
+}
+
+/// Whether a card's Task is one the host archives by hand: Finished, Landed, with no merge
+/// request still open; a lone Run's card, named by its Run, has no Task to archive.
+pub fn archivable(task: &Task) -> bool {
+    let open = task.mr_state == Some(MrState::Open)
+        || task
+            .mrs
+            .iter()
+            .flatten()
+            .any(|one| one.state == Some(MrState::Open));
+    super::model::section_of(task) == super::model::Section::Finished
+        && task.landed
+        && task.id != task.run
+        && !open
 }
 
 pub fn ships_by_merge(task: &Task) -> bool {

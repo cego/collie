@@ -152,6 +152,18 @@ test("a remote branch owner can take the carrier before recording its MR only in
               },
             },
           });
+          const task =
+            (yield* (yield* connect(first.world.state).pipe(Effect.orDie))
+              .run({ runId })
+              .pipe(Effect.orDie))?.task ?? "";
+          const listed = yield* (yield* frontDoor(socketOf(first.world.state)).pipe(
+            Effect.orDie,
+          )).taskRuns({ task });
+          expect(
+            Arr.findFirst(listed?.runs ?? [], (one) => one.run === runId).pipe(
+              Option.getOrUndefined,
+            )?.disposition?.successor,
+          ).toEqual({ run: successor, machine: "second" });
         }),
       ["opens.workflow.ts", "waits.workflow.ts"],
     ),

@@ -28,6 +28,13 @@ fn offer_entries(app: &mut App) -> &mut Vec<offer_form::OfferEntry> {
     }
 }
 
+fn queued_entries(app: &mut App) -> &mut Vec<offer_form::OfferEntry> {
+    match &mut app.board.dialog {
+        Some(Dialog::Queued { inputs, .. }) => inputs,
+        _ => unreachable!("a queued Task's dialog is open"),
+    }
+}
+
 fn project_name_edit(app: &mut App) -> &mut TextEdit {
     match &mut app.board.dialog {
         Some(Dialog::NewProject { edit }) => edit,
@@ -178,36 +185,25 @@ pub fn dialog(app: &App, k: &Kit, layer: &mut Vec<El>) {
                     );
                 }
             }
-            for (name, edit) in inputs {
-                let wanted = name.clone();
-                offered = offered.child(
-                    TextInput::new(edit)
-                        .label(name.clone())
-                        .width(None)
-                        .on_edit(move |app: &mut App| match &mut app.board.dialog {
-                            Some(Dialog::Queued { inputs, .. }) => inputs
-                                .iter_mut()
-                                .find(|(one, _)| *one == wanted)
-                                .map(|(_, edit)| edit)
-                                .unwrap_or_else(|| unreachable!("a field drawn from this dialog")),
-                            _ => unreachable!("a queued Task's dialog is open"),
-                        })
-                        .build(k)
-                        .key(format!("queued-input-{name}")),
-                );
-            }
+            offered = offered.children(offer_form::controls(
+                inputs,
+                queued_entries,
+                App::start_queued,
+                "queued-input-",
+                k,
+            ));
             let body = col()
                 .gap(12.0)
                 .padding(16.0)
                 .pt(0.0)
-                .child(
+                .children((!instruction.is_empty()).then(|| {
                     text(instruction.clone())
                         .key("queued-instruction")
                         .font(k.ty.body)
                         .color(k.c.text_base)
                         .wrap()
-                        .w_full(),
-                )
+                        .w_full()
+                }))
                 .child(
                     offered
                         .key("queued-offered")
@@ -243,21 +239,31 @@ pub fn dialog(app: &App, k: &Kit, layer: &mut Vec<El>) {
                 }));
             let ready = chosen.is_some()
                 && !checkout.text.trim().is_empty()
-                && inputs.iter().all(|(_, edit)| !edit.text.trim().is_empty());
+                && inputs
+                    .iter()
+                    .all(|entry| !entry.field.required || entry.is_set());
             let body = body.child(
                 row().w_full().justify_end().child(
-                    Button::new("Start in Task")
-                        .variant(ButtonVariant::Contrast)
-                        .disabled(!ready)
-                        .on_press(App::start_queued)
-                        .build(k)
-                        .key("queued-start"),
+                    Button::new(if card.is_some() {
+                        "Start in Task"
+                    } else {
+                        "Start"
+                    })
+                    .variant(ButtonVariant::Contrast)
+                    .disabled(!ready)
+                    .on_press(App::start_queued)
+                    .build(k)
+                    .key("queued-start"),
                 ),
             );
-            Modal::new("queued-task", "Queued Task".to_string())
+            let (title, body) = match card {
+                Some(card) => ("Queued Task", returns_to(app, card, body)),
+                None => ("Start a Run", body),
+            };
+            Modal::new("queued-task", title.to_string())
                 .open(true)
                 .fit()
-                .child(returns_to(app, card, body))
+                .child(body)
                 .on_close(close)
                 .build(collie_desktop_theme::dialog(k.dark), layer);
         }
@@ -439,7 +445,7 @@ pub fn dialog(app: &App, k: &Kit, layer: &mut Vec<El>) {
                                 .shrink()
                         }),
                 );
-                body = body.child(form(app, k, installation, machine, question));
+                body = body.child(form(app, k, installation, machine, question, true));
                 if view.n > 1 {
                     body = body.child(
                         row()
@@ -598,6 +604,7 @@ pub(crate) fn form(
     installation: &str,
     machine: &str,
     question: &Question,
+    on_card: bool,
 ) -> El {
     let asked = app.questionnaire_of(installation, question);
     let view = asked.view();
@@ -611,7 +618,7 @@ pub(crate) fn form(
             let (installation, machine, question) =
                 (installation.clone(), machine.clone(), question.clone());
             move |app: &mut App| {
-                app.step_question(&installation, &machine, &question, event.clone());
+                app.step_question(&installation, &machine, &question, event.clone(), on_card);
             }
         }
     };
@@ -649,7 +656,7 @@ pub(crate) fn form(
                 .get(&which)
                 .map(|e| e.text.clone())
                 .unwrap_or_default();
-            app.step_question(&installation, &machine, &question, event(words));
+            app.step_question(&installation, &machine, &question, event(words), on_card);
         }
     };
     let edit_or = |which: &str| {
