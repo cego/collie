@@ -676,7 +676,7 @@ fn parked(app: &App, record: &Record, k: &Kit) -> Option<El> {
         } else {
             crate::board::view::recovery_list(k, "park-tried-list".into(), tried)
         });
-    let task = app.task_of_record();
+    let task = app.task_of_record().filter(|task| task.run == record.run);
     let step = cards::step_left(park, task);
     let step = task
         .zip(crate::board::view::label_of(&step, true))
@@ -752,7 +752,7 @@ fn parked(app: &App, record: &Record, k: &Kit) -> Option<El> {
                     .center_y()
                     .child(crate::status::glyph(crate::status::Status::Parked, 14.0, k))
                     .child(
-                        text("Parked")
+                        text(super::tabs::park_title(park))
                             .role("heading")
                             .font(k.ty.text_small_medium)
                             .color(k.c.text_strong),

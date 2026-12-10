@@ -741,8 +741,9 @@ Slice path go to you at once.
 **recovery** section keeps the latest 20, including after the Run moves on. In Desktop a
 parked card's main button is the step the park leaves you: the Task's own offer, else
 **Resume** for a park Collie rechecks, **Steer…** for one that asks its agent, and **Go to
-pane** for one that needs you. Its record lists **Already tried** (a Heal under way, then the
-park's rechecks, resumes and Heals) above that button, with the park line and the full
+pane** for one that needs you. Its record, headed by the park's cause (such as **Parked: no
+progress**), lists **Already tried** (a Heal under way, then the
+park's rechecks, resumes and Heals) above that button, shown only on the record of the Run that leads its Task, with the park line and the full
 recovery folded under **What Collie recorded**. A park that needs
 you is notified once per cause. You can turn automatic resume off with
 `collie settings set recovery.resume false`; rechecks continue. See
