@@ -2310,6 +2310,7 @@ pub fn view(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
         )
         .child(
             text(pill.said.clone())
+                .key("sync-pill-said")
                 .font(k.ty.text_small)
                 .color(match pill.tone {
                     Tone::Ok => k.c.text_muted,

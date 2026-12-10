@@ -1663,6 +1663,18 @@ fn every_machine_in_sync_is_one_grey_line_and_no_fix() {
         said(&runtime, "sync-pill").as_deref(),
         Some("In sync with all 2 Machines")
     );
+    assert_eq!(
+        element(&runtime, "sync-pill-said")
+            .and_then(|e| e.text_color)
+            .map(|c| c.hex()),
+        Some(collie_desktop_theme::kit(true).c.text_muted.hex())
+    );
     assert!(element(&runtime, "sync-panel").is_none());
     assert!(element(&runtime, "sync-fix").is_none());
+}
+
+#[test]
+fn a_launch_reach_setting_is_one_this_desktop_knows() {
+    let (_harness, runtime) = holding("launch_reach.implement.collie");
+    assert!(element(&runtime, "sync-panel").is_none());
 }
