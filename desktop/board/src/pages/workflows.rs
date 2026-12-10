@@ -306,16 +306,20 @@ fn fold_input_schema<'a, T: Copy + Eq + Hash>(
 ) -> Option<Vec<T>> {
     enum Visit<'a> {
         Schema(&'a Value),
+        Own(&'a Map<String, Value>),
         Remember(&'a str),
         Join(usize),
+        Meet(usize),
     }
 
-    let mut results: Vec<Vec<T>> = Vec::new();
-    let mut references: HashMap<&str, Option<Vec<T>>> = HashMap::new();
+    // WARNING: a None result is unbounded: it absorbs a Join and yields to any bounded part of a Meet.
+    let mut results: Vec<Option<Vec<T>>> = Vec::new();
+    let mut references: HashMap<&str, Option<Option<Vec<T>>>> = HashMap::new();
     let mut pending = vec![Visit::Schema(root)];
     while let Some(visit) = pending.pop() {
-        let schema = match visit {
-            Visit::Schema(schema) => schema.as_object()?,
+        let (schema, whole) = match visit {
+            Visit::Schema(schema) => (schema.as_object()?, true),
+            Visit::Own(schema) => (schema, false),
             Visit::Remember(reference) => {
                 references.insert(reference, results.last().cloned());
                 continue;
@@ -323,13 +327,19 @@ fn fold_input_schema<'a, T: Copy + Eq + Hash>(
             Visit::Join(branches) => {
                 let children = results.split_off(results.len() - branches);
                 let mut seen = HashSet::new();
-                results.push(
+                let bounded = children.into_iter().collect::<Option<Vec<_>>>();
+                results.push(bounded.map(|children| {
                     children
                         .into_iter()
                         .flatten()
                         .filter(|item| seen.insert(*item))
-                        .collect(),
-                );
+                        .collect()
+                }));
+                continue;
+            }
+            Visit::Meet(parts) => {
+                let children = results.split_off(results.len() - parts);
+                results.push(children.into_iter().flatten().next());
                 continue;
             }
         };
@@ -339,6 +349,12 @@ fn fold_input_schema<'a, T: Copy + Eq + Hash>(
             .any(|keyword| schema.contains_key(*keyword))
         {
             return None;
+        }
+        if whole && let Some(Value::Array(parts)) = schema.get("allOf") {
+            pending.push(Visit::Meet(parts.len() + 1));
+            pending.extend(parts.iter().rev().map(Visit::Schema));
+            pending.push(Visit::Own(schema));
+            continue;
         }
         match (
             schema.get("$ref"),
@@ -368,11 +384,11 @@ fn fold_input_schema<'a, T: Copy + Eq + Hash>(
                 pending.push(Visit::Join(branches.len()));
                 pending.extend(branches.iter().rev().map(Visit::Schema));
             }
-            (None, None, None, _) => results.push(leaf(schema)?),
+            (None, None, None, _) => results.push(leaf(schema)),
             _ => return None,
         }
     }
-    results.pop()
+    results.pop()?
 }
 
 fn declared_types(root: &Value) -> Option<Vec<&str>> {

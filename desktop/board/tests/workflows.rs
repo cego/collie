@@ -415,6 +415,31 @@ fn an_enum_intersected_with_more_constraints_shows_only_accepted_choices() {
 }
 
 #[test]
+fn choices_only_inside_an_intersection_are_shown() {
+    for schema in [
+        json!({ "type": "string", "allOf": [{ "enum": ["release", "finish"] }] }),
+        json!({
+            "type": "string",
+            "allOf": [
+                { "pattern": "^[rf]" },
+                { "anyOf": [{ "$ref": "#/$defs/ends" }, { "const": "finish" }] },
+            ],
+            "$defs": { "ends": { "enum": ["release", "stay"] } },
+        }),
+        json!({ "anyOf": [
+            { "type": "string", "allOf": [{ "enum": ["release", "finish"] }] },
+            { "type": "null" },
+        ] }),
+    ] {
+        let row = input_row(schema);
+        for expected in ["release", "finish"] {
+            assert!(row.iter().any(|s| s == expected), "{expected}: {row:?}");
+        }
+        assert!(!row.iter().any(|s| s == "stay"), "{row:?}");
+    }
+}
+
+#[test]
 fn a_finite_union_distinguishes_strings_from_other_values_with_the_same_spelling() {
     let row = input_row(json!({
         "anyOf": [
