@@ -136,11 +136,10 @@ const CardProjectionJson = Schema.fromJsonString(
   Schema.Struct({
     id: Schema.String,
     kind: Schema.String,
-    step: Schema.String,
-    readiness: Schema.String,
+    step: Schema.optionalKey(Schema.NullOr(Schema.String)),
+    readiness: Schema.optionalKey(Schema.NullOr(Schema.String)),
     summary: Schema.optionalKey(Schema.NullOr(Schema.String)),
-    cross_run: Schema.String,
-    aligned: Schema.String,
+    cross_run: Schema.optionalKey(Schema.NullOr(Schema.String)),
     at: Schema.String,
   }),
 );
@@ -379,7 +378,7 @@ export const BOOKKEEPING: ReadonlySet<string> = new Set([
   "steering/seen.jsonl",
 ]);
 
-const STEP_SAMPLES = 10;
+export const STEP_SAMPLES = 10;
 
 export const stepSamplesOf = (run: string | null) => `WITH leaves AS (
     SELECT l.run, l.key, json_extract(l.line, '$.at') AS at, r.workflow,
@@ -1191,7 +1190,7 @@ export const runRecordsLayer = Layer.effect(RunRecords)(
           readonly step: string;
           readonly ms: number;
         }>`
-          SELECT workflow, step, ms FROM collie_step_times
+          SELECT workflow, step, ms FROM collie_step_times ORDER BY at DESC
         `.pipe(Effect.orDie);
         if (stepSampleWrites === writesAt) {
           stepSamplesCache = { version, writes: writesAt, rows };
