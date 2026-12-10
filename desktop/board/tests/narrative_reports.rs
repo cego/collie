@@ -436,7 +436,7 @@ fn shown_facts(harness: &Harness<App>, runtime: &mut Runtime<App>) {
         Ok(json!({"detail":detail(), "asOf":null, "bytes":100})),
     );
     settle(harness, runtime);
-    runtime.update(|app, _| app.show_tab("facts"));
+    runtime.update(|app, _| app.open_record_details());
     runtime.frame_at(300.0);
 }
 
@@ -471,7 +471,7 @@ fn facts_of_a_record_opened_at_its_report_read_the_cards_detail_once_shown() {
     let harness = Harness::<App>::new();
     let mut runtime = opened_at_its_own_report(&harness);
     assert!(harness.fake.asked_of("cardDetail").is_empty());
-    runtime.update(|app, _| app.show_tab("facts"));
+    runtime.update(|app, _| app.open_record_details());
     settle(&harness, &mut runtime);
     let mut earlier = ready();
     earlier["title"] = json!("Earlier diagnosis");
