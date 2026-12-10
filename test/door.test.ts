@@ -3,7 +3,7 @@ import * as BunSocket from "@effect/platform-bun/BunSocket";
 import * as Arr from "effect/Array";
 import * as Str from "effect/String";
 import { pipe } from "effect/Function";
-import { Deferred, Effect, Fiber, FileSystem, Layer, Option, Schedule, Stream } from "effect";
+import { Deferred, Effect, Fiber, FileSystem, Layer, Option, Stream } from "effect";
 import * as RpcClient from "effect/rpc/RpcClient";
 import * as RpcGroup from "effect/rpc/RpcGroup";
 import * as RpcSerialization from "effect/rpc/RpcSerialization";
@@ -739,14 +739,7 @@ test("a Run's facts the engine moves reach the door's next read through the link
       listed = { fact: { ...run, state: "waiting" }, seq: 1_000_000 };
       const end = yield* engineEnd({ post: tell, listen: () => {} }, RpcGroup.make());
       end.link(new SharedArrayBuffer(4), "e").touched(run.id, 1_000_000, true);
-      const seen = yield* status.pipe(
-        Effect.repeat({
-          until: (now) => now !== "running",
-          schedule: Schedule.spaced("20 millis"),
-        }),
-        Effect.timeout("4 seconds"),
-        Effect.option,
-      );
-      expect(seen).toEqual(Option.some("waiting"));
+      yield* Effect.yieldNow;
+      expect(yield* status).toBe("waiting");
     }).pipe(Effect.scoped),
   ));

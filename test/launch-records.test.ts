@@ -7,10 +7,8 @@ import {
   Fiber,
   FileSystem,
   Layer,
-  Option,
   Queue,
   Result,
-  Schedule,
   Schema,
   Stream,
 } from "effect";
@@ -304,10 +302,17 @@ test("a launch the engine records reaches the door's read of a held Run through 
           };
         },
       };
+      const touched = yield* Queue.unbounded<string>();
       const doorSide: Port<FromDoor, ToDoor> = {
         post: (message) => channel.port2.postMessage(message),
         listen: (receive) => {
-          channel.port2.onmessage = (event) => receive(event.data);
+          channel.port2.onmessage = (event) => {
+            const message: ToDoor = event.data;
+            receive(message);
+            if (message._tag === "Touched") {
+              Queue.offerUnsafe(touched, message.run);
+            }
+          };
         },
       };
       yield* Effect.addFinalizer(() =>
@@ -379,15 +384,10 @@ test("a launch the engine records reaches the door's read of a held Run through 
       expect(yield* agentsShown).toEqual(["run-a-plan"]);
       expect(yield* agentsShown).toEqual(["run-a-plan"]);
 
+      yield* Queue.clear(touched);
       yield* engine.record(inStep("implement"));
-      const seen = yield* agentsShown.pipe(
-        Effect.repeat({
-          until: (agents) => agents.length === 2,
-          schedule: Schedule.spaced("20 millis"),
-        }),
-        Effect.timeout("4 seconds"),
-        Effect.option,
-      );
-      expect(seen).toEqual(Option.some(["run-a-implement", "run-a-plan"]));
+      expect(yield* Queue.take(touched)).toBe("run-a");
+      yield* Effect.yieldNow;
+      expect(yield* agentsShown).toEqual(["run-a-implement", "run-a-plan"]);
     }).pipe(Effect.scoped),
   ));
