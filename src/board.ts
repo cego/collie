@@ -36,7 +36,7 @@ import type { AgentEntry } from "./registry";
 import { listRuns, newestFirst, settled as ended } from "./runs";
 import type { RunFacts, RunState } from "./runs";
 import type { PluginEnv } from "./env";
-import { isFollowing, isQueued, listTasks, membershipOf } from "./task";
+import { isFollowing, isQueued, listLiveTasks, membershipOf } from "./task";
 import { contextMark, contextMarks } from "./task-context";
 import type { TaskRecord } from "./task";
 import { agoShort, spanned, epochMs } from "./time";
@@ -45,7 +45,7 @@ import {
   ranOneTest,
   ranCommand,
   passed,
-  readProofsOf,
+  readLatestProofs,
   readVerifications,
 } from "./verify";
 import type { CheckCommand, Verification } from "./verify";
@@ -1610,7 +1610,7 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
     get: (id) => lookup!.run(id),
     has: (id) => lookup!.run(id) !== undefined,
   };
-  const tasks = new Map(Arr.map(opts.tasks ?? (yield* listTasks), (task) => [task.id, task]));
+  const tasks = new Map(Arr.map(opts.tasks ?? (yield* listLiveTasks), (task) => [task.id, task]));
   const proposals = opts.proposals ?? (yield* everyProposal);
   const mergeFacts =
     opts.mrStates === undefined || opts.forge === undefined
@@ -2135,7 +2135,7 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
         const settledNow =
           state === "done" || state === "failed" || state === "stopped" || state === "abandoned";
         const failure =
-          state === "failed" ? lastFailure(yield* readProofsOf([leader.evidence])) : null;
+          state === "failed" ? lastFailure(yield* readLatestProofs(leader.evidence)) : null;
         const open = openReports(yield* readDrift(leader.dir).pipe(Effect.orElseSucceed(() => [])));
         const task = leader.task === null ? null : (tasks.get(leader.task) ?? null);
         const membership = task === null ? null : membershipOf(task);

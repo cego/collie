@@ -4735,6 +4735,7 @@ const makeAgents: (
         const launches = yield* launchesOf(runId);
         const atWork = settling ? steerTarget(yield* candidatesOf(runId), {})?.agent : undefined;
         for (const agent of Arr.dedupe(Arr.map(launches, (one) => one.agent))) {
+          // oxlint-disable-next-line collie/no-n-plus-one-query -- Bounded to the few agents of one held Run; served from HeldRecords.
           if ((yield* records.fact(runId, acceptedFact(agent))) === null) {
             continue;
           }

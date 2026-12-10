@@ -48,7 +48,7 @@ import { herdOf } from "../src/steering";
 import { Herdr } from "../src/herdr";
 import { readVerifications } from "../src/verify";
 import { updateApproved } from "../src/verify-spec";
-import { amend, readIntent, seedIntent, writeIntent } from "../src/intent";
+import { amend, readIntent, seedIntent, updateIntent, writeIntent } from "../src/intent";
 import type { Authority, Constraint } from "../src/intent";
 import { Store } from "../src/store";
 import { RunRecords } from "../src/run-records";
@@ -1512,6 +1512,36 @@ test("a Run without a merge request or named link skips reading other Runs' fact
         }),
       );
       expect(counts.plain).toBeLessThan(counts.linked);
+    }),
+  ));
+
+test("amending a Run's goal updates collie_run_mrs and drops stale MR family links", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const MR_224 = pipe_(MR_223, Str.replace("/223", "/224"));
+      const beforeAfter = yield* session(
+        Effect.gen(function* () {
+          yield* admitted("r1", null, MR_223);
+          yield* admitted("r2", `Fix ${MR_223}`, null);
+          yield* admitted("r3", null, MR_224);
+          const before = yield* familiesOf(["r1", "r2", "r3"]);
+          yield* updateIntent(runDir(dir, "r2"), (intent) =>
+            Effect.succeed(intent === null ? null : { ...intent, goal: `Now fix ${MR_224}` }),
+          );
+          const after = yield* familiesOf(["r1", "r2", "r3"]);
+          return { before, after };
+        }),
+      );
+      expect(beforeAfter.before).toEqual({
+        r1: ["r1", "r2"],
+        r2: ["r1", "r2"],
+        r3: ["r3"],
+      });
+      expect(beforeAfter.after).toEqual({
+        r1: ["r1"],
+        r2: ["r2", "r3"],
+        r3: ["r2", "r3"],
+      });
     }),
   ));
 
