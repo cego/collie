@@ -37,6 +37,9 @@ impl Window {
         let core = Harness::<App>::new();
         let mut board = board;
         board.core = Some(core.core.clone());
+        let mut settings = board.chat.settings();
+        settings.chat_open = Some(true);
+        board.chat.settings = Some(settings);
         board.nav.chat.set_open(true);
         board.open_chat();
         let mut rt = Runtime::new(
