@@ -289,7 +289,7 @@ fn the_branch_patch_and_each_head_of_the_change_keep_their_own_viewed_files_and_
     assert!(
         matches!(&on_change[1].anchor, Anchor::Diff { of: Some(c), .. } if c.head == HEAD && c.mr == URL)
     );
-    assert!(compose(&on_change).contains(&format!("`src/a.rs:2` in {URL} at {HEAD}")));
+    assert!(compose(&on_change, false).contains(&format!("`src/a.rs:2` in {URL} at {HEAD}")));
 
     runtime.update(|app, _| app.show_diff_source(false));
     runtime.frame_at(600.0);
@@ -1483,4 +1483,58 @@ fn a_source_runs_plan_draft_and_a_changes_draft_go_as_one_private_delivery_kept_
         (0, 0),
         "applied, both Runs' drafts go"
     );
+}
+
+/// Gives the open record's Task the merge requests `labels` name.
+fn task_with_mrs(runtime: &mut Runtime<App>, labels: &'static [&'static str]) {
+    runtime.update(move |app, _| {
+        let installation = app.record.open.as_ref().unwrap().installation.clone();
+        let card = app
+            .machines
+            .iter_mut()
+            .filter(|m| m.machine.installation == installation)
+            .flat_map(|m| m.cards.iter_mut())
+            .next()
+            .expect("a Task on the record's machine");
+        card.mrs = Some(
+            labels
+                .iter()
+                .map(|label| {
+                    serde_json::from_value(json!({
+                        "id": label, "mr": label, "label": label, "short": label, "url": null,
+                        "run": "r1", "state": "open", "checks": null, "head": null, "ready": false,
+                        "disposition": null, "waitsOn": []
+                    }))
+                    .unwrap()
+                })
+                .collect(),
+        );
+        let task = card.id.clone();
+        app.record.open.as_mut().unwrap().task = Some(task);
+    });
+}
+
+#[test]
+fn a_changes_draft_says_which_merge_request_only_where_the_task_has_several() {
+    for (labels, on) in [(&["!7", "!8"][..], true), (&["!7"][..], false)] {
+        let harness = Harness::<App>::new();
+        let mut runtime = change_open(&harness);
+        harness
+            .fake
+            .answer("changeThreads", Ok(threads(true, vec![])));
+        settle(&mut runtime, &harness, 300.0);
+        task_with_mrs(&mut runtime, labels);
+        comment(&mut runtime, "Name this better.");
+        runtime.frame_at(450.0);
+        assert_eq!(said(&runtime, ", on !7"), on, "the tray, with {labels:?}");
+        press(&mut runtime, "send-review", 500.0);
+        let sent = harness.fake.asked_of("act");
+        let text = sent[0]["action"]["text"].as_str().unwrap();
+        assert_eq!(
+            text.contains(&format!("`src/a.rs:2` on !7 in {URL}")),
+            on,
+            "{text}"
+        );
+        assert_eq!(text.contains("on !"), on, "{text}");
+    }
 }

@@ -580,3 +580,36 @@ fn the_plans_box_closes_on_escape_cancel_and_leaving_the_tab_saving_nothing() {
         assert!(drafts(&runtime).is_empty(), "{how} saves nothing");
     }
 }
+
+fn text_of(runtime: &Runtime<App>, key: &str) -> String {
+    runtime
+        .elements()
+        .into_iter()
+        .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+        .and_then(|e| e.text)
+        .unwrap_or_else(|| panic!("no {key} in {:?}", keys(runtime)))
+}
+
+#[test]
+fn a_replacement_suggested_on_a_plan_span_is_listed_as_one_and_sent_in_words() {
+    let harness = Harness::<App>::new();
+    let mut runtime = on_plan(&harness);
+    select_plan(&mut runtime, 200.0);
+    press(&mut runtime, "draft-kind/segment1", 300.0);
+    typed(&mut runtime, "Build the thing once.", 500.0);
+    press(&mut runtime, "add-plan-comment", 600.0);
+    assert_eq!(drafts(&runtime), ["Build the thing once."]);
+    assert_eq!(text_of(&runtime, "draft-kind-d1"), "Suggested replacement");
+
+    press(&mut runtime, "send-review", 700.0);
+    let sent = harness.fake.asked_of("act");
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0]["action"]["_tag"], "Deliver");
+    let text = sent[0]["action"]["text"].as_str().unwrap();
+    assert!(
+        text.starts_with("1 review comment from the human in Desktop.")
+            && text.contains("1. the plan's `SPEC.md`\n> ")
+            && text.contains("\n\nReplace it with:\nBuild the thing once.\n\n"),
+        "{text}"
+    );
+}

@@ -1148,7 +1148,7 @@ fn selected_lines_become_a_draft_sent_as_one_delivery_and_cleared_once_taken() {
     let action = &sent[0]["action"];
     assert_eq!(action["_tag"], "Deliver");
     assert_eq!(action["runId"], "r1");
-    assert_eq!(action["text"], compose(&drafts));
+    assert_eq!(action["text"], compose(&drafts, false));
     assert_eq!(action["shown"], json!({"epoch": "e1", "seq": 7.0}));
     assert!(sent[0]["request"].as_str().is_some_and(|r| r.len() == 36));
     assert!(

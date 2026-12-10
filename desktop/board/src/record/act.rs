@@ -686,7 +686,7 @@ impl App {
         let choice = self.delivery_choice();
         let revision = record.detail().and_then(|d| d.revision.clone());
         let (agent, to) = choice.map_or((None, None), |c| (c.agent, c.to));
-        let text = super::review::compose(&drafts);
+        let text = super::review::compose(&drafts, self.many_mrs());
         let write = actions::shown_at(
             actions::deliver(&record.run, None, agent, to, &text),
             revision.as_ref(),

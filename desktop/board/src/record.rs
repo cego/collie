@@ -141,6 +141,8 @@ pub struct Record {
     /// The span selected in a plan file, which the composer comments on.
     pub anchor: Option<Anchor>,
     pub comment: TextEdit,
+    /// What the open comment box makes its draft.
+    pub kind: review::Kind,
     /// The draft whose words the composer is editing.
     pub editing: Option<String>,
     /// The delivery choice picked for review comments.
@@ -207,6 +209,7 @@ impl Record {
             part: None,
             anchor: None,
             comment: TextEdit::default(),
+            kind: review::Kind::Comment,
             editing: None,
             to: None,
             form: None,
@@ -334,6 +337,7 @@ impl Records {
                 Some(Draft {
                     id: format!("post:{}", post.key),
                     anchor: post.anchor.clone()?,
+                    kind: review::Kind::Comment,
                     text: post.body().into(),
                 })
             });
@@ -741,6 +745,13 @@ impl App {
             .open
             .as_ref()
             .is_some_and(|r| r.serial == opened || opened == self.opened)
+    }
+
+    /// Whether the open record's Task has more than one merge request, so a diff draft names its own.
+    pub fn many_mrs(&self) -> bool {
+        self.task_of_record()
+            .and_then(|task| task.mrs.as_ref())
+            .is_some_and(|mrs| mrs.len() > 1)
     }
 
     /// The board's card for the open record's Run, where its Machine lists it.

@@ -4,7 +4,7 @@
 use super::agents::{agent_tabs, capital, mr_words, ran_on, read_mr_ref};
 use super::evidence::{plan_progress, sort_evidence};
 use super::review::{
-    Anchor, Change, Draft, Recorded, add_draft, edit_draft, plan_anchor, remove_draft,
+    Anchor, Change, Draft, Kind, Recorded, add_draft, edit_draft, kept, plan_anchor, remove_draft,
 };
 use super::tabs::{self, KeyAction, KeyFacts, Landing, SummarySection, Tab, Target};
 use super::when::{now, when_of};
@@ -20,7 +20,9 @@ use collie_desktop_protocol::generated::{
 use collie_desktop_terminal::view::{Link, rgb_of, terminal};
 use rune::{El, Key, KeyEvent, ScrollSpec, SurfaceFit, Transition, Tx, col, row, text};
 use rune_kit::markdown::Markdown;
-use rune_kit::{Badge, Button, ButtonVariant, IconButton, Kit, TextArea, TextInput};
+use rune_kit::{
+    Badge, Button, ButtonVariant, IconButton, Kit, SegmentedControl, TextArea, TextInput,
+};
 
 fn scrolled(key: &str, content: El) -> El {
     let scroller = col()
@@ -273,7 +275,7 @@ fn slug(said: &str) -> String {
 }
 
 /// Where a draft is, as the composer and the drafts list say it.
-pub fn anchor_said(anchor: &Anchor) -> String {
+pub fn anchor_said(anchor: &Anchor, many_mrs: bool) -> String {
     match anchor {
         Anchor::Plan {
             file, run: None, ..
@@ -303,7 +305,7 @@ pub fn anchor_said(anchor: &Anchor) -> String {
             };
             let change = of
                 .as_ref()
-                .map(|c| format!(", in {}", c.said()))
+                .map(|c| format!(", {} {}", if many_mrs { "on" } else { "in" }, c.said()))
                 .unwrap_or_default();
             format!("On {path}, {lines}{was}{change}")
         }
@@ -336,7 +338,14 @@ pub fn draft_note(app: &App, draft: &Draft, k: &Kit) -> El {
         .radius(k.radius.sm)
         .fill(k.c.layer_03)
         .on_press(|_: &mut App| {})
-        .child(text("Draft").font(k.ty.small_medium).color(k.c.info.icon))
+        .child(
+            text(match draft.kind {
+                Kind::Comment => "Draft",
+                kind => kind.said(),
+            })
+            .font(k.ty.small_medium)
+            .color(k.c.info.icon),
+        )
         .child(
             col()
                 .gap(4.0)
@@ -2142,14 +2151,17 @@ impl App {
         let Some(record) = &mut self.record.open else {
             return;
         };
-        let said = record.comment.text.trim().to_string();
-        let Some(anchor) = record.anchor.clone().filter(|_| !said.is_empty()) else {
+        let (Some(anchor), Some(said)) = (
+            record.anchor.clone(),
+            kept(record.kind, &record.comment.text),
+        ) else {
             return;
         };
         self.record.made += 1;
         let draft = Draft {
             id: format!("d{}", self.record.made),
             anchor,
+            kind: record.kind,
             text: said,
         };
         if let Some(task) = &record.task {
@@ -2158,24 +2170,31 @@ impl App {
         let drafts = self.record.drafts.entry(record.key()).or_default();
         *drafts = add_draft(drafts, draft);
         record.comment = rune::edit::TextEdit::default();
+        record.kind = Kind::Comment;
         record.anchor = None;
     }
 
+    /// Chooses what the open comment box makes, by its place among the kinds offered.
+    pub fn choose_kind(&mut self, at: usize) {
+        if let Some(record) = &mut self.record.open {
+            record.kind = KINDS.get(at).copied().unwrap_or_default();
+            record.comment.focused = record.anchor.is_some();
+        }
+        if let Some(tab) = &mut self.diff {
+            tab.comment.focused = tab.writing.is_some();
+        }
+    }
+
     /// A span selected in a plan file opens the comment box on it, focused, keeping what was
-    /// typed; a press that selects nothing closes an empty one.
+    /// typed. A press that selects nothing leaves the box open: pressing its own controls
+    /// clears the selection first.
     pub fn choose_plan_span(&mut self, anchor: Option<Anchor>) {
-        let Some(record) = &mut self.record.open else {
+        let (Some(record), Some(anchor)) = (&mut self.record.open, anchor) else {
             return;
         };
-        match anchor {
-            Some(anchor) => {
-                record.anchor = Some(anchor);
-                record.editing = None;
-                record.comment.focused = true;
-            }
-            None if record.comment.text.trim().is_empty() => record.anchor = None,
-            None => {}
-        }
+        record.anchor = Some(anchor);
+        record.editing = None;
+        record.comment.focused = true;
     }
 
     /// Closes the plan's comment box and any draft being edited, saving nothing.
@@ -2189,6 +2208,7 @@ impl App {
         record.anchor = None;
         record.editing = None;
         record.comment = rune::edit::TextEdit::default();
+        record.kind = Kind::Comment;
     }
 
     /// Escape closes a comment box or a draft's edit; Shift and Cmd-C go to the diff, which
@@ -2239,7 +2259,7 @@ impl App {
         let Some(id) = record.editing.take() else {
             return;
         };
-        let said = record.comment.text.trim().to_string();
+        let typed = record.comment.text.clone();
         record.comment = rune::edit::TextEdit::default();
         // Kept by whichever of the Task's Runs made it.
         let Some(drafts) = self
@@ -2250,11 +2270,14 @@ impl App {
         else {
             return;
         };
-        // A draft emptied is removed, as it would say nothing.
-        *drafts = if said.is_empty() {
-            remove_draft(drafts, &id)
-        } else {
-            edit_draft(drafts, &id, &said)
+        let kind = drafts
+            .iter()
+            .find(|d| d.id == id)
+            .map(|d| d.kind)
+            .unwrap_or_default();
+        *drafts = match kept(kind, &typed) {
+            Some(said) => edit_draft(drafts, &id, &said),
+            None => remove_draft(drafts, &id),
         };
         self.refresh_annotations();
     }
@@ -2448,18 +2471,56 @@ fn plan_tab(app: &App, record: &Record, k: &Kit) -> El {
     )
 }
 
-/// The comment box on a span of a plan file: where it is, its quote, the words, Comment and
-/// Cancel. Enter saves it and Escape closes it.
+/// The kinds a draft can be, in the order the comment box offers them.
+pub(super) const KINDS: [Kind; 3] = [Kind::Comment, Kind::Replace, Kind::Delete];
+
+/// What the comment box asks for a draft of `kind`: its field's placeholder and label, and
+/// its save button.
+pub(super) fn kind_words(kind: Kind) -> (&'static str, &'static str, &'static str) {
+    match kind {
+        Kind::Comment => (
+            "Say what should change",
+            "Comment on the selection",
+            "Comment",
+        ),
+        Kind::Replace => (
+            "What it should say instead",
+            "Replace the selection with",
+            "Suggest",
+        ),
+        Kind::Delete => (
+            "Why, if you want to say",
+            "Why delete the selection",
+            "Mark for deletion",
+        ),
+    }
+}
+
+/// Comment, Suggest replacement or Delete, for the draft the box makes.
+pub(super) fn kind_picker(kind: Kind, k: &Kit) -> El {
+    SegmentedControl::new(
+        &["Comment", "Suggest replacement", "Delete"],
+        KINDS.iter().position(|one| *one == kind),
+    )
+    .label("Kind of draft")
+    .on_pick(|app: &mut App, at, _| app.choose_kind(at))
+    .build(k)
+    .key("draft-kind")
+}
+
+/// The comment box on a span of a plan file: where it is, its quote, its kind, the words, save
+/// and Cancel. Enter saves it and Escape closes it.
 fn plan_composer(record: &Record, anchor: &Anchor, k: &Kit) -> El {
     let quote = match anchor {
         Anchor::Plan { quote, .. } => quote.trim().to_string(),
         Anchor::Diff { .. } => String::new(),
     };
-    let ready = !record.comment.text.trim().is_empty();
+    let ready = kept(record.kind, &record.comment.text).is_some();
+    let (placeholder, field, save) = kind_words(record.kind);
     col()
         .key("plan-composer")
         .role("group")
-        .label(anchor_said(anchor).replacen("On ", "Comment on ", 1))
+        .label(anchor_said(anchor, false).replacen("On ", "Comment on ", 1))
         .gap(8.0)
         .padding(10.0)
         .w_full()
@@ -2467,10 +2528,11 @@ fn plan_composer(record: &Record, anchor: &Anchor, k: &Kit) -> El {
         .fill(k.c.layer_02)
         .border(1.0, k.c.border_base)
         .child(
-            text(anchor_said(anchor).replacen("On ", "Comment on ", 1))
+            text(anchor_said(anchor, false).replacen("On ", "Comment on ", 1))
                 .font(k.ty.small)
                 .color(k.c.text_muted),
         )
+        .child(kind_picker(record.kind, k))
         .children((!quote.is_empty()).then(|| {
             row()
                 .gap(8.0)
@@ -2489,8 +2551,8 @@ fn plan_composer(record: &Record, anchor: &Anchor, k: &Kit) -> El {
         .child(
             TextInput::new(&record.comment)
                 .width(None)
-                .placeholder("Say what should change")
-                .label("Comment on the selection")
+                .placeholder(placeholder)
+                .label(field)
                 .on_edit(|app: &mut App| {
                     &mut app.record.open.as_mut().expect("an open record").comment
                 })
@@ -2504,7 +2566,7 @@ fn plan_composer(record: &Record, anchor: &Anchor, k: &Kit) -> El {
             row()
                 .gap(8.0)
                 .child(
-                    Button::new("Comment")
+                    Button::new(save)
                         .variant(ButtonVariant::Submit)
                         .disabled(!ready)
                         .on_press(App::add_plan_comment)
@@ -2564,6 +2626,7 @@ fn review_panel(app: &App, record: &Record, drafts: &[Draft], k: &Kit) -> El {
         }
         Anchor::Plan { .. } => false,
     };
+    let many_mrs = app.many_mrs();
     let rows = drafts.iter().map(|draft| {
         let (edit, gone) = (draft.id.clone(), draft.id.clone());
         let editing = record.editing.as_deref() == Some(draft.id.as_str());
@@ -2579,17 +2642,27 @@ fn review_panel(app: &App, record: &Record, drafts: &[Draft], k: &Kit) -> El {
         col()
             .key(format!("draft-{}", draft.id))
             .role("group")
-            .label(format!("Draft {}", anchor_said(&draft.anchor)))
+            .label(format!(
+                "{} draft {}",
+                draft.kind.said(),
+                anchor_said(&draft.anchor, many_mrs)
+            ))
             .gap(4.0)
             .padding(8.0)
             .w_full()
             .radius(k.radius.sm)
             .fill(k.c.layer_03)
             .child(
-                text(anchor_said(&draft.anchor))
+                text(anchor_said(&draft.anchor, many_mrs))
                     .font(k.ty.small)
                     .color(k.c.text_muted)
                     .truncate(),
+            )
+            .child(
+                text(draft.kind.said())
+                    .key(format!("draft-kind-{}", draft.id))
+                    .font(k.ty.small_medium)
+                    .color(k.c.info.icon),
             )
             .child(body)
             .child(

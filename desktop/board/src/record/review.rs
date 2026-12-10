@@ -70,10 +70,31 @@ impl Recorded {
     }
 }
 
+/// What a draft asks for: Desktop never applies a replacement or a deletion itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Kind {
+    #[default]
+    Comment,
+    Replace,
+    Delete,
+}
+
+impl Kind {
+    pub fn said(self) -> &'static str {
+        match self {
+            Kind::Comment => "Comment",
+            Kind::Replace => "Suggested replacement",
+            Kind::Delete => "Delete",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Draft {
     pub id: String,
     pub anchor: Anchor,
+    pub kind: Kind,
+    /// The words of a comment, the replacement, or a deletion's reason, which may be empty.
     pub text: String,
 }
 
@@ -283,7 +304,7 @@ fn quote_of(anchor: &Anchor) -> String {
     }
 }
 
-fn location_of(anchor: &Anchor) -> String {
+fn location_of(anchor: &Anchor, many_mrs: bool) -> String {
     match anchor {
         Anchor::Plan {
             file, run: None, ..
@@ -312,7 +333,14 @@ fn location_of(anchor: &Anchor) -> String {
             };
             let change = of
                 .as_ref()
-                .map(|c| format!(" in {} at {}", c.mr, c.head))
+                .map(|c| {
+                    let on = if many_mrs {
+                        format!(" on {}", c.label)
+                    } else {
+                        String::new()
+                    };
+                    format!("{on} in {} at {}", c.mr, c.head)
+                })
                 .unwrap_or_default();
             format!("`{path}:{lines}`{was}{change}")
         }
@@ -324,8 +352,28 @@ fn counted(drafts: &[Draft]) -> String {
     format!("{} review comment{s}", drafts.len())
 }
 
-/// The one message the drafts are sent as.
-pub fn compose(drafts: &[Draft]) -> String {
+/// What a draft of `kind` keeps of the words typed; none where it would say nothing. A
+/// replacement keeps its indentation.
+pub fn kept(kind: Kind, typed: &str) -> Option<String> {
+    match kind {
+        Kind::Comment => Some(typed.trim().to_string()).filter(|said| !said.is_empty()),
+        Kind::Replace => (!typed.trim().is_empty()).then(|| typed.trim_end().to_string()),
+        Kind::Delete => Some(typed.trim().to_string()),
+    }
+}
+
+fn wanted(draft: &Draft) -> String {
+    match (draft.kind, draft.text.is_empty()) {
+        (Kind::Comment, _) => draft.text.clone(),
+        (Kind::Replace, _) => format!("Replace it with:\n{}", draft.text),
+        (Kind::Delete, true) => "Delete this.".into(),
+        (Kind::Delete, false) => format!("Delete this. {}", draft.text),
+    }
+}
+
+/// The one message the drafts are sent as; a diff draft names its merge request where the
+/// Task has more than one.
+pub fn compose(drafts: &[Draft], many_mrs: bool) -> String {
     let mut message = vec![format!(
         "{} from the human in Desktop. Each names where it is, quotes what it is about, then says what they want.",
         counted(drafts)
@@ -334,9 +382,9 @@ pub fn compose(drafts: &[Draft]) -> String {
         format!(
             "{}. {}\n{}\n\n{}",
             at + 1,
-            location_of(&draft.anchor),
+            location_of(&draft.anchor, many_mrs),
             quoted(&quote_of(&draft.anchor)),
-            draft.text
+            wanted(draft)
         )
     }));
     if drafts

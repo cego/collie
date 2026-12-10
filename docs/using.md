@@ -2295,7 +2295,12 @@ the **Diff** tab, select a line or a range of lines on either side, unified or s
 side, or press the gutter's button beside a line, and the comment opens under those lines;
 once added it stays drawn there, where you can edit or remove it too. Each
 comment is a draft that Desktop keeps for that Run while it runs, through tab switches and
-closing the record, and sends to no host until you send it. The Diff tab's viewed ticks are
+closing the record, and sends to no host until you send it. A draft is one of three kinds,
+chosen in the box: **Comment** says what should change; **Suggest replacement** gives the
+text that should stand instead; **Delete** marks the text for deletion, with a reason if
+you give one. The box stays open until you save it, cancel it, press Escape or leave the
+tab. The list names each draft's kind. Desktop never applies a replacement or a deletion
+itself: they go to the agent like a comment. The Diff tab's viewed ticks are
 kept the same way, until Desktop quits, and no host is told of them.
 
 The merge request tab's **Diff** shows that merge request's own diff at the head its panel
@@ -2322,7 +2327,10 @@ seen to take it, or whether the message is queued durably until the agent is idl
 Queued acceptance clears the sent drafts: the host keeps their exact words and submits
 them when supported, including while a planner waits at its menu. Every draft goes as one message, word
 for word, each item naming the plan file, or `path:line` with `(as it was)` for removed
-lines and, on a merge request's diff, that merge request and head, quoting what you selected and giving your words;
+lines and, on a merge request's diff, that merge request and head, quoting what you selected and giving your words,
+"Replace it with:" and the replacement, or "Delete this." and your reason. Where the Task has
+more than one merge request, a draft on a merge request's diff says which one, as
+"on !609", in the box, the list and the message; with one, nothing is added;
 one the agent would see as more than 3 lines or 700 characters arrives as a file in the Run,
 under a line saying it is from the human in Desktop. Only the drafts that were sent are
 cleared; if the host refuses, its words are shown and every draft is kept, as is one you
