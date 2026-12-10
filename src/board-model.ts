@@ -1522,6 +1522,9 @@ export const NewsBatch = Schema.Struct({
   omitted: Schema.Int,
 });
 
+export const newsItemText = ({ text, project }: (typeof NewsBatch.Type)["items"][number]) =>
+  project === undefined ? text : `[Project ${project.installation}:${project.id}] ${text}`;
+
 export const PaneAt = Schema.Struct({
   session: Schema.NullOr(Schema.String),
   workspace: Schema.String,

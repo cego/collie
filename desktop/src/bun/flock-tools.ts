@@ -15,6 +15,7 @@ import {
   NEWS_BATCH,
   PROTOCOL,
   VOICE_HEADER,
+  newsItemText,
   voiceHeader,
 } from "../../../src/board-model";
 import * as RpcClient from "effect/rpc/RpcClient";
@@ -34,7 +35,6 @@ import { scheduleLines } from "../../../src/schedule-model";
 import { modelsLines } from "../../../src/catalogue-model";
 import { connectionsLines } from "../../../src/connection-model";
 import { DEFAULT_MODEL } from "../../../src/harness-choice";
-import { newsItemText } from "../../../src/news";
 import type { HoldInput, RunInput } from "../../../src/toolkit";
 import {
   answerWith,

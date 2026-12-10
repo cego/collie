@@ -1,7 +1,7 @@
 // WARNING: a send is not a receipt: an item stays pending until the conversation itself says otherwise.
 import * as Arr from "effect/Array";
 import { Effect, FileSystem, Path, Schema, flow, Result } from "effect";
-import { NEWS_BATCH, NewsReceipt, Significance } from "./board-model";
+import { NEWS_BATCH, NewsReceipt, Significance, newsItemText } from "./board-model";
 import type { NewsBatch } from "./board-model";
 import { appendJournal, readJournal } from "./journal";
 import { herdDir } from "./steering";
@@ -176,9 +176,6 @@ const trim = Effect.fn("News.trim")(function* (file: string) {
   );
   yield* fs.rename(tmp, file);
 });
-
-export const newsItemText = ({ text, project }: Batch["items"][number]) =>
-  project === undefined ? text : `[Project ${project.installation}:${project.id}] ${text}`;
 
 export function asText(batch: Batch) {
   if (batch.items.length === 0) {
