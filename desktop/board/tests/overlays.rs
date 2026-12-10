@@ -69,9 +69,10 @@ fn on_screen([x, y, w, h]: [f32; 4]) -> bool {
 
 #[test]
 fn a_toast_stands_clear_of_the_chats_composer_while_the_chat_is_open() {
-    let mut runtime = runtime(with_a_notice(), true);
+    let mut app = with_a_notice();
+    app.nav.chat.set_open(true);
+    let mut runtime = runtime(app, true);
     settle(&mut runtime, 0.0);
-    assert!(runtime.state.nav.chat.is_open(), "the chat starts open");
     let toast = toast(&runtime, "notice-").expect("the notice is drawn");
     let composer = composer(&runtime);
     assert!(on_screen(toast), "the toast is in the window: {toast:?}");
@@ -86,6 +87,7 @@ fn a_pages_toast_stands_clear_of_the_chats_composer_too() {
     let mut app = App::default();
     app.open_page(Page::Machines);
     app.pages.machines.told.say("Added vm", true);
+    app.nav.chat.set_open(true);
     let mut runtime = runtime(app, true);
     settle(&mut runtime, 0.0);
     let toast = toast(&runtime, "said-").expect("what the page said is drawn");
@@ -98,9 +100,8 @@ fn a_pages_toast_stands_clear_of_the_chats_composer_too() {
 
 #[test]
 fn with_the_chat_closed_the_toast_is_drawn_at_the_windows_bottom_right() {
-    let mut app = with_a_notice();
-    app.toggle_chat();
-    assert!(!app.nav.chat.is_open());
+    let app = with_a_notice();
+    assert!(!app.nav.chat.is_open(), "the chat starts closed");
     let mut runtime = runtime(app, true);
     settle(&mut runtime, 0.0);
     let [x, y, w, h] = toast(&runtime, "notice-").expect("the notice is still drawn");
