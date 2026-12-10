@@ -4185,7 +4185,8 @@ Weekly or a Cron of your own) and when. There is no one-off: a Schedule is a cro
 the Workflow's, numbered where that Machine already has one by that name. A Workflow changed
 there starts with no Inputs, so one that requires Inputs is refused by its host, which the form
 says. With no Schedule to copy it starts on this computer, in its Projects root, with the first
-Workflow there that needs no Inputs. A Machine with no Schedules offers **New Schedule on
+Workflow there that needs no Inputs; choosing another Machine takes that Machine's first such
+Workflow instead and says no next time, since its clock is not known here. A Machine with no Schedules offers **New Schedule on
 <machine>**, the same form on that Machine.
 
 **Moving** a Schedule takes three steps over the two Machines' hosts: it is added on the

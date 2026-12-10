@@ -520,6 +520,7 @@ impl NewSchedule {
             }
             None => {
                 self.zone = None;
+                self.workflow = TextEdit::default();
                 NO_COPY.replace("{machine}", name)
             }
         };
@@ -770,6 +771,16 @@ impl App {
         }
     }
 
+    /// Puts the New Schedule on `installation`, as chosen under Change….
+    pub fn choose_new_schedule_machine(&mut self, installation: &str) {
+        let state = &mut self.pages.schedules;
+        let Some(new) = state.adding.as_mut() else {
+            return;
+        };
+        new.put_on(installation, &state.machines);
+        self.ask_new_schedule_workflows();
+    }
+
     pub fn open_new_schedule(&mut self) {
         self.open_new_schedule_on(None);
     }
@@ -787,13 +798,18 @@ impl App {
         if let Some(on) = on {
             new.put_on(on, &state.machines);
         }
-        let ask = new
-            .workflow
-            .text
-            .is_empty()
-            .then(|| new.machine.clone())
-            .flatten();
         state.adding = Some(new);
+        self.ask_new_schedule_workflows();
+    }
+
+    fn ask_new_schedule_workflows(&mut self) {
+        let ask = self
+            .pages
+            .schedules
+            .adding
+            .as_ref()
+            .filter(|new| new.workflow.text.is_empty())
+            .and_then(|new| new.machine.clone());
         let (Some(installation), Some(core)) = (ask, &self.core) else {
             return;
         };
@@ -1012,9 +1028,10 @@ fn new_schedule_fields(state: &Schedules, new: &NewSchedule, k: &Kit, above: &mu
         .on_toggle(|app: &mut App| adding(app).choosing ^= true)
         .on_close(|app: &mut App| adding(app).choosing = false)
         .on_choose(move |app: &mut App, name: &str, _| {
-            let new = adding(app);
-            new.machine = targets.iter().find(|t| t.1 == name).map(|t| t.0.clone());
-            new.choosing = false;
+            adding(app).choosing = false;
+            if let Some(chosen) = targets.iter().find(|t| t.1 == name) {
+                app.choose_new_schedule_machine(&chosen.0);
+            }
         })
         .build(k, above);
     let text_field =

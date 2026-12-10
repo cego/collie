@@ -671,6 +671,51 @@ fn with_no_schedule_to_copy_new_schedule_starts_a_workflow_this_computer_has_in_
 }
 
 #[test]
+fn choosing_another_machine_with_nothing_to_copy_asks_it_what_to_start_and_says_no_next() {
+    let harness = Harness::<App>::new();
+    let mut app = flock_app(&harness);
+    app.open_page(Page::Schedules);
+    let mut runtime = runtime(app);
+    harness.fake.answer(
+        "schedules",
+        Ok(json!([
+            on(json!({ "installation": "i-pc", "profile": "local", "name": "mk-pc" })),
+            on(json!({})),
+        ])),
+    );
+    settle(&harness, &mut runtime);
+    let mut at = 100.0;
+    tap(&mut runtime, "schedule-new", &mut at);
+    let review = json!([{ "id": "review", "title": "Review", "description": "", "inputs": [] }]);
+    harness.fake.answer("workflows", Ok(review));
+    settle(&harness, &mut runtime);
+    runtime.state.choose_new_schedule_machine("i-vm");
+    let adding = runtime.state.pages.schedules.adding.as_ref().unwrap();
+    assert_eq!(
+        adding.next_said(0.0, &collie_desktop_board::pages::clock::Zone::fixed(0)),
+        None,
+        "vm's clock is not known"
+    );
+    assert_eq!(
+        harness.fake.asked_of("workflows").last(),
+        Some(&json!({ "installation": "i-vm", "project": "projects-root" }))
+    );
+    let renovate =
+        json!([{ "id": "renovate", "title": "Renovate", "description": "", "inputs": [] }]);
+    harness.fake.answer("workflows", Ok(renovate));
+    settle(&harness, &mut runtime);
+    runtime.frame_at(at);
+    assert!(said(
+        &runtime,
+        "Start renovate on vm every day at 07:00, in its Projects root."
+    ));
+    assert!(said(
+        &runtime,
+        "No Schedule to copy: vm, its Projects root, and the first of its Workflows that needs no Inputs."
+    ));
+}
+
+#[test]
 fn new_schedule_says_when_it_fires_next_on_the_schedules_clock() {
     use collie_desktop_board::pages::clock::Zone;
     use collie_desktop_board::pages::schedules::NewSchedule;
