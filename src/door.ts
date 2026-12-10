@@ -47,6 +47,7 @@ import { firstValueTimed } from "./first-value";
 import { markFirst } from "./record-marks";
 import { RunModel, runModelLayer } from "./run-model";
 import type { ModelLink, RunModelApi } from "./run-model";
+import { HeldRecords } from "./store-writes";
 import type { Moved } from "./store-writes";
 import type { RunFacts } from "./runs";
 
@@ -176,6 +177,17 @@ export const listDoor = (
       postNamed(named, offers);
     }
   };
+};
+
+export const heldAsListed = (
+  model: Pick<RunModelApi, "gone" | "held">,
+  listed: Pick<ListedMessage, "runs" | "gone">,
+) => {
+  model.gone(listed.gone);
+  model.held(
+    Arr.map(listed.runs, (one) => one.fact.id),
+    listed.gone,
+  );
 };
 
 export const modelListing = <A, E, R>(
@@ -535,11 +547,9 @@ export const door = (port: Port<FromDoor, ToDoor>) =>
             for (const [run, offered] of message.offers) {
               offers.set(run, offered);
             }
-            model?.gone(message.gone);
-            model?.held(
-              Arr.map(message.runs, (one) => one.fact.id),
-              message.gone,
-            );
+            if (model !== undefined) {
+              heldAsListed(model, message);
+            }
             if (message.order !== null) {
               order = message.order;
             }
@@ -645,7 +655,17 @@ export const door = (port: Port<FromDoor, ToDoor>) =>
     const bun = yield* Effect.context<PlatformServices>();
     const withRecords = yield* Effect.cached(
       Deferred.await(migrated).pipe(
-        Effect.andThen(Layer.buildWithScope(recordsReadLayer(env.stateDir), scope)),
+        Effect.andThen(
+          Layer.buildWithScope(
+            model === undefined
+              ? recordsReadLayer(env.stateDir)
+              : Layer.provide(
+                  recordsReadLayer(env.stateDir),
+                  Layer.succeed(HeldRecords, model.heldRecords),
+                ),
+            scope,
+          ),
+        ),
         Effect.map((records) =>
           Context.add(Context.merge(bun, records), Branches, {
             ...Context.get(records, Branches),
