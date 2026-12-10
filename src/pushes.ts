@@ -12,13 +12,13 @@ export const PUSHES = PUSHES_JOURNAL;
 
 export { Push };
 
-// WARNING: appending a line also records it in collie_run_pushes, and as a `push` row in collie_run_mrs when it names a merge request, in one transaction.
+// WARNING: appending a line also records it as the Run's latest push, and in collie_run_mr_pushes and as a `push` row in collie_run_mrs when it names a merge request, in one transaction.
 export const recordPush = (runDir: string, line: Push) =>
   appendRunJournal(runJournal(runDir, PUSHES), PushJson, line);
 
 const NO_PUSHES: ReadonlyMap<string, ReadonlyArray<Push>> = new Map();
 
-// WARNING: each Run's pushes to a merge request and its latest push, from collie_run_pushes in one statement.
+// WARNING: each Run's pushes to a merge request and its latest push, in one statement that reads no branch-only history.
 export const pushesOf = (runs: ReadonlyArray<string>) =>
   runs.length === 0
     ? Effect.succeed(NO_PUSHES)
@@ -26,6 +26,7 @@ export const pushesOf = (runs: ReadonlyArray<string>) =>
         const sql = yield* SqlClient.SqlClient;
         const rows = yield* sql<{
           readonly run: string;
+          readonly seq: number;
           readonly at: string;
           readonly branch: string;
           readonly head: string;
@@ -33,13 +34,15 @@ export const pushesOf = (runs: ReadonlyArray<string>) =>
           readonly url: string | null;
           readonly opened: number;
         }>`
-          SELECT run, at, branch, head, mr, url, opened FROM collie_run_pushes AS p
+          SELECT run, seq, at, branch, head, mr, url, opened FROM collie_run_mr_pushes
           WHERE run IN ${sql.in(Arr.dedupe(runs))}
-            AND (mr IS NOT NULL OR seq = (SELECT max(seq) FROM collie_run_pushes WHERE run = p.run))
+          UNION
+          SELECT run, seq, at, branch, head, mr, url, opened FROM collie_run_push_latest
+          WHERE run IN ${sql.in(Arr.dedupe(runs))}
           ORDER BY run, seq
         `;
         const byRun = new Map<string, Array<Push>>();
-        for (const { run, opened, ...push } of rows) {
+        for (const { run, seq: _seq, opened, ...push } of rows) {
           const lines = byRun.get(run) ?? [];
           lines.push({ ...push, opened: opened === 1 });
           byRun.set(run, lines);

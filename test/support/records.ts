@@ -216,6 +216,7 @@ export const hostRunRecords: (stateDir: () => string) => RunRecordsApi = (stateD
     controlsOf: (control, run) => at((records) => records.controlsOf(control, run)),
     everyControl: (control) => at((records) => records.everyControl(control)),
     controlsIn: (runs) => at((records) => records.controlsIn(runs)),
+    dispositionsOf: (runs) => at((records) => records.dispositionsOf(runs)),
     setControl: (control, run, data, key) =>
       at((records) => records.setControl(control, run, data, key)),
     untilControl: (run, controls) =>

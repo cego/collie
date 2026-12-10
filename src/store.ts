@@ -2448,7 +2448,10 @@ function makeStore(stateDir: string | undefined) {
                 yield* sql`DELETE FROM collie_run_card_latest WHERE run = ${run}`.pipe(
                   Effect.orDie,
                 );
-                yield* sql`DELETE FROM collie_run_pushes WHERE run = ${run}`.pipe(Effect.orDie);
+                yield* sql`DELETE FROM collie_run_mr_pushes WHERE run = ${run}`.pipe(Effect.orDie);
+                yield* sql`DELETE FROM collie_run_push_latest WHERE run = ${run}`.pipe(
+                  Effect.orDie,
+                );
                 yield* sql`DELETE FROM collie_run_disposition_latest WHERE run = ${run}`.pipe(
                   Effect.orDie,
                 );

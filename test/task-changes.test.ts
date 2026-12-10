@@ -494,7 +494,7 @@ const pushReads = <A, E, R>(read: Effect.Effect<A, E, R>) =>
           if (Str.includes("collie_run_lines")(text) && params.includes(PUSHES)) {
             journalReads++;
           }
-          if (Str.includes("collie_run_pushes")(text)) {
+          if (Str.includes("collie_run_push_latest")(text)) {
             reads++;
           }
           if (Str.includes("collie_run_mrs")(text)) {
@@ -598,6 +598,47 @@ test("a Task read twice reads no push journal either time", () =>
     }).pipe(Effect.provide(recordsWithSql)),
   ));
 
+test("a Run's pushes to no merge request keep one projected row, however many it made", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const dir = yield* fs.makeTempDirectoryScoped({ prefix: "collie-task-push-branch-" });
+      const run = yield* madeRun(dir, { id: "r-branchy", task: TASK, workflow: "implement" });
+      const toMr = {
+        at: "2026-12-09T10:00:00Z",
+        branch: "b-r-branchy",
+        head: Str.repeat(40)("a"),
+        mr: "gitlab.example.com/payments/api!42",
+        url: API,
+        opened: true,
+      };
+      yield* recordPush(run.dir, toMr);
+      yield* Effect.forEach(Arr.range(1, 9), (head) =>
+        recordPush(run.dir, {
+          ...toMr,
+          head: Str.repeat(40)(`${head}`),
+          mr: null,
+          url: null,
+          opened: false,
+        }),
+      );
+      const sql = yield* SqlClient.SqlClient;
+      const tables = yield* sql<{ readonly name: string }>`
+        SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'collie_run_%push%'
+      `;
+      const counts = yield* Effect.forEach(tables, ({ name }) =>
+        sql.unsafe<{ readonly n: number }>(`SELECT count(*) AS n FROM ${name} WHERE run = ?`, [
+          run.id,
+        ]),
+      );
+      expect(Arr.reduce(counts, 0, (sum, [row]) => sum + (row?.n ?? 0))).toBe(2);
+      expect(Arr.map((yield* pushesOf([run.id])).get(run.id) ?? [], (push) => push.head)).toEqual([
+        toMr.head,
+        Str.repeat(40)("9"),
+      ]);
+    }).pipe(Effect.provide(recordsWithSql)),
+  ));
+
 test("a Run whose latest push line does not decode still reads its earlier push, not pushes not recorded", () =>
   runEffect(
     Effect.gen(function* () {
@@ -691,7 +732,8 @@ test("the projection migration rebuilds each Run's pushes and last valid Disposi
         ]),
       );
       const sql = yield* SqlClient.SqlClient;
-      yield* sql`DELETE FROM collie_run_pushes`;
+      yield* sql`DELETE FROM collie_run_mr_pushes`;
+      yield* sql`DELETE FROM collie_run_push_latest`;
       yield* sql`DELETE FROM collie_run_disposition_latest`;
       yield* projectPushesAndDispositions;
       expect((yield* pushesOf(["r-back"])).get("r-back")).toEqual([push]);

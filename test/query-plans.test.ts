@@ -267,11 +267,13 @@ test("hot host queries use indexes without unindexed scans or TEMP B-TREE sorts"
 
         const pushesOfPlan = yield* explain(
           sql,
-          `SELECT run, at, branch, head, mr, url, opened FROM collie_run_pushes AS p
+          `SELECT run, seq, at, branch, head, mr, url, opened FROM collie_run_mr_pushes
            WHERE run IN (?, ?)
-             AND (mr IS NOT NULL OR seq = (SELECT max(seq) FROM collie_run_pushes WHERE run = p.run))
+           UNION
+           SELECT run, seq, at, branch, head, mr, url, opened FROM collie_run_push_latest
+           WHERE run IN (?, ?)
            ORDER BY run, seq`,
-          ["run-1", "run-2"],
+          ["run-1", "run-2", "run-1", "run-2"],
         );
         assertIndexed("Pushes.pushesOf", pushesOfPlan);
 

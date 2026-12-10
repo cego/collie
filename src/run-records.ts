@@ -163,14 +163,22 @@ export type Push = typeof Push.Type;
 const decodePushProj = Schema.decodeOption(Schema.fromJsonString(Push));
 const decodeDispositionProj = Schema.decodeOption(Schema.fromJsonString(Disposition));
 
-// WARNING: a push is a `push` row in collie_run_mrs and a row of collie_run_pushes; the journal keeps only its text.
+// WARNING: a push to no merge request only replaces the Run's latest push, so reads never walk branch-only history.
 const projectPush = (sql: SqlClient.SqlClient, run: string, seq: number, push: Push) =>
   Effect.gen(function* () {
+    const opened = push.opened ? 1 : 0;
     yield* sql`
-      INSERT OR REPLACE INTO collie_run_pushes (run, seq, at, branch, head, mr, url, opened)
-      VALUES (${run}, ${seq}, ${push.at}, ${push.branch}, ${push.head}, ${push.mr}, ${push.url}, ${push.opened ? 1 : 0})
+      INSERT INTO collie_run_push_latest (run, seq, at, branch, head, mr, url, opened)
+      VALUES (${run}, ${seq}, ${push.at}, ${push.branch}, ${push.head}, ${push.mr}, ${push.url}, ${opened})
+      ON CONFLICT (run) DO UPDATE SET seq = excluded.seq, at = excluded.at, branch = excluded.branch,
+        head = excluded.head, mr = excluded.mr, url = excluded.url, opened = excluded.opened
+      WHERE excluded.seq >= collie_run_push_latest.seq
     `;
     if (push.mr !== null) {
+      yield* sql`
+        INSERT OR REPLACE INTO collie_run_mr_pushes (run, seq, at, branch, head, mr, url, opened)
+        VALUES (${run}, ${seq}, ${push.at}, ${push.branch}, ${push.head}, ${push.mr}, ${push.url}, ${opened})
+      `;
       yield* sql`
         INSERT OR IGNORE INTO collie_run_mrs (mr, run, source) VALUES (${push.mr}, ${run}, 'push')
       `;
@@ -187,17 +195,30 @@ const projectDisposition = (sql: SqlClient.SqlClient, run: string, seq: number, 
 // WARNING: only lines that decode are projected, so each projection keeps a Run's last valid record.
 export const projectPushesAndDispositions = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
+  yield* sql`DROP TABLE IF EXISTS collie_run_pushes`;
   yield* sql`
-    CREATE TABLE IF NOT EXISTS collie_run_pushes (
+    CREATE TABLE IF NOT EXISTS collie_run_mr_pushes (
       run TEXT NOT NULL,
+      seq INTEGER NOT NULL,
+      at TEXT NOT NULL,
+      branch TEXT NOT NULL,
+      head TEXT NOT NULL,
+      mr TEXT NOT NULL,
+      url TEXT,
+      opened INTEGER NOT NULL,
+      PRIMARY KEY (run, seq)
+    )
+  `;
+  yield* sql`
+    CREATE TABLE IF NOT EXISTS collie_run_push_latest (
+      run TEXT PRIMARY KEY,
       seq INTEGER NOT NULL,
       at TEXT NOT NULL,
       branch TEXT NOT NULL,
       head TEXT NOT NULL,
       mr TEXT,
       url TEXT,
-      opened INTEGER NOT NULL,
-      PRIMARY KEY (run, seq)
+      opened INTEGER NOT NULL
     )
   `;
   yield* sql`
@@ -207,7 +228,8 @@ export const projectPushesAndDispositions = Effect.gen(function* () {
       line TEXT NOT NULL
     )
   `;
-  yield* sql`DELETE FROM collie_run_pushes`;
+  yield* sql`DELETE FROM collie_run_mr_pushes`;
+  yield* sql`DELETE FROM collie_run_push_latest`;
   yield* sql`DELETE FROM collie_run_disposition_latest`;
   const rows = yield* sql<{
     readonly run: string;
@@ -425,6 +447,9 @@ export interface RunRecordsApi {
   ) => Effect.Effect<ReadonlyArray<VerificationLatestRow>>;
   readonly stepState?: (run: string) => Effect.Effect<StepStateRow | null>;
   readonly cardLatest?: (run: string) => Effect.Effect<CardLatestRow | null>;
+  readonly dispositionsOf: (
+    runs: ReadonlyArray<string>,
+  ) => Effect.Effect<ReadonlyMap<string, Disposition>>;
   readonly recoveryState?: (run: string) => Effect.Effect<RecoveryStateRow | null>;
   readonly familyMrsOf?: (run: string) => Effect.Effect<ReadonlyArray<string>>;
   readonly usageEvents?: (run: string) => Effect.Effect<ReadonlyArray<string>>;
@@ -636,6 +661,7 @@ export const runRecordsLayer = Layer.effect(RunRecords)(
     );
     const keptStepState = held?.kept<StepStateRow | null>(sql, journalTopic(STEPS));
     const keptCardLatest = held?.kept<CardLatestRow | null>(sql, journalTopic(CARDS_JOURNAL));
+    const keptDispositions = held?.kept<Disposition | null>(sql, journalTopic(DISPOSITION_JOURNAL));
     const keptRecoveryState = held?.kept<RecoveryStateRow | null>(
       sql,
       journalTopic(METRICS_JOURNAL),
@@ -1446,6 +1472,41 @@ export const runRecordsLayer = Layer.effect(RunRecords)(
           ? read
           : routed(run, keptCardLatest(run, "", read), read);
       },
+      dispositionsOf: (runs) =>
+        inBatch(
+          Effect.gen(function* () {
+            const byRun = new Map<string, Disposition>();
+            const missing: Array<string> = [];
+            const peek = keptDispositions?.peek;
+            for (const run of Arr.dedupe(runs)) {
+              const hit = peek !== undefined && keeps(run) ? yield* peek(run, "") : Option.none();
+              if (Option.isNone(hit)) {
+                missing.push(run);
+              } else if (hit.value !== null) {
+                byRun.set(run, hit.value);
+              }
+            }
+            if (missing.length > 0) {
+              const rows = yield* sql<{ readonly run: string; readonly line: string }>`
+                SELECT run, line FROM collie_run_disposition_latest WHERE run IN ${sql.in(missing)}
+              `.pipe(Effect.orDie);
+              const read = new Map(
+                Arr.map(rows, (row) => [row.run, decodeDispositionProj(row.line)] as const),
+              );
+              for (const run of missing) {
+                const line = Option.getOrNull(read.get(run) ?? Option.none());
+                if (line !== null) {
+                  byRun.set(run, line);
+                }
+                if (keptDispositions !== undefined && keeps(run)) {
+                  yield* keptDispositions(run, "", Effect.succeed(line));
+                }
+              }
+            }
+            const returned: ReadonlyMap<string, Disposition> = byRun;
+            return returned;
+          }),
+        ),
       recoveryState: (run) => {
         const read = sql<RecoveryStateRow>`
           SELECT run, last_halt_at, last_halt_park, recovery_count, recent_json

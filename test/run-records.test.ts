@@ -1347,3 +1347,31 @@ test("materialized hot journal projections stay atomically consistent with appen
       expect((yield* issued(one.recoveryState!("run-proj"))).statements).toBe(0);
     }).pipe(Effect.scoped),
   ));
+
+test("a held Run's latest Disposition is read once, then served decoded with no SQL until it moves", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const model = yield* held(["run-a", "run-b"]);
+      const one = yield* builtBy(model);
+      yield* one.append("run-a", "steering/disposition.jsonl", [
+        '{"at":"2026-12-09T10:00:00Z","by":"mk","kind":"abandoned","ref":"none","note":null}',
+      ]);
+      yield* one.append("run-b", "steering/disposition.jsonl", [
+        '{"at":"2026-12-09T10:00:00Z","by":"mk","kind":"merged","ref":"none","note":null}',
+      ]);
+      const cold = yield* issued(one.dispositionsOf(["run-a", "run-b"]));
+      const warm = yield* issued(one.dispositionsOf(["run-a", "run-b"]));
+      expect([cold.statements, warm.statements]).toEqual([1, 0]);
+      expect(cold.value.get("run-a")?.kind).toBe("abandoned");
+      expect(warm.value.get("run-a")).toBe(cold.value.get("run-a"));
+      yield* one.append("run-b", "steering/disposition.jsonl", [
+        '{"at":"2026-12-09T10:00:00Z","by":"mk","kind":"abandoned","ref":"none","note":null}',
+      ]);
+      const moved = yield* issued(one.dispositionsOf(["run-a", "run-b"]));
+      expect(moved.statements).toBe(1);
+      expect([moved.value.get("run-a")?.kind, moved.value.get("run-b")?.kind]).toEqual([
+        "abandoned",
+        "abandoned",
+      ]);
+    }).pipe(Effect.scoped),
+  ));

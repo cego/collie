@@ -50,10 +50,12 @@ push, not an open**: its line says it did not open the merge request, whatever t
 A line that names a merge request also records the Run on it as a `push` row in
 `collie_run_mrs`, the host's one index of Runs and merge requests, in the same transaction
 as the line. Which Runs pushed to which merge request is read from that index. Each line
-that decodes is also a row of `collie_run_pushes` (its head, its time, its merge request
-and whether it opened it), and a Task's pushes are read from those rows in one query, never
-by replaying journals; a line that does not decode is kept in the journal but not projected,
-so it never hides an earlier push.
+that decodes and names a merge request is also a row of `collie_run_mr_pushes` (its head,
+its time, its merge request and whether it opened it), and each Run's latest line that
+decodes is its one row of `collie_run_push_latest`, so a push to no merge request replaces
+that row rather than adding history. A Task's pushes are read from those two tables in one
+query, never by replaying journals or walking branch-only pushes; a line that does not
+decode is kept in the journal but not projected, so it never hides an earlier push.
 
 **D2. What a Run did to a merge request is read, not stored.** For each merge request a
 Run's records name, it is one of:
@@ -109,7 +111,8 @@ Both are read from the Disposition records of all of the Task's Runs, whatever p
 is on, so a Run folded onto an older page still shows its successor and its predecessor.
 Each Run's latest line that decodes is kept in `collie_run_disposition_latest` as it is
 appended, and the Task's are read from there in one query: a line that does not decode
-leaves the earlier one standing.
+leaves the earlier one standing. A held Run's latest Disposition is kept decoded in the
+host's memory until a line is appended to it, so reading a warm Run asks host.db nothing.
 
 **D5. Take over is a follow-up that hands over the Run's own directory, followed by
 `superseded` naming the new Run.**
