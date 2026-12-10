@@ -286,7 +286,7 @@ test("unchanged reconciliation keeps the record revision and answers Unchanged",
     ["plain.workflow.ts"],
   ));
 
-test("an unchanged Run writes only each file's newer observation", () =>
+test("an unchanged Run writes nothing, however much later it is reconciled", () =>
   runEffect(
     Effect.gen(function* () {
       const rig = yield* Rig.scoped();
@@ -312,6 +312,6 @@ test("an unchanged Run writes only each file's newer observation", () =>
       });
       yield* clock.adjust("1 minute");
       yield* refresh;
-      expect((yield* changes) - before).toBe(3);
+      expect((yield* changes) - before).toBe(0);
     }),
   ));

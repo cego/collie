@@ -1,5 +1,5 @@
 import type { Verification, VerifyEvent } from "./verify-model";
-import { Artefacts } from "./artefacts";
+import { Artefacts, WatchesCollections } from "./artefacts";
 import { submitOutput } from "./output-submit";
 import { Artefact } from "./artefact-model";
 
@@ -69,9 +69,16 @@ import {
   summaryOf,
 } from "./run-list";
 import { hostDatabase } from "./records";
-import { MovedFacts, StoreWrites, movedFactsLayer, named, tellAtGrace } from "./store-writes";
+import {
+  MovedFacts,
+  StoreWrites,
+  dataVersion,
+  movedFactsLayer,
+  named,
+  tellAtGrace,
+} from "./store-writes";
 import type { Moved } from "./store-writes";
-import type * as SqlClient from "effect/sql/SqlClient";
+import * as SqlClient from "effect/sql/SqlClient";
 import type { Records } from "./records";
 import { RUN_RECORDS, RunRecords, runRecordsLayer } from "./run-records";
 import { controlOf, controlSet, HOLD, untilControlSet } from "./controls";
@@ -167,7 +174,7 @@ import { runLog } from "./agent-end";
 import { hostLogger, rotateInPlace } from "./host-log";
 import { handoffsDir, handoffsIn } from "./handoffs";
 import { Catalogue, discover, searchPath } from "./discovery";
-import { readFinishedTasks, readTaskContext, readTaskRuns } from "./task-record";
+import { readFinishedTasks, readTaskContext, readTaskRuns, taskEvidence } from "./task-record";
 import { readTaskChanges } from "./task-changes";
 import { readDefinitions } from "./authoring";
 import { SharedDefinition } from "./definitions-model";
@@ -193,6 +200,7 @@ import {
   renovateClonesSweeper,
   measurementTreesSweeper,
   keptVerdicts,
+  beginPass,
   runCheckoutsSweeper,
   buildCachesSweeper,
   retentionSweeper,
@@ -2039,6 +2047,7 @@ const hostBoard = (dir: string) =>
     // WARNING: Fresh sessions, not the board's cached ones: a session opened since would look gone.
     const sweepersOver = <E, F>(board: BoardSource<E, F>) =>
       Effect.gen(function* () {
+        const kept = yield* beginPass(keptCheckouts);
         const herds = yield* liveHerds(herdr, env);
         const sessions = Arr.map(herds, (session) => session.herdr);
         const all = yield* board.runs;
@@ -2070,7 +2079,7 @@ const hostBoard = (dir: string) =>
               tasks,
               protect: [env.pluginRoot],
             }),
-            kept: keptCheckouts,
+            kept,
           }),
           generationsSweeper(generationsDir()),
           stateSweeper(env.stateDir, new Set(Arr.map(all, (run) => run.id))),
@@ -2082,8 +2091,8 @@ const hostBoard = (dir: string) =>
           agentLeftoversSweeper({ stateDir: env.stateDir, runs: all, sessions: herds }),
           renovateClonesSweeper(env.stateDir, all),
           measurementTreesSweeper(env.stateDir, all),
-          runCheckoutsSweeper({ runs: all, sessions: herds, kept: keptCheckouts }),
-          buildCachesSweeper(board.runs.pipe(Effect.orElseSucceed(() => []))),
+          runCheckoutsSweeper({ runs: all, sessions: herds, kept }),
+          buildCachesSweeper(board.runs.pipe(Effect.orElseSucceed(() => [])), kept),
           desktopSweeper(
             desktopRootOf(dataHomeOf(env.home, env.raw["XDG_DATA_HOME"])),
             `${env.raw["XDG_STATE_HOME"] || `${env.home}/.local/state`}/collie-desktop`,
@@ -2105,6 +2114,7 @@ const hostBoard = (dir: string) =>
             ),
             retire: (ids, still) =>
               registry.retire(ids, still).pipe(Effect.provideContext(storage)),
+            kept,
           }),
         ];
       }).pipe(
@@ -2603,6 +2613,12 @@ const finishTakenOver = (stateDir: string) =>
     }
     return followed;
   });
+
+export const newsOwner = Effect.fn("Host.newsOwner")(function* (runId: string) {
+  const run = yield* Store.use((store) => store.run(runId));
+  const task = run === null || run.task === null ? null : yield* readTask(run.task);
+  return task?.project ?? null;
+});
 
 export const frontDoorHandlers = (
   dir: string,
@@ -3197,10 +3213,7 @@ export const frontDoorHandlers = (
           if (view === null) {
             return null;
           }
-          const board = Option.match(yield* Stream.runHead(shared.boards), {
-            onNone: () => [],
-            onSome: (built) => built.views,
-          });
+          const board = (yield* shared.latest).views;
           const card = Option.getOrUndefined(
             Arr.findFirst(board, (one) => one.runs.includes(runId)),
           );
@@ -3636,19 +3649,75 @@ export const frontDoorHandlers = (
             Effect.provideContext(bun),
           ),
         taskRuns: ({ task, before, limit }) =>
-          readTaskRuns({
-            installation,
-            runs: registry.scoped({ _tag: "task", task }).pipe(Effect.map(Arr.map(shared.factsOf))),
-            evidence: (run) => Effect.map(artefacts.reconcile(run), (read) => read.items),
-            task,
-            before,
-            limit,
+          Effect.gen(function* () {
+            const read = yield* readTaskRuns({
+              installation,
+              runs: registry
+                .scoped({ _tag: "task", task })
+                .pipe(Effect.map(Arr.map(shared.factsOf))),
+              evidence: (run) => Effect.map(artefacts.cached(run), (read) => read.items),
+              task,
+              before,
+              limit,
+            });
+            if (read === null) {
+              return null;
+            }
+            if (read.page.length > 0) {
+              const archive = yield* CardRows.use((rows) => rows.archiveOf([task]));
+              if (archive.get(task)?.archived != null) {
+                yield* artefacts.scheduleDiscovery(read.page).pipe(Effect.forkIn(controls));
+              }
+            }
+            return read.record;
           }).pipe(
             Effect.mapError((cause) => new HostRefused({ reason: reason(cause) })),
             Effect.provideContext(bun),
           ),
+        taskRunEvidence: ({ runs }) =>
+          artefacts.changed(runs).pipe(
+            Stream.merge(
+              Stream.fromEffectDrain(
+                Effect.gen(function* () {
+                  const facts: Array<RunFacts> = [];
+                  for (const run of runs) {
+                    const view = yield* registry.view(run);
+                    if (view !== null) {
+                      facts.push(shared.factsOf(view));
+                    }
+                  }
+                  const tasks = [
+                    ...new Set(Arr.flatMap(facts, (run) => (run.task === null ? [] : [run.task]))),
+                  ];
+                  const archive = yield* CardRows.use((rows) => rows.archiveOf(tasks));
+                  yield* artefacts.follow(
+                    Arr.filter(
+                      facts,
+                      (run) => run.task !== null && archive.get(run.task)?.archived != null,
+                    ),
+                  );
+                }).pipe(Effect.provideContext(bun)),
+              ),
+            ),
+            Stream.debounce("100 millis"),
+            Stream.mapEffect(() =>
+              Effect.forEach(
+                runs,
+                (run) =>
+                  Effect.map(artefacts.cached({ id: run }), ({ items }) => ({
+                    run,
+                    evidence: taskEvidence(items),
+                  })),
+                { concurrency: 4 },
+              ),
+            ),
+          ),
         taskChanges: ({ task }) =>
-          readTaskChanges({ env, installation, task }).pipe(
+          readTaskChanges({
+            installation,
+            runs: registry.scoped({ _tag: "task", task }).pipe(Effect.map(Arr.map(shared.factsOf))),
+            task,
+          }).pipe(
             Effect.mapError((cause) => new HostRefused({ reason: reason(cause) })),
             Effect.provideContext(bun),
           ),
@@ -4816,7 +4885,12 @@ export const frontDoorHandlers = (
                 }),
               );
               yield* trimAudit(trail, NEWS_TRAIL).pipe(Effect.orDie);
-              return batch;
+              const items = yield* Effect.forEach(batch.items, (item) =>
+                Effect.map(newsOwner(item.run), (project) =>
+                  project === null ? item : { ...item, project },
+                ),
+              );
+              return { ...batch, items };
             }),
           ),
         dispose: ({ runId, kind, ref, note, request }, { client }) =>
@@ -5455,9 +5529,12 @@ export const serve: (
         const { port, gone } = yield* doorThread;
         const door = yield* engineEnd(port, ServedRpcs);
         const counter = new SharedArrayBuffer(4);
+        const version = new SharedArrayBuffer(4);
         const epoch = `${installation}.${yield* (yield* SecureRandom.SecureRandom).uuidV4()}`;
+        const link = door.link(counter, epoch, version);
+        yield* dataVersion(Context.get(writer, SqlClient.SqlClient), link.published);
         const model = modelled
-          ? yield* Layer.build(runModelLayer(dir, installation, door.link(counter, epoch)))
+          ? yield* Layer.build(runModelLayer(dir, installation, link))
           : undefined;
         const checks = yield* hostChecks(
           {
@@ -5490,7 +5567,7 @@ export const serve: (
         yield* Effect.raceAll([
           model === undefined
             ? own(dir, checks, sweep, door, undefined, writer)
-            : own(dir, checks, sweep, door, { counter, epoch, installation }, writer).pipe(
+            : own(dir, checks, sweep, door, { counter, version, epoch, installation }, writer).pipe(
                 Effect.provideContext(model),
               ),
           orphaned(dir).pipe(Effect.flatMap(stop)),
@@ -5530,13 +5607,20 @@ const refusingOutside = <A, E, R>(derivation: Effect.Effect<A, E, R>) =>
     ),
   );
 
-// WARNING: a host holds no file watch; under COLLIE_HOST_REFUSES one coming back is a defect.
-const refusingWatch = <A, E, R>(host: Effect.Effect<A, E, R>) =>
+// WARNING: a host holds no file watch but Overview's archived collections; under COLLIE_HOST_REFUSES any other is a defect.
+export const refusingWatch = <A, E, R>(host: Effect.Effect<A, E, R>) =>
   Effect.flatMap(hostRefuses, (refuses) =>
     refuses
       ? Effect.updateService(host, FileSystem.FileSystem, (fs) => ({
           ...fs,
-          watch: (path) => Stream.die(`the host watched ${path}, and a host holds no file watch`),
+          watch: (path, options) =>
+            Stream.unwrap(
+              Effect.gen(function* () {
+                return (yield* WatchesCollections)
+                  ? fs.watch(path, options)
+                  : Stream.die(`the host watched ${path}, and a host holds no file watch`);
+              }),
+            ),
         }))
       : host,
   );

@@ -22,11 +22,14 @@ import { Park } from "./park-cause";
 import { VerifyEvent, Pass, PrepareSchema, VerificationSchema } from "./verify-model";
 import { MeasureEvent } from "./measurement-model";
 import { FilingSchema } from "./task";
+import { ProjectRef } from "./project";
 import {
   FinishedTasksRead,
   ReviewFinding,
   TaskChangesRead,
   TaskContextRead,
+  TaskEvidenceRuns,
+  TaskRunEvidence,
   TaskRunsRead,
 } from "./task-context-model";
 
@@ -1513,10 +1516,14 @@ export const NewsBatch = Schema.Struct({
       text: Schema.String,
       at: Schema.String,
       significance: Significance.pipe(Schema.withDecodingDefaultKey(Effect.succeed("routine"))),
+      project: Schema.optionalKey(ProjectRef),
     }),
   ),
   omitted: Schema.Int,
 });
+
+export const newsItemText = ({ text, project }: (typeof NewsBatch.Type)["items"][number]) =>
+  project === undefined ? text : `[Project ${project.installation}:${project.id}] ${text}`;
 
 export const PaneAt = Schema.Struct({
   session: Schema.NullOr(Schema.String),
@@ -1988,6 +1995,12 @@ export const FrontDoorRpcs = RpcGroup.make(
     },
     success: Schema.NullOr(TaskRunsRead),
     error: HostRefused,
+  }),
+  Rpc.make("taskRunEvidence", {
+    payload: { runs: TaskEvidenceRuns },
+    success: Schema.Array(TaskRunEvidence),
+    error: HostRefused,
+    stream: true,
   }),
   Rpc.make("taskChanges", {
     payload: { task: Schema.String },
