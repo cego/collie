@@ -659,7 +659,7 @@ goal is the instruction exactly as it was given, and **Start a Run…** offers t
 its **Checkout** can start — `projects-root`
 unless you name a path or a repository under the Projects root, and the list is read
 for whichever checkout you name. A Workflow that asks for
-Inputs has a field for each one, the instruction filling its goal, and **Start in Task**
+Inputs has a field for each one, optional ones left out unless you set them, the instruction filling its goal, and **Start in Task**
 gives the Task its first Run on them there. It offers nothing that needs a Run, and once
 its Run starts it is an ordinary card.
 
@@ -1066,7 +1066,12 @@ board; its agent list says what each agent is doing.
 
 ### Workflows, Settings and what came before
 
-**Workflows** is every workflow with its layer, inputs, decisions and whatever validation says is wrong with it — workflows only, because a persona is instructions rather than something to run; `collie --json workflow list` prints the same. **Settings** is the defaults and remembered values in `config.json`, and whether the harness is trusted here. The defaults are every setting
+**Workflows** lists the Workflows and Personas Desktop reads from the Flock. Each Input row
+shows its type, whether it is required, what infers it, and what values it allows. The JSON
+Schema is one press deeper. You can filter the list by name and read a Workflow's Offers and
+Connections. **Start a Run…** opens the start form, and Collie [places the Run in a Task](#tasks-one-record-per-piece-of-work).
+
+**Settings** is the defaults and remembered values in `config.json`, and whether the harness is trusted here. The defaults are every setting
 `src/settings.ts` lists — `proactive`, `models.<harness>` and `notifications.<kind>` among
 them — and once a Desktop shares them with its Flock each says "shared with the Flock by" that Desktop's computer: an edit here then reaches every Machine.
 
@@ -1707,8 +1712,8 @@ holds ids and kinds only, never an answer's value, a message's text or a file: a
 that quotes one has it replaced by `…`. Past
 1 MiB it starts again, keeping the last as `actions.log.1`.
 
-**Workflows** is a read-only page of every Workflow and Persona the Flock has, in its
-shipped and user Layers. It is one view for the whole Flock, since every In sync Machine
+**Workflows** lets you read the Flock's Workflows and Personas and start a Run. It shows
+the shipped and user Layers. It is one view for the whole Flock, since every In sync Machine
 has the same definitions: it reads this computer's Machine where that is connected, else
 the first connected Machine, names the Machine it read under its title, and reads again
 each time it opens. A list down its left side has the Workflows, each marked where it would
@@ -1718,8 +1723,8 @@ start of its description. The rest of the page shows the one chosen. A Workflow 
 Inputs, what it offers next, its result and failure schemas, the options the host settles,
 its metadata and each of its files: the module highlighted and its Markdown rendered. A
 Persona shows its instructions rendered. A read that failed — no Machine connected, a renewed
-connection, or an older Collie refusing it — is said on the page in its own words. Nothing
-on it starts, edits or checks anything: Runs are started from the Flock chat.
+connection, or an older Collie refusing it — is said on the page in its own words. Choose
+**Start a Run…** to open the start form on the Machine that supplied the Workflow definition.
 
 **Machines** is a page that lists every Machine Desktop reaches — this computer first, then
 core's — with how it stands, and is where Machines join the Flock. Each joins the same way:

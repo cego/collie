@@ -717,6 +717,33 @@ fn offers_of(harness: &Harness<App>, offers: Value) -> Runtime<App> {
 }
 
 #[test]
+fn invoking_an_offer_accepts_both_numbers_and_free_text_for_the_same_argument() {
+    for (entry, expected) in [("3", json!(3)), ("auto", json!("auto"))] {
+        let harness = Harness::new();
+        let mut runtime = offers_of(
+            &harness,
+            json!([{"id": "redo", "title": "Do it again", "workflow": "implement",
+                "kind": "follow-up", "primary": false, "unavailable": null,
+                "arguments": {"type": "object", "required": ["rounds"], "properties": {
+                    "rounds": {"anyOf": [{"type": "number"}, {"type": "string"}]}}}}]),
+        );
+        press(&mut runtime, "offer-redo");
+        let Some(Dialog::Offers { fields, .. }) = &mut runtime.state.board.dialog else {
+            panic!("expected the Offer form");
+        };
+        type_into(fields, "rounds", entry);
+        redraw(&mut runtime);
+        press(&mut runtime, "invoke");
+
+        assert_eq!(
+            acts(&harness)[0]["action"],
+            json!({"_tag": "Invoke", "runId": "r-t1", "offer": "redo",
+                "input": {"rounds": expected}})
+        );
+    }
+}
+
+#[test]
 fn a_confirmed_offer_waits_for_its_named_button_before_invoking() {
     let harness = Harness::new();
     let mut state = app(

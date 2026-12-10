@@ -197,6 +197,10 @@ pub struct Task {
     pub context_seq: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub linear: Option<Linear>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub phase: Option<Phase>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub needs: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -782,6 +786,18 @@ pub struct ProjectId {
 pub struct Linear {
     pub identifier: String,
     pub url: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum Phase {
+    #[serde(rename = "planning")]
+    Planning,
+    #[serde(rename = "building")]
+    Building,
+    #[serde(rename = "review")]
+    Review,
+    #[serde(rename = "done")]
+    Done,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -3297,7 +3313,8 @@ pub struct Start {
     #[serde(rename = "_tag")]
     pub tag: StartTag,
     pub workflow: String,
-    pub task: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task: Option<String>,
     pub input: std::collections::BTreeMap<String, String>,
 }
 

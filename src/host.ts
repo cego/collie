@@ -235,7 +235,7 @@ import type { AgentInfo } from "./herdr";
 import { taskOffers } from "./offers";
 import type { Offer } from "./offers";
 import { buildBoard, earliestDue, ownedMrs, taskFlowOf } from "./board";
-import type { KeptCards } from "./board";
+import type { KeptCard, KeptCards } from "./board";
 import { mrOf, readForge, watchedMr } from "./merges";
 import type { MrPanels } from "./merges";
 import { mrIdIn, projectHere, shell } from "./mr";
@@ -1852,27 +1852,27 @@ const hostBoard = (dir: string) =>
     // WARNING: the previous host's cards stand until the first pass, unconfirmed until it finds their sources unmoved.
     const rows = cards === undefined ? [] : yield* CardRows.use((rows) => rows.all);
     const seeded = new Map<string, TaskView>();
+    const written: Written = new Map();
     for (const row of rows) {
       seeded.set(row.task, row.view);
-      cards?.kept.set(row.task, {
+      const kept: KeptCard = {
         key: "",
         digest: row.digest,
         due: row.due,
         view: row.view,
         unconfirmed: true,
-      });
+      };
+      written.set(row.task, { view: row.view, kept });
+      // WARNING: a card an older host wrote has no phase, so it is derived again rather than confirmed.
+      if (row.view.phase !== undefined) {
+        cards?.kept.set(row.task, kept);
+      }
     }
     // WARNING: none left is no board to show; the first pass's board is the first.
     let projected: ReadonlyArray<TaskView> | null =
       cards === undefined || rows.length === 0
         ? null
         : sortBoard(Arr.map(rows, (row) => ({ ...row.view, confirmed: false, asOf: row.at })));
-    const written: Written = new Map(
-      Arr.flatMap(rows, (row) => {
-        const kept = cards?.kept.get(row.task);
-        return kept === undefined ? [] : [[row.task, { view: row.view, kept }] as const];
-      }),
-    );
     const project = (views: ReadonlyArray<TaskView>, moved: number) =>
       (cards === undefined ? Effect.void : writeCards(cards, written)(views, moved)).pipe(
         Effect.provideContext(bun),
