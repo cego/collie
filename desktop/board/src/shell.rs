@@ -597,7 +597,7 @@ pub fn view(app: &App, cx: &mut Cx<App>) -> El {
     crate::standing::view(app, k, &mut layer);
     titlebar::switcher(app, k, &mut layer);
     rune_kit::root(split, layer)
-        .on_key_preview(|app: &mut App, key: &rune::KeyEvent, _: &mut Tx| app.switcher_key(key))
+        .on_key(|app: &mut App, key: &rune::KeyEvent, _: &mut Tx| app.switcher_key(key))
         .on_layout_tx(|app: &mut App, [_, _, width, _], _| app.fit_chat(width))
         .on_window_focus(|app: &mut App, focused: bool, _: &mut Tx| {
             if let Some(tab) = &mut app.terminal {
@@ -619,16 +619,13 @@ pub fn view(app: &App, cx: &mut Cx<App>) -> El {
 /// the keys once Go to pane opens it. Tab still moves focus into the app, and nothing is
 /// typed into a pane under a dialog.
 pub fn on_key(app: &mut App, key: &rune::KeyEvent, tx: &mut Tx) -> bool {
-    if app.switcher_key(key) {
-        return true;
-    }
     let over = app.nav.switcher.is_some()
         || app.nav.status_open
         || app.board.dialog.is_some()
         || app.board.menu.is_some()
         || app.standing.open
         || app.pages.machines.job.is_some();
-    key.key != rune::Key::Tab && !over && app.type_into_pane(key, tx)
+    (key.key != rune::Key::Tab && !over && app.type_into_pane(key, tx)) || app.switcher_key(key)
 }
 
 impl App {

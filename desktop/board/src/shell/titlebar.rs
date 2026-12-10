@@ -38,7 +38,8 @@ struct Item {
 /// Ctrl K, or ⌘K on macOS.
 pub fn is_switcher_key(key: &KeyEvent) -> bool {
     matches!(&key.key, Key::Text(t) if t.eq_ignore_ascii_case("k"))
-        && (key.mods.ctrl || key.mods.cmd)
+        && key.mods.cmd
+        && !(cfg!(target_os = "macos") && key.mods.ctrl)
         && !key.mods.shift
         && !key.mods.alt
 }
@@ -49,7 +50,7 @@ impl App {
         self.nav.switcher = Some(Switcher::default());
     }
 
-    /// Opens the switcher on Ctrl K, wherever focus is.
+    /// Opens the switcher on Ctrl K unless a focused control, such as a pane's grid, took it.
     pub fn switcher_key(&mut self, key: &KeyEvent) -> bool {
         if !is_switcher_key(key) || self.nav.switcher.is_some() {
             return false;

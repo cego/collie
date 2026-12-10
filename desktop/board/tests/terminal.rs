@@ -667,6 +667,29 @@ fn a_space_typed_after_clicking_go_to_pane_reaches_the_pane_and_presses_nothing(
     assert_eq!(typed_after(&typed, 4), ["a", " ", "b", "z"]);
 }
 
+#[test]
+fn ctrl_k_typed_after_go_to_pane_reaches_the_pane_and_opens_no_switcher() {
+    let harness = Harness::new();
+    let (mut runtime, queued, typed, _) = live_board(&harness);
+    let mut at = 10.0;
+    tap(&mut runtime, "card-t1-primary", &mut at);
+    until(&mut runtime, &queued, pane_live);
+    runtime.key(rune::KeyEvent {
+        key: rune::Key::Text("k".into()),
+        mods: rune::Mods {
+            ctrl: true,
+            cmd: true,
+            ..rune::Mods::default()
+        },
+    });
+    runtime.frame_at(at);
+    assert!(
+        runtime.state.nav.switcher.is_none(),
+        "Ctrl K opened the switcher"
+    );
+    assert_eq!(typed_after(&typed, 1), ["\u{b}"]);
+}
+
 /// Regression cover only: the menu hands focus back to its trigger, which leaves with the board,
 /// so this passed before the fix too.
 #[test]
