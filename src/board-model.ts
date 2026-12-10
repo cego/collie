@@ -479,6 +479,9 @@ export const ReportFace = Schema.Struct({
 });
 export type ReportFace = typeof ReportFace.Type;
 
+export const Phase = Schema.Literals(["planning", "building", "review", "done"]);
+export type Phase = typeof Phase.Type;
+
 export const TaskView = Schema.Struct({
   id: Schema.String,
   name: Schema.String,
@@ -540,6 +543,9 @@ export const TaskView = Schema.Struct({
   contextSeq: Schema.optionalKey(Schema.Finite),
   // WARNING: only a confirmed link; a publication still pending shows none.
   linear: Schema.optionalKey(Schema.Struct({ identifier: Schema.String, url: Schema.String })),
+  // WARNING: absent from an older host; Desktop then draws the Task in Building with no badge.
+  phase: Schema.optionalKey(Phase),
+  needs: Schema.optionalKey(Schema.Boolean),
 });
 export type TaskView = typeof TaskView.Type;
 
@@ -3074,6 +3080,33 @@ export function sectionOf(view: Pick<TaskView, "state" | "landed" | "shipping" |
   }
   return view.landed ? "finished" : view.shipping == null ? "waiting" : "ready-to-ship";
 }
+
+// WARNING: `outcome` is the leading Run's recorded Outcome; a Workflow's name decides nothing.
+export function phaseOf(
+  view: Pick<TaskView, "state" | "landed" | "shipping" | "queued" | "planReady" | "branch" | "mr">,
+  outcome: string,
+) {
+  const section = sectionOf(view);
+  const built = view.branch !== null || view.mr !== null;
+  const phase: Phase =
+    section === "finished"
+      ? "done"
+      : !built && (view.queued === true || view.planReady || outcome === "plan")
+        ? "planning"
+        : built && section !== "working"
+          ? "review"
+          : "building";
+  return phase;
+}
+
+export const phased = (view: TaskView, outcome: string) => {
+  const returned: TaskView = {
+    ...view,
+    phase: phaseOf(view, outcome),
+    ...(sectionOf(view) === "needs-you" && { needs: true }),
+  };
+  return returned;
+};
 
 export const SECTIONS: ReadonlyArray<readonly [Section, string]> = [
   ["needs-you", "Needs you"],
