@@ -2194,12 +2194,16 @@ or a jump chose one; a record opened another way opens on **Flow** where the hos
 one. **Overview** gives the goal and **Done when** from the Task's current spec, or the
 instruction the Task was queued with; how the Task stands now; each open decision with the
 Workflow, Run, Machine and agent it comes from, answered in place as the question dialog
-answers it; the agents it can reach, each opening its own pane on **Terminal**; its Runs,
-newest first, each with its Workflow, state and Machine, older ones a press away; its
+answers it; the agents it can reach, each opening its own pane on **Terminal**; its current
+Run with its Workflow, state and Machine, and "N earlier Runs", which opens **Flow**, where every
+Run is listed; its
 **Evidence**, every artefact its Runs hold, each named with its kind, revision, Run and
 Machine and opening on that Run's **Artefacts** with it chosen; its **Changes**, each merge
-request once by its repository and number, with every Run that opened or targeted it, each
-opening on that Run's **MR**, and a bare number whose repository is not recorded left on its
+request once by its repository and number, with every Run that opened it, pushed to it or was
+pointed at it, each opening on that Run's **MR**. Where its host keeps the push ledger, each Run
+says what it did there: "opened" or "pushed" with the number of heads it pushed, "no change",
+or "pushes not recorded" for a Run from before the ledger, and a superseded Run is marked
+"superseded by Run N" beside it; an older host's Runs say "opened" or "targeted", and a bare number whose repository is not recorded left on its
 own Run; its **Reviews**, every reviewer's report and the synthesis apart, each with its
 verdict, findings, the revision it recorded (never the merge request's current head) and its
 merge request, opening that Run's **Review**. Under a report, each finding its reviewer placed

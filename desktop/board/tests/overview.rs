@@ -274,8 +274,12 @@ fn the_overview_reads_the_goal_and_done_when_from_the_tasks_current_spec_and_lis
             .contains("A refund is paid once however often it is asked for.")
     );
     assert!(said_in(&runtime, "overview-done").contains("A replayed refund request is refused."));
-    assert!(node(&runtime, "overview-runs/overview-run-r-implement").is_some());
     assert!(node(&runtime, "overview-runs/overview-run-r-review").is_some());
+    assert!(node(&runtime, "overview-runs/overview-run-r-implement").is_none());
+    assert_eq!(
+        name(&runtime, "overview-runs/overview-runs-earlier"),
+        "1 earlier Run"
+    );
 }
 
 #[test]
@@ -1816,4 +1820,117 @@ fn change_runs_nest_under_the_open_runs_steps_alone_and_follow_the_run_chosen() 
         .is_some()
     );
     assert!(node(&runtime, "flow-row-r11/flow-row-c1").is_none());
+}
+
+/// oxlint's Task on its Overview, with `changes` as its host reads them.
+fn oxlint_overview(harness: &Harness<App>, changes: Value) -> Runtime<App> {
+    let runs: Vec<String> = (1..=11).map(|n| format!("r{n}")).collect();
+    let task = task(
+        "t9",
+        "Fix oxlint",
+        "active",
+        json!({"run": "r11", "runs": runs,
+            "projectId": {"installation": "inst-pc", "id": "project-payments"}}),
+    );
+    let mut runtime = runtime_of(harness, vec![snapshot(vec![task])]);
+    press(&mut runtime, "card-t9-name");
+    let mut read = context(json!([]));
+    read["task"] = json!("t9");
+    harness.fake.answer("taskContext", Ok(read));
+    harness.fake.answer("taskRuns", Ok(oxlint("runs")));
+    harness.fake.answer("taskChanges", Ok(changes));
+    harness.fake.push("runDetail", Ok(own_flow("r11")));
+    settle(harness, &mut runtime);
+    runtime
+}
+
+const MR609: &str = "change-gitlab:cego~oxlint!609";
+
+fn mr609_run(runtime: &Runtime<App>, run: &str) -> String {
+    name(runtime, &format!("{MR609}/{MR609}-run-{run}"))
+}
+
+#[test]
+fn the_merge_request_panel_names_who_opened_and_who_pushed_with_the_superseded_marked() {
+    let harness = Harness::new();
+    let mut runtime = oxlint_overview(&harness, oxlint("changes"));
+    assert_eq!(
+        mr609_run(&runtime, "r1"),
+        "implement r1 · opened · 1 head · on mk-pc"
+    );
+    assert_eq!(
+        mr609_run(&runtime, "r3"),
+        "implement r3 · pushed · 3 heads · on mk-pc"
+    );
+    assert_eq!(
+        mr609_run(&runtime, "r7"),
+        "implement r7 · pushed · 3 heads · on mk-pc · superseded by Run 8"
+    );
+    assert_eq!(
+        mr609_run(&runtime, "r2"),
+        "implement r2 · pushes not recorded · on mk-pc"
+    );
+    assert_eq!(
+        mr609_run(&runtime, "r4"),
+        "implement r4 · no change · on mk-pc"
+    );
+    for n in 5..=11 {
+        assert!(mr609_run(&runtime, &format!("r{n}")).contains(" · pushed"));
+    }
+
+    press(&mut runtime, &format!("{MR609}/{MR609}-run-r7"));
+    assert_eq!(runtime.state.record.open.as_ref().unwrap().run, "r7");
+}
+
+#[test]
+fn a_run_only_pushing_to_a_merge_request_is_listed_under_it() {
+    let harness = Harness::new();
+    let mut changes = oxlint("changes");
+    changes["changes"][0]["pushers"] = json!([{"installation": "inst-pc", "run": "r12",
+        "workflow": "implement", "did": "pushed", "heads": [{"head": "h120", "at": "2026-11-11T11:00:00Z"}]}]);
+    let runtime = oxlint_overview(&harness, changes);
+    assert_eq!(
+        mr609_run(&runtime, "r12"),
+        "implement r12 · pushed · 1 head · on mk-pc"
+    );
+}
+
+#[test]
+fn an_older_host_without_the_ledger_draws_todays_opened_and_targeted_words() {
+    let harness = Harness::new();
+    let mut changes = oxlint("changes");
+    for one in changes["changes"][0]["runs"].as_array_mut().unwrap() {
+        let one = one.as_object_mut().unwrap();
+        one.remove("did");
+        one.remove("heads");
+    }
+    let runtime = oxlint_overview(&harness, changes);
+    assert_eq!(
+        mr609_run(&runtime, "r1"),
+        "implement r1 · opened · on mk-pc"
+    );
+    assert_eq!(
+        mr609_run(&runtime, "r3"),
+        "implement r3 · targeted · on mk-pc"
+    );
+}
+
+#[test]
+fn the_overview_shows_the_current_run_and_folds_the_earlier_ones_into_the_flow() {
+    let harness = Harness::new();
+    let mut runtime = oxlint_overview(&harness, oxlint("changes"));
+    assert!(node(&runtime, "overview-runs/overview-run-r11").is_some());
+    assert_eq!(
+        keys_starting(&runtime, "overview-run-r"),
+        ["overview-run-r11"],
+        "no earlier Run is listed on the Overview"
+    );
+    assert_eq!(
+        name(&runtime, "overview-runs/overview-runs-earlier"),
+        "10 earlier Runs"
+    );
+
+    press(&mut runtime, "overview-runs-earlier");
+    assert_eq!(runtime.state.record_tab(), "flow");
+    assert_eq!(keys_starting(&runtime, "flow-fold-").len(), 10);
 }

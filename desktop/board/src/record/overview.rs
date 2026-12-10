@@ -5,6 +5,7 @@ use super::Record;
 use super::act::After;
 use super::agents::agent_tabs;
 use super::review::{Change, Recorded};
+use super::runs::run_lines;
 use super::view::{quiet, recorded_at, section, segment, segments};
 use super::when::{now, when_of};
 use crate::App;
@@ -13,8 +14,8 @@ use crate::board::cards::card_state_label;
 use crate::board::model::Scope;
 use crate::calls::CallError;
 use collie_desktop_protocol::generated::{
-    ActPayloadAction, Activity, Artefact, ArtefactCollection, ArtefactsPayload, ChangeRun,
-    LinearProgressItemState, Post, Relation, Scope as ChatScope, ScopeKind, Task,
+    ActPayloadAction, Activity, Artefact, ArtefactCollection, ArtefactsPayload, ChangeDid,
+    ChangeRun, LinearProgressItemState, Post, Relation, Scope as ChatScope, ScopeKind, Task,
     TaskChangesSuccess, TaskContextSuccess, TaskPost, TaskPostTag, TaskReview, TaskRun,
     TaskRunEvidence, TaskRunEvidencePayload, TaskRunsSuccess,
 };
@@ -993,8 +994,9 @@ fn unread(said: String, key: &str, retry: fn(&mut App), k: &Kit) -> El {
         )
 }
 
-/// The Task's Runs, each with its Workflow, state and Machine once its host has said them,
-/// each opening its own record; read from the Task's own index once the board drops its card.
+/// The Task's current Run with its Workflow, state and Machine once its host has said them, and
+/// the earlier ones folded into a line opening the Flow; read from the Task's own index once
+/// the board drops its card.
 fn runs(app: &App, record: &Record, task: Option<&Task>, k: &Kit) -> Option<El> {
     let index = match &record.runs {
         Some(Ok(Some(read))) => Some(read),
@@ -1009,8 +1011,17 @@ fn runs(app: &App, record: &Record, task: Option<&Task>, k: &Kit) -> Option<El> 
     if listed.is_empty() && !matches!(record.runs, Some(Err(_))) {
         return None;
     }
+    let current = task
+        .map(|task| &task.run)
+        .filter(|run| listed.contains(run))
+        .or_else(|| listed.iter().find(|run| **run == record.run))
+        .or_else(|| listed.first())
+        .cloned()
+        .unwrap_or_default();
+    let earlier =
+        listed.len().saturating_sub(1) + index.map_or(0, |read| read.older.max(0.0) as usize);
     let detail = record.detail();
-    let rows = listed.iter().map(|run| {
+    let rows = listed.iter().filter(|run| **run == current).map(|run| {
         let shown = *run == record.run;
         let asks = task
             .map(|task| {
@@ -1047,6 +1058,20 @@ fn runs(app: &App, record: &Record, task: Option<&Task>, k: &Kit) -> Option<El> 
             .key(format!("overview-run-{run}"))
     });
     let mut body = vec![col().gap(4.0).w_full().children(rows)];
+    if earlier > 0 {
+        body.push(
+            Button::new(match earlier {
+                1 => "1 earlier Run".to_string(),
+                n => format!("{n} earlier Runs"),
+            })
+            .variant(ButtonVariant::Ghost)
+            .control_size(ControlSize::Small)
+            .help("Open the Flow, which lists every Run of the Task")
+            .on_press(|app: &mut App| app.show_tab("flow"))
+            .build(k)
+            .key("overview-runs-earlier"),
+        );
+    }
     let why = match &record.runs {
         Some(Err(why)) => Some(why.clone()),
         Some(Ok(Some(read))) => read.unreadable.clone(),
@@ -1122,42 +1147,89 @@ fn relation(one: &ChangeRun) -> &'static str {
     }
 }
 
-/// Each distinct merge request, by its repository and number, with every Run that opened or
-/// targeted it; a bare number no repository resolves stays on its own Run.
+/// What a Run did to a merge request by its host's push ledger, with the heads it pushed.
+fn did_said(did: &ChangeDid, heads: usize) -> String {
+    let counted = |word: &str| match heads {
+        0 => word.to_string(),
+        1 => format!("{word} · 1 head"),
+        n => format!("{word} · {n} heads"),
+    };
+    match did {
+        ChangeDid::Opened => counted("opened"),
+        ChangeDid::Pushed => counted("pushed"),
+        ChangeDid::None => "no change".into(),
+        ChangeDid::NotRecorded => "pushes not recorded".into(),
+    }
+}
+
+/// Each distinct merge request, by its repository and number, with every Run that opened, pushed
+/// to or targeted it; a bare number no repository resolves stays on its own Run.
 fn changes(app: &App, record: &Record, k: &Kit) -> Option<El> {
     let read = match changes_read(record, k, "overview-changes", "Changes") {
         Ok(read) => read,
         Err(shown) => return shown.map(|el| *el),
     };
-    let run_button = |one: &ChangeRun, said: String, key: String, tab: &'static str| {
-        let (installation, run, from) = (one.installation.clone(), one.run.clone(), key.clone());
-        Button::new(said)
-            .variant(ButtonVariant::Ghost)
-            .control_size(ControlSize::Small)
-            .on_press(move |app: &mut App| {
-                app.open_from_overview(installation.clone(), run.clone(), tab, from.clone())
-            })
-            .build(k)
-            .key(key)
+    let superseded: Vec<(String, String)> = match &record.runs {
+        Some(Ok(Some(read))) => run_lines(read, None, &record.run, &|i| machine_of(app, i), now())
+            .into_iter()
+            .filter(|line| line.greyed)
+            .filter_map(|line| Some((line.run, line.marks.into_iter().next()?.said)))
+            .collect(),
+        _ => Vec::new(),
     };
+    let said = |workflow: &str, run: &str, installation: &str, words: String| {
+        let mut said = format!(
+            "{workflow} {run} · {words} · on {}",
+            machine_of(app, installation)
+        );
+        if let Some((_, mark)) = superseded.iter().find(|(one, _)| one == run) {
+            said = format!("{said} · {mark}");
+        }
+        said
+    };
+    let run_button =
+        |installation: &str, run: &str, said: String, key: String, tab: &'static str| {
+            let (installation, run, from) =
+                (installation.to_string(), run.to_string(), key.clone());
+            Button::new(said)
+                .variant(ButtonVariant::Ghost)
+                .control_size(ControlSize::Small)
+                .on_press(move |app: &mut App| {
+                    app.open_from_overview(installation.clone(), run.clone(), tab, from.clone())
+                })
+                .build(k)
+                .key(key)
+        };
     let mut rows: Vec<El> = read
         .changes
         .iter()
         .map(|change| {
-            let runs = change.runs.iter().map(|one| {
-                run_button(
-                    one,
-                    format!(
-                        "{} {} · {} · on {}",
-                        one.workflow,
-                        one.run,
-                        relation(one),
-                        machine_of(app, &one.installation)
-                    ),
-                    format!("change-{}-run-{}", keyed(&change.id), one.run),
-                    "mr",
+            let listed = change.runs.iter().map(|one| {
+                let words = match &one.did {
+                    Some(did) => did_said(did, one.heads.as_ref().map_or(0, Vec::len)),
+                    None => relation(one).to_string(),
+                };
+                (&one.installation, &one.run, &one.workflow, words)
+            });
+            let pushers = change.pushers.iter().flatten().map(|one| {
+                (
+                    &one.installation,
+                    &one.run,
+                    &one.workflow,
+                    did_said(&one.did, one.heads.len()),
                 )
             });
+            let runs = listed
+                .chain(pushers)
+                .map(|(installation, run, workflow, words)| {
+                    run_button(
+                        installation,
+                        run,
+                        said(workflow, run, installation, words),
+                        format!("change-{}-run-{run}", keyed(&change.id)),
+                        "mr",
+                    )
+                });
             col()
                 .key(format!("change-{}", keyed(&change.id)))
                 .role("group")
@@ -1180,7 +1252,8 @@ fn changes(app: &App, record: &Record, k: &Kit) -> Option<El> {
         .collect();
     rows.extend(read.unresolved.iter().map(|one| {
         run_button(
-            one,
+            &one.installation,
+            &one.run,
             format!(
                 "{} · {} {} · its repository is not recorded",
                 one.said, one.workflow, one.run
