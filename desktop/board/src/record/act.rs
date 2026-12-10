@@ -166,8 +166,8 @@ use super::{Form, Item};
 use crate::board::offer_form;
 use crate::flow::actions::{self, Effect};
 use collie_desktop_protocol::generated::{
-    FollowUp, FollowUpTag, Invoke, InvokeInput, InvokeTag, LaneAction, OffersSuccessItem,
-    OpenLinkPayload, WithdrawNote, WithdrawNoteTag,
+    FollowUp, FollowUpTag, Invoke, InvokeInput, InvokeTag, OffersSuccessItem,
+    OffersSuccessItemKind, OpenLinkPayload, WithdrawNote, WithdrawNoteTag,
 };
 
 impl App {
@@ -411,8 +411,13 @@ impl App {
                 }) else {
                     return;
                 };
+                let read = read.unwrap_or_default();
+                record.follows_up = read.iter().any(|offer| {
+                    offer.kind == OffersSuccessItemKind::FollowUp
+                        && offer.unavailable.is_none()
+                        && offer.run.as_ref().is_none_or(|r| *r == record.run)
+                });
                 record.ships = read
-                    .unwrap_or_default()
                     .into_iter()
                     .filter(|offer| offer.ships.is_some())
                     .collect();
@@ -741,21 +746,24 @@ impl App {
         }
     }
 
-    /// Whether the open record's Run, reached, offers a follow-up Run on its Flow.
+    /// Whether the open record's Run, reached, has a follow-up its host offers now.
     fn offers_follow_up(&self) -> bool {
+        self.record.open.as_ref().is_some_and(|r| r.follows_up) && self.record_live()
+    }
+
+    /// Asks the host what the Run offers once it has drafts, and again when its status moves.
+    pub(super) fn ask_follow_up(&mut self) {
         let Some(record) = &self.record.open else {
-            return false;
+            return;
         };
-        let offered = self.flow.as_ref().is_some_and(|map| {
-            map.flow.lanes.iter().any(|lane| {
-                lane.run == record.run
-                    && lane
-                        .actions
-                        .as_ref()
-                        .is_some_and(|a| a.contains(&LaneAction::FollowUp))
-            })
-        });
-        offered && self.record_live()
+        let status = record.detail().map(|d| d.status.clone());
+        if self.record.drafts_of(record).is_empty() || record.offers_at == status {
+            return;
+        }
+        if let Some(record) = &mut self.record.open {
+            record.offers_at = status;
+        }
+        self.read_ships();
     }
 
     /// Opens Send back on a note drafted from the Checks not proved, the drafts and the

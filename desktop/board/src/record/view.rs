@@ -2172,6 +2172,7 @@ impl App {
         record.comment = rune::edit::TextEdit::default();
         record.kind = Kind::Comment;
         record.anchor = None;
+        self.ask_follow_up();
     }
 
     /// Chooses what the open comment box makes, by its place among the kinds offered.

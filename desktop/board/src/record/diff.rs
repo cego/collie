@@ -1082,6 +1082,7 @@ impl App {
                     text: said,
                 };
                 self.record.keep_draft(run, task, draft);
+                self.ask_follow_up();
             }
         }
         if let Some(record) = &mut self.record.open {

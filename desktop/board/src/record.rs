@@ -156,6 +156,9 @@ pub struct Record {
     pub form: Option<Form>,
     /// The Send back form, open while the drafts are to start a follow-up Run.
     pub send_back: Option<SendBack>,
+    /// Whether the host offers a follow-up of the Run, and the status it was last asked at.
+    pub follows_up: bool,
+    pub offers_at: Option<String>,
     /// Whether the log was read whole, past what the record carries.
     pub whole_log: bool,
     /// Items to open aside once read.
@@ -222,6 +225,8 @@ impl Record {
             to: None,
             form: None,
             send_back: None,
+            follows_up: false,
+            offers_at: None,
             whole_log: false,
             opening: Vec::new(),
             entry: None,
@@ -724,6 +729,7 @@ impl App {
                 }
                 self.diff_files_changed();
                 self.tab_opened();
+                self.ask_follow_up();
             }
             Err(why) => record.ended = Some(why),
         }

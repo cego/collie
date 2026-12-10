@@ -702,9 +702,9 @@ fn note_of(runtime: &Runtime<App>) -> String {
 
 const FINISHED: &str = "1. `src/a.rs:2`";
 
-/// A finished Run nobody is live on, whose host offers a follow-up; `test` failed and `lint`
-/// passed at its newest attempt.
-fn finished(harness: &Harness<App>) -> Runtime<App> {
+/// A finished Run nobody is live on, done as the board's lane says, whose host answers
+/// `offers`; `test` failed and `lint` passed at its newest attempt.
+fn finished_offering(harness: &Harness<App>, offers: Value) -> Runtime<App> {
     let check = |id: &str, name: &str, result: &str, at: &str| json!({"id": id, "name": name, "result": result, "expect": "pass", "exit": 0, "at": at, "by": "collie"});
     let flow = json!({"lanes": [{"run": "r1", "workflow": "implement", "title": "Build", "machine": "Build box",
         "execution": "completed", "declared": true, "nodes": [], "actions": ["follow-up"]}],
@@ -720,8 +720,23 @@ fn finished(harness: &Harness<App>) -> Runtime<App> {
         ]}),
     );
     draft_on(&mut runtime, "n2", "Name this better", 300.0);
+    assert!(
+        harness.fake.answer("offers", Ok(offers)),
+        "a draft asks what the Run offers"
+    );
+    settle(&mut runtime, harness, 450.0);
     draft_on(&mut runtime, "c4", "Drop this line", 500.0);
+    assert_eq!(harness.fake.asked_of("offers").len(), 1, "once per status");
     runtime
+}
+
+fn offer(kind: &str, unavailable: Value) -> Value {
+    json!({"id": format!("o-{kind}"), "title": "Fix it", "workflow": "implement", "arguments": null,
+        "kind": kind, "primary": true, "unavailable": unavailable})
+}
+
+fn finished(harness: &Harness<App>) -> Runtime<App> {
+    finished_offering(harness, json!([offer("follow-up", Value::Null)]))
 }
 
 #[test]
@@ -802,12 +817,22 @@ fn a_refused_send_back_keeps_the_drafts_and_says_why_in_the_form() {
 }
 
 #[test]
-fn a_run_nobody_is_live_on_that_offers_no_follow_up_says_why_send_is_unavailable() {
-    let harness = Harness::<App>::new();
-    let mut runtime = on_diff_with(&harness, json!([]), json!({"status": "done"}));
-    draft_on(&mut runtime, "n2", "Name this better", 300.0);
-    assert!(runtime.state.delivery_choices().is_empty());
-    assert!(shown(&runtime, "send-unavailable"), "{:?}", keys(&runtime));
-    press(&mut runtime, "send-review", 500.0);
-    assert!(harness.fake.asked_of("act").is_empty());
+fn a_done_run_nobody_is_live_on_whose_host_offers_no_follow_up_says_why_send_is_unavailable() {
+    for offers in [
+        json!([]),
+        json!([offer("action", Value::Null)]),
+        json!([offer("follow-up", json!("Its work was disposed."))]),
+    ] {
+        let harness = Harness::<App>::new();
+        let mut runtime = finished_offering(&harness, offers.clone());
+        assert!(runtime.state.delivery_choices().is_empty(), "{offers}");
+        assert!(
+            shown(&runtime, "send-unavailable"),
+            "{offers}: {:?}",
+            keys(&runtime)
+        );
+        press(&mut runtime, "send-review", 900.0);
+        assert!(harness.fake.asked_of("act").is_empty(), "{offers}");
+        assert!(!shown(&runtime, "send-back-note"), "{offers}");
+    }
 }
