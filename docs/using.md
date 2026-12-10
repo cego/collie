@@ -2706,17 +2706,25 @@ whole address. A markdown link keeps its words. Long addresses, paths and ids wr
 the message, so nothing in the chat scrolls sideways at any width; only a code block, a
 table or a diagram scrolls, within itself. The record's markdown wraps the same way.
 
-News reaches it from every Herd on every Machine as one batch: what matters most first —
+Each conversation hears its own News. A Project's chat hears its Project's items; the Flock
+chat hears every other item, and says why it came there: no Project owns it, its Project is
+archived, or its Project is not reachable from here (no board Desktop holds lists it). A
+Task's chat hears none. Each item names its Machine, Run and Task. Desktop keeps a chat for
+every unarchived Project from the start, and its harness starts only with its first turn, so
+a Project's chat nobody has opened still hears and speaks first. News reaches a chat from
+every Herd on every Machine as one batch: what matters most first —
 decisions, then consequential outcomes, then what is worth trying, then the routine — and
 by time within each, a screen's worth, saying per Machine what it left out ("and 7 older
 items on vm-mk"). Desktop looks a few seconds after a board changes, and every two minutes
-regardless. When the chat is idle, a decision or a consequential outcome starts a turn of
-Desktop's own: it shows as **Desktop**, never as you, so anything Collie does in it
+regardless. When the chat is idle and **Flock chat speaks first** is on, a decision or a
+consequential outcome starts a turn of Desktop's own, in the Flock chat or a Project's alike:
+it shows as **Desktop**, never as you, so anything Collie does in it
 carries no words of yours, and its usage is written to `flock-usage.jsonl` beside the
 session (data, never a limit). Nobody is there to click in it, so a choice it needs is
 asked in its reply and you answer in your next message. News arriving mid-turn waits for
-that turn to end; what is worth trying and routine News waits for your next message and
-goes with it as context. An item counts as read once the model has it, so a turn that
+that turn to end. What is worth trying and routine News starts a turn only while that
+conversation's last turn ended under five minutes ago, when its prompt cache is still warm;
+otherwise it waits for your next message and goes with it as context. An item counts as read once the model has it, so a turn that
 fails first (a usage limit, an outage) leaves it waiting; Desktop tries again at the next
 two-minute look. A Machine whose host does not answer a News look within ten seconds is
 said to be unread rather than holding up the rest.
