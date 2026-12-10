@@ -28,6 +28,8 @@ import {
   ReviewFinding,
   TaskChangesRead,
   TaskContextRead,
+  TaskEvidenceRuns,
+  TaskRunEvidence,
   TaskRunsRead,
 } from "./task-context-model";
 
@@ -1990,6 +1992,12 @@ export const FrontDoorRpcs = RpcGroup.make(
     },
     success: Schema.NullOr(TaskRunsRead),
     error: HostRefused,
+  }),
+  Rpc.make("taskRunEvidence", {
+    payload: { runs: TaskEvidenceRuns },
+    success: Schema.Array(TaskRunEvidence),
+    error: HostRefused,
+    stream: true,
   }),
   Rpc.make("taskChanges", {
     payload: { task: Schema.String },
