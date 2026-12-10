@@ -30,6 +30,8 @@
 
 **Usage reading** — A Subscription's windows on one Machine. Each window has its length (a 5-hour session, a week, a week of one model), how much of it is used, and when it resets. A reading also says when it was read and from where: Claude Code's own usage endpoint, Codex's app server, or the status line of a Claude agent Collie started. The host calls each endpoint at most once every five minutes, and backs off when one refuses. Running agents' status lines keep the reading current between calls. Every door asks the host. A window whose reset has passed counts as unused.
 
+**Token ledger** — A Run's model-call telemetry: per-request token events (`collie_run_usage_events`) and per-model summary totals (`collie_run_usage_totals`) kept in `host.db`, deduplicated by request and session key and updated atomically per turn. Distinct from a Subscription's **Usage reading**, which measures plan quota windows rather than per-Run model-call counts. Live Runs and History Runs archived for 30 days or less keep full per-request events; older History Runs retain their per-model summary totals until **Cleanup** forgets the Task.
+
 **Exhausted** — A Subscription with a window that applies to the Model and is used up: fully used, or reported by its source as reached (Codex's `rateLimitReachedType`, or its saying ordinary included usage is not allowed; a spend limit on credits beyond included usage is not used up). Its reset must still be ahead. A Subscription with no reading is never Exhausted. Being Exhausted never refuses or delays work. It only decides which agent does the work.
 
 **Fallback chain** — The human's `fallbacks` setting: an ordered list of `harness` or `harness/model` entries, shared across the Flock. It is tried after whatever the work itself prefers, including a Workflow's own `otherwise`. It is empty by default. The **Flock chat** has a chain of its own, `chatFallbacks` in Desktop's Settings, for this computer only. It is tried after the chat's own harness and model, judged by the same rules.
@@ -507,7 +509,7 @@ It is never hidden (ADR-draft-an-offer-is-made-on-the-run-that-owns-its-work-and
 
 **Run** — One execution of a Workflow: its Inputs, its operations' Outputs and its status, kept as an audit trail. The host holds it. A restart or a resume re-enters the Workflow's current code and reuses every Activity already done, so finished work is not done again and a pending question is still pending; a Run whose code has since changed shape has no such promise, and one whose module is missing waits, naming the file. Nothing the previous engine recorded is carried over (ADR-0027). Its **slug** — `<workflow>-<what it is named after>` — names its agents, its tab and its row on the board, and for a mutating Run it is named after the task half of the Worktree's branch — the branch without the login it is namespaced under — so two Runs on different work can never read as the same row.
 
-**Run model** — What a host holds in memory of each Run it serves: the Run's view and its disk inputs, indexed by Task, parent, requester and plan. A change dirties only the Runs it names, and the board is derived from the model rather than from a fresh read of every Run. Never persisted: a host start fills it from disk. `run_model: false` turns it off (ADR-draft-a-runs-record-is-read-from-its-hosts-run-model).
+**Run model** — What a host holds in memory of each Run it serves: the Run's view and its disk and database inputs, indexed by Task, parent, requester and plan. Internally, dirtying is per `(Run, topic)` (each journal, facts, controls, artefacts, narratives, launches, decisions, and run row carries its own revision counter alongside the wildcard revision for external or full-Run invalidation), and append-only journals read incremental `seq > lastSeq` deltas rather than replaying from `seq = 0`. Externally, each Run still exposes one monotonic **Run revision** so **Kept record** and the `door` thread behave identically. The board is derived from the model rather than from a fresh read of every Run. Never persisted: a host start fills it from disk and `host.db`. `run_model: false` turns it off (ADR-draft-a-runs-record-is-read-from-its-hosts-run-model, ADR-draft-run-model-dirties-by-topic-and-reads-deltas).
 
 **Run revision** — Where a Run is in its host's changes, not a commit: the host's epoch (its installation id and that host start's id) and the number its latest change took from one sequence. It only grows within an epoch; a restarted host has another epoch. A Task's revision is the highest of its Runs'.
 
@@ -810,8 +812,7 @@ now. In order:
 
 1. A **Finished** Task's record closes after an hour.
 2. Its Worktrees go once **Settled**, never while a Task still owes anything on them.
-3. Thirty days after its last Run ended, the Task and every one of its Runs are forgotten
-   together: rows first, then files.
+3. For Archived (**History**) Tasks: 7 days after archival, processed cluster messages of terminal Runs are pruned (leaving stopped or parked resumable Runs untouched); 30 days after archival, raw per-request **Token ledger** events are pruned while per-model summary totals remain; 1 year after archival, the Task and every one of its Runs are forgotten together: rows first, then files.
 
 What each kind keeps and why is canonical in
 [ADR-0045](docs/adr/0045-collie-removes-what-it-made-once-nothing-needs-it.md). Every
