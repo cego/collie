@@ -2095,6 +2095,22 @@ fn take_over_is_offered_only_on_a_failed_latest_run_whose_offer_takes_over() {
     );
 
     let harness = Harness::new();
+    let mut older = take_over_offer();
+    older["run"] = json!("r10");
+    let runtime = oxlint_flow_carded(
+        &harness,
+        "r11",
+        own_flow("r11"),
+        eleven_failed(),
+        vec![],
+        json!({"offers": [older]}),
+    );
+    assert!(
+        node(&runtime, "flow-take-over-r10").is_none(),
+        "an offer naming a failed Run with a later one does not take it over"
+    );
+
+    let harness = Harness::new();
     let mut plain = take_over_offer();
     plain["takesOver"] = Value::Null;
     let runtime = oxlint_flow_carded(
