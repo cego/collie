@@ -7648,10 +7648,58 @@ const REVIEWED = "reviewed";
 const decodeInput = Schema.decodeUnknownEffect(
   Schema.fromJsonString(Schema.Record(Schema.String, Schema.Json)),
 );
+const decodeInputOption = Schema.decodeUnknownOption(
+  Schema.fromJsonString(Schema.Record(Schema.String, Schema.Json)),
+);
 
 const decodeStrings = Schema.decodeUnknownEffect(
   Schema.fromJsonString(Schema.Record(Schema.String, Schema.String)),
 );
+const decodeStringsOption = Schema.decodeUnknownOption(
+  Schema.fromJsonString(Schema.Record(Schema.String, Schema.String)),
+);
+const decodeReportOption = Schema.decodeOption(Schema.fromJsonString(RunReport));
+
+interface DecodedRunRowFields {
+  readonly input: Readonly<Record<string, Schema.Json>>;
+  readonly placing: typeof PlacingJson.Type | undefined;
+  readonly report: typeof RunReport.Type | undefined;
+  readonly provenance: Readonly<Record<string, string>>;
+  readonly options: Readonly<Record<string, string>>;
+}
+
+const decodedRunRowCache = new WeakMap<RunRow, DecodedRunRowFields>();
+const decodedRowJsonByKey = new Map<string, DecodedRunRowFields>();
+const DECODED_ROW_CACHE_LIMIT = 512;
+
+const EMPTY_INPUT: Readonly<Record<string, Schema.Json>> = {};
+const EMPTY_STRINGS: Readonly<Record<string, string>> = {};
+
+const decodedRowFieldsOf = (row: RunRow) => {
+  const byObj = decodedRunRowCache.get(row);
+  if (byObj !== undefined) {
+    return byObj;
+  }
+  const key = `${row.input}\0${row.placing ?? ""}\0${row.report ?? ""}\0${row.provenance ?? ""}\0${row.options ?? ""}`;
+  const byText = decodedRowJsonByKey.get(key);
+  if (byText !== undefined) {
+    decodedRunRowCache.set(row, byText);
+    return byText;
+  }
+  const decoded: DecodedRunRowFields = {
+    input: Option.getOrElse(decodeInputOption(row.input), () => EMPTY_INPUT),
+    placing: Option.getOrUndefined(decodePlacing(row.placing ?? "")),
+    report: Option.getOrUndefined(decodeReportOption(row.report ?? "")),
+    provenance: Option.getOrElse(decodeStringsOption(row.provenance ?? "{}"), () => EMPTY_STRINGS),
+    options: Option.getOrElse(decodeStringsOption(row.options ?? "{}"), () => EMPTY_STRINGS),
+  };
+  if (decodedRowJsonByKey.size >= DECODED_ROW_CACHE_LIMIT) {
+    decodedRowJsonByKey.delete(decodedRowJsonByKey.keys().next().value!);
+  }
+  decodedRowJsonByKey.set(key, decoded);
+  decodedRunRowCache.set(row, decoded);
+  return decoded;
+};
 
 export interface Given {
   readonly json: Readonly<Record<string, Schema.Json>>;
@@ -9883,11 +9931,10 @@ const makeRegistry: (
     load = false,
   ) {
     const fs = read ?? hostFs;
-    const input = yield* decodeInput(row.input).pipe(Effect.orElseSucceed(() => ({})));
-    const placing = Option.getOrUndefined(decodePlacing(row.placing ?? ""));
-    const report = Option.getOrUndefined(
-      Schema.decodeOption(Schema.fromJsonString(RunReport))(row.report ?? ""),
-    );
+    const fields = decodedRowFieldsOf(row);
+    const input = fields.input;
+    const placing = fields.placing;
+    const report = fields.report;
     const linkNotices = yield* readLinkDeliveries(runDir(dir, row.run)).pipe(
       Effect.provideContext(bun),
     );
@@ -9907,18 +9954,8 @@ const makeRegistry: (
       registration: row.generation,
       entry: entryOf(row.generation),
       input,
-      provenance: yield* decodeStrings(row.provenance ?? "{}").pipe(
-        Effect.orElseSucceed(() => {
-          const none: Record<string, string> = {};
-          return none;
-        }),
-      ),
-      options: yield* decodeStrings(row.options ?? "{}").pipe(
-        Effect.orElseSucceed(() => {
-          const none: Record<string, string> = {};
-          return none;
-        }),
-        Effect.flatMap((options) => optionsNow(dir, row.run, options)),
+      provenance: fields.provenance,
+      options: yield* optionsNow(dir, row.run, fields.options).pipe(
         Effect.provideService(FileSystem.FileSystem, fs),
         Effect.provideContext(bun),
       ),

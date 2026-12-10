@@ -245,6 +245,19 @@ test("hot host queries use indexes without unindexed scans or TEMP B-TREE sorts"
           ["task-1", "task-2"],
         );
         assertIndexed("TaskContext.marksOf(specs)", taskSpecsMarksPlan);
+
+        const listLiveTasksPlan = yield* explain(
+          sql,
+          `SELECT tasks.record, archive.archived_at
+           FROM collie_archive archive
+           CROSS JOIN collie_tasks tasks ON tasks.id = archive.task
+           WHERE archive.archived_at IS NULL
+           ORDER BY tasks.created_at DESC`,
+        );
+        assertIndexed("Tasks.listLive", listLiveTasksPlan, {
+          allowTempOrder: true,
+          requireSubstrings: ["collie_archive_live"],
+        });
       }).pipe(Effect.provide(full));
     }).pipe(Effect.scoped),
   ));

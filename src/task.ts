@@ -7,7 +7,8 @@ import { Context, DateTime, Effect, Layer, Schema, Semaphore, flow, Result } fro
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Reactivity from "effect/reactivity/Reactivity";
 import * as SqlClient from "effect/sql/SqlClient";
-import { TaskWrites } from "./store-writes";
+import { ARCHIVE } from "./archive";
+import { HeldRecords, TaskWrites, dataVersion } from "./store-writes";
 import type { ProjectRef } from "./project";
 import { ProjectRef as ProjectRefSchema } from "./project";
 import { nowIso } from "./time";
@@ -55,6 +56,7 @@ export type TaskChoice =
 export interface TasksApi {
   readonly get: (id: string) => Effect.Effect<TaskRecord | null>;
   readonly list: Effect.Effect<ReadonlyArray<TaskRecord>>;
+  readonly listLive: Effect.Effect<ReadonlyArray<TaskRecord>>;
   readonly ofWorkspace: (workspace: string) => Effect.Effect<TaskRecord | null>;
   readonly put: (task: TaskRecord) => Effect.Effect<TaskRecord>;
   readonly remove: (id: string) => Effect.Effect<void>;
@@ -111,15 +113,66 @@ export const tasksLayer = Layer.effect(Tasks)(
     const sql = yield* SqlClient.SqlClient;
     const reactivity = yield* Reactivity.Reactivity;
     const told = Option.getOrUndefined(yield* Effect.serviceOption(TaskWrites));
+    const held = Option.getOrUndefined(yield* Effect.serviceOption(HeldRecords));
     const locks = new Map<string, Semaphore.Semaphore>();
     const lockOf = (id: string) => {
       const lock = locks.get(id) ?? Semaphore.makeUnsafe(1);
       locks.set(id, lock);
       return lock;
     };
+    let localWrites = 0;
+    let archiveMoves = 0;
+    yield* Effect.acquireRelease(
+      Effect.sync(() =>
+        reactivity.registerUnsafe(ARCHIVE, () => {
+          archiveMoves += 1;
+        }),
+      ),
+      (off) => Effect.sync(off),
+    );
+    let liveCache:
+      | {
+          readonly version: number;
+          readonly writes: number;
+          readonly archives: number;
+          readonly tasks: ReadonlyArray<TaskRecord>;
+        }
+      | undefined;
+    const versionNow =
+      held?.versionOf !== undefined
+        ? held.versionOf(sql)
+        : dataVersion(sql, held?.published).pipe(Effect.orDie);
+    const readLive = sql<TaskRow>`
+      SELECT tasks.record, archive.archived_at
+      FROM collie_archive archive
+      CROSS JOIN collie_tasks tasks ON tasks.id = archive.task
+      WHERE archive.archived_at IS NULL
+      ORDER BY tasks.created_at DESC
+    `.pipe(Effect.map(decoded), Effect.orDie);
+    const listLive = Effect.gen(function* () {
+      const version = yield* versionNow;
+      if (
+        liveCache !== undefined &&
+        liveCache.version === version &&
+        liveCache.writes === localWrites &&
+        liveCache.archives === archiveMoves
+      ) {
+        return liveCache.tasks;
+      }
+      const writesAt = localWrites;
+      const archivesAt = archiveMoves;
+      const tasks = yield* readLive;
+      if (localWrites === writesAt && archiveMoves === archivesAt) {
+        liveCache = { version, writes: writesAt, archives: archivesAt, tasks };
+      }
+      return tasks;
+    });
     const changed = (id: string) =>
       Effect.andThen(
-        Effect.sync(() => told?.([id])),
+        Effect.sync(() => {
+          localWrites += 1;
+          told?.([id]);
+        }),
         reactivity.invalidate([TASKS]),
       );
     return {
@@ -135,6 +188,7 @@ export const tasksLayer = Layer.effect(Tasks)(
         SELECT record, archived_at FROM collie_tasks LEFT JOIN collie_archive ON task = id
         ORDER BY created_at DESC
       `.pipe(Effect.map(decoded), Effect.orDie),
+      listLive,
       ofWorkspace: (workspace) =>
         sql<TaskRow>`
           SELECT record, archived_at FROM collie_tasks LEFT JOIN collie_archive ON task = id
@@ -144,10 +198,17 @@ export const tasksLayer = Layer.effect(Tasks)(
           Effect.orDie,
         ),
       put: (task) =>
-        sql`
-          INSERT INTO collie_tasks (id, record) VALUES (${task.id}, ${encodeTask(recordOf(task))})
-          ON CONFLICT (id) DO UPDATE SET record = excluded.record
-        `.pipe(Effect.andThen(changed(task.id)), Effect.as(task), Effect.orDie),
+        sql
+          .withTransaction(
+            Effect.andThen(
+              sql`
+                INSERT INTO collie_tasks (id, record) VALUES (${task.id}, ${encodeTask(recordOf(task))})
+                ON CONFLICT (id) DO UPDATE SET record = excluded.record
+              `,
+              sql`INSERT OR IGNORE INTO collie_archive (task) VALUES (${task.id})`,
+            ),
+          )
+          .pipe(Effect.andThen(changed(task.id)), Effect.as(task), Effect.orDie),
       remove: (id) =>
         sql
           .withTransaction(
@@ -190,6 +251,8 @@ export const tasksLayer = Layer.effect(Tasks)(
 export const readTask = (id: string) => Tasks.use((tasks) => tasks.get(id));
 
 export const listTasks = Tasks.use((tasks) => tasks.list);
+
+export const listLiveTasks = Tasks.use((tasks) => tasks.listLive);
 
 export const isOpen = (task: TaskRecord) =>
   task.workspace === null && task.archived_at === undefined;

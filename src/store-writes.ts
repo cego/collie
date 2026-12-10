@@ -53,6 +53,7 @@ export interface HeldRecordsApi {
     topic?: RecordTopic | ((key: string) => RecordTopic),
   ) => KeptLookup<A>;
   readonly published: (version: number) => void;
+  readonly versionOf?: (sql: SqlClient.SqlClient) => Effect.Effect<number>;
   readonly batch?: <A, E, R>(
     sql: SqlClient.SqlClient,
     effect: Effect.Effect<A, E, R>,

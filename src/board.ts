@@ -36,7 +36,7 @@ import type { AgentEntry } from "./registry";
 import { listRuns, newestFirst, settled as ended } from "./runs";
 import type { RunFacts, RunState } from "./runs";
 import type { PluginEnv } from "./env";
-import { isFollowing, isQueued, listTasks, membershipOf } from "./task";
+import { isFollowing, isQueued, listLiveTasks, membershipOf } from "./task";
 import { contextMark, contextMarks } from "./task-context";
 import type { TaskRecord } from "./task";
 import { agoShort, spanned, epochMs } from "./time";
@@ -1610,7 +1610,7 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
     get: (id) => lookup!.run(id),
     has: (id) => lookup!.run(id) !== undefined,
   };
-  const tasks = new Map(Arr.map(opts.tasks ?? (yield* listTasks), (task) => [task.id, task]));
+  const tasks = new Map(Arr.map(opts.tasks ?? (yield* listLiveTasks), (task) => [task.id, task]));
   const proposals = opts.proposals ?? (yield* everyProposal);
   const mergeFacts =
     opts.mrStates === undefined || opts.forge === undefined

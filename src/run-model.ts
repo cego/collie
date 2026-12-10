@@ -861,6 +861,17 @@ export const makeRunModel = Effect.fn("RunModel.make")(function* (
       return Object.assign(lookup, { peek, extend });
     },
     published: (version) => link?.published?.(version),
+    versionOf: (sql) =>
+      Effect.suspend(() => {
+        if (link?.writerVersion !== undefined) {
+          return Effect.succeed(link.writerVersion());
+        }
+        const active = batchedVersions.get(sql);
+        if (active !== undefined) {
+          return Effect.succeed(active.version);
+        }
+        return dataVersion(sql, link?.published).pipe(Effect.orDie);
+      }),
     batch: <A, E, R>(sql: SqlClient.SqlClient, effect: Effect.Effect<A, E, R>) => {
       if (link?.writerVersion !== undefined) {
         return effect;

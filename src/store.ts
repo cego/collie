@@ -964,13 +964,24 @@ function makeStore(stateDir: string | undefined) {
     const sql = yield* SqlClient.SqlClient;
     const reactivity = yield* Reactivity.Reactivity;
     yield* migrate(stateDir);
+    yield* sql`
+      INSERT OR IGNORE INTO collie_archive (task)
+      SELECT id FROM collie_tasks
+      WHERE NOT EXISTS (SELECT 1 FROM collie_archive WHERE task = collie_tasks.id)
+    `.pipe(Effect.orDie);
+    yield* sql`
+      CREATE TRIGGER IF NOT EXISTS collie_tasks_archive_live AFTER INSERT ON collie_tasks
+      BEGIN
+        INSERT OR IGNORE INTO collie_archive (task) VALUES (NEW.id);
+      END
+    `.pipe(Effect.orDie);
     let written = 0;
     let dirty: Set<string> | "all" = "all";
     const told = Option.getOrUndefined(yield* Effect.serviceOption(StoreWrites));
     const facts = Option.getOrUndefined(yield* Effect.serviceOption(MovedFacts));
-    const keptDecisions = Option.getOrUndefined(yield* Effect.serviceOption(HeldRecords))?.kept<
-      ReadonlyArray<DecisionRow>
-    >(sql, "decisions");
+    const held = Option.getOrUndefined(yield* Effect.serviceOption(HeldRecords));
+    const keptDecisions = held?.kept<ReadonlyArray<DecisionRow>>(sql, "decisions");
+    const keptRun = held?.kept<RunRow | null>(sql, "row");
     const wrote = (runs: ReadonlyArray<string>, topic: RecordTopic = "row") =>
       Effect.sync(() => {
         written++;
@@ -1722,11 +1733,13 @@ function makeStore(stateDir: string | undefined) {
           Effect.asVoid,
           Effect.orDie,
         ),
-      run: (run: string) =>
-        byRun(run).pipe(
+      run: (run: string) => {
+        const read = byRun(run).pipe(
           Effect.map((rows) => rows[0] ?? null),
           Effect.orDie,
-        ),
+        );
+        return keptRun === undefined ? read : keptRun(run, "", read);
+      },
       requested: (request: string) =>
         byRequest(request).pipe(
           Effect.map((rows) => rows[0] ?? null),

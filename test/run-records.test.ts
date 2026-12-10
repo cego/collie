@@ -22,6 +22,8 @@ import { Registered } from "../src/registry";
 import type { RegisteredApi } from "../src/registry";
 import { LAST_KNOWN_MIGRATION_ID, rollbackAt } from "../src/records-import";
 import { Store } from "../src/store";
+import { listLiveTasks, writeTask } from "../src/task";
+import { CardRows } from "../src/card-rows";
 import { encodeStepLine, STEPS_FILE } from "../src/steps";
 
 let stateDir: string;
@@ -1257,5 +1259,85 @@ test("appending to a held journal reads only seq > lastSeq deltas, reuses decode
       expect(afterEvict).toEqual({ lines: [{ n: 1 }, { n: 2 }, { n: 3 }], corrupt: 2 });
       expect(captured).toHaveLength(1);
       expect(captured[0]![0]).not.toContain("seq > ?");
+    }).pipe(Effect.scoped),
+  ));
+
+test("listLiveTasks excludes archived tasks, serves warm hits with 0 SQL, and invalidates on write or archive", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const model = yield* held(["run-a"]);
+      const built = yield* Layer.build(recordsAt(stateDir)).pipe(
+        Effect.provideService(StoreWrites, model.wrote),
+        Effect.provideService(HeldRecords, model.heldRecords),
+      );
+      yield* Effect.gen(function* () {
+        yield* writeTask({
+          id: "t-live",
+          workspace: null,
+          label: "proj | Live",
+          cwd: "/repo",
+          created_at: "2026-10-30T09:00:00Z",
+          queued_at: "2026-10-30T09:00:00Z",
+        });
+        yield* writeTask({
+          id: "t-arch",
+          workspace: null,
+          label: "proj | Archived",
+          cwd: "/repo",
+          created_at: "2026-10-30T08:00:00Z",
+        });
+        const first = yield* issued(listLiveTasks);
+        expect(Arr.map(first.value, (t) => t.id)).toEqual(["t-live", "t-arch"]);
+        expect(first.statements).toBe(1);
+
+        const warm = yield* issued(listLiveTasks);
+        expect(warm.statements).toBe(0);
+        expect(warm.value).toBe(first.value);
+
+        const cardRows = yield* CardRows;
+        yield* cardRows.write([], [], [{ task: "t-arch", at: 1_700_000_000_000 }]);
+
+        const afterArchive = yield* issued(listLiveTasks);
+        expect(afterArchive.statements).toBe(1);
+        expect(Arr.map(afterArchive.value, (t) => t.id)).toEqual(["t-live"]);
+      }).pipe(Effect.provideContext(built));
+    }).pipe(Effect.scoped),
+  ));
+
+test("store.run answers warm held Runs from memory with 0 SQL and reflects collie_runs mutations immediately", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const model = yield* held(["run-cached"]);
+      const built = yield* Layer.build(recordsAt(stateDir)).pipe(
+        Effect.provideService(StoreWrites, model.wrote),
+        Effect.provideService(HeldRecords, model.heldRecords),
+      );
+      const store = Context.get(built, Store);
+      yield* store.admit({
+        run: "run-cached",
+        request: "req-cached",
+        workflow: "implement",
+        project: "/repo",
+        input: { goal: "ship" },
+        generation: "g1",
+        execution: "exec-cached",
+        task: "t-cached",
+        parent: null,
+        provenance: {},
+        options: {},
+      });
+
+      const first = yield* issued(store.run("run-cached"));
+      expect(first.statements).toBe(1);
+      expect(first.value?.accepted).toBeNull();
+
+      const warm = yield* issued(store.run("run-cached"));
+      expect(warm.statements).toBe(0);
+      expect(warm.value).toBe(first.value);
+
+      yield* store.accepted("run-cached");
+      const afterAccept = yield* issued(store.run("run-cached"));
+      expect(afterAccept.statements).toBe(1);
+      expect(afterAccept.value?.accepted).not.toBeNull();
     }).pipe(Effect.scoped),
   ));
