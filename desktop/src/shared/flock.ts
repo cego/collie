@@ -60,6 +60,8 @@ import {
   FinishedTasksRead,
   TaskChangesRead,
   TaskContextRead,
+  TaskEvidenceRuns,
+  TaskRunEvidence,
   TaskRunsRead,
 } from "../../../src/task-context-model";
 import { PeerView } from "../../../src/peers-model";
@@ -844,6 +846,12 @@ export const DesktopRpcs = RpcGroup.make(
     },
     success: Schema.NullOr(TaskRunsRead),
     error: ActionFailed,
+  }),
+  Rpc.make("taskRunEvidence", {
+    payload: { installation: Schema.String, runs: TaskEvidenceRuns },
+    success: Schema.Array(TaskRunEvidence),
+    error: ActionFailed,
+    stream: true,
   }),
   Rpc.make("taskChanges", {
     payload: { installation: Schema.String, task: Schema.String },
