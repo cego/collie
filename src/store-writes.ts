@@ -17,12 +17,15 @@ export class FactWrites extends Context.Service<
   (names: ReadonlyArray<string>) => void
 >()("collie/FactWrites") {}
 
+export interface KeptLookup<A> {
+  (run: string, key: string, read: Effect.Effect<A>): Effect.Effect<A>;
+  readonly peek?: (run: string, key: string) => Effect.Effect<Option.Option<A>>;
+}
+
 // WARNING: a kept answer is current only while its Run's facts revision and its connection's data_version have not moved since its read began.
 export interface HeldRecordsApi {
   readonly keeps: (run: string) => boolean;
-  readonly kept: <A>(
-    sql?: SqlClient.SqlClient,
-  ) => (run: string, key: string, read: Effect.Effect<A>) => Effect.Effect<A>;
+  readonly kept: <A>(sql?: SqlClient.SqlClient) => KeptLookup<A>;
   readonly published: (version: number) => void;
   readonly batch?: <A, E, R>(
     sql: SqlClient.SqlClient,

@@ -5,6 +5,7 @@ import {
   Effect,
   FileSystem,
   Layer,
+  Option,
   PubSub,
   Result,
   Schema,
@@ -732,7 +733,7 @@ export const makeRunModel = Effect.fn("RunModel.make")(function* (
           : sql === undefined
             ? Effect.succeed(0)
             : dataVersion(sql, link?.published).pipe(Effect.orDie);
-      return (run: string, key: string, read: Effect.Effect<A>) =>
+      const lookup = (run: string, key: string, read: Effect.Effect<A>) =>
         Effect.suspend(() => {
           if (!heldRecords.keeps(run)) {
             return read;
@@ -777,6 +778,33 @@ export const makeRunModel = Effect.fn("RunModel.make")(function* (
           }
           return Effect.flatMap(versionNow, check);
         });
+      const peek = (run: string, key: string) =>
+        Effect.suspend(() => {
+          if (!heldRecords.keeps(run)) {
+            return Effect.succeed(Option.none<A>());
+          }
+          const check = (now: number) => {
+            if (now !== version) {
+              byRun.clear();
+              version = now;
+            }
+            const at = revisions.get(run) ?? 0;
+            const hit = byRun.get(run)?.get(key);
+            return Effect.succeed(hit?.at === at ? Option.some(hit.value) : Option.none<A>());
+          };
+          if (writerVersion !== undefined) {
+            return check(writerVersion());
+          }
+          if (sql === undefined) {
+            return check(0);
+          }
+          const active = batchedVersions.get(sql);
+          if (active !== undefined) {
+            return check(active.version);
+          }
+          return Effect.flatMap(versionNow, check);
+        });
+      return Object.assign(lookup, { peek });
     },
     published: (version) => link?.published?.(version),
     batch: <A, E, R>(sql: SqlClient.SqlClient, effect: Effect.Effect<A, E, R>) => {
