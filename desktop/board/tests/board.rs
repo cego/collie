@@ -1942,6 +1942,7 @@ fn foot_fits(
     size: (f32, f32),
     scale: f32,
     expected: &[&str],
+    may_cut: &[&str],
 ) -> f32 {
     runtime.set_viewport(size, scale);
     settle_layout(runtime);
@@ -2040,6 +2041,7 @@ fn a_cards_foot_fits_a_narrow_card_at_every_width_and_scale_and_its_pull_request
                 size,
                 scale,
                 &["card-pr400-flow", "flow-words", "age", "mr"],
+                &[],
             ));
         }
     }
@@ -2100,6 +2102,7 @@ fn a_cards_foot_keeps_a_long_machine_name_and_several_merge_requests_inside_the_
                 size,
                 scale,
                 &["card-pr400-flow", "flow-words", "machine", "age", "mr"],
+                &["machine"],
             );
         }
     }
@@ -2111,6 +2114,44 @@ fn a_cards_foot_keeps_a_long_machine_name_and_several_merge_requests_inside_the_
     assert_eq!(
         said_on(&runtime, "card-pr400", "mr").as_deref(),
         Some("collie-desktop-native-board#401 +1")
+    );
+}
+
+#[test]
+fn a_cards_foot_keeps_a_long_flow_label_inside_the_card_and_says_it_whole() {
+    let harness = Harness::new();
+    let long = "Improve the open findings · Off the path · Longer than usual · 2nd attempt";
+    let card = pr400(
+        "pr400",
+        json!({"flow": {"glyphs": [{"title": "Improve the open findings", "state": "running"}],
+            "release": 0.0, "current": {"title": "Improve the open findings",
+            "said": "Off the path · Longer than usual · 2nd attempt"}}}),
+    );
+    let laptop = machine("inst-laptop", "p-laptop", "mk-laptop");
+    let mut app = app(&harness, vec![snapshot(&laptop, vec![card])]);
+    app.nav.chat.set_open(false);
+    let mut runtime = runtime(app);
+    for scale in [1.0, 2.0] {
+        for size in SIZES {
+            foot_fits(
+                &mut runtime,
+                "card-pr400",
+                size,
+                scale,
+                &["card-pr400-flow", "flow-words", "age", "mr"],
+                &["flow-words"],
+            );
+        }
+    }
+    let words = runtime
+        .elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some("flow-words"))
+        .expect("the Flow's words");
+    assert_eq!(
+        words.text.as_deref(),
+        Some(long),
+        "a cut label still holds all of it"
     );
 }
 

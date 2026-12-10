@@ -1503,6 +1503,8 @@ fn card(app: &App, k: &Kit, p: &Placed<'_>, id: &str, layer: &mut Vec<El>) -> El
         footer = footer.child(
             row()
                 .key(format!("{id}-flow"))
+                .min_w(0.0)
+                .shrink()
                 .gap(8.0)
                 .h(26.0)
                 .px(6.0)
@@ -1517,10 +1519,13 @@ fn card(app: &App, k: &Kit, p: &Placed<'_>, id: &str, layer: &mut Vec<El>) -> El
                 .label(strip.name.clone())
                 .child(glyphs)
                 .child(
-                    text(strip.label)
+                    text(strip.label.clone())
                         .key("flow-words")
                         .font(k.ty.small)
                         .color(c.text_muted)
+                        .truncate()
+                        .help_when_truncated(strip.label)
+                        .shrink()
                         .a11y_hidden(),
                 ),
         );

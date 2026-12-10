@@ -683,7 +683,7 @@ card too), a confirmed Linear issue's link, **Open report**, and while a report 
 words, the Machine only when it is not this computer, how long since the Task last changed
 (`asked 18 min ago` while a question is open), and the merge request the latest Run carried
 with `+N` for the others, wrapping onto a second line rather than cutting any of them; only a
-long Machine name is shortened, whole on hover. The branch, a drift note, the report's blocker, next action and
+long Machine name or a Flow label wider than the card is shortened, whole on hover. The branch, a drift note, the report's blocker, next action and
 state, and the rest of the raw facts are in **Details**.
 
 A **Queued** card is a Task with no Run yet: its name opens the Task's **Overview**, whose
