@@ -439,7 +439,7 @@ pub fn dialog(app: &App, k: &Kit, layer: &mut Vec<El>) {
                                 .shrink()
                         }),
                 );
-                body = body.child(form(app, k, installation, machine, question));
+                body = body.child(form(app, k, installation, machine, question, true));
                 if view.n > 1 {
                     body = body.child(
                         row()
@@ -598,6 +598,7 @@ pub(crate) fn form(
     installation: &str,
     machine: &str,
     question: &Question,
+    on_card: bool,
 ) -> El {
     let asked = app.questionnaire_of(installation, question);
     let view = asked.view();
@@ -611,7 +612,7 @@ pub(crate) fn form(
             let (installation, machine, question) =
                 (installation.clone(), machine.clone(), question.clone());
             move |app: &mut App| {
-                app.step_question(&installation, &machine, &question, event.clone());
+                app.step_question(&installation, &machine, &question, event.clone(), on_card);
             }
         }
     };
@@ -649,7 +650,7 @@ pub(crate) fn form(
                 .get(&which)
                 .map(|e| e.text.clone())
                 .unwrap_or_default();
-            app.step_question(&installation, &machine, &question, event(words));
+            app.step_question(&installation, &machine, &question, event(words), on_card);
         }
     };
     let edit_or = |which: &str| {

@@ -1357,49 +1357,91 @@ fn card(
     }
 
     // What it asks: questions, or a proposal to review.
-    let asks = |key: &str, said: String| {
-        col().key(key.to_string()).gap(8.0).w_full().child(
-            text(said)
-                .font(k.ty.ui_medium)
-                .color(c.text_base)
-                .wrap()
-                .max_lines(2)
-                .w_full(),
-        )
+    let asks = |key: &str, said: Option<String>| {
+        col()
+            .key(key.to_string())
+            .gap(8.0)
+            .w_full()
+            .children(said.map(|said| {
+                text(said)
+                    .font(k.ty.ui_medium)
+                    .color(c.text_base)
+                    .wrap()
+                    .max_lines(2)
+                    .w_full()
+            }))
     };
     if let Some(asked) = answers::card_question(task, p.installation, &app.board.answering) {
         let mut block = asks("question", asked.text);
-        block = match (asked.pending, asked.label) {
-            (Some(pending), _) => block.child(
-                text(pending)
-                    .key("pending-answer")
+        for receipt in asked.receipts {
+            let mut line = row().w_full().gap(8.0).center_y().child(
+                text(format!("{} · {}", receipt.choice, receipt.said))
+                    .key(format!("{id}-receipt-{}", receipt.id))
                     .font(k.ty.small)
                     .color(c.text_muted)
                     .role("status")
                     .live_region(LiveRegion::Polite)
                     .wrap()
-                    .w_full(),
-            ),
-            (None, Some(label)) => {
-                let key = key.clone();
-                // In a row, so it is as wide as its label, not the card.
-                block.child(
-                    row().child(
-                        small_button(label, ButtonVariant::Contrast)
-                            .disabled(!live)
-                            .on_press(move |app: &mut App| app.answer_questions(&key))
-                            .build(k)
-                            .key(format!("{id}-answer")),
-                    ),
-                )
+                    .shrink(),
+            );
+            if receipt.held {
+                let held = receipt.key;
+                line = line.child(
+                    small_button("Undo".into(), ButtonVariant::Ghost)
+                        .on_press(move |app: &mut App| app.undo_answer(&held))
+                        .build(k)
+                        .label(format!("Undo answer to: {}", receipt.choice))
+                        .key(format!("{id}-undo-{}", receipt.id)),
+                );
             }
-            (None, None) => block,
-        };
+            block = block.child(line);
+        }
+        if let Some(question) = asked.asking.filter(|q| !q.options.is_empty()) {
+            block = block.child(row().w_full().gap(6.0).flex_wrap().children(
+                question.options.iter().map(|option| {
+                    let (key, run, asked, choice) = (
+                        key.clone(),
+                        question.run.clone(),
+                        question.id.clone(),
+                        option.id.clone(),
+                    );
+                    let recommended = option.recommended == Some(true);
+                    let mut button = small_button(option.title.clone(), ButtonVariant::Outline)
+                        .disabled(!live)
+                        .on_press(move |app: &mut App| {
+                            app.answer_on_card(&key, &run, &asked, &choice)
+                        });
+                    if recommended {
+                        button = button.icon(&icons::STAR);
+                    }
+                    let button = button.build(k).key(format!("{id}-choice-{}", option.id));
+                    if recommended {
+                        button.label(format!("{}, recommended", option.title))
+                    } else {
+                        button
+                    }
+                }),
+            ));
+        }
+        if let Some(label) = asked.label {
+            let key = key.clone();
+            // In a row, so it is as wide as its label, not the card.
+            block = block.child(
+                row().child(
+                    small_button(label, ButtonVariant::Contrast)
+                        .disabled(!live)
+                        .on_press(move |app: &mut App| app.answer_questions(&key))
+                        .build(k)
+                        .key(format!("{id}-answer")),
+                ),
+            );
+        }
         card = card.child(block);
-    } else if let Some(Decision::Proposal(proposal)) = &task.decision {
+    }
+    if let Some(Decision::Proposal(proposal)) = &task.decision {
         let key = key.clone();
         card = card.child(
-            asks("proposal", proposal.text.clone()).child(
+            asks("proposal", Some(proposal.text.clone())).child(
                 row().child(
                     small_button("Review…".into(), ButtonVariant::Contrast)
                         .disabled(!live)
