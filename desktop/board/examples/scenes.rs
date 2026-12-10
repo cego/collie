@@ -94,6 +94,159 @@ fn step(app: &mut App) {
     app.nav.chat.set_open(true);
 }
 
+fn workflow(
+    id: &str,
+    title: &str,
+    description: &str,
+    layer: &str,
+    inputs: Value,
+    metadata: Value,
+) -> Value {
+    let drawn = json!({"schema": null, "limits": []});
+    json!({"id": id, "title": title, "description": description, "layer": layer,
+        "path": format!("/home/mk/.collie/{layer}/workflows/{id}.workflow.ts"), "inputs": inputs,
+        "options": [{"name": "workspace", "meaning": "The checkout the Run works in"}],
+        "success": drawn, "error": drawn, "metadata": metadata, "broken": null, "files": []})
+}
+
+fn workflows(app: &mut App) {
+    board(app);
+    let harness = Harness::<App>::new();
+    app.core = Some(harness.core.clone());
+    app.nav.chat.set_open(false);
+    app.open_page(collie_desktop_board::shell::Page::Workflows);
+    let implement = workflow(
+        "implement",
+        "Implement",
+        "Builds a plan's tickets one at a time, reviews each and opens a merge request once every check passes.",
+        "user",
+        json!([
+            {"name": "plan", "required": true, "strategy": null, "limits": [],
+                "schema": {"type": "string", "description": "The plan to build: a run's plan directory or a spec"}},
+            {"name": "recovery", "required": false, "strategy": "previous-run", "limits": [],
+                "schema": {"type": "string", "description": "A parked Run to carry on from"}},
+            {"name": "then", "required": false, "strategy": null, "limits": [],
+                "schema": {"anyOf": [
+                    {"type": "string", "enum": [""], "title": "Ask at the merge request"},
+                    {"type": "string", "enum": ["finish"], "title": "End at the merge request"},
+                    {"type": "string", "enum": ["release"], "title": "Release it"}
+                ], "description": "What happens once the merge request is green"}},
+        ]),
+        json!({
+            "followUps": [{"id": "release", "title": "Release it", "workflow": "release", "when": "succeeded"}],
+            "actions": [{"id": "retro", "title": "Look back on it", "workflow": "self-improve"}],
+            "connections": {
+                "needs": {"gitlab": {"with": "Opens and updates the merge request"}},
+                "uses": {"slack": {"with": "Posts when it needs you", "without": "Toasts only"}},
+            },
+        }),
+    );
+    let others = [
+        ("plan", "Plan", "Turns a goal into a spec and tickets."),
+        (
+            "review",
+            "Review",
+            "Reviews a merge request and reports findings.",
+        ),
+        (
+            "self-improve",
+            "Self-improve: file and fix what Collie's own runs show",
+            "Files what its runs show and fixes it.",
+        ),
+        ("renovate", "Renovate", "Upgrades dependencies."),
+    ]
+    .map(|(id, title, about)| workflow(id, title, about, "shipped", json!([]), json!({})));
+    let mut all = vec![implement];
+    all.extend(others);
+    harness.fake.answer(
+        "definitions",
+        Ok(json!({"connectionUses": [], "workflows": all, "problems": [],
+            "personas": [
+                {"name": "implementer", "description": "Builds a ticket.", "body": "You build.", "layer": "baseline", "path": "/x/personas/implementer.md", "extends": null},
+                {"name": "reviewer", "description": "Reviews a change.", "body": "You review.", "layer": "baseline", "path": "/x/personas/reviewer.md", "extends": null},
+            ],
+            "errors": []})),
+    );
+    harness.settle(app);
+    app.pages.workflows.chosen = Some("workflow:implement".into());
+}
+
+fn artefact(
+    run: &str,
+    id: &str,
+    title: &str,
+    role: &str,
+    media: &str,
+    bytes: &[u8],
+    seen: bool,
+) -> Value {
+    use sha2::Digest;
+    json!({"installation": "inst-local", "machine": "Local", "item": {
+        "installation": "inst-local", "id": id, "run": run, "kind": "file", "role": role,
+        "title": title, "ref": format!("{role}:{title}"), "source": format!("/runs/{run}/{role}s/{title}"),
+        "mediaType": media, "size": bytes.len(), "revision": 1,
+        "digest": format!("{:x}", sha2::Sha256::digest(bytes)),
+        "created": null, "updated": null, "registeredAt": "2026-12-08T09:00:00Z",
+        "observedAt": "2026-12-08T09:00:00Z", "detectedAt": "2026-12-08T09:00:00Z",
+        "seen": if seen { json!({"revision": 1, "at": "2026-12-08T10:00:00Z"}) } else { Value::Null },
+        "sourceAvailability": "available", "retainedAvailability": "available", "reason": null}})
+}
+
+fn artefacts(app: &mut App) {
+    use base64::Engine;
+    board(app);
+    let harness = Harness::<App>::new();
+    app.core = Some(harness.core.clone());
+    app.open_page(collie_desktop_board::shell::Page::Artefacts);
+    let plan = b"# Seed the Strapi content\n\nThe seeder runs once per environment and is idempotent.\n\n## Steps\n\n1. Read the fixtures.\n2. Upsert each entry by slug.\n";
+    let items = vec![
+        artefact("r1", "a1", "plan.md", "plan", "text/markdown", plan, false),
+        artefact(
+            "r1",
+            "a2",
+            "review-findings.md",
+            "handoff",
+            "text/markdown",
+            b"# Findings\n",
+            false,
+        ),
+        artefact(
+            "r2",
+            "b1",
+            "verify-typecheck.log",
+            "evidence",
+            "text/plain",
+            b"$ bun run typecheck\n",
+            true,
+        ),
+        artefact(
+            "r77",
+            "c1",
+            "notes.txt",
+            "report",
+            "text/plain",
+            b"notes\n",
+            true,
+        ),
+    ];
+    harness.fake.answer(
+        "artefactSearch",
+        Ok(json!({"items": items, "next": null, "complete": true,
+            "machines": [{"installation": "inst-local", "machine": "Local", "state": "searched",
+                "reason": null, "runs": 3, "indexed": 3}]})),
+    );
+    harness.settle(app);
+    app.select_found(0);
+    harness.fake.answer(
+        "artefactRead",
+        Ok(
+            json!({"ref": "artefact:a1:1", "encoding": "base64", "size": plan.len(),
+            "content": base64::engine::general_purpose::STANDARD.encode(plan)}),
+        ),
+    );
+    harness.settle(app);
+}
+
 type Scene = (&'static str, fn(&mut App));
 
 const SCENES: &[Scene] = &[
@@ -101,6 +254,8 @@ const SCENES: &[Scene] = &[
     ("record", record),
     ("asking", asking),
     ("step", step),
+    ("workflows", workflows),
+    ("artefacts", artefacts),
 ];
 
 fn main() {

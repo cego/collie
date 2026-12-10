@@ -384,7 +384,7 @@ read from `runFile` the first time, as `EvidenceText.vue` does. A record attache
 only while Terminal is the tab shown, and leaves it as the tab is left.
 
 The Flow tab draws each lane as a map of Step cards that wraps to the record's width, with
-`FlowGlyph.vue`'s state marks drawn on a canvas (`board/src/flow/glyph.rs`) and the Step's
+the status language's state marks drawn on a canvas (`board/src/status.rs`) and the Step's
 inspector beside it once there is room. A Step's open questions are answered one at a time,
 "Question k of n", each its own `Answer`. A question the board also has is answered through the
 board's questionnaire, as `FlowDecision.vue` does: Hold the Run among its options, words for the
@@ -543,8 +543,10 @@ after Back, until another card is pressed. Rune has no
 
 `board/src/pages/` ports Desktop's Machines page (`flock.rs` folds `flock` as `applyItem` does,
 `in_sync.rs`, `cleanup.rs`, `onboard.rs`, Add Machine; its header says how many Machines it
-reaches before whether they are In sync), the Workflows page (a Tree of what this computer's
-host read, a definition read under a ruled header, its metadata folded), Schedules (each
+reaches before whether they are In sync), the Workflows page (a list of what this computer's
+host read, filtered by name, each name wrapped rather than cut; a definition read under a ruled header with each
+Input a typed row, its JSON Schema and metadata folded, its Offers and, beside them where they fit, the Connections it uses,
+and Start a Run…, which opens the start dialog and leaves Task placement to the host), Schedules (each
 Machine's in its own section, next and last on this computer's clock, each row's own actions,
 Move to…; read again whenever the live Machines change, through an `on_layout` marker keyed by
 them), and Usage (one section per Subscription account, ADR-0049; a thread asks again every

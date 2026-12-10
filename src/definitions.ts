@@ -24,6 +24,8 @@ export const INPUT_STRATEGIES = [
   "plan-dir",
   "work-source",
   "diff-target",
+  "target-branch",
+  "recovers",
   "flag",
   "optional",
   "reach",

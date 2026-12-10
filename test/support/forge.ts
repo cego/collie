@@ -3201,6 +3201,10 @@ export const inProcessForgeSpawner = Layer.effect(
       const explicit = command.options.env;
       const extend = command.options.extendEnv !== false;
       return Effect.gen(function* () {
+        const cwd = command.options.cwd;
+        if (cwd !== undefined && !(yield* fs.exists(cwd))) {
+          return yield* real.spawn(command);
+        }
         const env: Record<string, string> = {};
         for (const key of GLAB_ENV_KEYS) {
           if (unset.has(key)) {

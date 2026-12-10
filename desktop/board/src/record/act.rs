@@ -472,7 +472,7 @@ impl App {
         let Some((installation, machine, question)) = self.board_question(at) else {
             return;
         };
-        self.step_question(&installation, &machine, &question, event);
+        self.step_question(&installation, &machine, &question, event, false);
     }
 
     /// Picks a row of the question shown, Hold the Run among them.

@@ -460,6 +460,19 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
         launch.workspace = named;
       }
       const saved = yield* moduleFor(rooted, action.workflow);
+      const onto = Str.trim(action.onto ?? "");
+      if (onto !== "") {
+        const field =
+          saved !== null && "inputs" in saved
+            ? Arr.findFirst(saved.inputs, (one) => one.strategy === "target-branch")
+            : Option.none();
+        if (Option.isNone(field)) {
+          return failed(
+            `${action.workflow} has no input for the branch its merge request merges into`,
+          );
+        }
+        input.text[field.value.name] = onto;
+      }
       if (saved !== null && "inputs" in saved) {
         const refused = yield* agentStartRefusal(rooted, saved, input, {
           named: atRoot ? (yield* projectsRoot(env)).path : (where?.found.cwd ?? null),
@@ -506,6 +519,7 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
         label: action.label ?? null,
         cwd: env.cwd,
         project: action.project ?? null,
+        onto: action.onto ?? null,
       };
       const made = yield* once(
         env.stateDir,
@@ -528,7 +542,12 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
             return { refused: `no Project ${action.project} here, or it is archived` };
           }
           if (project === null) {
-            const task = yield* newQueuedTask({ instruction, label: action.label, cwd: env.cwd });
+            const task = yield* newQueuedTask({
+              instruction,
+              label: action.label,
+              cwd: env.cwd,
+              onto: Str.trim(action.onto ?? "") || undefined,
+            });
             return { task: (yield* writeTask(task)).id };
           }
           // WARNING: the same outcome asked again in its Project is the Task already there, so a retried delegation opens no second one.
@@ -540,12 +559,18 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
                 (one) =>
                   one.archived_at === undefined &&
                   one.project?.id === project.id &&
-                  one.instruction === instruction,
+                  one.instruction === instruction &&
+                  (one.onto ?? "") === Str.trim(action.onto ?? ""),
               );
               if (Option.isSome(same)) {
                 return { task: same.value.id, reused: true };
               }
-              const task = yield* newQueuedTask({ instruction, label: action.label, cwd: env.cwd });
+              const task = yield* newQueuedTask({
+                instruction,
+                label: action.label,
+                cwd: env.cwd,
+                onto: Str.trim(action.onto ?? "") || undefined,
+              });
               const written = yield* writeTask({
                 ...task,
                 project: { installation: installation ?? "", id: project.id },

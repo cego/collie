@@ -38,6 +38,9 @@ use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
+/// How long a card's answer waits for Undo before it is sent.
+pub const HOLD_MS: f64 = 5_000.0;
+
 /// Why the board's own subscription failed, which try comes next, and when (epoch ms).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Trouble {
@@ -110,7 +113,7 @@ pub enum Words {
 pub struct Startable {
     pub id: String,
     pub title: String,
-    pub required: Vec<String>,
+    pub arguments: Value,
 }
 
 /// The board's one open dialog.
@@ -156,18 +159,21 @@ pub enum Dialog {
     /// A queued Task's own view: the instruction as it was given, and what its first Run is
     /// started with. A queued Task has no Run to open a record on.
     Queued {
-        card: String,
+        /// None leaves Task placement to the host.
+        card: Option<String>,
         instruction: String,
         installation: String,
         /// The Workflows the Machine has, once they are read.
         workflows: Option<Vec<Startable>>,
         chosen: Option<String>,
         checkout: TextEdit,
-        inputs: Vec<(String, TextEdit)>,
+        inputs: Vec<offer_form::OfferEntry>,
         why: Option<String>,
         /// Which read of this checkout's Workflows is the one that counts.
         opened: u64,
         read_for: Option<String>,
+        /// The Workflow chosen again whenever this checkout's Workflows are read.
+        preset: Option<String>,
     },
     Proposal {
         card: String,
@@ -179,6 +185,16 @@ pub enum Dialog {
         shown: [f32; 2],
         end: f32,
     },
+}
+
+/// A card's answer Desktop holds until Undo can no longer take it back.
+struct Held {
+    key: String,
+    /// The questionnaire as it was before the answer, for Undo.
+    before: Questionnaire,
+    again: Again,
+    /// On the window's clock, in milliseconds; set by the first poll that sees it.
+    due: Option<f64>,
 }
 
 #[derive(Default)]
@@ -197,6 +213,7 @@ pub struct Board {
     /// The keys of the questions the last board showed open; none before the first board.
     on_board: Option<HashSet<String>>,
     sends: u64,
+    held: Vec<Held>,
     /// Each read of a queued Task's Workflows, so a late one lands only where it was asked for.
     lookups: u64,
     /// Each read of a card's Check detail, so a late one lands only in the dialog that asked.
@@ -855,7 +872,7 @@ impl App {
         let mut checkout = TextEdit::new(PROJECTS_ROOT_OPTION);
         checkout.focused = false;
         self.board.dialog = Some(Dialog::Queued {
-            card: key.into(),
+            card: Some(key.into()),
             instruction,
             installation,
             workflows: None,
@@ -865,6 +882,26 @@ impl App {
             why: None,
             opened: 0,
             read_for: None,
+            preset: None,
+        });
+        self.read_workflows();
+    }
+
+    pub fn start_workflow(&mut self, installation: &str, workflow: &str) {
+        let mut checkout = TextEdit::new(PROJECTS_ROOT_OPTION);
+        checkout.focused = false;
+        self.board.dialog = Some(Dialog::Queued {
+            card: None,
+            instruction: String::new(),
+            installation: installation.into(),
+            workflows: None,
+            chosen: None,
+            checkout,
+            inputs: Vec::new(),
+            why: None,
+            opened: 0,
+            read_for: None,
+            preset: Some(workflow.into()),
         });
         self.read_workflows();
     }
@@ -910,6 +947,7 @@ impl App {
                     opened,
                     workflows,
                     why,
+                    preset,
                     ..
                 }) = &mut app.board.dialog
                 else {
@@ -918,6 +956,7 @@ impl App {
                 if *opened != asked {
                     return;
                 }
+                let preset = preset.clone();
                 match read {
                     Ok(wanted) => {
                         let startable: Vec<Startable> = wanted
@@ -925,18 +964,17 @@ impl App {
                             .map(|one| Startable {
                                 id: one.id,
                                 title: one.title,
-                                required: one
-                                    .inputs
-                                    .into_iter()
-                                    .filter(|input| input.required)
-                                    .map(|input| input.name)
-                                    .collect(),
+                                arguments: arguments_of(one.inputs),
                             })
                             .collect();
                         if startable.is_empty() {
                             *why = Some(format!("{named} has no Workflow to start"));
                         }
+                        let offered = preset.filter(|id| startable.iter().any(|one| one.id == *id));
                         *workflows = Some(startable);
+                        if let Some(id) = offered {
+                            app.choose_workflow(&id);
+                        }
                     }
                     Err(failed) => *why = Some(failed.0),
                 }
@@ -969,37 +1007,34 @@ impl App {
             return;
         };
         *chosen = Some(id.to_string());
-        let asked = workflows
+        let arguments = workflows
             .as_ref()
             .and_then(|all| all.iter().find(|one| one.id == id))
-            .map(|one| one.required.clone())
-            .unwrap_or_default();
-        let only = asked.len() == 1;
-        *inputs = asked
-            .into_iter()
-            .enumerate()
-            .map(|(at, name)| {
-                let typed = inputs
-                    .iter()
-                    .find(|(one, _)| *one == name)
-                    .map(|(_, edit)| edit.text.clone());
-                // WARNING: what a Task is was said once, so its goal — or a Workflow's only Input — is the instruction.
-                let text = typed.unwrap_or_else(|| match name.as_str() {
-                    "goal" => instruction.clone(),
-                    _ if only && at == 0 => instruction.clone(),
-                    _ => String::new(),
-                });
-                let mut edit = TextEdit::new(text);
-                edit.focused = false;
-                (name, edit)
-            })
-            .collect();
+            .map(|one| one.arguments.clone());
+        let mut fresh = offer_form::entries_for(arguments.as_ref());
+        let only = fresh.iter().filter(|e| e.field.required).count() == 1;
+        for entry in &mut fresh {
+            entry.edit.focused = false;
+            if let Some(typed) = inputs.iter().find(|one| one.field.name == entry.field.name) {
+                entry.edit.text = typed.edit.text.clone();
+                entry.keep_choice_from(typed);
+            } else if matches!(
+                entry.field.control,
+                offer_form::Control::Text | offer_form::Control::NumberOrText { .. }
+            ) && (entry.field.name == "goal" || (only && entry.field.required))
+            {
+                // WARNING: what a Task is was said once, so its goal — or a Workflow's only required Input — is the instruction.
+                entry.edit.text = instruction.clone();
+            }
+        }
+        *inputs = fresh;
     }
 
     pub fn start_queued(&mut self) {
         let Some(Dialog::Queued {
             card,
             installation,
+            workflows,
             chosen,
             checkout,
             inputs,
@@ -1018,33 +1053,49 @@ impl App {
             *why = Some("Name the checkout the Run starts in".into());
             return;
         }
-        let asked: Vec<(String, String)> = inputs
-            .iter()
-            .map(|(name, edit)| (name.clone(), edit.text.trim().to_string()))
-            .collect();
-        if let Some((name, _)) = asked.iter().find(|(_, text)| text.is_empty()) {
-            *why = Some(format!("Say what {name} is"));
+        let arguments = workflows
+            .as_ref()
+            .and_then(|all| all.iter().find(|one| one.id == workflow))
+            .map(|one| one.arguments.clone());
+        let Some(Value::Object(mut asked)) = offer_form::read_form(arguments.as_ref(), inputs)
+        else {
+            *why = inputs.iter().find_map(|entry| entry.error.clone());
             return;
+        };
+        for entry in inputs.iter() {
+            if matches!(
+                entry.field.control,
+                offer_form::Control::NumberOrText { .. }
+            ) && let Some(number @ Value::Number(_)) = asked.get_mut(&entry.field.name)
+            {
+                *number = Value::String(entry.edit.text.clone());
+            }
         }
         let (card, installation) = (card.clone(), installation.clone());
-        let Some(task) = self.placed_by(&card).map(|one| one.task.id.clone()) else {
-            return;
+        let task = match &card {
+            Some(card) => match self.placed_by(card) {
+                Some(one) => Some(one.task.id.clone()),
+                None => return,
+            },
+            None => None,
         };
         self.board.dialog = None;
         let mut input = json!({ "workspace": checkout });
-        for (name, text) in asked {
-            input[name] = json!(text);
+        for (name, value) in asked {
+            input[name] = match value {
+                text @ Value::String(_) => text,
+                other => Value::String(other.to_string()),
+            };
         }
-        self.act(
-            &installation,
-            json!({
-                "_tag": "Start",
-                "workflow": workflow,
-                "task": task,
-                "input": input,
-            }),
-            None,
-        );
+        let mut action = json!({
+            "_tag": "Start",
+            "workflow": workflow,
+            "input": input,
+        });
+        if let Some(task) = task {
+            action["task"] = json!(task);
+        }
+        self.act(&installation, action, None);
     }
 
     /// A card's action, as this board does it.
@@ -1684,16 +1735,19 @@ impl App {
         opened
     }
 
-    /// Feeds a question's questionnaire one event, and carries what it sends.
+    /// Feeds a question's questionnaire one event, and carries what it sends; an answer given
+    /// `on_card` is held for Undo first.
     pub fn step_question(
         &mut self,
         installation: &str,
         machine: &str,
         question: &Question,
         event: Event,
+        on_card: bool,
     ) -> Option<Does> {
         let key = answer_key(installation, &question.run, &question.id);
         let mut asked = self.questionnaire_of(installation, question);
+        let before = asked.clone();
         let was_settled = asked.view().settled;
         let does = asked.step(event);
         self.board.asking.insert(key.clone(), asked);
@@ -1704,6 +1758,7 @@ impl App {
                     machine,
                     question,
                     Event::Submit(new_request()),
+                    on_card,
                 );
             }
             Some(Does::Steer) => {
@@ -1712,6 +1767,7 @@ impl App {
                     machine,
                     question,
                     Event::Steer(new_request()),
+                    on_card,
                 );
             }
             Some(Does::Close) => {
@@ -1745,7 +1801,7 @@ impl App {
                     as_of_said(at, self.offset())
                 )
             });
-            self.send(Again {
+            let again = Again {
                 installation: installation.into(),
                 action: action.clone(),
                 request: request.clone(),
@@ -1756,7 +1812,20 @@ impl App {
                     question: Box::new(question.clone()),
                     send,
                 },
-            });
+            };
+            if on_card && send.is_some() {
+                self.board.answering.hold(&key, true);
+                self.board.held.push(Held {
+                    key: key.clone(),
+                    before,
+                    again,
+                    due: None,
+                });
+                self.sitting_sees();
+                self.sitting_answered();
+                return does;
+            }
+            self.send(again);
         }
         self.sitting_sees();
         // Answered: the dialog moves on to the next unanswered question.
@@ -1769,6 +1838,74 @@ impl App {
             self.sitting_answered();
         }
         does
+    }
+
+    /// Sends each held answer whose Undo window has closed by `clock`, in seconds.
+    pub fn send_held(&mut self, clock: f64, tx: &mut rune::Tx) -> bool {
+        let now = (clock * 1000.0).round();
+        let (due, kept): (Vec<Held>, Vec<Held>) = std::mem::take(&mut self.board.held)
+            .into_iter()
+            .map(|mut held| {
+                held.due.get_or_insert(now + HOLD_MS);
+                held
+            })
+            .partition(|held| held.due.is_some_and(|due| due <= now));
+        for held in &kept {
+            tx.wake_at(held.due.unwrap_or(now) / 1000.0);
+        }
+        self.board.held = kept;
+        let sent = !due.is_empty();
+        for held in due {
+            self.board.answering.hold(&held.key, false);
+            self.send(held.again);
+        }
+        sent
+    }
+
+    /// Answers Run `run`'s question `question` on the card with `option` in one click, held for Undo.
+    pub fn answer_on_card(&mut self, card: &str, run: &str, question: &str, option: &str) {
+        let Some((installation, machine)) = self
+            .placed_by(card)
+            .map(|p| (p.installation.to_string(), p.machine.clone()))
+        else {
+            return;
+        };
+        let Some(question) = self
+            .open_of(card)
+            .into_iter()
+            .find(|q| q.run == run && q.id == question)
+        else {
+            return;
+        };
+        let before = self.questionnaire_of(&installation, &question);
+        self.step_question(
+            &installation,
+            &machine,
+            &question,
+            Event::Pick(option.into()),
+            true,
+        );
+        self.step_question(
+            &installation,
+            &machine,
+            &question,
+            Event::Submit(new_request()),
+            true,
+        );
+        let key = answer_key(&installation, &question.run, &question.id);
+        if let Some(held) = self.board.held.iter_mut().find(|h| h.key == key) {
+            held.before = before;
+        }
+    }
+
+    /// Takes back one held answer, leaving its question as it was.
+    pub fn undo_answer(&mut self, key: &str) {
+        let Some(at) = self.board.held.iter().position(|h| h.key == key) else {
+            return;
+        };
+        let held = self.board.held.remove(at);
+        self.board.answering.undone(key);
+        self.board.asking.insert(held.key, held.before);
     }
 
     fn sitting_answered(&mut self) {
@@ -1812,6 +1949,7 @@ impl App {
             .collect();
         drop(placed);
         self.board.answering = answering;
+        self.board.held.retain(|held| open.contains_key(&held.key));
         self.board.on_board = Some(open.keys().cloned().collect());
         for (key, asked) in self.board.asking.iter_mut() {
             let question = open.get(key).cloned();
@@ -1822,4 +1960,26 @@ impl App {
         }
         self.sitting_sees();
     }
+}
+
+fn arguments_of(
+    inputs: Vec<collie_desktop_protocol::generated::WorkflowsSuccessItemInput>,
+) -> Value {
+    let required: Vec<&str> = inputs
+        .iter()
+        .filter(|input| input.required)
+        .map(|input| input.name.as_str())
+        .collect();
+    let properties: serde_json::Map<String, Value> = inputs
+        .iter()
+        .map(|input| {
+            let schema = input
+                .schema
+                .clone()
+                .filter(|s| !s.is_null())
+                .unwrap_or_else(|| json!({ "type": "string" }));
+            (input.name.clone(), schema)
+        })
+        .collect();
+    json!({ "properties": properties, "required": required })
 }

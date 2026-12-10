@@ -1,4 +1,5 @@
 import type { RunRecords } from "./run-records";
+import type { MergeRequests } from "./merge-requests";
 import * as Arr from "effect/Array";
 import type { Path } from "effect";
 import { Clock, Effect, FileSystem, Queue, Result, Schema, Stream, Struct, flow } from "effect";
@@ -62,7 +63,8 @@ type Needs =
   | ChildProcessSpawner.ChildProcessSpawner
   | Launches
   | RunRecords
-  | Branches;
+  | Branches
+  | MergeRequests;
 
 const sameRevision = (one: RunRevision, other: RunRevision) =>
   one.epoch === other.epoch && one.seq === other.seq;
@@ -198,7 +200,12 @@ export const recordFrames = (
           return kept.diff;
         });
       const context = yield* Effect.context<
-        Path.Path | ChildProcessSpawner.ChildProcessSpawner | Launches | RunRecords | Branches
+        | Path.Path
+        | ChildProcessSpawner.ChildProcessSpawner
+        | Launches
+        | RunRecords
+        | Branches
+        | MergeRequests
       >();
       // WARNING: a failing part ends the stream, as a failed whole record always has.
       const part = <E>(name: RecordPart, value: Effect.Effect<Partial<RunDetail>, E, Needs>) => ({

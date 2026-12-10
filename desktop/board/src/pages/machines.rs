@@ -7,6 +7,7 @@ use super::common::{Told, Tone, muted, panel, status, toasts, toned};
 use super::flock::{Fold, MachineRow, RowState, route_said, settled};
 use super::in_sync::{DesktopHolds, Verdict, build_of, flock_in_sync, in_sync, syncable};
 use super::onboard;
+use crate::status::Status;
 use crate::{App, Shown};
 use collie_desktop_protocol::generated::{
     AddMachinePayload, CredentialsSuccess, FlockItem, LostState, News, SyncNowSuccess,
@@ -214,21 +215,21 @@ impl App {
 
 /// How many Machines Desktop reaches now, and each it doesn't, in words: `1 of 2 Machines
 /// reached · vm is connecting`.
-pub fn reach(rows: &[MachineRow]) -> (String, Tone) {
+pub fn reach(rows: &[MachineRow]) -> (String, Status) {
     if rows.is_empty() {
-        return ("No Machines yet".into(), Tone::Quiet);
+        return ("No Machines yet".into(), Status::Quiet);
     }
     let live = rows.iter().filter(|r| r.state.is_live()).count();
     let plural = if rows.len() == 1 { "" } else { "s" };
     let mut said = vec![format!("{live} of {} Machine{plural} reached", rows.len())];
-    let mut tone = Tone::Ok;
+    let mut tone = Status::Done;
     for row in rows {
         match &row.state {
             RowState::Live => {}
             RowState::Connecting => {
                 said.push(format!("{} is connecting", row.name));
-                if tone == Tone::Ok {
-                    tone = Tone::Quiet;
+                if tone == Status::Done {
+                    tone = Status::Running;
                 }
             }
             RowState::NotLive(state) => {
@@ -237,7 +238,7 @@ pub fn reach(rows: &[MachineRow]) -> (String, Tone) {
                     row.name,
                     super::flock::not_live_said(state).to_lowercase()
                 ));
-                tone = Tone::Warn;
+                tone = Status::Unstable;
             }
         }
     }
@@ -263,12 +264,12 @@ fn small(label: &str, variant: ButtonVariant) -> Button {
         .control_size(ControlSize::Small)
 }
 
-fn verdict_word(state: &Verdict) -> (&'static str, Tone) {
+fn verdict_word(state: &Verdict) -> (&'static str, Status) {
     match state {
-        Verdict::InSync => ("In sync", Tone::Ok),
-        Verdict::Behind => ("Behind", Tone::Warn),
-        Verdict::Connecting => ("Connecting", Tone::Quiet),
-        Verdict::NotLive(state) => (super::flock::not_live_said(state), Tone::Warn),
+        Verdict::InSync => ("In sync", Status::Done),
+        Verdict::Behind => ("Behind", Status::Unstable),
+        Verdict::Connecting => ("Connecting", Status::Running),
+        Verdict::NotLive(state) => (super::flock::not_live_said(state), Status::Failed),
     }
 }
 
@@ -472,7 +473,7 @@ pub fn view(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
     let holds = machines.holds(app);
     let (reached, reach_tone) = reach(&rows);
     let synced = holds.as_ref().map(|holds| in_sync_said(&rows, holds));
-    let line = |key: &str, said: String, tone: Tone, font, color| {
+    let line = |key: &str, said: String, state: Status, font, color| {
         rune::row()
             .key(key.to_string())
             .role("status")
@@ -481,10 +482,8 @@ pub fn view(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
             .gap(8.0)
             .items_start()
             .child(
-                el().mt(6.0)
-                    .size(7.0, 7.0)
-                    .radius(3.5)
-                    .fill(super::common::tone_color(k, tone))
+                el().mt(2.0)
+                    .child(crate::status::glyph(state, 14.0, k))
                     .a11y_hidden(),
             )
             .child(
@@ -505,8 +504,18 @@ pub fn view(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
         k.c.text_strong,
     ));
     if let Some((said, lagging)) = synced {
-        let tone = if lagging == 0 { Tone::Ok } else { Tone::Warn };
-        summary = summary.child(line("in-sync", said, tone, k.ty.text_small, k.c.text_muted));
+        let state = if lagging == 0 {
+            Status::Done
+        } else {
+            Status::Unstable
+        };
+        summary = summary.child(line(
+            "in-sync",
+            said,
+            state,
+            k.ty.text_small,
+            k.c.text_muted,
+        ));
     }
     let top = rune::row()
         .w_full()

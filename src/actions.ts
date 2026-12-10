@@ -81,6 +81,7 @@ export const ActionSchema = Schema.Union([
     title: Schema.optionalKey(Schema.String),
     verify: Schema.optionalKey(Schema.Array(VerifySpecSchema)),
     attachments: Schema.optionalKey(Attachments),
+    onto: Schema.optionalKey(Schema.String),
   }),
   Schema.Struct({
     kind: Schema.Literal("create_task"),
@@ -88,6 +89,7 @@ export const ActionSchema = Schema.Union([
     label: Schema.optionalKey(Schema.String),
     // WARNING: a Task filed as it is queued can be opened on its Project straight away.
     project: Schema.optionalKey(Schema.String),
+    onto: Schema.optionalKey(Schema.String),
   }),
   Schema.Struct({ kind: Schema.Literal("project_create"), name: Schema.String }),
   ...Arr.map(

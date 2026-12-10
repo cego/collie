@@ -97,6 +97,7 @@ import {
   ENDED_AGENT,
   LANDED_STATES,
   said,
+  phased,
   saidAt,
   sortBoard,
 } from "./board-model";
@@ -792,7 +793,7 @@ const queuedView = (
   const followed: TaskView = isFollowing(task) ? { ...dated, following: true } : dated;
   const marked: TaskView = context > 0 ? { ...followed, contextSeq: context } : followed;
   const herded: TaskView = task.herd ? { ...marked, herd: task.herd } : marked;
-  return linearOf(herded, task);
+  return phased(linearOf(herded, task), "");
 };
 
 const BUILDER_ROLE = "implementer";
@@ -1191,7 +1192,7 @@ function dispositionFor(
   return named.sort((a, b) => epochMs(a.at) - epochMs(b.at)).at(-1) ?? null;
 }
 
-function wordsOf(id: string, said: string) {
+export function wordsOf(id: string, said: string) {
   const own = readMrRef(said);
   return mrWords(own !== null && mrId(mrWords(own).target) === id ? own : readMrRef(`mr:${id}`)!);
 }
@@ -2358,6 +2359,7 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
               id: offer.id,
               title: several ? `${offer.title} ${one.named}` : offer.title,
               run: one.run,
+              ...(offer.takesOver && { takesOver: offer.takesOver }),
             };
             const returned: BoardOffer =
               offer.unavailable === null ? listed : { ...listed, unavailable: offer.unavailable };
@@ -2623,7 +2625,7 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
           task !== null && isFollowing(task) ? { ...withStart, following: true } : withStart;
         const withContext: TaskView = context > 0 ? { ...followed, contextSeq: context } : followed;
         const linked = task === null ? withContext : linearOf(withContext, task);
-        const view: TaskView = mrs.length === 0 ? linked : { ...linked, mrs, offers };
+        const view = phased(mrs.length === 0 ? linked : { ...linked, mrs, offers }, leader.outcome);
         opts.flows?.set(
           id,
           flowActions(
@@ -2793,10 +2795,12 @@ const shippingOffer = (offers: ReadonlyArray<OfferView>) => {
   return Option.isSome(declared) ? boardOffer(declared.value) : offerOf(offers, "release");
 };
 
-const boardOffer = (offer: OfferView) =>
-  offer.run === undefined
-    ? { id: offer.id, title: offer.title }
-    : { id: offer.id, title: offer.title, run: offer.run };
+const boardOffer = (offer: OfferView) => ({
+  id: offer.id,
+  title: offer.title,
+  ...(offer.run !== undefined && { run: offer.run }),
+  ...(offer.takesOver && { takesOver: offer.takesOver }),
+});
 
 const offerOf = (offers: ReadonlyArray<OfferView>, id?: string) => {
   const first = Option.getOrUndefined(

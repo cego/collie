@@ -110,6 +110,7 @@ import {
   RunView,
   Steered,
   foundationLayer,
+  PinnedPublishHead,
   registryLayer,
   Registry,
   Reliance,
@@ -232,7 +233,7 @@ import type { AgentInfo } from "./herdr";
 import { taskOffers } from "./offers";
 import type { Offer } from "./offers";
 import { buildBoard, earliestDue, ownedMrs, taskFlowOf } from "./board";
-import type { KeptCards } from "./board";
+import type { KeptCard, KeptCards } from "./board";
 import { mrOf, readForge, watchedMr } from "./merges";
 import type { MrPanels } from "./merges";
 import { mrIdIn, projectHere, shell } from "./mr";
@@ -1863,27 +1864,27 @@ const hostBoard = (dir: string) =>
     // WARNING: the previous host's cards stand until the first pass, unconfirmed until it finds their sources unmoved.
     const rows = cards === undefined ? [] : yield* CardRows.use((rows) => rows.all);
     const seeded = new Map<string, TaskView>();
+    const written: Written = new Map();
     for (const row of rows) {
       seeded.set(row.task, row.view);
-      cards?.kept.set(row.task, {
+      const kept: KeptCard = {
         key: "",
         digest: row.digest,
         due: row.due,
         view: row.view,
         unconfirmed: true,
-      });
+      };
+      written.set(row.task, { view: row.view, kept });
+      // WARNING: a card an older host wrote has no phase, so it is derived again rather than confirmed.
+      if (row.view.phase !== undefined) {
+        cards?.kept.set(row.task, kept);
+      }
     }
     // WARNING: none left is no board to show; the first pass's board is the first.
     let projected: ReadonlyArray<TaskView> | null =
       cards === undefined || rows.length === 0
         ? null
         : sortBoard(Arr.map(rows, (row) => ({ ...row.view, confirmed: false, asOf: row.at })));
-    const written: Written = new Map(
-      Arr.flatMap(rows, (row) => {
-        const kept = cards?.kept.get(row.task);
-        return kept === undefined ? [] : [[row.task, { view: row.view, kept }] as const];
-      }),
-    );
     const project = (views: ReadonlyArray<TaskView>, moved: number) =>
       (cards === undefined ? Effect.void : writeCards(cards, written)(views, moved)).pipe(
         Effect.provideContext(bun),
@@ -3271,6 +3272,7 @@ export const frontDoorHandlers = (
           views: registry.scoped({ _tag: "live" }),
           reconnects,
           panels,
+          targetBranch: registry.targetBranch,
           resume: (view, request, park) =>
             auditedControl(view.runId, "resume", request, { origin: "host" })((known) =>
               Effect.gen(function* () {
@@ -3574,10 +3576,12 @@ export const frontDoorHandlers = (
                     pushOnly,
                     skipCi,
                     replaceDescription,
-                    head: pin.head,
                     branch: pin.branch,
                   })
-                  .pipe(Effect.mapError((error) => new HostRefused({ reason: error.reason })));
+                  .pipe(
+                    Effect.provideService(PinnedPublishHead, pin.head),
+                    Effect.mapError((error) => new HostRefused({ reason: error.reason })),
+                  );
                 if (!pushOnly) {
                   yield* registry.mergeRequest(runId, published.url);
                 }
@@ -3697,9 +3701,14 @@ export const frontDoorHandlers = (
           Effect.gen(function* () {
             const read = yield* readTaskRuns({
               installation,
+              machine: env.machine ?? machineName(),
               runs: registry
                 .scoped({ _tag: "task", task })
                 .pipe(Effect.map(Arr.map(shared.factsOf))),
+              known: (runs) =>
+                registry
+                  .scoped({ _tag: "runs", runs })
+                  .pipe(Effect.map(Arr.map((view) => shared.factsOf(view).id))),
               evidence: (run) => Effect.map(artefacts.cached(run), (read) => read.items),
               task,
               before,
