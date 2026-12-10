@@ -5157,8 +5157,13 @@ export const hostLayer: (options: {
         Effect.gen(function* () {
           const artefacts = Context.get(bun, Artefacts);
           const installation = (yield* under(hostInstallation(dir))) ?? "";
+          const kept = yield* artefacts.list(runId).pipe(Effect.provideContext(bun));
           for (const { name, url } of links) {
-            const request = `stage-link:${name}:${url ?? ""}`;
+            const prior = Arr.findFirst(
+              kept,
+              (one) => one.role === "stage" && one.provider?.resource === name,
+            );
+            const request = `stage-link:${name}:${Option.match(prior, { onNone: () => 0, onSome: (one) => one.revision })}:${url ?? ""}`;
             yield* artefacts
               .register(
                 { id: runId, dir: runDir(dir, runId) },

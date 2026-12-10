@@ -1674,8 +1674,8 @@ function stagingEnvironments<R>(
         }
         if (live === null && latest.value[0]?.state === "success") {
           live = deployment.sha;
+          url = latest.value[0].environment_url || undefined;
         }
-        url ||= latest.value[0]?.environment_url ?? undefined;
         const link =
           /^https:\/\/github\.com\/([^/]+\/[^/]+)\/actions\/runs\/\d+\/job\/(\d+)(?:[/?#]|$)/.exec(
             latest.value[0]?.log_url ?? "",

@@ -17745,6 +17745,43 @@ for (const name of ["gitlab", "github"] as const) {
   );
 
   scenario(
+    `stage on ${name}: staging again at an address seen before moves the one link back to it`,
+    () =>
+      runEffect(
+        Effect.gen(function* () {
+          const { bin, forge, onStage, unstaging } = yield* stageOn();
+          const runId = `r-stage-readdressed-${name}`;
+          const first = "https://a.stage.example.com/";
+          const at = (address: string) => ({
+            writes: [forge.holding(addressed(onStage(), address))],
+            output: STAGED_MR,
+          });
+          yield* rig.queueOutputs([
+            MR_STAGED,
+            at(first),
+            at("https://b.stage.example.com/"),
+            at(first),
+            unstaging(),
+          ]);
+          const links = yield* driven(options(runId), (run) =>
+            Effect.gen(function* () {
+              yield* goAsked(run.asked, "staged-1");
+              yield* run.answer("staged-1", "Stage again");
+              yield* goAsked(run.asked, "staged-2");
+              yield* run.answer("staged-2", "Stage again");
+              yield* goAsked(run.asked, "staged-3");
+              yield* run.answer("staged-3", "Done");
+              yield* ended(run.status);
+              return yield* stageLinks(runId);
+            }),
+          );
+          yield* bin.restore();
+          expect(links).toEqual([{ kind: "link", title: "stage", url: first }]);
+        }),
+      ),
+  );
+
+  scenario(
     `stage on ${name}: an environment with no address is linked without one, and staging it again keeps one link`,
     () =>
       runEffect(

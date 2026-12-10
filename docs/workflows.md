@@ -1063,9 +1063,8 @@ Resuming retries the give-back before the Run can end.
 link Artefact with the role `stage`, titled with the environment's name, at the address the
 forge gives it: a GitLab environment's external URL, or the `environment_url` of a GitHub
 deployment's newest status. An environment with neither is linked with no address. Staging
-it again updates that link rather than adding one. The link stays after a rollback, so
-Desktop shows the newest among a Task's Runs with that Run's state beside it. A Release Run
-leaves none.
+it again updates that link rather than adding one, even back to an address it had before.
+The link stays on the Run after a rollback. A Release Run leaves none.
 
 **Ends:** with `<mr> was staged at <head> for testing; stage is rolled back`, or `stage
 carries <mr> at <head>, unmerged`. A stage that fails is rolled back and proved off, its
