@@ -3679,24 +3679,60 @@ fn at_the_narrowest_window_the_headline_and_every_filter_stay_inside_the_board()
         narrow.nav.chat.set_width(320.0);
         narrow.nav.sidebar.set_width(sidebar);
         let runtime = at_width(narrow, 720.0);
-        let (board, _) = runtime.presented("board-header").expect("the header row");
+        header_fits(&runtime, &format!("beside a {sidebar}-point sidebar"));
+    }
+}
+
+#[test]
+fn opening_the_chat_in_a_narrowed_window_narrows_a_wide_sidebar_to_keep_the_header() {
+    let harness = Harness::new();
+    let tasks: Vec<Value> = (0..3)
+        .map(|n| {
+            phased(
+                &format!("t-ask-{n}"),
+                "Asks",
+                "blocked",
+                "review",
+                json!({"needs": true}),
+            )
+        })
+        .collect();
+    let mut wide = app(&harness, vec![snapshot(&pc(), tasks)]);
+    wide.nav.chat.set_open(false);
+    wide.nav.chat.set_width(320.0);
+    wide.nav.sidebar.set_width(360.0);
+    let mut runtime = at_width(wide, 1180.0);
+    runtime.set_viewport((720.0, 900.0), 1.0);
+    runtime.frame(3.0);
+    runtime.settle_all();
+    runtime.frame(5.0);
+    press(&mut runtime, "open-chat");
+    runtime.frame(6.0);
+    runtime.settle_all();
+    runtime.frame(8.0);
+    runtime.settle_all();
+    runtime.frame(10.0);
+    header_fits(&runtime, "once the chat opens at 720 points");
+}
+
+fn header_fits(runtime: &Runtime<App>, when: &str) {
+    let (board, _) = runtime.presented("board-header").expect("the header row");
+    assert!(
+        board[2] > 100.0 && board[2] < 280.0,
+        "{when}, the board is narrow but there: {board:?}"
+    );
+    for key in [
+        "header",
+        "needs-only",
+        "following",
+        "projects-filter",
+        "lanes-back",
+        "lanes-more",
+    ] {
+        let (at, _) = runtime.presented(key).expect(key);
         assert!(
-            board[2] > 100.0 && board[2] < 280.0,
-            "a {sidebar}-point sidebar and the chat leave the board narrow: {board:?}"
+            at[0] >= board[0] - 0.5 && at[0] + at[2] <= board[0] + board[2] + 0.5,
+            "{when}, {key} {at:?} inside {board:?}"
         );
-        for key in [
-            "header",
-            "needs-only",
-            "following",
-            "projects-filter",
-            "lanes-back",
-            "lanes-more",
-        ] {
-            let (at, _) = runtime.presented(key).expect(key);
-            assert!(
-                at[0] >= board[0] - 0.5 && at[0] + at[2] <= board[0] + board[2] + 0.5,
-                "beside a {sidebar}-point sidebar, {key} {at:?} inside {board:?}"
-            );
-        }
     }
 }

@@ -295,10 +295,11 @@ impl App {
         }
     }
 
-    /// Keeps the sidebar narrow enough to leave the board `BOARD_LEAST` beside an open chat.
-    pub fn fit_sidebar(&mut self, window: f32) {
+    /// Keeps the sidebar narrow enough to leave the page `BOARD_LEAST`, from the `page` width
+    /// it was laid out at, so the chat opening or the window narrowing both narrow it.
+    pub fn fit_sidebar(&mut self, page: f32) {
         let max =
-            (window - self.nav.chat.shown_width() - BOARD_LEAST).clamp(SIDEBAR_MIN, SIDEBAR_MAX);
+            (page + self.nav.sidebar.shown_width() - BOARD_LEAST).clamp(SIDEBAR_MIN, SIDEBAR_MAX);
         if max == self.nav.sidebar.max_width() || self.nav.sidebar.is_resizing() {
             return;
         }
@@ -615,15 +616,13 @@ pub fn view(app: &App, cx: &mut Cx<App>) -> El {
     if let Some(tab) = &app.terminal {
         tab.set_scale(cx.env().scale);
     }
-    let main = match crate::updates::notice(app, k) {
-        Some(notice) => col()
-            .grow(1.0)
-            .min_h(0.0)
-            .w_full()
-            .child(notice)
-            .child(page_pane(app, k, &mut layer)),
-        None => page_pane(app, k, &mut layer),
-    };
+    let main = col()
+        .grow(1.0)
+        .min_h(0.0)
+        .w_full()
+        .children(crate::updates::notice(app, k))
+        .child(page_pane(app, k, &mut layer))
+        .on_layout_tx(|app: &mut App, [_, _, width, _], _| app.fit_sidebar(width));
     let split = SplitView::new(main)
         .sidebar(
             &app.nav.sidebar,
@@ -650,10 +649,7 @@ pub fn view(app: &App, cx: &mut Cx<App>) -> El {
         .build(k);
     crate::standing::view(app, k, &mut layer);
     rune_kit::root(split, layer)
-        .on_layout_tx(|app: &mut App, [_, _, width, _], _| {
-            app.fit_chat(width);
-            app.fit_sidebar(width);
-        })
+        .on_layout_tx(|app: &mut App, [_, _, width, _], _| app.fit_chat(width))
         .on_window_focus(|app: &mut App, focused: bool, _: &mut Tx| {
             if let Some(tab) = &mut app.terminal {
                 tab.focus(focused);
