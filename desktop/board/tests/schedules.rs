@@ -716,6 +716,49 @@ fn choosing_another_machine_with_nothing_to_copy_asks_it_what_to_start_and_says_
 }
 
 #[test]
+fn a_first_schedule_moved_to_another_machine_and_back_says_when_it_fires_next_again() {
+    let harness = Harness::<App>::new();
+    let mut app = flock_app(&harness);
+    app.open_page(Page::Schedules);
+    let mut runtime = runtime(app);
+    harness.fake.answer(
+        "schedules",
+        Ok(json!([
+            on(json!({ "installation": "i-pc", "profile": "local", "name": "mk-pc" })),
+            on(json!({})),
+        ])),
+    );
+    settle(&harness, &mut runtime);
+    let mut at = 100.0;
+    tap(&mut runtime, "schedule-new", &mut at);
+    let review = json!([{ "id": "review", "title": "Review", "description": "", "inputs": [] }]);
+    harness.fake.answer("workflows", Ok(review.clone()));
+    settle(&harness, &mut runtime);
+    runtime.frame_at(at);
+    assert!(said(&runtime, "Next: "), "this computer's clock is known");
+    tap(&mut runtime, "new-schedule-change", &mut at);
+    let mut choose = |runtime: &mut Runtime<App>, option: &str| {
+        tap(runtime, "new-schedule-machine-trigger", &mut at);
+        tap(
+            runtime,
+            &format!("new-schedule-machine-content/{option}"),
+            &mut at,
+        );
+        harness.fake.answer("workflows", Ok(review.clone()));
+        settle(&harness, runtime);
+        runtime.frame_at(at);
+    };
+    choose(&mut runtime, "option1");
+    assert!(!said(&runtime, "Next: "), "vm's clock is not known");
+    choose(&mut runtime, "option0");
+    assert!(said(&runtime, "Next: "), "back on this computer");
+    assert!(said(
+        &runtime,
+        "No Schedule to copy: this computer, its Projects root, and the first of its Workflows that needs no Inputs."
+    ));
+}
+
+#[test]
 fn new_schedule_says_when_it_fires_next_on_the_schedules_clock() {
     use collie_desktop_board::pages::clock::Zone;
     use collie_desktop_board::pages::schedules::NewSchedule;

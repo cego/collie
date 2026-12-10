@@ -505,8 +505,13 @@ impl NewSchedule {
         }
     }
 
-    /// Puts it on `installation`, keeping what it copied.
-    pub fn put_on(&mut self, installation: &str, machines: &[SchedulesSuccessItem]) {
+    /// Puts it on `installation`, keeping what it copied; `here` is this computer's.
+    pub fn put_on(
+        &mut self,
+        installation: &str,
+        machines: &[SchedulesSuccessItem],
+        here: Option<&str>,
+    ) {
         if self.machine.as_deref() == Some(installation) {
             return;
         }
@@ -519,9 +524,10 @@ impl NewSchedule {
                 format!("On {name}, as asked. The rest is copied from {schedule} on {on}.")
             }
             None => {
-                self.zone = None;
+                let home = here == Some(installation);
+                self.zone = home.then(Zone::here);
                 self.workflow = TextEdit::default();
-                NO_COPY.replace("{machine}", name)
+                NO_COPY.replace("{machine}", if home { "this computer" } else { name })
             }
         };
         self.machine = Some(installation.to_string());
@@ -773,12 +779,20 @@ impl App {
 
     /// Puts the New Schedule on `installation`, as chosen under Change….
     pub fn choose_new_schedule_machine(&mut self, installation: &str) {
+        let here = self.this_computer();
         let state = &mut self.pages.schedules;
         let Some(new) = state.adding.as_mut() else {
             return;
         };
-        new.put_on(installation, &state.machines);
+        new.put_on(installation, &state.machines, here.as_deref());
         self.ask_new_schedule_workflows();
+    }
+
+    fn this_computer(&self) -> Option<String> {
+        self.machines
+            .iter()
+            .find(|m| m.machine.profile == "local")
+            .map(|m| m.machine.installation.clone())
     }
 
     pub fn open_new_schedule(&mut self) {
@@ -788,15 +802,11 @@ impl App {
     /// Opens New Schedule prefilled, on `on` where it is given; with nothing to copy, asks
     /// that Machine which Workflows it can start.
     pub fn open_new_schedule_on(&mut self, on: Option<&str>) {
-        let here = self
-            .machines
-            .iter()
-            .find(|m| m.machine.profile == "local")
-            .map(|m| m.machine.installation.clone());
+        let here = self.this_computer();
         let state = &mut self.pages.schedules;
         let mut new = NewSchedule::prefill(&state.machines, here.as_deref());
         if let Some(on) = on {
-            new.put_on(on, &state.machines);
+            new.put_on(on, &state.machines, here.as_deref());
         }
         state.adding = Some(new);
         self.ask_new_schedule_workflows();
