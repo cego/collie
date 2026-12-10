@@ -177,20 +177,20 @@ export const tasksLayer = Layer.effect(Tasks)(
     return {
       get: (id) =>
         sql<TaskRow>`
-          SELECT record, archived_at FROM collie_tasks LEFT JOIN collie_archive ON task = id
+          SELECT record, collie_archive.archived_at FROM collie_tasks LEFT JOIN collie_archive ON task = id
           WHERE id = ${id}
         `.pipe(
           Effect.map((rows) => decoded(rows)[0] ?? null),
           Effect.orDie,
         ),
       list: sql<TaskRow>`
-        SELECT record, archived_at FROM collie_tasks LEFT JOIN collie_archive ON task = id
+        SELECT record, collie_archive.archived_at FROM collie_tasks LEFT JOIN collie_archive ON task = id
         ORDER BY created_at DESC
       `.pipe(Effect.map(decoded), Effect.orDie),
       listLive,
       ofWorkspace: (workspace) =>
         sql<TaskRow>`
-          SELECT record, archived_at FROM collie_tasks LEFT JOIN collie_archive ON task = id
+          SELECT record, collie_archive.archived_at FROM collie_tasks LEFT JOIN collie_archive ON task = id
           WHERE workspace = ${workspace} ORDER BY created_at DESC
         `.pipe(
           Effect.map((rows) => decoded(rows)[0] ?? null),

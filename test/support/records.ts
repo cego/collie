@@ -218,6 +218,11 @@ export const hostRunRecords: (stateDir: () => string) => RunRecordsApi = (stateD
       at((records) => records.pruneUsageEvents?.(runs) ?? Effect.succeed(0)),
     usageEventsPrunable: (runs, limit) =>
       at((records) => records.usageEventsPrunable?.(runs, limit) ?? Effect.succeed([])),
+    clusterPrunable: (runs, limit) =>
+      at((records) => records.clusterPrunable?.(runs, limit) ?? Effect.succeed([])),
+    pruneClusterExecution: (execution) =>
+      at((records) => records.pruneClusterExecution?.(execution) ?? Effect.succeed(0)),
+    reclaimSpace: (pages) => at((records) => records.reclaimSpace?.(pages) ?? Effect.void),
   };
 };
 

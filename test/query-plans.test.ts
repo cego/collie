@@ -101,6 +101,10 @@ test("hot host queries use indexes without unindexed scans or TEMP B-TREE sorts"
           ON cluster_messages (shard_id, entity_type, entity_id, deliver_at)
           WHERE processed = 0
         `;
+        yield* sql`
+          CREATE INDEX IF NOT EXISTS cluster_messages_entity_id_idx
+          ON cluster_messages (entity_id, processed)
+        `;
         yield* sql`ANALYZE`;
 
         const wakePlan = yield* explain(
@@ -373,6 +377,15 @@ test("hot host queries use indexes without unindexed scans or TEMP B-TREE sorts"
           ["run-1"],
         );
         assertIndexed("RunRecords.usageTotals", usageTotalsPlan);
+
+        const clusterPrunePlan = yield* explain(
+          sql,
+          `SELECT id FROM cluster_messages WHERE entity_id = ? AND processed = 1`,
+          ["exec-1"],
+        );
+        assertIndexed("RunRecords.pruneClusterExecution", clusterPrunePlan, {
+          requireSubstrings: ["cluster_messages_entity_id_idx"],
+        });
       }).pipe(Effect.provide(full));
     }).pipe(Effect.scoped),
   ));

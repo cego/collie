@@ -203,6 +203,7 @@ import {
   beginPass,
   runCheckoutsSweeper,
   buildCachesSweeper,
+  clusterMessagesSweeper,
   retentionSweeper,
   usageLedgerSweeper,
   runnersSweeper,
@@ -2102,6 +2103,15 @@ const hostBoard = (dir: string) =>
               : `${desktopRootOf(dataHomeOf(env.home, env.raw["XDG_DATA_HOME"]))}/app/Resources/version.json`,
           ),
           // WARNING: Last: a Task is kept while its workspace or checkout remains.
+          clusterMessagesSweeper({
+            facts: Effect.all({
+              archived: CardRows.use((rows) => rows.archive),
+              runs: board.runs,
+            }).pipe(
+              Effect.orElseSucceed(() => ({ archived: new Map(), runs: [] })),
+              Effect.provideContext(bun),
+            ),
+          }),
           usageLedgerSweeper({
             facts: Effect.all({
               archived: CardRows.use((rows) => rows.archive),

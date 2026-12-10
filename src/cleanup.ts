@@ -448,6 +448,8 @@ const JournalLine = Schema.Struct({
 });
 const JournalJson = Schema.fromJsonString(JournalLine);
 
+const DB_SWEEPER_KINDS: ReadonlySet<string> = new Set(["task", "usage-events", "cluster-messages"]);
+
 export const sweep = <E = never, R = never>(
   sweepers: Sweepers<E, R>,
   stateDir: string,
@@ -459,6 +461,7 @@ export const sweep = <E = never, R = never>(
       const journal = path.join(stateDir, JOURNAL);
       const removed: Array<CleanupItem> = [];
       const keep: Array<CleanupKept> = [];
+      let freedDbRows = false;
       for (const sweeper of sweepers) {
         const judged = yield* judgeOf(sweeper);
         const retried = new Set(Arr.map(judged.retry ?? [], (item) => item.target));
@@ -473,6 +476,9 @@ export const sweep = <E = never, R = never>(
             });
             continue;
           }
+          if (DB_SWEEPER_KINDS.has(item.kind)) {
+            freedDbRows = true;
+          }
           const gone = { ...item, bytes: outcome.freed };
           removed.push(gone);
           yield* appendJournal(journal, JournalJson, {
@@ -481,6 +487,11 @@ export const sweep = <E = never, R = never>(
             ...gone,
           }).pipe(Effect.ignore);
         }
+      }
+      if (freedDbRows) {
+        yield* RunRecords.use((records) => records.reclaimSpace?.(2000) ?? Effect.void).pipe(
+          Effect.ignore,
+        );
       }
       yield* trimJournal(journal);
       const returned: CleanupReport = {
@@ -2110,6 +2121,57 @@ export const buildCachesSweeper: (
 const RETAIN_MS = 365 * DAY_MS;
 const USAGE_EVENTS_KEEP_MS = 30 * DAY_MS;
 const USAGE_EVENTS_BATCH = 50;
+const CLUSTER_KEEP_MS = 7 * DAY_MS;
+const CLUSTER_PRUNE_BATCH = 50;
+const TERMINAL_CLUSTER_STATES: ReadonlySet<string> = new Set(["succeeded", "ended", "failed"]);
+
+export const clusterMessagesSweeper: (opts: {
+  facts: Effect.Effect<RetentionFacts, never, PlatformServices>;
+}) => Sweeper = (opts) => {
+  const kind = "cluster-messages";
+  return {
+    kind,
+    judge: Effect.gen(function* () {
+      const now = yield* Clock.currentTimeMillis;
+      const facts = yield* opts.facts;
+      const candidates: Array<string> = [];
+      for (const run of facts.runs) {
+        // WARNING: never prune stopped or parked History Runs; they remain resumable until forgotten.
+        if (!TERMINAL_CLUSTER_STATES.has(run.state) || run.parked !== null || run.park != null) {
+          continue;
+        }
+        const card = run.task ?? run.id;
+        const archived = facts.archived.get(card)?.archived ?? null;
+        if (archived !== null && now - archived >= CLUSTER_KEEP_MS) {
+          candidates.push(run.id);
+        }
+      }
+      if (candidates.length === 0) {
+        return { remove: [], keep: [] };
+      }
+      const prunable = yield* RunRecords.use((records) =>
+        records.clusterPrunable !== undefined
+          ? records.clusterPrunable(candidates, CLUSTER_PRUNE_BATCH)
+          : Effect.succeed([]),
+      );
+      return {
+        remove: Arr.map(prunable, (one) => ({
+          kind,
+          target: one.execution,
+          bytes: one.bytes,
+          reason: "terminal Run archived over 7 days ago",
+        })),
+        keep: [],
+      };
+    }),
+    remove: (item) =>
+      RunRecords.use((records) =>
+        records.pruneClusterExecution !== undefined
+          ? records.pruneClusterExecution(item.target)
+          : Effect.succeed(0),
+      ).pipe(Effect.as({ freed: item.bytes })),
+  };
+};
 
 export const usageLedgerSweeper: (opts: {
   facts: Effect.Effect<RetentionFacts, never, PlatformServices>;

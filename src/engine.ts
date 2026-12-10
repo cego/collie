@@ -3607,6 +3607,10 @@ export function engineLayer(options: {
                 ON cluster_messages (shard_id, entity_type, entity_id, deliver_at)
                 WHERE processed = 0
               `.pipe(Effect.orDie);
+              yield* db`
+                CREATE INDEX IF NOT EXISTS cluster_messages_entity_id_idx
+                ON cluster_messages (entity_id, processed)
+              `.pipe(Effect.orDie);
               return touching(inner, db, yield* EngineTouches);
             }),
           ).pipe(Layer.provide(SqlMessageStorage.layer));

@@ -2358,6 +2358,18 @@ function makeStore(stateDir: string | undefined) {
                   return null;
                 }
               }
+              const clusterTables = yield* sql<{ readonly name: string }>`
+                SELECT name FROM sqlite_master
+                WHERE type = 'table' AND name IN ('cluster_messages', 'cluster_replies')
+              `.pipe(Effect.orDie);
+              const hasClusterMessages = Arr.some(
+                clusterTables,
+                (table) => table.name === "cluster_messages",
+              );
+              const hasClusterReplies = Arr.some(
+                clusterTables,
+                (table) => table.name === "cluster_replies",
+              );
               const gone: Array<string> = [];
               for (const run of runs) {
                 const row = (yield* byRun(run).pipe(Effect.orDie))[0];
@@ -2366,6 +2378,19 @@ function makeStore(stateDir: string | undefined) {
                 }
                 yield* clear(row);
                 yield* decide(run);
+                if (hasClusterMessages && hasClusterReplies) {
+                  yield* sql`
+                    DELETE FROM cluster_replies
+                    WHERE request_id IN (
+                      SELECT id FROM cluster_messages WHERE entity_id = ${row.execution}
+                    )
+                  `.pipe(Effect.orDie);
+                }
+                if (hasClusterMessages) {
+                  yield* sql`
+                    DELETE FROM cluster_messages WHERE entity_id = ${row.execution}
+                  `.pipe(Effect.orDie);
+                }
                 yield* sql`DELETE FROM collie_decisions WHERE run = ${run}`.pipe(Effect.orDie);
                 yield* sql`DELETE FROM collie_launches WHERE run = ${run}`.pipe(Effect.orDie);
                 yield* sql`DELETE FROM collie_artefact_receipts WHERE run = ${run}`.pipe(

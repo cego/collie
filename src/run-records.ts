@@ -348,6 +348,14 @@ export interface RunRecordsApi {
     runs: ReadonlyArray<string>,
     limit: number,
   ) => Effect.Effect<ReadonlyArray<{ readonly run: string; readonly bytes: number }>>;
+  readonly clusterPrunable?: (
+    runs: ReadonlyArray<string>,
+    limit: number,
+  ) => Effect.Effect<
+    ReadonlyArray<{ readonly run: string; readonly execution: string; readonly bytes: number }>
+  >;
+  readonly pruneClusterExecution?: (execution: string) => Effect.Effect<number>;
+  readonly reclaimSpace?: (pages?: number) => Effect.Effect<void>;
 }
 
 export interface ControlRow {
@@ -1548,6 +1556,103 @@ export const runRecordsLayer = Layer.effect(RunRecords)(
               }
               return found;
             }).pipe(Effect.orDie),
+      clusterPrunable: (runs, limit) =>
+        runs.length === 0 || limit <= 0
+          ? Effect.succeed([])
+          : Effect.gen(function* () {
+              const tables = yield* sql<{ readonly name: string }>`
+                SELECT name FROM sqlite_master
+                WHERE type = 'table' AND name = 'cluster_messages'
+              `;
+              if (tables.length === 0) {
+                return [];
+              }
+              const found: Array<{
+                readonly run: string;
+                readonly execution: string;
+                readonly bytes: number;
+              }> = [];
+              for (const chunk of Arr.chunksOf(runs, 400)) {
+                const remaining = limit - found.length;
+                if (remaining <= 0) {
+                  break;
+                }
+                const pairs = yield* sql<{ readonly run: string; readonly execution: string }>`
+                  SELECT run, execution FROM collie_runs WHERE run IN ${sql.in(chunk)}
+                `;
+                if (pairs.length === 0) {
+                  continue;
+                }
+                const runByExec = new Map(
+                  Arr.map(pairs, (pair) => [pair.execution, pair.run] as const),
+                );
+                const execs = Arr.dedupe(Arr.map(pairs, (pair) => pair.execution));
+                const rows = yield* sql<{
+                  readonly entity_id: string;
+                  readonly bytes: number;
+                }>`
+                  SELECT entity_id, coalesce(sum(length(payload)), 0) AS bytes
+                  FROM cluster_messages
+                  WHERE entity_id IN ${sql.in(execs)}
+                  GROUP BY entity_id
+                  HAVING sum(CASE WHEN processed = 0 THEN 1 ELSE 0 END) = 0
+                     AND sum(CASE WHEN processed = 1 THEN 1 ELSE 0 END) > 0
+                  LIMIT ${remaining}
+                `;
+                for (const row of rows) {
+                  const run = runByExec.get(row.entity_id);
+                  if (run !== undefined) {
+                    found.push({ run, execution: row.entity_id, bytes: row.bytes });
+                  }
+                }
+              }
+              return found;
+            }).pipe(Effect.orDie),
+      pruneClusterExecution: (execution) =>
+        Effect.gen(function* () {
+          const tables = yield* sql<{ readonly name: string }>`
+            SELECT name FROM sqlite_master
+            WHERE type = 'table' AND name IN ('cluster_messages', 'cluster_replies')
+          `;
+          const hasMessages = Arr.some(tables, (table) => table.name === "cluster_messages");
+          if (!hasMessages) {
+            return 0;
+          }
+          const hasReplies = Arr.some(tables, (table) => table.name === "cluster_replies");
+          return yield* sql.withTransaction(
+            Effect.gen(function* () {
+              const pending = yield* sql<{ readonly id: number }>`
+                SELECT id FROM cluster_messages
+                WHERE entity_id = ${execution} AND processed = 0
+                LIMIT 1
+              `;
+              if (pending.length > 0) {
+                return 0;
+              }
+              if (hasReplies) {
+                yield* sql`
+                  DELETE FROM cluster_replies
+                  WHERE request_id IN (
+                    SELECT id FROM cluster_messages
+                    WHERE entity_id = ${execution} AND processed = 1
+                  )
+                `;
+              }
+              yield* sql`
+                DELETE FROM cluster_messages
+                WHERE entity_id = ${execution} AND processed = 1
+              `;
+              const [row] = yield* sql<{ readonly n: number }>`SELECT changes() AS n`;
+              return row?.n ?? 0;
+            }),
+          );
+        }).pipe(Effect.orDie),
+      reclaimSpace: (pages = 2000) =>
+        Effect.gen(function* () {
+          const count = Math.max(1, Math.floor(pages));
+          yield* sql.unsafe(`PRAGMA incremental_vacuum(${count})`).pipe(Effect.ignore);
+          yield* sql`PRAGMA optimize`.pipe(Effect.ignore);
+        }),
     };
     return returned;
   }),
