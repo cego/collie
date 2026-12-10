@@ -724,7 +724,7 @@ fn a_pop_outs_harness_and_model_arrive_after_its_record_has_closed() {
 }
 
 #[test]
-fn as_many_panes_pop_out_as_there_are_agents_each_into_a_window_of_its_own() {
+fn sixteen_panes_pop_out_each_into_a_window_of_its_own_and_a_seventeenth_is_refused() {
     let harness = Harness::new();
     let mut many = two_agents();
     many["message"]["tasks"][0]["agents"] = (1..=17)
@@ -737,24 +737,37 @@ fn as_many_panes_pop_out_as_there_are_agents_each_into_a_window_of_its_own() {
     let asked = windows(&mut runtime.state);
     let mut at = 2.0;
     let mut popped = Vec::new();
-    for _ in 0..17 {
+    for _ in 0..16 {
         drawn_until(&mut runtime, &queued, |app| live(app, Side::Shown));
         popped.push(pane_id(&runtime.state, Side::Shown));
         tap(&mut runtime, "pane-shown/pane-pop-out", &mut at);
     }
     assert_eq!(
-        *asked.lock().unwrap(),
-        (0..17).map(|n| (n, Window::Open)).collect::<Vec<_>>()
-    );
-    assert_eq!(
         runtime
             .state
-            .pane(Side::Popped(16))
+            .pane(Side::Popped(15))
             .map(|held| held.id.to_string()),
         popped.last().cloned(),
-        "the seventeenth window does not hold the seventeenth pane"
+        "the sixteenth window does not hold the sixteenth pane"
     );
-    let mut window = PopOut::new(16);
+    drawn_until(&mut runtime, &queued, |app| live(app, Side::Shown));
+    let seventeenth = pane_id(&runtime.state, Side::Shown);
+    tap(&mut runtime, "pane-shown/pane-pop-out", &mut at);
+    assert_eq!(
+        *asked.lock().unwrap(),
+        (0..16).map(|n| (n, Window::Open)).collect::<Vec<_>>()
+    );
+    assert_eq!(pane_id(&runtime.state, Side::Shown), seventeenth);
+    assert!(
+        runtime
+            .state
+            .board
+            .notices
+            .iter()
+            .any(|notice| notice.title.contains("16 pop-out windows")),
+        "the refusal gives no reason"
+    );
+    let mut window = PopOut::new(15);
     window.turn(&mut runtime, at, |_| {});
-    assert!(path_of(&window.0, "pane-popped-16/terminal-grid").is_some());
+    assert!(path_of(&window.0, "pane-popped-15/terminal-grid").is_some());
 }

@@ -1603,7 +1603,7 @@ own, with its reason and **Reconnect**, while the other keeps drawing. **Pop out
 terminal, still live, into a window of its own with the same header. It stays open while you go to
 the board, a Project or another Task, and closing it releases the terminal. The record draws
 the next agent in its place. Choosing a popped-out agent's tab brings its window forward
-instead of opening it twice. Every terminal can be popped out at once. A pop-out
+instead of opening it twice. Desktop holds up to sixteen pop-out windows at once; a seventeenth Pop out is refused and says why. A pop-out
 takes dropped and pasted files, placed on its own Machine, and its header keeps following the
 agent's harness and model after the record closes. The tab
 does not switch by itself when agents start or stop work. **Reconnect** looks up the

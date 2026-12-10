@@ -20,6 +20,8 @@ pub enum Side {
     Popped(usize),
 }
 
+pub const POP_OUTS: usize = 16;
+
 /// What a popped-out pane's frame names, kept from the record it left, which may close.
 pub struct Out {
     pub label: String,

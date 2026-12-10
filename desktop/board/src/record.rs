@@ -15,7 +15,7 @@ pub mod when;
 
 use crate::calls::{CallError, Stop};
 use crate::flow::inspector::{self, PartTab, StepLog};
-use crate::shell::panes::{Held, Out, Side, Window};
+use crate::shell::panes::{Held, Out, POP_OUTS, Side, Window};
 use crate::{App, flow};
 use act::Notice;
 use base64::Engine;
@@ -1412,6 +1412,11 @@ impl App {
             .iter()
             .position(Option::is_none)
             .unwrap_or(self.popped.len());
+        if n == POP_OUTS {
+            return self.warn(format!(
+                "Desktop holds {POP_OUTS} pop-out windows at once: close one to pop out another"
+            ));
+        }
         let agent = held.agent.clone();
         let label = self
             .task_of_record()
