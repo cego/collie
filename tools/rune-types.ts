@@ -55,6 +55,7 @@ const SPOKEN = [
   ["recordMark", "payload", "RecordMarkPayload"],
   ["capabilities", "success", "Capabilities"],
   ["projectAbout", "success", "ProjectAbout"],
+  ["projectDescriptionSources", "success", "DescriptionSources"],
 ] as const;
 
 interface Json {

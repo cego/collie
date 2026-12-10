@@ -783,3 +783,111 @@ fn a_read_asked_before_an_archive_or_restore_does_not_undo_it() {
         "# Payments\n\nKept across both."
     );
 }
+
+fn undescribed() -> Value {
+    let mut read = about(json!({}));
+    read.as_object_mut().unwrap().remove("description");
+    read
+}
+
+const OVERVIEW: &str = "# Payments v2\n\nOne ledger for every refund.";
+
+#[test]
+fn an_empty_about_lists_each_source_and_taking_one_fills_the_editor_and_its_save_names_it() {
+    let harness = Harness::<App>::new();
+    let (mut runtime, mut at) = opened(&harness, undescribed());
+    assert_eq!(
+        harness.fake.asked_of("projectDescriptionSources"),
+        [json!({ "installation": "i-vm", "project": "pay" })]
+    );
+    harness.fake.answer(
+        "projectDescriptionSources",
+        Ok(json!({ "sources": [
+            { "kind": "linear", "name": "Payments v2", "source": "linear:Payments v2",
+                "text": OVERVIEW },
+            { "kind": "readme", "name": "payments", "source": "readme:payments",
+                "reason": "there is no README.md in /work/payments" },
+        ] })),
+    );
+    settle(&harness, &mut runtime);
+    runtime.frame_at(at);
+    at += 1000.0;
+    runtime.frame_at(at);
+    assert!(said(&runtime, "Use the Linear project's description"));
+    assert!(said(
+        &runtime,
+        "README.md from payments cannot be read: there is no README.md in /work/payments"
+    ));
+    assert!(
+        !shows(&runtime, "about-use-readme"),
+        "an unreadable source is not offered"
+    );
+
+    tap(&mut runtime, "about-use-linear", &mut at);
+    assert_eq!(
+        runtime.state.pages.about.editor.as_ref().unwrap().text.text,
+        OVERVIEW
+    );
+    assert!(said(
+        &runtime,
+        "Filled from the Linear project Payments v2. Nothing is saved until you save."
+    ));
+    assert!(acted(&harness).is_empty(), "taking a source sends nothing");
+
+    tap(&mut runtime, "about-save", &mut at);
+    assert_eq!(
+        acted(&harness),
+        [
+            json!({ "_tag": "ProjectDescribe", "project": "pay", "text": OVERVIEW, "base": 0,
+            "source": "linear:Payments v2" })
+        ]
+    );
+}
+
+#[test]
+fn the_editors_footer_offers_the_readable_sources_too() {
+    let harness = Harness::<App>::new();
+    let (mut runtime, mut at) = opened(&harness, undescribed());
+    harness.fake.answer(
+        "projectDescriptionSources",
+        Ok(json!({ "sources": [
+            { "kind": "readme", "name": "payments", "source": "readme:payments",
+                "text": "# Payments\n\nFrom the README." },
+        ] })),
+    );
+    settle(&harness, &mut runtime);
+    tap(&mut runtime, "about-write", &mut at);
+    typed(&mut runtime, "My own start.");
+    tap(&mut runtime, "about-footer-use-readme", &mut at);
+    assert_eq!(
+        runtime.state.pages.about.editor.as_ref().unwrap().text.text,
+        "# Payments\n\nFrom the README."
+    );
+    assert!(said(
+        &runtime,
+        "Filled from README.md in payments. Nothing is saved until you save."
+    ));
+    tap(&mut runtime, "about-save", &mut at);
+    assert_eq!(acted(&harness)[0]["source"], "readme:payments");
+}
+
+#[test]
+fn a_description_saved_from_a_source_shows_its_tag_beside_the_author() {
+    let harness = Harness::<App>::new();
+    let from = json!({ "text": "# Payments", "revision": 1, "at": "2026-12-01T09:30:00.000Z",
+        "by": "mk", "source": "readme:payments" });
+    let (runtime, _) = opened(&harness, about(json!({ "description": from })));
+    assert!(said(&runtime, "from README.md"));
+    assert!(shows(&runtime, "about-source"));
+    assert!(
+        harness
+            .fake
+            .asked_of("projectDescriptionSources")
+            .is_empty(),
+        "a described Project reads no sources"
+    );
+
+    let harness = Harness::<App>::new();
+    let (runtime, _) = opened(&harness, about(json!({})));
+    assert!(!shows(&runtime, "about-source"));
+}

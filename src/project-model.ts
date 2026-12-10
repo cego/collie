@@ -30,6 +30,30 @@ export const ProjectAbout = Schema.Struct({
   proposals: Schema.Array(DescriptionProposal),
 });
 export type ProjectAbout = typeof ProjectAbout.Type;
+export const DescriptionSource = Schema.Struct({
+  kind: Schema.Literals(["linear", "readme"]),
+  name: Schema.String,
+  source: Schema.String,
+  text: Schema.optionalKey(Schema.String),
+  reason: Schema.optionalKey(Schema.String),
+}).annotate({ identifier: "DescriptionSource" });
+export type DescriptionSource = typeof DescriptionSource.Type;
+export const DescriptionSources = Schema.Struct({ sources: Schema.Array(DescriptionSource) });
+
+export const sourcesText = (sources: ReadonlyArray<DescriptionSource>) =>
+  Arr.join(
+    [
+      sources.length === 0
+        ? "Nothing can prefill its description: no linked Linear project and no Run with a checkout here."
+        : "What can prefill its description; reading them saved nothing:",
+      ...Arr.flatMap(sources, (one) =>
+        one.text === undefined
+          ? [`- ${one.source}: cannot be read: ${one.reason ?? ""}`]
+          : [`- ${one.source}:`, ...Arr.map(Str.split(one.text, "\n"), (line) => `  > ${line}`)],
+      ),
+    ],
+    "\n",
+  );
 
 export const writtenBy = (description: ProjectDescription) =>
   `written by ${description.by} on ${Str.slice(description.at, 0, 10)}${

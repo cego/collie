@@ -9,7 +9,8 @@ use crate::pages::clock::{Zone, epoch_ms, when_of};
 use crate::shell::Page;
 use collie_desktop_protocol::generated::{
     ActPayload, ActPayloadAction, Capabilities, Confirm, ConfirmTag, Decline, DeclineTag,
-    Description, ProjectAbout, ProjectAboutProposal, ProjectDescribe, ProjectDescribeTag,
+    Description, DescriptionSource, DescriptionSourceKind, DescriptionSources, ProjectAbout,
+    ProjectAboutProposal, ProjectDescribe, ProjectDescribeTag,
 };
 use pulldown_cmark::{Event, Options, Parser, Tag};
 use rune::{El, Key, KeyEvent, TextEdit, Tx, col, row, text};
@@ -155,6 +156,8 @@ pub struct Editor {
     pub answered: bool,
     /// Who changed the description while it was edited, once a save was refused.
     pub moved: Option<String>,
+    /// The prefill its text was taken from, which a save names.
+    pub filled: Option<String>,
 }
 
 #[derive(Default)]
@@ -182,6 +185,9 @@ pub struct About {
     board_archived: Option<bool>,
     /// The zone times are said in; this computer's unless set.
     pub zone: Option<Zone>,
+    /// What could prefill the description, once its host said.
+    pub sources: Option<Vec<DescriptionSource>>,
+    sources_asked: bool,
 }
 
 impl About {
@@ -301,11 +307,59 @@ impl App {
                     return;
                 }
                 match read {
-                    Ok(about) => state.took(about, now),
+                    Ok(about) => {
+                        let empty = about.description.as_ref().is_none_or(|d| d.text.is_empty());
+                        state.took(about, now);
+                        if empty {
+                            app.read_sources();
+                        }
+                    }
                     Err(why) => state.told.say(why.0, false),
                 }
             },
         );
+    }
+
+    /// Reads once per opening what could prefill the description; reading saves nothing.
+    fn read_sources(&mut self) {
+        if self.about_archived() || self.pages.about.sources_asked {
+            return;
+        }
+        let Some(project) = self.pages.about.project.clone() else {
+            return;
+        };
+        let Some(core) = &self.core else { return };
+        self.pages.about.sources_asked = true;
+        let opening = self.pages.about.opening;
+        core.request(
+            "projectDescriptionSources",
+            json!({ "installation": project.installation, "project": project.id }),
+            move |app: &mut App, read: Result<DescriptionSources, CallError>| {
+                let state = &mut app.pages.about;
+                if state.opening != opening {
+                    return;
+                }
+                match read {
+                    Ok(read) => state.sources = Some(read.sources),
+                    Err(why) => state.told.say(why.0, false),
+                }
+            },
+        );
+    }
+
+    /// Fills the editor with a source's text; nothing is sent until the human saves.
+    pub fn fill_description(&mut self, source: &DescriptionSource) {
+        let Some(text) = source.text.clone().filter(|_| !self.about_archived()) else {
+            return;
+        };
+        if self.pages.about.editor.is_none() {
+            self.edit_description(None);
+        }
+        if let Some(editor) = self.pages.about.editor.as_mut() {
+            editor.text = TextEdit::new(text);
+            editor.preview = false;
+            editor.filled = Some(source.source.clone());
+        }
     }
 
     /// Reads an open About again once the board says its description changed.
@@ -387,6 +441,7 @@ impl App {
             opening: state.editors,
             ..Editor::default()
         });
+        self.read_sources();
     }
 
     /// Whether the open About's Project is archived, as its read or the board said last.
@@ -421,7 +476,7 @@ impl App {
                 project: project.id.clone(),
                 text,
                 base: editor.base,
-                source: None,
+                source: editor.filled.clone(),
             }),
         };
         self.act_about(action, Some(opening));
@@ -549,18 +604,72 @@ fn proposal(
 }
 
 fn author(description: &Description, when: &dyn Fn(&str) -> String) -> String {
-    let mut said = format!(
+    format!(
         "Last changed {} by {}",
         when(&description.at),
         description.by
-    );
-    if let Some(source) = &description.source {
-        said.push_str(&format!(", from {source}"));
-    }
-    said
+    )
 }
 
-fn editor_view(k: &Kit, editor: &Editor) -> El {
+/// A saved source's tag, and what the editor says once filled from it.
+fn source_said(source: &str) -> (String, String) {
+    let (tag, from) = match source.split_once(':') {
+        Some(("readme", repo)) => ("from README.md".into(), format!("README.md in {repo}")),
+        Some(("linear", name)) => ("from Linear".into(), format!("the Linear project {name}")),
+        _ => (format!("from {source}"), source.to_string()),
+    };
+    (
+        tag,
+        format!("Filled from {from}. Nothing is saved until you save."),
+    )
+}
+
+fn kind_key(source: &DescriptionSource) -> &'static str {
+    match source.kind {
+        DescriptionSourceKind::Linear => "linear",
+        DescriptionSourceKind::Readme => "readme",
+    }
+}
+
+fn offer_label(source: &DescriptionSource) -> String {
+    match source.kind {
+        DescriptionSourceKind::Linear => "Use the Linear project's description".into(),
+        DescriptionSourceKind::Readme => format!("Use README.md from {}", source.name),
+    }
+}
+
+fn offers(k: &Kit, sources: &[DescriptionSource], key: &str) -> Vec<El> {
+    sources
+        .iter()
+        .filter(|source| source.text.is_some())
+        .map(|source| {
+            let taken = source.clone();
+            small(offer_label(source), ButtonVariant::Outline)
+                .on_press(move |app: &mut App| app.fill_description(&taken))
+                .build(k)
+                .key(format!("{key}-{}", kind_key(source)))
+        })
+        .collect()
+}
+
+fn unreadable(k: &Kit, sources: &[DescriptionSource]) -> Vec<El> {
+    sources
+        .iter()
+        .filter_map(|source| {
+            let reason = source.reason.as_ref().filter(|_| source.text.is_none())?;
+            let what = match source.kind {
+                DescriptionSourceKind::Linear => "The Linear project's description".to_string(),
+                DescriptionSourceKind::Readme => format!("README.md from {}", source.name),
+            };
+            Some(
+                line(k, format!("{what} cannot be read: {reason}"))
+                    .key(format!("about-unreadable-{}", kind_key(source))),
+            )
+        })
+        .collect()
+}
+
+fn editor_view(k: &Kit, editor: &Editor, sources: &[DescriptionSource]) -> El {
     let tab = |label: &str, key: &str, preview: bool| {
         Button::new(label)
             .variant(if editor.preview == preview {
@@ -611,6 +720,12 @@ fn editor_view(k: &Kit, editor: &Editor) -> El {
                 .child(tab("Write", "about-write-tab", false))
                 .child(tab("Preview", "about-preview-tab", true)),
         )
+        .children(
+            editor
+                .filled
+                .as_ref()
+                .map(|source| muted(k, source_said(source).1).key("about-filled")),
+        )
         .children(editor.proposal.as_ref().filter(|_| !editor.answered).map(|_| {
             muted(
                 k,
@@ -636,6 +751,11 @@ fn editor_view(k: &Kit, editor: &Editor) -> El {
                 .gap(8.0)
                 .center_y()
                 .child(line(k, "Markdown. Ctrl+Enter saves.".into()))
+                .children(if editor.proposal.is_none() {
+                    offers(k, sources, "about-footer-use")
+                } else {
+                    Vec::new()
+                })
                 .child(
                     small("Cancel", ButtonVariant::Ghost)
                         .on_press(|app: &mut App| app.pages.about.editor = None)
@@ -663,8 +783,9 @@ fn description(
     when: &dyn Fn(&str) -> String,
 ) -> El {
     let card = panel(k, "about-description", "Description");
+    let sources = state.sources.as_deref().unwrap_or_default();
     if let Some(editor) = state.editor.as_ref().filter(|_| !archived) {
-        return card.child(editor_view(k, editor));
+        return card.child(editor_view(k, editor, sources));
     }
     let Some(description) = about.description.as_ref().filter(|d| !d.text.is_empty()) else {
         return card
@@ -673,11 +794,19 @@ fn description(
                 "No description yet. Say what this Project is: its goals, links, decisions and constraints.",
             ))
             .children((!archived).then(|| {
-                small("Write a description", ButtonVariant::Contrast)
-                    .on_press(|app: &mut App| app.edit_description(None))
-                    .build(k)
-                    .key("about-write")
-            }));
+                row()
+                    .w_full()
+                    .gap(8.0)
+                    .center_y()
+                    .children(offers(k, sources, "about-use"))
+                    .child(
+                        small("Write a description", ButtonVariant::Contrast)
+                            .on_press(|app: &mut App| app.edit_description(None))
+                            .build(k)
+                            .key("about-write"),
+                    )
+            }))
+            .children(if archived { Vec::new() } else { unreadable(k, sources) });
     };
     let (shown, more) = fold(&description.text, state.all);
     card.child(
@@ -686,6 +815,12 @@ fn description(
             .gap(8.0)
             .center_y()
             .child(line(k, author(description, when)))
+            .children(description.source.as_ref().map(|source| {
+                text(source_said(source).0)
+                    .font(k.ty.text_small)
+                    .color(k.c.text_strong)
+                    .key("about-source")
+            }))
             .children((!archived).then(|| {
                 small("Edit", ButtonVariant::Outline)
                     .on_press(|app: &mut App| app.edit_description(None))

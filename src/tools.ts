@@ -9,13 +9,13 @@ import * as Str from "effect/String";
 import { pipe as pipe_ } from "effect/Function";
 import * as Option from "effect/Option";
 import type { PlatformServices } from "./platform";
-import { Clock, Effect, FileSystem, Result, Schema, flow as Schemaflow } from "effect";
+import { Clock, Effect, FileSystem, Layer, Result, Schema, flow as Schemaflow } from "effect";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import type { ChildProcessSpawner } from "effect/process";
 import type * as Tool from "effect/ai/Tool";
 import type { PluginEnv } from "./env";
 import { choiceLines, newRequestId, runFacts } from "./operations";
-import { recordsReadLayer } from "./records";
+import { hostDatabase, recordsReadLayer } from "./records";
 import { backlogText, linearBacklog, linearCredentials } from "./linear";
 import { hostInstallation, readProject } from "./project";
 import { commitmentsOf, handoverText } from "./commitments";
@@ -67,7 +67,8 @@ import { machineName, peersOf } from "./peers";
 import { cleanupLines } from "./cleanup";
 import { isOpen, readTask, sameProject } from "./task";
 import { guidanceListing, guidanceText, pendingFor, projectAbout } from "./proposals";
-import { describedText } from "./project-model";
+import { describedText, sourcesText } from "./project-model";
+import { descriptionSources } from "./project-sources";
 import { statusLine } from "./disposition";
 import { ASKED_KINDS, Flow } from "./board-model";
 import type { FLOCK_READS, RunProgress } from "./board-model";
@@ -412,7 +413,7 @@ const handlersFor = Effect.fn("Tools.handlers")(function* (
           }),
         ),
       ),
-    collie_project: ({ project: named }) => {
+    collie_project: ({ project: named, sources }) => {
       const colon =
         named === undefined ? -1 : Option.getOrElse(pipe_(named, Str.indexOf(":")), () => -1);
       const qualified = named !== undefined && colon > 0;
@@ -423,7 +424,11 @@ const handlersFor = Effect.fn("Tools.handlers")(function* (
           Effect.gen(function* () {
             const found = yield* asks(
               { ...env, machine },
-              (client) => client.read({ tool: "collie_project", input: { project } }),
+              (client) =>
+                client.read({
+                  tool: "collie_project",
+                  input: sources === undefined ? { project } : { project, sources },
+                }),
               yield* toolDoor(env),
             );
             return found.ok ? found.value : found.error.message;
@@ -442,7 +447,21 @@ const handlersFor = Effect.fn("Tools.handlers")(function* (
                 const about = yield* projectAbout(project).pipe(
                   Effect.provide(recordsReadLayer(env.stateDir)),
                 );
-                return about === null ? `No Project "${project}" here.` : describedText(about);
+                if (about === null) {
+                  return `No Project "${project}" here.`;
+                }
+                if (sources !== true) {
+                  return describedText(about);
+                }
+                const offered = yield* descriptionSources(env, project).pipe(
+                  Effect.provide(
+                    Layer.mergeAll(
+                      recordsReadLayer(env.stateDir),
+                      Layer.orDie(hostDatabase(env.stateDir, { readonly: true })),
+                    ),
+                  ),
+                );
+                return `${describedText(about)}\n\n${sourcesText(offered ?? [])}`;
               }),
             ),
       );

@@ -703,7 +703,9 @@ the operator alone: `collie confirm <id> --hash <hash>` writes it, `--text` writ
 wording instead, and `collie decline` writes nothing. A proposal whose `base` the description
 has since moved past is refused `stale_base`, and one whose text, or your wording, is over the
 limit is refused `too_long`; either stays pending, and nothing is written. An empty `--text`
-clears the description. An agent reads the description with `collie_project`, naming a Project
+clears the description. A `project_describe` may name the prefill its text came from as
+`source`, `readme:<repo>` or `linear:<project>`, as Desktop's About does; the next write
+without one clears it. An agent reads the description with `collie_project`, naming a Project
 another Machine keeps as `<machine>:<project>`; a Project's chat writes and proposes it on the
 Machine that keeps the Project.
 

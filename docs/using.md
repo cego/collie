@@ -1234,6 +1234,19 @@ says so. A description of more than 22 blocks — a heading, a paragraph and eac
 count as one each — shows its first 13 and **Show all — N more lines**; **Show less** folds it
 again. Nothing is ever hidden for good.
 
+When a Project has no description, About offers to start one from what its host can read,
+beside **Write a description**: **Use the Linear project's description** when the Project is
+linked to a Linear project, which takes that project's overview, or its one-line summary
+when the overview is empty, read with the host's own Linear key; and **Use README.md from
+<repo>**, which takes `README.md` from the checkout of the Project's most recent Run on its
+host. A Project with no Run has no README offer. A source that cannot be read is listed with
+why, such as no Linear key on the Machine, a key for another workspace, a Linear project that
+is gone, or no `README.md` in the checkout. The editor's footer offers the same while you
+write. Taking one fills the editor and says "Filled from <source>. Nothing is saved until you
+save."; reading the sources and filling the editor write nothing. A save from a source names
+it, and a tag such as "from README.md" stands beside the author line until the next save,
+which drops it. An agent reads the same sources with `collie_project` and `"sources": true`.
+
 **Edit**, or **Write a description** when there is none, opens the text in place, with
 **Write** and **Preview**. **Ctrl+Enter** or **Save** saves it, and **Cancel** discards it and
 sends nothing. A save names the revision the editor opened on, so a save made after someone

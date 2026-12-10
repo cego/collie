@@ -504,6 +504,12 @@ export const CollieTools = Toolkit.make(
             "The Project's id, or <machine>:<project> for one another Machine keeps; a Project's chat means its own",
         }),
       ),
+      sources: Schema.optionalKey(
+        Schema.Boolean.annotate({
+          description:
+            "Also read what could prefill an empty description: the linked Linear project's overview and README.md from the checkout of the Project's latest Run. Nothing is saved",
+        }),
+      ),
     }),
   }),
   collieTool("collie_report", {

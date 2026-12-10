@@ -56,7 +56,7 @@ import {
   TaskView,
 } from "../../../src/board-model";
 import type { ProjectView } from "../../../src/board-model";
-import { ProjectAbout } from "../../../src/project-model";
+import { DescriptionSources, ProjectAbout } from "../../../src/project-model";
 import { HostDefinitions } from "../../../src/definitions-model";
 import {
   FinishedTasksRead,
@@ -622,6 +622,11 @@ export const DesktopRpcs = RpcGroup.make(
   Rpc.make("projectAbout", {
     payload: { installation: Schema.String, project: Schema.String },
     success: ProjectAbout,
+    error: ActionFailed,
+  }),
+  Rpc.make("projectDescriptionSources", {
+    payload: { installation: Schema.String, project: Schema.String },
+    success: DescriptionSources,
     error: ActionFailed,
   }),
   Rpc.make("cleanup", {

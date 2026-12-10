@@ -2915,6 +2915,30 @@ pub struct ProjectAboutProposal {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DescriptionSources {
+    pub sources: Vec<DescriptionSource>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DescriptionSource {
+    pub kind: DescriptionSourceKind,
+    pub name: String,
+    pub source: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum DescriptionSourceKind {
+    #[serde(rename = "linear")]
+    Linear,
+    #[serde(rename = "readme")]
+    Readme,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ActPayload {
     pub installation: String,
     pub action: ActPayloadAction,

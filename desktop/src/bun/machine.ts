@@ -1892,6 +1892,8 @@ export const taskChangesOn = (door: Reached, task: string) =>
 
 export const projectAboutOn = (door: Reached, project: string) =>
   over(door, door.desktop.projectAbout({ project }));
+export const projectSourcesOn = (door: Reached, project: string) =>
+  over(door, door.desktop.projectDescriptionSources({ project }));
 export const capabilitiesOn = (door: Reached) =>
   door.desktop.capabilities().pipe(
     Effect.catchCause((cause) => {

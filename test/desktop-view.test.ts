@@ -151,6 +151,7 @@ const notAsked = {
   guidance: () => Effect.die("not asked"),
   capabilities: () => Effect.die("not asked"),
   projectAbout: () => Effect.die("not asked"),
+  projectDescriptionSources: () => Effect.die("not asked"),
   cleanup: () => Effect.die("not asked"),
   sweep: () => Effect.die("not asked"),
   changeSchedule: () => Effect.die("not asked"),

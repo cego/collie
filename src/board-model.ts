@@ -17,7 +17,7 @@ import * as Base64Url from "effect/encoding/Base64Url";
 import * as Rpc from "effect/rpc/Rpc";
 import * as RpcGroup from "effect/rpc/RpcGroup";
 import { IntentSeedSchema } from "./intent-model";
-import { ProjectAbout } from "./project-model";
+import { DescriptionSources, ProjectAbout } from "./project-model";
 import { ScheduleChange, ScheduleChanged, ScheduleListing } from "./schedule-model";
 import { Park } from "./park-cause";
 import { VerifyEvent, Pass, PrepareSchema, VerificationSchema } from "./verify-model";
@@ -1932,6 +1932,11 @@ export const FrontDoorRpcs = RpcGroup.make(
   Rpc.make("projectAbout", {
     payload: { project: Schema.String },
     success: ProjectAbout,
+    error: HostRefused,
+  }),
+  Rpc.make("projectDescriptionSources", {
+    payload: { project: Schema.String },
+    success: DescriptionSources,
     error: HostRefused,
   }),
   Rpc.make("decline", {
