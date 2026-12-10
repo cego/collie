@@ -54,10 +54,6 @@ const JSON_TEXT = Schema.fromJsonString(Schema.Json);
 type Owner = Pick<RunFacts, "id" | "dir">;
 const blob = (run: Owner, digest: string) => `${run.dir}/.artefacts/${digest}`;
 type Collection = readonly [prefix: string, root: string, role: string];
-const readCapped = (file: string) =>
-  Effect.flatMap(FileSystem.FileSystem, (fs) =>
-    Stream.mkUint8Array(fs.stream(file, { bytesToRead: ATTACHMENT_BYTES + 1 })),
-  );
 
 type DiscoveryListings = Map<string, ReadonlyArray<string>>;
 // WARNING: the one watch a host may hold; COLLIE_HOST_REFUSES lets only it through.
@@ -675,14 +671,10 @@ const make = Effect.gen(function* () {
     }
     const source = path.join(root, name);
     const observed = yield* Effect.gen(function* () {
-      const [base, real, home] = yield* Effect.all([
-        fs.realPath(root),
-        fs.realPath(source),
-        fs.realPath(run.dir),
-      ]);
+      const [base, real] = yield* Effect.all([fs.realPath(root), fs.realPath(source)]);
       const inRun = path.relative(run.dir, root);
       if (
-        (!Str.startsWith("..")(inRun) && base !== path.join(home, inRun)) ||
+        (!Str.startsWith("..")(inRun) && base !== path.join(yield* fs.realPath(run.dir), inRun)) ||
         !Str.startsWith(`${base}${path.sep}`)(real)
       ) {
         return yield* refused("The source leaves its Run collection");
@@ -695,7 +687,7 @@ const make = Effect.gen(function* () {
       if (Number(before.size) > ATTACHMENT_BYTES) {
         return yield* refused("The source exceeds the 100 MiB file limit");
       }
-      const bytes = yield* readCapped(real);
+      const bytes = yield* fs.readFile(real);
       const after = yield* fs.stat(real);
       if (
         bytes.length > ATTACHMENT_BYTES ||
@@ -706,7 +698,7 @@ const make = Effect.gen(function* () {
         return yield* refused("The source changed while reading; refresh to retry");
       }
       const digest = sha256Hex(bytes);
-      if (digest !== sha256Hex(yield* readCapped(real))) {
+      if (digest !== sha256Hex(yield* fs.readFile(real))) {
         return yield* refused("The source changed while copying; refresh to retry");
       }
       const target = blob(run, digest);
