@@ -3,7 +3,8 @@ import * as Str from "effect/String";
 import { expect, test } from "bun:test";
 import { Effect, FileSystem } from "effect";
 import { integrateDefault } from "../src/integrate";
-import { shell } from "../src/mr";
+import { fetchOriginBranch, shell } from "../src/mr";
+import { defaultStart } from "../src/worktree";
 import { exec } from "./support/command";
 import { runEffect } from "./support/effect";
 
@@ -103,6 +104,68 @@ test("a moved default branch is merged with a merge commit, never a rebase", () 
       expect(yield* parents(run)).toEqual([built, moved]);
       expect(yield* git(run, "merge-base", "HEAD", "origin/master")).toBe(moved);
       expect((yield* integrateDefault(shell, run)).status).toBe("unchanged");
+    }),
+  ));
+
+test("integration follows the fetched target in a narrow checkout with a stale local branch", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const { run, upstream } = yield* repositories;
+      const built = yield* git(run, "rev-parse", "HEAD");
+      yield* git(
+        run,
+        "config",
+        "remote.origin.fetch",
+        "+refs/heads/master:refs/remotes/origin/master",
+      );
+      yield* git(run, "branch", "shared/x", "master");
+      yield* git(upstream, "switch", "-qc", "shared/x");
+      yield* commit(upstream, "from-target.txt", "shared work\n");
+      yield* git(upstream, "push", "-q", "origin", "shared/x");
+      const head = yield* git(upstream, "rev-parse", "HEAD");
+
+      const integrated = yield* integrateDefault(shell, run, "shared/x");
+      expect(integrated).toMatchObject({ status: "merged", branch: "shared/x", sha: head });
+      expect(yield* parents(run)).toEqual([built, head]);
+    }),
+  ));
+
+test("integration follows an origin branch renamed below a stale tracking ref", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const { run, upstream } = yield* repositories;
+      const built = yield* git(run, "rev-parse", "HEAD");
+      yield* git(upstream, "switch", "-qc", "shared");
+      yield* git(upstream, "push", "-q", "origin", "shared");
+      yield* git(run, "fetch", "-q", "origin", "shared");
+      const old = yield* git(run, "rev-parse", "refs/remotes/origin/shared");
+      yield* git(upstream, "push", "-q", "origin", "--delete", "shared");
+      yield* git(upstream, "branch", "-m", "shared/x");
+      yield* commit(upstream, "from-target.txt", "shared work\n");
+      yield* git(upstream, "push", "-q", "origin", "shared/x");
+      const head = yield* git(upstream, "rev-parse", "HEAD");
+
+      const integrated = yield* integrateDefault(shell, run, "shared/x");
+      expect(integrated).toMatchObject({ status: "merged", branch: "shared/x", sha: head });
+      expect(yield* parents(run)).toEqual([built, head]);
+      expect(yield* git(run, "rev-parse", "refs/remotes/origin/shared")).toBe(old);
+    }),
+  ));
+
+test("a target fetched by plain git since Collie's own fetch is the one read", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const { run, upstream } = yield* repositories;
+      yield* git(upstream, "switch", "-qc", "shared");
+      yield* git(upstream, "push", "-q", "origin", "shared");
+      yield* fetchOriginBranch(shell, run, "shared");
+      yield* commit(upstream, "landed.txt", "the Run's work\n");
+      yield* git(upstream, "push", "-q", "origin", "shared");
+      const head = yield* git(upstream, "rev-parse", "HEAD");
+      yield* git(run, "fetch", "-q", "origin");
+
+      const start = yield* defaultStart(run, shell, "shared");
+      expect(yield* git(run, "rev-parse", start)).toBe(head);
     }),
   ));
 

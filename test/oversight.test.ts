@@ -722,6 +722,7 @@ const watchedAt: (runId: string, held?: boolean, worktree?: string | null) => Wa
   family: Effect.succeed([runId]),
   dirOf: (id) => runDir(dir, id),
   cwdOf: () => Effect.succeed(dir),
+  targetOf: () => Effect.succeed(null),
 });
 
 const recipient: (sent: Array<string>) => Correcting = (sent) => ({

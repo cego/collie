@@ -4,7 +4,7 @@ import { Effect, FileSystem, Path, Schema } from "effect";
 import type { ChildProcessSpawner } from "effect/process";
 import { installDependencies } from "./dependencies";
 import { defaultBase } from "./inputs";
-import { whatItSaid } from "./mr";
+import { fetchOriginBranch, whatItSaid } from "./mr";
 import type { Runner } from "./mr";
 
 // WARNING: Unavailable also covers a failed install: the next integration installs again before it reports merged.
@@ -33,32 +33,31 @@ export const integratedLine = (done: Integration) => {
 export const integrateDefault = (
   run: Runner<ChildProcessSpawner.ChildProcessSpawner>,
   cwd: string,
+  target?: string | null,
 ) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
     const git = (...args: Array<string>) => run("git", args, cwd);
     const none = { branch: "", ref: "", sha: "", files: [], reason: "" };
-    const branch = yield* defaultBase(run, cwd);
+    const branch = target === undefined ? yield* defaultBase(run, cwd) : target;
     if (branch === null) {
       return { ...none, status: "unavailable", reason: "no default branch" } satisfies Integration;
     }
     const remote = (yield* git("remote", "get-url", "origin")).code === 0;
-    if (remote) {
-      const fetched = yield* git("fetch", "-q", "origin", branch);
-      if (fetched.code !== 0) {
-        return {
-          ...none,
-          status: "unavailable",
-          branch,
-          reason: `could not fetch ${branch} from origin: ${whatItSaid(fetched)}`,
-          cause: "remote-unavailable",
-        } satisfies Integration;
-      }
+    const fetched = remote ? yield* fetchOriginBranch(run, cwd, branch) : null;
+    if (fetched !== null && fetched.code !== 0) {
+      return {
+        ...none,
+        status: "unavailable",
+        branch,
+        reason: `could not fetch ${branch} from origin: ${whatItSaid(fetched)}`,
+        cause: "remote-unavailable",
+      } satisfies Integration;
     }
-    const tracked = (yield* git("rev-parse", "--verify", "-q", `origin/${branch}^{commit}`)).code;
-    const ref = remote && tracked === 0 ? `origin/${branch}` : branch;
-    const resolved = yield* git("rev-parse", "--verify", "-q", `${ref}^{commit}`);
+    const ref = remote ? `origin/${branch}` : branch;
+    const source = fetched?.ref ?? ref;
+    const resolved = yield* git("rev-parse", "--verify", "-q", `${source}^{commit}`);
     if (resolved.code !== 0) {
       return {
         ...none,
@@ -104,7 +103,7 @@ export const integrateDefault = (
           reason: `could not mark the dependencies owed at ${owing}: ${owed.failure.message}`,
         } satisfies Integration;
       }
-      const merged = yield* git("merge", "--no-ff", "--no-edit", ref);
+      const merged = yield* git("merge", "--no-ff", "--no-edit", at.sha);
       if (merged.code !== 0) {
         yield* fs.remove(owing).pipe(Effect.ignore);
         const files = yield* unmerged;
