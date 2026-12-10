@@ -47,16 +47,9 @@ import {
   outputsIn,
 } from "./drift";
 import type { EvidenceBlock, JudgementDeps, RuleFacts, ShownOutput } from "./drift";
-import {
-  extractRequirements,
-  followPlan,
-  PLAN_AUTHOR,
-  readGoalsOf,
-  readIntent,
-  updateIntent,
-} from "./intent";
+import { extractRequirements, followPlan, PLAN_AUTHOR, readIntent, updateIntent } from "./intent";
 import type { Intent } from "./intent";
-import { mrId, mrPath, parseMrUrl } from "./board-model";
+import { mrPath, parseMrUrl } from "./board-model";
 import type { RunReply } from "./board-model";
 import type { Ref } from "./evaluator";
 import { readReplies } from "./replies";
@@ -67,8 +60,7 @@ import { shell } from "./mr";
 import { pendingFor, proposalsOf, record as recordProposal } from "./proposals";
 import { appendLine, deliveriesOf, newestById, overrideActive, readLedger } from "./steering";
 import type { Records } from "./records";
-import { MERGE_REQUEST, RunRecords, runOfDir } from "./run-records";
-import { withHeldBatch } from "./store-writes";
+import { RunRecords, runOfDir } from "./run-records";
 import { capabilitiesOf } from "./steering-caps";
 import { externalSubmissions } from "./compactors";
 import { controlDir } from "./compaction";
@@ -612,25 +604,14 @@ const committedWork: (cwd: string, head: string) => Effect.Effect<CrossRunDiff, 
 
 export { MERGE_REQUEST } from "./run-records";
 
-const namedIn = (goal: string | null) =>
-  Arr.flatMap(
-    Option.getOrUndefined(
-      Option.map(Option.fromNullishOr(goal), (present_) =>
-        Option.getOrNull(pipe_(present_, Str.match(/https?:\/\/\S+/g))),
-      ),
-    ) ?? [],
-    (url) => {
-      const key = mrId(pipe_(url, Str.replace(/[.,;:!?)\]'"]+$/, "")));
-      return key === null ? [] : [key];
-    },
-  );
-
 export const familyOf = Effect.fn("Oversight.familyOf")(function* (
   rows: ReadonlyArray<{ readonly run: string; readonly parent: string | null }>,
   row: { readonly run: string; readonly parent: string | null },
 ) {
   const related = new Set([row.run]);
+  const passed = new Set<string>();
   for (const one of rows) {
+    passed.add(one.run);
     if (one.parent === row.run) {
       related.add(one.run);
     }
@@ -638,40 +619,15 @@ export const familyOf = Effect.fn("Oversight.familyOf")(function* (
       related.add(one.run);
     }
   }
-  return yield* withHeldBatch(
-    Effect.gen(function* () {
-      const ownMr = yield* RunRecords.use((records) => records.fact(row.run, MERGE_REQUEST));
-      const recorded = ownMr === null ? null : mrId(ownMr);
-      const ownGoals = yield* readGoalsOf([row.run]);
-      const about = new Set([
-        ...(recorded === null ? [] : [recorded]),
-        ...namedIn(ownGoals.get(row.run) ?? null),
-      ]);
-      if (about.size === 0) {
-        return [...related];
-      }
-      const others = Arr.flatMap(rows, (one) => (related.has(one.run) ? [] : [one.run]));
-      if (others.length === 0) {
-        return [...related];
-      }
-      const mergeRequests = yield* RunRecords.use((records) =>
-        records.factsOf(others, MERGE_REQUEST),
-      );
-      const goals =
-        recorded === null ? new Map<string, string | null>() : yield* readGoalsOf(others);
-      for (const id of others) {
-        const url = mergeRequests.get(id);
-        const theirs = url === undefined ? null : mrId(url);
-        if (
-          (theirs !== null && about.has(theirs)) ||
-          (recorded !== null && namedIn(goals.get(id) ?? null).includes(recorded))
-        ) {
-          related.add(id);
-        }
-      }
-      return [...related];
-    }),
+  const shared = yield* RunRecords.use((records) =>
+    records.familyMrsOf !== undefined ? records.familyMrsOf(row.run) : Effect.succeed([]),
   );
+  for (const id of shared) {
+    if (passed.has(id)) {
+      related.add(id);
+    }
+  }
+  return [...related];
 });
 
 const versionVector = Effect.fn("Oversight.versionVector")(function* (

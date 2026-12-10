@@ -2269,6 +2269,21 @@ export function mrId(text: string, typedIn?: { readonly project: string | null }
 
 export const mrIdProject = (id: string) => pipe(id, Str.replace(/[!#]\d+$/, ""));
 
+export const mrsNamedIn = (goal: string | null) =>
+  Arr.dedupe(
+    Arr.flatMap(
+      Option.getOrUndefined(
+        Option.map(Option.fromNullishOr(goal), (present) =>
+          Option.getOrNull(pipe(present, Str.match(/https?:\/\/\S+/g))),
+        ),
+      ) ?? [],
+      (url) => {
+        const key = mrId(pipe(url, Str.replace(/[.,;:!?)\]'"]+$/, "")));
+        return key === null ? [] : [key];
+      },
+    ),
+  );
+
 export const mrRefsIn = (text: string) =>
   Arr.filter(Str.split(Str.trim(text), /[\s,]+/), Str.isNonEmpty);
 

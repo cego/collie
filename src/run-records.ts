@@ -7,6 +7,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import { HeldRecords, StoreWrites, journalTopic } from "./store-writes";
 import type { RecordTopic } from "./store-writes";
 import { touchCardsOf } from "./archive";
+import { mrId, mrsNamedIn } from "./board-model";
 
 export const RUN_RECORDS_MIGRATION_ID = 25;
 export const RUN_RECORDS_MIGRATION = `${RUN_RECORDS_MIGRATION_ID}_run_records`;
@@ -157,6 +158,10 @@ const LineMetaJson = Schema.fromJsonString(
   }),
 );
 const decodeLineMeta = Schema.decodeOption(LineMetaJson);
+const IntentGoalJson = Schema.fromJsonString(
+  Schema.Struct({ goal: Schema.optionalKey(Schema.NullOr(Schema.String)) }),
+);
+const decodeIntentGoal = Schema.decodeUnknownOption(IntentGoalJson);
 const JsonRecordCodec = Schema.fromJsonString(Schema.Record(Schema.String, Schema.Json));
 const decodeJsonRecord = Schema.decodeOption(JsonRecordCodec);
 const encodeJsonRecord = flow(Schema.encodeResult(JsonRecordCodec), Result.getOrThrow);
@@ -317,6 +322,7 @@ export interface RunRecordsApi {
   readonly stepState?: (run: string) => Effect.Effect<StepStateRow | null>;
   readonly cardLatest?: (run: string) => Effect.Effect<CardLatestRow | null>;
   readonly recoveryState?: (run: string) => Effect.Effect<RecoveryStateRow | null>;
+  readonly familyMrsOf?: (run: string) => Effect.Effect<ReadonlyArray<string>>;
 }
 
 export interface ControlRow {
@@ -535,6 +541,32 @@ export const runRecordsLayer = Layer.effect(RunRecords)(
       sql<{ readonly data: string }>`
         SELECT data FROM collie_run_facts WHERE run = ${run} AND name = ${name}
       `.pipe(Effect.map(([row]) => row?.data ?? null));
+    const syncFactMrs = (run: string, name: string, value: string | null) => {
+      if (name === MERGE_REQUEST) {
+        const key = value === null ? null : mrId(value);
+        return sql`DELETE FROM collie_run_mrs WHERE run = ${run} AND source = 'fact'`.pipe(
+          Effect.andThen(
+            key === null
+              ? Effect.void
+              : sql`INSERT OR IGNORE INTO collie_run_mrs (mr, run, source) VALUES (${key}, ${run}, 'fact')`,
+          ),
+        );
+      }
+      if (name === "intent.json") {
+        const parsed = value === null ? undefined : Option.getOrUndefined(decodeIntentGoal(value));
+        const keys = mrsNamedIn(parsed?.goal ?? null);
+        return sql`DELETE FROM collie_run_mrs WHERE run = ${run} AND source = 'goal'`.pipe(
+          Effect.andThen(
+            Effect.forEach(
+              keys,
+              (key) =>
+                sql`INSERT OR IGNORE INTO collie_run_mrs (mr, run, source) VALUES (${key}, ${run}, 'goal')`,
+            ),
+          ),
+        );
+      }
+      return Effect.void;
+    };
     const writeFact = (run: string, name: string, value: string | null) =>
       (value === null
         ? sql`DELETE FROM collie_run_facts WHERE run = ${run} AND name = ${name}`
@@ -542,7 +574,7 @@ export const runRecordsLayer = Layer.effect(RunRecords)(
             INSERT INTO collie_run_facts (run, name, data) VALUES (${run}, ${name}, ${value})
             ON CONFLICT (run, name) DO UPDATE SET data = excluded.data
           `
-      ).pipe(Effect.andThen(worked(run, name)));
+      ).pipe(Effect.andThen(syncFactMrs(run, name, value)), Effect.andThen(worked(run, name)));
     const readJournalRows = (run: string, journal: string, afterSeq?: number) => {
       const since = afterSeq === undefined ? sql`1` : sql`l.seq > ${afterSeq}`;
       if (BLOB_JOURNALS.has(journal)) {
@@ -1216,6 +1248,36 @@ export const runRecordsLayer = Layer.effect(RunRecords)(
           ? read
           : routed(run, keptRecoveryState(run, "", read), read);
       },
+      familyMrsOf: (run) =>
+        Effect.gen(function* () {
+          const own = yield* sql<{ readonly mr: string; readonly source: string }>`
+            SELECT mr, source FROM collie_run_mrs WHERE run = ${run}
+          `;
+          if (own.length === 0) {
+            return [];
+          }
+          const factMrs = Arr.dedupe(
+            Arr.flatMap(own, (row) => (row.source === "goal" ? [] : [row.mr])),
+          );
+          const allMrs = Arr.dedupe(Arr.map(own, (row) => row.mr));
+          const matched =
+            factMrs.length === 0
+              ? yield* sql<{ readonly run: string }>`
+                  SELECT DISTINCT run FROM collie_run_mrs
+                  WHERE mr IN ${sql.in(allMrs)} AND source != 'goal'
+                `
+              : factMrs.length === allMrs.length
+                ? yield* sql<{ readonly run: string }>`
+                    SELECT DISTINCT run FROM collie_run_mrs
+                    WHERE mr IN ${sql.in(factMrs)}
+                  `
+                : yield* sql<{ readonly run: string }>`
+                    SELECT DISTINCT run FROM collie_run_mrs
+                    WHERE mr IN ${sql.in(allMrs)}
+                      AND (source != 'goal' OR mr IN ${sql.in(factMrs)})
+                  `;
+          return Arr.map(matched, (row) => row.run);
+        }).pipe(Effect.orDie),
     };
     return returned;
   }),

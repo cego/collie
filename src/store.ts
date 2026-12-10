@@ -38,7 +38,7 @@ import { asJsonText, canonical } from "./canonical";
 import { RUN_RECORDS_MIGRATION } from "./run-records";
 import { ARCHIVE, archiveMigration, reviveCards, reviveCardsOf, touchCardsOf } from "./archive";
 import { importMrStates } from "./merge-requests";
-import { RequestConflict, RunReport } from "./board-model";
+import { mrId, mrsNamedIn, RequestConflict, RunReport } from "./board-model";
 import type { Solution } from "./board-model";
 import { nowIso } from "./time";
 import { factMoved } from "./costs";
@@ -294,9 +294,18 @@ export interface StoreApi {
   ) => Effect.Effect<ReadonlyArray<RunRow>>;
   readonly mrsUnread: (limit: number) => Effect.Effect<ReadonlyArray<RunRow>>;
   readonly mrsRead: (run: string, mrs: ReadonlyArray<string>) => Effect.Effect<void>;
+  readonly syncRunMrs: (
+    run: string,
+    source: "fact" | "goal" | "placement",
+    mrs: ReadonlyArray<string>,
+  ) => Effect.Effect<void>;
   readonly onBranch: (branches: ReadonlyArray<string>) => Effect.Effect<ReadonlyArray<RunRow>>;
   readonly onMergeRequest: (mr: string) => Effect.Effect<ReadonlyArray<RunRow>>;
-  readonly noteMergeRequest: (run: string, mr: string) => Effect.Effect<void>;
+  readonly noteMergeRequest: (
+    run: string,
+    mr: string,
+    source?: "fact" | "placement",
+  ) => Effect.Effect<void>;
   readonly watching: <A, E>(read: Effect.Effect<A, E>) => Stream.Stream<A, E>;
   readonly changes: Stream.Stream<ReadonlyArray<RunRow>>;
   readonly announce: Effect.Effect<void>;
@@ -1436,6 +1445,71 @@ export const migrations = (imports: {
       END
     `;
   }),
+  "49_run_mrs_sources": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const cols = yield* sql<{ readonly name: string }>`
+      SELECT name FROM pragma_table_info('collie_run_mrs')
+    `;
+    const hasSource = Arr.some(cols, (col) => col.name === "source");
+    if (!hasSource) {
+      yield* sql`DROP TRIGGER IF EXISTS collie_run_mrs_forgotten`;
+      yield* sql`DROP INDEX IF EXISTS collie_run_mrs_run`;
+      yield* sql`
+        CREATE TABLE collie_run_mrs_v2 (
+          mr TEXT NOT NULL,
+          run TEXT NOT NULL,
+          source TEXT NOT NULL DEFAULT 'fact',
+          PRIMARY KEY (mr, run, source)
+        ) WITHOUT ROWID
+      `;
+      yield* sql`
+        INSERT OR IGNORE INTO collie_run_mrs_v2 (mr, run, source)
+        SELECT mr, run, 'fact' FROM collie_run_mrs
+      `;
+      yield* sql`DROP TABLE collie_run_mrs`;
+      yield* sql`ALTER TABLE collie_run_mrs_v2 RENAME TO collie_run_mrs`;
+    }
+    yield* sql`DROP INDEX IF EXISTS collie_run_mrs_run`;
+    yield* sql`CREATE INDEX IF NOT EXISTS collie_run_mrs_run ON collie_run_mrs (run, source)`;
+    yield* sql`
+      CREATE TRIGGER IF NOT EXISTS collie_run_mrs_forgotten AFTER DELETE ON collie_runs
+      BEGIN
+        DELETE FROM collie_run_mrs WHERE run = old.run;
+        DELETE FROM collie_run_mrs_unread WHERE run = old.run;
+      END
+    `;
+    const factRows = yield* sql<{
+      readonly run: string;
+      readonly name: string;
+      readonly data: string;
+    }>`
+      SELECT run, name, data FROM collie_run_facts
+      WHERE name IN ('merge-request', 'intent.json')
+    `;
+    const decodeIntentGoal = Schema.decodeUnknownOption(
+      Schema.fromJsonString(Schema.Struct({ goal: Schema.NullOr(Schema.String) })),
+    );
+    for (const row of factRows) {
+      if (row.name === "merge-request") {
+        const key = mrId(row.data);
+        if (key !== null) {
+          // oxlint-disable-next-line collie/no-n-plus-one-query -- One-time backfill inside migration 49 transaction.
+          yield* sql`
+            INSERT OR IGNORE INTO collie_run_mrs (mr, run, source) VALUES (${key}, ${row.run}, 'fact')
+          `;
+        }
+      } else {
+        const parsed = Option.getOrUndefined(decodeIntentGoal(row.data));
+        for (const key of mrsNamedIn(parsed?.goal ?? null)) {
+          // oxlint-disable-next-line collie/no-n-plus-one-query -- One-time backfill inside migration 49 transaction.
+          yield* sql`
+            INSERT OR IGNORE INTO collie_run_mrs (mr, run, source) VALUES (${key}, ${row.run}, 'goal')
+          `;
+        }
+      }
+    }
+    yield* sql`INSERT OR IGNORE INTO collie_run_mrs_unread (run) SELECT run FROM collie_runs`;
+  }),
 });
 
 export const migrate = (stateDir: string | undefined) =>
@@ -2280,8 +2354,23 @@ function makeStore(stateDir: string | undefined) {
           .withTransaction(
             Effect.forEach(
               mrs,
-              (mr) => sql`INSERT OR IGNORE INTO collie_run_mrs (mr, run) VALUES (${mr}, ${run})`,
+              (mr) =>
+                sql`INSERT OR IGNORE INTO collie_run_mrs (mr, run, source) VALUES (${mr}, ${run}, 'fact')`,
             ).pipe(Effect.andThen(sql`DELETE FROM collie_run_mrs_unread WHERE run = ${run}`)),
+          )
+          .pipe(Effect.asVoid, Effect.orDie),
+      syncRunMrs: (run, source, mrs) =>
+        sql
+          .withTransaction(
+            sql`DELETE FROM collie_run_mrs WHERE run = ${run} AND source = ${source}`.pipe(
+              Effect.andThen(
+                Effect.forEach(
+                  Arr.dedupe(mrs),
+                  (mr) =>
+                    sql`INSERT OR IGNORE INTO collie_run_mrs (mr, run, source) VALUES (${mr}, ${run}, ${source})`,
+                ),
+              ),
+            ),
           )
           .pipe(Effect.asVoid, Effect.orDie),
       onBranch: (branches) =>
@@ -2293,10 +2382,10 @@ function makeStore(stateDir: string | undefined) {
       onMergeRequest: (mr) =>
         selected(sql`
           SELECT ${columns} FROM collie_runs
-          WHERE run IN (SELECT run FROM collie_run_mrs WHERE mr = ${mr}) ORDER BY admitted, run
+          WHERE run IN (SELECT DISTINCT run FROM collie_run_mrs WHERE mr = ${mr}) ORDER BY admitted, run
         `),
-      noteMergeRequest: (run, mr) =>
-        sql`INSERT OR IGNORE INTO collie_run_mrs (mr, run) VALUES (${mr}, ${run})`.pipe(
+      noteMergeRequest: (run, mr, source = "fact") =>
+        sql`INSERT OR IGNORE INTO collie_run_mrs (mr, run, source) VALUES (${mr}, ${run}, ${source})`.pipe(
           Effect.asVoid,
           Effect.orDie,
         ),

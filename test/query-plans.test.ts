@@ -332,6 +332,22 @@ test("hot host queries use indexes without unindexed scans or TEMP B-TREE sorts"
         assertIndexed("Tasks.byProject", tasksByProjectPlan, {
           requireSubstrings: ["collie_tasks_project"],
         });
+
+        const runMrsByRunPlan = yield* explain(
+          sql,
+          `SELECT mr, source FROM collie_run_mrs WHERE run = ?`,
+          ["run-1"],
+        );
+        assertIndexed("RunRecords.familyMrsOf(own)", runMrsByRunPlan, {
+          requireSubstrings: ["collie_run_mrs_run"],
+        });
+
+        const runMrsByMrPlan = yield* explain(
+          sql,
+          `SELECT DISTINCT run FROM collie_run_mrs WHERE mr IN (?, ?)`,
+          ["gitlab.example.com/g/p!1", "gitlab.example.com/g/p!2"],
+        );
+        assertIndexed("RunRecords.familyMrsOf(shared)", runMrsByMrPlan);
       }).pipe(Effect.provide(full));
     }).pipe(Effect.scoped),
   ));

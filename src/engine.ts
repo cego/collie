@@ -216,6 +216,7 @@ import type { Metrics, Solution, Answered, Controlled, RequestConflict } from ".
 import {
   forgeOfRef,
   mrId,
+  mrsNamedIn,
   mrLabel,
   mrRefOf,
   mrRefsIn,
@@ -9287,7 +9288,7 @@ const makeRegistry: (
     }
     const pointed = yield* mrIdOf(pointedAt(generation, ask.input), placed.cwd);
     if (pointed !== null) {
-      yield* store.noteMergeRequest(ask.runId, pointed);
+      yield* store.noteMergeRequest(ask.runId, pointed, "placement");
     }
     if (ask.taskLabel === undefined) {
       // WARNING: the first Run of a queued Task adopts where it was placed; until then the Task had none.
@@ -11734,6 +11735,13 @@ const makeRegistry: (
           [yield* mergeRequestOf(row.run), pointedAt(recorded, given)],
           (said) => mrIdOf(said, cwd),
         );
+        const intent = yield* readIntent(runDir(dir, row.run)).pipe(
+          Effect.orElseSucceed(() => null),
+        );
+        const goalMrs = mrsNamedIn(intent?.goal ?? null);
+        if (goalMrs.length > 0) {
+          yield* store.syncRunMrs(row.run, "goal", goalMrs);
+        }
         yield* store.mrsRead(
           row.run,
           Arr.filter(mrs, (mr) => mr !== null),

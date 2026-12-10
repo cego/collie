@@ -209,6 +209,7 @@ export const hostRunRecords: (stateDir: () => string) => RunRecordsApi = (stateD
     stepState: (run) => at((records) => records.stepState?.(run) ?? Effect.succeed(null)),
     cardLatest: (run) => at((records) => records.cardLatest?.(run) ?? Effect.succeed(null)),
     recoveryState: (run) => at((records) => records.recoveryState?.(run) ?? Effect.succeed(null)),
+    familyMrsOf: (run) => at((records) => records.familyMrsOf?.(run) ?? Effect.succeed([])),
   };
 };
 
