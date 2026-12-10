@@ -3742,7 +3742,7 @@ fn live_agent(run: &str) -> Value {
 #[test]
 fn a_running_cards_menu_reads_in_five_groups_with_one_line_for_offers_it_cannot_take_yet() {
     let harness = Harness::new();
-    let going = "the Run is still going";
+    let going = "a follow-up is a child of a finished run, and this one is still going";
     let mut runtime = runtime_of(
         &harness,
         vec![snapshot(
@@ -3826,26 +3826,66 @@ fn a_finished_cards_menu_lists_each_offer_it_can_take_as_its_own_item() {
     }
 }
 
-/// What each action `card_actions` returns is called in a card's menu.
-fn menu_name(action: &CardAction) -> Option<String> {
+/// What each action `card_actions` returns is called in a card's menu, and the heading of the
+/// group it is in (`None` for the last group, which has none).
+fn menu_place(action: &CardAction) -> Option<(String, Option<&'static str>)> {
+    let (open, guide, offers, run) = (
+        Some("# Open"),
+        Some("# Guide"),
+        Some("# What it offers"),
+        Some("# Run"),
+    );
     Some(match action {
-        CardAction::OpenTask => "Open the Task".into(),
-        CardAction::GoToTab => "Go to its terminals".into(),
-        CardAction::ChatAboutTask => "Chat about this Task".into(),
-        CardAction::Steer => "Steer…".into(),
-        CardAction::Attach => "Attach files…".into(),
-        CardAction::CheckOutput => "Check output…".into(),
-        CardAction::OpenMr { .. } => "Open merge request".into(),
-        CardAction::Offer(offer) => offer.title.clone(),
-        CardAction::Offers => "What it offers…".into(),
-        CardAction::Resume => "Resume run".into(),
-        CardAction::FollowUp => "Follow-up run".into(),
-        CardAction::Hold { set: true } => "Hold run".into(),
-        CardAction::Hold { set: false } => "Release hold".into(),
-        CardAction::Stop => "Stop run".into(),
+        CardAction::OpenTask => ("Open the Task".into(), open),
+        CardAction::GoToTab => ("Go to its terminals".into(), open),
+        CardAction::ChatAboutTask => ("Chat about this Task".into(), open),
+        CardAction::OpenMr { .. } => ("Open merge request".into(), open),
+        CardAction::Steer => ("Steer…".into(), guide),
+        CardAction::Attach => ("Attach files…".into(), guide),
+        CardAction::CheckOutput => ("Check output…".into(), guide),
+        CardAction::Offer(offer) => (offer.title.clone(), offers),
+        CardAction::Offers => ("What it offers…".into(), offers),
+        CardAction::FollowUp => ("Follow-up run".into(), offers),
+        CardAction::Resume => ("Resume run".into(), run),
+        CardAction::Hold { set: true } => ("Hold run".into(), run),
+        CardAction::Hold { set: false } => ("Release hold".into(), run),
+        CardAction::Stop => ("Stop run".into(), run),
         CardAction::Dispose { .. } => return None,
-        CardAction::Acknowledge => "Mark seen".into(),
+        CardAction::Acknowledge => ("Mark seen".into(), None),
     })
+}
+
+/// The open menu's entries in order, split where its separators are drawn: an item by its
+/// name, a label row as `# text`.
+fn menu_groups(runtime: &Runtime<App>) -> Vec<Vec<String>> {
+    let elements = runtime.elements();
+    let first = elements
+        .iter()
+        .find(|e| e.role == "menuitem")
+        .expect("an open menu");
+    let list = first.path.rsplit_once('/').expect("a menu's list").0;
+    let mut groups = vec![Vec::new()];
+    for entry in elements.iter().filter(|e| {
+        e.path
+            .rsplit_once('/')
+            .is_some_and(|(parent, _)| parent == list)
+    }) {
+        let key = entry.key.as_deref().unwrap_or_default();
+        if key.starts_with("sep") {
+            groups.push(Vec::new());
+        } else if entry.role == "menuitem" {
+            let name = entry.label.clone().unwrap_or_default();
+            groups.last_mut().unwrap().push(name);
+        } else if key.starts_with("label") {
+            let said = elements
+                .iter()
+                .filter(|e| e.path.starts_with(&format!("{}/", entry.path)))
+                .find_map(|e| e.text.clone())
+                .unwrap_or_default();
+            groups.last_mut().unwrap().push(format!("# {said}"));
+        }
+    }
+    groups
 }
 
 #[test]
@@ -3864,6 +3904,13 @@ fn every_action_a_card_offers_is_in_exactly_one_group_of_its_menu_in_every_state
     .map(|state| (state.to_string(), json!({})))
     .collect();
     states.push(("queued".into(), json!({"queued": true})));
+    let order = [
+        Some("# Open"),
+        Some("# Guide"),
+        Some("# What it offers"),
+        Some("# Run"),
+        None,
+    ];
     for (state, more) in states {
         let mut extra = json!({
             "mr": mr, "unseen": true, "agents": [live_agent("r-t1")],
@@ -3871,7 +3918,9 @@ fn every_action_a_card_offers_is_in_exactly_one_group_of_its_menu_in_every_state
                 "log": "/tmp/unit.log", "lastLines": ["ok"], "others": 0, "sentence": ""},
             "offers": [
                 {"id": "release", "title": "Release", "run": "r-t1"},
-                {"id": "merge", "title": "Merge", "run": "r-t1", "unavailable": "it is not green"}
+                {"id": "merge", "title": "Merge", "run": "r-t1", "unavailable": "it is not green"},
+                {"id": "stage", "title": "Stage", "run": "r-t1", "unavailable": "it is not green"},
+                {"id": "keep", "title": "Keep going", "run": "r-t1", "unavailable": "nothing to keep"}
             ],
         });
         for (key, value) in more.as_object().unwrap() {
@@ -3887,29 +3936,46 @@ fn every_action_a_card_offers_is_in_exactly_one_group_of_its_menu_in_every_state
         let harness = Harness::new();
         let mut runtime = runtime_of(&harness, vec![snapshot(&pc(), vec![fixture])]);
         press(&mut runtime, "card-t1-menu");
-        let said = menu_said(&runtime);
-        let groups: Vec<&[String]> = said
-            .split(|line| {
-                ["# Open", "# Guide", "# What it offers", "# Run"].contains(&line.as_str())
+        let groups = menu_groups(&runtime);
+        let headings: Vec<Option<&str>> = groups
+            .iter()
+            .map(|group| {
+                group
+                    .first()
+                    .map(String::as_str)
+                    .filter(|line| order.contains(&Some(*line)))
             })
             .collect();
+        let mut at = order.iter();
+        assert!(
+            headings
+                .iter()
+                .all(|heading| at.any(|place| place == heading)),
+            "{state}: groups out of order or repeated: {groups:?}"
+        );
         for action in cards::card_actions(&card) {
-            let Some(name) = menu_name(&action) else {
+            let Some((name, heading)) = menu_place(&action) else {
                 continue;
             };
-            let holding: Vec<usize> = groups
-                .iter()
-                .enumerate()
-                .filter(|(_, group)| {
-                    group.iter().any(|line| {
-                        line == &name
-                            || line.starts_with(&format!("{name} "))
-                            || (line.starts_with("# ") && line.contains(&name))
+            let rows = |group: &Vec<String>| {
+                group
+                    .iter()
+                    .filter(|line| {
+                        **line == name
+                            || line.starts_with(&format!("{name} — "))
+                            || (line.starts_with("# ")
+                                && !order.contains(&Some(line.as_str()))
+                                && line.contains(&name))
                     })
-                })
-                .map(|(at, _)| at)
-                .collect();
-            assert_eq!(holding.len(), 1, "{state}: {name} in {said:?}");
+                    .count()
+            };
+            let total: usize = groups.iter().map(rows).sum();
+            assert_eq!(total, 1, "{state}: {name} in {groups:?}");
+            let holding = groups.iter().position(|group| rows(group) == 1).unwrap();
+            assert_eq!(
+                headings[holding], heading,
+                "{state}: {name} is in the wrong group of {groups:?}"
+            );
         }
     }
 }
@@ -3983,4 +4049,213 @@ fn details_shows_a_parked_tasks_recorded_park_and_its_runs_which_its_card_face_l
     ] {
         assert!(said.iter().any(|s| s == line), "no {line} in {said:?}");
     }
+}
+
+#[test]
+fn offers_refused_for_one_reason_a_finish_cannot_cure_say_that_reason() {
+    let harness = Harness::new();
+    let why = "needs gitlab: the token expired. Fix: renew it in Settings";
+    let mut runtime = runtime_of(
+        &harness,
+        vec![snapshot(
+            &pc(),
+            vec![task(
+                "t1",
+                "Fix the redirect",
+                "active",
+                json!({"agents": [live_agent("r-t1")], "offers": [
+                    {"id": "release", "title": "Release", "run": "r-t1", "unavailable": why},
+                    {"id": "stage", "title": "Stage", "run": "r-t1", "unavailable": why}
+                ]}),
+            )],
+        )],
+    );
+    press(&mut runtime, "card-t1-menu");
+    let said = menu_said(&runtime);
+    assert!(
+        said.contains(&format!("# Release and Stage: {why}.")),
+        "{said:?}"
+    );
+    assert!(
+        !said
+            .iter()
+            .any(|line| line.contains("open when this Run finishes")),
+        "{said:?}"
+    );
+}
+
+#[test]
+fn an_offer_refused_for_its_own_reason_keeps_its_row_beside_a_namesake_in_a_shared_line() {
+    let harness = Harness::new();
+    let mut runtime = runtime_of(
+        &harness,
+        vec![snapshot(
+            &pc(),
+            vec![task(
+                "t1",
+                "Deliver changes",
+                "done",
+                json!({"offers": [
+                    {"id": "release", "title": "Release", "run": "r-app", "unavailable": "it is not green"},
+                    {"id": "stage", "title": "Stage", "run": "r-app", "unavailable": "it is not green"},
+                    {"id": "release", "title": "Release", "run": "r-api", "unavailable": "api!7 is merged"}
+                ]}),
+            )],
+        )],
+    );
+    press(&mut runtime, "card-t1-menu");
+    let said = menu_said(&runtime);
+    assert!(
+        said.contains(&"# Release and Stage: it is not green.".to_string()),
+        "{said:?}"
+    );
+    assert!(
+        said.contains(&"Release — api!7 is merged".to_string()),
+        "{said:?}"
+    );
+}
+
+fn parked_with_history() -> Value {
+    task(
+        "t1",
+        "Waiting for CI",
+        "blocked",
+        json!({"park": {"cause": "ci-job-absent", "kind": "rechecks",
+                "history": ["rechecked before the last twenty", "resumed once"]},
+            "recovery": ["resumed once"]}),
+    )
+}
+
+fn drawer_said(runtime: &Runtime<App>) -> Vec<String> {
+    let drawer = node(runtime, "details").expect("the Details drawer");
+    within(&drawer)
+        .into_iter()
+        .filter_map(|n| n["name"].as_str().map(String::from))
+        .collect()
+}
+
+fn open_details(harness: &Harness<App>, runtime: &mut Runtime<App>) {
+    press(runtime, "card-t1-menu");
+    choose(runtime, "Details");
+    settle(harness, runtime);
+}
+
+#[test]
+fn details_lists_the_attempts_recorded_on_the_park_itself() {
+    let harness = Harness::new();
+    let mut runtime = runtime(app(
+        &harness,
+        vec![snapshot(&pc(), vec![parked_with_history()])],
+    ));
+    open_details(&harness, &mut runtime);
+    let said = drawer_said(&runtime);
+    assert!(
+        said.iter().any(|s| s == "rechecked before the last twenty"),
+        "{said:?}"
+    );
+}
+
+#[test]
+fn details_from_the_card_menu_shows_its_runs_directory_and_status() {
+    let harness = Harness::new();
+    let mut runtime = runtime(app(
+        &harness,
+        vec![snapshot(&pc(), vec![parked_with_history()])],
+    ));
+    open_details(&harness, &mut runtime);
+    harness.fake.push(
+        "runDetail",
+        Ok(json!({"asOf": null, "bytes": 100, "detail": {
+            "id": "r-t1", "dir": "/runs/r-t1", "title": "Waiting for CI", "status": "parked",
+            "revision": {"epoch": "e1", "seq": 7.0},
+            "inputs": [], "steps": [], "handoffs": [], "outputs": [],
+            "review": {"_tag": "None", "reason": "no review"},
+            "attention": {"category": "none", "reason": "", "explanation": "", "actions": []},
+            "outcome": {"gaps": [], "metrics": {"verifications": {"pass": 0, "fail": 0, "unstable": 0, "byCollie": 0},
+                "slices": {"done": 0, "total": 0}, "rework": 0, "halts": [], "obstacles": []}},
+            "finishedAt": 0, "findings": [], "verifications": [], "steering": [], "evidence": []
+        }})),
+    );
+    settle(&harness, &mut runtime);
+    let said = drawer_said(&runtime);
+    for line in ["Directory", "/runs/r-t1", "Status", "parked"] {
+        assert!(said.iter().any(|s| s == line), "no {line} in {said:?}");
+    }
+}
+
+fn task_run(run: &str, created: &str) -> Value {
+    json!({"installation": "inst-pc", "run": run, "workflow": "implement", "state": "done",
+        "created": created, "finished": null, "evidence": [], "unavailable": null})
+}
+
+#[test]
+fn details_reads_every_page_of_runs_and_numbers_the_oldest_one() {
+    let harness = Harness::new();
+    let mut runtime = runtime(app(
+        &harness,
+        vec![snapshot(&pc(), vec![parked_with_history()])],
+    ));
+    open_details(&harness, &mut runtime);
+    harness.fake.answer(
+        "taskRuns",
+        Ok(json!({"task": "t1", "older": 1, "unreadable": null,
+            "runs": [task_run("r-new", "2026-11-12T10:00:00Z")]})),
+    );
+    settle(&harness, &mut runtime);
+    assert_eq!(
+        harness.fake.asked_of("taskRuns"),
+        [
+            json!({"installation": "inst-pc", "task": "t1"}),
+            json!({"installation": "inst-pc", "task": "t1", "before": "r-new"})
+        ]
+    );
+    harness.fake.answer(
+        "taskRuns",
+        Ok(json!({"task": "t1", "older": 0, "unreadable": null,
+            "runs": [task_run("r-old", "2026-11-11T10:00:00Z")]})),
+    );
+    settle(&harness, &mut runtime);
+    for (row, number, run) in [
+        ("details-run-0", "2", "r-new"),
+        ("details-run-1", "1", "r-old"),
+    ] {
+        let shown = node(&runtime, row).unwrap_or_else(|| panic!("no {row}"));
+        let said: Vec<&str> = within(&shown)
+            .into_iter()
+            .filter_map(|n| n["name"].as_str())
+            .collect();
+        assert!(
+            said.contains(&number) && said.contains(&run),
+            "{row}: {said:?}"
+        );
+    }
+}
+
+#[test]
+fn a_closed_drawers_late_runs_never_fill_the_one_opened_after_it() {
+    let harness = Harness::new();
+    let mut runtime = runtime(app(
+        &harness,
+        vec![snapshot(&pc(), vec![parked_with_history()])],
+    ));
+    open_details(&harness, &mut runtime);
+    press(&mut runtime, "details-close");
+    open_details(&harness, &mut runtime);
+    assert_eq!(harness.fake.asked_of("taskRuns").len(), 2);
+    harness
+        .fake
+        .answer("taskRuns", Err(CallError("the host restarted".into())));
+    settle(&harness, &mut runtime);
+    harness.fake.answer(
+        "taskRuns",
+        Ok(json!({"task": "t1", "older": 0, "unreadable": null,
+            "runs": [task_run("r-fresh", "2026-11-12T10:00:00Z")]})),
+    );
+    settle(&harness, &mut runtime);
+    let said = drawer_said(&runtime);
+    assert!(said.iter().any(|s| s == "r-fresh"), "{said:?}");
+    assert!(
+        !said.iter().any(|s| s.contains("the host restarted")),
+        "{said:?}"
+    );
 }

@@ -379,9 +379,13 @@ impl MenuGroup {
     }
 }
 
+/// `notYet` in `src/engine.ts`: the one refusal the Run's finishing lifts.
+const UNTIL_FINISHED: &str =
+    "a follow-up is a child of a finished run, and this one is still going";
+
 /// Offers refused for one shared reason, said as one line in place of a row each: the line,
-/// and the titles it stands for.
-pub fn offer_notes(task: &Task) -> Vec<(String, Vec<String>)> {
+/// the reason, and the titles it stands for.
+pub fn offer_notes(task: &Task) -> Vec<(String, String, Vec<String>)> {
     let mut by_reason: Vec<(&str, Vec<String>)> = Vec::new();
     for offer in task.offers.as_deref().unwrap_or(task.offer.as_slice()) {
         let Some(why) = offer.unavailable.as_deref() else {
@@ -399,12 +403,12 @@ pub fn offer_notes(task: &Task) -> Vec<(String, Vec<String>)> {
         .map(|(why, titles)| {
             let (last, rest) = titles.split_last().expect("two or more");
             let named = format!("{} and {last}", rest.join(", "));
-            let line = if going {
+            let line = if going && why == UNTIL_FINISHED {
                 format!("{named} open when this Run finishes.")
             } else {
                 format!("{named}: {why}.")
             };
-            (line, titles)
+            (line, why.to_string(), titles)
         })
         .collect()
 }

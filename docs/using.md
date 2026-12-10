@@ -1588,10 +1588,13 @@ Run.
 known: its Reference (`machine:task-id`), Branch, Machine, what its agents fall back to,
 and its Linear issue; why it is held and by whom; its park's recorded text and recovery
 attempts; its Runs, numbered oldest first, with each one's workflow, id and how long it
-took; and the paths its Runs worked in on the Machine. The card itself no longer shows the
-park text, the recovery list, the holder or the fallback; it keeps the park's sentence and
-its retry. The record's header has a **Details** button that opens the same drawer, with the
-Run's offers, their owning Runs and any refusal, even while its details load.
+took; the paths its Runs worked in on the Machine; and its Run's own facts: Run, Machine,
+Directory, Status, who started it, when it finished, its revision, diff base and handoffs,
+its agents with the harness, model and effort each ran on, its steering, its reports, its
+check's last lines, and its offers with their owning Runs and any refusal. The card itself no
+longer shows the park text, the recovery list, the holder or the fallback; it keeps the
+park's sentence and its retry. The record's header has a **Details** button that opens the
+same drawer.
 
 Each card names its merge request as its forge does: "merge request `group/app!42`" and
 "its pipeline" on GitLab, "pull request `cego/collie#30`" and "its checks" on GitHub. The
@@ -2299,11 +2302,8 @@ line matches <search>." when the search keeps none. **Full log** reads the whole
 on request. Each Step run starts with `── <title> ──`, with its item or round after
 the title where present; recovery does not write that start again. **Merge request** (**Pull request** for one on GitHub) shows what the host's
 merge watch last read — title, state, pipeline or checks, approvals and comments — with
-Open in browser. The header's **Details** opens the Task's Details drawer: besides what the
-board's card menu's Details shows (below), it holds the files the Run was
-given, when it was given any (an image as a thumbnail, any other file by its name, type and
-size), its **Agents** — one row per agent the Run started, in launch order, with the
-harness, model and effort it ran on — its intent, its steering cards and, folded until you open it, the card's TaskView as the host sent it. There is no Facts
+Open in browser. The header's **Details** opens the Task's Details drawer, the same one the
+board's card menu opens (below), on the record's Run. There is no Facts
 tab any more: a link or a remembered tab that names `facts` opens the Task with Details open. Markdown is rendered with
 Comark: tables, Shiki-highlighted code and mermaid diagrams, with anything that could run
 and every inline style removed, because agents write it. The view's own policy lets nothing

@@ -13,6 +13,7 @@ use rune_kit::{IconButton, IconButtonVariant, Kit};
 const WIDTH: f32 = 440.0;
 
 fn close(app: &mut App) {
+    app.stop_details();
     app.board.dialog = None;
 }
 
@@ -112,7 +113,7 @@ fn runs_table(app: &App, k: &Kit) -> Option<El> {
         Some(Ok(None)) => return None,
         Some(Ok(Some(read))) if read.runs.is_empty() => return None,
         Some(Ok(Some(read))) => {
-            let count = read.runs.len();
+            let count = read.runs.len() + read.older as usize;
             read.runs
                 .iter()
                 .enumerate()
@@ -178,6 +179,7 @@ pub fn drawer(app: &App, k: &Kit, layer: &mut Vec<El>) {
         machine,
         task,
         run,
+        facts,
         ..
     }) = &app.board.dialog
     else {
@@ -192,12 +194,13 @@ pub fn drawer(app: &App, k: &Kit, layer: &mut Vec<El>) {
         .record
         .open
         .as_ref()
-        .filter(|record| run.as_ref() == Some(&record.run));
+        .filter(|record| run.as_ref() == Some(&record.run))
+        .or(facts.as_deref());
     let mut body = col().gap(20.0).w_full().padding(16.0).pt(0.0);
     body = body.children(shown.map(|t| task_facts(t, machine, k)).unwrap_or_default());
     body = body.children(runs_table(app, k));
     body = body.children(paths(app, machine, k));
-    body = body.children(record.map(|record| facts_tab(app, record, k)));
+    body = body.children(record.map(|record| facts_tab(shown, record, k)));
     let header = row()
         .w_full()
         .padding(16.0)

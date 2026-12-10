@@ -1095,8 +1095,8 @@ fn card(
     let notes = cards::offer_notes(task);
     let noted = |action: &CardAction| {
         matches!(action, CardAction::Offer(offer)
-            if offer.unavailable.is_some()
-                && notes.iter().any(|(_, titles)| titles.contains(&offer.title)))
+            if notes.iter().any(|(_, why, titles)|
+                offer.unavailable.as_ref() == Some(why) && titles.contains(&offer.title)))
     };
     let menu_actions: Vec<(CardAction, String)> = cards::card_actions(task)
         .into_iter()
@@ -1163,7 +1163,7 @@ fn card(
                 items.push(item_of(action, label));
             }
         }
-        let lines: &[(String, Vec<String>)] = if group == cards::MenuGroup::Offers {
+        let lines: &[(String, String, Vec<String>)] = if group == cards::MenuGroup::Offers {
             &notes
         } else {
             &[]
@@ -1198,7 +1198,7 @@ fn card(
         for item in items {
             menu = menu.item(item);
         }
-        for (line, _) in lines {
+        for (line, _, _) in lines {
             menu = menu.group_label(line.clone());
         }
         for item in after {

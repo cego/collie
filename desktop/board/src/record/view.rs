@@ -15,7 +15,7 @@ use crate::flow::inspector::{self, Part};
 use crate::{App, flow, icons};
 use collie_desktop_protocol::generated::{
     Agent, Category, DetailMr, EvidenceItem, Finding, GlyphState, Lane, Node, NodeRun, Review,
-    Side as FindingSide, VerificationResult,
+    Side as FindingSide, Task, VerificationResult,
 };
 use collie_desktop_terminal::view::{Link, rgb_of, terminal};
 use rune::{El, Key, KeyEvent, ScrollSpec, SurfaceFit, Transition, Tx, col, row, text};
@@ -3639,9 +3639,8 @@ fn pill(key: &str, said: &str, label: &str, tone: rune_kit::StateColors, k: &Kit
         )
 }
 
-pub(crate) fn facts_tab(app: &App, record: &Record, k: &Kit) -> El {
-    let offered: Vec<_> = app
-        .task_of_record()
+pub(crate) fn facts_tab(task: Option<&Task>, record: &Record, k: &Kit) -> El {
+    let offered: Vec<_> = task
         .into_iter()
         .flat_map(|task| {
             cards::card_actions(task)
@@ -3660,7 +3659,7 @@ pub(crate) fn facts_tab(app: &App, record: &Record, k: &Kit) -> El {
         })
         .collect();
     let offers = (!offered.is_empty()).then(|| section("facts-offers", "Offers", k, offered));
-    let card = card_facts(app, record, k);
+    let card = card_facts(task, record, k);
     let Some(detail) = record.detail() else {
         return col()
             .gap(4.0)
@@ -3753,8 +3752,7 @@ pub(crate) fn facts_tab(app: &App, record: &Record, k: &Kit) -> El {
     )
 }
 
-fn card_facts(app: &App, record: &Record, k: &Kit) -> Vec<El> {
-    let task = app.task_of_record();
+fn card_facts(task: Option<&Task>, record: &Record, k: &Kit) -> Vec<El> {
     let narratives = record
         .card
         .as_ref()

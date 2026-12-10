@@ -189,7 +189,7 @@ impl Record {
         }
     }
 
-    fn new(installation: String, run: String, machine: String, serial: u64) -> Record {
+    pub(crate) fn new(installation: String, run: String, machine: String, serial: u64) -> Record {
         Record {
             artefacts: artefacts::Collection::default(),
             installation,

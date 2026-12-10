@@ -26,8 +26,8 @@ use answers::{Answering, Sitting, answer_key, open_questions};
 use cards::CardAction;
 use clicks::{BoardState, Gesture, Landed};
 use collie_desktop_protocol::generated::{
-    CardDetailSuccess, CardDetailSuccessCheck, CredentialsSuccess, FlockItem, OffersSuccessItem,
-    Proposal, Question, TaskRunsSuccess, WorkflowsSuccessItem,
+    CardDetailSuccess, CardDetailSuccessCheck, CredentialsSuccess, FlockItem, KeptRecord,
+    OffersSuccessItem, Proposal, Question, TaskRunsSuccess, WorkflowsSuccessItem,
 };
 use questionnaire::{Does, Event, Questionnaire};
 use rune::TextEdit;
@@ -178,6 +178,10 @@ pub enum Dialog {
         task: String,
         run: Option<String>,
         runs: Option<Result<Option<TaskRunsSuccess>, String>>,
+        /// Its Run's record, read for the drawer where no open record is that Run's.
+        facts: Option<Box<crate::record::Record>>,
+        /// Which opening of the drawer this is; a reply to an earlier one is dropped.
+        read: u64,
     },
     Proposal {
         card: String,
@@ -211,6 +215,8 @@ pub struct Board {
     lookups: u64,
     /// Each read of a card's Check detail, so a late one lands only in the dialog that asked.
     check_reads: u64,
+    details_reads: u64,
+    details_stop: Option<Stop>,
     pub dialog: Option<Dialog>,
     /// The card whose actions menu is open, by key.
     pub menu: Option<String>,
@@ -689,8 +695,9 @@ impl App {
             p.machine.clone(),
             p.task.id.clone(),
         );
+        let run = Some(p.task.run.clone()).filter(|run| !run.is_empty());
         self.board.menu = None;
-        self.show_details(Some(key.to_string()), installation, machine, task, None);
+        self.show_details(Some(key.to_string()), installation, machine, task, run);
     }
 
     pub(crate) fn show_details(
@@ -701,28 +708,114 @@ impl App {
         task: String,
         run: Option<String>,
     ) {
+        self.stop_details();
+        self.board.details_reads += 1;
+        let asked = self.board.details_reads;
+        let unread = run.clone().filter(|run| {
+            self.record
+                .open
+                .as_ref()
+                .is_none_or(|open| open.run != *run)
+        });
         self.board.dialog = Some(Dialog::Details {
             card,
             installation: installation.clone(),
-            machine,
+            machine: machine.clone(),
             task: task.clone(),
             run,
             runs: None,
+            facts: unread.clone().map(|run| {
+                Box::new(crate::record::Record::new(
+                    installation.clone(),
+                    run,
+                    machine,
+                    0,
+                ))
+            }),
+            read: asked,
         });
-        let Some(core) = self.core.clone().filter(|_| !task.is_empty()) else {
+        if let (Some(core), Some(run)) = (self.core.clone(), unread) {
+            let payload = json!({"installation": installation, "runId": run});
+            self.board.details_stop = Some(core.stream(
+                "runDetail",
+                payload,
+                move |app: &mut App, heard: Result<KeptRecord, CallError>| {
+                    if let (
+                        Some(Dialog::Details {
+                            facts: Some(record),
+                            read,
+                            ..
+                        }),
+                        Ok(kept),
+                    ) = (&mut app.board.dialog, heard)
+                        && *read == asked
+                    {
+                        record.kept = Some(kept);
+                    }
+                },
+            ));
+        }
+        if !task.is_empty() {
+            self.read_details_runs(installation, task, None, asked);
+        }
+    }
+
+    /// Ends the drawer's read of its Run's record.
+    pub(crate) fn stop_details(&mut self) {
+        if let Some(stop) = self.board.details_stop.take() {
+            stop();
+        }
+    }
+
+    /// Reads the Task's Runs a page at a time, newest first, until none older is left.
+    fn read_details_runs(
+        &mut self,
+        installation: String,
+        task: String,
+        before: Option<String>,
+        asked: u64,
+    ) {
+        let Some(core) = self.core.clone() else {
             return;
         };
+        let mut payload = json!({"installation": installation, "task": task});
+        if let Some(before) = before {
+            payload["before"] = json!(before);
+        }
         core.request(
             "taskRuns",
-            json!({"installation": installation, "task": task}),
+            payload,
             move |app: &mut App, read: Result<Option<TaskRunsSuccess>, CallError>| {
-                if let Some(Dialog::Details {
-                    task: open, runs, ..
+                let Some(Dialog::Details {
+                    runs, read: open, ..
                 }) = &mut app.board.dialog
-                    && *open == task
-                    && runs.is_none()
-                {
-                    *runs = Some(read.map_err(|failed| failed.0));
+                else {
+                    return;
+                };
+                if *open != asked {
+                    return;
+                }
+                let more = match (runs.as_mut(), read) {
+                    (Some(Ok(Some(had))), Ok(Some(page))) => {
+                        let more = !page.runs.is_empty();
+                        had.runs.extend(page.runs);
+                        had.older = page.older;
+                        had.unreadable = page.unreadable.or(had.unreadable.take());
+                        more
+                    }
+                    (_, read) => {
+                        *runs = Some(read.map_err(|failed| failed.0));
+                        true
+                    }
+                };
+                let next = match runs {
+                    Some(Ok(Some(had))) if more && had.older > 0.0 => {
+                        had.runs.last().map(|last| last.run.clone())
+                    }
+                    _ => None,
+                };
+                if let Some(before) = next {
+                    app.read_details_runs(installation, task, Some(before), asked);
                 }
             },
         );

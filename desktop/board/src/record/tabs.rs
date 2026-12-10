@@ -288,7 +288,10 @@ pub struct Recovery {
 }
 
 pub fn recovery_of(park: Option<&Park>, recovery: Option<&[String]>, limit: usize) -> Recovery {
-    let history = recovery.unwrap_or_default();
+    let history = park
+        .and_then(|p| p.history.as_deref())
+        .or(recovery)
+        .unwrap_or_default();
     Recovery {
         park: park.map(park_line),
         history: history[history.len().saturating_sub(limit)..].to_vec(),
