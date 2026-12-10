@@ -219,8 +219,9 @@ the split keeps that one. Choosing an agent already drawn focuses its pane and o
 The header stays one line: harness and model in full, then the Machine slot, which shows where input goes (`Machine › workspace`),
 cut short with the whole of it as its help. A record under 760 points (the window at 1180 with
 the Flock chat open) stacks a split and puts the strip over the panes. Under 400 points (the
-720-point minimum window with the chat open) the header keeps the agent, cut short, its status
-glyph and its actions; where input goes, harness and model and the link's state take a line under it.
+720-point minimum window with the chat open) the header line keeps its actions whole and cuts the
+agent, status, harness and model and Machine short, each with its whole text as its help and
+label; where input goes and the link's state take a line under it.
 Each pane ends on its own, with its reason and Reconnect.
 While nothing has focus, the window's `on_key` (`shell::on_key`) types into the shown pane, as
 stable Desktop's pane takes the keys once Go to pane opens it; Tab still moves focus into the

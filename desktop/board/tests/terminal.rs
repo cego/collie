@@ -1145,6 +1145,44 @@ fn at_720_points_with_the_chat_open_each_pane_keeps_its_split_and_actions_in_its
 }
 
 #[test]
+fn at_720_points_with_the_chat_open_each_header_line_still_names_status_harness_model_and_machine()
+{
+    let harness = Harness::new();
+    let (mut runtime, _) = split(&harness);
+    runtime.state.nav.chat.set_open(true);
+    runtime.set_viewport((720.0, 480.0), 1.0);
+    runtime.frame(1.0);
+    runtime.frame(1.1);
+    for (pane, status, runs) in [
+        ("pane-shown", "Working", "claude · opus-5.5"),
+        ("pane-beside", "Idle", "codex · default"),
+    ] {
+        let frame = element(&runtime, pane).unwrap().rect;
+        let head = in_pane(&runtime, pane, "pane-head")
+            .expect("its header")
+            .rect;
+        for (key, said) in [
+            ("pane-status-said", status),
+            ("pane-harness", runs),
+            ("pane-machine", "vm-mk"),
+        ] {
+            let fact =
+                in_pane(&runtime, pane, key).unwrap_or_else(|| panic!("{pane} has no {key}"));
+            assert_eq!(fact.text.as_deref(), Some(said), "{pane}'s {key}");
+            let [x, y, w, h] = fact.rect;
+            assert!(
+                y >= head[1]
+                    && y + h <= head[1] + head[3]
+                    && x >= frame[0]
+                    && x + w <= frame[0] + frame[2],
+                "{pane}'s {key} at {:?} is off its header line {head:?}",
+                fact.rect
+            );
+        }
+    }
+}
+
+#[test]
 fn a_panes_run_is_read_only_while_one_of_its_panes_is_drawn() {
     let harness = Harness::new();
     let (mut runtime, _) = split(&harness);

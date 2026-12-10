@@ -3500,31 +3500,36 @@ fn pane_frame(
         text(said.clone())
             .key("pane-harness")
             .label(format!("Harness and model: {said}"))
+            .help(said)
             .font(k.ty.text_xsmall)
             .color(k.c.text_muted)
     });
     let link = pane_link(held);
-    // WARNING: a narrow record moves all but whose pane it is and its actions to a line of its own, so the actions are never cut away.
+    // WARNING: a narrow record cuts the header's facts short, never its actions, and gives where input goes and the link's state a line of their own.
     let narrow = record.width > 0.0 && record.width < NARROW_RECORD;
+    let cut = |el: El| {
+        if narrow {
+            el.truncate().shrink().min_w(0.0)
+        } else {
+            el
+        }
+    };
     let (said, state) = pane_facts(app, held, &link, k, narrow);
-    let wheres = held.and_then(|held| held.place());
-    let place = (!narrow || wheres.is_none()).then(|| {
-        wheres
-            .filter(|_| !narrow)
-            .unwrap_or_else(|| record.machine.clone())
-    });
-    let (runs, inline, state, under) = if narrow {
-        let runs = runs.map(|runs| runs.truncate().shrink().min_w(0.0));
-        let under = said.into_iter().chain(runs).chain(state).collect();
-        (None, Vec::new(), Vec::new(), under)
+    let place = held
+        .and_then(|held| held.place())
+        .filter(|_| !narrow)
+        .unwrap_or_else(|| record.machine.clone());
+    let (inline, state, under) = if narrow {
+        (
+            Vec::new(),
+            Vec::new(),
+            said.into_iter().chain(state).collect(),
+        )
     } else {
-        (runs, said, state, Vec::new())
+        (said, state, Vec::new())
     };
-    let lead = if narrow {
-        lead.truncate().shrink().min_w(0.0)
-    } else {
-        lead
-    };
+    let runs = runs.map(cut);
+    let lead = cut(lead);
     let split = record.split.is_some();
     let menu_open = record.pane_menu == Some(side);
     let id = match side {
@@ -3549,7 +3554,7 @@ fn pane_frame(
         .build(k, layer);
     let head = row()
         .key("pane-head")
-        .gap(if narrow { 4.0 } else { 10.0 })
+        .gap(if narrow { 2.0 } else { 10.0 })
         .center_y()
         .w_full()
         .h(36.0)
@@ -3562,18 +3567,20 @@ fn pane_frame(
                 .key("pane-status")
                 .role("status")
                 .label(format!("Status: {status}"))
-                .gap(6.0)
+                .gap(if narrow { 2.0 } else { 6.0 })
                 .center_y()
+                .shrink()
+                .min_w(0.0)
                 .child(crate::flow::glyph::glyph(&glyph, 12.0, k))
-                .children((!narrow).then(|| {
-                    text(status)
-                        .font(k.ty.text_xsmall)
-                        .color(k.c.text_muted)
-                        .a11y_hidden()
-                })),
+                .child(cut(text(status)
+                    .key("pane-status-said")
+                    .help(status)
+                    .font(k.ty.text_xsmall)
+                    .color(k.c.text_muted)
+                    .a11y_hidden())),
         )
         .children(runs)
-        .children(place.map(|place| {
+        .child(
             text(place.clone())
                 .key("pane-machine")
                 .label(format!("Machine: {}", record.machine))
@@ -3582,8 +3589,8 @@ fn pane_frame(
                 .color(k.c.text_muted)
                 .truncate()
                 .shrink()
-                .min_w(0.0)
-        }))
+                .min_w(0.0),
+        )
         .children(inline)
         .child(rune::spacer())
         .children(state)
