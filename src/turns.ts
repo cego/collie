@@ -1,5 +1,4 @@
 import { Context, Fiber, Tracer } from "effect";
-import * as Arr from "effect/Array";
 import * as Scheduler from "effect/Scheduler";
 
 export const TURN_MS = 8;
@@ -107,7 +106,6 @@ export const stopTurnTime = () => {
   return { bySpan, mainThreadMs: ended - turnTime.began };
 };
 
-const TURNING: Array<() => void> = [];
 const dispatchers = new Set<WeakRef<TurnDispatcher>>();
 
 const aTurnRuns = () => {
@@ -123,17 +121,31 @@ const aTurnRuns = () => {
 };
 
 class TurnDispatcher implements Scheduler.SchedulerDispatcher {
-  readonly front: Array<() => void> = [];
+  private front: Array<() => void> = [];
+  private frontHead = 0;
   private buckets: Array<[priority: number, tasks: Array<() => void>]> = [];
   private left: Array<() => void> = [];
-  private at = 0;
+  private leftHead = 0;
   private running = false;
+  private active = false;
 
   constructor(
     private readonly first: () => boolean,
     private readonly now: () => number,
   ) {
     dispatchers.add(new WeakRef(this));
+  }
+
+  get hasFront() {
+    return this.frontHead < this.front.length;
+  }
+
+  private get hasPending() {
+    return (
+      this.frontHead < this.front.length ||
+      this.leftHead < this.left.length ||
+      this.buckets.length > 0
+    );
   }
 
   scheduleTask(task: () => void, priority: number) {
@@ -155,7 +167,7 @@ class TurnDispatcher implements Scheduler.SchedulerDispatcher {
   }
 
   flush() {
-    while (this.front.length > 0 || this.left.length > 0 || this.buckets.length > 0) {
+    while (this.hasPending) {
       this.turn(Infinity);
     }
   }
@@ -172,7 +184,7 @@ class TurnDispatcher implements Scheduler.SchedulerDispatcher {
   }
 
   get turning() {
-    return this.left === TURNING;
+    return this.active;
   }
 
   private run(task: () => void) {
@@ -191,25 +203,55 @@ class TurnDispatcher implements Scheduler.SchedulerDispatcher {
   }
 
   private turn(budget: number) {
-    const tasks = [...this.left, ...Arr.flatMap(this.buckets, ([, tasks]) => tasks)];
-    // WARNING: `left` doubles as the turn's mark, so an unprofiled turn writes nothing more.
-    this.left = TURNING;
-    this.buckets = [];
-    const started = this.now();
-    const over = () => this.now() - started > budget;
-    try {
-      for (this.at = 0; ;) {
-        while (this.front.length > 0 && !over()) {
-          this.run(this.front.shift()!);
+    const buckets = this.buckets;
+    if (buckets.length > 0) {
+      this.buckets = [];
+      if (this.leftHead >= this.left.length) {
+        this.left = [];
+        this.leftHead = 0;
+      }
+      for (let b = 0; b < buckets.length; b++) {
+        const list = buckets[b]![1];
+        for (let i = 0; i < list.length; i++) {
+          this.left.push(list[i]!);
         }
-        if (this.at >= tasks.length || over()) {
+      }
+    }
+    const tasks = this.left;
+    let at = this.leftHead;
+    // WARNING: `active` marks the turn without touching profiling state on an unprofiled turn.
+    this.active = true;
+    const started = this.now();
+    try {
+      for (;;) {
+        while (this.frontHead < this.front.length && this.now() - started <= budget) {
+          const next = this.front[this.frontHead++]!;
+          if (this.frontHead === this.front.length) {
+            this.front = [];
+            this.frontHead = 0;
+          }
+          this.run(next);
+        }
+        if (at >= tasks.length || this.now() - started > budget) {
           break;
         }
-        this.run(tasks[this.at++]!);
+        const next = tasks[at++]!;
+        this.leftHead = at;
+        this.run(next);
       }
     } finally {
-      this.left = tasks.slice(this.at);
-      if (this.front.length > 0 || this.left.length > 0 || this.buckets.length > 0) {
+      this.active = false;
+      if (at >= tasks.length) {
+        this.left = [];
+        this.leftHead = 0;
+      } else {
+        this.leftHead = at;
+        if (this.leftHead > 64 && this.leftHead * 2 >= tasks.length) {
+          this.left = tasks.slice(this.leftHead);
+          this.leftHead = 0;
+        }
+      }
+      if (this.hasPending) {
         this.wake();
       }
     }
@@ -227,25 +269,30 @@ export class TurnScheduler implements Scheduler.Scheduler {
     this.dispatcher = new TurnDispatcher(first, now);
   }
   private since = 0;
+  private yieldedCount = 0;
   private readonly yielded = new WeakSet<object>();
   shouldYield(fiber: Parameters<Scheduler.Scheduler["shouldYield"]>[0]) {
-    if (this.yielded.delete(fiber) || fiber.currentOpCount === 1) {
+    const ops = fiber.currentOpCount;
+    if (ops === 1) {
+      if (this.yieldedCount > 0 && this.yielded.delete(fiber)) {
+        this.yieldedCount--;
+      }
+      this.since = this.now();
+      return false;
+    }
+    if (this.yieldedCount > 0 && this.yielded.delete(fiber)) {
+      this.yieldedCount--;
       this.since = this.now();
     }
-    if (fiber.currentOpCount === 1) {
-      return false;
-    }
-    const over = this.inner.shouldYield(fiber) || this.overTurn(fiber);
-    if (over) {
+    const over =
+      this.inner.shouldYield(fiber) ||
+      ((ops & 63) === 0 &&
+        (this.now() - this.since > TURN_MS || (this.dispatcher.hasFront && !this.first())));
+    if (over && !this.yielded.has(fiber)) {
       this.yielded.add(fiber);
+      this.yieldedCount++;
     }
     return over;
-  }
-  private overTurn(fiber: Parameters<Scheduler.Scheduler["shouldYield"]>[0]) {
-    if ((fiber.currentOpCount & 63) !== 0) {
-      return false;
-    }
-    return this.now() - this.since > TURN_MS || (this.dispatcher.front.length > 0 && !this.first());
   }
   makeDispatcher() {
     return this.dispatcher;

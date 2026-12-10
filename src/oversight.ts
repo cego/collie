@@ -18,6 +18,7 @@ import {
   alignment,
   alreadyStood,
   appendDrift,
+  appendDrifts,
   appendElection,
   askJudgement,
   checkRules,
@@ -47,16 +48,9 @@ import {
   outputsIn,
 } from "./drift";
 import type { EvidenceBlock, JudgementDeps, RuleFacts, ShownOutput } from "./drift";
-import {
-  extractRequirements,
-  followPlan,
-  PLAN_AUTHOR,
-  readGoalsOf,
-  readIntent,
-  updateIntent,
-} from "./intent";
+import { extractRequirements, followPlan, PLAN_AUTHOR, readIntent, updateIntent } from "./intent";
 import type { Intent } from "./intent";
-import { mrId, mrPath, parseMrUrl } from "./board-model";
+import { mrPath, parseMrUrl } from "./board-model";
 import type { RunReply } from "./board-model";
 import type { Ref } from "./evaluator";
 import { readReplies } from "./replies";
@@ -67,7 +61,7 @@ import { shell } from "./mr";
 import { pendingFor, proposalsOf, record as recordProposal } from "./proposals";
 import { appendLine, deliveriesOf, newestById, overrideActive, readLedger } from "./steering";
 import type { Records } from "./records";
-import { MERGE_REQUEST, RunRecords, runOfDir } from "./run-records";
+import { RunRecords, runOfDir } from "./run-records";
 import { capabilitiesOf } from "./steering-caps";
 import { externalSubmissions } from "./compactors";
 import { controlDir } from "./compaction";
@@ -86,7 +80,7 @@ export interface Watched {
   readonly mr: string | null;
   readonly asking: boolean;
   readonly held: boolean;
-  readonly family: ReadonlyArray<string>;
+  readonly family: Effect.Effect<ReadonlyArray<string>>;
   readonly dirOf: (runId: string) => string;
   readonly cwdOf: (runId: string) => Effect.Effect<string>;
   readonly herd: string | null;
@@ -317,18 +311,19 @@ const checkRuleDrift = Effect.fn("Oversight.checkRuleDrift")(function* (
   }
   const found = checkRules(intent, facts.success, yield* nowIso);
   const before = yield* readDrift(at.runDir).pipe(Effect.orElseSucceed(() => []));
-  for (const report of newReports(found, before)) {
-    yield* appendDrift(at.runDir, report).pipe(Effect.ignore({ log: "Unhandled" }));
+  const added = newReports(found, before);
+  const clearedAt = yield* nowIso;
+  const cleared = Arr.flatMap(openReports(before), (report) =>
+    Arr.some(found, (still) => still.constraint === report.constraint)
+      ? []
+      : [{ ...report, at: clearedAt, resolution: "verified" as const }],
+  );
+  // WARNING: a report gone is a fix only where the check found fewer things: an unchanged tree finds the same ones.
+  yield* appendDrifts(at.runDir, [...added, ...cleared]).pipe(Effect.ignore({ log: "Unhandled" }));
+  for (const report of added) {
     yield* said(at, driftSaid(report, where));
   }
-  // WARNING: a report gone is a fix only where the check found fewer things: an unchanged tree finds the same ones.
-  for (const report of openReports(before)) {
-    if (Arr.some(found, (still) => still.constraint === report.constraint)) {
-      continue;
-    }
-    yield* appendDrift(at.runDir, { ...report, at: yield* nowIso, resolution: "verified" }).pipe(
-      Effect.ignore({ log: "Unhandled" }),
-    );
+  for (const report of cleared) {
     yield* said(at, `drift ${report.constraint} cleared at ${where}`);
   }
 });
@@ -373,8 +368,9 @@ const judgeDrift = Effect.fn("Oversight.judgeDrift")(function* (
   }).pipe(Effect.orDie);
   yield* RunRecords.use((records) => records.put(runOfDir(at.runDir), JUDGED, judged));
   const before = yield* readDrift(at.runDir).pipe(Effect.orElseSucceed(() => []));
-  for (const report of newReports(outcome.reports, before)) {
-    yield* appendDrift(at.runDir, report).pipe(Effect.ignore({ log: "Unhandled" }));
+  const added = newReports(outcome.reports, before);
+  yield* appendDrifts(at.runDir, added).pipe(Effect.ignore({ log: "Unhandled" }));
+  for (const report of added) {
     yield* said(
       at,
       `drift at ${where}: ${report.constraint} (${report.severity}) — judged against ${report.evidence.length} piece(s) of evidence`,
@@ -490,19 +486,21 @@ const correctDrift = Effect.fn("Oversight.correctDrift")(function* (
     sent.push(report.constraint);
   }
   const escalated: Array<string> = [];
-  for (const report of open) {
+  const escalatedAt = yield* nowIso;
+  const escalatedReports = Arr.flatMap(open, (report) => {
     if (report.resolution === "escalated") {
-      continue;
+      return [];
     }
     if ((sentSoFar[report.constraint] ?? 0) < intent.authority.max_corrections_per_constraint) {
-      continue;
+      return [];
     }
     if (Arr.some(decided, (one) => one.report.constraint === report.constraint)) {
-      continue;
+      return [];
     }
-    yield* appendDrift(at.runDir, { ...report, at: yield* nowIso, resolution: "escalated" }).pipe(
-      Effect.ignore({ log: "Unhandled" }),
-    );
+    return [{ ...report, at: escalatedAt, resolution: "escalated" as const }];
+  });
+  yield* appendDrifts(at.runDir, escalatedReports).pipe(Effect.ignore({ log: "Unhandled" }));
+  for (const report of escalatedReports) {
     yield* said(at, `drift ${report.constraint} escalated: the correction bound is spent`);
     escalated.push(report.constraint);
   }
@@ -611,25 +609,14 @@ const committedWork: (cwd: string, head: string) => Effect.Effect<CrossRunDiff, 
 
 export { MERGE_REQUEST } from "./run-records";
 
-const namedIn = (goal: string | null) =>
-  Arr.flatMap(
-    Option.getOrUndefined(
-      Option.map(Option.fromNullishOr(goal), (present_) =>
-        Option.getOrNull(pipe_(present_, Str.match(/https?:\/\/\S+/g))),
-      ),
-    ) ?? [],
-    (url) => {
-      const key = mrId(pipe_(url, Str.replace(/[.,;:!?)\]'"]+$/, "")));
-      return key === null ? [] : [key];
-    },
-  );
-
 export const familyOf = Effect.fn("Oversight.familyOf")(function* (
   rows: ReadonlyArray<{ readonly run: string; readonly parent: string | null }>,
   row: { readonly run: string; readonly parent: string | null },
 ) {
   const related = new Set([row.run]);
+  const passed = new Set<string>();
   for (const one of rows) {
+    passed.add(one.run);
     if (one.parent === row.run) {
       related.add(one.run);
     }
@@ -637,29 +624,12 @@ export const familyOf = Effect.fn("Oversight.familyOf")(function* (
       related.add(one.run);
     }
   }
-  const runs = [row.run, ...Arr.map(rows, (one) => one.run)];
-  const mergeRequests = yield* RunRecords.use((records) => records.factsOf(runs, MERGE_REQUEST));
-  const recordedBy = (runId: string) => {
-    const url = mergeRequests.get(runId);
-    return url === undefined ? null : mrId(url);
-  };
-  const recorded = recordedBy(row.run);
-  const goals = yield* readGoalsOf(recorded === null ? [row.run] : runs);
-  const namedBy = (runId: string) => namedIn(goals.get(runId) ?? null);
-  const about = new Set([...(recorded === null ? [] : [recorded]), ...namedBy(row.run)]);
-  if (about.size === 0) {
-    return [...related];
-  }
-  for (const one of rows) {
-    if (related.has(one.run)) {
-      continue;
-    }
-    const theirs = recordedBy(one.run);
-    if (
-      (theirs !== null && about.has(theirs)) ||
-      (recorded !== null && namedBy(one.run).includes(recorded))
-    ) {
-      related.add(one.run);
+  const shared = yield* RunRecords.use((records) =>
+    records.familyMrsOf !== undefined ? records.familyMrsOf(row.run) : Effect.succeed([]),
+  );
+  for (const id of shared) {
+    if (passed.has(id)) {
+      related.add(id);
     }
   }
   return [...related];
@@ -843,16 +813,17 @@ export const standForElection = Effect.fn("Oversight.standForElection")(function
   leaving: boolean,
   deps: JudgementDeps | null,
 ) {
+  const family = yield* at.family;
   const key = at.herd;
   if (key === null) {
-    if (at.family.length > 1) {
+    if (family.length > 1) {
       yield* said(at, `cross-run check not stood for at ${where}: this host has no Herd`);
     }
     return;
   }
   const file = yield* electionsPath(at.stateDir, key);
   const standing = yield* readElections(file).pipe(Effect.orElseSucceed(() => []));
-  if (!shouldStand(standing, at.family.length > 1)) {
+  if (!shouldStand(standing, family.length > 1)) {
     return;
   }
   const now = yield* nowIso;
@@ -869,10 +840,10 @@ export const standForElection = Effect.fn("Oversight.standForElection")(function
       ) {
         return;
       }
-      yield* appendElection(file, { kind: "pending", since: now, runs: [...at.family] }).pipe(
+      yield* appendElection(file, { kind: "pending", since: now, runs: [...family] }).pipe(
         Effect.ignore({ log: "Unhandled" }),
       );
-      yield* said(at, `cross-run evaluation pending for ${Arr.join(at.family, ", ")}: ${why}`);
+      yield* said(at, `cross-run evaluation pending for ${Arr.join(family, ", ")}: ${why}`);
     });
   yield* withLock(
     `${file}.evaluator.lock`,
@@ -882,7 +853,7 @@ export const standForElection = Effect.fn("Oversight.standForElection")(function
     Effect.gen(function* () {
       let snapshotAt = now;
       for (let passes = 0; ; passes += 1) {
-        const targets = yield* versionVector(at, [...at.family, ...owed]);
+        const targets = yield* versionVector(at, [...family, ...owed]);
         if (
           Arr.every(targets, (target) => {
             const shown = shownOf(target);

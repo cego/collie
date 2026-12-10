@@ -76,9 +76,10 @@ export const claudeForbidsBypass = Effect.fn("Harness.claudeForbidsBypass")(func
       (name) => `${dir}/managed-settings.d/${name}`,
     ),
   ];
+  const decodeManagedSettings = Schema.decodeOption(ManagedSettingsJson);
   for (const file of files) {
     const text = yield* fs.readFileString(file).pipe(Effect.orElseSucceed(() => ""));
-    const settings = Schema.decodeOption(ManagedSettingsJson)(text);
+    const settings = decodeManagedSettings(text);
     if (
       Option.isSome(settings) &&
       settings.value.permissions?.disableBypassPermissionsMode === "disable"
