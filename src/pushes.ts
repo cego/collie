@@ -2,7 +2,7 @@ import * as Arr from "effect/Array";
 import * as Str from "effect/String";
 import { Effect, Schema } from "effect";
 import * as SqlClient from "effect/sql/SqlClient";
-import { appendRunJournal, readRunJournal, runJournal } from "./journal";
+import { appendRunJournal, lastRunJournal, readRunJournal, runJournal } from "./journal";
 import { PUSHES_JOURNAL, PUSHES_MIGRATION_ID } from "./run-records";
 import { epochMs } from "./time";
 
@@ -25,6 +25,9 @@ export const recordPush = (runDir: string, line: Push) =>
   appendRunJournal(runJournal(runDir, PUSHES), PushJson, line);
 
 export const readPushes = (runDir: string) => readRunJournal(runJournal(runDir, PUSHES), PushJson);
+
+export const lastPush = (runDir: string) =>
+  lastRunJournal(runJournal(runDir, PUSHES), PushJson, null);
 
 const NOBODY: ReadonlyMap<string, ReadonlySet<string>> = new Map();
 

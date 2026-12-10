@@ -12,7 +12,7 @@ import { newestFirst } from "./runs";
 import type { RunFacts } from "./runs";
 import { readTask } from "./task";
 import type { ReviewFinding, TaskChangesRead } from "./task-context-model";
-import { journalBegan, pushedBy, readPushes } from "./pushes";
+import { journalBegan, lastPush, pushedBy, readPushes } from "./pushes";
 import { readAhead, RunRecords, runOfDir } from "./run-records";
 import type { Push } from "./pushes";
 import { epochMs } from "./time";
@@ -169,7 +169,7 @@ const reportsOf = Effect.fn("TaskChanges.reportsOf")(function* (
   );
 });
 
-// WARNING: `pushed` is who pushed to which merge request, from collie_run_mrs; `pushes` is only each push's history.
+// WARNING: `pushed` is who pushed to which merge request, from collie_run_mrs; `pushes` is a pusher's history and only another Run's latest push.
 export interface PushLedger {
   readonly pushed: ReadonlyMap<string, ReadonlySet<string>>;
   readonly pushes: ReadonlyMap<string, ReadonlyArray<Push>>;
@@ -371,19 +371,20 @@ export const readTaskChanges = Effect.fn("TaskChanges.read")(function* (input: {
       return mrs === undefined ? [] : [[run.id, mrs] as const];
     }),
   );
-  const pushes = new Map(
-    yield* Effect.forEach(runs, (run) =>
-      Effect.map(readPushes(run.dir), (lines) => [run.id, lines] as const),
-    ).pipe(
-      Effect.provideService(
-        RunRecords,
-        readAhead(
-          records,
-          Arr.map(runs, (run) => runOfDir(run.dir)),
-        ),
-      ),
-    ),
-  );
+  const pushers = Arr.filter(runs, (run) => pushed.has(run.id));
+  const others = Arr.filter(runs, (run) => !pushed.has(run.id));
+  const aheadOf = (some: ReadonlyArray<RunFacts>) =>
+    readAhead(
+      records,
+      Arr.map(some, (run) => runOfDir(run.dir)),
+    );
+  const histories = yield* Effect.forEach(pushers, (run) =>
+    Effect.map(readPushes(run.dir), (lines) => [run.id, lines] as const),
+  ).pipe(Effect.provideService(RunRecords, aheadOf(pushers)));
+  const lasts = yield* Effect.forEach(others, (run) =>
+    Effect.map(lastPush(run.dir), (line) => [run.id, Option.toArray(line)] as const),
+  ).pipe(Effect.provideService(RunRecords, aheadOf(others)));
+  const pushes = new Map([...histories, ...lasts]);
   return {
     task: task.id,
     ...(yield* taskChangesOf(input.installation, runs, {

@@ -19,7 +19,7 @@ import { PUSHES, recordPush } from "../src/pushes";
 import { writeTask } from "../src/task";
 import { epochMs } from "../src/time";
 import { runEffect } from "./support/effect";
-import { madeRun } from "./support/records";
+import { madeRun, wholeReadsOf } from "./support/records";
 
 const API = "https://gitlab.example.com/payments/api/-/merge_requests/42";
 const LEDGER = "mr:gitlab.example.com/payments/ledger!42";
@@ -540,6 +540,38 @@ test("a Task's changes read every Run's pushes in one statement, and who pushed 
         "r-a",
         "r-b",
         "r-c",
+      ]);
+    }).pipe(Effect.provide(recordsWithSql)),
+  ));
+
+test("a Run that pushed to no merge request is read for its latest push alone, never its whole journal", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const pushers = yield* threePushers;
+      const fs = yield* FileSystem.FileSystem;
+      const dir = yield* fs.makeTempDirectoryScoped({ prefix: "collie-task-push-none-" });
+      const quiet = yield* madeRun(dir, { id: "r-d", task: TASK, workflow: "implement" });
+      yield* Effect.forEach(["1", "2"], (head) =>
+        recordPush(quiet.dir, {
+          at: "2026-12-09T11:00:00Z",
+          branch: "b-r-d",
+          head: Str.repeat(40)(head),
+          mr: null,
+          url: null,
+          opened: false,
+        }),
+      );
+      const { value, whole } = yield* wholeReadsOf(
+        PUSHES,
+        readTaskChanges({
+          installation: "inst-pc",
+          runs: Effect.succeed([...pushers, quiet]),
+          task: TASK,
+        }),
+      );
+      expect(whole).toEqual(["r-a", "r-b", "r-c"]);
+      expect(Arr.map(value?.changes[0]?.pushers ?? [], (one) => one.heads.length)).toEqual([
+        1, 1, 1,
       ]);
     }).pipe(Effect.provide(recordsWithSql)),
   ));

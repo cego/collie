@@ -6,7 +6,7 @@ import { Cause, Effect, Exit } from "effect";
 import type { Schema } from "effect";
 import type { Artefact } from "./artefact-model";
 import type { Disposition } from "./board-model";
-import { latest, readDispositions, refRuns } from "./disposition";
+import { readLatestDisposition, refRuns } from "./disposition";
 import { MAX_LIMIT } from "./run-list";
 import { readAhead, RunRecords, runOfDir } from "./run-records";
 import { newestFirst } from "./runs";
@@ -207,9 +207,9 @@ export const readTaskRuns = Effect.fn("TaskRuns.read")(function* <E, R>(input: {
   const dispositions = Effect.forEach(
     runs,
     (run) =>
-      readDispositions(run.dir).pipe(
-        Effect.orElseSucceed(() => []),
-        Effect.map((lines) => [run.id, latest(lines)] as const),
+      readLatestDisposition(run.dir).pipe(
+        Effect.orElseSucceed(() => null),
+        Effect.map((line) => [run.id, line] as const),
       ),
     { concurrency: 4 },
   ).pipe(

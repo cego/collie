@@ -33,7 +33,7 @@ import { readTaskRuns } from "../src/task-record";
 import { recordDisposition } from "../src/disposition";
 import type { TaskRunEvidence } from "../src/task-context-model";
 import { runEffect } from "./support/effect";
-import { madeRun } from "./support/records";
+import { madeRun, wholeReadsOf } from "./support/records";
 import { until } from "./support/host";
 import { Rig } from "./support/recorder";
 import { watching } from "./support/watching";
@@ -1207,6 +1207,51 @@ test("a Task's Runs read every Run's Disposition in one statement, however many 
         "abandoned",
         "abandoned",
         "abandoned",
+      ]);
+    }),
+  ));
+
+test("a Task's Runs read only each Run's latest Disposition, never its whole history", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const dir = yield* fs.makeTempDirectoryScoped({ prefix: "collie-task-runs-latest-" });
+      yield* writeTask({
+        id: "task-latest",
+        workspace: "w1",
+        label: "payments | Retry the refund import",
+        cwd: "/payments",
+        created_at: "2026-11-30T10:00:00Z",
+      });
+      const runs = yield* Effect.forEach(["r-a", "r-b"], (id, at) =>
+        madeRun(dir, { id, task: "task-latest", created: `2026-11-30T10:0${at}:00Z` }),
+      );
+      yield* Effect.forEach(runs, (run) =>
+        Effect.forEach(["abandoned", "merged"] as const, (kind, at) =>
+          recordDisposition(run.dir, {
+            at: `2026-12-09T10:0${at}:00Z`,
+            by: "mk",
+            kind,
+            ref: "none",
+            note: null,
+          }),
+        ),
+      );
+      const { value, whole } = yield* wholeReadsOf(
+        "steering/disposition.jsonl",
+        readTaskRuns({
+          installation: "inst-pc",
+          machine: "pc",
+          runs: Effect.succeed(runs),
+          known: () => Effect.succeed([]),
+          evidence: () => Effect.succeed([]),
+          task: "task-latest",
+        }),
+      );
+      expect(whole).toEqual([]);
+      expect(Arr.map(value?.record.runs ?? [], (one) => one.disposition?.kind)).toEqual([
+        "merged",
+        "merged",
       ]);
     }),
   ));

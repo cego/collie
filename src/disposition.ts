@@ -3,7 +3,7 @@ import * as Option from "effect/Option";
 import * as Str from "effect/String";
 import { Effect, Schema } from "effect";
 import { Disposition } from "./board-model";
-import { appendRunJournal, readRunJournal, runJournal } from "./journal";
+import { appendRunJournal, lastRunJournal, readRunJournal, runJournal } from "./journal";
 
 const RecordJson = Schema.fromJsonString(Disposition);
 
@@ -19,6 +19,9 @@ export const recordDisposition = Effect.fn("Disposition.record")(function* (
 export const readDispositions = Effect.fn("Disposition.read")(function* (runDir: string) {
   return yield* readRunJournal(dispositionPath(runDir), RecordJson);
 });
+
+export const readLatestDisposition = (runDir: string) =>
+  Effect.map(lastRunJournal(dispositionPath(runDir), RecordJson, null), Option.getOrNull);
 
 export const refWords = (ref: string) => Str.split(ref, /[\s;,]+/);
 
