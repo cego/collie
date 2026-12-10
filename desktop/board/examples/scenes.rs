@@ -1,4 +1,4 @@
-//! The board, an open record and the Machines page from the test Flock on a fake core, for headless snapshots that
+//! The board, an open record, the Machines page and Settings from the test Flock on a fake core, for headless snapshots that
 //! change nothing live: `cargo run -p collie-desktop-board --example scenes -- --scene record
 //! --snap record.png --theme light`.
 
@@ -151,6 +151,52 @@ fn machines_checks(app: &mut App) {
     app.pages.machines.checks.insert("p-vm".into());
 }
 
+fn settings(app: &mut App) {
+    board(app);
+    let harness = Harness::<App>::new();
+    app.core = Some(harness.core.clone());
+    harness.fake.will_answer("catalogues", Ok(json!([])));
+    harness
+        .fake
+        .will_answer("connectionReadings", Ok(json!([])));
+    harness.fake.will_answer("slackUserChannels", Ok(json!([])));
+    app.open_page(collie_desktop_board::shell::Page::Settings);
+    let edit = |value: Value| json!({ "value": value, "at": "2026-12-09T09:30:00.000Z", "from": "vm-mk", "differed": false });
+    harness.fake.push(
+        "flockSettings",
+        Ok(json!({ "settings": {
+            "trust": edit(json!("never")),
+            "quiet_ms": edit(json!(900000)),
+            "notifications.run-done": edit(json!(false)),
+        }, "synced": [] })),
+    );
+    harness.fake.push("settings", Ok(json!({})));
+    harness.fake.push(
+        "credentials",
+        Ok(json!({ "gitlab": null, "helle": false, "linear": false,
+        "host": "gitlab.example.com", "tokenPage": "https://gitlab.example.com/new" })),
+    );
+    harness.fake.push(
+        "updates",
+        Ok(json!({ "version": "1.32.0", "news": { "_tag": "UpToDate", "version": "1.32.0" } })),
+    );
+    harness.fake.push(
+        "slackUser",
+        Ok(json!({ "signedIn": null, "trouble": null })),
+    );
+    harness.settle(app);
+}
+
+fn settings_chat_closed(app: &mut App) {
+    settings(app);
+    app.nav.chat.set_open(false);
+}
+
+fn settings_notifications(app: &mut App) {
+    settings(app);
+    app.pages.settings.section = "Notifications".into();
+}
+
 type Scene = (&'static str, fn(&mut App));
 
 const SCENES: &[Scene] = &[
@@ -160,6 +206,9 @@ const SCENES: &[Scene] = &[
     ("step", step),
     ("machines", machines),
     ("machines-checks", machines_checks),
+    ("settings", settings),
+    ("settings-chat-closed", settings_chat_closed),
+    ("settings-notifications", settings_notifications),
 ];
 
 fn main() {

@@ -3,7 +3,7 @@
 use super::agents::{self, ChoiceSelect, Fallback};
 use super::connections::{self, Card as ConnectionCard};
 use super::model::{self, Row, Tone};
-use super::registry::Kind;
+use super::registry::{self, Kind};
 use super::{Settings, Which};
 use crate::App;
 use crate::shell::Page;
@@ -12,7 +12,7 @@ use rune::{Color, El, Key, LiveRegion, ScrollSpec, TextEdit, Tx, col, el, row as
 use rune_kit::{
     Badge, BadgeVariant, Button, ButtonVariant, Combobox, ComboboxOption, ComboboxState,
     ControlSize, Divider, Field, IconButton, Kit, SegmentedControl, Select, SelectAppearance,
-    Spinner, Switch, TextArea, TextInput,
+    SidebarRow, Spinner, Switch, TextArea, TextInput,
 };
 use serde_json::json;
 
@@ -63,31 +63,30 @@ impl Filter {
 struct Shown {
     group: &'static str,
     set: usize,
+    all: usize,
     subs: Vec<(&'static str, Vec<Row>, bool, usize)>,
 }
 
 fn shown(page: &Settings, filter: &Filter) -> Vec<Shown> {
     page.sections(&[])
         .into_iter()
-        .filter_map(|section| {
+        .map(|section| {
             let rows: Vec<Row> = section
                 .rows
                 .iter()
                 .filter(|r| filter.keeps(r))
                 .cloned()
                 .collect();
-            if rows.is_empty() {
-                return None;
-            }
             let mut subs: Vec<&'static str> = Vec::new();
             for r in &rows {
                 if !subs.contains(&r.sub) {
                     subs.push(r.sub);
                 }
             }
-            Some(Shown {
+            Shown {
                 group: section.group,
                 set: section.rows.iter().filter(|r| r.set).count(),
+                all: section.rows.len(),
                 subs: subs
                     .into_iter()
                     .map(|sub| {
@@ -102,7 +101,7 @@ fn shown(page: &Settings, filter: &Filter) -> Vec<Shown> {
                         )
                     })
                     .collect(),
-            })
+            }
         })
         .collect()
 }
@@ -318,7 +317,6 @@ enum Said {
     Ok,
     Warn,
     Error,
-    Info,
 }
 
 fn paint(k: &Kit, said: Said) -> Color {
@@ -327,7 +325,6 @@ fn paint(k: &Kit, said: Said) -> Color {
         Said::Ok => k.c.success.fg,
         Said::Warn => k.c.warning.fg,
         Said::Error => k.c.danger.fg,
-        Said::Info => k.c.info.fg,
     }
 }
 
@@ -369,15 +366,7 @@ fn meta_of(app: &App, page: &Settings, row: &Row) -> (String, Said, bool) {
             )
         };
     }
-    match &row.edit {
-        Some(edit) if edit.starts_with("Taken from") => (edit.clone(), Said::Info, false),
-        Some(edit) => (
-            format!("{edit} · {}", row.default_said.to_lowercase()),
-            Said::Plain,
-            false,
-        ),
-        None => (row.default_said.clone(), Said::Plain, false),
-    }
+    (String::new(), Said::Plain, false)
 }
 
 fn draft_edit(page: &Settings, row: &Row) -> TextEdit {
@@ -808,16 +797,16 @@ fn setting_row(app: &App, page: &Settings, row: &Row, k: &Kit, layer: &mut Vec<E
         .gap(8.0)
         .center_y()
         .flex_wrap()
+        .children(row.set.then(|| {
+            el().size(6.0, 6.0)
+                .radius(3.0)
+                .fill(k.c.icon_accent)
+                .a11y_hidden()
+        }))
         .child(
             text(row.label.clone())
                 .font(k.ty.ui_medium)
                 .color(k.c.text_strong)
-                .a11y_hidden(),
-        )
-        .child(
-            text(row.key.clone())
-                .font(k.ty.text_xsmall)
-                .color(k.c.text_faint)
                 .a11y_hidden(),
         );
     if !row.shared {
@@ -831,13 +820,25 @@ fn setting_row(app: &App, page: &Settings, row: &Row, k: &Kit, layer: &mut Vec<E
         .gap(4.0)
         .grow(1.0)
         .shrink()
-        .min_w(0.0)
+        .min_w(200.0)
         .child(words)
         .child(muted(k, row.description.clone()).a11y_hidden());
     // Every row's control keeps one column at the right.
-    let mut head = across().gap(24.0).w_full().items_start().child(about);
+    let mut head = across()
+        .gap(24.0)
+        .flex_wrap()
+        .w_full()
+        .items_start()
+        .child(about);
     if let Some(control) = inline_control(app, page, row, k, layer) {
-        head = head.child(across().w(CONTROL).justify_end().child(control));
+        head = head.child(
+            across()
+                .w(CONTROL)
+                .shrink()
+                .min_w(0.0)
+                .justify_end()
+                .child(control),
+        );
     }
     let block = match row.key.as_str() {
         "fallbacks" => Some(fallbacks_control(app, page, row, k, layer)),
@@ -885,7 +886,7 @@ fn setting_row(app: &App, page: &Settings, row: &Row, k: &Kit, layer: &mut Vec<E
     let (said, marker, saving) = meta_of(app, page, row);
     let reset = (row.set && !page.dirty(row)).then(|| {
         let r = row.clone();
-        Button::new("Reset to default")
+        Button::new("Reset")
             .variant(ButtonVariant::GhostMuted)
             .control_size(ControlSize::Small)
             .disabled(page.choosing || page.saving.contains(&id))
@@ -894,6 +895,21 @@ fn setting_row(app: &App, page: &Settings, row: &Row, k: &Kit, layer: &mut Vec<E
             .key(format!("{id}-reset"))
             .label(format!("Reset {} to default", row.label))
     });
+    let open = page.details.contains(&id);
+    let toggled = id.clone();
+    let details = Button::new("Details")
+        .variant(ButtonVariant::GhostMuted)
+        .control_size(ControlSize::Small)
+        .expanded(open)
+        .on_press(move |app: &mut App| {
+            let details = &mut app.pages.settings.details;
+            if !details.remove(&toggled) {
+                details.insert(toggled.clone());
+            }
+        })
+        .build(k)
+        .key(format!("{id}-details"))
+        .label(format!("Details of {}", row.label));
     let meta = across()
         .key(format!("{id}-meta"))
         .gap(8.0)
@@ -901,17 +917,42 @@ fn setting_row(app: &App, page: &Settings, row: &Row, k: &Kit, layer: &mut Vec<E
         .w_full()
         .center_y()
         .live_region(LiveRegion::Polite)
+        .child(details)
+        .children(reset)
         .children(saving.then(|| Spinner::new().size(12.0).build(k)))
-        .child(
+        .children((!said.is_empty()).then(|| {
             text(said)
                 .key(format!("{id}-said"))
                 .font(k.ty.text_xsmall)
                 .color(paint(k, marker))
                 .grow(1.0)
                 .shrink()
-                .wrap(),
-        )
-        .children(reset);
+                .wrap()
+        }));
+    let fact = |key: &str, s: String, font| {
+        text(s)
+            .key(format!("{id}-{key}"))
+            .font(font)
+            .color(k.c.text_muted)
+            .selectable(true)
+            .selection_color(k.selection())
+    };
+    let fold = open.then(|| {
+        across()
+            .key(format!("{id}-fold"))
+            .gap(12.0)
+            .w_full()
+            .flex_wrap()
+            .child(fact("key", row.key.clone(), k.ty.mono))
+            .child(fact("default", row.default_said.clone(), k.ty.text_xsmall))
+            .child(fact(
+                "edit",
+                row.edit
+                    .clone()
+                    .unwrap_or_else(|| "Not set: uses the default".into()),
+                k.ty.text_xsmall,
+            ))
+    });
     col()
         .key(format!("setting-{id}"))
         .role("group")
@@ -926,6 +967,7 @@ fn setting_row(app: &App, page: &Settings, row: &Row, k: &Kit, layer: &mut Vec<E
         .children(refusal)
         .children(hint)
         .child(meta)
+        .children(fold)
 }
 
 thread_local! {
@@ -972,16 +1014,33 @@ fn section_view(app: &App, page: &Settings, shown: &Shown, k: &Kit, layer: &mut 
         .w_full()
         .child(
             across()
-                .gap(8.0)
+                .gap(10.0)
                 .center_y()
                 .child(heading(k, shown.group))
-                .children((shown.set > 0).then(|| {
-                    text(format!("{} set", shown.set))
-                        .font(k.ty.text_xsmall)
-                        .color(k.c.text_faint)
-                })),
+                .child(
+                    text(format!("{} set by you · {} in all", shown.set, shown.all))
+                        .key(format!("settings-{}-count", shown.group))
+                        .font(k.ty.text_small)
+                        .color(k.c.text_faint),
+                ),
         )
         .children(lead.map(|l| muted(k, l)));
+    if shown.subs.is_empty() {
+        return out.child(panel(
+            k,
+            format!("settings-{}-none", shown.group),
+            vec![
+                muted(
+                    k,
+                    "Nothing in this section is set. Everything uses its default.",
+                )
+                .padding(16.0),
+            ],
+        ));
+    }
+    if shown.group == "Notifications" {
+        return out.children(notification_groups(app, page, shown, k, layer));
+    }
     for (sub, rows, collapsed, all) in &shown.subs {
         if !sub.is_empty() {
             let toggle = (*sub == "Advanced" && !Filter::of(page).filtering()).then(|| {
@@ -1024,6 +1083,74 @@ fn section_view(app: &App, page: &Settings, shown: &Shown, k: &Kit, layer: &mut 
                 built,
             ));
         }
+    }
+    out
+}
+
+/// The notification switches by kind, each group with a switch that turns all of it, then
+/// where they are posted.
+fn notification_groups(
+    app: &App,
+    page: &Settings,
+    shown: &Shown,
+    k: &Kit,
+    layer: &mut Vec<El>,
+) -> Vec<El> {
+    let rows: Vec<&Row> = shown.subs.iter().flat_map(|(_, rows, _, _)| rows).collect();
+    let mut out: Vec<El> = model::NOTIFICATION_GROUPS
+        .iter()
+        .filter_map(|(id, title, kinds)| {
+            let grouped: Vec<&Row> = kinds
+                .iter()
+                .filter_map(|kind| {
+                    let key = format!("notifications.{kind}");
+                    rows.iter().find(|r| r.key == key).copied()
+                })
+                .collect();
+            if grouped.is_empty() {
+                return None;
+            }
+            let group = format!("notifications-group-{id}");
+            let on = grouped.iter().all(|r| r.effective() == "true");
+            let keys: Vec<String> = kinds
+                .iter()
+                .map(|kind| format!("notifications.{kind}"))
+                .collect();
+            let switch_id = group.clone();
+            let head = across()
+                .gap(8.0)
+                .px(16.0)
+                .py(10.0)
+                .w_full()
+                .center_y()
+                .child(heading(k, title).grow(1.0))
+                .child(
+                    Switch::new(on)
+                        .label(format!("All of {title}"))
+                        .hide_label()
+                        .disabled(page.saving.contains(&group))
+                        .on_toggle(move |app: &mut App| {
+                            super::set_all(app, &switch_id, keys.clone(), !on)
+                        })
+                        .build(k)
+                        .key(group.clone()),
+                );
+            let refusal = page.refusals.get(&group).map(|why| {
+                said_line(k, format!("{group}-error"), &Err(why.clone()))
+                    .px(16.0)
+                    .pb(10.0)
+            });
+            let mut built = vec![col().w_full().child(head).children(refusal)];
+            built.extend(grouped.iter().map(|r| setting_row(app, page, r, k, layer)));
+            Some(panel(k, format!("{group}-card"), built))
+        })
+        .collect();
+    if let Some(slack) = rows.iter().find(|r| r.key == "slack.notification_channel") {
+        out.push(panel(
+            k,
+            "notifications-post-to".into(),
+            vec![setting_row(app, page, slack, k, layer)],
+        ));
     }
     out
 }
@@ -2042,105 +2169,49 @@ fn own_view(app: &App, k: &Kit) -> El {
         .child(table)
 }
 
-fn index_view(shown: &[Shown], connections: Option<usize>, own: bool, about: bool, k: &Kit) -> El {
-    let entry = |label: String, target: String, trailing: Option<(String, Color)>| {
-        let key = format!("index-{target}");
-        across()
-            .key(key)
-            .role("link")
-            .label(label.clone())
-            .focusable(true)
-            .h(28.0)
-            .px(8.0)
-            .gap(8.0)
-            .w_full()
-            .center_y()
-            .radius(k.radius.md)
-            .hover(k.c.hover)
-            .press(k.c.pressed)
-            .on_press_tx(move |_: &mut App, tx: &mut Tx| tx.scroll_into_view(target.clone()))
-            .child(
-                text(label)
-                    .font(k.ty.ui_compact)
-                    .color(k.c.text_base)
-                    .grow(1.0)
-                    .truncate()
-                    .a11y_hidden(),
-            )
-            .children(trailing.map(|(t, c)| text(t).font(k.ty.text_xsmall).color(c).a11y_hidden()))
+/// Where the nav goes: a group of settings by its name, or one of the pages beside them.
+const CONNECTIONS: &str = "Connections";
+const OWN: &str = "Each Machine's own";
+const ABOUT: &str = "About";
+
+fn current(page: &Settings) -> &str {
+    if page.section.is_empty() {
+        registry::GROUPS[0]
+    } else {
+        &page.section
+    }
+}
+
+fn nav_view(page: &Settings, shown: &[Shown], total: usize, need_you: usize, k: &Kit) -> El {
+    let searching = !page.query.text.trim().is_empty();
+    let entry = |name: &'static str, key: &str, trailing: Option<String>, badge: Option<String>| {
+        let mut row = SidebarRow::new(name)
+            .selected(!searching && current(page) == name)
+            .on_select(move |app: &mut App, _: &mut Tx| {
+                let page = &mut app.pages.settings;
+                page.section = name.to_string();
+                page.query.clear();
+            });
+        if let Some(t) = trailing {
+            row = row.detail(t);
+        }
+        if let Some(b) = badge {
+            row = row.badge(b);
+        }
+        row.build(k).key(format!("settings-nav-{key}"))
     };
     let caption = |s: &str| {
         text(s.to_uppercase())
             .font(k.ty.text_xsmall_medium)
             .color(k.c.text_faint)
-            .px(8.0)
-            .pt(8.0)
+            .px(10.0)
+            .pt(14.0)
             .pb(4.0)
     };
-    let mut out = col()
-        .key("settings-index")
-        .role("navigation")
-        .label("Settings sections")
-        .w(196.0)
-        .gap(2.0)
-        .py(16.0)
-        .px(8.0)
-        .child(caption("Every Machine"));
-    for s in shown {
-        out = out.child(entry(
-            s.group.to_string(),
-            format!("settings-{}", s.group),
-            (s.set > 0).then(|| (format!("{} set", s.set), k.c.text_faint)),
-        ));
-    }
-    if let Some(need) = connections {
-        out = out.child(entry(
-            "Connections".into(),
-            "connections".into(),
-            (need > 0).then(|| (format!("{need} need you"), k.c.warning.fg)),
-        ));
-    }
-    if own || about {
-        out = out.child(caption("Elsewhere"));
-    }
-    if own {
-        out = out.child(entry(
-            "Each Machine's own".into(),
-            "machine-own".into(),
-            None,
-        ));
-    }
-    if about {
-        out = out.child(entry("About".into(), "about".into(), None));
-    }
-    out
-}
-
-pub fn view(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
-    RUN.set(RUN.get().wrapping_add(1));
-    let page = &app.pages.settings;
-    let filter = Filter::of(page);
-    let shown = shown(page, &filter);
-    let total: usize = page.sections(&[]).iter().map(|s| s.rows.len()).sum();
-    let shown_count: usize = shown
-        .iter()
-        .flat_map(|s| &s.subs)
-        .map(|(_, rows, _, _)| rows.len())
-        .sum();
-    let show_connections = !filter.only_set && filter.names(CONNECTION_WORDS);
-    let show_own = !filter.only_set && filter.names(OWN_WORDS);
-    let show_about = !filter.filtering() || filter.names(ABOUT_WORDS);
-    let machines = super::reached(app);
-    let pill = model::sync_pill(page.readable(), &machines);
-    let need_you = super::connection_cards(app)
-        .iter()
-        .filter(|c| c.needs_you)
-        .count();
-
     let search = TextInput::new(&page.query)
         .leading_icon(k.glyph.search)
-        .placeholder("Find a setting by name, key or what it does")
-        .label("Find a setting")
+        .placeholder(format!("Search {total} settings"))
+        .label("Search settings")
         .width(None)
         .clear_button()
         .on_edit(|app: &mut App| &mut app.pages.settings.query)
@@ -2155,15 +2226,61 @@ pub fn view(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
         })
         .build(k)
         .key("settings-only-set");
-    let counted = text(if filter.filtering() {
-        format!("{shown_count} of {total} settings shown")
-    } else {
-        format!("{total} settings")
-    })
-    .key("settings-count")
-    .live_region(LiveRegion::Polite)
-    .font(k.ty.text_small)
-    .color(k.c.text_muted);
+    let mut out = col()
+        .key("settings-nav")
+        .role("navigation")
+        .label("Settings sections")
+        .w(210.0)
+        .h_full()
+        .gap(1.0)
+        .py(16.0)
+        .px(8.0)
+        .border_sides([0.0, 1.0, 0.0, 0.0], k.c.border_weak)
+        .child(el().w_full().px(4.0).pb(10.0).child(search));
+    for s in shown {
+        out = out.child(entry(
+            s.group,
+            s.group,
+            (s.set > 0).then(|| format!("{} set", s.set)),
+            None,
+        ));
+    }
+    out.child(entry(
+        CONNECTIONS,
+        CONNECTIONS,
+        None,
+        (need_you > 0).then(|| need_you.to_string()),
+    ))
+    .child(caption("Elsewhere"))
+    .child(entry(OWN, "own", None, None))
+    .child(entry(ABOUT, ABOUT, None, None))
+    .child(el().w_full().px(10.0).pt(14.0).child(only_set))
+    .child(
+        muted(
+            k,
+            "These apply to the whole Flock. A dot marks what you have set.",
+        )
+        .px(10.0)
+        .pt(12.0),
+    )
+}
+
+pub fn view(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
+    RUN.set(RUN.get().wrapping_add(1));
+    let page = &app.pages.settings;
+    let filter = Filter::of(page);
+    let shown = shown(page, &filter);
+    let total: usize = shown.iter().map(|s| s.all).sum();
+    let query = page.query.text.trim().to_string();
+    let searching = !query.is_empty();
+    let machines = super::reached(app);
+    let pill = model::sync_pill(page.readable(), &machines);
+    let need_you = super::connection_cards(app)
+        .iter()
+        .filter(|c| c.needs_you)
+        .count();
+    let section = current(page);
+
     let pill_el = across()
         .key("sync-pill")
         .role("status")
@@ -2182,33 +2299,27 @@ pub fn view(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
                 .color(tone(k, pill.tone))
                 .a11y_hidden(),
         );
-    let top = col()
-        .gap(10.0)
-        .w_full()
-        .child(
-            across()
-                .gap(12.0)
-                .w_full()
-                .center_y()
-                .child(el().grow(1.0).shrink().child(search))
-                .child(only_set),
-        )
-        .child(
-            across()
-                .w_full()
-                .center_y()
-                .justify_between()
-                .child(counted)
-                .child(pill_el),
-        );
-
     let mut main = col()
         .key("settings-main")
-        .gap(28.0)
+        .gap(24.0)
         .w_full()
-        .max_w(820.0)
-        .padding(24.0)
-        .child(top);
+        .max_w(860.0)
+        .px(28.0)
+        .pt(16.0)
+        .pb(60.0)
+        .child(
+            col()
+                .gap(4.0)
+                .w_full()
+                .child(pill_el)
+                .children((page.readable() && pill.tone == Tone::Warn).then(|| {
+                    muted(
+                        k,
+                        "A Machine out of reach gets every edit made meanwhile when it connects, unless it made a later one itself.",
+                    )
+                    .color(k.c.warning.fg)
+                })),
+        );
     if let Some(why) = &page.trouble {
         main = main.child(notice(
             k,
@@ -2217,94 +2328,102 @@ pub fn view(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
             why,
         ));
     }
-    if shown_count == 0 && !show_connections && !show_about && !show_own {
-        main = main.child(
-            col()
-                .key("settings-none")
-                .gap(8.0)
-                .child(
-                    text(format!("No setting matches “{}”.", page.query.text.trim()))
-                        .font(k.ty.ui_medium)
-                        .color(k.c.text_strong),
-                )
-                .child(
-                    Button::new("Show every setting")
-                        .variant(ButtonVariant::Outline)
-                        .on_press(|app: &mut App| {
-                            let page = &mut app.pages.settings;
-                            page.query.clear();
-                            page.only_set = false;
-                        })
-                        .build(k)
-                        .key("settings-show-all"),
-                ),
-        );
-    }
-    if !shown.is_empty() || show_connections {
-        let mut band = col()
-            .key("band-flock")
-            .role("group")
-            .label("Every Machine")
-            .gap(28.0)
-            .w_full()
-            .child(
-                col()
-                    .gap(6.0)
-                    .w_full()
-                    .child(
-                        text("Every Machine")
-                            .font(k.ty.body_medium)
-                            .color(k.c.text_strong),
-                    )
-                    .child(muted(
-                        k,
-                        "The Flock's settings. Desktop gives each edit to every Machine through its host; an edit in any Machine's TUI counts the same. Each key is its latest edit, wherever it was made.",
-                    ))
-                    .children((page.readable() && pill.tone == Tone::Warn).then(|| {
-                        muted(
-                            k,
-                            "A Machine out of reach gets every edit made meanwhile when it connects, unless it made a later one itself.",
+    if searching {
+        let hits: Vec<&Row> = shown
+            .iter()
+            .flat_map(|s| &s.subs)
+            .flat_map(|(_, rows, _, _)| rows)
+            .collect();
+        let show_connections = !filter.only_set && filter.names(CONNECTION_WORDS);
+        let show_own = !filter.only_set && filter.names(OWN_WORDS);
+        let show_about = !filter.only_set && filter.names(ABOUT_WORDS);
+        if hits.is_empty() && !show_connections && !show_own && !show_about {
+            return page_frame(
+                app,
+                nav_view(page, &shown, total, need_you, k),
+                main.child(
+                    col()
+                        .key("settings-none")
+                        .gap(8.0)
+                        .padding(16.0)
+                        .child(
+                            text("No setting matches")
+                                .key("settings-count")
+                                .live_region(LiveRegion::Polite)
+                                .font(k.ty.ui_medium)
+                                .color(k.c.text_strong),
                         )
-                        .color(k.c.warning.fg)
-                    })),
+                        .child(muted(
+                            k,
+                            format!("Nothing matches “{query}”. Try the name of what you want to change."),
+                        ))
+                        .child(
+                            Button::new("Clear the search")
+                                .variant(ButtonVariant::Outline)
+                                .on_press(|app: &mut App| {
+                                    let page = &mut app.pages.settings;
+                                    page.query.clear();
+                                    page.only_set = false;
+                                })
+                                .build(k)
+                                .key("settings-clear"),
+                        ),
+                ),
             );
-        for s in &shown {
-            band = band.child(section_view(app, page, s, k, layer));
+        }
+        main = main.child(
+            text(format!(
+                "{} setting{} “{query}”",
+                hits.len(),
+                if hits.len() == 1 {
+                    " matches"
+                } else {
+                    "s match"
+                }
+            ))
+            .key("settings-count")
+            .live_region(LiveRegion::Polite)
+            .font(k.ty.ui_medium)
+            .color(k.c.text_strong),
+        );
+        if !hits.is_empty() {
+            let built: Vec<El> = hits
+                .iter()
+                .map(|r| setting_row(app, page, r, k, layer))
+                .collect();
+            main = main.child(panel(k, "settings-hits".into(), built));
         }
         if show_connections {
-            band = band.child(connections_view(app, page, k, layer));
+            main = main.child(connections_view(app, page, k, layer));
         }
-        main = main.child(band);
+        if show_own {
+            main = main.child(own_view(app, k));
+        }
+        if show_about {
+            main = main.child(about_view(app, k));
+        }
+    } else {
+        main = main.child(match section {
+            CONNECTIONS => connections_view(app, page, k, layer),
+            OWN => own_view(app, k),
+            ABOUT => about_view(app, k),
+            group => match shown.iter().find(|s| s.group == group) {
+                Some(s) => section_view(app, page, s, k, layer),
+                None => el(),
+            },
+        });
     }
-    if show_own {
-        main = main.child(own_view(app, k));
-    }
-    if show_about {
-        main = main.child(about_view(app, k));
-    }
+    page_frame(app, nav_view(page, &shown, total, need_you, k), main)
+}
 
-    let index = index_view(
-        &shown,
-        show_connections.then_some(need_you),
-        show_own,
-        show_about,
-        k,
-    );
-    // Under this width the index would squeeze every setting's words; the search finds them.
-    let narrow = page.width > 0.0 && page.width < 820.0;
+fn page_frame(app: &App, nav: El, main: El) -> El {
     across()
         .key("settings-page")
         .grow(1.0)
         .min_h(0.0)
         .w_full()
         .items_start()
-        .on_layout(|app: &mut App, [_, _, w, _]: [f32; 4]| {
-            let page = &mut app.pages.settings;
-            if (page.width - w).abs() > 1.0 {
-                page.width = w;
-            }
-        })
-        .children((!narrow).then_some(index))
+        .child(nav)
         .child(
             el().key(format!(
                 "settings-onboardings-{}",

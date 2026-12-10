@@ -243,6 +243,8 @@ fn a_download_is_said_in_the_toolbar_and_a_failed_check_only_in_settings() {
     runtime.state.open_page(Page::Settings);
     settle(&harness, &mut runtime);
     runtime.frame_at(300.0);
+    let mut at = 400.0;
+    tap(&mut runtime, "settings-nav-About", &mut at);
     assert!(said(&runtime, "Could not check for updates: offline"));
 }
 

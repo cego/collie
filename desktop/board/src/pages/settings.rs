@@ -83,6 +83,10 @@ pub struct Settings {
     asked_slack: u64,
 
     pub query: TextEdit,
+    /// The section the nav shows, empty for the first.
+    pub section: String,
+    /// The rows whose Details are open, by id.
+    pub details: BTreeSet<String>,
     pub only_set: bool,
     pub advanced_open: bool,
     /// What is typed into a row, by its id, until it is set.
@@ -122,8 +126,6 @@ pub struct Settings {
     streams: Vec<Stop>,
     /// The Machines page's count of onboardings moved on, as Connections were last read for it.
     pub onboardings_read: u64,
-    /// The page's width as last laid out; a narrow page leaves its index out.
-    pub width: f32,
 }
 
 impl Settings {
@@ -533,6 +535,38 @@ impl Settings {
             }
         }
     }
+}
+
+/// Turns every setting in `keys` on or off as one change, said on the row `id`.
+pub fn set_all(app: &mut App, id: &str, keys: Vec<String>, on: bool) {
+    let Some(core) = app.core.clone() else {
+        return;
+    };
+    let readable = app.pages.settings.readable();
+    let machines = reached(app);
+    let page = &mut app.pages.settings;
+    page.forget(id);
+    if let Err(refused) = model::flock_reach(readable, &machines) {
+        page.refusals.insert(id.into(), refused);
+        return;
+    }
+    let changes: Vec<Value> = keys
+        .iter()
+        .map(|key| json!({ "key": key, "value": on.to_string() }))
+        .collect();
+    let saves = keys
+        .iter()
+        .map(|key| format!("flock-{}", key.replace('.', "-")))
+        .collect();
+    let ask = page.sent(id, keys, saves, false);
+    let id = id.to_string();
+    core.request(
+        "setFlockSettings",
+        json!({ "changes": changes }),
+        move |app: &mut App, said: Result<String, CallError>| {
+            app.pages.settings.answered(&id, ask, said.map(|_| ()))
+        },
+    );
 }
 
 /// Chooses the harness, model or effort every step runs on, saved with whatever it changes.

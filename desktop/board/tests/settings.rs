@@ -803,6 +803,13 @@ fn opened() -> (Harness<App>, Runtime<App>) {
     (harness, runtime)
 }
 
+/// Settings opened on the section the nav names `section`.
+fn opened_on(section: &str) -> (Harness<App>, Runtime<App>) {
+    let (harness, mut runtime) = opened();
+    tap(&mut runtime, &format!("settings-nav-{section}"), 800.0);
+    (harness, runtime)
+}
+
 fn settle(harness: &Harness<App>, runtime: &mut Runtime<App>, at: f64) {
     harness.settle(&mut runtime.state);
     runtime.invalidate();
@@ -838,7 +845,7 @@ fn element(runtime: &Runtime<App>, key: &str) -> Option<rune::ElementInfo> {
     runtime
         .elements()
         .into_iter()
-        .find(|e| e.key.as_deref() == Some(key))
+        .find(|e| e.key.as_deref() == Some(key) && !e.exiting)
 }
 
 fn said(runtime: &Runtime<App>, key: &str) -> Option<String> {
@@ -847,7 +854,7 @@ fn said(runtime: &Runtime<App>, key: &str) -> Option<String> {
 
 #[test]
 fn opening_settings_asks_the_core_for_everything_it_shows_and_draws_it() {
-    let (harness, runtime) = opened();
+    let (harness, mut runtime) = opened();
     for tag in [
         "flockSettings",
         "settings",
@@ -866,13 +873,15 @@ fn opening_settings_asks_the_core_for_everything_it_shows_and_draws_it() {
         Some("In sync with all 2 Machines")
     );
     assert_eq!(
+        said(&runtime, "settings-Agents-count").as_deref(),
+        Some("2 set by you · 18 in all")
+    );
+    tap(&mut runtime, "settings-nav-About", 800.0);
+    assert_eq!(
         said(&runtime, "update-state").as_deref(),
         Some("Collie 1.2.0 is up to date")
     );
-    assert_eq!(
-        said(&runtime, "settings-count").as_deref(),
-        Some("45 settings")
-    );
+    tap(&mut runtime, "settings-nav-Connections", 1000.0);
     assert!(element(&runtime, "connection-gitlab").is_some());
 }
 
@@ -915,14 +924,11 @@ fn a_duration_typed_in_minutes_is_set_on_enter_shows_its_progress_and_says_the_c
 
 #[test]
 fn a_set_value_says_how_far_it_reached_and_esc_puts_an_edit_back() {
-    let (harness, mut runtime) = opened();
+    let (harness, mut runtime) = opened_on("Runs");
     tap(&mut runtime, "flock-max_iterations", 1000.0);
     type_text(&mut runtime, "7", 1100.0);
     press(&mut runtime, Key::Escape, 1200.0);
-    assert_eq!(
-        said(&runtime, "flock-max_iterations-said").as_deref(),
-        Some("Default: 5")
-    );
+    assert_eq!(said(&runtime, "flock-max_iterations-said"), None);
     type_text(&mut runtime, "7", 1300.0);
     tap(&mut runtime, "flock-max_iterations-set", 1400.0);
     assert_eq!(
@@ -941,7 +947,7 @@ fn a_set_value_says_how_far_it_reached_and_esc_puts_an_edit_back() {
 
 #[test]
 fn an_edit_made_while_the_flocks_settings_cannot_be_read_is_refused_without_asking() {
-    let (harness, mut runtime) = opened();
+    let (harness, mut runtime) = opened_on("Chat");
     harness.fake.push(
         "flockSettings",
         Err(CallError("the file is unreadable".into())),
@@ -962,9 +968,11 @@ fn an_edit_made_while_the_flocks_settings_cannot_be_read_is_refused_without_aski
 
 #[test]
 fn a_switch_a_segment_and_reset_set_the_flocks_value_and_record_timing_is_saved_here() {
-    let (harness, mut runtime) = opened();
+    let (harness, mut runtime) = opened_on("Chat");
     tap(&mut runtime, "flock-proactive", 1000.0);
+    tap(&mut runtime, "settings-nav-Agents", 1200.0);
     tap(&mut runtime, "flock-trust-reset", 1400.0);
+    tap(&mut runtime, "settings-nav-Board", 1600.0);
     let (x, y) = runtime.find("desktop-record_timing").unwrap();
     let [left, _, width, _] = element(&runtime, "desktop-record_timing").unwrap().rect;
     let _ = x;
@@ -1017,7 +1025,7 @@ fn an_agent_choice_is_saved_as_one_change_with_what_it_drops() {
 
 #[test]
 fn a_token_is_typed_masked_until_revealed_and_saved_for_every_machine() {
-    let (harness, mut runtime) = opened();
+    let (harness, mut runtime) = opened_on("Connections");
     tap(&mut runtime, "details-gitlab", 1000.0);
     let field = element(&runtime, "gitlab-token").expect("the GitLab token field");
     let input = runtime
@@ -1052,7 +1060,7 @@ fn a_token_is_typed_masked_until_revealed_and_saved_for_every_machine() {
 
 #[test]
 fn helles_token_is_saved_only_once_helle_says_whose_it_is() {
-    let (harness, mut runtime) = opened();
+    let (harness, mut runtime) = opened_on("Connections");
     tap(&mut runtime, "details-helle", 1000.0);
     tap(&mut runtime, "helle-token", 1200.0);
     type_text(&mut runtime, "hl-1", 1300.0);
@@ -1079,7 +1087,7 @@ fn helles_token_is_saved_only_once_helle_says_whose_it_is() {
 
 #[test]
 fn a_linear_key_is_saved_only_once_linear_says_whose_it_is() {
-    let (harness, mut runtime) = opened();
+    let (harness, mut runtime) = opened_on("Connections");
     tap(&mut runtime, "details-linear", 1000.0);
     assert_eq!(
         said(&runtime, "linear-kept").as_deref(),
@@ -1113,7 +1121,7 @@ fn a_linear_key_is_saved_only_once_linear_says_whose_it_is() {
 
 #[test]
 fn helles_copy_button_writes_the_command_to_the_clipboard() {
-    let (harness, mut runtime) = opened();
+    let (harness, mut runtime) = opened_on("Connections");
     let clipboard = rune::clipboard::memory();
     clipboard.set_text("what was copied before");
     runtime.use_clipboard(&clipboard);
@@ -1130,7 +1138,7 @@ fn helles_copy_button_writes_the_command_to_the_clipboard() {
 
 #[test]
 fn gitlab_paste_reads_the_clipboard_and_uses_the_typed_tokens_save() {
-    let (harness, mut runtime) = opened();
+    let (harness, mut runtime) = opened_on("Connections");
     let clipboard = rune::clipboard::memory();
     clipboard.set_text(" \t glpat-from-clipboard \n");
     runtime.use_clipboard(&clipboard);
@@ -1167,7 +1175,7 @@ fn gitlab_paste_reads_the_clipboard_and_uses_the_typed_tokens_save() {
 
 #[test]
 fn a_connections_primary_action_reuses_a_login_and_says_what_came_of_it() {
-    let (harness, mut runtime) = opened();
+    let (harness, mut runtime) = opened_on("Connections");
     harness.fake.will_answer(
         "connectionReadings",
         Ok(json!([
@@ -1194,7 +1202,7 @@ fn a_connections_primary_action_reuses_a_login_and_says_what_came_of_it() {
 
 #[test]
 fn restart_desktop_is_offered_once_an_update_is_ready() {
-    let (harness, mut runtime) = opened();
+    let (harness, mut runtime) = opened_on("About");
     assert!(element(&runtime, "restart-desktop").is_none());
     harness.fake.push(
         "updates",
@@ -1212,7 +1220,7 @@ fn the_search_keeps_the_rows_it_names_and_says_how_many() {
     type_text(&mut runtime, "quiet", 1100.0);
     assert_eq!(
         said(&runtime, "settings-count").as_deref(),
-        Some("2 of 45 settings shown")
+        Some("2 settings match “quiet”")
     );
     assert!(element(&runtime, "setting-flock-quiet_ms").is_some());
     assert!(element(&runtime, "setting-flock-trust").is_none());
@@ -1220,7 +1228,7 @@ fn the_search_keeps_the_rows_it_names_and_says_how_many() {
     tap(&mut runtime, "settings-only-set", 1300.0);
     assert_eq!(
         said(&runtime, "settings-count").as_deref(),
-        Some("1 of 45 settings shown")
+        Some("1 setting matches “quiet”")
     );
 }
 
@@ -1239,7 +1247,7 @@ fn texts_in(runtime: &Runtime<App>, key: &str) -> Vec<String> {
 
 #[test]
 fn each_machines_own_settings_are_a_row_a_machine_with_what_it_read() {
-    let (harness, mut runtime) = opened();
+    let (harness, mut runtime) = opened_on("own");
     let read: collie_desktop_protocol::generated::FlockItem = serde_json::from_value(json!({
         "_tag": "OwnRead", "machine": { "profile": "vm", "name": "vm" },
         "reading": { "values": { "projectsRoot": "/work", "chatHarness": "pi",
@@ -1273,7 +1281,7 @@ fn each_machines_own_settings_are_a_row_a_machine_with_what_it_read() {
 
 #[test]
 fn help_me_write_it_opens_the_standing_direction_dialog_and_reads_the_sessions() {
-    let (harness, mut runtime) = opened();
+    let (harness, mut runtime) = opened_on("Chat");
     assert!(!runtime.state.standing.open);
     tap(&mut runtime, "standing-setup-help", 900.0);
     assert!(runtime.state.standing.open, "the dialog is open");
@@ -1342,7 +1350,7 @@ fn a_select_opens_its_list_at_its_field_not_the_windows_corner() {
 
 #[test]
 fn a_setting_the_flock_has_kept_says_how_far_it_reached_while_the_core_gives_it_out() {
-    let (harness, mut runtime) = opened();
+    let (harness, mut runtime) = opened_on("Runs");
     tap(&mut runtime, "flock-max_iterations", 1000.0);
     type_text(&mut runtime, "7", 1100.0);
     press(&mut runtime, Key::Enter, 1200.0);
@@ -1437,5 +1445,77 @@ fn the_harness_select_lists_a_harness_no_machine_reports_and_choosing_it_does_no
     assert!(
         harness.fake.asked_of("setFlockSettings").is_empty(),
         "a harness no Machine has is not chosen"
+    );
+}
+
+/// The keys of every setting row drawn, in order.
+fn rows_drawn(runtime: &Runtime<App>) -> Vec<String> {
+    runtime
+        .elements()
+        .into_iter()
+        .filter(|e| !e.exiting)
+        .filter_map(|e| e.key)
+        .filter(|k| k.starts_with("setting-"))
+        .collect()
+}
+
+#[test]
+fn the_search_finds_a_setting_in_any_section_by_what_it_does() {
+    let (_harness, mut runtime) = opened();
+    tap(&mut runtime, "settings-search", 1000.0);
+    type_text(&mut runtime, "posted as you", 1100.0);
+    assert_eq!(
+        said(&runtime, "settings-count").as_deref(),
+        Some("1 setting matches “posted as you”")
+    );
+    assert_eq!(
+        rows_drawn(&runtime),
+        ["setting-flock-slack-notification_channel"]
+    );
+}
+
+#[test]
+fn a_rows_key_default_and_last_edit_wait_behind_details_and_only_a_set_row_offers_reset() {
+    let (_harness, mut runtime) = opened();
+    assert_eq!(said(&runtime, "flock-quiet_ms-key"), None);
+    assert_eq!(said(&runtime, "flock-quiet_ms-default"), None);
+    assert_eq!(said(&runtime, "flock-quiet_ms-edit"), None);
+    assert!(element(&runtime, "flock-quiet_ms-reset").is_some());
+    assert!(element(&runtime, "flock-compact_at_tokens-reset").is_none());
+
+    tap(&mut runtime, "flock-quiet_ms-details", 1000.0);
+    assert_eq!(
+        said(&runtime, "flock-quiet_ms-key").as_deref(),
+        Some("quiet_ms")
+    );
+    assert_eq!(
+        said(&runtime, "flock-quiet_ms-default").as_deref(),
+        Some("Default: 10 minutes")
+    );
+    assert!(
+        said(&runtime, "flock-quiet_ms-edit")
+            .is_some_and(|edit| edit.starts_with("Last edit: vm · ")),
+        "the last edit is shown"
+    );
+
+    tap(&mut runtime, "flock-compact_at_tokens-details", 1400.0);
+    assert_eq!(
+        said(&runtime, "flock-compact_at_tokens-edit").as_deref(),
+        Some("Not set: uses the default")
+    );
+}
+
+#[test]
+fn a_notification_groups_switch_turns_every_kind_in_it() {
+    let (harness, mut runtime) = opened();
+    tap(&mut runtime, "settings-nav-Notifications", 1000.0);
+    tap(&mut runtime, "notifications-group-needs-you", 1400.0);
+    assert_eq!(
+        harness.fake.asked_of("setFlockSettings"),
+        [json!({ "changes": [
+            { "key": "notifications.needs-you", "value": "false" },
+            { "key": "notifications.proposal-pending", "value": "false" },
+            { "key": "notifications.drift-unresolved", "value": "false" },
+        ] })]
     );
 }

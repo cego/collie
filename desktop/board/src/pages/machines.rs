@@ -17,6 +17,8 @@ use collie_desktop_protocol::generated::{
 };
 use rune::{El, TextEdit, col, el, text};
 use rune_kit::{Button, ButtonVariant, Collapsible, ControlSize, Dialog, Field, Kit, TextInput};
+
+type Press = Box<dyn Fn(&mut App)>;
 use serde_json::json;
 use std::collections::HashSet;
 
@@ -923,7 +925,7 @@ pub fn view(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
                 .key("add-machine"),
         );
     if let Some(fix) = fix {
-        let (label, press): (String, Box<dyn Fn(&mut App)>) = match fix {
+        let (label, press): (String, Press) = match fix {
             Fix::Update => (
                 "Check for updates".into(),
                 Box::new(|app: &mut App| app.check_for_updates()),
