@@ -272,3 +272,16 @@ export const appendRunJournal = Effect.fn("Journal.appendRun")(function* <A>(
   const text = yield* Schema.encodeEffect(json)(line).pipe(Effect.orDie);
   yield* RunRecords.use((records) => records.append(at.run, at.name, [text]));
 });
+
+export const appendRunJournalMany = Effect.fn("Journal.appendRunMany")(function* <A>(
+  at: RunJournal,
+  json: Schema.Codec<A, string, never, never>,
+  lines: ReadonlyArray<A>,
+) {
+  if (lines.length === 0) {
+    return;
+  }
+  const encode = Schema.encodeEffect(json);
+  const texts = yield* Effect.forEach(lines, (line) => encode(line).pipe(Effect.orDie));
+  yield* RunRecords.use((records) => records.append(at.run, at.name, texts));
+});

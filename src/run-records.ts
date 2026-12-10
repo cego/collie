@@ -453,8 +453,10 @@ export const readAhead: (records: RunRecordsApi, runs: ReadonlyArray<string>) =>
   };
 };
 
+const STEP_TRIM_EVERY = 10;
+
 // WARNING: step times outlive the Run, so forgetting a Run must not drop them.
-export const keepStepTimes = (run: string | null) =>
+export const keepStepTimes = (run: string | null, opts?: { readonly trim?: boolean }) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     yield* sql.unsafe(
@@ -462,7 +464,9 @@ export const keepStepTimes = (run: string | null) =>
         SELECT run, key, workflow, step, at, ms FROM samples`,
       run === null ? [] : [run],
     );
-    yield* trimStepTimes;
+    if (opts?.trim !== false) {
+      yield* trimStepTimes;
+    }
   });
 
 export const trimStepTimes = Effect.gen(function* () {
@@ -501,6 +505,16 @@ export const runRecordsLayer = Layer.effect(RunRecords)(
     const reactivity = yield* Reactivity.Reactivity;
     const told = Option.getOrUndefined(yield* Effect.serviceOption(StoreWrites));
     const held = Option.getOrUndefined(yield* Effect.serviceOption(HeldRecords));
+    let stepLeavesSinceTrim = 0;
+    // WARNING: trim bloated/seeded collie_step_times once at startup so stepSamples stays bounded even when few leaves land.
+    yield* sql<{ readonly n: number }>`SELECT count(*) AS n FROM collie_step_times`.pipe(
+      Effect.flatMap(([row]) =>
+        (row?.n ?? 0) > STEP_SAMPLES
+          ? trimStepTimes.pipe(Effect.provideService(SqlClient.SqlClient, sql))
+          : Effect.void,
+      ),
+      Effect.ignore,
+    );
     // WARNING: "" owns rows written for another Run, and no write names it.
     const keeps = (run: string) => run !== "" && (held?.keeps(run) ?? false);
     const keptLines = held?.kept<KeptJournalLines>(sql, (journal) => journalTopic(journal));
@@ -864,9 +878,13 @@ export const runRecordsLayer = Layer.effect(RunRecords)(
                 SELECT max(seq) AS seq FROM collie_run_lines WHERE run = ${run} AND journal = ${journal}
               `;
               let seq = last?.seq ?? -1;
+              let stepLeaves = 0;
               for (const raw of lines) {
                 const nextSeq = ++seq;
                 const prepared = prepareLine(journal, raw);
+                if (journal === STEPS && prepared.kind === "leave") {
+                  stepLeaves += 1;
+                }
                 // oxlint-disable-next-line collie/no-n-plus-one-query -- Executed inside append()'s sql.withTransaction.
                 yield* sql`
                   INSERT INTO collie_run_lines (run, journal, seq, kind, key, line)
@@ -1017,8 +1035,15 @@ export const runRecordsLayer = Layer.effect(RunRecords)(
               }
               yield* worked(run, journal);
               yield* touched(run);
-              if (journal === STEPS) {
-                yield* keepStepTimes(run).pipe(Effect.provideService(SqlClient.SqlClient, sql));
+              if (journal === STEPS && stepLeaves > 0) {
+                stepLeavesSinceTrim += stepLeaves;
+                const shouldTrim = stepLeavesSinceTrim >= STEP_TRIM_EVERY;
+                if (shouldTrim) {
+                  stepLeavesSinceTrim = 0;
+                }
+                yield* keepStepTimes(run, { trim: shouldTrim }).pipe(
+                  Effect.provideService(SqlClient.SqlClient, sql),
+                );
               }
             }).pipe(
               sql.withTransaction,

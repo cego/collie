@@ -6,8 +6,9 @@ const at = (history: number, over: Partial<Sample> = {}) => {
   const sample: Sample = {
     history,
     host_cpu_ms: 9000,
+    build_p99_ms: 12,
     first_board_ms: 480,
-    rows_read: 9200,
+    rows_read: 1200,
     derivations: 120,
     cards_derived: 24,
     wakeups: 0,
@@ -18,13 +19,19 @@ const at = (history: number, over: Partial<Sample> = {}) => {
 };
 
 test("a host whose costs stay flat from 1k to 10k History passes the gate", () => {
-  expect(judged(at(1000), at(10_000, { host_cpu_ms: 9600, rows_read: 9400 }))).toEqual([]);
+  expect(judged(at(1000), at(10_000, { host_cpu_ms: 9600, rows_read: 1300 }))).toEqual([]);
 });
 
 test("a cost that grows with History fails the gate on the metric it grew", () => {
-  const failures = judged(at(1000), at(10_000, { rows_read: 9200 + 10_000 * 40 }));
-  expect(failures).toHaveLength(1);
+  const failures = judged(at(1000), at(10_000, { rows_read: 1200 + 10_000 * 40 }));
   expect(failures[0]).toStartWith("rows_read grows with History");
+});
+
+test("rows_read or build_p99_ms above the absolute ceilings fails the gate", () => {
+  expect(judged(at(1000, { rows_read: 2500 }), at(10_000, { build_p99_ms: 30 }))).toEqual([
+    "rows_read exceeded ceiling at 1000: 2500 > 2000",
+    "build_p99_ms exceeded ceiling at 10000: 30 > 25",
+  ]);
 });
 
 test("more derivations of the same cards, as a slower build coalesces fewer moves, is not growth", () =>

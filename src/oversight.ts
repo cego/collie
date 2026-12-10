@@ -18,6 +18,7 @@ import {
   alignment,
   alreadyStood,
   appendDrift,
+  appendDrifts,
   appendElection,
   askJudgement,
   checkRules,
@@ -310,18 +311,19 @@ const checkRuleDrift = Effect.fn("Oversight.checkRuleDrift")(function* (
   }
   const found = checkRules(intent, facts.success, yield* nowIso);
   const before = yield* readDrift(at.runDir).pipe(Effect.orElseSucceed(() => []));
-  for (const report of newReports(found, before)) {
-    yield* appendDrift(at.runDir, report).pipe(Effect.ignore({ log: "Unhandled" }));
+  const added = newReports(found, before);
+  const clearedAt = yield* nowIso;
+  const cleared = Arr.flatMap(openReports(before), (report) =>
+    Arr.some(found, (still) => still.constraint === report.constraint)
+      ? []
+      : [{ ...report, at: clearedAt, resolution: "verified" as const }],
+  );
+  // WARNING: a report gone is a fix only where the check found fewer things: an unchanged tree finds the same ones.
+  yield* appendDrifts(at.runDir, [...added, ...cleared]).pipe(Effect.ignore({ log: "Unhandled" }));
+  for (const report of added) {
     yield* said(at, driftSaid(report, where));
   }
-  // WARNING: a report gone is a fix only where the check found fewer things: an unchanged tree finds the same ones.
-  for (const report of openReports(before)) {
-    if (Arr.some(found, (still) => still.constraint === report.constraint)) {
-      continue;
-    }
-    yield* appendDrift(at.runDir, { ...report, at: yield* nowIso, resolution: "verified" }).pipe(
-      Effect.ignore({ log: "Unhandled" }),
-    );
+  for (const report of cleared) {
     yield* said(at, `drift ${report.constraint} cleared at ${where}`);
   }
 });
@@ -366,8 +368,9 @@ const judgeDrift = Effect.fn("Oversight.judgeDrift")(function* (
   }).pipe(Effect.orDie);
   yield* RunRecords.use((records) => records.put(runOfDir(at.runDir), JUDGED, judged));
   const before = yield* readDrift(at.runDir).pipe(Effect.orElseSucceed(() => []));
-  for (const report of newReports(outcome.reports, before)) {
-    yield* appendDrift(at.runDir, report).pipe(Effect.ignore({ log: "Unhandled" }));
+  const added = newReports(outcome.reports, before);
+  yield* appendDrifts(at.runDir, added).pipe(Effect.ignore({ log: "Unhandled" }));
+  for (const report of added) {
     yield* said(
       at,
       `drift at ${where}: ${report.constraint} (${report.severity}) — judged against ${report.evidence.length} piece(s) of evidence`,
@@ -483,19 +486,21 @@ const correctDrift = Effect.fn("Oversight.correctDrift")(function* (
     sent.push(report.constraint);
   }
   const escalated: Array<string> = [];
-  for (const report of open) {
+  const escalatedAt = yield* nowIso;
+  const escalatedReports = Arr.flatMap(open, (report) => {
     if (report.resolution === "escalated") {
-      continue;
+      return [];
     }
     if ((sentSoFar[report.constraint] ?? 0) < intent.authority.max_corrections_per_constraint) {
-      continue;
+      return [];
     }
     if (Arr.some(decided, (one) => one.report.constraint === report.constraint)) {
-      continue;
+      return [];
     }
-    yield* appendDrift(at.runDir, { ...report, at: yield* nowIso, resolution: "escalated" }).pipe(
-      Effect.ignore({ log: "Unhandled" }),
-    );
+    return [{ ...report, at: escalatedAt, resolution: "escalated" as const }];
+  });
+  yield* appendDrifts(at.runDir, escalatedReports).pipe(Effect.ignore({ log: "Unhandled" }));
+  for (const report of escalatedReports) {
     yield* said(at, `drift ${report.constraint} escalated: the correction bound is spent`);
     escalated.push(report.constraint);
   }
