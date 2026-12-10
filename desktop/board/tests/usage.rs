@@ -11,7 +11,7 @@ use collie_desktop_board::pages::usage::{Level, Section, usage_accounts, usage_p
 use collie_desktop_board::shell::Page;
 use collie_desktop_protocol::generated::{Subscription, UsageSuccessItem};
 use serde_json::{Value, json};
-use support::{flock_app, runtime, said, settle};
+use support::{flock_app, runtime, said, settle, tap_label};
 
 const NOW: f64 = 1_791_446_400_000.0; // 2026-10-08T08:00:00Z
 
@@ -541,8 +541,42 @@ fn fold_open(runtime: &rune::Runtime<App>) -> Option<bool> {
         .and_then(|e| e.expanded)
 }
 
+fn with_live_agent(runtime: &mut rune::Runtime<App>) {
+    let snapshot = json!({
+        "machine": { "installation": "i-vm", "profile": "p-vm", "name": "vm" },
+        "message": { "_tag": "Snapshot", "installation": "i-vm", "build": "0.35.0",
+            "protocol": 5, "herds": [], "seq": 1, "tasks": [{
+            "id": "t1", "name": "Usage", "project": "content", "state": "active",
+            "steps": [], "sentence": "Usage is under way.", "age": "5m", "drift": null,
+            "held": null, "heldBy": null, "decision": null, "agents": [
+                { "name": "build", "role": "implementer", "status": "working", "now": null,
+                    "run": "run-1" },
+                { "name": "plan", "role": "planner", "status": "ended", "now": null,
+                    "run": "run-1" }],
+            "children": [], "mr": null, "branch": null, "disposition": null, "landed": false,
+            "ended": null, "mrState": null, "planReady": false, "offer": null, "run": "run-1",
+            "runs": ["run-1"], "at": 0.0 }] },
+    });
+    runtime.update(|app, _| app.apply(serde_json::from_value(snapshot).unwrap()));
+}
+
+fn fallbacks(on: &[(&str, &str)]) -> Value {
+    let fallbacks: Vec<Value> = on
+        .iter()
+        .map(|(on, from)| json!({ "run": "run-1", "agent": "build", "on": on, "from": from }))
+        .collect();
+    json!([{ "profile": "p-vm", "name": "vm", "problem": null, "fallbacks": fallbacks }])
+}
+
+fn read_fallbacks(harness: &Harness<App>, runtime: &mut rune::Runtime<App>, answer: Value) {
+    runtime.update(|app, _| app.read_usage());
+    harness.fake.answer("usage", Ok(json!([])));
+    harness.fake.answer("fallbacks", Ok(answer));
+    settle(harness, runtime);
+}
+
 #[test]
-fn the_fallback_fold_opens_by_itself_while_an_agent_is_on_a_fallback() {
+fn the_fallback_fold_opens_by_itself_while_an_agent_is_on_its_last_fallback() {
     let harness = Harness::<App>::new();
     let mut runtime = usage_runtime(&harness);
     let setting = |value: Value| {
@@ -554,34 +588,84 @@ fn the_fallback_fold_opens_by_itself_while_an_agent_is_on_a_fallback() {
         Ok(json!({ "settings": {
             "harness": setting(json!("claude")),
             "model": setting(json!("opus")),
-            "fallbacks": setting(json!("codex, pi")),
+            "fallbacks": setting(json!("codex")),
         } })),
     );
-    harness.fake.answer("usage", Ok(json!([])));
-    let on = |on: &str| {
-        json!([{ "profile": "p-vm", "name": "vm", "problem": null, "fallbacks": [
-            { "run": "run-1", "agent": "build", "on": on, "next": "pi/default" },
-        ] }])
-    };
-    harness.fake.answer("fallbacks", Ok(on("claude/opus high")));
-    settle(&harness, &mut runtime);
-    runtime.frame_at(100.0);
+    with_live_agent(&mut runtime);
+    read_fallbacks(&harness, &mut runtime, fallbacks(&[]));
     assert_eq!(
-        fold_open(&runtime),
-        Some(false),
-        "every agent on its own choice"
+        harness.fake.asked_of("fallbacks").last(),
+        Some(&json!({ "live": [{ "installation": "i-vm", "run": "run-1", "agents": ["build"] }] })),
+        "the core is asked about each live agent, by its Run and Machine"
     );
-    assert!(!said(&runtime, "Run agents"));
-    runtime.update(|app, _| app.read_usage());
-    harness.fake.answer("usage", Ok(json!([])));
-    harness.fake.answer("fallbacks", Ok(on("codex/default")));
-    settle(&harness, &mut runtime);
+    runtime.frame_at(100.0);
+    assert_eq!(fold_open(&runtime), Some(false), "no agent has fallen back");
+    read_fallbacks(
+        &harness,
+        &mut runtime,
+        fallbacks(&[("codex/default", "claude/opus")]),
+    );
     runtime.frame_at(200.0);
     assert_eq!(
         fold_open(&runtime),
         Some(true),
-        "build has fallen back to codex"
+        "build is on codex, the last fallback, with nothing after it"
     );
     assert!(said(&runtime, "claude/opus"));
-    assert!(said(&runtime, "build of run-1 is on codex/default"));
+    assert!(said(
+        &runtime,
+        "build of run-1 is on codex/default, fallen back from claude/opus"
+    ));
+}
+
+fn turn_fold(runtime: &mut rune::Runtime<App>, at: &mut f64) {
+    tap_label(runtime, FOLD, at);
+    *at += 100.0;
+    runtime.invalidate();
+    runtime.frame_at(*at);
+}
+
+#[test]
+fn a_fold_turned_by_hand_still_opens_when_a_fallback_starts_and_closes_when_it_ends() {
+    let harness = Harness::<App>::new();
+    let mut runtime = usage_runtime(&harness);
+    harness
+        .fake
+        .push("flockSettings", Ok(json!({ "settings": {} })));
+    with_live_agent(&mut runtime);
+    let mut at = 100.0;
+    read_fallbacks(&harness, &mut runtime, fallbacks(&[]));
+    runtime.frame_at(at);
+    turn_fold(&mut runtime, &mut at);
+    assert_eq!(
+        fold_open(&runtime),
+        Some(true),
+        "opened by hand to read the chain"
+    );
+    read_fallbacks(
+        &harness,
+        &mut runtime,
+        fallbacks(&[("codex/default", "claude/opus")]),
+    );
+    at += 100.0;
+    runtime.frame_at(at);
+    assert_eq!(fold_open(&runtime), Some(true), "a fallback started");
+    turn_fold(&mut runtime, &mut at);
+    assert_eq!(
+        fold_open(&runtime),
+        Some(false),
+        "closed by hand during the fallback"
+    );
+    read_fallbacks(&harness, &mut runtime, fallbacks(&[]));
+    at += 100.0;
+    runtime.frame_at(at);
+    assert_eq!(fold_open(&runtime), Some(false), "the fallback ended");
+    read_fallbacks(
+        &harness,
+        &mut runtime,
+        fallbacks(&[("codex/default", "claude/opus")]),
+    );
+    at += 100.0;
+    runtime.frame_at(at);
+    assert_eq!(fold_open(&runtime), Some(true), "another fallback started");
 }

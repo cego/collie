@@ -43,6 +43,7 @@ import {
   FrontDoorRpcs,
   IdentityRpc,
   HostRefused,
+  choiceSaid,
   leftSaid,
 } from "../../../src/board-model";
 import type {
@@ -51,6 +52,7 @@ import type {
   BoardSnapshot,
   ProposalRefused,
   RequestConflict,
+  RunAgent,
   RunDetail,
   RunRevision,
   StaleAct,
@@ -2210,9 +2212,43 @@ export const usageOn = ({ profile, name }: KnownMachine, door: Pick<Door, "usage
     (problem) => ({ profile, name, readings: [], problem }),
   );
 
-export const fallbacksOn = ({ profile, name }: KnownMachine, door: Pick<Door, "fallbacks">) =>
+export const fellBackOf = (
+  run: string,
+  launches: ReadonlyArray<RunAgent>,
+  live: ReadonlyArray<string>,
+) => {
+  const latest = new Map<string, RunAgent>();
+  for (const one of launches) {
+    if (live.includes(one.agent)) {
+      latest.set(one.agent, one);
+    }
+  }
+  return Arr.flatMap([...latest.values()], (one) =>
+    one.from === null
+      ? []
+      : [{ run, agent: one.agent, on: choiceSaid(one), from: choiceSaid(one.from) }],
+  );
+};
+
+export const fallbacksOn = (
+  { profile, name }: KnownMachine,
+  door: Pick<Door, "runDetail">,
+  live: ReadonlyArray<{ readonly run: string; readonly agents: ReadonlyArray<string> }>,
+) =>
   answeredOr(
-    door.fallbacks().pipe(Effect.mapError(refusal())),
+    Effect.forEach(
+      live,
+      ({ run, agents }) =>
+        door.runDetail({ runId: run, tail: false, pages: 1, refreshMr: false }).pipe(
+          Stream.runHead,
+          Effect.map((read) =>
+            Option.isSome(read) && read.value !== null && !("_tag" in read.value)
+              ? fellBackOf(run, read.value.agents ?? [], agents)
+              : [],
+          ),
+        ),
+      { concurrency: 4 },
+    ).pipe(Effect.map(Arr.flatten), Effect.mapError(refusal())),
     (fallbacks) => ({ profile, name, fallbacks, problem: null }),
     (problem) => ({ profile, name, fallbacks: [], problem }),
   );

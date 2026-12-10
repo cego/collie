@@ -148,7 +148,7 @@ fn usage(app: &mut App) {
         }})),
     );
     harness.fake.answer("fallbacks", Ok(json!([{"profile": "local", "name": "Local", "problem": null,
-        "fallbacks": [{"run": "r1", "agent": "builder", "on": "codex/gpt-6.2", "next": "claude/default"}]}])));
+        "fallbacks": [{"run": "r1", "agent": "builder", "on": "codex/gpt-6.2", "from": "claude/opus"}]}])));
     harness.settle(app);
 }
 

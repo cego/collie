@@ -3753,6 +3753,18 @@ pub enum Source {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FallbacksPayload {
+    pub live: Vec<LiveItem>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LiveItem {
+    pub installation: String,
+    pub run: String,
+    pub agents: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct FallbacksSuccessItem {
     pub profile: String,
     pub name: String,
@@ -3765,7 +3777,7 @@ pub struct Fallback {
     pub run: String,
     pub agent: String,
     pub on: String,
-    pub next: String,
+    pub from: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

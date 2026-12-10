@@ -7,11 +7,12 @@ use super::common::{heading, muted, page, related_tasks};
 use super::settings::agents::fallback_values;
 use super::settings::registry::text_of;
 use crate::App;
+use crate::board::model::Shown;
 use crate::calls::Stop;
 use crate::shell::Page;
 use collie_desktop_protocol::generated::{
-    FallbacksSuccessItem, FlockSettingsSuccess, Source, Subscription, UsageSuccessItem,
-    UsageSuccessItemReading as Reading, Window, WindowKind,
+    FallbacksPayload, FallbacksSuccessItem, FlockSettingsSuccess, LiveItem, Source, Subscription,
+    UsageSuccessItem, UsageSuccessItemReading as Reading, Window, WindowKind,
 };
 use rune::{El, col, el, row, spacer, text};
 use rune_kit::{
@@ -322,16 +323,6 @@ pub struct FallbackFold {
     pub not_read: Vec<String>,
 }
 
-/// Whether an agent's `harness/model effort` is the `harness` or `harness/model` chosen.
-fn runs_as(on: &str, choice: &str) -> bool {
-    let on = on.split(' ').next().unwrap_or(on);
-    if choice.contains('/') {
-        on == choice
-    } else {
-        on.split('/').next() == Some(choice)
-    }
-}
-
 /// What happens when an allowance runs out: the configured chain, and the agents on it now.
 pub fn fallback_fold(
     settings: Option<&FlockSettingsSuccess>,
@@ -340,25 +331,24 @@ pub fn fallback_fold(
     let value = |key: &str| text_of(settings.and_then(|s| s.settings.get(key)?.value.as_ref()));
     let (harness, model) = (value("harness"), value("model"));
     let head = match (harness.is_empty(), model.is_empty()) {
-        (true, _) => None,
-        (false, true) => Some(harness),
-        (false, false) => Some(format!("{harness}/{model}")),
+        (true, _) => "each Step's own agent".into(),
+        (false, true) => harness,
+        (false, false) => format!("{harness}/{model}"),
     };
-    let fallbacks = fallback_values(&value("fallbacks"));
-    let in_use = machines
-        .iter()
-        .flat_map(|machine| &machine.fallbacks)
-        .filter(|one| {
-            !head.as_deref().is_some_and(|head| runs_as(&one.on, head))
-                && fallbacks.iter().any(|choice| runs_as(&one.on, choice))
-        })
-        .map(|one| format!("{} of {} is on {}", one.agent, one.run, one.on))
-        .collect();
     FallbackFold {
-        chain: std::iter::once(head.unwrap_or_else(|| "each Step's own agent".into()))
-            .chain(fallbacks)
+        chain: std::iter::once(head)
+            .chain(fallback_values(&value("fallbacks")))
             .collect(),
-        in_use,
+        in_use: machines
+            .iter()
+            .flat_map(|machine| &machine.fallbacks)
+            .map(|one| {
+                format!(
+                    "{} of {} is on {}, fallen back from {}",
+                    one.agent, one.run, one.on, one.from
+                )
+            })
+            .collect(),
         not_read: machines
             .iter()
             .filter_map(|m| Some(format!("{}: {}", m.name, m.problem.as_ref()?)))
@@ -366,11 +356,38 @@ pub fn fallback_fold(
     }
 }
 
+/// Each live agent on the board, by its Machine and Run.
+fn live_agents(machines: &[Shown]) -> Vec<LiveItem> {
+    let mut live: Vec<LiveItem> = Vec::new();
+    for shown in machines {
+        let installation = &shown.machine.installation;
+        for agent in shown.cards.iter().flat_map(|task| &task.agents) {
+            if agent.status == "ended" {
+                continue;
+            }
+            match live
+                .iter_mut()
+                .find(|one| &one.installation == installation && one.run == agent.run)
+            {
+                Some(one) if one.agents.contains(&agent.name) => {}
+                Some(one) => one.agents.push(agent.name.clone()),
+                None => live.push(LiveItem {
+                    installation: installation.clone(),
+                    run: agent.run.clone(),
+                    agents: vec![agent.name.clone()],
+                }),
+            }
+        }
+    }
+    live
+}
+
 #[derive(Default)]
 pub struct Usage {
     pub machines: Vec<UsageSuccessItem>,
     pub fallbacks: Vec<FallbacksSuccessItem>,
-    /// The fallback fold was opened or closed by hand, against how it opens by itself.
+    /// The fallback fold was opened or closed by hand, against how it opens by itself, since
+    /// a fallback last started or ended.
     pub fold_turned: bool,
     settings: Option<Stop>,
     pub listed: bool,
@@ -433,10 +450,19 @@ impl App {
         if self.nav.page == Page::Usage {
             core.request(
                 "fallbacks",
-                (),
+                FallbacksPayload {
+                    live: live_agents(&self.machines),
+                },
                 |app: &mut App, read: Result<Vec<FallbacksSuccessItem>, _>| {
                     if let Ok(machines) = read {
-                        app.pages.usage.fallbacks = machines;
+                        let state = &mut app.pages.usage;
+                        let in_use = |all: &[FallbacksSuccessItem]| {
+                            all.iter().any(|machine| !machine.fallbacks.is_empty())
+                        };
+                        if in_use(&machines) != in_use(&state.fallbacks) {
+                            state.fold_turned = false;
+                        }
+                        state.fallbacks = machines;
                     }
                 },
             );

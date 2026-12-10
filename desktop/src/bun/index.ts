@@ -1488,10 +1488,17 @@ const main = Effect.gen(function* () {
       Effect.forEach(doors.values(), (door) => usageOn(door.machine, door.desktop), {
         concurrency: "unbounded",
       }),
-    fallbacks: () =>
-      Effect.forEach(doors.values(), (door) => fallbacksOn(door.machine, door.desktop), {
-        concurrency: "unbounded",
-      }),
+    fallbacks: ({ live }) =>
+      Effect.forEach(
+        doors.entries(),
+        ([installation, door]) =>
+          fallbacksOn(
+            door.machine,
+            door.record,
+            Arr.filter(live, (one) => one.installation === installation),
+          ),
+        { concurrency: "unbounded" },
+      ),
     schedules: () =>
       Effect.forEach(
         doors.entries(),

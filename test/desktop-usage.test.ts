@@ -6,7 +6,7 @@ import * as RpcClient from "effect/rpc/RpcClient";
 import * as RpcGroup from "effect/rpc/RpcGroup";
 import type * as RpcMessage from "effect/rpc/RpcMessage";
 import * as RpcServer from "effect/rpc/RpcServer";
-import { bridgeCommand, openBridge, usageOn } from "../desktop/src/bun/machine";
+import { bridgeCommand, fellBackOf, openBridge, usageOn } from "../desktop/src/bun/machine";
 import { FrontDoorRpcs } from "../src/board-model";
 import { epochMs } from "../src/time";
 import { codexUsage } from "../src/usage-model";
@@ -541,4 +541,34 @@ describe("the main process asks each Machine's host", () => {
         }),
       ),
     ));
+});
+
+describe("which agents are on a fallback", () => {
+  const launch = (agent: string, harness: string, from: string | null) => ({
+    operation: agent,
+    agent,
+    harness,
+    model: null,
+    effort: null,
+    from: from === null ? null : { harness: from, model: "opus", effort: null },
+    why: from === null ? null : "claude's session is used up",
+    at: null,
+  });
+
+  test("a live agent whose latest launch fell back is on a fallback, whether or not one is left after it", () => {
+    expect(
+      fellBackOf(
+        "run-1",
+        [
+          launch("build", "claude", null),
+          launch("build", "codex", "claude"),
+          launch("review", "codex", "claude"),
+          launch("plan", "claude", null),
+          launch("fix", "codex", "claude"),
+          launch("fix", "claude", null),
+        ],
+        ["build", "plan", "fix"],
+      ),
+    ).toEqual([{ run: "run-1", agent: "build", on: "codex/default", from: "claude/opus" }]);
+  });
 });

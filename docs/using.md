@@ -1765,8 +1765,9 @@ otherwise; a window of another kind, or with no reset, has neither. Its bar is a
 ("Logged in on mk-laptop, vm-mk · read on vm-mk · Claude's usage endpoint"), each with its
 own reading's problem beside its name, such as an expired login. An account read only with
 problems is listed with them and no meters. **What happens when an allowance runs out** folds
-the Flock's chain, its harness and model then each of `fallbacks`, and the agents of
-unfinished Runs now on one of those fallbacks; it opens by itself while one is, and
+the Flock's chain, its harness and model then each of `fallbacks`, and each live agent
+whose latest launch fell back, with what it fell back from, even on the chain's last
+fallback; it opens by itself while one is, until it is opened or closed by hand, and
 **Change in Settings** opens Settings. Under **Not read** are a reading no account can be matched to, such as Codex not
 logged in, and a Machine whose host gave no readings; one running a Collie too old to read
 usage says "can't say; upgrade this Machine". The Machines page shows no usage. Desktop
