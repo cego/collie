@@ -1247,6 +1247,10 @@ it again. Its **Projects** list each archived Project with its open Tasks and wh
 archived, **Open** to show it and **Restore**, with an **Undo**, to bring it back. The note at
 the top names the Done-days and links to the setting.
 
+The toolbar's bell lists the notifications Desktop posted since it started, newest first, with
+a dot while one is unseen; opening it clears the dot. The list is kept only in memory, so a
+restart empties it. **Choose what notifies** opens Settings at **Notifications**.
+
 ### Projects, Following and the archive
 
 The sidebar has **Board**, then the **Projects** one Machine made and **Archived**, then **Flock** (Machines,

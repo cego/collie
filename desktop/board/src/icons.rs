@@ -158,3 +158,8 @@ icon!(
     "collie-search",
     r#"<circle cx="7" cy="7" r="4.3" stroke="currentColor" stroke-width="1.2" fill="none"/><path d="M10.2 10.2L13.5 13.5" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/>"#
 );
+icon!(
+    BELL,
+    "collie-bell",
+    r#"<path d="M4 11.5V7.5C4 5.3 5.8 3.5 8 3.5C10.2 3.5 12 5.3 12 7.5V11.5L13 12.5H3Z" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round" fill="none"/><path d="M6.8 14H9.2" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/>"#
+);

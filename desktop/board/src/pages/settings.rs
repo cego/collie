@@ -82,6 +82,8 @@ pub struct Settings {
     asked_catalogues: u64,
     asked_slack: u64,
 
+    /// The section to scroll to once it is laid out, by its group.
+    pub reveal: Option<&'static str>,
     pub query: TextEdit,
     pub only_set: bool,
     pub advanced_open: bool,

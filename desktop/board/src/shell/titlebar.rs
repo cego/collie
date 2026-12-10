@@ -10,8 +10,17 @@ use crate::pages::machines::{reach, rows};
 use crate::pages::usage::{Level, WindowView, usage_page};
 use crate::status::{Status, glyph};
 use crate::{App, icons, status};
+use collie_desktop_protocol::rpc::Notice;
 use rune::{El, Key, KeyEvent, TextEdit, Tx, col, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Dialog, Divider, Kit, Popover, TextInput};
+
+/// What Desktop posted this session, oldest first with when it came, kept only in memory.
+#[derive(Default)]
+pub struct Bell {
+    pub posted: Vec<(Notice, f64)>,
+    pub unseen: bool,
+    pub open: bool,
+}
 
 /// The quick switcher while it is open: what is typed, and the item Enter opens.
 #[derive(Default)]
@@ -101,6 +110,24 @@ impl App {
                 .saturating_add_signed(by)
                 .min(count.saturating_sub(1));
         }
+    }
+
+    pub fn notified(&mut self, notice: Notice) {
+        let at = self.board.now();
+        self.nav.bell.posted.push((notice, at));
+        self.nav.bell.unseen = true;
+    }
+
+    fn toggle_bell(&mut self) {
+        let bell = &mut self.nav.bell;
+        bell.open = !bell.open;
+        bell.unseen &= !bell.open;
+    }
+
+    fn choose_what_notifies(&mut self) {
+        self.nav.bell.open = false;
+        self.open_page(Page::Settings);
+        self.pages.settings.reveal = Some("Notifications");
     }
 
     /// The board's open questions, which the chat toggle counts.
@@ -632,6 +659,123 @@ pub fn status_button(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
         .trigger(button)
         .open(open)
         .on_close(close)
+        .child(body)
+        .build(k, layer)
+}
+
+/// The notifications Desktop posted this session, newest first, with a dot while some are unseen.
+pub fn bell(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
+    let bell = &app.nav.bell;
+    let mut trigger = row()
+        .key("bell")
+        .role("button")
+        .label(if bell.unseen {
+            "Notifications, some unseen"
+        } else {
+            "Notifications"
+        })
+        .help("Notifications")
+        .focusable(true)
+        .w(28.0)
+        .h(28.0)
+        .radius(6.0)
+        .center()
+        .hover(k.c.hover)
+        .on_press(App::toggle_bell)
+        .child(
+            rune::icon(&icons::BELL, 14.0)
+                .color(k.c.icon_muted)
+                .a11y_hidden(),
+        )
+        .children(bell.unseen.then(|| {
+            rune::el()
+                .key("bell-unseen")
+                .w(6.0)
+                .h(6.0)
+                .radius(3.0)
+                .fill(status::color(k, Status::Ask.tone()))
+                .a11y_hidden()
+        }));
+    if bell.open {
+        trigger = trigger.fill(k.c.pressed);
+    }
+    let now = app.board.now();
+    let mut list = col().key("bell-list").role("list").w_full().gap(2.0);
+    for (i, (notice, at)) in bell.posted.iter().rev().enumerate() {
+        list = list.child(
+            row()
+                .key(format!("bell-item-{i}"))
+                .role("listitem")
+                .label(format!("{}: {}", notice.title, notice.body))
+                .w_full()
+                .gap(8.0)
+                .px(8.0)
+                .py(8.0)
+                .child(
+                    col()
+                        .grow(1.0)
+                        .shrink()
+                        .min_w(0.0)
+                        .gap(2.0)
+                        .a11y_hidden()
+                        .child(
+                            text(notice.title.clone())
+                                .font(k.ty.ui_medium)
+                                .color(k.c.text_strong),
+                        )
+                        .child(
+                            text(notice.body.clone())
+                                .font(k.ty.text_small)
+                                .color(k.c.text_muted),
+                        ),
+                )
+                .child(
+                    text(crate::board::model::ago_short(*at, now))
+                        .font(k.ty.text_xsmall)
+                        .color(k.c.text_faint)
+                        .a11y_hidden(),
+                ),
+        );
+    }
+    if bell.posted.is_empty() {
+        list = list.child(
+            text("Nothing has been posted since Desktop started.")
+                .font(k.ty.text_small)
+                .color(k.c.text_muted)
+                .px(8.0)
+                .py(8.0),
+        );
+    }
+    let body = col()
+        .w(360.0)
+        .gap(4.0)
+        .child(
+            row()
+                .w_full()
+                .center_y()
+                .px(8.0)
+                .child(
+                    text("Notifications")
+                        .role("heading")
+                        .font(k.ty.ui_medium)
+                        .color(k.c.text_strong)
+                        .grow(1.0),
+                )
+                .child(
+                    Button::new("Choose what notifies")
+                        .variant(ButtonVariant::Ghost)
+                        .control_size(ControlSize::Small)
+                        .on_press(App::choose_what_notifies)
+                        .build(k)
+                        .key("bell-choose"),
+                ),
+        )
+        .child(list);
+    Popover::new("bell-popover")
+        .label("Notifications")
+        .trigger(trigger)
+        .open(bell.open)
+        .on_close(|app: &mut App| app.nav.bell.open = false)
         .child(body)
         .build(k, layer)
 }

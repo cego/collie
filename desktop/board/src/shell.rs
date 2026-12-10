@@ -142,6 +142,7 @@ pub struct Nav {
     pub switcher: Option<titlebar::Switcher>,
     /// The status button's popover is open.
     pub status_open: bool,
+    pub bell: titlebar::Bell,
 }
 
 fn default_chat() -> PaneState {
@@ -168,6 +169,7 @@ impl Default for Nav {
             returns_to: None,
             switcher: None,
             status_open: false,
+            bell: titlebar::Bell::default(),
         }
     }
 }
@@ -812,6 +814,7 @@ pub fn view(app: &App, cx: &mut Cx<App>) -> El {
                 toolbar = toolbar.trailing(control);
             }
             toolbar
+                .trailing(titlebar::bell(app, k, &mut layer))
                 .trailing(titlebar::status_button(app, k, &mut layer))
                 .trailing(titlebar::chat_toggle(app, k))
         })
