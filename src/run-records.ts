@@ -4,6 +4,7 @@ import * as Str from "effect/String";
 import { Clock, Context, Effect, Layer, Option, Result, Schema, Stream, flow } from "effect";
 import * as Reactivity from "effect/reactivity/Reactivity";
 import * as SqlClient from "effect/sql/SqlClient";
+import type * as SqlError from "effect/sql/SqlError";
 import { HeldRecords, StoreWrites, journalTopic } from "./store-writes";
 import type { RecordTopic } from "./store-writes";
 import { touchCardsOf } from "./archive";
@@ -541,32 +542,26 @@ export const runRecordsLayer = Layer.effect(RunRecords)(
       sql<{ readonly data: string }>`
         SELECT data FROM collie_run_facts WHERE run = ${run} AND name = ${name}
       `.pipe(Effect.map(([row]) => row?.data ?? null));
-    const syncFactMrs = (run: string, name: string, value: string | null) => {
-      if (name === MERGE_REQUEST) {
-        const key = value === null ? null : mrId(value);
-        return sql`DELETE FROM collie_run_mrs WHERE run = ${run} AND source = 'fact'`.pipe(
-          Effect.andThen(
-            key === null
-              ? Effect.void
-              : sql`INSERT OR IGNORE INTO collie_run_mrs (mr, run, source) VALUES (${key}, ${run}, 'fact')`,
-          ),
-        );
-      }
-      if (name === "intent.json") {
-        const parsed = value === null ? undefined : Option.getOrUndefined(decodeIntentGoal(value));
-        const keys = mrsNamedIn(parsed?.goal ?? null);
-        return sql`DELETE FROM collie_run_mrs WHERE run = ${run} AND source = 'goal'`.pipe(
-          Effect.andThen(
-            Effect.forEach(
-              keys,
-              (key) =>
-                sql`INSERT OR IGNORE INTO collie_run_mrs (mr, run, source) VALUES (${key}, ${run}, 'goal')`,
-            ),
-          ),
-        );
-      }
-      return Effect.void;
-    };
+    const syncFactMrs = (run: string, name: string, value: string | null) =>
+      Effect.gen(function* () {
+        if (name === MERGE_REQUEST) {
+          yield* sql`DELETE FROM collie_run_mrs WHERE run = ${run} AND source = 'fact'`;
+          const key = value === null ? null : mrId(value);
+          if (key !== null) {
+            yield* sql`INSERT OR IGNORE INTO collie_run_mrs (mr, run, source) VALUES (${key}, ${run}, 'fact')`;
+          }
+          return;
+        }
+        if (name === "intent.json") {
+          yield* sql`DELETE FROM collie_run_mrs WHERE run = ${run} AND source = 'goal'`;
+          const parsed =
+            value === null ? undefined : Option.getOrUndefined(decodeIntentGoal(value));
+          for (const key of mrsNamedIn(parsed?.goal ?? null)) {
+            // oxlint-disable-next-line collie/no-n-plus-one-query -- Executed inside writeFact's sql.withTransaction.
+            yield* sql`INSERT OR IGNORE INTO collie_run_mrs (mr, run, source) VALUES (${key}, ${run}, 'goal')`;
+          }
+        }
+      });
     const writeFact = (run: string, name: string, value: string | null) =>
       (value === null
         ? sql`DELETE FROM collie_run_facts WHERE run = ${run} AND name = ${name}`
@@ -730,7 +725,7 @@ export const runRecordsLayer = Layer.effect(RunRecords)(
         }
         const read: Effect.Effect<
           ReadonlyArray<{ readonly run: string; readonly line: string }>,
-          unknown
+          SqlError.SqlError
         > = kinds === null
           ? BLOB_JOURNALS.has(journal)
             ? sql.unsafe<{ readonly run: string; readonly line: string }>(
@@ -949,9 +944,10 @@ export const runRecordsLayer = Layer.effect(RunRecords)(
                         SELECT last_halt_at, last_halt_park, recent_json
                         FROM collie_run_recovery_state WHERE run = ${run}
                       `;
+                      const emptyPrior: ReadonlyArray<unknown> = [];
                       const prior = Option.getOrElse(
                         decodeRecentArray(existing?.recent_json ?? "[]"),
-                        () => [] as ReadonlyArray<unknown>,
+                        () => emptyPrior,
                       );
                       const recKey = m.recoveryId ?? `seq:${nextSeq}`;
                       const decodedEntry = Option.getOrUndefined(decodeUnknownJson(raw));

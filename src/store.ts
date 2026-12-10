@@ -1105,6 +1105,7 @@ export const migrations = (imports: {
         recent_json TEXT NOT NULL
       )
     `;
+    // oxlint-disable-next-line collie/no-json-extract-in-where -- One-time migration 47 backfill.
     yield* sql`
       WITH ranked AS (
         SELECT
@@ -1135,6 +1136,7 @@ export const migrations = (imports: {
       SELECT run, name, result, at, step, seconds, executable, place, seq, line
       FROM ranked WHERE nth = 1
     `;
+    // oxlint-disable-next-line collie/no-json-extract-in-where -- One-time migration 47 backfill.
     yield* sql`
       WITH latest AS (
         SELECT
@@ -1176,6 +1178,7 @@ export const migrations = (imports: {
       LEFT JOIN counts ON counts.run = latest.run
       WHERE latest.nth = 1
     `;
+    // oxlint-disable-next-line collie/no-json-extract-in-where -- One-time migration 47 backfill.
     yield* sql`
       WITH cards AS (
         SELECT
@@ -1294,6 +1297,7 @@ export const migrations = (imports: {
     if (Option.isNone(runCol("requester_run"))) {
       yield* sql`ALTER TABLE collie_runs ADD COLUMN requester_run TEXT`;
     }
+    // oxlint-disable-next-line collie/no-json-extract-in-where -- One-time migration 48 backfill.
     yield* sql`
       UPDATE collie_runs SET
         branch = CASE WHEN json_valid(checkout) THEN json_extract(checkout, '$.branch') END,
@@ -1400,6 +1404,7 @@ export const migrations = (imports: {
     yield* sql`DROP TRIGGER IF EXISTS collie_archive_sync_task_update`;
     yield* sql`DROP TRIGGER IF EXISTS collie_archive_sync_task_delete`;
     yield* sql`DROP INDEX IF EXISTS collie_tasks_live`;
+    // oxlint-disable-next-line collie/no-json-extract-in-where -- One-time migration 48 backfill.
     yield* sql`
       UPDATE collie_tasks SET
         workspace = CASE WHEN json_valid(record) THEN json_extract(record, '$.workspace') END,
@@ -2273,6 +2278,7 @@ function makeStore(stateDir: string | undefined) {
         const encoded = encodeReport(report);
         return mutation(
           [run],
+          // oxlint-disable-next-line collie/no-json-extract-in-where -- Single-row PK update by run; json_extract is in SET, not WHERE.
           sql`
             UPDATE collie_runs
             SET report = ${encoded},

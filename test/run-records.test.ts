@@ -1,6 +1,5 @@
 import * as Arr from "effect/Array";
 import * as Order from "effect/Order";
-import { epochMs } from "../src/time";
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { Context, Deferred, Effect, Fiber, FileSystem, Layer, Schema } from "effect";
 import * as Rec from "effect/Record";
