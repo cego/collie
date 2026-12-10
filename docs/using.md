@@ -1664,7 +1664,11 @@ on it starts, edits or checks anything: Runs are started from the Flock chat.
 **Machines** is a page that lists every Machine Desktop reaches — this computer first, then
 core's — with how it stands, and is where Machines join the Flock. Each joins the same way:
 
-- **Add Machine** takes an SSH target and a name. It opens the Machine's shared SSH
+- **Add Machine** takes an SSH target and a name, filled in with the first `Host` in
+  `~/.ssh/config` that has no wildcard and is not a Machine yet. It first tests the
+  connection: ssh reaches the target in batch mode, and `uname` names a platform Collie has
+  a runner for. A failed test is shown with its reason, and nothing is saved or routed. Once
+  both pass, it opens the Machine's shared SSH
   connection, asks for its SSO approval where needed, onboards it, then adds it to core
   with a `via` that rides that connection. Core uses the Machine's default session and
   never logs in by itself.

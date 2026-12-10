@@ -161,12 +161,14 @@ import { ksshLogin } from "./kssh";
 import { flockInSyncSaid, inSync } from "../shared/in-sync";
 import { inTerminal, launched, openTerminal } from "./terminal";
 import {
+  addedOnceReached,
   addToCore,
   doctorOn,
   NOT_STARTED,
   onboardThrough,
   onboardingSkips,
   RELEASES,
+  sshHosts,
 } from "./onboarding";
 import {
   claudeLoginThrough,
@@ -1221,13 +1223,28 @@ const main = Effect.gen(function* () {
         if (Arr.some([target, label], (one) => Str.trim(one) === "")) {
           return yield* new ActionFailed({ reason: "a Machine needs an SSH target and a label" });
         }
-        const job = yield* uuid;
-        yield* addToCoreAs(job, Str.trim(target), Str.trim(label)).pipe(
-          Effect.provide(BunServices.layer),
-          Effect.forkIn(scope),
+        return yield* addedOnceReached(
+          Str.trim(target),
+          Effect.gen(function* () {
+            const job = yield* uuid;
+            yield* addToCoreAs(job, Str.trim(target), Str.trim(label)).pipe(
+              Effect.provide(BunServices.layer),
+              Effect.forkIn(scope),
+            );
+            return job;
+          }),
         );
-        return job;
       }),
+    sshHosts: () =>
+      sshHosts(
+        homedir(),
+        Arr.flatMap([...routes.values()], ({ route: { machine } }) => [
+          machine.name,
+          ...(machine.target === undefined
+            ? []
+            : [machine.target, Str.split(machine.target, "@").at(-1)!]),
+        ]),
+      ).pipe(Effect.provide(BunServices.layer)),
     credentials: () => SubscriptionRef.changes(credentials),
     flockSettings: () =>
       !flockReadable

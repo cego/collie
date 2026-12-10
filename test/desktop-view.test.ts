@@ -106,6 +106,7 @@ const notAsked = {
   checkForUpdates: () => Effect.die("not asked"),
   onboard: () => Effect.die("not asked"),
   addMachine: () => Effect.die("not asked"),
+  sshHosts: () => Effect.die("not asked"),
   removeMachine: () => Effect.die("not asked"),
   syncNow: () => Effect.die("not asked"),
   credentials: () => Stream.die("not asked"),

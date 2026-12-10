@@ -21,10 +21,12 @@ import { signRelease } from "../src/signing";
 import { flockStream, localRoute } from "../desktop/src/bun/machine";
 import type { ShellRoute } from "../desktop/src/bun/machine";
 import {
+  addedOnceReached,
   doctorOn,
   onboardThrough,
   platformOf,
   ranWith,
+  sshHosts,
   verifiedRunner,
 } from "../desktop/src/bun/onboarding";
 import { setupOffer } from "../desktop/src/bun/standing-setup";
@@ -757,5 +759,54 @@ test("a failing gh check is a failed step with its fix, as a failing glab check 
           command: fix,
         })),
       );
+    }),
+  ));
+
+test("Add Machine suggests the SSH config's hosts that name one computer and are not Machines yet", () =>
+  run(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const home = yield* scratch;
+      yield* fs.makeDirectory(`${home}/.ssh`);
+      yield* fs.writeFileString(
+        `${home}/.ssh/config`,
+        "Host vm-new\n  User mk\nHost *.example\n  User ci\nhost vm-mk\n  HostName vm-mk.example\n",
+      );
+      expect(yield* sshHosts(home, ["vm-mk"])).toEqual(["vm-new"]);
+    }),
+  ));
+
+test("a Machine ssh cannot reach is said at that step, and nothing is added or routed", () =>
+  run(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const dir = yield* scratch;
+      const ssh = `${dir}/ssh`;
+      yield* fs.writeFileString(
+        ssh,
+        "#!/bin/sh\necho 'ssh: connect to host vm-new port 22: Connection refused' >&2\nexit 255\n",
+      );
+      yield* fs.chmod(ssh, 0o755);
+      const added: Array<string> = [];
+      const tested = yield* addedOnceReached(
+        "mk@vm-new",
+        Effect.sync(() => {
+          added.push("mk@vm-new");
+          return "job-1";
+        }),
+        ssh,
+      );
+      expect(tested).toEqual({
+        steps: [
+          {
+            step: "reach",
+            title: "Reach it over SSH",
+            status: "failed",
+            detail: "ssh: connect to host vm-new port 22: Connection refused",
+          },
+        ],
+        job: null,
+      });
+      expect(added).toEqual([]);
     }),
   ));

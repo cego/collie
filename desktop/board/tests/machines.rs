@@ -804,6 +804,13 @@ fn sync_now_remove_and_onboard_ask_the_core_for_that_machine_and_say_what_came_o
     );
 }
 
+fn tested_then(job: &str) -> Value {
+    json!({ "steps": [
+        { "step": "reach", "title": "Reach it over SSH", "status": "done" },
+        { "step": "platform", "title": "Recognise its platform", "status": "done", "detail": "linux-x64" },
+    ], "job": job })
+}
+
 #[test]
 fn add_machine_sends_what_was_typed_trimmed_then_shows_its_onboarding() {
     let harness = Harness::<App>::new();
@@ -819,7 +826,7 @@ fn add_machine_sends_what_was_typed_trimmed_then_shows_its_onboarding() {
         harness.fake.asked_of("addMachine"),
         [json!({ "target": "mk@vm-new", "label": "vm-new" })]
     );
-    harness.fake.answer("addMachine", Ok(json!("job-1")));
+    harness.fake.answer("addMachine", Ok(tested_then("job-1")));
     settle(&harness, &mut runtime);
     runtime.frame_at(at);
     assert!(said(&runtime, "Starting…"));
@@ -839,6 +846,53 @@ fn add_machine_sends_what_was_typed_trimmed_then_shows_its_onboarding() {
 }
 
 #[test]
+fn add_machine_offers_a_host_from_ssh_config_and_stops_where_its_test_fails() {
+    let harness = Harness::<App>::new();
+    let mut runtime = machines_page(&harness);
+    let mut at = 400.0;
+    tap(&mut runtime, "add-machine", &mut at);
+    harness
+        .fake
+        .answer("sshHosts", Ok(json!(["vm-new", "vm-other"])));
+    settle(&harness, &mut runtime);
+    runtime.invalidate();
+    runtime.frame_at(at);
+    let summary = runtime
+        .elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some("add-summary"))
+        .and_then(|e| e.text)
+        .expect("the summary line says what Add does");
+    assert_eq!(summary, "Add vm-new, reached as vm-new.");
+    tap(&mut runtime, "add-submit", &mut at);
+    assert_eq!(
+        harness.fake.asked_of("addMachine"),
+        [json!({ "target": "vm-new", "label": "vm-new" })]
+    );
+    harness.fake.answer(
+        "addMachine",
+        Ok(
+            json!({ "steps": [{ "step": "reach", "title": "Reach it over SSH", "status": "failed",
+            "detail": "ssh: connect to host vm-new port 22: Connection refused" }], "job": null }),
+        ),
+    );
+    settle(&harness, &mut runtime);
+    runtime.invalidate();
+    runtime.frame_at(at);
+    assert!(said(&runtime, "Reach it over SSH: failed"));
+    assert!(said(
+        &runtime,
+        "ssh: connect to host vm-new port 22: Connection refused"
+    ));
+    let machines = &runtime.state.pages.machines;
+    assert_eq!(machines.job, None, "no Machine is added");
+    assert!(
+        machines.adding.is_some(),
+        "the dialog stays on the failed test"
+    );
+}
+
+#[test]
 fn add_machine_keeps_its_dialog_until_the_core_takes_it_and_says_why_it_refused() {
     let harness = Harness::<App>::new();
     let mut runtime = machines_page(&harness);
@@ -848,7 +902,7 @@ fn add_machine_keeps_its_dialog_until_the_core_takes_it_and_says_why_it_refused(
     adding.target.replace_text("mk@vm-new");
     adding.label.replace_text("vm-new");
     tap(&mut runtime, "add-submit", &mut at);
-    assert!(said(&runtime, "Adding…"), "it says it is adding");
+    assert!(said(&runtime, "Testing…"), "it says it is testing");
     harness.fake.answer(
         "addMachine",
         Err(CallError("herdr refused: vm-new is already saved".into())),
@@ -871,7 +925,7 @@ fn add_machine_keeps_its_dialog_until_the_core_takes_it_and_says_why_it_refused(
     assert_eq!(refused.role, "alert");
     assert!(said(&runtime, "herdr refused: vm-new is already saved"));
     tap(&mut runtime, "add-submit", &mut at);
-    harness.fake.answer("addMachine", Ok(json!("job-3")));
+    harness.fake.answer("addMachine", Ok(tested_then("job-3")));
     settle(&harness, &mut runtime);
     assert!(
         runtime.state.pages.machines.adding.is_none(),

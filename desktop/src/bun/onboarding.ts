@@ -1,7 +1,7 @@
 import * as Str from "effect/String";
 import { pipe as pipe_ } from "effect/Function";
 import * as Arr from "effect/Array";
-import { Clock, Effect, Option, Result, Schema, Stream } from "effect";
+import { Clock, Effect, Exit, FileSystem, Option, Result, Schema, Stream } from "effect";
 import { CommandLine } from "effect/process";
 import { verifiedRunner as sharedVerifiedRunner } from "../../../src/releases";
 import { SETTLED } from "../shared/flock";
@@ -366,6 +366,60 @@ export const doctorOn = (route: Pick<Route, "collie">, gitlabHost?: string) =>
       ),
       Effect.option,
     );
+
+const HOST_LINE = /^\s*host(?:\s*=\s*|\s+)(.+)$/i;
+
+export const sshHosts = (home: string, known: ReadonlyArray<string>) =>
+  Effect.flatMap(FileSystem.FileSystem, (fs) => fs.readFileString(`${home}/.ssh/config`)).pipe(
+    Effect.orElseSucceed(() => ""),
+    Effect.map((config) =>
+      Arr.dedupe(
+        Arr.filter(
+          Arr.flatMap(Str.split(config, "\n"), (line) => {
+            const host = HOST_LINE.exec(line)?.[1];
+            return host === undefined ? [] : Str.split(Str.trim(host), /\s+/);
+          }),
+          (host) => !/[*?!]/.test(host) && !known.includes(host),
+        ),
+      ),
+    ),
+  );
+
+const REACH = { step: "reach", title: "Reach it over SSH" } as const;
+const PLATFORM = { step: "platform", title: "Recognise its platform" } as const;
+
+export const reachedOn = (target: string, ssh = "ssh") =>
+  Effect.gen(function* () {
+    const said = yield* Effect.exit(
+      ranWith([ssh, "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "--", target, "uname -sm"]),
+    );
+    if (Exit.isFailure(said) || said.value.code !== 0) {
+      const detail = Exit.isFailure(said)
+        ? `${ssh} could not be run`
+        : Str.trim(said.value.err) || `ssh exited ${said.value.code}`;
+      const returned: ReadonlyArray<OnboardStep> = [{ ...REACH, status: "failed", detail }];
+      return returned;
+    }
+    const platform = platformOf(said.value.out);
+    const returned: ReadonlyArray<OnboardStep> = [
+      { ...REACH, status: "done", detail: "ssh answers and the key is accepted" },
+      platform === null
+        ? {
+            ...PLATFORM,
+            status: "failed",
+            detail: `Collie has no runner for ${Str.trim(said.value.out) || "this Machine"}`,
+          }
+        : { ...PLATFORM, status: "done", detail: platform },
+    ];
+    return returned;
+  });
+
+export const addedOnceReached = <E>(target: string, add: Effect.Effect<string, E>, ssh = "ssh") =>
+  Effect.gen(function* () {
+    const steps = yield* reachedOn(target, ssh);
+    const job = Arr.every(steps, ({ status }) => status === "done") ? yield* add : null;
+    return { steps, job };
+  });
 
 // WARNING: via rides the SSH connection onboarding opened; the release placed there must carry hc.
 export const addToCore = (collie: ReadonlyArray<string>, label: string, target: string) =>
