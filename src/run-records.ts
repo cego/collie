@@ -11,6 +11,7 @@ export const RUN_RECORDS_MIGRATION_ID = 25;
 export const RUN_RECORDS_MIGRATION = `${RUN_RECORDS_MIGRATION_ID}_run_records`;
 export const MERGE_REQUEST = "merge-request";
 const RUN_MOVED = "collie/run-moved";
+const CONTROL_MOVED = "collie/run-control-moved";
 
 export const AREAS = ["runs", "evidence"] as const;
 
@@ -291,15 +292,25 @@ export const runRecordsLayer = Layer.effect(RunRecords)(
     // WARNING: "" owns rows written for another Run, and no write names it.
     const keeps = (run: string) => run !== "" && (held?.keeps(run) ?? false);
     const keptLines = held?.kept<ReadonlyArray<string>>(sql);
-    const keptFacts =
-      held?.kept<ReadonlyArray<{ readonly name: string; readonly data: string }>>(sql);
+    const keptFacts = held?.kept<{
+      readonly rows: ReadonlyArray<{ readonly name: string; readonly data: string }>;
+      readonly byName: ReadonlyMap<string, string>;
+    }>(sql);
     const keptControls = held?.kept<ReadonlyArray<ControlRow>>(sql);
+    const inBatch = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+      held?.batch === undefined ? effect : held.batch(sql, effect);
     const routed = <A>(run: string, kept: Effect.Effect<A>, plain: Effect.Effect<A>) =>
       Effect.suspend(() => (keeps(run) ? kept : plain));
     const factsOfRun = (run: string) => {
       const read = sql<{ readonly name: string; readonly data: string }>`
         SELECT name, data FROM collie_run_facts WHERE run = ${run} ORDER BY name
-      `.pipe(Effect.orDie);
+      `.pipe(
+        Effect.map((rows) => ({
+          rows,
+          byName: new Map(Arr.map(rows, (row) => [row.name, row.data] as const)),
+        })),
+        Effect.orDie,
+      );
       return keptFacts === undefined ? read : keptFacts(run, "", read);
     };
     const controlsOfRun = (run: string) => {
@@ -359,12 +370,38 @@ export const runRecordsLayer = Layer.effect(RunRecords)(
       linesOf: (runs, journal) =>
         runs.length === 0
           ? Effect.succeed(new Map())
-          : sql<{ readonly run: string; readonly line: string }>`
-              SELECT run, line FROM collie_run_lines
-              WHERE journal = ${journal} AND run IN ${sql.in(runs)} ORDER BY run, seq
-            `.pipe(
-              Effect.map((rows) => grouped(rows, (row: { line: string }) => row.line)),
-              Effect.orDie,
+          : inBatch(
+              Effect.gen(function* () {
+                const byRun = new Map<string, ReadonlyArray<string>>();
+                const missing: Array<string> = [];
+                const peek = keptLines?.peek;
+                if (peek !== undefined) {
+                  for (const run of runs) {
+                    const hit = keeps(run) ? yield* peek(run, journal) : Option.none();
+                    if (Option.isSome(hit)) {
+                      if (hit.value.length > 0) {
+                        byRun.set(run, hit.value);
+                      }
+                    } else {
+                      missing.push(run);
+                    }
+                  }
+                } else {
+                  for (const run of runs) {
+                    missing.push(run);
+                  }
+                }
+                if (missing.length > 0) {
+                  const rows = yield* sql<{ readonly run: string; readonly line: string }>`
+                    SELECT run, line FROM collie_run_lines
+                    WHERE journal = ${journal} AND run IN ${sql.in(missing)} ORDER BY run, seq
+                  `.pipe(Effect.orDie);
+                  for (const [run, lines] of grouped(rows, (row: { line: string }) => row.line)) {
+                    byRun.set(run, lines);
+                  }
+                }
+                return byRun;
+              }),
             ),
       briefsOf: (runs, journal) =>
         runs.length === 0
@@ -426,31 +463,50 @@ export const runRecordsLayer = Layer.effect(RunRecords)(
       fact: (run, name) =>
         routed(
           run,
-          Effect.map(factsOfRun(run), (rows) =>
-            Option.getOrNull(
-              Option.map(
-                Arr.findFirst(rows, (row) => row.name === name),
-                (row) => row.data,
-              ),
-            ),
-          ),
+          Effect.map(factsOfRun(run), (entry) => entry.byName.get(name) ?? null),
           readFact(run, name).pipe(Effect.orDie),
         ),
       factsOf: (runs, name) =>
         runs.length === 0
           ? Effect.succeed(new Map())
-          : sql<{ readonly run: string; readonly data: string }>`
-              SELECT run, data FROM collie_run_facts WHERE name = ${name} AND run IN ${sql.in(runs)}
-            `.pipe(
-              Effect.map((rows) => new Map(Arr.map(rows, (row) => [row.run, row.data] as const))),
-              Effect.orDie,
+          : inBatch(
+              Effect.gen(function* () {
+                const byRun = new Map<string, string>();
+                const missing: Array<string> = [];
+                const peek = keptFacts?.peek;
+                if (peek !== undefined) {
+                  for (const run of runs) {
+                    const hit = keeps(run) ? yield* peek(run, "") : Option.none();
+                    if (Option.isSome(hit)) {
+                      const data = hit.value.byName.get(name);
+                      if (data !== undefined) {
+                        byRun.set(run, data);
+                      }
+                    } else {
+                      missing.push(run);
+                    }
+                  }
+                } else {
+                  for (const run of runs) {
+                    missing.push(run);
+                  }
+                }
+                if (missing.length > 0) {
+                  const rows = yield* sql<{ readonly run: string; readonly data: string }>`
+                    SELECT run, data FROM collie_run_facts WHERE name = ${name} AND run IN ${sql.in(missing)}
+                  `.pipe(Effect.orDie);
+                  for (const row of rows) {
+                    byRun.set(row.run, row.data);
+                  }
+                }
+                return byRun;
+              }),
             ),
       factsUnder: (run, prefix) =>
         routed(
           run,
-          Effect.map(
-            factsOfRun(run),
-            Arr.filter((row) => Str.startsWith(prefix)(row.name)),
+          Effect.map(factsOfRun(run), (entry) =>
+            Arr.filter(entry.rows, (row) => Str.startsWith(prefix)(row.name)),
           ),
           sql<{ readonly name: string; readonly data: string }>`
             SELECT name, data FROM collie_run_facts
@@ -580,25 +636,37 @@ export const runRecordsLayer = Layer.effect(RunRecords)(
             rows.length === 0
               ? Effect.void
               : Effect.andThen(
-                  moved(moves),
-                  run === moves
-                    ? Effect.void
-                    : run === ""
-                      ? reactivity.invalidate({ [RUN_MOVED]: [run] })
-                      : moved(run),
+                  Effect.andThen(
+                    moved(moves),
+                    run === moves
+                      ? Effect.void
+                      : run === ""
+                        ? reactivity.invalidate({ [RUN_MOVED]: [run] })
+                        : moved(run),
+                  ),
+                  reactivity.invalidate({ [CONTROL_MOVED]: [run] }),
                 ),
           ),
           Effect.orDie,
         ),
-      untilControl: (run, controls) =>
-        reactivity
-          .stream(
-            { [RUN_MOVED]: [run] },
-            sql<{ readonly n: number }>`
-              SELECT count(*) AS n FROM collie_controls WHERE run = ${run} AND control IN ${sql.in(controls)}
-            `.pipe(Effect.map(([row]) => (row?.n ?? 0) > 0)),
-          )
-          .pipe(Stream.takeUntil(Boolean), Stream.runDrain, Effect.orDie),
+      untilControl: (run, controls) => {
+        const wanted = new Set(controls);
+        const present = routed(
+          run,
+          Effect.map(controlsOfRun(run), (rows) =>
+            Arr.some(rows, (row) => wanted.has(row.control)),
+          ),
+          sql<{ readonly n: number }>`
+            SELECT count(*) AS n FROM collie_controls WHERE run = ${run} AND control IN ${sql.in(controls)}
+          `.pipe(
+            Effect.map(([row]) => (row?.n ?? 0) > 0),
+            Effect.orDie,
+          ),
+        );
+        return reactivity
+          .stream({ [CONTROL_MOVED]: [run] }, present)
+          .pipe(Stream.takeUntil(Boolean), Stream.runDrain, Effect.orDie);
+      },
       runTold: (run) => reactivity.stream({ [RUN_MOVED]: [run] }, Effect.void),
     };
     return returned;
