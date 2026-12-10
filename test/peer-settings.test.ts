@@ -51,6 +51,45 @@ test("a Machine's shell returns its exit and both streams, takes stdin and recor
     ),
   ));
 
+test("Collie creating suggested Projects reads false where nothing is recorded, and a change on one paired Machine is the other's", () =>
+  runEffect(
+    twoMachines(
+      "collie-suggested-",
+      (first, second) =>
+        Effect.gen(function* () {
+          yield* first.lists([second]);
+          expect((yield* first.cli(["--machine", "second", "board"])).envelope.ok).toBe(true);
+          const here = yield* frontDoor(socketOf(first.world.state));
+          yield* here.declare({ frontDoor: "desktop", from: { client: "mk-pc" } });
+          const there = yield* frontDoor(socketOf(second.world.state));
+          const created = (door: typeof here) =>
+            Effect.map(door.settings(), (shared) =>
+              Option.getOrUndefined(
+                Arr.findFirst(shared.settings, (one) => one.key === "projects.create_suggested"),
+              ),
+            );
+          expect(yield* created(there)).toBeUndefined();
+          yield* here.setSettings({
+            request: "create-them",
+            settings: [
+              { key: "projects.create_suggested", value: true, at: "2099-12-10T10:00:00.000Z" },
+            ],
+          });
+          expect(
+            yield* until(
+              () => created(there),
+              (one) => one !== undefined,
+            ),
+          ).toEqual({
+            key: "projects.create_suggested",
+            value: true,
+            at: "2099-12-10T10:00:00.000Z",
+          });
+        }),
+      [],
+    ),
+  ));
+
 test("paired hosts share the latest settings without Desktop, keep edit times and leave gitlab_host local", () =>
   runEffect(
     twoMachines(

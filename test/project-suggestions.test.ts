@@ -518,6 +518,185 @@ test("under ask me an agent's create from a suggestion and its dismissal are ref
     }),
   ));
 
+const CREATE_SUGGESTED = "projects.create_suggested";
+const createThem = () => writeConfigValue(rig.userDir, CREATE_SUGGESTED, true);
+const projectsNow = (door: Door) => Effect.map(snapshotOf(door), (board) => board.projects ?? []);
+const madeBy = (door: Door, count: number) =>
+  until(
+    () =>
+      Effect.map(projectsNow(door), (projects) =>
+        Arr.filter(projects, (one) => one.origin !== undefined),
+      ),
+    (made) => made.length === count,
+  );
+const onBoard = (door: Door, id: string) =>
+  until(
+    () => Effect.map(snapshotOf(door), (board) => Arr.some(board.tasks, (one) => one.id === id)),
+    Boolean,
+  );
+
+test("under ask me a new suggestion is served and Collie creates no Project, however often it is derived", () =>
+  hosting((host, root) =>
+    Effect.gen(function* () {
+      const alpha = yield* checkout(`${root}/cego/alpha`, "https://github.com/cego/alpha.git");
+      const door = yield* host.door;
+      const task = yield* unsorted(rig.projectDir);
+      yield* ranAt(task, alpha);
+      yield* suggestedNow(door, ["repo:github.com/cego/alpha"]);
+      const later = yield* unsorted(rig.projectDir);
+      yield* ranAt(later, rig.projectDir);
+      yield* onBoard(door, later);
+      yield* ranAt(task, alpha);
+      yield* suggestedNow(door, ["repo:github.com/cego/alpha"]);
+      expect(yield* projectsNow(door)).toEqual([]);
+      yield* projectOfTask(door, task, null);
+    }),
+  ));
+
+test("under create them a Run's checkout in a new repository makes Collie create that suggestion's Project with its Tasks, and deriving again creates nothing more", () =>
+  hosting((host, root) =>
+    Effect.gen(function* () {
+      yield* createThem();
+      const alpha = yield* checkout(`${root}/cego/alpha`, "https://github.com/cego/alpha.git");
+      const door = yield* host.door;
+      const task = yield* unsorted(rig.projectDir);
+      yield* ranAt(task, alpha);
+      const [made] = yield* madeBy(door, 1);
+      expect(made).toMatchObject({
+        name: "Alpha",
+        repository: "github.com/cego/alpha",
+        origin: {
+          suggestion: "repo:github.com/cego/alpha",
+          by: "collie",
+          auto: true,
+          moved: [task],
+        },
+      });
+      yield* projectOfTask(door, task, made?.id ?? null);
+      const audit = yield* readAudit(host.dir()).pipe(Effect.provide(memoryRecords));
+      expect(
+        Arr.map(
+          Arr.filter(audit, (line) => line.operation === "project_create"),
+          (line) => line.actor.origin,
+        ),
+      ).toEqual(["collie"]);
+
+      const other = yield* unsorted(rig.projectDir);
+      yield* ranAt(other, alpha);
+      yield* onBoard(door, other);
+      yield* ranAt(task, alpha);
+      yield* suggestedNow(door, []);
+      expect((yield* projectsNow(door)).length).toBe(1);
+      yield* projectOfTask(door, other, null);
+    }),
+  ));
+
+test("after Undo, or once its Project names another repository, a key is suggested again and Collie leaves it, while an agent may create it under create them", () =>
+  hosting((host, root) =>
+    Effect.gen(function* () {
+      yield* createThem();
+      const alpha = yield* checkout(`${root}/cego/alpha`, "https://github.com/cego/alpha.git");
+      const beta = yield* checkout(`${root}/cego/beta`, "https://github.com/cego/beta.git");
+      yield* registerAgent(
+        { session: null, workspaceId: null, cwd: rig.projectDir },
+        {
+          role: "implementer",
+          agent: "build-1",
+          paneId: "p-1",
+          workspaceId: null,
+          runId: "run-1",
+          workflow: "implement",
+          at: "2026-11-04T09:00:00.000Z",
+        },
+      );
+      const door = yield* host.door;
+      const desktop = yield* declared(host, { frontDoor: "desktop", from: { client: "mk-pc" } });
+      const agent = yield* declared(host, { frontDoor: "agent", from: { agent: "build-1" } });
+      const [alphaKey, betaKey] = ["repo:github.com/cego/alpha", "repo:github.com/cego/beta"];
+
+      const first = yield* unsorted(rig.projectDir);
+      yield* ranAt(first, alpha);
+      const [alphaMade] = yield* madeBy(door, 1);
+      const undone = [
+        yield* acted(desktop, { kind: "project_archive", project: alphaMade?.id ?? "" }, "undo-1"),
+        yield* acted(desktop, { kind: "task_file", filings: [{ task: first }] }, "undo-2"),
+      ];
+      expect(Arr.map(undone, (one) => one?.state)).toEqual(["applied", "applied"]);
+      yield* projectOfTask(door, first, null);
+      yield* suggestedNow(door, [alphaKey]);
+
+      const second = yield* unsorted(rig.projectDir);
+      yield* ranAt(second, beta);
+      const betaMade = Arr.findFirst(
+        yield* madeBy(door, 2),
+        (one) => one.origin?.suggestion === betaKey,
+      ).pipe(Option.getOrThrow);
+      const moved = yield* acted(
+        desktop,
+        {
+          kind: "project_set_repository",
+          project: betaMade.id,
+          repository: "github.com/cego/gamma",
+        },
+        "move-repo",
+      );
+      expect(moved?.state).toBe("applied");
+      const third = yield* unsorted(rig.projectDir);
+      yield* ranAt(third, beta);
+      yield* suggestedNow(door, [alphaKey, betaKey]);
+      yield* ranAt(first, alpha);
+      yield* suggestedNow(door, [alphaKey, betaKey]);
+      expect((yield* projectsNow(door)).length).toBe(2);
+
+      const taken = yield* acted(
+        agent,
+        { kind: "project_create", suggestion: alphaKey },
+        "agent-create",
+      );
+      expect(taken?.state).toBe("applied");
+      expect(yield* viewOf(door, taken?.project ?? "")).toMatchObject({
+        repository: "github.com/cego/alpha",
+        origin: { suggestion: alphaKey, by: "agent", auto: false, moved: [first] },
+      });
+      yield* suggestedNow(door, [betaKey]);
+      const dismissed = yield* acted(
+        agent,
+        { kind: "project_suggestion_dismiss", key: betaKey },
+        "agent-dismiss",
+      );
+      expect(dismissed?.state).toBe("applied");
+      yield* suggestedNow(door, []);
+    }),
+  ));
+
+test("turning create them on while two suggestions wait creates both", () =>
+  hosting((host, root) =>
+    Effect.gen(function* () {
+      const alpha = yield* checkout(`${root}/cego/alpha`, "https://github.com/cego/alpha.git");
+      const beta = yield* checkout(`${root}/cego/beta`, "https://github.com/cego/beta.git");
+      const door = yield* host.door;
+      const desktop = yield* declared(host, { frontDoor: "desktop", from: { client: "mk-pc" } });
+      yield* unsorted(alpha);
+      yield* unsorted(beta);
+      yield* suggestedNow(door, ["repo:github.com/cego/alpha", "repo:github.com/cego/beta"]);
+      expect(Arr.map((yield* desktop.settings()).settings, (one) => one.key)).not.toContain(
+        CREATE_SUGGESTED,
+      );
+      yield* desktop.setSettings({
+        request: "create-them",
+        settings: [{ key: CREATE_SUGGESTED, value: true, at: "2099-12-10T10:00:00.000Z" }],
+      });
+      const made = yield* madeBy(door, 2);
+      expect(
+        Arr.sort(
+          Arr.map(made, (one) => `${one.name} ${one.origin?.by} ${one.origin?.auto}`),
+          Order.String,
+        ),
+      ).toEqual(["Alpha collie true", "Beta collie true"]);
+      yield* suggestedNow(door, []);
+    }),
+  ));
+
 const linearKeyed = Effect.fn("test.linearKeyed")(function* () {
   const fs = yield* FileSystem.FileSystem;
   const home = yield* Config.String("HOME");

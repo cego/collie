@@ -54,7 +54,7 @@ import { humanBytes } from "./bytes";
 import { agentStartRefusal, CHAT_CHECKOUT_FIX } from "./agent-start";
 import { RESERVED_INPUTS } from "./sdk";
 import { forgeIdentity, PROJECTS_ROOT_OPTION, projectsRoot, repositoryCheckout } from "./projects";
-import { deriveSuggestions } from "./suggestions";
+import { createsSuggested, deriveSuggestions } from "./suggestions";
 import type { Suggested } from "./suggestions";
 import {
   fileTask,
@@ -84,6 +84,7 @@ import {
   withProjectLock,
   writeProject,
   dismissSuggestion,
+  listProjects,
 } from "./project";
 import type { ProjectRecord, ProjectRef } from "./project";
 import { machineName, peersOf } from "./peers";
@@ -576,7 +577,7 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
       const skipped = Arr.flatMap(filed, (one) => (one.result === "filed" ? [] : [one.task]));
       yield* writeProject({
         ...project,
-        origin: { suggestion: from.suggestion.key, by, auto: false, moved },
+        origin: { suggestion: from.suggestion.key, by, auto: by === "collie", moved },
       });
       const count = `, moving ${moved.length} Task${moved.length === 1 ? "" : "s"} in`;
       return skipped.length === 0
@@ -590,7 +591,11 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
   registerExecutor("project_create", (action, by, env) =>
     Effect.gen(function* () {
       const name = Str.trim(action.name ?? "");
-      if (action.suggestion !== undefined && !speaksForHuman(by)) {
+      if (
+        action.suggestion !== undefined &&
+        !speaksForHuman(by) &&
+        !(yield* createsSuggested(env))
+      ) {
         return failed(asksTheHuman("creating a Project from a suggestion", "created"));
       }
       if (name === "" && action.suggestion === undefined) {
@@ -676,7 +681,7 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
   );
   registerExecutor("project_suggestion_dismiss", (action, by, env) =>
     Effect.gen(function* () {
-      if (!speaksForHuman(by)) {
+      if (!speaksForHuman(by) && !(yield* createsSuggested(env))) {
         return failed(asksTheHuman("dismissing a suggested Project", "dismissed"));
       }
       const done = yield* once(
@@ -2601,6 +2606,29 @@ const outsideAuthority = Effect.fn("runActions.outsideAuthority")(function* (
     }
   }
   return null;
+});
+
+export const createSuggested = Effect.fn("runActions.createSuggested")(function* (env: PluginEnv) {
+  if (!(yield* createsSuggested(env))) {
+    return;
+  }
+  const projects = yield* listProjects;
+  const ever = new Set(
+    Arr.flatMap(projects, (one) => [
+      ...(one.origin === undefined ? [] : [one.origin.suggestion]),
+      ...(one.repository === undefined ? [] : [`repo:${one.repository}`]),
+      ...(one.linear === undefined ? [] : [`linear:${one.linear.id}`]),
+    ]),
+  );
+  for (const one of yield* deriveSuggestions(env)) {
+    const key = one.suggestion.key;
+    if (!ever.has(key)) {
+      yield* carryOutAsked(env, [{ kind: "project_create", suggestion: key }], {
+        origin: "collie",
+        requestId: `suggested-${key}`,
+      });
+    }
+  }
 });
 
 // WARNING: carried out without a proposal, because the human already asked for it.

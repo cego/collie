@@ -1518,6 +1518,7 @@ export const FrontDoor = Schema.Literals([
   "schedule",
   "agent",
   "host",
+  "collie",
 ]);
 export type FrontDoor = typeof FrontDoor.Type;
 

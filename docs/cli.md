@@ -703,15 +703,18 @@ same list as `suggestions`, sent again whenever it changes, and `capabilities` r
 and Linear project (`--name`, `--repository` and `--linear` override them) and moves the
 suggestion's Tasks in during the same operation, each against the membership the host read.
 A Task moved elsewhere meanwhile stays there and the answer names it as skipped. The Project
-keeps `origin` (`suggestion`, `by`, `auto: false`, `moved`: the Tasks it took in), and the
+keeps `origin` (`suggestion`, `by`, `auto`, `moved`: the Tasks it took in), and the
 board's Project carries it. `project dismiss-suggestion <key>` stops suggesting that key; the
 dismissal is kept with who asked and when. A key no longer suggested is refused
 `operation_failed` by both, and nothing changes. Creates and dismissals of one key are carried
 out one at a time, so of two at once only the first acts. Chat's `collie_herd` lists the
 suggestions after the board's cards.
-While the Suggested Projects setting is "ask me", both are carried out only for the human:
-Desktop, the CLI on a terminal, or chat carrying the human's words. An agent, or the CLI in a
-script, is refused `operation_failed` with that reason.
+While the Suggested Projects setting (`projects.create_suggested`) is "ask me", both are
+carried out only for the human: Desktop, the CLI on a terminal, or chat carrying the human's
+words. An agent, or the CLI in a script, is refused `operation_failed` with that reason. Under
+"create them" any Actor may, and the host creates each new suggestion itself as `collie`, with
+`auto: true`, unless a Project was ever created from its key or names its repository or Linear
+project.
 
 ```sh
 collie --json project backlog --project project-1a2b3c4d

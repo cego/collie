@@ -3,7 +3,7 @@ import * as Str from "effect/String";
 import { pipe } from "effect/Function";
 import { Effect, FileSystem, Order } from "effect";
 import type { ProjectSuggestion } from "./board-model";
-import { gitlabHostOf } from "./config";
+import { configValue, gitlabHostOf, readConfig } from "./config";
 import type { PluginEnv } from "./env";
 import { forgeOfProject, projectFromRemote, shell } from "./mr";
 import { dismissedSuggestions, isArchived, listProjects } from "./project";
@@ -203,4 +203,12 @@ export const projectSuggestions = (env: PluginEnv, among?: ReadonlyArray<string>
   Effect.map(
     deriveSuggestions(env, among),
     Arr.map((one) => one.suggestion),
+  );
+
+export const CREATE_SUGGESTED = "projects.create_suggested";
+
+export const createsSuggested = (env: PluginEnv) =>
+  readConfig(env.userDir).pipe(
+    Effect.map((raw) => configValue(raw, CREATE_SUGGESTED) === true),
+    Effect.orElseSucceed(() => false),
   );

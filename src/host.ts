@@ -335,9 +335,16 @@ import {
   voiceOf,
 } from "./proposals";
 import type { ProposalLine, ProposalRecord, Asker, Voice } from "./proposals";
-import { carryOut, carryOutAsked, declineEscalation, followUpField, startIn } from "./run-actions";
+import {
+  carryOut,
+  carryOutAsked,
+  createSuggested,
+  declineEscalation,
+  followUpField,
+  startIn,
+} from "./run-actions";
 import { projectRepositories, projectsRoot } from "./projects";
-import { projectSuggestions } from "./suggestions";
+import { CREATE_SUGGESTED, projectSuggestions } from "./suggestions";
 import { projectBacklog } from "./backlog";
 import { retitleGenericTasks } from "./tasknames";
 import { VerifySpecSchema } from "./verify-spec";
@@ -2667,6 +2674,16 @@ export const frontDoorHandlers = (
       } = yield* SharedBoard;
       const collecting = yield* Collecting;
       const forgeHttp = yield* ForgeHttp;
+      const createWaiting = createSuggested(env).pipe(
+        Effect.provideContext(bun),
+        Effect.ignore({ log: "Warn" }),
+      );
+      yield* Effect.forkScoped(
+        shared.built.pipe(
+          Stream.filter(({ board }) => board.suggestions.length > 0),
+          Stream.runForEach(() => createWaiting),
+        ),
+      );
       const first = projected();
       const head = liveHerds(herdr, env).pipe(
         Effect.map((sessions) => ({
@@ -3332,6 +3349,11 @@ export const frontDoorHandlers = (
               new HostRefused({ reason: "only the host starts a Run as a Schedule" }),
             );
           }
+          if (frontDoor === "collie") {
+            return Effect.fail(
+              new HostRefused({ reason: "only the host acts as Collie on its own" }),
+            );
+          }
           if (already !== undefined && already.frontDoor !== frontDoor) {
             return Effect.fail(
               new HostRefused({ reason: `this channel is already ${already.frontDoor}` }),
@@ -3883,6 +3905,9 @@ export const frontDoorHandlers = (
               );
               yield* trimAudit(trail, SETTINGS_TRAIL).pipe(Effect.orDie);
               yield* offerShared;
+              if (Arr.some(settings, ({ key }) => key === CREATE_SUGGESTED)) {
+                yield* Effect.forkIn(createWaiting, layerScope);
+              }
               return taken;
             }),
           ),

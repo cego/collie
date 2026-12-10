@@ -351,7 +351,8 @@ reached through `collie bridge` is the front door it was started as, and `deskto
 where it came from: the computer it named and the SSH client the bridge saw. Every front
 door's Actor names `from.machine` where the channel came from a **Peer**, stamped by the
 host that authenticated the link and never by a caller, and a host's own call to a peer is
-the `host` front door, which is never a human. An `agent` is never a human either;
+the `host` front door, which is never a human. What Collie does on its own by a setting, such
+as creating a **Suggested Project**, is the `collie` front door, which no channel can declare. An `agent` is never a human either;
 its `from.run` and `from.agent` name the launch or the registered pane. A chat's
 `collie_do` also names its conversation and carries the human's message from that turn,
 with the names of the **Attachments** it carried, attached by the tool host and never by
