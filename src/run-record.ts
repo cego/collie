@@ -75,9 +75,10 @@ export const outputsOf = Effect.fn("RunRecord.outputs")(function* (state: string
       }
     });
   yield* walk(dir, 0);
+  const decodeJson = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Json));
   return yield* Effect.forEach(files.sort(), (file) =>
     fs.readFileString(file).pipe(
-      Effect.flatMap(Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Json))),
+      Effect.flatMap(decodeJson),
       Effect.map((value) => ({ path: path.relative(dir, file), value })),
       Effect.catch((cause) =>
         Effect.succeed({ path: path.relative(dir, file), error: String(cause) }),

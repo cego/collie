@@ -60,6 +60,8 @@ import {
   FinishedTasksRead,
   TaskChangesRead,
   TaskContextRead,
+  TaskEvidenceRuns,
+  TaskRunEvidence,
   TaskRunsRead,
 } from "../../../src/task-context-model";
 import { PeerView } from "../../../src/peers-model";
@@ -411,6 +413,7 @@ export const DesktopSettings = Schema.Struct({
   chatModel: Schema.optionalKey(Schema.String),
   chatEffort: Schema.optionalKey(Schema.String),
   chatWidth: Schema.optionalKey(Schema.Finite),
+  chatOpen: Schema.optionalKey(Schema.Boolean),
   recordTiming: Schema.optionalKey(Schema.Boolean),
   setupNotNow: Schema.optionalKey(Schema.String),
   setupNever: Schema.optionalKey(Schema.Boolean),
@@ -424,6 +427,7 @@ export const DesktopSettingsChange = Schema.Struct({
   chatModel: Schema.optionalKey(Schema.String),
   chatEffort: Schema.optionalKey(Schema.String),
   chatWidth: Schema.optionalKey(Schema.NullOr(Schema.Finite)),
+  chatOpen: Schema.optionalKey(Schema.Boolean),
   recordTiming: Schema.optionalKey(Schema.Boolean),
   setupNotNow: Schema.optionalKey(Schema.String),
   setupNever: Schema.optionalKey(Schema.Boolean),
@@ -844,6 +848,12 @@ export const DesktopRpcs = RpcGroup.make(
     },
     success: Schema.NullOr(TaskRunsRead),
     error: ActionFailed,
+  }),
+  Rpc.make("taskRunEvidence", {
+    payload: { installation: Schema.String, runs: TaskEvidenceRuns },
+    success: Schema.Array(TaskRunEvidence),
+    error: ActionFailed,
+    stream: true,
   }),
   Rpc.make("taskChanges", {
     payload: { installation: Schema.String, task: Schema.String },

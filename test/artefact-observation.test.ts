@@ -21,7 +21,7 @@ afterEach(() => runEffect(rig.close()));
 
 const actor = { origin: "agent", requestId: "r" } as const;
 
-test("refresh observes an unchanged discovered file without moving its content revision", () =>
+test("refresh leaves an unchanged discovered file's record as it was", () =>
   runEffect(
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
@@ -36,7 +36,7 @@ test("refresh observes an unchanged discovered file without moving its content r
 
       yield* clock.adjust("1 minute");
       const again = (yield* refresh).items[0];
-      expect(again).toEqual({ ...first, observedAt: "1970-01-01T00:02:00.000Z" });
+      expect(again).toEqual(first);
       expect((yield* catalogue.cached(run)).items[0]).toEqual(again);
     }),
   ));

@@ -36,11 +36,16 @@ fn go_to_panes(handle: &AppHandle<App>, client: &Client) {
                     tab.tick();
                 }
                 board.keep_chat_width();
+                let counted = board.keep_chat_background();
                 board.ask_usage_when_due(epoch_ms());
                 let expired = board.expire_toasts(epoch_ms());
                 let released = board.release_held() | board.rest_closed_chat(epoch_ms());
                 let aged = board.board.ages_moved(epoch_ms());
-                collie_desktop_chat::chat::tick(board, epoch_ms()) || expired || released || aged
+                collie_desktop_chat::chat::tick(board, epoch_ms())
+                    || expired
+                    || released
+                    || aged
+                    || counted
             });
         }
     });
@@ -166,11 +171,15 @@ fn chat_window(app: &mut rune::App<App>, handle: &AppHandle<App>, client: &Clien
     let shows = alone.clone();
     let front = alone.clone();
     let follows = alone.clone();
+    let counts = alone.clone();
     handle.update(move |board, _| {
         board.chat.follow = Some(Box::new(move |scope, name| {
             follows.update(move |a, _| collie_desktop_chat::chat::scope_to(a, scope, name))
         }));
         board.nav.chat_window = Some(Box::new(move || front.open()));
+        board.chat.tell_background = Some(Box::new(move |counted| {
+            counts.update(move |a, _| a.chat.background = counted)
+        }));
         board.chat.pop = Some(Box::new(move |out| {
             if out {
                 shows.update(|a, _| chat_window::opened(a));
