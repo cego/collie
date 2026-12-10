@@ -58,9 +58,9 @@ The terminal board has no separate collection page.
 
 ## Reading an agent's report
 
-Cards keep a narrative within 360 Unicode characters and two sentences, with the current
-state, blocker, and next action separate. **Open report** opens the registered Markdown
-in the record reader. It supports headings, code, links, text selection, and scrolling.
+Cards keep a narrative within 360 Unicode characters and two sentences; the report's state,
+blocker, and next action are in the card's **Details**. **Open report**, in the card's menu,
+opens the registered Markdown in the record reader. It supports headings, code, links, text selection, and scrolling.
 **Back** returns to the Task. A helper's report opens on its originating Machine, Run,
 and Step; the parent keeps a reference rather than another copy.
 
@@ -74,8 +74,8 @@ card and recovery journals, leaving original Outputs and evidence unchanged. Sou
 keys retain report identity across restart; a changed report uses the existing revision
 and unseen rules. Unknown original dates remain unknown beside the host observation.
 
-Preparation failures keep **Read recovery detail** available and show the failure with
-**Retry report preparation**. A missing or offline owner shows its actual read failure.
+Preparation failures keep **Read recovery detail** in the card's menu beside **Retry report
+preparation**, and Details shows the failure. A missing or offline owner shows its actual read failure.
 **Retry report** retries a failed read; **Retry report owner** reloads its catalogue.
 Listing, prefetch, and failed loads never mark a report seen. Only the selected revision
 successfully displayed by the native reader records the existing receipt.

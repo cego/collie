@@ -510,7 +510,9 @@ fn scalar_of(task: &Task) -> Vec<Mr> {
 /// The latest merge request's reference, and how many others the Task has, as its foot says.
 pub fn mr_foot(task: &Task) -> Option<String> {
     let mrs = task.mrs.clone().unwrap_or_else(|| scalar_of(task));
-    let latest = mrs.last()?;
+    // WARNING: the host lists a Run's own merge request before the older one it was given.
+    let last_run = &mrs.last()?.run;
+    let latest = mrs.iter().find(|mr| &mr.run == last_run)?;
     Some(match mrs.len() {
         1 => latest.short.clone(),
         n => format!("{} +{}", latest.short, n - 1),
@@ -626,6 +628,7 @@ pub fn state_label(state: &State) -> &'static str {
 pub fn card_state_label(task: &Task) -> &'static str {
     match task.state {
         _ if task.queued == Some(true) => "Queued",
+        _ if matches!(task.shipping, Some(Some(_))) => "Ready to ship",
         State::Blocked => "Asks you",
         _ => state_label(&task.state),
     }

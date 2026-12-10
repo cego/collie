@@ -1828,11 +1828,21 @@ fn the_columns_take_the_boards_width_at_once_never_springing_into_it() {
             vec![task("t1", "Busy", "active", json!({}))],
         )],
     );
+    runtime.set_viewport((1280.0, 900.0), 1.0);
+    runtime.state.nav.chat.set_open(true);
+    settle_layout(&mut runtime);
+    let (beside, _) = runtime
+        .presented("board-body")
+        .expect("the board beside the chat");
     runtime.state.nav.chat.set_open(false);
     runtime.invalidate();
     runtime.frame(0.016);
     runtime.frame(0.016);
     let (board, _) = runtime.presented("board-body").expect("the board");
+    assert!(
+        board[2] > beside[2] + 100.0,
+        "closing the chat widens the board: {beside:?} to {board:?}"
+    );
     let (done, _) = runtime.presented("done").expect("the Done column");
     assert!(
         (done[0] + done[2] - (board[0] + board[2])).abs() < 1.0,
@@ -1917,7 +1927,13 @@ fn settle_layout(runtime: &mut Runtime<App>) {
 
 /// Lays the board out at `size` and `scale`, then checks `card`'s foot: each part drawn,
 /// inside the card and apart from the others.
-fn foot_fits(runtime: &mut Runtime<App>, card: &str, size: (f32, f32), scale: f32) -> f32 {
+fn foot_fits(
+    runtime: &mut Runtime<App>,
+    card: &str,
+    size: (f32, f32),
+    scale: f32,
+    expected: &[&str],
+) -> f32 {
     runtime.set_viewport(size, scale);
     settle_layout(runtime);
     let elements = runtime.elements();
@@ -1948,7 +1964,20 @@ fn foot_fits(runtime: &mut Runtime<App>, card: &str, size: (f32, f32), scale: f3
             )
         })
         .collect();
-    assert!(parts.len() >= 2, "{card} at {at}: {parts:?}");
+    for key in expected {
+        let part = elements
+            .iter()
+            .filter(|e| e.path.starts_with(&format!("{}/", foot.path)))
+            .find(|e| e.key.as_deref() == Some(key))
+            .unwrap_or_else(|| panic!("{card} has no {key} at {at}: {parts:?}"));
+        let readable = part.text_size.map_or(24.0, |[w, _]| w.min(24.0));
+        assert!(
+            part.rect[2] >= readable - 0.5 && part.rect[3] > 0.0,
+            "{key} of {card} is cut to {:?}, its text {:?} ({at})",
+            part.rect,
+            part.text_size
+        );
+    }
     for (name, rect) in &parts {
         assert!(
             inside(*rect, card_el.rect),
@@ -1990,7 +2019,13 @@ fn a_cards_foot_fits_a_narrow_card_at_every_width_and_scale_and_its_pull_request
     let mut narrowest = f32::MAX;
     for scale in [1.0, 1.5, 2.0] {
         for size in SIZES {
-            narrowest = narrowest.min(foot_fits(&mut runtime, "card-pr400", size, scale));
+            narrowest = narrowest.min(foot_fits(
+                &mut runtime,
+                "card-pr400",
+                size,
+                scale,
+                &["card-pr400-flow", "age", "mr"],
+            ));
         }
     }
     assert!(
@@ -2020,7 +2055,7 @@ fn a_cards_foot_keeps_a_long_machine_name_and_several_merge_requests_inside_the_
         json!({"id": format!("github.com/cego/{repo}#{iid}"),
             "mr": format!("https://github.com/cego/{repo}/pull/{iid}"),
             "label": format!("cego/{repo}#{iid}"), "short": format!("{repo}#{iid}"),
-            "url": format!("https://github.com/cego/{repo}/pull/{iid}"), "run": "r-pr400",
+            "url": format!("https://github.com/cego/{repo}/pull/{iid}"), "run": format!("r-{iid}"),
             "state": "open", "checks": null, "head": "0123456789abcdef", "ready": true,
             "disposition": null, "waitsOn": []})
     };
@@ -2044,7 +2079,13 @@ fn a_cards_foot_keeps_a_long_machine_name_and_several_merge_requests_inside_the_
     let mut runtime = runtime(app);
     for scale in [1.0, 2.0] {
         for size in SIZES {
-            foot_fits(&mut runtime, "card-pr400", size, scale);
+            foot_fits(
+                &mut runtime,
+                "card-pr400",
+                size,
+                scale,
+                &["card-pr400-flow", "machine", "age", "mr"],
+            );
         }
     }
     assert_eq!(
@@ -3955,8 +3996,18 @@ fn details_shows_a_parked_tasks_recorded_park_and_its_runs_which_its_card_face_l
     ] {
         assert!(!card.contains(raw), "the card face says {raw}: {card}");
     }
-    let legacy = node(&runtime, "legacy-recovery").expect("full detail stays reachable");
-    assert_eq!(legacy["role"], "button");
+    assert!(node(&runtime, "legacy-recovery").is_none());
+    assert!(node(&runtime, "retry-reports").is_none());
+
+    press(&mut runtime, "card-t1-menu");
+    choose(&mut runtime, "Read recovery detail");
+    assert_eq!(
+        runtime.state.open_run,
+        Some(("inst-pc".into(), "r-t1".into())),
+        "full recovery detail stays reachable from the menu"
+    );
+    runtime.update(|app, _| app.back());
+    runtime.frame(0.016);
 
     press(&mut runtime, "card-t1-menu");
     choose(&mut runtime, "Details");
@@ -4207,6 +4258,22 @@ fn a_closed_drawers_late_runs_never_fill_the_one_opened_after_it() {
     );
 }
 
+/// How many icons the element keyed `key` draws.
+fn icons_on(runtime: &Runtime<App>, key: &str) -> usize {
+    let elements = runtime.elements();
+    let at = elements
+        .iter()
+        .find(|e| e.key.as_deref() == Some(key))
+        .unwrap_or_else(|| panic!("no {key}"));
+    elements
+        .iter()
+        .filter(|e| {
+            e.path.starts_with(&format!("{}/", at.path)) && e.key.as_deref() == Some("icon")
+        })
+        .filter(|e| e.rect[2] > 0.0)
+        .count()
+}
+
 /// What the node keyed `key` inside `card` is read as, if the card draws it.
 fn said_on(runtime: &Runtime<App>, card: &str, key: &str) -> Option<String> {
     let card = node(runtime, card).unwrap_or_else(|| panic!("no {card}"));
@@ -4245,6 +4312,14 @@ fn a_question_card_offers_its_options_starring_the_recommended_one_and_says_when
         Some("Keep it, recommended")
     );
     assert_eq!(said("card-t1-option-drop").as_deref(), Some("Drop it"));
+    assert_eq!(
+        (
+            icons_on(&runtime, "card-t1-option-keep"),
+            icons_on(&runtime, "card-t1-option-drop")
+        ),
+        (1, 0),
+        "only the recommended option is starred"
+    );
     assert_eq!(said("reason").as_deref(), Some("Callers still use it."));
     assert_eq!(
         said("sentence"),
@@ -4259,6 +4334,101 @@ fn a_question_card_offers_its_options_starring_the_recommended_one_and_says_when
         sent,
         [json!({"_tag": "Answer", "runId": "r-t1", "decision": "c1", "value": "keep"})],
         "one press answers"
+    );
+}
+
+#[test]
+fn a_card_with_several_questions_answers_the_one_it_shows_in_one_press() {
+    let harness = Harness::new();
+    let first = question("r-t1", "c1", "Keep the old path working?");
+    let second = question("r-t1", "c2", "Rename the flag?");
+    let mut runtime = runtime_of(
+        &harness,
+        vec![snapshot(
+            &pc(),
+            vec![phased(
+                "t1",
+                "Fix the redirect",
+                "blocked",
+                "building",
+                json!({"needs": true, "decision": first, "questions": [first, second]}),
+            )],
+        )],
+    );
+    assert_eq!(
+        said_on(&runtime, "card-t1", "card-t1-answer").as_deref(),
+        Some("Answer 2 questions…")
+    );
+    press(&mut runtime, "card-t1-option-no");
+    let sent: Vec<Value> = acts(&harness).iter().map(|a| a["action"].clone()).collect();
+    assert_eq!(
+        sent,
+        [json!({"_tag": "Answer", "runId": "r-t1", "decision": "c1", "value": "no"})]
+    );
+}
+
+#[test]
+fn a_proposal_card_lists_each_action_and_whether_it_still_needs_your_yes() {
+    let harness = Harness::new();
+    let proposal = json!({"kind": "proposal", "id": "p1", "hash": "h1", "text": "Merge and tag it",
+        "actions": [{"text": "Merge collie#12", "allowed": true},
+            {"text": "Tag v2.0.0", "allowed": false}]});
+    let runtime = runtime_of(
+        &harness,
+        vec![snapshot(
+            &pc(),
+            vec![phased(
+                "t1",
+                "Ship it",
+                "blocked",
+                "review",
+                json!({"needs": true, "decision": proposal}),
+            )],
+        )],
+    );
+    let said = |key: &str| said_on(&runtime, "card-t1", key);
+    assert_eq!(said("state").as_deref(), Some("Needs you · Proposal"));
+    assert_eq!(
+        said("proposal-action-0").as_deref(),
+        Some("Merge collie#12, allowed now")
+    );
+    assert_eq!(
+        said("proposal-action-1").as_deref(),
+        Some("Tag v2.0.0, needs your yes")
+    );
+    assert_eq!(said("card-t1-review").as_deref(), Some("Review…"));
+}
+
+#[test]
+fn a_saved_card_still_opens_its_pull_request_from_its_menu() {
+    let harness = Harness::new();
+    let mut runtime = runtime_of(
+        &harness,
+        vec![
+            snapshot(&pc(), vec![]),
+            snapshot(
+                &vm(),
+                vec![task(
+                    "t-vm",
+                    "There",
+                    "active",
+                    json!({"mr": PR400, "mrState": "open"}),
+                )],
+            ),
+            json!({"_tag": "Lost", "machine": {"profile": "p-vm", "name": "vm-mk"},
+                "state": "unreachable", "reason": "gone", "at": 5.0 * 60_000.0}),
+        ],
+    );
+    press(&mut runtime, "card-t-vm-menu");
+    choose(&mut runtime, "Open pull request");
+    assert_eq!(
+        harness
+            .fake
+            .asked_of("openLink")
+            .iter()
+            .map(|asked| asked["url"].clone())
+            .collect::<Vec<_>>(),
+        [json!(PR400)]
     );
 }
 
@@ -4288,7 +4458,7 @@ fn a_cards_foot_names_its_latest_merge_request_and_how_many_more_it_has() {
         json!({"id": format!("github.com/cego/collie#{iid}"),
             "mr": format!("https://github.com/cego/collie/pull/{iid}"),
             "label": format!("cego/collie#{iid}"), "short": format!("collie#{iid}"),
-            "url": format!("https://github.com/cego/collie/pull/{iid}"), "run": "r-t1",
+            "url": format!("https://github.com/cego/collie/pull/{iid}"), "run": format!("r-{iid}"),
             "state": "open", "checks": null, "head": null, "ready": false,
             "disposition": null, "waitsOn": []})
     };

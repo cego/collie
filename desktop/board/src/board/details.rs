@@ -177,6 +177,7 @@ fn paths(app: &App, machine: &str, k: &Kit) -> Option<El> {
 pub fn drawer(app: &App, k: &Kit, layer: &mut Vec<El>) {
     let Some(Dialog::Details {
         card,
+        installation,
         machine,
         task,
         run,
@@ -199,6 +200,21 @@ pub fn drawer(app: &App, k: &Kit, layer: &mut Vec<El>) {
         .or(facts.as_deref());
     let mut body = col().gap(20.0).w_full().padding(16.0).pt(0.0);
     body = body.children(shown.map(|t| task_facts(t, machine, k)).unwrap_or_default());
+    body = body.children(shown.and_then(|t| {
+        crate::record::reports::CardReport::of(t).map(|report| {
+            group(
+                "details-report",
+                "Report",
+                k,
+                [crate::record::reports::report(
+                    &report,
+                    installation,
+                    &t.id,
+                    k,
+                )],
+            )
+        })
+    }));
     body = body.children(runs_table(app, k));
     body = body.children(paths(app, machine, k));
     body = body.children(record.map(|record| facts_tab(shown, record, k)));

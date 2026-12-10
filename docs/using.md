@@ -670,16 +670,20 @@ below it. A window too narrow for the four columns scrolls them sideways, with *
 
 Every card reads the same way, top to bottom. A chip says how it stands: `Needs you · Parked`,
 `· Question`, `· Proposal`, `· Stalled` (an agent blocked in its pane) or `· Blocked` in
-amber, otherwise its state in grey; beside it the Project's name, then the menu. Then the
-title, at most two lines. Then an open question with its options as buttons, the recommended
-one starred with its reason under them, and one press answers it (**Answer…** still opens the
-whole form, to hold or steer); a proposal with **Review…**; or else the sentence, at most two
-lines. Then the one action that moves the work, the only filled button; everything else is in
-the menu, a confirmed Linear issue's link and each merge request's Open included. The foot has
-the Flow's pips and words, the Machine only when it is not this computer, how long since the
-Task last changed (`asked 18 min ago` while a question is open), and the latest merge
-request with `+N` for the others. The branch, a drift note and the rest of the raw facts are
-in **Details**.
+amber, otherwise its state in grey (`Ready to ship` for work waiting to be released); beside
+it the Project's name, then the menu. Then the title, at most two lines. Then the question it
+shows with its options as buttons, the recommended one starred with its reason under them,
+and one press answers that question; with several open, **Answer N questions…** opens the
+form for the rest, as **Answer…** does to hold or steer. A proposal lists each action it would
+carry out, `✓` where it is allowed now and `?` where it needs your yes, with **Review…**;
+otherwise the sentence, at most two lines. Then the one action that moves the work, the only
+filled button; everything else is in the menu — each merge request's Open (usable on a saved
+card too), a confirmed Linear issue's link, **Open report**, and while a report is not ready
+**Retry report preparation** and **Read recovery detail**. The foot has the Flow's pips and
+words, the Machine only when it is not this computer, how long since the Task last changed
+(`asked 18 min ago` while a question is open), and the merge request the latest Run carried
+with `+N` for the others. The branch, a drift note, the report's blocker, next action and
+state, and the rest of the raw facts are in **Details**.
 
 A **Queued** card is a Task with no Run yet: its name opens the Task's **Overview**, whose
 goal is the instruction exactly as it was given, and **Start a Run…** offers the Workflows
@@ -848,9 +852,9 @@ and counted with the rest, however old: it is not archived until it is seen. Its
 button, records it seen once for the whole Flock, on every board and Desktop, and it takes its place
 among the rest of Done.
 
-Substantial agent findings and recovery diagnoses have **Open report** on the native
-card. It opens the complete retained Markdown while the card keeps a concise summary,
-blocker, and next action. See [reading an agent's report](artefacts.md#reading-an-agents-report)
+Substantial agent findings and recovery diagnoses have **Open report** in the native
+card's menu. It opens the complete retained Markdown while the card keeps a concise summary
+and **Details** its blocker and next action. See [reading an agent's report](artefacts.md#reading-an-agents-report)
 for preparation, helper ownership, retry, and exact revision receipts.
 
 A Task whose Runs opened or were given several merge requests — a fan-out across

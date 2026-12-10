@@ -5,7 +5,6 @@ use super::cards::{self, CardAction};
 use super::model::{self, Column, Placed, column_of, needs_you, not_live_title};
 use super::{answers, as_of_said, dialogs};
 use crate::record::flow_of;
-use crate::record::tabs::recovery_of;
 use crate::shell::Page;
 use crate::{App, flow, icons};
 use collie_desktop_chat::attachments::iso_of;
@@ -1088,7 +1087,8 @@ fn card(app: &App, k: &Kit, p: &Placed<'_>, id: &str, layer: &mut Vec<El>) -> El
         let item = MenuItem::new(label)
             .danger(action == CardAction::Stop)
             .disabled(
-                !live || matches!(&action, CardAction::Offer(offer) if offer.unavailable.is_some()),
+                (!live && !matches!(action, CardAction::OpenMr { .. }))
+                    || matches!(&action, CardAction::Offer(offer) if offer.unavailable.is_some()),
             );
         if action == CardAction::Attach {
             item.on_select_tx(move |app: &mut App, tx| {
@@ -1105,6 +1105,8 @@ fn card(app: &App, k: &Kit, p: &Placed<'_>, id: &str, layer: &mut Vec<El>) -> El
             })
         }
     };
+    let (mut report_open, mut report_rest) =
+        crate::record::reports::report_menu(task, p.installation);
     let mut first = true;
     for group in cards::MenuGroup::ALL {
         let (mut items, mut after): (Vec<MenuItem>, Vec<MenuItem>) = (Vec::new(), Vec::new());
@@ -1123,6 +1125,9 @@ fn card(app: &App, k: &Kit, p: &Placed<'_>, id: &str, layer: &mut Vec<El>) -> El
         } else {
             &[]
         };
+        if group == cards::MenuGroup::Open {
+            items.extend(report_open.take());
+        }
         if group == cards::MenuGroup::Last {
             let picked = app.picked_for_filing(&key);
             let pick = key.clone();
@@ -1135,6 +1140,7 @@ fn card(app: &App, k: &Kit, p: &Placed<'_>, id: &str, layer: &mut Vec<El>) -> El
                 })
                 .on_select(move |app: &mut App| app.select_for_filing(&pick)),
             );
+            items.append(&mut report_rest);
             if let Some(linear) = &task.linear {
                 let url = linear.url.clone();
                 items.push(
@@ -1281,60 +1287,6 @@ fn card(app: &App, k: &Kit, p: &Placed<'_>, id: &str, layer: &mut Vec<El>) -> El
         .child(top)
         .child(title);
 
-    let recovery = recovery_of(
-        task.park.as_ref().and_then(Option::as_ref),
-        task.recovery.as_deref(),
-        2,
-    );
-    let mut reports: Vec<El> = Vec::new();
-    if let Some(report) = &latest_report {
-        reports.push(crate::record::reports::report(
-            report,
-            p.installation,
-            &task.id,
-            k,
-        ));
-    }
-    if (latest_report.is_some() || !recovery.history.is_empty())
-        && latest_report.as_ref().is_none_or(|report| {
-            report.state != collie_desktop_protocol::generated::NarrativeState::Ready
-        })
-    {
-        let retries = latest_report
-            .as_ref()
-            .and_then(|report| report.retries.clone());
-        let retry_installation = retries.as_ref().map_or_else(
-            || p.installation.to_string(),
-            |(installation, _)| installation.clone(),
-        );
-        let retry_run = retries.map_or_else(|| task.run.clone(), |(_, run)| run);
-        let installation = retry_installation.clone();
-        let run = retry_run.clone();
-        reports.push(
-            Button::new("Retry report preparation")
-                .on_press(move |app: &mut App| {
-                    app.retry_reports(retry_installation.clone(), retry_run.clone())
-                })
-                .build(k)
-                .key("retry-reports"),
-        );
-        reports.push(
-            Button::new("Read recovery detail")
-                .on_press(move |app: &mut App| {
-                    let machine = app
-                        .machines
-                        .iter()
-                        .find(|one| one.machine.installation == installation)
-                        .map(|one| one.machine.name.clone())
-                        .unwrap_or_else(|| installation.clone());
-                    app.open_record(installation.clone(), run.clone(), machine, Some("summary"));
-                })
-                .build(k)
-                .label("Read complete legacy recovery detail; report preparing or unavailable")
-                .key("legacy-recovery"),
-        );
-    }
-
     let asks = |key: &str, said: String| {
         col().key(key.to_string()).gap(8.0).w_full().child(
             text(said)
@@ -1427,16 +1379,41 @@ fn card(app: &App, k: &Kit, p: &Placed<'_>, id: &str, layer: &mut Vec<El>) -> El
         card = card.child(block);
     } else if let Some(Decision::Proposal(proposal)) = &task.decision {
         let key = key.clone();
+        let actions = proposal.actions.iter().enumerate().map(|(at, action)| {
+            let said = format!("{} {}", if action.allowed { "✓" } else { "?" }, action.text);
+            text(said.clone())
+                .key(format!("proposal-action-{at}"))
+                .label(format!(
+                    "{}, {}",
+                    action.text,
+                    if action.allowed {
+                        "allowed now"
+                    } else {
+                        "needs your yes"
+                    }
+                ))
+                .font(k.ty.small)
+                .color(if action.allowed {
+                    c.text_muted
+                } else {
+                    c.text_base
+                })
+                .truncate()
+                .help_when_truncated(said)
+                .w_full()
+        });
         card = card.child(
-            asks("proposal", proposal.text.clone()).child(
-                row().child(
-                    small_button("Review…".into(), ButtonVariant::Contrast)
-                        .disabled(!live)
-                        .on_press(move |app: &mut App| app.review(&key))
-                        .build(k)
-                        .key(format!("{id}-review")),
+            asks("proposal", proposal.text.clone())
+                .children(actions)
+                .child(
+                    row().child(
+                        small_button("Review…".into(), ButtonVariant::Contrast)
+                            .disabled(!live)
+                            .on_press(move |app: &mut App| app.review(&key))
+                            .build(k)
+                            .key(format!("{id}-review")),
+                    ),
                 ),
-            ),
         );
     } else {
         card = card.child(
@@ -1449,7 +1426,6 @@ fn card(app: &App, k: &Kit, p: &Placed<'_>, id: &str, layer: &mut Vec<El>) -> El
                 .w_full(),
         );
     }
-    card = card.children(reports);
 
     if let Some((action, label)) =
         cards::primary_action(task).and_then(|a| label_of(&a, true).map(|l| (a, l)))
@@ -1547,15 +1523,20 @@ fn card(app: &App, k: &Kit, p: &Placed<'_>, id: &str, layer: &mut Vec<El>) -> El
     footer = footer
         .child(el().grow(1.0).a11y_hidden())
         .children(meta.into_iter().flatten().map(|(key, said)| {
-            text(said.clone())
+            let shown = text(said.clone())
                 .key(key)
                 .label(said.clone())
                 .font(k.ty.small)
-                .color(c.text_faint)
-                .truncate()
-                .help_when_truncated(said)
-                .min_w(0.0)
-                .shrink()
+                .color(c.text_faint);
+            if key != "machine" {
+                shown
+            } else {
+                shown
+                    .truncate()
+                    .help_when_truncated(said)
+                    .min_w(40.0)
+                    .shrink()
+            }
         }));
     // Pinned to the card's foot, so a row of cards ends level.
     card = card.child(

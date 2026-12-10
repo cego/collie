@@ -229,12 +229,21 @@ fn a_fan_out_cards_offers_keep_each_owning_run_and_unavailable_reason() {
 #[test]
 fn a_cards_foot_names_its_latest_merge_request_and_counts_the_others() {
     let app = mr("spilnu/app", 12, json!({}));
-    let api = mr("spilnu/api", 7, json!({}));
-    let web = mr("spilnu/web", 3, json!({}));
+    let api = mr("spilnu/api", 7, json!({"run": "r-2"}));
+    let web = mr("spilnu/web", 3, json!({"run": "r-3"}));
     let of = |more: Value| -> Task { serde_json::from_value(task("t", "done", more)).unwrap() };
     assert_eq!(
-        mr_foot(&of(json!({"mr": app["mr"], "mrs": [app, api, web]}))).as_deref(),
+        mr_foot(&of(
+            json!({"mr": app["mr"], "mrs": [app.clone(), api, web.clone()]})
+        ))
+        .as_deref(),
         Some("web!3 +2")
+    );
+    let opened = mr("spilnu/web", 4, json!({"run": "r-3"}));
+    assert_eq!(
+        mr_foot(&of(json!({"mrs": [app, opened, web]}))).as_deref(),
+        Some("web!4 +2"),
+        "the host lists the Run's own new merge request before the older one it was given"
     );
     assert_eq!(
         mr_foot(&of(json!({"mr": app["mr"], "mrState": "open"}))).as_deref(),
