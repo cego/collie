@@ -136,6 +136,7 @@ export interface ContextApi {
   ) => Effect.Effect<ReadonlyArray<TaskPost>>;
   readonly add: (post: TaskPost) => Effect.Effect<TaskPost | null>;
   readonly mark: (task: string) => Effect.Effect<number>;
+  readonly marksOf?: (tasks: ReadonlyArray<string>) => Effect.Effect<ReadonlyMap<string, number>>;
 }
 
 export class TaskContext extends Context.Service<TaskContext, ContextApi>()("collie/TaskContext") {}
@@ -215,6 +216,27 @@ export const taskContextLayer = Layer.effect(TaskContext)(
           Effect.map((rows) => rows[0]?.mark ?? 0),
           Effect.orDie,
         ),
+      marksOf: (tasks) =>
+        tasks.length === 0
+          ? Effect.succeed(new Map<string, number>())
+          : Effect.gen(function* () {
+              const posts = yield* sql<{ readonly task: string; readonly m: number }>`
+                SELECT task, COALESCE(MAX(seq), 0) AS m FROM collie_task_posts
+                WHERE task IN ${sql.in(tasks)} GROUP BY task
+              `;
+              const specs = yield* sql<{ readonly task: string; readonly m: number }>`
+                SELECT task, COALESCE(MAX(revision), 0) AS m FROM collie_task_specs
+                WHERE task IN ${sql.in(tasks)} GROUP BY task
+              `;
+              const marks = new Map<string, number>();
+              for (const row of posts) {
+                marks.set(row.task, row.m);
+              }
+              for (const row of specs) {
+                marks.set(row.task, (marks.get(row.task) ?? 0) + row.m);
+              }
+              return marks;
+            }).pipe(Effect.orDie),
     } satisfies ContextApi;
   }),
 );
@@ -535,6 +557,24 @@ export const contextMark = (task: string) =>
   Effect.flatMap(Effect.serviceOption(TaskContext), (context) =>
     Option.isSome(context) ? context.value.mark(task) : Effect.succeed(0),
   );
+
+export const contextMarks = (tasks: ReadonlyArray<string>) =>
+  tasks.length === 0
+    ? Effect.succeed<ReadonlyMap<string, number>>(new Map())
+    : Effect.flatMap(Effect.serviceOption(TaskContext), (context) => {
+        if (Option.isNone(context)) {
+          return Effect.succeed<ReadonlyMap<string, number>>(new Map());
+        }
+        if (context.value.marksOf !== undefined) {
+          return context.value.marksOf(tasks);
+        }
+        return Effect.map(
+          Effect.forEach(tasks, (task) =>
+            Effect.map(context.value.mark(task), (mark) => [task, mark] as const),
+          ),
+          (entries) => new Map(entries),
+        );
+      });
 
 export const pinOf = (run: string) => TaskContext.use((context) => context.pinned(run));
 

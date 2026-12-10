@@ -14,6 +14,7 @@ import {
   postTo,
   resolvePost,
   contextMark,
+  contextMarks,
 } from "../src/task-context";
 import { doneIn, objectiveIn } from "../src/task-spec";
 import { newQueuedTask, readTask, writeTask } from "../src/task";
@@ -376,5 +377,33 @@ test("a Run in a described Project is briefed with the human's text as it stood,
       expect(elsewhere).toContain("vm-mk");
       expect(elsewhere).toContain(`collie_project {"project": "vm-mk:${project.id}"}`);
       expect(elsewhere).not.toContain("Refunds settle");
+    }).pipe(Effect.provide(recordsAt(stateDir))),
+  ));
+
+test("contextMarks matches contextMark across tasks with posts, specs, both, and neither", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const empty = yield* queued();
+      const postsOnly = yield* queued();
+      const specOnly = yield* queued();
+      const both = yield* queued();
+      yield* postTo({ task: postsOnly, by: "mk", kind: "comment", text: "first" });
+      yield* postTo({ task: postsOnly, by: "mk", kind: "comment", text: "second" });
+      yield* editSpec({ task: specOnly, text: FIRST_SPEC, actor: "human", expected: 0 });
+      yield* postTo({ task: both, by: "mk", kind: "comment", text: "note" });
+      yield* editSpec({ task: both, text: FIRST_SPEC, actor: "human", expected: 0 });
+      yield* editSpec({
+        task: both,
+        text: SECOND_SPEC,
+        actor: "human",
+        expected: 1,
+        rationale: SECOND_RATIONALE,
+      });
+
+      const marks = yield* contextMarks([empty, postsOnly, specOnly, both]);
+      for (const task of [empty, postsOnly, specOnly, both]) {
+        expect(marks.get(task) ?? 0).toBe(yield* contextMark(task));
+      }
+      expect(marks.get(both)).toBe(3);
     }).pipe(Effect.provide(recordsAt(stateDir))),
   ));

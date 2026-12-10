@@ -13,7 +13,8 @@ import { parentOf, RunRecords, runRecordsLayer, stepSamplesOf } from "../src/run
 import type { RunRecordsApi } from "../src/run-records";
 import { makeRunModel } from "../src/run-model";
 import type { RunModelApi } from "../src/run-model";
-import { HeldRecords, StoreWrites, dataVersion } from "../src/store-writes";
+import { HeldRecords, StoreWrites, dataVersion, withHeldBatch } from "../src/store-writes";
+import { readRunJournalWhole, runJournal } from "../src/journal";
 import { fastForward, runEffect } from "./support/effect";
 import { isVersionProbe, recordsAt, runFacts } from "./support/records";
 import { recordsReadLayer } from "../src/records";
@@ -1029,3 +1030,110 @@ for (const [through, looks] of [
       ),
     ));
 }
+
+test("a held batch probes data_version once across reads, sees host writes at once, and sees external commits after", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const model = yield* held(["run-a"]);
+      const built = yield* Layer.build(recordsAt(stateDir)).pipe(
+        Effect.provideService(StoreWrites, model.wrote),
+        Effect.provideService(HeldRecords, model.heldRecords),
+      );
+      const one = Context.get(built, RunRecords);
+      yield* written(one, "run-a");
+      expect(yield* everyRead(one, "run-a")).toEqual(asWritten("run-a"));
+
+      const batched = yield* issued(
+        withHeldBatch(
+          withHeldBatch(everyRead(one, "run-a")).pipe(
+            Effect.tap(() => one.put("run-a", "intent.json", '{"v":2}')),
+            Effect.flatMap(() => one.fact("run-a", "intent.json")),
+          ),
+        ).pipe(Effect.provide(built), Effect.provideService(HeldRecords, model.heldRecords)),
+      );
+      expect(batched.value).toBe('{"v":2}');
+      expect(batched.probes).toBe(1);
+
+      const other = yield* plainly();
+      yield* other.put("run-a", "intent.json", '{"v":3}');
+      expect(yield* one.fact("run-a", "intent.json")).toBe('{"v":3}');
+    }).pipe(Effect.scoped),
+  ));
+
+test("a held Run's journal decodes once per cached lines array and drops when a line is appended", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const model = yield* held(["run-a"]);
+      const one = yield* builtBy(model);
+      const schema = Schema.fromJsonString(Schema.Struct({ n: Schema.Finite }));
+      const at = runJournal(`${stateDir}/runs/run-a`, "items.jsonl");
+      yield* one.append("run-a", "items.jsonl", ['{"n":1}', '{"n":2}']);
+
+      const first = yield* readRunJournalWhole(at, schema).pipe(
+        Effect.provideService(RunRecords, one),
+      );
+      const second = yield* readRunJournalWhole(at, schema).pipe(
+        Effect.provideService(RunRecords, one),
+      );
+      expect(second.lines[0]).toBe(first.lines[0]);
+      first.lines.push({ n: 99 });
+      const third = yield* readRunJournalWhole(at, schema).pipe(
+        Effect.provideService(RunRecords, one),
+      );
+      expect(third.lines).toEqual([{ n: 1 }, { n: 2 }]);
+
+      yield* one.append("run-a", "items.jsonl", ['{"n":3}']);
+      const fourth = yield* readRunJournalWhole(at, schema).pipe(
+        Effect.provideService(RunRecords, one),
+      );
+      expect(fourth.lines).toEqual([{ n: 1 }, { n: 2 }, { n: 3 }]);
+    }).pipe(Effect.scoped),
+  ));
+
+test("factsOf and linesOf answer warm held Runs from memory and batch-query only cold or unheld Runs", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const model = yield* held(["run-a"]);
+      const one = yield* builtBy(model);
+      yield* written(one, "run-a");
+      yield* written(one, "run-b");
+      expect(yield* one.fact("run-a", "intent.json")).toBe("{}");
+      expect(yield* one.lines("run-a", "steps.jsonl")).toEqual(["1"]);
+
+      const warmFacts = yield* issued(one.factsOf(["run-a"], "intent.json"));
+      expect(warmFacts.value).toEqual(new Map([["run-a", "{}"]]));
+      expect(warmFacts.statements).toBe(0);
+      expect(warmFacts.probes).toBe(1);
+
+      const warmLines = yield* issued(one.linesOf(["run-a"], "steps.jsonl"));
+      expect(warmLines.value).toEqual(new Map([["run-a", ["1"]]]));
+      expect(warmLines.statements).toBe(0);
+      expect(warmLines.probes).toBe(1);
+
+      const mixed = yield* issued(one.factsOf(["run-a", "run-b"], "intent.json"));
+      expect(mixed.value).toEqual(
+        new Map([
+          ["run-a", "{}"],
+          ["run-b", "{}"],
+        ]),
+      );
+      expect(mixed.statements).toBe(1);
+    }).pipe(Effect.scoped),
+  ));
+
+test("untilControl ignores non-control writes and wakes as soon as a waited control is set", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const model = yield* held(["run-a"]);
+      const one = yield* builtBy(model);
+      const waiting = yield* Effect.forkChild(one.untilControl("run-a", ["stop"]));
+      yield* Effect.yieldNow;
+      yield* one.append("run-a", "steps.jsonl", ['{"kind":"enter"}']);
+      yield* one.put("run-a", "intent.json", '{"v":1}');
+      yield* one.touch("run-a");
+      yield* Effect.yieldNow;
+      expect(waiting.pollUnsafe()).toBeUndefined();
+      yield* one.setControl("stop", "run-a", "1");
+      yield* Fiber.join(waiting);
+    }).pipe(Effect.scoped),
+  ));
