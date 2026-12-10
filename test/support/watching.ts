@@ -19,7 +19,7 @@ import * as RpcClient from "effect/rpc/RpcClient";
 import * as RpcServer from "effect/rpc/RpcServer";
 import type * as RpcMessage from "effect/rpc/RpcMessage";
 import type * as RpcGroup from "effect/rpc/RpcGroup";
-import type { Scope } from "effect";
+import type { Duration, Scope } from "effect";
 import type { PlatformServices } from "../../src/platform";
 import type { Rig } from "./recorder";
 import { fastForward, runEffect as runLive } from "./effect";
@@ -69,6 +69,7 @@ export const watching = (
   slack?: typeof slackApi,
   agentsOver: Partial<AgentHost> = {},
   modelled = false,
+  messagePoll?: Duration.Input,
 ) => {
   const env = () => rig.pluginEnv({ COLLIE_ROOT: ROOT });
   const dir = () => env().stateDir;
@@ -123,7 +124,7 @@ export const watching = (
       Layer.provideMerge(
         foundationLayer({
           dir: dir(),
-          messagePoll: "20 millis",
+          messagePoll,
           slack,
           userDir: rig.userDir,
           placing: { herdr: new Herdr(env()), env: env() },

@@ -91,7 +91,7 @@ test.each([
       fastForward(
         Effect.gen(function* () {
           const rig = yield* Rig.scoped();
-          const host = watching(rig);
+          const host = watching(rig, undefined, {}, false, "20 millis");
           yield* rig.startCore();
           yield* installFakeSkills(rig.root);
           const narrow = mode === "renamed plan chain";

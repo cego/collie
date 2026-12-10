@@ -16,7 +16,7 @@ test.each(["retargeted", "unreadable"] as const)(
       fastForward(
         Effect.gen(function* () {
           const rig = yield* Rig.scoped();
-          const host = watching(rig);
+          const host = watching(rig, undefined, {}, false, "20 millis");
           yield* rig.startCore();
           yield* repo(rig);
           const mr = {
@@ -87,7 +87,7 @@ test("a child that names another target is held to that branch's checks, not its
     fastForward(
       Effect.gen(function* () {
         const rig = yield* Rig.scoped();
-        const host = watching(rig);
+        const host = watching(rig, undefined, {}, false, "20 millis");
         yield* rig.startCore();
         yield* repo(rig, false, true);
         const forge = yield* host.gitlab({

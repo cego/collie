@@ -752,13 +752,13 @@ Examples:
 collie run start review --input target=https://gitlab.example.com/acme/app/-/merge_requests/2 --input plan= --input proves=
 collie run start review --input target=https://github.com/acme/app/pull/30 --input plan= --input proves=
 collie run start review --input target=worktree --input plan= --input proves=
-collie run start implement --input plan=ENG-123 --input recovery= --input then=
-collie run start plan --input goal="one registry" --input then= --input workspace=projects-root
+collie run start implement --input plan=ENG-123 --input recovery= --input onto= --input then=
+collie run start plan --input goal="one registry" --input then= --input onto= --input workspace=projects-root
 ```
 
-`plan` takes `goal` and `then`. `then=implement` builds the plan as soon as its tickets are
+`plan` takes `goal`, `then` and `onto`. `then=implement` builds the plan as soon as its tickets are
 written, with nothing asked of anyone; empty, its end menu is asked
-([`plan`](workflows.md#plan)). `implement` takes `plan`, `recovery`, and `then`. Leave
+([`plan`](workflows.md#plan)). `implement` takes `plan`, `recovery`, `onto`, and `then`. Leave
 `recovery=` empty for new work; an explicit follow-up supplies the finished Run it recovers.
 `then=release` releases
 its merge request on a human's go, `finish` ends at the merge request, and empty asks
