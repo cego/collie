@@ -2,6 +2,7 @@ import * as Str from "effect/String";
 import * as Rec from "effect/Record";
 import * as Arr from "effect/Array";
 import {
+  Clock,
   Deferred,
   Duration,
   Effect,
@@ -127,6 +128,9 @@ const SETTLE = "3 seconds";
 
 const LOOK_AGAIN = "2 minutes";
 
+// WARNING: ponytail: one prompt-cache lifetime for every harness; a value per harness if one is known to differ.
+const WARM = Duration.minutes(5);
+
 export const MANAGER_DEADLINE = Duration.minutes(10);
 
 const HISTORY = 10;
@@ -231,6 +235,7 @@ export const openFlockChat = Effect.fn("FlockChat.open")(function* (opts: {
   readonly dir: string;
   readonly conversation: string;
   readonly machines: FlockChat["machines"];
+  readonly projects?: FlockChat["projects"];
   readonly proactive: () => boolean;
   readonly machineRule: FlockChat["machineRule"];
   readonly setMachineRule: FlockChat["setMachineRule"];
@@ -322,6 +327,7 @@ export const openFlockChat = Effect.fn("FlockChat.open")(function* (opts: {
   let hereFor: string | undefined;
   const flock: FlockChat = {
     machines: opts.machines,
+    projects: opts.projects,
     conversation:
       opts.scope === undefined ? opts.conversation : `${opts.conversation}/${scopeKey(opts.scope)}`,
     ...(opts.scope !== undefined && { scope: opts.scope, projectName: opts.projectName }),
@@ -352,6 +358,7 @@ export const openFlockChat = Effect.fn("FlockChat.open")(function* (opts: {
   // WARNING: grows by one key per item spoken of, for as long as Desktop runs.
   const spoken = new Set<string>();
   let resting = false;
+  let lastEnded: number | undefined;
   const ask = (toolUseID: string, signal: AbortSignal) => {
     // WARNING: a Desktop turn has nobody to click an answer, so it gets none.
     if (said === undefined) {
@@ -527,7 +534,8 @@ export const openFlockChat = Effect.fn("FlockChat.open")(function* (opts: {
     const heard = yield* PubSub.subscribe(running.events);
     let finished = false;
     yield* Effect.addFinalizer(() =>
-      Effect.sync(() => {
+      Effect.map(Clock.currentTimeMillis, (now) => {
+        lastEnded = now;
         said = undefined;
         carried = undefined;
         noticed = undefined;
@@ -591,21 +599,19 @@ export const openFlockChat = Effect.fn("FlockChat.open")(function* (opts: {
     );
   });
 
-  // WARNING: News is the whole Flock's, so a Project's chat neither hears it nor speaks first.
-  const waiting =
-    opts.scope === undefined
-      ? heardNews(flock).pipe(
-          Effect.map(({ batch }) => batch),
-          Effect.provideContext(services),
-          Effect.orElseSucceed(() => flockBatch([])),
-        )
-      : Effect.succeed(flockBatch([]));
+  const waiting = heardNews(flock).pipe(
+    Effect.map(({ batch }) => batch),
+    Effect.provideContext(services),
+    Effect.orElseSucceed(() => flockBatch([])),
+  );
 
   const speakFirst: Effect.Effect<void> = Effect.gen(function* () {
-    if (opts.scope !== undefined || !opts.proactive() || resting) {
+    if (!opts.proactive() || resting) {
       return;
     }
-    const fresh = worthSpeaking(yield* waiting, spoken);
+    const now = yield* Clock.currentTimeMillis;
+    const warmCache = lastEnded !== undefined && now - lastEnded < Duration.toMillis(WARM);
+    const fresh = worthSpeaking(yield* waiting, spoken, warmCache);
     if (fresh === null) {
       return;
     }

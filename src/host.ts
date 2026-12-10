@@ -205,7 +205,9 @@ import {
   beginPass,
   runCheckoutsSweeper,
   buildCachesSweeper,
+  clusterMessagesSweeper,
   retentionSweeper,
+  usageLedgerSweeper,
   runnersSweeper,
   settlingOf,
   stateSweeper,
@@ -2106,6 +2108,24 @@ const hostBoard = (dir: string) =>
               : `${desktopRootOf(dataHomeOf(env.home, env.raw["XDG_DATA_HOME"]))}/app/Resources/version.json`,
           ),
           // WARNING: Last: a Task is kept while its workspace or checkout remains.
+          clusterMessagesSweeper({
+            facts: Effect.all({
+              archived: CardRows.use((rows) => rows.archive),
+              runs: board.runs,
+            }).pipe(
+              Effect.orElseSucceed(() => ({ archived: new Map(), runs: [] })),
+              Effect.provideContext(bun),
+            ),
+          }),
+          usageLedgerSweeper({
+            facts: Effect.all({
+              archived: CardRows.use((rows) => rows.archive),
+              runs: board.runs,
+            }).pipe(
+              Effect.orElseSucceed(() => ({ archived: new Map(), runs: [] })),
+              Effect.provideContext(bun),
+            ),
+          }),
           retentionSweeper({
             stateDir: env.stateDir,
             sessions,
@@ -2618,6 +2638,12 @@ const finishTakenOver = (stateDir: string) =>
     }
     return followed;
   });
+
+export const newsOwner = Effect.fn("Host.newsOwner")(function* (runId: string) {
+  const run = yield* Store.use((store) => store.run(runId));
+  const task = run === null || run.task === null ? null : yield* readTask(run.task);
+  return task?.project ?? null;
+});
 
 export const frontDoorHandlers = (
   dir: string,
@@ -4899,7 +4925,12 @@ export const frontDoorHandlers = (
                 }),
               );
               yield* trimAudit(trail, NEWS_TRAIL).pipe(Effect.orDie);
-              return batch;
+              const items = yield* Effect.forEach(batch.items, (item) =>
+                Effect.map(newsOwner(item.run), (project) =>
+                  project === null ? item : { ...item, project },
+                ),
+              );
+              return { ...batch, items };
             }),
           ),
         dispose: ({ runId, kind, ref, note, request }, { client }) =>

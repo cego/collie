@@ -35,6 +35,8 @@ const titled = (value: string, title: string | undefined) => ({
   title: title ?? (value === "" ? "Ask" : value),
 });
 
+const decodeLabelled = Schema.decodeUnknownOption(Labelled);
+
 function choicesOf(schema: Declared["schema"]) {
   const drawn = Schema.decodeUnknownOption(Drawn)(schema);
   if (Option.isNone(drawn)) {
@@ -44,7 +46,7 @@ function choicesOf(schema: Declared["schema"]) {
     return Arr.map(drawn.value.enum, (value) => titled(value, undefined));
   }
   return Arr.flatMap(drawn.value.anyOf ?? [], (entry) =>
-    Option.match(Schema.decodeUnknownOption(Labelled)(entry), {
+    Option.match(decodeLabelled(entry), {
       onNone: () => [],
       onSome: (one) => [titled(one.enum[0], one.title)],
     }),

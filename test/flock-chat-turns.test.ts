@@ -1593,7 +1593,7 @@ const scopedPair = <A, E>(
     }).pipe(Effect.scoped, Effect.provide(platformLayer)),
   );
 
-test("a Project's conversation is its own file, session and question, with the Flock's reach and its Project in focus", () => {
+test("a Project's conversation is its own file, session and question, with the Flock's servers, its own write and shell tools, and its Project in focus", () => {
   const seen: Seen = {
     prompts: [],
     contents: [],
@@ -1649,8 +1649,10 @@ test("a Project's conversation is its own file, session and question, with the F
         yield* payments.answer("toolu_payments", { "Which one?": "Payments" });
         yield* Fiber.join(waiting);
         expect(opened).toHaveLength(2);
-        expect(opened[0]!.tools).toEqual(opened[1]!.tools);
-        expect(opened[0]!.tools).toContain("Bash");
+        for (const { cwd, tools } of opened) {
+          const own = expect(tools);
+          (pipe_(cwd, Str.includes("project-chats")) ? own : own.not).toContain("Bash");
+        }
         expect(seen.servers[0]).toEqual(seen.servers[1]);
         expect(opened).toContainEqual(
           expect.objectContaining({ cwd: `${dir}/project-chats/inst-a/project-1` }),
@@ -2017,7 +2019,7 @@ test("a Task's chat is a fresh agent each time it opens, keeps what the human sa
 
       expect(opened).toHaveLength(3);
       expect(opened[1]!.cwd).toBe(`${dir}/task-chats/inst-a/t-1`);
-      expect(opened[1]!.tools).toEqual(opened[0]!.tools);
+      expect(opened[1]!.tools).toEqual(expect.arrayContaining(["Write", "Edit", "Bash"]));
       expect(seen.servers[1]).toEqual(seen.servers[0]);
       expect(seen.sessions[1]).not.toMatchObject({ resume: "task-old" });
       expect(seen.sessions[1]).not.toMatchObject({ sessionId: "task-old" });
