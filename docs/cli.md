@@ -748,7 +748,7 @@ The text agents read uses `did` to show `opened it`, `pushed it` with short head
 `no change`, or `pushes not recorded`. If `did` is absent, the text uses `relation`.
 An agent reaches all of this through `collie_do`'s `project_create`, `project_star`,
 `project_unstar`, `project_archive`, `project_restore`, `task_file`, `task_follow`,
-`task_unfollow`, `task_archive` and `task_restore`, which take the same ids and are carried out by the Machine that owns them. Labels come from the work and existing Task
+`task_unfollow`, `task_archive`, `task_restore` and `task_chat`, which take the same ids and are carried out by the Machine that owns them. Labels come from the work and existing Task
 labels, and do not decide membership. A label you change is left alone.
 
 An agent's commands retain their Run's Task scope, with related Runs reachable through
@@ -1473,6 +1473,23 @@ Hand-over reads it, and the agent is given the Task context again with it (the
 `chat task-turn` hook). It runs in the Task's own checkout when one of its Runs has a
 worktree on this Machine, and otherwise in a folder of its own; a Project is never a
 directory.
+
+`collie task chat <id>` asks the Task's host for the Task's chat in a core terminal
+instead of this one. The host keeps at most one live per Task: it answers with the one
+core already runs, or launches one, and either way prints the terminal's name, its harness
+and model, and how to attach (`hc attach <id>-chat`). The launch is the one `collie chat --task`
+makes, Claude Code with Collie tools, the Task context and the `chat task-turn` hook, in the
+Task's checkout while one is on disk and otherwise in `task-chats/<id>` in the host's
+state directory. Unlike `collie chat --task`, it outlives this terminal, and opening it
+again reattaches to the same conversation. A Task this host does not have is refused
+`invalid_input` and nothing is launched. Chat and agents (`collie_do`) take the
+same `task_chat` action, and the host's audit records who asked. While the terminal is
+live, the Task's board entry carries `chat`: its terminal, harness, model and the status
+core reports for it (`working`, `blocked`, `idle`…); it is gone once the terminal ends.
+
+```sh
+collie --json task chat task-1a2b3c4d
+```
 
 `tools` is the same contract native chat is given, and it is the whole of what chat can
 reach. Claude gets it over a local MCP server (`collie mcp`, which you never type) and Pi

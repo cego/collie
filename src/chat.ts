@@ -37,6 +37,7 @@ export function isChatHarness(value: string | undefined): value is ChatHarness {
 }
 
 export const CHAT_TERMINAL = "collie-chat";
+export const CLAUDE_CHAT_MODEL = "opus";
 
 const RecordSchema = Schema.Struct({
   harness: Schema.Literals(CHAT_HARNESSES),
@@ -106,7 +107,7 @@ export function chatArgs(
         "--settings",
         files.settings,
         "--model",
-        "opus",
+        CLAUDE_CHAT_MODEL,
         "--effort",
         "medium",
         ...window,
@@ -486,6 +487,40 @@ export const writeLaunchFiles = Effect.fn("Chat.writeLaunchFiles")(function* (op
     settings,
   };
   return returned;
+});
+
+// WARNING: a Task chat with no checkout on disk runs in its own folder, where its launch files are.
+export const taskChatLaunch = Effect.fn("Chat.taskChatLaunch")(function* (opts: {
+  readonly env: PluginEnv;
+  readonly task: string;
+  readonly context: string;
+  readonly checkout: string | undefined;
+}) {
+  const path = yield* Path.Path;
+  const { env, task } = opts;
+  const own = path.join(env.stateDir, "task-chats", task);
+  const self = selfCommand();
+  const serverEnv = { COLLIE_STATE_DIR: env.stateDir, COLLIE_USER_DIR: env.userDir };
+  const files = yield* writeLaunchFiles({
+    dir: own,
+    pluginRoot: env.pluginRoot,
+    userDir: env.userDir,
+    home: env.home,
+    self,
+    serverEnv,
+    tools: [],
+    news: path.join(own, "news.jsonl"),
+    mcpConfig: mcpConfig(self, serverEnv),
+    atLaunch: opts.context,
+    settings: taskChatSettings(self, serverEnv, task),
+  });
+  const session = yield* (yield* SecureRandom.SecureRandom).uuidV4();
+  return {
+    cwd: opts.checkout ?? own,
+    serverEnv,
+    session,
+    args: chatArgs("claude", session, files, null),
+  };
 });
 
 export type Started =

@@ -6,7 +6,7 @@ import type { Mutable } from "effect/Types";
 import type { ActionSchema } from "../actions";
 import { Argument, Command, Flag } from "effect/cli";
 import { listRuns } from "../runs";
-import { actAsked, hostTasks } from "../lifecycle";
+import { actAsked, asks, hostTasks } from "../lifecycle";
 import type { PluginEnv } from "../env";
 import { hostInstallation } from "../project";
 import type { Filing } from "../task";
@@ -411,6 +411,41 @@ const shelve = (kind: "task_archive" | "task_restore", said: string, title: stri
         }),
       ),
   ).pipe(Command.withDescription(title));
+const chat = Command.make(
+  "chat",
+  {
+    task: Argument.String("task").pipe(
+      Argument.withDescription("The Task's id, as `task list` prints it"),
+    ),
+    requestId: requestIdFlag,
+  },
+  ({ task, requestId }) =>
+    mutating({ operation: "task_chat", run: null, args: { task } }, requestId, (env, id) =>
+      Effect.gen(function* () {
+        const answered = yield* asks(
+          env,
+          (client) => client.act({ actions: [{ kind: "task_chat", task }], request: id }),
+          yield* cliDoor(env),
+        );
+        if (!answered.ok) {
+          return answered;
+        }
+        const [done] = answered.value;
+        if (done?.chat === undefined) {
+          return err("operation_failed", done?.note || "The host did not open the Task's chat.");
+        }
+        return {
+          ok: true as const,
+          data: { task, ...done.chat },
+          human: `${done.chat.terminal} (${done.chat.harness} · ${done.chat.model}); attach with ${done.chat.attach}`,
+        };
+      }),
+    ),
+).pipe(
+  Command.withDescription(
+    "Open the Task's chat in a core terminal on its host, or find the one already live",
+  ),
+);
 const post = Command.make(
   "post",
   {
@@ -512,6 +547,7 @@ export const task = Command.make("task").pipe(
     follow("task_unfollow", "unfollow"),
     shelve("task_archive", "archive", "Take a Finished Task off the board now (archive)"),
     shelve("task_restore", "restore", "Bring an archived Task back to the board (restore)"),
+    chat,
     post,
     amend,
     changes,

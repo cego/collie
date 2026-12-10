@@ -2961,6 +2961,17 @@ into every turn, and with the harness `chat_harness` names then. Claude's runs o
 medium effort, with the auto-compact window a Run's agents get (see
 [Compaction between pieces of work](#compaction-between-pieces-of-work)).
 
+**A Task's chat can run in core too.** `collie task chat <task>`, an agent's or chat's
+`task_chat` action asks the Task's host for it, and the host keeps at most one
+live per Task. It is a Claude Code session in a core terminal on the Task's Machine, named
+`<task>-chat`, that `hc attach <task>-chat` opens. It runs in the Task's checkout while
+one is on disk, and otherwise in the Task's own folder, `task-chats/<task>` in the
+host's state directory. It gets the Task context, Collie tools and the hook that keeps each
+message you send on the Task as a note, as `collie chat --task` does. It keeps running
+when you detach or Desktop closes, and asking for it again reattaches to the same session;
+when its harness exits it is gone, and the next ask starts a fresh one. While it is live,
+the Task's card carries its terminal, harness, model and the status core reports.
+
 **Chat chooses a workflow by its description**, which `collie_workspaces` lists beside each
 one; an ad-hoc request that is none of the others is `general`, in either chat.
 
