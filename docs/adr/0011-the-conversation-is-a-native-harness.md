@@ -303,8 +303,8 @@ nothing else changes.
   fresh on that harness: a conversation is held on one harness and continued on no other.
   Earlier conversations are listed from the history each harness keeps, and the list is
   the current conversation's harness's.
-- **It falls back as a Run does**, along a chain of its own, when the Subscription it draws
-  on is Exhausted: ADR-0049, "Amended 2026-10-09: the Flock chat falls back too".
+- **It has no Fallback chain of its own.** ADR-0049's "Amended 2026-10-09: the Flock chat
+  falls back too" is withdrawn; its picker changes harness or model by hand.
 - **Collie's tools reach Pi and Codex over MCP on loopback.** Desktop serves the Toolkit's
   tools, its five file tools and AskUserQuestion as one streamable-HTTP MCP server on
   127.0.0.1, behind a bearer token minted when Desktop starts and handed to the harness's
