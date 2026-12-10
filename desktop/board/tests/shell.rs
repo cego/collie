@@ -516,9 +516,177 @@ fn the_closed_chat_toggle_carries_what_waits_on_you_in_the_pages_scope() {
                 id: "ledger".into(),
             }),
             tx,
-        )
+        );
+        app.toggle_chat();
     });
     runtime.settle_all();
     runtime.frame(0.0);
     assert_eq!(toggle(&runtime), ("Show the chat".into(), None));
+}
+
+fn payments() -> collie_desktop_board::board::model::Scope {
+    collie_desktop_board::board::model::Scope {
+        installation: "inst-pc".into(),
+        id: "project-payments".into(),
+    }
+}
+
+fn payments_with_a_task() -> Value {
+    json!({"machine": {"installation": "inst-pc", "profile": "p-pc", "name": "mk-pc"}, "message": {
+        "_tag": "Snapshot", "installation": "inst-pc", "build": "0.118.0", "protocol": 7,
+        "files": true, "herds": [{"id": "h1"}], "seq": 1,
+        "projects": [{"installation": "inst-pc", "id": "project-payments", "name": "Payments",
+            "starred": false, "archived": false, "tasks": 1.0, "needs": 0.0}],
+        "tasks": [{
+            "id": "t1", "name": "Handle duplicate refunds", "project": "content",
+            "state": "active", "steps": [], "sentence": "Under way.", "age": "5m",
+            "drift": null, "held": null, "heldBy": null, "decision": null, "agents": [],
+            "children": [], "mr": null, "branch": null, "disposition": null, "landed": false,
+            "ended": null, "mrState": null, "planReady": false, "offer": null, "run": "r-t1",
+            "runs": ["r-t1"], "at": NOW - 60_000.0,
+            "projectId": {"installation": "inst-pc", "id": "project-payments"},
+        }],
+    }})
+}
+
+/// An App on the fake core whose chat is open and was dragged to 600 points, in a wide window.
+fn chat_dragged_to_600(harness: &Harness<App>) -> Runtime<App> {
+    let mut app = App::default();
+    app.core = Some(harness.core.clone());
+    app.board.clock = Some(NOW);
+    app.board.utc_offset = Some(0);
+    app.apply(serde_json::from_value(payments_with_a_task()).unwrap());
+    app.nav.chat.set_open(true);
+    let mut settings = app.chat.settings();
+    settings.chat_width = Some(640.0);
+    settings.chat_open = Some(true);
+    app.chat.settings = Some(settings);
+    let mut runtime = Runtime::new(
+        app,
+        view,
+        (1600.0, 1000.0),
+        Env {
+            system_dark: true,
+            scale: 1.0,
+        },
+    );
+    settle_chat(&mut runtime);
+    runtime.update(|app, _| {
+        app.nav.chat.set_width(600.0);
+        app.keep_chat_width();
+    });
+    settle_chat(&mut runtime);
+    runtime
+}
+
+fn settle_chat(runtime: &mut Runtime<App>) {
+    for _ in 0..3 {
+        runtime.update(|app, _| app.keep_chat_width());
+        runtime.settle_all();
+        runtime.frame(0.0);
+    }
+}
+
+fn drawn_chat_width(runtime: &mut Runtime<App>) -> Option<f64> {
+    within_bounds(&runtime.accessibility_json(), "inspector-pane")
+}
+
+#[test]
+fn the_chat_keeps_the_width_it_was_dragged_to_on_every_page_and_project() {
+    let harness = Harness::<App>::new();
+    let mut runtime = chat_dragged_to_600(&harness);
+    let saved = [json!({ "chatWidth": 600.0 })];
+    assert_eq!(harness.fake.asked_of("setSettings"), saved);
+
+    let visits = [
+        "a Project never opened",
+        "a Task",
+        "Settings",
+        "Machines",
+        "Usage",
+        "Workflows",
+        "Artefacts",
+        "Schedules",
+        "the Project's Board",
+        "the Flock's Board",
+        "the Project again",
+        "the Flock again",
+    ];
+    for page in visits {
+        runtime.update(|app, tx| match page {
+            "a Task" => app.open_card("inst-pc:t1"),
+            "Settings" => app.open_page(Page::Settings),
+            "Machines" => app.open_page(Page::Machines),
+            "Usage" => app.open_page(Page::Usage),
+            "Workflows" => app.open_page(Page::Workflows),
+            "Artefacts" => app.open_page(Page::Artefacts),
+            "Schedules" => app.open_page(Page::Schedules),
+            "the Project's Board" => app.open_page(Page::Board),
+            "the Flock's Board" | "the Flock again" => app.open_scope(None, tx),
+            _ => app.open_scope(Some(payments()), tx),
+        });
+        settle_chat(&mut runtime);
+        if page == "a Task" {
+            let mut tab = String::new();
+            runtime.update(|app, _| tab = app.record_tab().to_string());
+            assert_eq!(tab, "overview", "the Task opens on its Overview");
+            assert!(
+                runtime
+                    .elements()
+                    .iter()
+                    .any(|e| e.path.split('/').any(|key| key == "overview")),
+                "the Task's Overview is shown"
+            );
+        }
+        assert_eq!(
+            drawn_chat_width(&mut runtime),
+            Some(600.0),
+            "drawn on {page}"
+        );
+        let mut width = 0.0;
+        runtime.update(|app, _| width = app.nav.chat.width());
+        assert_eq!(width, 600.0, "kept on {page}");
+    }
+    assert_eq!(
+        harness.fake.asked_of("setSettings"),
+        saved,
+        "visiting pages saves no width"
+    );
+}
+
+#[test]
+fn a_narrow_window_narrows_a_projects_chat_and_widening_it_gives_the_chosen_width_back() {
+    let harness = Harness::<App>::new();
+    let mut runtime = chat_dragged_to_600(&harness);
+    runtime.update(|app, tx| app.open_scope(Some(payments()), tx));
+    settle_chat(&mut runtime);
+
+    runtime.set_viewport((1024.0, 700.0), 1.0);
+    settle_chat(&mut runtime);
+    assert_eq!(drawn_chat_width(&mut runtime), Some(320.0));
+
+    runtime.set_viewport((1600.0, 1000.0), 1.0);
+    settle_chat(&mut runtime);
+    assert_eq!(drawn_chat_width(&mut runtime), Some(600.0));
+    assert_eq!(
+        harness.fake.asked_of("setSettings"),
+        [json!({ "chatWidth": 600.0 })],
+        "a width the window forced is not saved"
+    );
+}
+
+#[test]
+fn each_scope_keeps_whether_its_chat_is_open() {
+    let harness = Harness::<App>::new();
+    let mut runtime = chat_dragged_to_600(&harness);
+    let open = |runtime: &mut Runtime<App>| {
+        let mut open = false;
+        runtime.update(|app, _| open = app.nav.chat.is_open());
+        open
+    };
+    runtime.update(|app, _| app.toggle_chat());
+    runtime.update(|app, tx| app.open_scope(Some(payments()), tx));
+    assert!(open(&mut runtime), "a Project's chat starts open");
+    runtime.update(|app, tx| app.open_scope(None, tx));
+    assert!(!open(&mut runtime), "the Flock's chat stays closed");
 }

@@ -60,6 +60,23 @@ export type IntentSeed = typeof IntentSeedSchema.Type;
 
 const IntentJson = Schema.fromJsonString(IntentSchema);
 const encodeIntent = flow(Schema.encodeResult(IntentJson), Result.getOrThrow);
+const decodeIntentEffect = Schema.decodeEffect(IntentJson);
+const decodeIntentOption = Schema.decodeUnknownOption(IntentJson);
+const GOAL_CACHE_LIMIT = 2048;
+const goalCache = new Map<string, Option.Option<string | null>>();
+
+const goalOfRaw = (raw: string) => {
+  const hit = goalCache.get(raw);
+  if (hit !== undefined) {
+    return hit;
+  }
+  const decoded = Option.map(decodeIntentOption(raw), (intent) => intent.goal);
+  if (goalCache.size >= GOAL_CACHE_LIMIT) {
+    goalCache.delete(goalCache.keys().next().value!);
+  }
+  goalCache.set(raw, decoded);
+  return decoded;
+};
 
 // WARNING: Never replaced by a default: an unreadable Intent stops rather than being guessed.
 export class IntentUnreadable extends Data.TaggedError("IntentUnreadable")<{
@@ -70,7 +87,7 @@ export class IntentUnreadable extends Data.TaggedError("IntentUnreadable")<{
 export const INTENT_FILE = "intent.json";
 
 const decodeIntent = (dir: string) => (raw: string) =>
-  Schema.decodeEffect(IntentJson)(raw).pipe(
+  decodeIntentEffect(raw).pipe(
     Effect.mapError((cause) => new IntentUnreadable({ dir, cause: String(cause) })),
   );
 
@@ -81,15 +98,14 @@ export const readIntent = Effect.fn("Intent.read")(function* (dir: string) {
 
 export const readGoalsOf = Effect.fn("Intent.readGoalsOf")(function* (runs: ReadonlyArray<string>) {
   const raws = yield* RunRecords.use((records) => records.factsOf(runs, INTENT_FILE));
-  const decode = Schema.decodeUnknownOption(IntentJson);
-  return new Map(
-    Arr.flatMap([...raws], ([run, raw]) =>
-      Option.match(decode(raw), {
-        onNone: () => [],
-        onSome: (intent) => [[run, intent.goal] as const],
-      }),
-    ),
-  );
+  const goals = new Map<string, string | null>();
+  for (const [run, raw] of raws) {
+    const goal = goalOfRaw(raw);
+    if (Option.isSome(goal)) {
+      goals.set(run, goal.value);
+    }
+  }
+  return goals;
 });
 
 // WARNING: Read, decision and write are one transaction, so two amendments cannot erase each other.
