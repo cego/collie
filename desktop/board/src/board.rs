@@ -113,7 +113,7 @@ pub enum Words {
 pub struct Startable {
     pub id: String,
     pub title: String,
-    pub required: Vec<String>,
+    pub arguments: Value,
 }
 
 /// The board's one open dialog.
@@ -159,18 +159,21 @@ pub enum Dialog {
     /// A queued Task's own view: the instruction as it was given, and what its first Run is
     /// started with. A queued Task has no Run to open a record on.
     Queued {
-        card: String,
+        /// None leaves Task placement to the host.
+        card: Option<String>,
         instruction: String,
         installation: String,
         /// The Workflows the Machine has, once they are read.
         workflows: Option<Vec<Startable>>,
         chosen: Option<String>,
         checkout: TextEdit,
-        inputs: Vec<(String, TextEdit)>,
+        inputs: Vec<offer_form::OfferEntry>,
         why: Option<String>,
         /// Which read of this checkout's Workflows is the one that counts.
         opened: u64,
         read_for: Option<String>,
+        /// The Workflow chosen again whenever this checkout's Workflows are read.
+        preset: Option<String>,
     },
     Proposal {
         card: String,
@@ -869,7 +872,7 @@ impl App {
         let mut checkout = TextEdit::new(PROJECTS_ROOT_OPTION);
         checkout.focused = false;
         self.board.dialog = Some(Dialog::Queued {
-            card: key.into(),
+            card: Some(key.into()),
             instruction,
             installation,
             workflows: None,
@@ -879,6 +882,26 @@ impl App {
             why: None,
             opened: 0,
             read_for: None,
+            preset: None,
+        });
+        self.read_workflows();
+    }
+
+    pub fn start_workflow(&mut self, installation: &str, workflow: &str) {
+        let mut checkout = TextEdit::new(PROJECTS_ROOT_OPTION);
+        checkout.focused = false;
+        self.board.dialog = Some(Dialog::Queued {
+            card: None,
+            instruction: String::new(),
+            installation: installation.into(),
+            workflows: None,
+            chosen: None,
+            checkout,
+            inputs: Vec::new(),
+            why: None,
+            opened: 0,
+            read_for: None,
+            preset: Some(workflow.into()),
         });
         self.read_workflows();
     }
@@ -924,6 +947,7 @@ impl App {
                     opened,
                     workflows,
                     why,
+                    preset,
                     ..
                 }) = &mut app.board.dialog
                 else {
@@ -932,6 +956,7 @@ impl App {
                 if *opened != asked {
                     return;
                 }
+                let preset = preset.clone();
                 match read {
                     Ok(wanted) => {
                         let startable: Vec<Startable> = wanted
@@ -939,18 +964,17 @@ impl App {
                             .map(|one| Startable {
                                 id: one.id,
                                 title: one.title,
-                                required: one
-                                    .inputs
-                                    .into_iter()
-                                    .filter(|input| input.required)
-                                    .map(|input| input.name)
-                                    .collect(),
+                                arguments: arguments_of(one.inputs),
                             })
                             .collect();
                         if startable.is_empty() {
                             *why = Some(format!("{named} has no Workflow to start"));
                         }
+                        let offered = preset.filter(|id| startable.iter().any(|one| one.id == *id));
                         *workflows = Some(startable);
+                        if let Some(id) = offered {
+                            app.choose_workflow(&id);
+                        }
                     }
                     Err(failed) => *why = Some(failed.0),
                 }
@@ -983,37 +1007,34 @@ impl App {
             return;
         };
         *chosen = Some(id.to_string());
-        let asked = workflows
+        let arguments = workflows
             .as_ref()
             .and_then(|all| all.iter().find(|one| one.id == id))
-            .map(|one| one.required.clone())
-            .unwrap_or_default();
-        let only = asked.len() == 1;
-        *inputs = asked
-            .into_iter()
-            .enumerate()
-            .map(|(at, name)| {
-                let typed = inputs
-                    .iter()
-                    .find(|(one, _)| *one == name)
-                    .map(|(_, edit)| edit.text.clone());
-                // WARNING: what a Task is was said once, so its goal — or a Workflow's only Input — is the instruction.
-                let text = typed.unwrap_or_else(|| match name.as_str() {
-                    "goal" => instruction.clone(),
-                    _ if only && at == 0 => instruction.clone(),
-                    _ => String::new(),
-                });
-                let mut edit = TextEdit::new(text);
-                edit.focused = false;
-                (name, edit)
-            })
-            .collect();
+            .map(|one| one.arguments.clone());
+        let mut fresh = offer_form::entries_for(arguments.as_ref());
+        let only = fresh.iter().filter(|e| e.field.required).count() == 1;
+        for entry in &mut fresh {
+            entry.edit.focused = false;
+            if let Some(typed) = inputs.iter().find(|one| one.field.name == entry.field.name) {
+                entry.edit.text = typed.edit.text.clone();
+                entry.keep_choice_from(typed);
+            } else if matches!(
+                entry.field.control,
+                offer_form::Control::Text | offer_form::Control::NumberOrText { .. }
+            ) && (entry.field.name == "goal" || (only && entry.field.required))
+            {
+                // WARNING: what a Task is was said once, so its goal — or a Workflow's only required Input — is the instruction.
+                entry.edit.text = instruction.clone();
+            }
+        }
+        *inputs = fresh;
     }
 
     pub fn start_queued(&mut self) {
         let Some(Dialog::Queued {
             card,
             installation,
+            workflows,
             chosen,
             checkout,
             inputs,
@@ -1032,33 +1053,49 @@ impl App {
             *why = Some("Name the checkout the Run starts in".into());
             return;
         }
-        let asked: Vec<(String, String)> = inputs
-            .iter()
-            .map(|(name, edit)| (name.clone(), edit.text.trim().to_string()))
-            .collect();
-        if let Some((name, _)) = asked.iter().find(|(_, text)| text.is_empty()) {
-            *why = Some(format!("Say what {name} is"));
+        let arguments = workflows
+            .as_ref()
+            .and_then(|all| all.iter().find(|one| one.id == workflow))
+            .map(|one| one.arguments.clone());
+        let Some(Value::Object(mut asked)) = offer_form::read_form(arguments.as_ref(), inputs)
+        else {
+            *why = inputs.iter().find_map(|entry| entry.error.clone());
             return;
+        };
+        for entry in inputs.iter() {
+            if matches!(
+                entry.field.control,
+                offer_form::Control::NumberOrText { .. }
+            ) && let Some(number @ Value::Number(_)) = asked.get_mut(&entry.field.name)
+            {
+                *number = Value::String(entry.edit.text.clone());
+            }
         }
         let (card, installation) = (card.clone(), installation.clone());
-        let Some(task) = self.placed_by(&card).map(|one| one.task.id.clone()) else {
-            return;
+        let task = match &card {
+            Some(card) => match self.placed_by(card) {
+                Some(one) => Some(one.task.id.clone()),
+                None => return,
+            },
+            None => None,
         };
         self.board.dialog = None;
         let mut input = json!({ "workspace": checkout });
-        for (name, text) in asked {
-            input[name] = json!(text);
+        for (name, value) in asked {
+            input[name] = match value {
+                text @ Value::String(_) => text,
+                other => Value::String(other.to_string()),
+            };
         }
-        self.act(
-            &installation,
-            json!({
-                "_tag": "Start",
-                "workflow": workflow,
-                "task": task,
-                "input": input,
-            }),
-            None,
-        );
+        let mut action = json!({
+            "_tag": "Start",
+            "workflow": workflow,
+            "input": input,
+        });
+        if let Some(task) = task {
+            action["task"] = json!(task);
+        }
+        self.act(&installation, action, None);
     }
 
     /// A card's action, as this board does it.
@@ -1923,4 +1960,26 @@ impl App {
         }
         self.sitting_sees();
     }
+}
+
+fn arguments_of(
+    inputs: Vec<collie_desktop_protocol::generated::WorkflowsSuccessItemInput>,
+) -> Value {
+    let required: Vec<&str> = inputs
+        .iter()
+        .filter(|input| input.required)
+        .map(|input| input.name.as_str())
+        .collect();
+    let properties: serde_json::Map<String, Value> = inputs
+        .iter()
+        .map(|input| {
+            let schema = input
+                .schema
+                .clone()
+                .filter(|s| !s.is_null())
+                .unwrap_or_else(|| json!({ "type": "string" }));
+            (input.name.clone(), schema)
+        })
+        .collect();
+    json!({ "properties": properties, "required": required })
 }
