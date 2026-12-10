@@ -18,6 +18,7 @@ import {
   Scope,
   Stream,
 } from "effect";
+import * as Statement from "effect/sql/Statement";
 import { TestClock } from "effect/testing";
 import { Artefacts, ProviderReaders, WatchesCollections } from "../src/artefacts";
 import { frontDoor, refusingWatch, socketOf } from "../src/host";
@@ -28,8 +29,11 @@ import type { ProviderReader } from "../src/artefacts";
 import { stringifyJson } from "../src/json";
 import { Store } from "../src/store";
 import { newTask, writeTask } from "../src/task";
+import { readTaskRuns } from "../src/task-record";
+import { recordDisposition } from "../src/disposition";
 import type { TaskRunEvidence } from "../src/task-context-model";
 import { runEffect } from "./support/effect";
+import { madeRun } from "./support/records";
 import { until } from "./support/host";
 import { Rig } from "./support/recorder";
 import { watching } from "./support/watching";
@@ -1150,4 +1154,59 @@ test("a successor outside the Task is still named however many other words the T
         ]);
       }),
     ["plain.workflow.ts"],
+  ));
+
+test("a Task's Runs read every Run's Disposition in one statement, however many Runs it has", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const dir = yield* fs.makeTempDirectoryScoped({ prefix: "collie-task-runs-dispositions-" });
+      yield* writeTask({
+        id: "task-batch",
+        workspace: "w1",
+        label: "payments | Retry the refund import",
+        cwd: "/payments",
+        created_at: "2026-11-30T10:00:00Z",
+      });
+      const runs = yield* Effect.forEach(["r-a", "r-b", "r-c"], (id, at) =>
+        madeRun(dir, { id, task: "task-batch", created: `2026-11-30T10:0${at}:00Z` }),
+      );
+      yield* Effect.forEach(runs, (run) =>
+        recordDisposition(run.dir, {
+          at: "2026-12-09T10:00:00Z",
+          by: "mk",
+          kind: "abandoned",
+          ref: "none",
+          note: null,
+        }),
+      );
+      let reads = 0;
+      const read = yield* readTaskRuns({
+        installation: "inst-pc",
+        machine: "pc",
+        runs: Effect.succeed(runs),
+        known: () => Effect.succeed([]),
+        evidence: () => Effect.succeed([]),
+        task: "task-batch",
+      }).pipe(
+        Effect.provideService(Statement.CurrentTransformer, (statement) =>
+          Effect.sync(() => {
+            const [text, params] = statement.compile();
+            if (
+              Str.includes("collie_run_lines")(text) &&
+              params.includes("steering/disposition.jsonl")
+            ) {
+              reads++;
+            }
+            return statement;
+          }),
+        ),
+      );
+      expect(reads).toBe(1);
+      expect(Arr.map(read?.record.runs ?? [], (one) => one.disposition?.kind)).toEqual([
+        "abandoned",
+        "abandoned",
+        "abandoned",
+      ]);
+    }),
   ));

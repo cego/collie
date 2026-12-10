@@ -1,13 +1,20 @@
 import * as Arr from "effect/Array";
+import * as Str from "effect/String";
 import { expect, test } from "bun:test";
-import { Effect, FileSystem, flow, Result, Schema } from "effect";
+import { Effect, FileSystem, flow, Layer, Result, Schema } from "effect";
 import { ChildProcessSpawner } from "effect/process";
+import * as SqliteClient from "@effect/sql-sqlite-bun/SqliteClient";
+import * as Reactivity from "effect/reactivity/Reactivity";
+import * as Statement from "effect/sql/Statement";
 import { buildBoard, taskMrs } from "../src/board";
 import { Branches, branchKey } from "../src/branches";
 import { readEnv } from "../src/env";
+import { recordsLayer } from "../src/records";
+import { storeLayer } from "../src/store";
 import { orderLaunch, recordLaunch } from "../src/launches";
 import type { RunFacts } from "../src/runs";
-import { taskChangesOf, taskChangesText } from "../src/task-changes";
+import { readTaskChanges, taskChangesOf, taskChangesText } from "../src/task-changes";
+import { PUSHES, recordPush } from "../src/pushes";
 import { writeTask } from "../src/task";
 import { epochMs } from "../src/time";
 import { runEffect } from "./support/effect";
@@ -461,4 +468,66 @@ test("a Run whose own publish opened a merge request it holds no record of reads
         ],
       ]);
     }),
+  ));
+
+// WARNING: the push journal's start is read from host.db's migrations, so the read needs SQL beside the records.
+const recordsWithSql = recordsLayer.pipe(
+  Layer.provideMerge(storeLayer()),
+  Layer.provideMerge(Layer.orDie(SqliteClient.layer({ filename: ":memory:" }))),
+  Layer.provide(Reactivity.layer),
+);
+
+// WARNING: counts only the statements that read the push journal, so other reads may change freely.
+const pushReads = <A, E, R>(read: Effect.Effect<A, E, R>) =>
+  Effect.gen(function* () {
+    let reads = 0;
+    const value = yield* read.pipe(
+      Effect.provideService(Statement.CurrentTransformer, (statement) =>
+        Effect.sync(() => {
+          const [text, params] = statement.compile();
+          if (Str.includes("collie_run_lines")(text) && params.includes(PUSHES)) {
+            reads++;
+          }
+          return statement;
+        }),
+      ),
+    );
+    return { value, reads };
+  });
+
+test("a Task's changes read every Run's pushes in one statement, however many Runs it has", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const dir = yield* fs.makeTempDirectoryScoped({ prefix: "collie-task-push-batch-" });
+      yield* writeTask({
+        id: TASK,
+        workspace: "w1",
+        label: "payments | Handle duplicate refunds",
+        cwd: "/payments",
+        created_at: "2026-11-30T10:00:00Z",
+      });
+      const runs = yield* Effect.forEach(["r-a", "r-b", "r-c"], (id) =>
+        madeRun(dir, { id, task: TASK, workflow: "implement" }),
+      );
+      yield* Effect.forEach(runs, (run, at) =>
+        recordPush(run.dir, {
+          at: `2026-12-09T10:0${at}:00Z`,
+          branch: `b-${run.id}`,
+          head: Str.repeat(40)(`${at}`),
+          mr: "gitlab.example.com/payments/api!42",
+          url: API,
+          opened: false,
+        }),
+      );
+      const { value, reads } = yield* pushReads(
+        readTaskChanges({ installation: "inst-pc", runs: Effect.succeed(runs), task: TASK }),
+      );
+      expect(reads).toBe(1);
+      expect(Arr.map(value?.changes[0]?.pushers ?? [], (one) => one.run)).toEqual([
+        "r-a",
+        "r-b",
+        "r-c",
+      ]);
+    }).pipe(Effect.provide(recordsWithSql)),
   ));

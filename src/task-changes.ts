@@ -13,6 +13,7 @@ import type { RunFacts } from "./runs";
 import { readTask } from "./task";
 import type { ReviewFinding, TaskChangesRead } from "./task-context-model";
 import { journalBegan, readPushes } from "./pushes";
+import { readAhead, RunRecords, runOfDir } from "./run-records";
 import type { Push } from "./pushes";
 import { epochMs } from "./time";
 
@@ -350,9 +351,18 @@ export const readTaskChanges = Effect.fn("TaskChanges.read")(function* (input: {
     return null;
   }
   const runs = yield* input.runs;
+  const records = yield* RunRecords;
   const pushes = new Map(
     yield* Effect.forEach(runs, (run) =>
       Effect.map(readPushes(run.dir), (lines) => [run.id, lines] as const),
+    ).pipe(
+      Effect.provideService(
+        RunRecords,
+        readAhead(
+          records,
+          Arr.map(runs, (run) => runOfDir(run.dir)),
+        ),
+      ),
     ),
   );
   return {

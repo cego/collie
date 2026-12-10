@@ -11,7 +11,7 @@ import * as Statement from "effect/sql/Statement";
 import * as SqliteClient from "@effect/sql-sqlite-bun/SqliteClient";
 import { HeldRecords, StoreWrites, withHeldBatch } from "../src/store-writes";
 import { makeRunModel } from "../src/run-model";
-import { RunRecords, runRecordsLayer } from "../src/run-records";
+import { PUSHES_MIGRATION_ID, RunRecords, runRecordsLayer } from "../src/run-records";
 import { storeLayer } from "../src/store";
 import { runEffect } from "./support/effect";
 import { isVersionProbe } from "./support/records";
@@ -386,6 +386,13 @@ test("hot host queries use indexes without unindexed scans or TEMP B-TREE sorts"
         assertIndexed("RunRecords.pruneClusterExecution", clusterPrunePlan, {
           requireSubstrings: ["cluster_messages_entity_id_idx"],
         });
+
+        const pushesBeganPlan = yield* explain(
+          sql,
+          `SELECT created_at FROM collie_migrations WHERE migration_id = ?`,
+          [PUSHES_MIGRATION_ID],
+        );
+        assertIndexed("Pushes.journalBegan", pushesBeganPlan);
       }).pipe(Effect.provide(full));
     }).pipe(Effect.scoped),
   ));

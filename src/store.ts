@@ -855,7 +855,6 @@ export const migrations = (imports: {
     yield* indexArtefactWords(artefactWordFields);
   }),
   "45_artefact_observed_at": indexArtefactWords(artefactWordFields, true),
-  [PUSHES_MIGRATION]: Effect.void,
   // WARNING: a rollback keeps these rows for the next upgrade, which runs this again over them.
   "32_task_context": Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
@@ -1677,6 +1676,7 @@ export const migrations = (imports: {
       lastId = rows.at(-1)!.id;
     }
   }),
+  [PUSHES_MIGRATION]: Effect.void,
 });
 
 export const migrate = (stateDir: string | undefined) =>

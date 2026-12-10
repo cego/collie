@@ -24,7 +24,7 @@ import type { UsageTotalRow } from "./usage-ledger-model";
 
 export const RUN_RECORDS_MIGRATION_ID = 25;
 export const RUN_RECORDS_MIGRATION = `${RUN_RECORDS_MIGRATION_ID}_run_records`;
-export const PUSHES_MIGRATION_ID = 46;
+export const PUSHES_MIGRATION_ID = 52;
 export const PUSHES_MIGRATION = `${PUSHES_MIGRATION_ID}_push_journal`;
 export const MERGE_REQUEST = "merge-request";
 const RUN_MOVED = "collie/run-moved";
