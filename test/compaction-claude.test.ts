@@ -1,3 +1,4 @@
+import * as Arr from "effect/Array";
 import * as Str from "effect/String";
 import { pipe as pipe_ } from "effect/Function";
 import { afterEach, beforeEach, expect, test } from "bun:test";
@@ -657,6 +658,151 @@ test("a submitted turn is settled once its Stop or StopFailure hook runs", () =>
       yield* recordClaudeEvent(dir, stopFailure("authentication_failed"));
       expect(yield* turnSettled(dir, "claude")).toBe(true);
       expect(yield* turnSettled(dir, "codex")).toBe(true);
+    }),
+  ));
+
+const telemetryLine = (session: string, kind: string, at = 1) => asJson({ at, session, kind });
+
+const telemetryFile = () => path.join(dir, "events.jsonl");
+
+const writeTelemetry = (...lines: ReadonlyArray<string>) =>
+  fs.writeFileString(telemetryFile(), `${Arr.join(lines, "\n")}\n`);
+
+const appendTelemetry = (line: string) =>
+  fs.writeFileString(telemetryFile(), `${line}\n`, { flag: "a" });
+
+const countingReads = (files: ReadonlySet<string>) => {
+  const counted = { reads: 0 };
+  const counting: FileSystem.FileSystem = {
+    ...fs,
+    readFileString: (read, encoding) => {
+      if (files.has(read)) {
+        counted.reads += 1;
+      }
+      return fs.readFileString(read, encoding);
+    },
+  };
+  return { counted, counting };
+};
+
+test("ten waits on unchanged telemetry read the file once", () =>
+  runEffect(
+    Effect.gen(function* () {
+      yield* writeTelemetry(telemetryLine("s-1", "session"), telemetryLine("s-1", "submit"));
+      const { counted, counting } = countingReads(new Set([telemetryFile()]));
+      for (let wait = 0; wait < 10; wait += 1) {
+        expect(
+          yield* turnSettled(dir, "claude").pipe(
+            Effect.provideService(FileSystem.FileSystem, counting),
+          ),
+        ).toBe(false);
+      }
+      expect(counted.reads).toBe(1);
+    }),
+  ));
+
+test("ten overlapping waits on unchanged telemetry read the file once", () =>
+  runEffect(
+    Effect.gen(function* () {
+      yield* writeTelemetry(telemetryLine("s-1", "session"), telemetryLine("s-1", "submit"));
+      const { counted, counting } = countingReads(new Set([telemetryFile()]));
+      const settled = yield* Effect.all(
+        Arr.makeBy(10, () => turnSettled(dir, "claude")),
+        { concurrency: "unbounded" },
+      ).pipe(Effect.provideService(FileSystem.FileSystem, counting));
+      expect(settled).toEqual(Arr.makeBy(10, () => false));
+      expect(counted.reads).toBe(1);
+    }),
+  ));
+
+test("a line another process appends to the telemetry is seen on the next wait", () =>
+  runEffect(
+    Effect.gen(function* () {
+      yield* writeTelemetry(telemetryLine("s-1", "session"), telemetryLine("s-1", "submit"));
+      expect(yield* turnSettled(dir, "claude")).toBe(false);
+      yield* appendTelemetry(telemetryLine("s-1", "settled", 2));
+      expect(yield* turnSettled(dir, "claude")).toBe(true);
+    }),
+  ));
+
+test("telemetry rewritten to the 200-line cap is seen on the next wait", () =>
+  runEffect(
+    Effect.gen(function* () {
+      yield* writeTelemetry(telemetryLine("s-1", "session"), telemetryLine("s-1", "settled"));
+      expect(yield* turnSettled(dir, "claude")).toBe(true);
+      yield* writeTelemetry(
+        telemetryLine("s-1", "session"),
+        ...Arr.makeBy(198, (at) => telemetryLine("s-1", "usage", at + 2)),
+        telemetryLine("s-1", "submit", 300),
+      );
+      expect(yield* turnSettled(dir, "claude")).toBe(false);
+    }),
+  ));
+
+test("a new session line in the telemetry is seen on the next wait", () =>
+  runEffect(
+    Effect.gen(function* () {
+      yield* writeTelemetry(telemetryLine("s-1", "session"), telemetryLine("s-1", "settled"));
+      expect(yield* turnSettled(dir, "claude")).toBe(true);
+      yield* appendTelemetry(telemetryLine("s-2", "session", 2));
+      expect(yield* turnSettled(dir, "claude")).toBe(false);
+    }),
+  ));
+
+test("telemetry put back after it went missing is read again", () =>
+  runEffect(
+    Effect.gen(function* () {
+      yield* writeTelemetry(telemetryLine("s-1", "session"), telemetryLine("s-1", "settled"));
+      expect(yield* turnSettled(dir, "claude")).toBe(true);
+      const aside = path.join(rig.root, "events.aside");
+      yield* fs.rename(telemetryFile(), aside);
+      expect(yield* turnSettled(dir, "claude")).toBe(false);
+      yield* fs.rename(aside, telemetryFile());
+      const { counted, counting } = countingReads(new Set([telemetryFile()]));
+      expect(
+        yield* turnSettled(dir, "claude").pipe(
+          Effect.provideService(FileSystem.FileSystem, counting),
+        ),
+      ).toBe(true);
+      expect(counted.reads).toBe(1);
+    }),
+  ));
+
+test("usage of telemetry the host cannot stat fails instead of reading as absent", () =>
+  runEffect(
+    Effect.gen(function* () {
+      yield* fs.symlink(telemetryFile(), telemetryFile());
+      const failed = yield* claude.usage(ctx()).pipe(Effect.flip);
+      expect(failed._tag).toBe("PlatformError");
+    }),
+  ));
+
+test("the host keeps the telemetry of at most 256 agents, dropping the longest unread", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const agents = Arr.makeBy(257, (at) => path.join(rig.root, "controls", `agent-${at}`));
+      for (const agent of agents) {
+        yield* fs.makeDirectory(agent, { recursive: true });
+        yield* fs.writeFileString(
+          path.join(agent, "events.jsonl"),
+          `${telemetryLine("s-1", "session")}\n${telemetryLine("s-1", "settled")}\n`,
+        );
+      }
+      const [first, ...rest] = agents;
+      const { counted, counting } = countingReads(
+        new Set(Arr.map(agents, (agent) => path.join(agent, "events.jsonl"))),
+      );
+      const wait = (agent: string) =>
+        turnSettled(agent, "claude").pipe(Effect.provideService(FileSystem.FileSystem, counting));
+      yield* wait(first);
+      yield* Effect.forEach(rest.slice(0, 255), wait, { discard: true });
+      yield* wait(first);
+      expect(counted.reads).toBe(256);
+      yield* wait(rest[255]!);
+      yield* wait(rest[0]!);
+      expect(counted.reads).toBe(258);
+      yield* wait(first);
+      expect(counted.reads).toBe(258);
     }),
   ));
 

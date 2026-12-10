@@ -122,7 +122,10 @@ warnings`, `cargo test`, and the contract, drift and shell tests.
 Ghostty honors `ZIG_LOCAL_CACHE_DIR`, which CI's Zig setup supplies and caches across runs.
 Without it, the Zig cache stays in Cargo's build output directory. The build downloads
 libghostty-vt's Zig packages with `curl` and `tar` into that cache's `ghostty-pkg` and passes
-it as `--system`, since Zig 0.17.1 sometimes crashes fetching them itself.
+it as `--system`, since Zig 0.17.1 sometimes crashes fetching them itself. It also keeps its own
+Zig global cache in that cache's `global` rather than `~/.cache/zig`: Zig 0.17.1 aborts unpacking
+package tarballs another Zig build (a full Ghostty build, say) left in `~/.cache/zig/p`. The cost
+is that compiler_rt and libc++ are built once per cache dir, not once per machine.
 
 ## Implementation and historical spike notes
 
@@ -343,8 +346,9 @@ save through `setSettings`, earlier conversations reopen, the setup offer is ans
 message copies, and the board's card rides on the next message as a chip. Whatever the core
 refuses there (a choice, a reopen, the bell, an answer, a setup step, a link) is said in one
 dismissible notice over the message box, and Send hands the composer its focus back. The chat
-is narrowed to leave the board 480 points (`fit_chat` in `board/src/shell.rs`), and the width
-the human chose comes back as the window widens. A card pressed in the chat's own window is
+keeps the width the human chose on every page and Project; only a window too narrow to leave
+the board 480 points narrows it (`fit_chat` in `board/src/shell.rs`), and the chosen width
+comes back as the window widens. A card pressed in the chat's own window is
 opened by the board's.
 `chat/src/log.rs` draws the transcript (a run of finished tool calls folds into one "Used N
 tools" line, a reply under way says "Working…" until its words or a waiting call show, and a

@@ -13,7 +13,7 @@ pub mod tabs;
 mod view;
 pub mod when;
 
-use crate::calls::CallError;
+use crate::calls::{CallError, Stop};
 use crate::flow::inspector::{self, PartTab, StepLog};
 use crate::shell::panes::{Held, Side};
 use crate::{App, flow};
@@ -179,6 +179,7 @@ pub struct Record {
     pub sitting: Option<crate::board::answers::Sitting>,
     /// The Task's Runs and their evidence as its host read them, once read.
     pub runs: Option<Result<Option<TaskRunsSuccess>, String>>,
+    evidence_follows: Vec<Stop>,
     pub live: overview::Live,
     /// The Task's merge requests and review reports as its host read them, once read.
     pub changes: Option<Result<Option<TaskChangesSuccess>, String>>,
@@ -189,6 +190,12 @@ pub struct Record {
 }
 
 impl Record {
+    fn stop_evidence(&mut self) {
+        for stop in self.evidence_follows.drain(..) {
+            stop();
+        }
+    }
+
     fn new(installation: String, run: String, machine: String, serial: u64) -> Record {
         Record {
             artefacts: artefacts::Collection::default(),
@@ -228,6 +235,7 @@ impl Record {
             context: None,
             sitting: None,
             runs: None,
+            evidence_follows: Vec::new(),
             live: overview::Live::default(),
             changes: None,
             from_finding: None,
@@ -679,7 +687,9 @@ impl App {
         if let Some(stop) = self.stop_record.take() {
             stop();
         }
-        self.record.open = None;
+        if let Some(mut record) = self.record.open.take() {
+            record.stop_evidence();
+        }
         self.open_run = None;
         self.diff = None;
         self.kept_diff = None;

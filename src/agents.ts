@@ -2559,9 +2559,10 @@ const makeAgents: (
       let since: number | null = null;
       const next = yield* nextWake(stateMoves(launched));
       for (;;) {
-        const status = yield* host.herdr
-          .agentStatus(launched.agent)
-          .pipe(Effect.orElseSucceed(() => "unknown" as const));
+        const status = yield* host.herdr.agentTurn(launched.agent).pipe(
+          Effect.map((turn) => turn.status),
+          Effect.orElseSucceed(() => "unknown" as const),
+        );
         if (status !== "working" && status !== "blocked") {
           break;
         }
@@ -3918,6 +3919,8 @@ const makeAgents: (
             (yield* may) &&
             !(yield* holdsBudgetOf(launched.runId, launched.agent)) &&
             (openQuestions.get(launched.agent)?.size ?? 0) === 0 &&
+            // WARNING: an Output already written needs no confirming read from core.
+            (yield* absent) &&
             // WARNING: `unasked` can wait out a delivery of answers, which starts a turn.
             (yield* settled) &&
             // WARNING: read last, after the turn is confirmed ended, or an Output written meanwhile is missed.

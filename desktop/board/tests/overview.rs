@@ -481,6 +481,33 @@ fn overview_read(harness: &Harness<App>, runtime: &mut Runtime<App>, runs: Value
 }
 
 #[test]
+fn the_open_overview_shows_evidence_discovered_after_the_runs_were_read() {
+    let harness = Harness::new();
+    let (task, _) = refunds();
+    let mut runtime = runtime_of(&harness, vec![snapshot(vec![task])]);
+    let mut runs = refunds_runs();
+    runs["runs"][0]["evidence"] = json!([]);
+    overview_read(&harness, &mut runtime, runs);
+    assert!(node(&runtime, "overview-run-r-review").is_some());
+    assert!(node(&runtime, "evidence-r-review-a-review").is_none());
+    assert_eq!(
+        harness.fake.asked_of("taskRunEvidence"),
+        vec![json!({"installation": "inst-pc", "runs": ["r-review", "r-implement"]})]
+    );
+
+    harness.fake.push(
+        "taskRunEvidence",
+        Ok(json!([{"run": "r-review", "evidence": [
+            artefact("r-review", "a-review", "audit.md", "evidence", 2)
+        ]}])),
+    );
+    settle(&harness, &mut runtime);
+    assert!(node(&runtime, "evidence-r-review-a-review").is_some());
+    assert!(node(&runtime, "evidence-r-implement-a-implement").is_some());
+    assert_eq!(harness.fake.asked_of("taskRuns").len(), 1);
+}
+
+#[test]
 fn evidence_of_one_name_from_two_runs_opens_each_in_its_own_run_and_back_returns_to_it() {
     let harness = Harness::new();
     let (task, _) = refunds();
