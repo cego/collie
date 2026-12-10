@@ -4449,12 +4449,18 @@ or is still running, and never sweeps twice.
 Every removal is judged again at the moment it is made, never forced, and recorded in the
 state directory's `cleanup.jsonl` with when, what, how big, why and who asked, for 30 days.
 Anything a sweep cannot judge is kept, with the reason.
-A Run's checkout or a worktree the host last kept is not judged again while its git
-directory, `HEAD`, the commit `HEAD` names, index and lock file are unchanged, for up to 30
-minutes, so it may stay up to 30 minutes after it could go. Keeps first taken together are
-rechecked spread over those 30 minutes, so a sweep rechecks only its share; one judged removable is always
-judged afresh, and one kept only because of another checkout is kept no longer than that one
-([#754](https://github.com/cego/collie/issues/754)).
+The host can remember that it kept a Run's checkout or a worktree while its Git directory,
+`HEAD`, the commit `HEAD` names, index, and lock file stay unchanged. It can remember a build
+cache while those checkout details and the Live Run working there stay the same. It can
+remember a Task while its Run records and references stay unchanged. Each sweep checks
+which terminals are open and judges a Task again when all terminals that kept it have
+closed.
+
+The host spreads these rechecks over 30 minutes. A kept item may stay up to 30 minutes
+after it could go. Of the items first kept in one sweep, a later sweep rechecks at most half
+(or the one, when only one was kept) and leaves the rest to the next sweep, so in a crowd an
+item can stay a sweep or more past those 30 minutes. A checkout kept because of another checkout is kept no longer than that
+one ([#754](https://github.com/cego/collie/issues/754)).
 
 ## Short of memory
 

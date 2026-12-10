@@ -4,7 +4,17 @@ import * as Rec from "effect/Record";
 import * as Str from "effect/String";
 import { pipe } from "effect/Function";
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { Clock, Duration, Effect, Fiber, FileSystem, Layer, Option, Schema } from "effect";
+import {
+  Clock,
+  Deferred,
+  Duration,
+  Effect,
+  Fiber,
+  FileSystem,
+  Layer,
+  Option,
+  Schema,
+} from "effect";
 import { TestClock } from "effect/testing";
 import type * as WorkflowEngine from "effect/workflow/WorkflowEngine";
 import type { PlatformServices } from "../src/platform";
@@ -224,6 +234,63 @@ test("a Run on a core Machine launches, prompts, reads and stops its Claude agen
       expect(read).toBeGreaterThan(sent);
       expect(killed).toBeGreaterThan(read);
       expect(Arr.filter(onCore, (call) => call.cmd === "terminal.get")).toEqual([]);
+    }),
+  ));
+
+test("a Claude agent on core that goes idle with its Output written is not confirmed idle with core", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const core = yield* rig.startCore();
+      yield* quietConfig;
+      yield* rig.queueOutputs([{ writes: [], output: { verdict: "clean" }, status: "working" }]);
+      const output = `${dir}/agents/r1/review.json`;
+      yield* session(
+        Effect.gen(function* () {
+          const agents = yield* Agents;
+          const on = yield* agents.launch({
+            runId: "r1",
+            operation: "review",
+            role: "reviewer",
+            workflow: "core-work",
+            task: null,
+            agent: "review",
+            cwd: rig.projectDir,
+            prompt: `Review it.\nOUTPUT_PATH: ${output}`,
+            output,
+            skill: null,
+            harness: "claude",
+            model: null,
+            effort: null,
+            permissions: null,
+          });
+          const asked = yield* Deferred.make<void>();
+          let asks = 0;
+          const may = Effect.sync(() => {
+            asks += 1;
+            return asks;
+          }).pipe(
+            Effect.tap((n) => (n === 2 ? Deferred.succeed(asked, undefined) : Effect.void)),
+            Effect.as(true),
+          );
+          const ending = yield* Effect.forkChild(agents.endedWithoutOutput(on, may));
+          yield* until(
+            () => rig.calls(),
+            (calls) =>
+              Arr.filter(
+                calls,
+                (call) => call.cmd === "reported" && call.params?.state === "working",
+              ).length === 2,
+          );
+          yield* core.report(on.agent, "idle");
+          yield* Deferred.await(asked);
+          yield* Fiber.interrupt(ending);
+          yield* agents.halt("r1");
+        }),
+        coreOnly(core),
+      );
+      expect(
+        Arr.filter(coreCalls(yield* rig.calls()), (call) => call.cmd === "terminal.get"),
+      ).toEqual([]);
     }),
   ));
 

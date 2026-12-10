@@ -11,6 +11,7 @@ import type {
 import { Away, awayFrom, runOwner, searchFlock } from "../../../src/artefact-search";
 import type { AmbiguousRun } from "../../../src/artefact-search";
 import type { FlockSearch, SearchDoor } from "../../../src/artefact-search";
+import type { TaskRunEvidence } from "../../../src/task-context-model";
 import {
   Cause,
   Clock,
@@ -1961,6 +1962,24 @@ const nextDoor: <D>(doors: DoorMap<D>, installation: string, last?: D) => Effect
       ? Effect.succeed(door)
       : Deferred.await(changed).pipe(Effect.andThen(nextDoor(doors, installation, last)));
   });
+
+export const taskRunEvidenceIn = (
+  doors: DoorMap<Reached>,
+  installation: string,
+  runs: ReadonlyArray<string>,
+) => {
+  const follow = (last?: Reached): Stream.Stream<ReadonlyArray<TaskRunEvidence>, ActionFailed> =>
+    Stream.unwrap(
+      Effect.map(nextDoor(doors, installation, last), (door) =>
+        door.desktop.taskRunEvidence({ runs }).pipe(
+          Stream.catchTag("RpcClientError", () => Stream.empty),
+          Stream.mapError(refusal()),
+          Stream.concat(Stream.suspend(() => follow(door))),
+        ),
+      ),
+    );
+  return follow();
+};
 
 export type RecordDoor = Pick<Doors, "record">;
 export type RecordEvent =
