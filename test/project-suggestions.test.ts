@@ -1,6 +1,9 @@
 import * as Arr from "effect/Array";
 import * as Option from "effect/Option";
 import * as Order from "effect/Order";
+import * as Str from "effect/String";
+import * as SqlClient from "effect/sql/SqlClient";
+import * as Statement from "effect/sql/Statement";
 import { afterAll, afterEach, beforeEach, expect, test } from "bun:test";
 import { Config, Effect, Fiber, FileSystem, Schema, Stream } from "effect";
 import { http, passthrough } from "msw";
@@ -13,6 +16,7 @@ import { readEnv } from "../src/env";
 import { frontDoor, socketOf } from "../src/host";
 import { registerAgent } from "../src/registry";
 import { Store } from "../src/store";
+import { deriveSuggestions } from "../src/suggestions";
 import { newQueuedTask, writeTask } from "../src/task";
 import { toolNamed } from "../src/tools";
 import { exec } from "./support/command";
@@ -22,6 +26,7 @@ import { until } from "./support/host";
 import { answerLinear, standIn } from "./support/linear-standin";
 import { Rig } from "./support/recorder";
 import { watching } from "./support/watching";
+import { isVersionProbe, issued } from "./support/records";
 import { collie, collieAtTerminal, proves } from "./support/world";
 import type { World } from "./support/world";
 
@@ -515,6 +520,60 @@ test("under ask me an agent's create from a suggestion and its dismissal are ref
         );
       expect(by("project_suggestion_dismiss")).toEqual(["chat"]);
       expect(by("project_create")).toEqual(["chat"]);
+    }),
+  ));
+
+const asked = Effect.fn("test.asked")(function* <A, E, R>(read: Effect.Effect<A, E, R>) {
+  const statements: Array<readonly [string, ReadonlyArray<unknown>]> = [];
+  yield* read.pipe(
+    Effect.provideService(Statement.CurrentTransformer, (statement) =>
+      Effect.sync(() => {
+        if (!isVersionProbe(statement)) {
+          statements.push(statement.compile());
+        }
+        return statement;
+      }),
+    ),
+  );
+  const sql = yield* SqlClient.SqlClient;
+  return yield* Effect.forEach(statements, ([query, params]) =>
+    sql
+      .unsafe<{ readonly detail: string }>(`EXPLAIN QUERY PLAN ${query}`, params)
+      .pipe(Effect.map(Arr.map((row) => row.detail))),
+  );
+});
+
+test("deriving suggestions issues the same few indexed statements however many unsorted Tasks there are", () =>
+  hosting((_host, root) =>
+    Effect.gen(function* () {
+      const env = rig.pluginEnv();
+      const tasksIn = (names: ReadonlyArray<string>) =>
+        Effect.forEach(names, (name) =>
+          Effect.gen(function* () {
+            const dir = yield* checkout(
+              `${root}/cego/${name}`,
+              `https://github.com/cego/${name}.git`,
+            );
+            yield* ranAt(yield* unsorted(dir), dir);
+          }),
+        );
+      yield* tasksIn(["alpha", "beta"]);
+      const few = yield* issued(deriveSuggestions(env));
+      yield* tasksIn(["gamma", "delta", "epsilon"]);
+      const many = yield* issued(deriveSuggestions(env));
+      expect([few.value.length, few.statements, many.value.length, many.statements]).toEqual([
+        2, 4, 5, 4,
+      ]);
+      const unindexed = Arr.flatMap(yield* asked(deriveSuggestions(env)), (plan) =>
+        Arr.filter(
+          plan,
+          (detail) =>
+            Str.startsWith("SCAN ")(detail) &&
+            !Str.includes(" INDEX ")(detail) &&
+            !Str.startsWith("SCAN collie_projects")(detail),
+        ),
+      );
+      expect(unindexed).toEqual([]);
     }),
   ));
 
