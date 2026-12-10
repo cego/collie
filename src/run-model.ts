@@ -722,7 +722,7 @@ export const makeRunModel = Effect.fn("RunModel.make")(function* (
     kept: <A>(sql?: SqlClient.SqlClient) => {
       const byRun = new Map<string, Map<string, { readonly at: number; readonly value: A }>>();
       keptRecords.push(byRun);
-      // WARNING: another connection's commit, which no Run names, drops every answer kept through this one.
+      // WARNING: every answer kept through this one drops when the version moves: the writer's published one when linked, else this connection's.
       let version = Number.NaN;
       const writerVersion = link?.writerVersion;
       const versionNow =

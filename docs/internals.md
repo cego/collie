@@ -2176,8 +2176,9 @@ its time.
   of through the front door's `wrote`; an agent's turn starting or ending, which reads its
   Run's directories again. host.db has one writer, the host's main connection, which checks
   share; the board reads no `PRAGMA data_version`, and a row another process wrote is not seen
-  by it. Only a held Run's kept records read it, to drop what another connection may have
-  changed.
+  by it. The writer reads its version when it links the door, before a held Run's kept read and
+  in `Registered.all`, and publishes each read to the door, whose kept answers all drop only
+  when that published version moves.
   Nothing is watched
   ([ADR-draft-the-board-is-a-projection-of-facts-the-host-syncs](adr/draft-the-board-is-a-projection-of-facts-the-host-syncs.md)).
   A read overtaken by invalidation retries. A missing file is kept as its error's data, not
