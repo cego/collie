@@ -718,8 +718,8 @@ changed bytes is its next revision, and a Run's cleanup never removes it. `colli
 with `project` lists them and reads a revision by id, and `project show` and
 `collie_project` name them. `artefacts` search leaves them out unless it names the
 Project, or asks for every Project's with `projects`. Only the human removes one, with
-`collie_do`'s `project_artefact_remove` `{project, id}` from Desktop, a terminal, or chat
-carrying what the human said; an agent is refused with nothing changed. A removed artefact
+`collie_do`'s `project_artefact_remove` `{project, id}` from Desktop or chat carrying what
+the human said; an agent is refused with nothing changed. A removed artefact
 leaves the Project's list, search and the next Run's briefing, while its revisions still read
 by id, and anyone brings it back with `project_artefact_restore`.
 

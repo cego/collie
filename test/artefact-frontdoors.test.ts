@@ -3,6 +3,7 @@ import { Effect, FileSystem, Schema, Stream } from "effect";
 import { withArtefacts } from "../src/artefact-client";
 import { frontDoor, socketOf } from "../src/host";
 import { artefactsOn, artefactReadOn, artefactSeenOn } from "../desktop/src/bun/machine";
+import { machineName } from "../src/peers";
 import { collie, proves } from "./support/world";
 import { runEffect } from "./support/effect";
 
@@ -144,6 +145,38 @@ test("CLI and agent registration deliver files through the shared host catalogue
             "base64",
           ).toString(),
         ).toBe("# Delivered\n");
+        const made = yield* collie(world, ["project", "create", "--name", "Payments"]);
+        const { project } = yield* Schema.decodeUnknownEffect(
+          Schema.Struct({ project: Schema.String }),
+        )(made.envelope.data);
+        const brief = `${world.project}/brief.md`;
+        yield* fs.writeFileString(brief, "Refunds settle once.\n");
+        const json = Schema.encodeEffect(Schema.fromJsonString(Schema.Json));
+        const told = (tool: string, input: Schema.Json) =>
+          Effect.gen(function* () {
+            const called = yield* collie(world, [
+              "tools",
+              "call",
+              tool,
+              "--input",
+              yield* json(input),
+            ]);
+            expect(called.envelope.ok).toBe(true);
+            return (yield* Schema.decodeUnknownEffect(Schema.Struct({ text: Schema.String }))(
+              called.envelope.data,
+            )).text;
+          });
+        yield* told("collie_do", {
+          actions: [
+            { kind: "artefact_register", project: `${machineName()}:${project}`, path: brief },
+          ],
+        });
+        const [item] = (yield* desktop.artefacts({ project })).items;
+        expect(item).toMatchObject({ owner: project, revision: 1 });
+        expect(yield* told("collie_artefacts", { project })).toContain(item!.id);
+        expect(yield* told("collie_artefacts", { project, id: item!.id, revision: 1 })).toContain(
+          Buffer.from("Refunds settle once.\n").toString("base64"),
+        );
       }),
     ["plain.workflow.ts"],
   ));

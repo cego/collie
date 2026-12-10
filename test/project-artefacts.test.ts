@@ -208,3 +208,62 @@ test("only the human removes a Project artefact, which keeps its revisions, and 
       expect(yield* searched).toEqual([item.id]);
     }),
   ));
+
+test("a search page past a removed Project artefact reaches the next one", () =>
+  onDoors(({ desktop }, payments) =>
+    Effect.gen(function* () {
+      for (const [name, request] of [
+        ["one", "a-1"],
+        ["two", "a-2"],
+      ] as const) {
+        const path = `${rig.projectDir}/${name}.md`;
+        yield* (yield* FileSystem.FileSystem).writeFileString(path, `Note ${name}.`);
+        yield* desktop.artefactRegister({ project: payments, path, request });
+      }
+      const first = (yield* desktop.artefactSearch({ project: payments, limit: 1 })).items;
+      const all = (yield* desktop.artefacts({ project: payments })).items;
+      const [removed] = yield* desktop.act({
+        actions: [{ kind: "project_artefact_remove", project: payments, id: first[0]!.id }],
+        request: "rm-1",
+      });
+      expect(removed?.state).toBe("applied");
+      const page = yield* desktop.artefactSearch({ project: payments, limit: 1 });
+      expect(Arr.map(page.items, (one) => one.id)).toEqual(
+        Arr.filter(
+          Arr.map(all, (one) => one.id),
+          (id) => id !== first[0]!.id,
+        ),
+      );
+      expect(page.more).toBe(false);
+    }),
+  ));
+
+test("removing or restoring for no Project here changes nothing, not even a Run's artefact", () =>
+  onDoors(({ desktop }) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const { runId } = yield* host.started(`${fixtures}/plain.workflow.ts`, "plain", {
+        note: "files",
+      });
+      const path = `${rig.projectDir}/findings.md`;
+      yield* fs.writeFileString(path, "Findings.");
+      const { item } = yield* desktop.artefactRegister({ runId, path, request: "r-1" });
+      for (const [kind, project, request] of [
+        ["project_artefact_restore", "../escape", "x-1"],
+        ["project_artefact_remove", "../escape", "x-2"],
+        ["project_artefact_remove", runId, "x-3"],
+      ] as const) {
+        const [done] = yield* desktop.act({
+          actions: [{ kind, project, id: item.id }],
+          request,
+        });
+        expect(done).toMatchObject({
+          state: "failed",
+          note: expect.stringContaining("No Project"),
+        });
+      }
+      expect(yield* fs.exists(`${rig.stateDir}/escape`)).toBe(false);
+      const found = yield* desktop.artefactSearch({ run: runId });
+      expect(Arr.map(found.items, (one) => one.id)).toEqual([item.id]);
+    }),
+  ));

@@ -1813,6 +1813,9 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
             `only the human removes a Project artefact; ask them. ${action.id} stays in Project ${action.project}`,
           );
         }
+        if ((yield* readProject(action.project))?.id !== action.project) {
+          return failed(`No Project "${action.project}" here; nothing was changed`);
+        }
         const done = yield* once(
           projectOwner(env.stateDir, action.project).dir,
           {

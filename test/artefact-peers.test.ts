@@ -75,6 +75,30 @@ test("multipart peer registration retains bytes and presentation after checkout/
           }
           yield* fs.remove(checkout, { recursive: true });
           yield* fs.remove(`${second.world.state}/uploads`, { recursive: true });
+          const made = yield* second.cli(["project", "create", "--name", "Payments"]);
+          const { project } = yield* Schema.decodeUnknownEffect(
+            Schema.Struct({ project: Schema.String }),
+          )(made.envelope.data);
+          const brief = `${second.world.project}/brief.md`;
+          yield* fs.writeFileString(brief, "# Refunds settle once\n");
+          const keeper = yield* connect(second.world.state);
+          const attached = yield* keeper.artefactRegister({
+            project,
+            path: brief,
+            request: "brief",
+          });
+          const desktop = yield* connectPeer(first.world.state, "second", {
+            as: "desktop",
+            client: "project-artefacts-test",
+          });
+          const door = {
+            machine: { installation: "second", profile: "second", name: "second" },
+            desktop,
+          };
+          const listed = yield* artefactsOn(door, true, { project });
+          expect(Arr.map(listed.items, (item) => [item.id, item.owner, item.run])).toEqual([
+            [attached.item.id, project, undefined],
+          ]);
           yield* stopHost(second.world.state);
           yield* second.cli(["run", "show", runId]);
           const peer = yield* connectPeer(first.world.state, "second", {
@@ -102,6 +126,7 @@ test("multipart peer registration retains bytes and presentation after checkout/
           expect(Arr.map(registered, (one) => one.address)).toEqual(
             Arr.map(registered, (one) => ({
               installation: destination,
+              owner: runId,
               run: runId,
               id: one.item.id,
             })),
@@ -238,40 +263,6 @@ test("the CLI's search finds a paired Machine's material by its installation and
               expect.objectContaining({ machine: "second", state: "unreachable" }),
             ]),
           });
-        }),
-      ["plain.workflow.ts"],
-    ),
-  ));
-
-test("Desktop's artefacts read for a Project reaches the Machine that keeps it", () =>
-  runEffect(
-    twoMachines(
-      "collie-project-artefacts-peer-",
-      (first, second) =>
-        Effect.gen(function* () {
-          const fs = yield* FileSystem.FileSystem;
-          const made = yield* second.cli(["project", "create", "--name", "Payments"]);
-          const { project } = yield* Schema.decodeUnknownEffect(
-            Schema.Struct({ project: Schema.String }),
-          )(made.envelope.data);
-          const brief = `${second.world.project}/brief.md`;
-          yield* fs.writeFileString(brief, "# Refunds settle once\n");
-          const kept = yield* connect(second.world.state);
-          const attached = yield* kept.artefactRegister({ project, path: brief, request: "brief" });
-          yield* first.lists([second]);
-          expect((yield* first.cli(["--machine", "second", "board"])).envelope.ok).toBe(true);
-          const desktop = yield* connectPeer(first.world.state, "second", {
-            as: "desktop",
-            client: "project-artefacts-test",
-          });
-          const door = {
-            machine: { installation: "second", profile: "second", name: "second" },
-            desktop,
-          };
-          const listed = yield* artefactsOn(door, true, { project });
-          expect(Arr.map(listed.items, (item) => [item.id, item.owner, item.run])).toEqual([
-            [attached.item.id, project, undefined],
-          ]);
         }),
       ["plain.workflow.ts"],
     ),
