@@ -115,11 +115,17 @@ const lastJudged = new Map<string, CleanupReport>();
 
 const KEEP_RECHECK_MS = 30 * 60_000;
 
-type Cohort = { size: number; during: Pass | number | undefined; lapsed: Set<string> };
-type Pass = Record<"checkouts" | "runs" | "caches" | "tasks", Cohort>;
-const cohort = () => {
-  const one: Cohort = { size: 0, during: undefined, lapsed: new Set() };
-  return one;
+type Cohort = { size: number };
+type Pass = {
+  readonly firsts: Record<"checkouts" | "runs" | "caches" | "tasks", Cohort>;
+  readonly lapsed: Map<Cohort, Set<string>>;
+};
+const newPass = () => {
+  const pass: Pass = {
+    firsts: { checkouts: { size: 0 }, runs: { size: 0 }, caches: { size: 0 }, tasks: { size: 0 } },
+    lapsed: new Map(),
+  };
+  return pass;
 };
 
 export const keptVerdicts = (limitMs = KEEP_RECHECK_MS) => ({
@@ -164,17 +170,24 @@ export const keptVerdicts = (limitMs = KEEP_RECHECK_MS) => ({
     }
   >(),
   pass: Option.none<Pass>(),
+  outside: { at: Number.NaN, pass: newPass() },
 });
 export type KeptVerdicts = ReturnType<typeof keptVerdicts>;
 
 export const beginPass = (kept: KeptVerdicts) =>
   Effect.sync(() => {
-    const pass: Pass = { checkouts: cohort(), runs: cohort(), caches: cohort(), tasks: cohort() };
-    const inPass: KeptVerdicts = { ...kept, pass: Option.some(pass) };
+    const inPass: KeptVerdicts = { ...kept, pass: Option.some(newPass()) };
     return inPass;
   });
 
-const FEW_KEEPS = 8;
+const passAt = (kept: KeptVerdicts, now: number) =>
+  Option.getOrElse(kept.pass, () => {
+    if (kept.outside.at !== now) {
+      kept.outside.at = now;
+      kept.outside.pass = newPass();
+    }
+    return kept.outside.pass;
+  });
 
 const lapses = (
   kept: KeptVerdicts,
@@ -183,18 +196,15 @@ const lapses = (
   now: number,
 ) => {
   const first = known.cohort;
-  if (now < known.until || first === undefined || first.lapsed.has(key)) {
+  if (now < known.until || first === undefined) {
     return now >= known.until;
   }
-  const during = Option.getOrElse(kept.pass, () => now);
-  if (first.during !== during) {
-    first.during = during;
-    first.lapsed.clear();
-  }
-  if (first.lapsed.size >= Math.max(Math.ceil(first.size / 2), FEW_KEEPS)) {
+  const { lapsed } = passAt(kept, now);
+  const keys = lapsed.get(first) ?? new Set<string>();
+  if (!keys.has(key) && keys.size >= Math.max(Math.floor(first.size / 2), 1)) {
     return false;
   }
-  first.lapsed.add(key);
+  lapsed.set(first, keys.add(key));
   return true;
 };
 
@@ -288,7 +298,7 @@ const settleIn =
 
 const spreadFirstLapses = (
   kept: KeptVerdicts,
-  kind: keyof Pass,
+  kind: keyof Pass["firsts"],
   firsts: ReadonlyArray<FirstKeep>,
   now: number,
 ) => {
@@ -296,7 +306,7 @@ const spreadFirstLapses = (
   if (limitMs <= 0) {
     return;
   }
-  const first = Option.match(kept.pass, { onNone: cohort, onSome: (pass) => pass[kind] });
+  const first = passAt(kept, now).firsts[kind];
   first.size += firsts.length;
   for (const one of firsts) {
     const phase = Number(BigInt(Bun.hash(one.key)) % BigInt(limitMs));

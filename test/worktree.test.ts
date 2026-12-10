@@ -4780,25 +4780,70 @@ test("keeps two sweepers remember in one pass are rechecked at most half in any 
     ),
   ));
 
+test.each([10, 11])(
+  "%p keeps first kept in one pass are rechecked at most half in any later sweep",
+  (count) =>
+    runOnPath(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const runs = yield* keptRuns(idsLapsing(count, 18 * 60_000, 20 * 60_000), ["repo"]);
+        const clock = yield* TestClock.make();
+        const kept = keptVerdicts();
+        const sweep = Effect.gen(function* () {
+          yield* fs.remove(gitLog(), { force: true });
+          yield* runCheckoutsSweeper({
+            runs,
+            sessions: [{ herdr: new Herdr(rig.pluginEnv()) }],
+            kept: yield* beginPass(kept),
+          }).judge;
+          yield* clock.adjust(10 * 60_000 + 10_000);
+          return yield* checkoutsListed();
+        }).pipe(Effect.provideService(Clock.Clock, clock));
+        expect((yield* sweep).length).toBe(count);
+        const rechecked: Array<ReadonlyArray<string>> = [];
+        for (const _ of Arr.range(1, 4)) {
+          rechecked.push(yield* sweep);
+        }
+        expect(Arr.map(rechecked, (one) => one.length <= count / 2)).toEqual([
+          true,
+          true,
+          true,
+          true,
+        ]);
+        expect(new Set(rechecked.flat()).size).toBe(count);
+      }),
+    ),
+);
+
 test.each([
-  [18 * 60_000, 20 * 60_000, 18 * 60_000, 20 * 60_000, 0, 0, 10_000],
-  [610_000, 625_000, 610_000, 625_000, 0, 0, 10_000],
-  [590_000, 600_000, 631_000, 637_000, 0, 19_000, 19_000],
-  [580_000, 595_000, 634_000, 637_000, 19_000, 19_000, 10_000],
-  [900_000, 910_000, 1_200_000, 1_210_000, 5 * 60_000, 5 * 60_000, 10_000],
-  [0, 9 * 60_000, 620_000, 19 * 60_000, 610_000, 610_000, 10_000],
+  [18 * 60_000, 20 * 60_000, 18 * 60_000, 20 * 60_000, 0, 0, 10_000, 0, 30],
+  [610_000, 625_000, 610_000, 625_000, 0, 0, 10_000, 0, 30],
+  [580_000, 595_000, 634_000, 637_000, 0, 19_000, 19_000, 0, 30],
+  [900_000, 910_000, 1_200_000, 1_210_000, 5 * 60_000, 5 * 60_000, 10_000, 0, 30],
+  [0, 9 * 60_000, 620_000, 19 * 60_000, 610_000, 610_000, 10_000, 0, 30],
+  [18 * 60_000, 20 * 60_000, 18 * 60_000, 20 * 60_000, 0, 0, 10_000, 2, 31],
 ])(
-  "sixty worktrees due from %pms to %pms and Run checkouts due from %pms to %pms, first kept in one pass whose Run sweeper reads the clock %pms after the worktree one, then %pms in later passes, each pass ending %pms after it, are rechecked at most half in any of the next three passes",
-  (worktreesFrom, worktreesTo, runsFrom, runsTo, firstGapMs, laterGapMs, tailMs) =>
+  "sixty worktrees due from %pms to %pms and Run checkouts due from %pms to %pms, first kept in one pass whose Run sweeper reads the clock %pms after the worktree one, then %pms in later passes, each pass ending %pms after it, are rechecked at most half in any of the next three passes (a listing between the sweepers of later pass %p, %p of the keeps worktrees)",
+  (
+    worktreesFrom,
+    worktreesTo,
+    runsFrom,
+    runsTo,
+    firstGapMs,
+    laterGapMs,
+    tailMs,
+    listingIn,
+    worktreeCount,
+  ) =>
     runOnPath(
       Effect.scoped(
         Effect.gen(function* () {
           const fs = yield* FileSystem.FileSystem;
-          const branches = idsLapsing(30, worktreesFrom, worktreesTo, (id) =>
+          const branches = idsLapsing(worktreeCount, worktreesFrom, worktreesTo, (id) =>
             join(rig.root, "worktrees", id),
           );
           const worktrees = yield* Effect.forEach(branches, (branch) => collieWorktree(branch));
-          const runs = yield* keptRuns(idsLapsing(30, runsFrom, runsTo), ["repo"]);
+          const runs = yield* keptRuns(idsLapsing(60 - worktreeCount, runsFrom, runsTo), ["repo"]);
           const elsewhere = join(rig.root, "elsewhere");
           yield* fakeGitAnswering({
             "rev-parse --path-format=absolute --git-dir": String.raw`$PWD/.git\n`,
@@ -4810,21 +4855,28 @@ test.each([
           const keeps = new Set([...worktrees, ...Arr.map(runs, (run) => `${run.dir}/repo`)]);
           const clock = yield* TestClock.make();
           const kept = keptVerdicts();
-          const pass = (gapMs: number) =>
+          const listed: Array<string> = [];
+          const worktreesIn = (inPass: KeptVerdicts) =>
+            worktreesSweeper({
+              herdr: new Herdr(rig.pluginEnv()),
+              stateDir: rig.stateDir,
+              runs: recorded,
+              registered,
+              cwd: rig.projectDir,
+              settling: Effect.sync(() => settling),
+              kept: inPass,
+            }).judge;
+          const pass = (gapMs: number, listing = false) =>
             Effect.gen(function* () {
               yield* fs.remove(gitLog(), { force: true });
               const inPass = yield* beginPass(kept);
-              const judged = [
-                yield* worktreesSweeper({
-                  herdr: new Herdr(rig.pluginEnv()),
-                  stateDir: rig.stateDir,
-                  runs: recorded,
-                  registered,
-                  cwd: rig.projectDir,
-                  settling: Effect.sync(() => settling),
-                  kept: inPass,
-                }).judge,
-              ];
+              const judged = [yield* worktreesIn(inPass)];
+              const beforeListing = yield* askedIn();
+              if (listing) {
+                yield* worktreesIn(yield* beginPass(kept));
+                listed.push(...Arr.map(yield* askedIn(), (call) => call.cwd));
+                yield* fs.remove(gitLog(), { force: true });
+              }
               yield* clock.adjust(gapMs);
               judged.push(
                 yield* runCheckoutsSweeper({
@@ -4839,18 +4891,20 @@ test.each([
               ).toBe(60);
               return Arr.dedupe(
                 Arr.filter(
-                  Arr.map(yield* askedIn(), (call) => call.cwd),
+                  Arr.map([...beforeListing, ...(yield* askedIn())], (call) => call.cwd),
                   (cwd) => keeps.has(cwd),
                 ),
               );
             }).pipe(Effect.provideService(Clock.Clock, clock));
           expect((yield* pass(firstGapMs)).length).toBe(60);
           const rechecked: Array<ReadonlyArray<string>> = [];
-          for (const _ of Arr.range(1, 3)) {
-            rechecked.push(yield* pass(laterGapMs));
+          for (const later of Arr.range(1, 3)) {
+            rechecked.push(yield* pass(laterGapMs, later === listingIn));
           }
           expect(Arr.map(rechecked, (one) => one.length <= 30)).toEqual([true, true, true]);
-          expect(new Set(rechecked.flat()).size).toBe(60);
+          expect(
+            new Set(Arr.filter([...rechecked.flat(), ...listed], (cwd) => keeps.has(cwd))).size,
+          ).toBe(60);
         }),
       ),
     ),
