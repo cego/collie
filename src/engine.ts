@@ -3599,7 +3599,13 @@ export function engineLayer(options: {
           const storage = Layer.effect(MessageStorage.MessageStorage)(
             Effect.gen(function* () {
               const inner = yield* MessageStorage.MessageStorage;
-              return touching(inner, yield* SqlClient.SqlClient, yield* EngineTouches);
+              const db = yield* SqlClient.SqlClient;
+              yield* db`
+                CREATE INDEX IF NOT EXISTS cluster_messages_wake_idx
+                ON cluster_messages (shard_id, entity_type, entity_id, deliver_at)
+                WHERE processed = 0
+              `.pipe(Effect.orDie);
+              return touching(inner, db, yield* EngineTouches);
             }),
           ).pipe(Layer.provide(SqlMessageStorage.layer));
           const cluster = Sharding.layer.pipe(
@@ -7274,8 +7280,11 @@ export const hostLayer: (options: {
             held: yield* set(HOLD, runId),
             family:
               row === null
-                ? [runId]
-                : yield* familyOf(yield* store.runs, row).pipe(Effect.provideContext(bun)),
+                ? Effect.succeed([runId])
+                : store.runs.pipe(
+                    Effect.flatMap((rows) => familyOf(rows, row)),
+                    Effect.provideContext(bun),
+                  ),
             dirOf: (id: string) => runDir(dir, id),
             cwdOf: (id: string) =>
               store.run(id).pipe(

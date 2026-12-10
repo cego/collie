@@ -78,13 +78,33 @@ const decodeChunked = <A>(
   });
 };
 
+const RAW_CACHE_LIMIT = 64;
+const decodedByRaw = new WeakMap<
+  object,
+  Map<string, { readonly lines: ReadonlyArray<unknown>; readonly corrupt: number }>
+>();
+
 export const readJournalWhole = Effect.fn("Journal.readWhole")(function* <A>(
   file: string,
   json: Schema.Codec<A, string, never, never>,
 ) {
   const fs = yield* FileSystem.FileSystem;
   const raw = yield* fs.readFileString(file).pipe(Effect.orElseSucceed(() => ""));
-  return yield* decodeChunked(textsOf(raw), decoderOf(json));
+  let byRaw = decodedByRaw.get(json);
+  const hit = byRaw?.get(raw);
+  if (hit !== undefined) {
+    // WARNING: hit was decoded and stored under the exact same `json` Schema.Codec<A, string> key.
+    return { lines: hit.lines.slice() as Array<A>, corrupt: hit.corrupt };
+  }
+  const decoded = yield* decodeChunked(textsOf(raw), decoderOf(json));
+  if (byRaw === undefined) {
+    byRaw = new Map();
+    decodedByRaw.set(json, byRaw);
+  } else if (byRaw.size >= RAW_CACHE_LIMIT) {
+    byRaw.delete(byRaw.keys().next().value!);
+  }
+  byRaw.set(raw, { lines: decoded.lines.slice(), corrupt: decoded.corrupt });
+  return decoded;
 });
 
 export const journalOf = <A>(raw: string, json: Schema.Codec<A, string, never, never>) =>

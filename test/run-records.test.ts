@@ -1089,3 +1089,51 @@ test("a held Run's journal decodes once per cached lines array and drops when a 
       expect(fourth.lines).toEqual([{ n: 1 }, { n: 2 }, { n: 3 }]);
     }).pipe(Effect.scoped),
   ));
+
+test("factsOf and linesOf answer warm held Runs from memory and batch-query only cold or unheld Runs", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const model = yield* held(["run-a"]);
+      const one = yield* builtBy(model);
+      yield* written(one, "run-a");
+      yield* written(one, "run-b");
+      expect(yield* one.fact("run-a", "intent.json")).toBe("{}");
+      expect(yield* one.lines("run-a", "steps.jsonl")).toEqual(["1"]);
+
+      const warmFacts = yield* issued(one.factsOf(["run-a"], "intent.json"));
+      expect(warmFacts.value).toEqual(new Map([["run-a", "{}"]]));
+      expect(warmFacts.statements).toBe(0);
+      expect(warmFacts.probes).toBe(1);
+
+      const warmLines = yield* issued(one.linesOf(["run-a"], "steps.jsonl"));
+      expect(warmLines.value).toEqual(new Map([["run-a", ["1"]]]));
+      expect(warmLines.statements).toBe(0);
+      expect(warmLines.probes).toBe(1);
+
+      const mixed = yield* issued(one.factsOf(["run-a", "run-b"], "intent.json"));
+      expect(mixed.value).toEqual(
+        new Map([
+          ["run-a", "{}"],
+          ["run-b", "{}"],
+        ]),
+      );
+      expect(mixed.statements).toBe(1);
+    }).pipe(Effect.scoped),
+  ));
+
+test("untilControl ignores non-control writes and wakes as soon as a waited control is set", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const model = yield* held(["run-a"]);
+      const one = yield* builtBy(model);
+      const waiting = yield* Effect.forkChild(one.untilControl("run-a", ["stop"]));
+      yield* Effect.yieldNow;
+      yield* one.append("run-a", "steps.jsonl", ['{"kind":"enter"}']);
+      yield* one.put("run-a", "intent.json", '{"v":1}');
+      yield* one.touch("run-a");
+      yield* Effect.yieldNow;
+      expect(waiting.pollUnsafe()).toBeUndefined();
+      yield* one.setControl("stop", "run-a", "1");
+      yield* Fiber.join(waiting);
+    }).pipe(Effect.scoped),
+  ));
