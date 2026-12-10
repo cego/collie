@@ -193,6 +193,7 @@ import {
   renovateClonesSweeper,
   measurementTreesSweeper,
   keptVerdicts,
+  beginPass,
   runCheckoutsSweeper,
   buildCachesSweeper,
   retentionSweeper,
@@ -2039,6 +2040,7 @@ const hostBoard = (dir: string) =>
     // WARNING: Fresh sessions, not the board's cached ones: a session opened since would look gone.
     const sweepersOver = <E, F>(board: BoardSource<E, F>) =>
       Effect.gen(function* () {
+        const kept = yield* beginPass(keptCheckouts);
         const herds = yield* liveHerds(herdr, env);
         const sessions = Arr.map(herds, (session) => session.herdr);
         const all = yield* board.runs;
@@ -2070,7 +2072,7 @@ const hostBoard = (dir: string) =>
               tasks,
               protect: [env.pluginRoot],
             }),
-            kept: keptCheckouts,
+            kept,
           }),
           generationsSweeper(generationsDir()),
           stateSweeper(env.stateDir, new Set(Arr.map(all, (run) => run.id))),
@@ -2082,8 +2084,8 @@ const hostBoard = (dir: string) =>
           agentLeftoversSweeper({ stateDir: env.stateDir, runs: all, sessions: herds }),
           renovateClonesSweeper(env.stateDir, all),
           measurementTreesSweeper(env.stateDir, all),
-          runCheckoutsSweeper({ runs: all, sessions: herds, kept: keptCheckouts }),
-          buildCachesSweeper(board.runs.pipe(Effect.orElseSucceed(() => [])), keptCheckouts),
+          runCheckoutsSweeper({ runs: all, sessions: herds, kept }),
+          buildCachesSweeper(board.runs.pipe(Effect.orElseSucceed(() => [])), kept),
           desktopSweeper(
             desktopRootOf(dataHomeOf(env.home, env.raw["XDG_DATA_HOME"])),
             `${env.raw["XDG_STATE_HOME"] || `${env.home}/.local/state`}/collie-desktop`,
@@ -2105,7 +2107,7 @@ const hostBoard = (dir: string) =>
             ),
             retire: (ids, still) =>
               registry.retire(ids, still).pipe(Effect.provideContext(storage)),
-            kept: keptCheckouts,
+            kept,
           }),
         ];
       }).pipe(
