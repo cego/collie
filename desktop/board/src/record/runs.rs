@@ -1,0 +1,141 @@
+//! The Task's Runs as the Flow lists them: newest first, the open one expanded and every
+//! other folded to one line saying what it did to each merge request and its Disposition.
+
+use super::when::when_of;
+use collie_desktop_protocol::generated::{
+    ChangeDid, PushedHead, Settled, TaskChangesSuccess, TaskRun, TaskRunsSuccess,
+};
+
+/// A Disposition's words beside a Run's own status; `to` is the Run they choose, when this
+/// host has it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Mark {
+    pub said: String,
+    pub to: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct RunLine {
+    pub run: String,
+    pub n: usize,
+    pub open: bool,
+    pub said: String,
+    pub greyed: bool,
+    pub marks: Vec<Mark>,
+}
+
+fn did_words(did: &ChangeDid, heads: &[PushedHead], label: &str) -> String {
+    match did {
+        ChangeDid::Opened => format!("opened {label}"),
+        ChangeDid::Pushed => match heads.len() {
+            1 => format!("pushed 1 head to {label}"),
+            n => format!("pushed {n} heads to {label}"),
+        },
+        ChangeDid::None => "no change".into(),
+        ChangeDid::NotRecorded => "pushes not recorded".into(),
+    }
+}
+
+/// What `run` did to each of the Task's merge requests; nothing where its host does not say.
+fn mr_words(run: &str, changes: Option<&TaskChangesSuccess>) -> Vec<String> {
+    let mut said: Vec<String> = Vec::new();
+    for change in changes.map_or(&[][..], |c| c.changes.as_slice()) {
+        let listed = change
+            .runs
+            .iter()
+            .filter(|one| one.run == run)
+            .filter_map(|one| Some((one.did.as_ref()?, one.heads.as_deref().unwrap_or(&[]))));
+        let pushed = change
+            .pushers
+            .iter()
+            .flatten()
+            .filter(|one| one.run == run)
+            .map(|one| (&one.did, one.heads.as_slice()));
+        for (did, heads) in listed.chain(pushed) {
+            let words = did_words(did, heads, &change.label);
+            if !said.contains(&words) {
+                said.push(words);
+            }
+        }
+    }
+    said
+}
+
+fn settled(kind: &Settled) -> &'static str {
+    match kind {
+        Settled::Merged => "merged",
+        Settled::Abandoned => "abandoned",
+        Settled::Superseded => "superseded",
+    }
+}
+
+/// Every Run of the read page, newest first, numbered from the Task's first; `open` is expanded.
+pub fn run_lines(
+    read: &TaskRunsSuccess,
+    changes: Option<&TaskChangesSuccess>,
+    open: &str,
+    machine: &dyn Fn(&str) -> String,
+    now: f64,
+) -> Vec<RunLine> {
+    let total = read.runs.len() + read.older.max(0.0) as usize;
+    let number = |run: &str| {
+        read.runs
+            .iter()
+            .position(|one| one.run == run)
+            .map_or_else(|| format!("Run {run}"), |at| format!("Run {}", total - at))
+    };
+    let line = |at: usize, one: &TaskRun| {
+        let mut said = vec![
+            format!("Run {}", total - at),
+            one.workflow.clone(),
+            one.state.clone(),
+            when_of(&one.created, now),
+            format!("on {}", machine(&one.installation)),
+        ];
+        said.extend(mr_words(&one.run, changes));
+        let mut marks = Vec::new();
+        let mut greyed = false;
+        if let Some(disposition) = &one.disposition {
+            greyed = disposition.kind == Settled::Superseded;
+            marks.push(match (&disposition.kind, &disposition.successor) {
+                (Settled::Superseded, Some(next)) => match &next.machine {
+                    Some(on) => Mark {
+                        said: format!("superseded by Run {} on {on}", next.run),
+                        to: None,
+                    },
+                    None => Mark {
+                        said: format!("superseded by {}", number(&next.run)),
+                        to: Some(next.run.clone()),
+                    },
+                },
+                (Settled::Superseded, None) => Mark {
+                    said: format!("superseded: {}", disposition.r#ref),
+                    to: None,
+                },
+                (kind, _) => Mark {
+                    said: settled(kind).into(),
+                    to: None,
+                },
+            });
+        }
+        for from in one.takes_over_from.iter().flatten() {
+            marks.push(Mark {
+                said: format!("takes over from {}", number(from)),
+                to: Some(from.clone()),
+            });
+        }
+        RunLine {
+            run: one.run.clone(),
+            n: total - at,
+            open: one.run == open,
+            said: said.join(" · "),
+            greyed,
+            marks,
+        }
+    };
+    read.runs
+        .iter()
+        .enumerate()
+        .map(|(at, one)| line(at, one))
+        .collect()
+}

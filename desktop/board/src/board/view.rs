@@ -192,7 +192,7 @@ pub fn view_in(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
         .children(
             app.flow
                 .as_ref()
-                .map(|map| flow::flow_map(map, flow_of, App::step_chosen, k)),
+                .map(|map| flow::flow_map(map, flow_of, App::step_chosen, &Default::default(), k)),
         )
         .child(body);
     let scroll = smooth::<App>(scroll, "board-scroll");

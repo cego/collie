@@ -563,7 +563,7 @@ impl App {
 const NOT_EVIDENCE: [&str; 2] = ["input", "handoff"];
 
 /// The Machine that holds `installation`, as the board names it.
-fn machine_of(app: &App, installation: &str) -> String {
+pub(super) fn machine_of(app: &App, installation: &str) -> String {
     crate::board::model::shown_names(&app.machines)
         .remove(installation)
         .or_else(|| app.record.open.as_ref().map(|r| r.machine.clone()))

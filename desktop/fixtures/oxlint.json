@@ -1,0 +1,325 @@
+{
+  "runs": {
+    "task": "t-oxlint",
+    "older": 0,
+    "unreadable": null,
+    "runs": [
+      {
+        "installation": "inst-pc",
+        "run": "r11",
+        "workflow": "implement",
+        "state": "running",
+        "created": "2026-11-11T10:00:00Z",
+        "finished": null,
+        "evidence": [],
+        "unavailable": null
+      },
+      {
+        "installation": "inst-pc",
+        "run": "r10",
+        "workflow": "implement",
+        "state": "succeeded",
+        "created": "2026-11-11T10:00:00Z",
+        "finished": null,
+        "evidence": [],
+        "unavailable": null
+      },
+      {
+        "installation": "inst-pc",
+        "run": "r9",
+        "workflow": "implement",
+        "state": "succeeded",
+        "created": "2026-11-11T10:00:00Z",
+        "finished": null,
+        "evidence": [],
+        "unavailable": null
+      },
+      {
+        "installation": "inst-pc",
+        "run": "r8",
+        "workflow": "implement",
+        "state": "succeeded",
+        "created": "2026-11-11T10:00:00Z",
+        "finished": null,
+        "evidence": [],
+        "unavailable": null,
+        "takesOverFrom": ["r7"]
+      },
+      {
+        "installation": "inst-pc",
+        "run": "r7",
+        "workflow": "implement",
+        "state": "failed",
+        "created": "2026-11-11T10:00:00Z",
+        "finished": null,
+        "evidence": [],
+        "unavailable": null,
+        "disposition": {
+          "kind": "superseded",
+          "ref": "r8",
+          "at": "2026-11-11T12:00:00Z",
+          "by": "mk",
+          "note": null,
+          "successor": {
+            "run": "r8"
+          }
+        }
+      },
+      {
+        "installation": "inst-pc",
+        "run": "r6",
+        "workflow": "implement",
+        "state": "succeeded",
+        "created": "2026-11-11T10:00:00Z",
+        "finished": null,
+        "evidence": [],
+        "unavailable": null
+      },
+      {
+        "installation": "inst-pc",
+        "run": "r5",
+        "workflow": "implement",
+        "state": "succeeded",
+        "created": "2026-11-11T10:00:00Z",
+        "finished": null,
+        "evidence": [],
+        "unavailable": null
+      },
+      {
+        "installation": "inst-pc",
+        "run": "r4",
+        "workflow": "implement",
+        "state": "succeeded",
+        "created": "2026-11-11T10:00:00Z",
+        "finished": null,
+        "evidence": [],
+        "unavailable": null
+      },
+      {
+        "installation": "inst-pc",
+        "run": "r3",
+        "workflow": "implement",
+        "state": "succeeded",
+        "created": "2026-11-11T10:00:00Z",
+        "finished": null,
+        "evidence": [],
+        "unavailable": null
+      },
+      {
+        "installation": "inst-pc",
+        "run": "r2",
+        "workflow": "implement",
+        "state": "succeeded",
+        "created": "2026-11-11T10:00:00Z",
+        "finished": null,
+        "evidence": [],
+        "unavailable": null
+      },
+      {
+        "installation": "inst-pc",
+        "run": "r1",
+        "workflow": "plan",
+        "state": "succeeded",
+        "created": "2026-11-11T10:00:00Z",
+        "finished": null,
+        "evidence": [],
+        "unavailable": null
+      }
+    ]
+  },
+  "changes": {
+    "task": "t-oxlint",
+    "unresolved": [],
+    "reviews": [],
+    "unreadable": null,
+    "changes": [
+      {
+        "id": "gitlab:cego/oxlint!609",
+        "label": "!609",
+        "url": null,
+        "runs": [
+          {
+            "installation": "inst-pc",
+            "run": "r1",
+            "workflow": "implement",
+            "relation": "opened",
+            "said": "!609",
+            "did": "opened",
+            "heads": [
+              {
+                "head": "h10",
+                "at": "2026-11-11T11:00:00Z"
+              }
+            ]
+          },
+          {
+            "installation": "inst-pc",
+            "run": "r2",
+            "workflow": "implement",
+            "relation": "targeted",
+            "said": "!609",
+            "did": "not-recorded",
+            "heads": [
+              {
+                "head": "h20",
+                "at": "2026-11-11T11:00:00Z"
+              },
+              {
+                "head": "h21",
+                "at": "2026-11-11T11:00:00Z"
+              }
+            ]
+          },
+          {
+            "installation": "inst-pc",
+            "run": "r3",
+            "workflow": "implement",
+            "relation": "targeted",
+            "said": "!609",
+            "did": "pushed",
+            "heads": [
+              {
+                "head": "h30",
+                "at": "2026-11-11T11:00:00Z"
+              },
+              {
+                "head": "h31",
+                "at": "2026-11-11T11:00:00Z"
+              },
+              {
+                "head": "h32",
+                "at": "2026-11-11T11:00:00Z"
+              }
+            ]
+          },
+          {
+            "installation": "inst-pc",
+            "run": "r4",
+            "workflow": "implement",
+            "relation": "targeted",
+            "said": "!609",
+            "did": "none",
+            "heads": []
+          },
+          {
+            "installation": "inst-pc",
+            "run": "r5",
+            "workflow": "implement",
+            "relation": "targeted",
+            "said": "!609",
+            "did": "pushed",
+            "heads": [
+              {
+                "head": "h50",
+                "at": "2026-11-11T11:00:00Z"
+              }
+            ]
+          },
+          {
+            "installation": "inst-pc",
+            "run": "r6",
+            "workflow": "implement",
+            "relation": "targeted",
+            "said": "!609",
+            "did": "pushed",
+            "heads": [
+              {
+                "head": "h60",
+                "at": "2026-11-11T11:00:00Z"
+              },
+              {
+                "head": "h61",
+                "at": "2026-11-11T11:00:00Z"
+              }
+            ]
+          },
+          {
+            "installation": "inst-pc",
+            "run": "r7",
+            "workflow": "implement",
+            "relation": "targeted",
+            "said": "!609",
+            "did": "pushed",
+            "heads": [
+              {
+                "head": "h70",
+                "at": "2026-11-11T11:00:00Z"
+              },
+              {
+                "head": "h71",
+                "at": "2026-11-11T11:00:00Z"
+              },
+              {
+                "head": "h72",
+                "at": "2026-11-11T11:00:00Z"
+              }
+            ]
+          },
+          {
+            "installation": "inst-pc",
+            "run": "r8",
+            "workflow": "implement",
+            "relation": "targeted",
+            "said": "!609",
+            "did": "pushed",
+            "heads": []
+          },
+          {
+            "installation": "inst-pc",
+            "run": "r9",
+            "workflow": "implement",
+            "relation": "targeted",
+            "said": "!609",
+            "did": "pushed",
+            "heads": [
+              {
+                "head": "h90",
+                "at": "2026-11-11T11:00:00Z"
+              }
+            ]
+          },
+          {
+            "installation": "inst-pc",
+            "run": "r10",
+            "workflow": "implement",
+            "relation": "targeted",
+            "said": "!609",
+            "did": "pushed",
+            "heads": [
+              {
+                "head": "h100",
+                "at": "2026-11-11T11:00:00Z"
+              },
+              {
+                "head": "h101",
+                "at": "2026-11-11T11:00:00Z"
+              }
+            ]
+          },
+          {
+            "installation": "inst-pc",
+            "run": "r11",
+            "workflow": "implement",
+            "relation": "targeted",
+            "said": "!609",
+            "did": "pushed",
+            "heads": [
+              {
+                "head": "h110",
+                "at": "2026-11-11T11:00:00Z"
+              },
+              {
+                "head": "h111",
+                "at": "2026-11-11T11:00:00Z"
+              },
+              {
+                "head": "h112",
+                "at": "2026-11-11T11:00:00Z"
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  }
+}

@@ -9,6 +9,7 @@ pub mod evidence;
 mod overview;
 pub mod reports;
 pub mod review;
+pub mod runs;
 pub mod tabs;
 mod view;
 pub mod when;
@@ -890,6 +891,10 @@ impl App {
         match self.record_tab().as_str() {
             "overview" => {
                 self.read_task_context();
+                self.read_task_runs();
+                self.read_task_changes();
+            }
+            "flow" => {
                 self.read_task_runs();
                 self.read_task_changes();
             }

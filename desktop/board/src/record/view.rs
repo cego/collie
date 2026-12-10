@@ -6,6 +6,7 @@ use super::evidence::{plan_progress, sort_evidence};
 use super::review::{
     Anchor, Change, Draft, Recorded, add_draft, edit_draft, plan_anchor, remove_draft,
 };
+use super::runs::{RunLine, run_lines};
 use super::tabs::{self, KeyAction, KeyFacts, Landing, SummarySection, Tab, Target};
 use super::when::{now, when_of};
 use super::{Form, Item, Record};
@@ -15,12 +16,13 @@ use crate::flow::inspector::{self, Part};
 use crate::{App, flow, icons};
 use collie_desktop_protocol::generated::{
     Agent, Category, DetailMr, EvidenceItem, Finding, GlyphState, Lane, Node, NodeRun, Review,
-    Side as FindingSide, VerificationResult,
+    Side as FindingSide, TaskChangesSuccess, VerificationResult,
 };
 use collie_desktop_terminal::view::{Link, rgb_of, terminal};
 use rune::{El, Key, KeyEvent, ScrollSpec, SurfaceFit, Transition, Tx, col, row, text};
 use rune_kit::markdown::Markdown;
-use rune_kit::{Badge, Button, ButtonVariant, IconButton, Kit, TextArea, TextInput};
+use rune_kit::{Badge, Button, ButtonVariant, ControlSize, IconButton, Kit, TextArea, TextInput};
+use std::collections::HashMap;
 
 fn scrolled(key: &str, content: El) -> El {
     let scroller = col()
@@ -951,7 +953,7 @@ fn flow_tab(app: &App, record: &Record, k: &Kit) -> El {
         })
         .scroll_anchor()
         .scroll_edge_fade(16.0)
-        .child(flow::flow_map(map, super::flow_of, App::step_chosen, k));
+        .child(runs_and_map(app, record, map, k));
     rail = if inspected {
         rail.shrink().max_h(record.flow_height * 0.3)
     } else {
@@ -977,6 +979,136 @@ fn flow_tab(app: &App, record: &Record, k: &Kit) -> El {
         ))
         .children(inspector)
         .children(form.filter(|_| !inspected))
+}
+
+fn task_changes(record: &Record) -> Option<&TaskChangesSuccess> {
+    match &record.changes {
+        Some(Ok(Some(read))) => Some(read),
+        _ => None,
+    }
+}
+
+/// Each lane's merge requests by its Run, as the Task's changes name them.
+fn lane_labels(record: &Record) -> HashMap<String, String> {
+    let mut labels: HashMap<String, String> = HashMap::new();
+    for change in task_changes(record).map_or(&[][..], |c| c.changes.as_slice()) {
+        let runs = change.runs.iter().map(|one| &one.run);
+        let pushers = change.pushers.iter().flatten().map(|one| &one.run);
+        for run in runs.chain(pushers) {
+            let said = labels.entry(run.clone()).or_default();
+            if !said.split(", ").any(|one| one == change.label) {
+                if !said.is_empty() {
+                    said.push_str(", ");
+                }
+                said.push_str(&change.label);
+            }
+        }
+    }
+    labels
+}
+
+fn run_marks(line: &RunLine, k: &Kit) -> Vec<El> {
+    line.marks
+        .iter()
+        .map(|mark| match &mark.to {
+            Some(to) => {
+                let pick = to.clone();
+                Button::new(mark.said.clone())
+                    .variant(ButtonVariant::Ghost)
+                    .control_size(ControlSize::Small)
+                    .on_press(move |app: &mut App| app.choose_run(pick.clone()))
+                    .build(k)
+                    .key(format!("mark-{to}"))
+            }
+            None => quiet(mark.said.clone(), k),
+        })
+        .collect()
+}
+
+/// The Task's Runs newest first, the open one expanded with its map and every other folded to
+/// a line that opens it; a record outside a Task, or before its Runs are read, is its map alone.
+fn runs_and_map(app: &App, record: &Record, map: &flow::FlowMap, k: &Kit) -> El {
+    let drawn = flow::flow_map(
+        map,
+        super::flow_of,
+        App::step_chosen,
+        &lane_labels(record),
+        k,
+    );
+    let read = match &record.runs {
+        Some(Ok(Some(read))) if record.task.is_some() && !read.runs.is_empty() => read,
+        _ => return drawn,
+    };
+    let lines = run_lines(
+        read,
+        task_changes(record),
+        &record.run,
+        &|installation| super::overview::machine_of(app, installation),
+        now(),
+    );
+    let mut drawn = Some(drawn);
+    let mut body = col().key("flow-runs").gap(8.0).w_full();
+    if !lines.iter().any(|line| line.open) {
+        body = body.children(drawn.take());
+    }
+    for line in &lines {
+        let words = text(line.said.clone())
+            .font(k.ty.text_small_medium)
+            .color(k.c.text_strong)
+            .wrap()
+            .min_w(0.0);
+        let shown = if line.open {
+            col()
+                .key(format!("flow-open-{}", line.run))
+                .role("group")
+                .label(format!("Run {}", line.n))
+                .expanded(true)
+                .gap(12.0)
+                .w_full()
+                .child(
+                    row()
+                        .gap(8.0)
+                        .center_y()
+                        .wrap()
+                        .w_full()
+                        .child(words.opacity(if line.greyed { 0.55 } else { 1.0 }))
+                        .children(run_marks(line, k)),
+                )
+                .children(drawn.take())
+        } else {
+            let pick = line.run.clone();
+            row()
+                .key(format!("flow-fold-{}", line.run))
+                .gap(8.0)
+                .center_y()
+                .wrap()
+                .w_full()
+                .child(
+                    Button::new(line.said.clone())
+                        .variant(ButtonVariant::Ghost)
+                        .control_size(ControlSize::Small)
+                        .help(format!("Open the Steps of Run {}", line.n))
+                        .on_press(move |app: &mut App| app.choose_run(pick.clone()))
+                        .build(k)
+                        .key("open")
+                        .expanded(false)
+                        .opacity(if line.greyed { 0.55 } else { 1.0 }),
+                )
+                .children(run_marks(line, k))
+        };
+        body = body.child(shown);
+    }
+    if read.older > 0.0 {
+        body = body.child(
+            Button::new("Older Runs")
+                .variant(ButtonVariant::Ghost)
+                .control_size(ControlSize::Small)
+                .on_press(App::older_task_runs)
+                .build(k)
+                .key("flow-runs-older"),
+        );
+    }
+    body
 }
 
 /// The selected Step's details: its state, what it is for, its actions, facts and notes.
