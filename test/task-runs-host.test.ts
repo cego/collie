@@ -20,6 +20,7 @@ import {
 } from "effect";
 import { TestClock } from "effect/testing";
 import { Artefacts, ProviderReaders, WatchesCollections } from "../src/artefacts";
+import { ownerOf } from "../src/artefact-model";
 import { refusingWatch } from "../src/host";
 import { CardRows } from "../src/card-rows";
 import { evidenceDir, Registry } from "../src/engine";
@@ -257,7 +258,7 @@ test("one read of an archived Task discovers evidence across Run batches and fil
         ]);
         expect(refsByRun(updated.at(-1) ?? [])).toEqual(expected);
         const recorded = yield* door.artefactSearch({});
-        expect([...new Set(Arr.map(recorded.items, ({ run }) => run))].sort()).toEqual([
+        expect(Arr.sort(Arr.dedupe(Arr.map(recorded.items, ownerOf)), Str.Order)).toEqual([
           "run-archived",
           ...rest,
         ]);
