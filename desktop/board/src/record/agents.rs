@@ -91,6 +91,18 @@ pub struct DeliveryChoice {
     pub agent: Option<String>,
 }
 
+/// The choice that starts a follow-up Run with the drafts, where nobody is live to take them.
+pub const FOLLOW_UP: &str = "@follow-up";
+
+pub fn follow_up_choice() -> DeliveryChoice {
+    DeliveryChoice {
+        key: FOLLOW_UP.into(),
+        label: "A follow-up Run".into(),
+        to: None,
+        agent: None,
+    }
+}
+
 /// The first board protocol whose hosts take a delivery to a role or to no agent.
 pub const ADDRESSED_DELIVERY: u32 = 4;
 

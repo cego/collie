@@ -3,8 +3,9 @@
 
 use collie_desktop_board::record::review::{
     Anchor, Change, Draft, Kind, add_draft, clear_sent, compose, diff_anchor, edit_draft, in_hunks,
-    lines_at, plan_anchor, remove_draft,
+    lines_at, plan_anchor, remove_draft, send_back_note, unticked,
 };
+use collie_desktop_protocol::generated::CriteriaItem;
 use rune_kit::diff::{DiffState, LineRange, LineRef, Side, parse};
 
 fn plan(id: &str, file: &str, quote: &str, text: &str) -> Draft {
@@ -413,4 +414,44 @@ fn the_shared_fixtures_drafts_compose_to_exactly_its_text() {
             case["name"]
         );
     }
+}
+
+#[test]
+fn only_a_humans_tick_takes_a_criterion_off_send_backs_note() {
+    let item = |criterion: &str, tick: serde_json::Value| -> CriteriaItem {
+        let mut item = serde_json::json!({"ticket": "01", "criterion": criterion});
+        if !tick.is_null() {
+            item["tick"] = tick;
+        }
+        serde_json::from_value(item).unwrap()
+    };
+    let by = |origin: &str, ticked: bool| serde_json::json!({"ticked": ticked, "by": {"name": "x", "origin": origin}, "at": "2026-12-01T10:00:00Z"});
+    let open = unticked(&[
+        item("Nobody looked", serde_json::Value::Null),
+        item("The human ticked it", by("desktop", true)),
+        item("An agent says met", by("agent", true)),
+        item("The human unticked it", by("desktop", false)),
+    ]);
+    assert_eq!(
+        open,
+        [
+            "Nobody looked",
+            "An agent says met",
+            "The human unticked it"
+        ]
+    );
+    let replace = Draft {
+        kind: Kind::Replace,
+        ..plan("r", "SPEC.md", "q", "Build it\n  once")
+    };
+    assert_eq!(
+        send_back_note(&[], &[replace], &open[..1], false),
+        [
+            "the plan's `SPEC.md`: replace it with “Build it once”",
+            "",
+            "These acceptance criteria are not ticked yet. Prove them, or say which need me to look:",
+            "- Nobody looked",
+        ]
+        .join("\n")
+    );
 }

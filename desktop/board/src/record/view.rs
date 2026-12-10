@@ -2729,26 +2729,46 @@ fn review_panel(app: &App, record: &Record, drafts: &[Draft], k: &Kit) -> El {
         )
     };
     let count = drafts.len();
-    let send = Button::new(if count == 1 {
-        "Send 1 comment".to_string()
+    let comments = if count == 1 {
+        "1 comment".to_string()
     } else {
-        format!("Send {count} comments")
+        format!("{count} comments")
+    };
+    let back = picked
+        .as_ref()
+        .is_some_and(|p| p.key == super::agents::FOLLOW_UP);
+    let send = Button::new(if back {
+        format!("Send back with {comments}…")
+    } else {
+        format!("Send {comments}")
     })
     .variant(ButtonVariant::Submit)
-    .disabled(app.record.sending)
+    .disabled(app.record.sending || picked.is_none())
     .on_press(App::send_review)
     .build(k)
     .key("send-review");
-    let goes = format!(
-        "They go privately, as one message, to {} on Run {}.",
-        picked
-            .as_ref()
-            .map_or_else(|| "the agent at work".to_string(), |p| p.label.clone()),
-        record.run
-    );
+    let goes = match &picked {
+        Some(_) if back => format!(
+            "A follow-up of Run {} starts on the same branch, with your note and these comments.",
+            record.run
+        ),
+        Some(p) => format!(
+            "They go privately, as one message, to {} on Run {}.",
+            p.label, record.run
+        ),
+        None => format!(
+            "Nobody is live on Run {} to take them, and it offers no follow-up Run.",
+            record.run
+        ),
+    };
+    let unavailable = picked.is_none();
     let send = send.description(goes.clone());
     let goes = text(goes.clone())
-        .key("review-goes")
+        .key(if unavailable {
+            "send-unavailable"
+        } else {
+            "review-goes"
+        })
         .label(goes)
         .font(k.ty.text_xsmall)
         .color(k.c.text_muted)
@@ -2774,9 +2794,76 @@ fn review_panel(app: &App, record: &Record, drafts: &[Draft], k: &Kit) -> El {
                 })
                 .children(rows),
         )
-        .child(to)
-        .child(goes)
-        .child(send)
+        .children(match &record.send_back {
+            Some(form) => vec![send_back_form(app, form, k)],
+            None => vec![to, goes, send],
+        })
+}
+
+/// Send back: the note a follow-up Run starts with, drafted and editable, and the host's no.
+fn send_back_form(app: &App, form: &super::SendBack, k: &Kit) -> El {
+    let refused = form.refused.as_ref().map(|why| {
+        text(why.clone())
+            .key("send-back-refused")
+            .label(why.clone())
+            .font(k.ty.text_small)
+            .color(k.c.danger.icon)
+            .wrap()
+            .w_full()
+    });
+    col()
+        .key("send-back-form")
+        .role("group")
+        .label("Send back to the builder")
+        .gap(8.0)
+        .child(heading("Send back to the builder", k))
+        .child(
+            text(
+                "A follow-up Run starts on the same branch with this note. The comments follow it.",
+            )
+            .font(k.ty.text_xsmall)
+            .color(k.c.text_muted)
+            .wrap(),
+        )
+        .child(
+            TextArea::new(&form.note)
+                .width(None)
+                .placeholder("Say what is wrong or missing")
+                .label("What should change")
+                .auto_grow(4, 12)
+                .on_edit(|app: &mut App| {
+                    match app.record.open.as_mut().and_then(|r| r.send_back.as_mut()) {
+                        Some(form) => &mut form.note,
+                        None => unreachable!("Send back is open"),
+                    }
+                })
+                .build(k)
+                .key("send-back-note"),
+        )
+        .children(refused)
+        .child(
+            row()
+                .gap(8.0)
+                .child(
+                    Button::new("Send back")
+                        .variant(ButtonVariant::Submit)
+                        .disabled(app.record.sending)
+                        .on_press(App::send_back)
+                        .build(k)
+                        .key("send-back"),
+                )
+                .child(
+                    Button::new("Cancel")
+                        .variant(ButtonVariant::Ghost)
+                        .on_press(|app: &mut App| {
+                            if let Some(record) = &mut app.record.open {
+                                record.send_back = None;
+                            }
+                        })
+                        .build(k)
+                        .key("send-back-cancel"),
+                ),
+        )
 }
 
 /// Where a finding opens on the revision its reviewer read: the change at its recorded head

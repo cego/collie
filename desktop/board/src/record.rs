@@ -99,6 +99,12 @@ pub enum Form {
     },
 }
 
+/// The note a follow-up Run starts with, the drafts composed after it, and why the host refused it.
+pub struct SendBack {
+    pub note: TextEdit,
+    pub refused: Option<String>,
+}
+
 /// One question of an answer form, and what was sent for it once it was.
 pub struct Asked {
     pub id: String,
@@ -148,6 +154,8 @@ pub struct Record {
     /// The delivery choice picked for review comments.
     pub to: Option<String>,
     pub form: Option<Form>,
+    /// The Send back form, open while the drafts are to start a follow-up Run.
+    pub send_back: Option<SendBack>,
     /// Whether the log was read whole, past what the record carries.
     pub whole_log: bool,
     /// Items to open aside once read.
@@ -213,6 +221,7 @@ impl Record {
             editing: None,
             to: None,
             form: None,
+            send_back: None,
             whole_log: false,
             opening: Vec::new(),
             entry: None,

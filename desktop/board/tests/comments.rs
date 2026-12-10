@@ -140,6 +140,10 @@ fn changed(path: &str) -> Value {
 /// The record open on its Diff, `src/a.rs` read and drawn, the others still being read.
 fn on_diff(harness: &Harness<App>, others: &[&str]) -> Runtime<App> {
     let mut runtime = opened(harness);
+    live_on_r1(
+        &mut runtime,
+        json!([{"name": "build-1", "role": "implementer", "status": "working", "now": null, "run": "r1"}]),
+    );
     runtime.update(|app, _| {
         app.open_record(
             "inst-build".into(),
@@ -508,6 +512,10 @@ const SPEC: &str = "# Spec\n\nBuild the thing well and quickly.\n";
 
 fn on_plan(harness: &Harness<App>) -> Runtime<App> {
     let mut runtime = opened(harness);
+    live_on_r1(
+        &mut runtime,
+        json!([{"name": "planner-1", "role": "planner", "status": "working", "now": null, "run": "r1"}]),
+    );
     runtime.update(|app, _| {
         app.open_record(
             "inst-build".into(),
@@ -612,4 +620,194 @@ fn a_replacement_suggested_on_a_plan_span_is_listed_as_one_and_sent_in_words() {
             && text.contains("\n\nReplace it with:\nBuild the thing once.\n\n"),
         "{text}"
     );
+}
+
+/// The board's card for Run r1 with `agents` live on it.
+fn live_on_r1(runtime: &mut Runtime<App>, agents: Value) {
+    let line = json!({
+        "machine": {"installation": "inst-build", "profile": "build", "name": "Build box", "target": "mk@build", "route": "ssh"},
+        "message": {"_tag": "Upsert", "seq": 3, "task": {"id": "b1", "name": "Nightly evidence sweep", "project": "content",
+            "state": "active", "steps": [], "sentence": "", "age": "1m", "drift": null, "held": null, "heldBy": null,
+            "decision": null, "agents": agents, "children": [], "mr": null, "branch": "mk/strapi-seed",
+            "disposition": null, "landed": false, "ended": null, "mrState": null, "checks": null, "ready": false,
+            "check": null, "reopened": null, "planReady": false, "offer": null, "run": "r1", "runs": ["r1"],
+            "at": 1789560000000u64}}
+    });
+    runtime.update(|app, _| app.apply(serde_json::from_value(line).unwrap()));
+}
+
+/// The record open on its Diff with `extra` in its detail, `src/a.rs` read and drawn.
+fn on_diff_with(harness: &Harness<App>, agents: Value, extra: Value) -> Runtime<App> {
+    let mut runtime = opened(harness);
+    live_on_r1(&mut runtime, agents);
+    runtime.update(|app, _| {
+        app.open_record(
+            "inst-build".into(),
+            "r1".into(),
+            "Build box".into(),
+            Some("diff"),
+        )
+    });
+    let mut fields = json!({
+        "diff": {"base": "abc", "live": true, "files": [changed("src/a.rs")]},
+        "agents": [
+            {"operation": "build", "agent": "build-1", "harness": "claude"},
+            {"operation": "review", "agent": "review-1", "harness": "claude"}
+        ]
+    });
+    for (key, value) in extra.as_object().unwrap() {
+        fields[key] = value.clone();
+    }
+    harness.fake.push("runDetail", Ok(detail(fields)));
+    settle(&mut runtime, harness, 100.0);
+    answer_patch(harness, "src/a.rs");
+    settle(&mut runtime, harness, 200.0);
+    runtime
+}
+
+fn draft_on(runtime: &mut Runtime<App>, line: &str, words: &str, at: f64) {
+    press(runtime, &format!("df0.{line}/gutter/nn"), at);
+    typed(runtime, words, at + 50.0);
+    key(runtime, Key::Enter, at + 100.0);
+}
+
+#[test]
+fn diff_comments_on_a_running_run_go_to_its_live_builder_before_its_newer_reviewer() {
+    let harness = Harness::<App>::new();
+    let agent = |name: &str, role: &str| json!({"name": name, "role": role, "status": "working", "now": null, "run": "r1"});
+    let mut runtime = on_diff_with(
+        &harness,
+        json!([
+            agent("build-1", "implementer"),
+            agent("review-1", "reviewer")
+        ]),
+        json!({}),
+    );
+    draft_on(&mut runtime, "n2", "Name this better", 300.0);
+    let picked = runtime.state.delivery_choice().map(|c| c.key);
+    assert_eq!(picked.as_deref(), Some("build-1"));
+
+    press(&mut runtime, "send-review", 500.0);
+    let sent = harness.fake.asked_of("act");
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0]["action"]["_tag"], "Deliver");
+    assert_eq!(sent[0]["action"]["agent"], "build-1");
+}
+
+fn note_of(runtime: &Runtime<App>) -> String {
+    let record = runtime.state.record.open.as_ref().expect("a record");
+    let form = record.send_back.as_ref().expect("Send back is open");
+    form.note.text.clone()
+}
+
+const FINISHED: &str = "1. `src/a.rs:2`";
+
+/// A finished Run nobody is live on, whose host offers a follow-up; `test` failed and `lint`
+/// passed at its newest attempt.
+fn finished(harness: &Harness<App>) -> Runtime<App> {
+    let check = |id: &str, name: &str, result: &str, at: &str| json!({"id": id, "name": name, "result": result, "expect": "pass", "exit": 0, "at": at, "by": "collie"});
+    let flow = json!({"lanes": [{"run": "r1", "workflow": "implement", "title": "Build", "machine": "Build box",
+        "execution": "completed", "declared": true, "nodes": [], "actions": ["follow-up"]}],
+        "current": null});
+    let mut runtime = on_diff_with(
+        harness,
+        json!([]),
+        json!({"status": "done", "flow": flow, "verifications": [
+            check("v1", "test", "pass", "2026-12-01T10:00:00Z"),
+            check("v2", "test", "fail", "2026-12-01T11:00:00Z"),
+            check("v3", "lint", "fail", "2026-12-01T10:00:00Z"),
+            check("v4", "lint", "pass", "2026-12-01T11:00:00Z"),
+        ]}),
+    );
+    draft_on(&mut runtime, "n2", "Name this better", 300.0);
+    draft_on(&mut runtime, "c4", "Drop this line", 500.0);
+    runtime
+}
+
+#[test]
+fn diff_comments_on_a_finished_run_nobody_is_live_on_go_back_through_a_follow_up_with_a_drafted_note()
+ {
+    let harness = Harness::<App>::new();
+    let mut runtime = finished(&harness);
+    let picked = runtime.state.delivery_choice().map(|c| c.label);
+    assert_eq!(picked.as_deref(), Some("A follow-up Run"));
+
+    press(&mut runtime, "send-review", 700.0);
+    assert!(
+        harness.fake.asked_of("act").is_empty(),
+        "the form opens first"
+    );
+    let note = note_of(&runtime);
+    assert!(note.contains("test"), "names the Check not proved: {note}");
+    assert!(
+        !note.contains("lint"),
+        "not one proved at its newest: {note}"
+    );
+    assert!(
+        note.contains("Name this better") && note.contains("Drop this line"),
+        "{note}"
+    );
+}
+
+#[test]
+fn send_back_sends_one_follow_up_with_the_edited_note_and_both_drafts_and_clears_them_once_started()
+{
+    let harness = Harness::<App>::new();
+    let mut runtime = finished(&harness);
+    press(&mut runtime, "send-review", 700.0);
+    press(&mut runtime, "send-back-note", 750.0);
+    typed(&mut runtime, " Keep it small.", 800.0);
+    let note = note_of(&runtime);
+    assert!(note.contains("Keep it small."), "{note}");
+    press(&mut runtime, "send-back", 900.0);
+
+    let sent = harness.fake.asked_of("act");
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0]["action"]["_tag"], "FollowUp");
+    assert_eq!(sent[0]["action"]["runId"], "r1");
+    let text = sent[0]["action"]["text"].as_str().unwrap();
+    let drafts_at = text
+        .find("2 review comments from the human in Desktop.")
+        .expect("the composed drafts follow the note");
+    assert_eq!(text[..drafts_at].trim_end(), note.trim_end());
+    let composed = &text[drafts_at..];
+    assert!(
+        composed.contains(&format!("{FINISHED}\n> new\n\nName this better"))
+            && composed.contains("2. `src/a.rs:4`\n> fn c() {}\n\nDrop this line"),
+        "{composed}"
+    );
+
+    harness.fake.answer("act", Ok(json!("Started r2.")));
+    settle(&mut runtime, &harness, 1000.0);
+    assert!(drafts(&runtime).is_empty());
+    assert!(!shown(&runtime, "send-back-note"), "the form closes");
+}
+
+#[test]
+fn a_refused_send_back_keeps_the_drafts_and_says_why_in_the_form() {
+    let harness = Harness::<App>::new();
+    let mut runtime = finished(&harness);
+    press(&mut runtime, "send-review", 700.0);
+    press(&mut runtime, "send-back", 800.0);
+    harness
+        .fake
+        .refuse("act", "The Run is already followed up.");
+    settle(&mut runtime, &harness, 900.0);
+    assert_eq!(drafts(&runtime), ["Name this better", "Drop this line"]);
+    assert!(
+        text_of(&runtime, "send-back-refused").contains("The Run is already followed up."),
+        "{:?}",
+        keys(&runtime)
+    );
+}
+
+#[test]
+fn a_run_nobody_is_live_on_that_offers_no_follow_up_says_why_send_is_unavailable() {
+    let harness = Harness::<App>::new();
+    let mut runtime = on_diff_with(&harness, json!([]), json!({"status": "done"}));
+    draft_on(&mut runtime, "n2", "Name this better", 300.0);
+    assert!(runtime.state.delivery_choices().is_empty());
+    assert!(shown(&runtime, "send-unavailable"), "{:?}", keys(&runtime));
+    press(&mut runtime, "send-review", 500.0);
+    assert!(harness.fake.asked_of("act").is_empty());
 }

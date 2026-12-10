@@ -2341,7 +2341,7 @@ gets them — **The planner** for plan comments, otherwise **The agent at work**
 builder), a role the Run has a live agent in, or one of its live agents, labelled as the
 Terminal tab labels them; a Run on a Machine whose Collie predates addressed deliveries
 (board protocol 3, or a saved board) offers only its live agents, with the planner first
-for plan comments and otherwise the newest —
+for plan comments and otherwise its live builder —
 and **Send**. Your explicit recipient choice takes precedence. Plan comments ask for revision
 without answering the Run's next-choice menu. The line it leaves says whether the agent was
 seen to take it, or whether the message is queued durably until the agent is idle.
@@ -2356,8 +2356,15 @@ one the agent would see as more than 3 lines or 700 characters arrives as a file
 under a line saying it is from the human in Desktop. Only the drafts that were sent are
 cleared; if the host refuses, its words are shown and every draft is kept, as is one you
 edited while it was sending. A successful **Try again** clears the original sent drafts
-and keeps any later edits. With no live agent, Send is disabled and the list says "This
-Run has no live agent to tell". Desktop never edits the plan: the
+and keeps any later edits. With no live agent on a Run whose host offers a follow-up, the
+only choice is **A follow-up Run**, and its button is **Send back with N comments…**: it opens
+**Send back to the builder**, a note Desktop drafts and you edit. The note names each Check
+whose newest attempt is not what it should be, gives each draft as one line, and lists the
+Task's acceptance criteria no human has ticked. **Send back** starts one follow-up Run on the
+same branch, its text the note followed by the drafts as one message, as above. The drafts
+are cleared once the follow-up has started; if the host refuses, its words are shown in the
+form and every draft is kept. With no live agent and no follow-up offered, Send is disabled
+and the list says nobody is live on the Run to take them. Desktop never edits the plan: the
 agent does, and the Plan tab shows its rewrite. An agent sends the same kind of message with
 `collie run steer --to`.
 

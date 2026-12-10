@@ -1,6 +1,7 @@
 //! A Run's review comment drafts, what each is about, and the one message they are sent as
 //! (ADR-0051): `review-comments.ts`, with diff anchors taken from rune-kit's Diff selection.
 
+use collie_desktop_protocol::generated::{CriteriaItem, Expect, Verification, VerificationResult};
 use rune_kit::diff::{DiffState, FileDiff, Line, LineKind, Side};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -394,4 +395,88 @@ pub fn compose(drafts: &[Draft], many_mrs: bool) -> String {
         message.push("Revise the plan and tickets where these comments call for changes. Preserve the Run's scope and constraints. Leave its next-choice menu unanswered.".into());
     }
     message.join("\n\n")
+}
+
+/// The Checks whose newest attempt is not what was expected, by name, in the order first run.
+pub fn unproved(checks: &[Verification]) -> Vec<String> {
+    let mut names: Vec<&str> = Vec::new();
+    for check in checks {
+        if !names.contains(&check.name.as_str()) {
+            names.push(&check.name);
+        }
+    }
+    names
+        .into_iter()
+        .filter(|name| {
+            let newest = checks
+                .iter()
+                .filter(|c| c.name == *name)
+                .max_by(|a, b| a.at.cmp(&b.at));
+            !newest.is_some_and(|c| {
+                matches!(
+                    (&c.result, &c.expect),
+                    (VerificationResult::Pass, Expect::Pass)
+                        | (VerificationResult::Fail, Expect::Fail)
+                )
+            })
+        })
+        .map(String::from)
+        .collect()
+}
+
+/// Front doors a human acts through (`isHuman` in `src/proposals.ts`).
+const HUMAN_DOORS: [&str; 3] = ["cli-tty", "board", "desktop"];
+
+/// The criteria no human has ticked: an agent's tick is its say, not the human's.
+pub fn unticked(criteria: &[CriteriaItem]) -> Vec<String> {
+    criteria
+        .iter()
+        .filter(|c| {
+            !c.tick
+                .as_ref()
+                .is_some_and(|t| t.ticked && HUMAN_DOORS.contains(&t.by.origin.as_str()))
+        })
+        .map(|c| c.criterion.clone())
+        .collect()
+}
+
+fn one_line(draft: &Draft) -> String {
+    let words = match (draft.kind, draft.text.is_empty()) {
+        (Kind::Comment, _) => draft.text.clone(),
+        (Kind::Replace, _) => format!("replace it with “{}”", draft.text),
+        (Kind::Delete, true) => "delete this.".into(),
+        (Kind::Delete, false) => format!("delete this. {}", draft.text),
+    };
+    words.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// The note Send back starts from: the Checks not proved, each draft as one line, and the
+/// criteria nobody ticked.
+pub fn send_back_note(
+    unproved: &[String],
+    drafts: &[Draft],
+    unticked: &[String],
+    many_mrs: bool,
+) -> String {
+    let checks = unproved.iter().map(|name| {
+        format!("The {name} check is not proved: its newest attempt is not what it should be. Make it pass, then run it again.")
+    });
+    let lines = (!drafts.is_empty()).then(|| {
+        drafts
+            .iter()
+            .map(|d| format!("{}: {}", location_of(&d.anchor, many_mrs), one_line(d)))
+            .collect::<Vec<_>>()
+            .join("\n")
+    });
+    let criteria = (!unticked.is_empty()).then(|| {
+        std::iter::once("These acceptance criteria are not ticked yet. Prove them, or say which need me to look:".to_string())
+            .chain(unticked.iter().map(|c| format!("- {c}")))
+            .collect::<Vec<_>>()
+            .join("\n")
+    });
+    checks
+        .chain(lines)
+        .chain(criteria)
+        .collect::<Vec<_>>()
+        .join("\n\n")
 }

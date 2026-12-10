@@ -40,6 +40,8 @@ pub enum After {
     Then(Box<(ActPayloadAction, After)>),
     /// The Task post composer empties, unless its words changed since.
     Posted(String),
+    /// A follow-up Run started: the drafts it carried go and Send back closes.
+    SentBack { sent: Vec<super::review::Draft> },
 }
 
 /// A request id the host takes once, the same on every try of one gesture.
@@ -111,6 +113,12 @@ impl App {
                         app.after(sent.installation, sent.after);
                     }
                     Err(why) => {
+                        if let (After::SentBack { .. }, Some(form)) = (
+                            &sent.after,
+                            app.record.open.as_mut().and_then(|r| r.send_back.as_mut()),
+                        ) {
+                            form.refused = Some(why.to_string());
+                        }
                         app.record.notice = Some(Notice {
                             said: why.to_string(),
                             failed: true,
@@ -122,13 +130,21 @@ impl App {
         );
     }
 
+    fn clear_sent(&mut self, sent: &[super::review::Draft]) {
+        // The Task's other Runs keep some of what was sent.
+        for drafts in self.record.drafts.values_mut() {
+            *drafts = super::review::clear_sent(drafts, sent);
+        }
+    }
+
     fn after(&mut self, installation: String, after: After) {
         match after {
             After::Nothing => {}
-            After::ClearDrafts { sent } => {
-                // The Task's other Runs keep some of what was sent.
-                for drafts in self.record.drafts.values_mut() {
-                    *drafts = super::review::clear_sent(drafts, &sent);
+            After::ClearDrafts { sent } => self.clear_sent(&sent),
+            After::SentBack { sent } => {
+                self.clear_sent(&sent);
+                if let Some(record) = &mut self.record.open {
+                    record.send_back = None;
                 }
             }
             After::Posted(said) => {
@@ -150,8 +166,8 @@ use super::{Form, Item};
 use crate::board::offer_form;
 use crate::flow::actions::{self, Effect};
 use collie_desktop_protocol::generated::{
-    Invoke, InvokeInput, InvokeTag, OffersSuccessItem, OpenLinkPayload, WithdrawNote,
-    WithdrawNoteTag,
+    FollowUp, FollowUpTag, Invoke, InvokeInput, InvokeTag, LaneAction, OffersSuccessItem,
+    OpenLinkPayload, WithdrawNote, WithdrawNoteTag,
 };
 
 impl App {
@@ -683,9 +699,15 @@ impl App {
         if drafts.is_empty() {
             return;
         }
-        let choice = self.delivery_choice();
+        let Some(choice) = self.delivery_choice() else {
+            return;
+        };
+        if choice.key == super::agents::FOLLOW_UP {
+            self.open_send_back();
+            return;
+        }
         let revision = record.detail().and_then(|d| d.revision.clone());
-        let (agent, to) = choice.map_or((None, None), |c| (c.agent, c.to));
+        let (agent, to) = (choice.agent, choice.to);
         let text = super::review::compose(&drafts, self.many_mrs());
         let write = actions::shown_at(
             actions::deliver(&record.run, None, agent, to, &text),
@@ -708,8 +730,89 @@ impl App {
             .task_of_record()
             .map(|t| t.agents.clone())
             .unwrap_or_default();
-        let planner = record.chosen.as_deref() == Some("plan");
-        super::agents::delivery_choices(&launches, &live, None, planner.then_some("planner"))
+        let preferred = match record.chosen.as_deref() {
+            Some("plan") => "planner",
+            _ => "implementer",
+        };
+        let choices = super::agents::delivery_choices(&launches, &live, None, Some(preferred));
+        match choices.is_empty() && self.offers_follow_up() {
+            true => vec![super::agents::follow_up_choice()],
+            false => choices,
+        }
+    }
+
+    /// Whether the open record's Run, reached, offers a follow-up Run on its Flow.
+    fn offers_follow_up(&self) -> bool {
+        let Some(record) = &self.record.open else {
+            return false;
+        };
+        let offered = self.flow.as_ref().is_some_and(|map| {
+            map.flow.lanes.iter().any(|lane| {
+                lane.run == record.run
+                    && lane
+                        .actions
+                        .as_ref()
+                        .is_some_and(|a| a.contains(&LaneAction::FollowUp))
+            })
+        });
+        offered && self.record_live()
+    }
+
+    /// Opens Send back on a note drafted from the Checks not proved, the drafts and the
+    /// criteria nobody ticked.
+    pub fn open_send_back(&mut self) {
+        let Some(record) = &self.record.open else {
+            return;
+        };
+        let drafts = self.record.drafts_of(record);
+        let checks = record
+            .detail()
+            .map(|d| super::review::unproved(&d.verifications))
+            .unwrap_or_default();
+        let criteria = match &record.context {
+            Some(Ok(Some(context))) => {
+                super::review::unticked(context.criteria.as_deref().unwrap_or_default())
+            }
+            _ => Vec::new(),
+        };
+        let note = super::review::send_back_note(&checks, &drafts, &criteria, self.many_mrs());
+        if let Some(record) = &mut self.record.open {
+            record.send_back = Some(super::SendBack {
+                note: rune::edit::TextEdit::new(note),
+                refused: None,
+            });
+        }
+    }
+
+    /// Starts a follow-up Run with the note and the composed drafts; they go once it started.
+    pub fn send_back(&mut self) {
+        let Some(record) = &self.record.open else {
+            return;
+        };
+        let Some(form) = &record.send_back else {
+            return;
+        };
+        let drafts = self.record.drafts_of(record).to_vec();
+        let composed =
+            (!drafts.is_empty()).then(|| super::review::compose(&drafts, self.many_mrs()));
+        let text = std::iter::once(form.note.text.trim().to_string())
+            .chain(composed)
+            .filter(|part| !part.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        if text.is_empty() {
+            return;
+        }
+        let (installation, run) = (record.installation.clone(), record.run.clone());
+        if let Some(form) = self.record.open.as_mut().and_then(|r| r.send_back.as_mut()) {
+            form.refused = None;
+        }
+        let write = ActPayloadAction::FollowUp(FollowUp {
+            tag: FollowUpTag::FollowUp,
+            run_id: run,
+            text,
+        });
+        self.act_in_record(installation, write, After::SentBack { sent: drafts });
     }
 
     pub fn delivery_choice(&self) -> Option<super::agents::DeliveryChoice> {
