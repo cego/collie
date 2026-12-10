@@ -86,20 +86,35 @@ export const archiveMigration = Effect.gen(function* () {
     INSERT OR IGNORE INTO collie_archive_moves (one, n)
     VALUES (1, (SELECT coalesce(max(moved), 0) FROM collie_archive))
   `;
-  // oxlint-disable-next-line collie/no-json-extract-in-where -- One-time migration backfilling historical archive timestamps.
-  yield* sql`
-    INSERT INTO collie_archive (task, archived_at)
-    SELECT card.task, COALESCE((
-      SELECT max(COALESCE(
+  const hasCardLatest = yield* sql<{ readonly name: string }>`
+    SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'collie_run_card_latest'
+  `.pipe(Effect.map((rows) => rows.length > 0));
+  const finalCardAt = hasCardLatest
+    ? sql`
+        (
+          SELECT CAST(round((julianday(final_at) - 2440587.5) * 86400000) AS INTEGER)
+          FROM collie_run_card_latest
+          WHERE run = runs.run AND final_at IS NOT NULL
+        )
+      `
+    : // oxlint-disable-next-line collie/no-json-extract-in-where -- One-time migration backfilling historical archive timestamps.
+      sql`
         (
           SELECT max(CAST(round((julianday(json_extract(cards.line, '$.at')) - 2440587.5) * 86400000) AS INTEGER))
           FROM collie_run_lines cards
           WHERE cards.run = runs.run AND cards.journal = 'steering/cards.jsonl'
-            AND json_extract(cards.line, '$.kind') = 'final'
-        ),
+            AND json_valid(cards.line) AND json_extract(cards.line, '$.kind') = 'final'
+        )
+      `;
+  yield* sql`
+    INSERT INTO collie_archive (task, archived_at)
+    SELECT card.task, COALESCE((
+      SELECT max(COALESCE(
+        ${finalCardAt},
         (
           SELECT max(CAST(round((julianday(json_extract(steps.line, '$.at')) - 2440587.5) * 86400000) AS INTEGER))
-          FROM collie_run_lines steps WHERE steps.run = runs.run AND steps.journal = 'steps.jsonl'
+          FROM collie_run_lines steps
+          WHERE steps.run = runs.run AND steps.journal = 'steps.jsonl' AND json_valid(steps.line)
         ),
         activity.at,
         CAST(round((julianday(runs.admitted) - 2440587.5) * 86400000) AS INTEGER)

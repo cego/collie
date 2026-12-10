@@ -39,7 +39,7 @@ import { UsageReading } from "./usage-model";
 import { HarnessCatalogue } from "./catalogue-model";
 import { ConnectionLogin, HostConnections } from "./connection-model";
 import { HostDefinitions, SharedDefinition } from "./definitions-model";
-import { VerifySpecSchema } from "./verify-spec";
+import { VerifySpecSchema } from "./verify-model";
 import { OwnInventory, OwnWords } from "./own-words-model";
 import { MERGE_POLL_MS, ShippingAction, ShippingGo } from "./shipping";
 import { agoMs, agoShort, spanned } from "./time";

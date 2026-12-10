@@ -1,11 +1,12 @@
 // WARNING: each record is named by the file an older build kept it in: the import reads and the rollback writes those names.
 import * as Arr from "effect/Array";
+import * as Predicate from "effect/Predicate";
 import * as Str from "effect/String";
 import { Clock, Context, Effect, Layer, Option, Result, Schema, Stream, flow } from "effect";
 import * as Reactivity from "effect/reactivity/Reactivity";
 import * as SqlClient from "effect/sql/SqlClient";
 import type * as SqlError from "effect/sql/SqlError";
-import { HeldRecords, StoreWrites, journalTopic } from "./store-writes";
+import { dataVersion, HeldRecords, StoreWrites, journalTopic } from "./store-writes";
 import type { RecordTopic } from "./store-writes";
 import { touchCardsOf } from "./archive";
 import { decodeBlob, decodeOptionalBlob, encodeBlob } from "./blob-codec";
@@ -133,13 +134,14 @@ const decodeStepProj = Schema.decodeOption(StepProjectionJson);
 
 const CardProjectionJson = Schema.fromJsonString(
   Schema.Struct({
-    id: Schema.optionalKey(Schema.String),
-    kind: Schema.optionalKey(Schema.String),
-    step: Schema.optionalKey(Schema.NullOr(Schema.String)),
-    readiness: Schema.optionalKey(Schema.NullOr(Schema.String)),
+    id: Schema.String,
+    kind: Schema.String,
+    step: Schema.String,
+    readiness: Schema.String,
     summary: Schema.optionalKey(Schema.NullOr(Schema.String)),
-    cross_run: Schema.optionalKey(Schema.NullOr(Schema.String)),
-    at: Schema.optionalKey(Schema.String),
+    cross_run: Schema.String,
+    aligned: Schema.String,
+    at: Schema.String,
   }),
 );
 const decodeCardProj = Schema.decodeOption(CardProjectionJson);
@@ -165,7 +167,7 @@ const LineMetaJson = Schema.fromJsonString(
   Schema.Struct({
     kind: Schema.optionalKey(Schema.String),
     operation: Schema.optionalKey(Schema.String),
-    result: Schema.optionalKey(Schema.String),
+    result: Schema.optionalKey(Schema.Unknown),
     key: Schema.optionalKey(Schema.String),
   }),
 );
@@ -200,9 +202,11 @@ const reattachTail = (line: string, tailJson: string | null) => {
 
 const prepareLine = (journal: string, raw: string) => {
   const meta = Option.getOrUndefined(decodeLineMeta(raw));
+  const resultKind =
+    meta?.result !== undefined && Predicate.isString(meta.result) ? meta.result : undefined;
   const kind =
     journal === VERIFICATIONS_JOURNAL
-      ? (meta?.result ?? meta?.kind ?? meta?.operation ?? null)
+      ? (resultKind ?? meta?.kind ?? meta?.operation ?? null)
       : (meta?.kind ?? meta?.operation ?? null);
   const key = meta?.key ?? null;
   if (BLOB_JOURNALS.has(journal)) {
@@ -508,6 +512,22 @@ export const runRecordsLayer = Layer.effect(RunRecords)(
     const told = Option.getOrUndefined(yield* Effect.serviceOption(StoreWrites));
     const held = Option.getOrUndefined(yield* Effect.serviceOption(HeldRecords));
     let stepLeavesSinceTrim = 0;
+    let stepSampleWrites = 0;
+    let stepSamplesCache:
+      | {
+          readonly version: number;
+          readonly writes: number;
+          readonly rows: ReadonlyArray<{
+            readonly workflow: string;
+            readonly step: string;
+            readonly ms: number;
+          }>;
+        }
+      | undefined;
+    const versionNow =
+      held?.versionOf !== undefined
+        ? held.versionOf(sql)
+        : dataVersion(sql, held?.published).pipe(Effect.orDie);
     // WARNING: trim bloated/seeded collie_step_times once at startup so stepSamples stays bounded even when few leaves land.
     yield* sql<{ readonly n: number }>`SELECT count(*) AS n FROM collie_step_times`.pipe(
       Effect.flatMap(([row]) =>
@@ -1059,6 +1079,7 @@ export const runRecordsLayer = Layer.effect(RunRecords)(
               yield* worked(run, journal);
               yield* touched(run);
               if (journal === STEPS && stepLeaves > 0) {
+                stepSampleWrites += 1;
                 stepLeavesSinceTrim += stepLeaves;
                 const shouldTrim = stepLeavesSinceTrim >= STEP_TRIM_EVERY;
                 if (shouldTrim) {
@@ -1155,9 +1176,28 @@ export const runRecordsLayer = Layer.effect(RunRecords)(
               Effect.map((rows) => new Map(Arr.map(rows, (row) => [row.run, row.at] as const))),
               Effect.orDie,
             ),
-      stepSamples: sql<{ readonly workflow: string; readonly step: string; readonly ms: number }>`
-        SELECT workflow, step, ms FROM collie_step_times
-      `.pipe(Effect.orDie),
+      stepSamples: Effect.gen(function* () {
+        const version = yield* versionNow;
+        if (
+          stepSamplesCache !== undefined &&
+          stepSamplesCache.version === version &&
+          stepSamplesCache.writes === stepSampleWrites
+        ) {
+          return stepSamplesCache.rows;
+        }
+        const writesAt = stepSampleWrites;
+        const rows = yield* sql<{
+          readonly workflow: string;
+          readonly step: string;
+          readonly ms: number;
+        }>`
+          SELECT workflow, step, ms FROM collie_step_times
+        `.pipe(Effect.orDie);
+        if (stepSampleWrites === writesAt) {
+          stepSamplesCache = { version, writes: writesAt, rows };
+        }
+        return rows;
+      }),
       touch: (run) =>
         worked(run, "").pipe(
           Effect.andThen(touched(run)),

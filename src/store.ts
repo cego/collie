@@ -2585,7 +2585,7 @@ function makeStore(stateDir: string | undefined) {
       onMergeRequest: (mr) =>
         selected(sql`
           SELECT ${columns} FROM collie_runs
-          WHERE run IN (SELECT DISTINCT run FROM collie_run_mrs WHERE mr = ${mr}) ORDER BY admitted, run
+          WHERE run IN (SELECT DISTINCT run FROM collie_run_mrs WHERE mr = ${mr} AND source != 'goal') ORDER BY admitted, run
         `),
       noteMergeRequest: (run, mr, source = "fact") =>
         sql`INSERT OR IGNORE INTO collie_run_mrs (mr, run, source) VALUES (${mr}, ${run}, ${source})`.pipe(

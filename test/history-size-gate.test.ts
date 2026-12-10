@@ -28,9 +28,9 @@ test("a cost that grows with History fails the gate on the metric it grew", () =
 });
 
 test("rows_read or build_p99_ms above the absolute ceilings fails the gate", () => {
-  expect(judged(at(1000, { rows_read: 2500 }), at(10_000, { build_p99_ms: 30 }))).toEqual([
-    "rows_read exceeded ceiling at 1000: 2500 > 2000",
-    "build_p99_ms exceeded ceiling at 10000: 30 > 25",
+  expect(judged(at(1000, { rows_read: 16_000 }), at(10_000, { build_p99_ms: 600 }))).toEqual([
+    "rows_read exceeded ceiling at 1000: 16000 > 15000",
+    "build_p99_ms exceeded ceiling at 10000: 600 > 500",
   ]);
 });
 

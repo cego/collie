@@ -7,7 +7,7 @@ import { Significance, mrWords, readMrRef } from "./board-model";
 import { forgeOf } from "./forge/forge";
 import { appendRunJournal, lastRunJournal, readRunJournal, runJournal } from "./journal";
 import { redact } from "./redact";
-import { RunRecords, runOfDir } from "./run-records";
+import { CARDS_JOURNAL, RunRecords, runOfDir } from "./run-records";
 import { sameTree } from "./verify";
 import type { Verification } from "./verify";
 import { ProducerReport, reportFields } from "./narrative-model";
@@ -88,15 +88,16 @@ export const readFinalCard = Effect.fn("Cards.final")(function* (runDir: string)
 
 // WARNING: read from the final card the finish writes, which the host records without the Run's module; null where stopped.
 export const finishedOnRecord = Effect.fn("Cards.finishedOnRecord")(function* (runDir: string) {
-  const projected = yield* RunRecords.use((records) =>
-    records.cardLatest === undefined
-      ? Effect.succeed<Option.Option<string | null>>(Option.none())
-      : Effect.map(records.cardLatest(runOfDir(runDir)), (row) =>
-          Option.some(row?.final_at ?? null),
-        ),
-  );
-  if (Option.isSome(projected)) {
-    return projected.value;
+  const path = cardsPath(runDir);
+  if (path.name === CARDS_JOURNAL) {
+    const projected = yield* RunRecords.use((records) =>
+      records.cardLatest === undefined
+        ? Effect.succeed<Option.Option<string | null>>(Option.none())
+        : Effect.map(records.cardLatest(path.run), (row) => Option.some(row?.final_at ?? null)),
+    );
+    if (Option.isSome(projected)) {
+      return projected.value;
+    }
   }
   return Option.getOrUndefined(yield* readFinalCard(runDir))?.at ?? null;
 });

@@ -4,30 +4,11 @@ import { pipe as pipe_ } from "effect/Function";
 import { Data, Effect, FileSystem, Path, Schema, flow, Result } from "effect";
 import { CommandLine } from "effect/process";
 import { addressOf, RunRecords } from "./run-records";
-import { PrepareSchema } from "./verify-model";
+import { markRefused, VerifySpecSchema } from "./verify-model";
+import type { VerifySpec } from "./verify-model";
 
-export const markRefused: (spec: {
-  readonly ci?: string;
-  readonly before_review?: boolean;
-}) => string | undefined = (spec) =>
-  spec.ci !== undefined && spec.before_review === true
-    ? "a check left to CI cannot run before review: nobody runs it locally"
-    : undefined;
-
-// WARNING: argv is exact and whole: the wrapper is part of the check and nothing here is a shell string.
-export const VerifySpecSchema = Schema.Struct({
-  name: Schema.String,
-  executable: Schema.String,
-  argv: Schema.Array(Schema.String),
-  cwd: Schema.String,
-  // WARNING: a ci check is proved by its pipeline job; nobody runs it locally.
-  ci: Schema.optionalKey(Schema.String),
-  // WARNING: a detached checkout of its start tree, so edits in the Worktree cannot move it.
-  isolated: Schema.optionalKey(Schema.Boolean),
-  prepare: Schema.optionalKey(PrepareSchema),
-  before_review: Schema.optionalKey(Schema.Boolean),
-}).check(Schema.makeFilter(markRefused));
-export type VerifySpec = Schema.Schema.Type<typeof VerifySpecSchema>;
+export { markRefused, VerifySpecSchema };
+export type { VerifySpec };
 
 const decodeGiven = Schema.decodeUnknownResult(Schema.fromJsonString(VerifySpecSchema));
 

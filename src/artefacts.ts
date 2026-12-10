@@ -321,13 +321,21 @@ const make = Effect.gen(function* () {
         Effect.flatMap((rows) => (rows.length === 0 ? Effect.undefined : decode(rows[0]!.data))),
       );
     });
+  const hasTypedCols = yield* sql<{ readonly name: string }>`
+    SELECT name FROM pragma_table_info('collie_artefacts')
+  `.pipe(
+    Effect.map((cols) => Arr.some(cols, (col) => col.name === "tracking")),
+    Effect.orElseSucceed(() => false),
+  );
   const readTracked = (run: string) =>
-    sql<{
-      data: string;
-    }>`SELECT data FROM collie_artefacts WHERE run = ${run} AND (tracking = 'local' OR provider IS NOT NULL) ORDER BY observed_at`.pipe(
-      Effect.orDie,
-      Effect.flatMap((rows) => Effect.forEach(rows, (row) => decode(row.data))),
-    );
+    hasTypedCols
+      ? sql<{
+          data: string;
+        }>`SELECT data FROM collie_artefacts WHERE run = ${run} AND (tracking = 'local' OR provider IS NOT NULL) ORDER BY observed_at`.pipe(
+          Effect.orDie,
+          Effect.flatMap((rows) => Effect.forEach(rows, (row) => decode(row.data))),
+        )
+      : Effect.map(readList(run), trackedOf);
   const metaOf = (item: Artefact) => ({
     tracking: item.tracking ?? null,
     provider: item.provider?.name ?? null,
@@ -339,14 +347,18 @@ const make = Effect.gen(function* () {
     Effect.gen(function* () {
       bumpList(item.run);
       const data = yield* encode(item);
-      const meta = metaOf(item);
-      yield* sql`
-        UPDATE collie_artefacts
-        SET data = ${data}, tracking = ${meta.tracking}, provider = ${meta.provider},
-            observed_at = ${meta.observedAt}, availability = ${meta.availability},
-            installation = ${meta.installation}
-        WHERE run = ${item.run} AND id = ${item.id}
-      `;
+      if (hasTypedCols) {
+        const meta = metaOf(item);
+        yield* sql`
+          UPDATE collie_artefacts
+          SET data = ${data}, tracking = ${meta.tracking}, provider = ${meta.provider},
+              observed_at = ${meta.observedAt}, availability = ${meta.availability},
+              installation = ${meta.installation}
+          WHERE run = ${item.run} AND id = ${item.id}
+        `;
+      } else {
+        yield* sql`UPDATE collie_artefacts SET data = ${data} WHERE run = ${item.run} AND id = ${item.id}`;
+      }
       bumpList(item.run);
     }).pipe(Effect.tap(() => remember(item)));
   const notify = (run: string, topic: RecordTopic = "artefacts") =>
@@ -373,16 +385,24 @@ const make = Effect.gen(function* () {
         sql.withTransaction(
           Effect.gen(function* () {
             const data = yield* encode(item);
-            const meta = metaOf(item);
-            yield* sql`
-              INSERT INTO collie_artefacts (run, id, origin, data, tracking, provider, observed_at, availability, installation)
-              VALUES (${item.run}, ${item.id}, ${item.ref}, ${data}, ${meta.tracking}, ${meta.provider}, ${meta.observedAt}, ${meta.availability}, ${meta.installation})
-              ON CONFLICT(run, id) DO UPDATE SET
-                origin = excluded.origin, data = excluded.data,
-                tracking = excluded.tracking, provider = excluded.provider,
-                observed_at = excluded.observed_at, availability = excluded.availability,
-                installation = excluded.installation
-            `;
+            if (hasTypedCols) {
+              const meta = metaOf(item);
+              yield* sql`
+                INSERT INTO collie_artefacts (run, id, origin, data, tracking, provider, observed_at, availability, installation)
+                VALUES (${item.run}, ${item.id}, ${item.ref}, ${data}, ${meta.tracking}, ${meta.provider}, ${meta.observedAt}, ${meta.availability}, ${meta.installation})
+                ON CONFLICT(run, id) DO UPDATE SET
+                  origin = excluded.origin, data = excluded.data,
+                  tracking = excluded.tracking, provider = excluded.provider,
+                  observed_at = excluded.observed_at, availability = excluded.availability,
+                  installation = excluded.installation
+              `;
+            } else {
+              yield* sql`
+                INSERT INTO collie_artefacts (run, id, origin, data)
+                VALUES (${item.run}, ${item.id}, ${item.ref}, ${data})
+                ON CONFLICT(run, id) DO UPDATE SET origin = excluded.origin, data = excluded.data
+              `;
+            }
             if (item.digest !== "") {
               yield* sql`INSERT OR IGNORE INTO collie_artefact_revisions (run, id, revision, digest, size) VALUES (${item.run}, ${item.id}, ${item.revision}, ${item.digest}, ${item.size})`;
             }
@@ -947,15 +967,23 @@ const make = Effect.gen(function* () {
               .withTransaction(
                 Effect.gen(function* () {
                   const data = yield* encode(item);
-                  const meta = metaOf(item);
-                  yield* sql`
-                    INSERT INTO collie_artefacts (run, id, origin, data, tracking, provider, observed_at, availability, installation)
-                    VALUES (${run.id}, ${item.id}, ${ref}, ${data}, ${meta.tracking}, ${meta.provider}, ${meta.observedAt}, ${meta.availability}, ${meta.installation})
-                    ON CONFLICT(run, origin) DO UPDATE SET
-                      data = excluded.data, tracking = excluded.tracking, provider = excluded.provider,
-                      observed_at = excluded.observed_at, availability = excluded.availability,
-                      installation = excluded.installation
-                  `;
+                  if (hasTypedCols) {
+                    const meta = metaOf(item);
+                    yield* sql`
+                      INSERT INTO collie_artefacts (run, id, origin, data, tracking, provider, observed_at, availability, installation)
+                      VALUES (${run.id}, ${item.id}, ${ref}, ${data}, ${meta.tracking}, ${meta.provider}, ${meta.observedAt}, ${meta.availability}, ${meta.installation})
+                      ON CONFLICT(run, origin) DO UPDATE SET
+                        data = excluded.data, tracking = excluded.tracking, provider = excluded.provider,
+                        observed_at = excluded.observed_at, availability = excluded.availability,
+                        installation = excluded.installation
+                    `;
+                  } else {
+                    yield* sql`
+                      INSERT INTO collie_artefacts (run, id, origin, data)
+                      VALUES (${run.id}, ${item.id}, ${ref}, ${data})
+                      ON CONFLICT(run, origin) DO UPDATE SET data = excluded.data
+                    `;
+                  }
                   yield* sql`INSERT OR IGNORE INTO collie_artefact_revisions (run, id, revision, digest, size) VALUES (${run.id}, ${item.id}, ${revision}, ${digest}, ${size})`;
                 }),
               )
