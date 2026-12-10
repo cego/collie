@@ -205,8 +205,10 @@ test("a moved fact for one agent reads that agent's files, and none of another R
         agent: "c-1",
         result: null,
       }).pipe(Effect.orDie);
-      yield* tendA;
-      expect((yield* tendA).rows).toBe(alone.again);
+      yield* until(
+        () => Effect.map(tendA, (read) => read.rows),
+        (rows) => rows === alone.again,
+      );
       const beside = yield* askedA("toolu_a2", "Which database last?");
 
       expect(beside.read.files).toBe(alone.read.files);
