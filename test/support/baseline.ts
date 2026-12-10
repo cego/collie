@@ -7968,7 +7968,7 @@ const ciOn: (head: string, job: FakeJob, base?: FakeJob["state"], target?: strin
   head: string,
   job: FakeJob,
   base?: FakeJob["state"],
-  target = "main",
+  target = "master",
 ) => ({
   installed: true,
   loggedIn: [FORGE_HOST.gitlab],
@@ -21069,13 +21069,19 @@ const TUNE_REVIEWED = {
   measurement_valid: true,
 };
 
+const TUNE_MR = {
+  project: "gitlab.example.com/group/project",
+  iid: "7",
+  state: "open",
+  targetBranch: "master",
+} as const;
 const tuneForge = Effect.gen(function* () {
   const bin = yield* FakeBin.make(`${rig.root}/bin`);
   const forge = yield* forgeOnPath(bin, "gitlab", {
     installed: true,
     loggedIn: [FORGE_HOST.gitlab],
     login: "tester",
-    mrs: [],
+    mrs: [TUNE_MR],
   });
   yield* forgeOnPath(bin, "github", { installed: true, loggedIn: [], login: null, mrs: [] });
   return { bin, forge };
@@ -21418,7 +21424,13 @@ const openedOn = (
     output,
   };
 };
-const MR_31 = { project: PROJECT.gitlab, iid: "31", state: "open", head: "OPENED_AT" } as const;
+const MR_31 = {
+  project: PROJECT.gitlab,
+  iid: "31",
+  state: "open",
+  head: "OPENED_AT",
+  targetBranch: "master",
+} as const;
 const onGitlab = (mrs: ForgeModel["mrs"], more: Partial<ForgeModel> = {}) =>
   ({
     installed: true,
@@ -21610,7 +21622,15 @@ scenario(
           (yield* exec(["git", "branch", "--show-current"], { cwd: rig.projectDir })).stdout,
         );
         yield* forge.set(
-          onGitlab([{ project: PROJECT.gitlab, iid: "31", state: "open", sourceBranch: branch }]),
+          onGitlab([
+            {
+              project: PROJECT.gitlab,
+              iid: "31",
+              state: "open",
+              sourceBranch: branch,
+              targetBranch: "master",
+            },
+          ]),
         );
         const minor = (title: string) => ({
           ...OPENED_CI,
@@ -22259,7 +22279,7 @@ scenario(
         expect(reasonOf(result)).toContain(`accepted tradeoff: ${tradeoff}`);
         expect(yield* wasAsked(runId, "drop")).toBe(false);
         expect(yield* wasAsked(runId, "mr")).toBe(false);
-        expect((yield* forge.model()).mrs ?? []).toEqual([]);
+        expect((yield* forge.model()).mrs ?? []).toEqual([TUNE_MR]);
         const body = yield* readText(`${runDir(dir, runId)}/handoffs/tune-up-merge-request.md`);
         const [table, rest] = Str.split(body, "### Accepted tradeoffs");
         expect(table).toContain("| bench.size | guardrail |");
