@@ -78,8 +78,10 @@ const machine: (
         };
       }),
     read: () => Effect.succeed("0 open commitments.\n- complete: true"),
+    projectAbout: ({ project }) =>
+      Effect.succeed({ project, name: project, archived: false, proposals: [] }),
   };
-  // WARNING: the chat's turns reach a Machine only through declare, news and a Project's handover.
+  // WARNING: the chat's turns reach a Machine only through declare, news, a Project's handover and its description.
   return {
     name: "vm-mk",
     door: door as ChatDoor,
