@@ -27,9 +27,8 @@ import {
 import { CommandLine } from "effect/process";
 import type * as Digest from "effect/crypto/Digest";
 import * as SecureRandom from "effect/crypto/SecureRandom";
-import * as RpcServer from "effect/rpc/RpcServer";
 import NativeShell, { BrowserView, BrowserWindow, Utils, Updater } from "../../core/platform";
-import { heldUntilListened, serverProtocol } from "../shared/channel";
+import { heldUntilListened, servedOver } from "../shared/channel";
 import type { Channel, ToMain, ToView } from "../shared/channel";
 import type { Skippable } from "../shared/flock";
 import {
@@ -136,6 +135,7 @@ import {
   workflowsIn,
   taskContextOn,
   taskRunsOn,
+  taskRunEvidenceIn,
   taskChangesOn,
   finishedTasksOn,
   endChildren,
@@ -957,6 +957,7 @@ const main = Effect.gen(function* () {
           Effect.catch(({ reason }) => Effect.succeed(reason)),
         );
       }),
+    projects: () => Arr.flatMap([...shown.machines.values()], ({ projects }) => projects),
     machines: () =>
       Arr.map(chatBoards(shown, routedAt), ({ name, profile, installation, board }) => {
         let held = installation === null ? undefined : doors.get(installation);
@@ -1184,7 +1185,21 @@ const main = Effect.gen(function* () {
           }),
         ),
         Stream.provide(BunServices.layer),
-        Stream.tap(() => withChat((opened) => opened.nudge, undefined)),
+        // WARNING: nudging a Project's chat opens it, so every unarchived Project listens from the start.
+        Stream.tap(() =>
+          Effect.forEach(
+            [
+              undefined,
+              ...Arr.flatMap([...shown.machines.values()], ({ projects }) =>
+                Arr.filterMap(projects, ({ installation, id, archived }) =>
+                  archived ? Result.failVoid : Result.succeed({ installation, id }),
+                ),
+              ),
+            ],
+            (asked) => withChat((opened) => opened.nudge, undefined, asked),
+            { discard: true },
+          ),
+        ),
       ),
     onboard: ({ profile, skip }) =>
       Effect.gen(function* () {
@@ -1468,6 +1483,7 @@ const main = Effect.gen(function* () {
       doorTo(doors, installation).pipe(Effect.flatMap((door) => taskContextOn(door, task, before))),
     taskRuns: ({ installation, task, before }) =>
       doorTo(doors, installation).pipe(Effect.flatMap((door) => taskRunsOn(door, task, before))),
+    taskRunEvidence: ({ installation, runs }) => taskRunEvidenceIn(doors, installation, runs),
     taskChanges: ({ installation, task }) =>
       doorTo(doors, installation).pipe(Effect.flatMap((door) => taskChangesOn(door, task))),
     finishedTasks: ({ installation, project, before }) =>
@@ -1822,10 +1838,7 @@ const main = Effect.gen(function* () {
       ),
   });
   const servedOn = (channel: Channel<ToView, ToMain>) =>
-    RpcServer.layer(DesktopRpcs).pipe(
-      Layer.provide(handlers),
-      Layer.provide(Layer.effect(RpcServer.Protocol, serverProtocol(channel))),
-    );
+    servedOver(DesktopRpcs, channel).pipe(Layer.provide(handlers));
   return yield* Layer.launch(servedOn(board.channel));
 }).pipe(Effect.scoped, Effect.provide(platformLayer));
 

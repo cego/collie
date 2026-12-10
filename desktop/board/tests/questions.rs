@@ -311,6 +311,7 @@ fn at_320_points_the_answer_form_keeps_its_controls_inside_the_record_and_on_the
     // The record lays itself out for the width it had the frame before.
     runtime.frame_at(1000.0);
     runtime.frame_at(1100.0);
+    runtime.frame_at(1200.0);
     let elements = runtime.elements();
     let record = elements
         .iter()
