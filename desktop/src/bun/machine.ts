@@ -1530,12 +1530,9 @@ const collieAction = (
       case "TaskFile":
         return { kind: "task_file", filings: action.filings };
       case "Start":
-        return {
-          kind: "start",
-          workflow: action.workflow,
-          task: action.task,
-          inputs: action.input,
-        };
+        return action.task === undefined
+          ? { kind: "start", workflow: action.workflow, inputs: action.input }
+          : { kind: "start", workflow: action.workflow, task: action.task, inputs: action.input };
       case "TaskFollow":
         return { kind: "task_follow", task: action.task };
       case "TaskUnfollow":
@@ -1584,7 +1581,9 @@ const aboutOf = (action: DesktopAction) => {
         what: "filing a Task",
       };
     case "Start":
-      return { about: action.task, what: `starting ${action.workflow} in ${action.task}` };
+      return action.task === undefined
+        ? { about: action.workflow, what: `starting ${action.workflow}` }
+        : { about: action.task, what: `starting ${action.workflow} in ${action.task}` };
     case "TaskFollow":
     case "TaskUnfollow":
     case "TaskArchive":

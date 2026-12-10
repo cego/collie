@@ -549,10 +549,10 @@ fn signature(app: &App, k: &Kit) -> El {
         .child(text("collie").font(k.ty.body_medium).color(k.c.text_strong))
 }
 
-fn page_pane(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
+fn page_pane(app: &App, k: &Kit, layer: &mut Vec<El>, cx: &Cx<App>) -> El {
     match app.nav.page {
         Page::Board => board_pane(app, k, layer),
-        Page::Workflows => pages::workflows::view(app, k, layer),
+        Page::Workflows => pages::workflows::view(app, k, layer, cx.window_size().0),
         Page::Machines => pages::machines::view(app, k, layer),
         Page::Schedules => pages::schedules::view(app, k, layer),
         Page::Usage => pages::usage::view(app, k, layer),
@@ -711,8 +711,8 @@ pub fn view(app: &App, cx: &mut Cx<App>) -> El {
             .min_h(0.0)
             .w_full()
             .child(notice)
-            .child(page_pane(app, k, &mut layer)),
-        None => page_pane(app, k, &mut layer),
+            .child(page_pane(app, k, &mut layer, cx)),
+        None => page_pane(app, k, &mut layer, cx),
     };
     let split = SplitView::new(main)
         .sidebar(

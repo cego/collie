@@ -3233,7 +3233,8 @@ pub struct Start {
     #[serde(rename = "_tag")]
     pub tag: StartTag,
     pub workflow: String,
-    pub task: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task: Option<String>,
     pub input: std::collections::BTreeMap<String, String>,
 }
 

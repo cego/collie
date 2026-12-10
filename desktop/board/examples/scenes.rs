@@ -226,6 +226,83 @@ fn archived_task(app: &mut App) {
     harness.settle(app);
 }
 
+fn workflow(
+    id: &str,
+    title: &str,
+    description: &str,
+    layer: &str,
+    inputs: Value,
+    metadata: Value,
+) -> Value {
+    let drawn = json!({"schema": null, "limits": []});
+    json!({"id": id, "title": title, "description": description, "layer": layer,
+        "path": format!("/home/mk/.collie/{layer}/workflows/{id}.workflow.ts"), "inputs": inputs,
+        "options": [{"name": "workspace", "meaning": "The checkout the Run works in"}],
+        "success": drawn, "error": drawn, "metadata": metadata, "broken": null, "files": []})
+}
+
+fn workflows(app: &mut App) {
+    board(app);
+    let harness = Harness::<App>::new();
+    app.core = Some(harness.core.clone());
+    app.nav.chat.set_open(false);
+    app.open_page(collie_desktop_board::shell::Page::Workflows);
+    let implement = workflow(
+        "implement",
+        "Implement",
+        "Builds a plan's tickets one at a time, reviews each and opens a merge request once every check passes.",
+        "user",
+        json!([
+            {"name": "plan", "required": true, "strategy": null, "limits": [],
+                "schema": {"type": "string", "description": "The plan to build: a run's plan directory or a spec"}},
+            {"name": "recovery", "required": false, "strategy": "previous-run", "limits": [],
+                "schema": {"type": "string", "description": "A parked Run to carry on from"}},
+            {"name": "then", "required": false, "strategy": null, "limits": [],
+                "schema": {"anyOf": [
+                    {"type": "string", "enum": [""], "title": "Ask at the merge request"},
+                    {"type": "string", "enum": ["finish"], "title": "End at the merge request"},
+                    {"type": "string", "enum": ["release"], "title": "Release it"}
+                ], "description": "What happens once the merge request is green"}},
+        ]),
+        json!({
+            "followUps": [{"id": "release", "title": "Release it", "workflow": "release", "when": "succeeded"}],
+            "actions": [{"id": "retro", "title": "Look back on it", "workflow": "self-improve"}],
+            "connections": {
+                "needs": {"gitlab": {"with": "Opens and updates the merge request"}},
+                "uses": {"slack": {"with": "Posts when it needs you", "without": "Toasts only"}},
+            },
+        }),
+    );
+    let others = [
+        ("plan", "Plan", "Turns a goal into a spec and tickets."),
+        (
+            "review",
+            "Review",
+            "Reviews a merge request and reports findings.",
+        ),
+        (
+            "self-improve",
+            "Self-improve: file and fix what Collie's own runs show",
+            "Files what its runs show and fixes it.",
+        ),
+        ("renovate", "Renovate", "Upgrades dependencies."),
+    ]
+    .map(|(id, title, about)| workflow(id, title, about, "shipped", json!([]), json!({})));
+    let mut all = vec![implement];
+    all.extend(others);
+    harness.fake.answer(
+        "definitions",
+        Ok(json!({"connectionUses": [], "workflows": all, "problems": [],
+            "personas": [
+                {"name": "implementer", "description": "Builds a ticket.", "body": "You build.", "layer": "baseline", "path": "/x/personas/implementer.md", "extends": null},
+                {"name": "reviewer", "description": "Reviews a change.", "body": "You review.", "layer": "baseline", "path": "/x/personas/reviewer.md", "extends": null},
+            ],
+            "errors": []})),
+    );
+    harness.settle(app);
+    app.pages.workflows.chosen = Some("workflow:implement".into());
+}
+
 fn artefact(
     run: &str,
     id: &str,
@@ -312,6 +389,7 @@ const SCENES: &[Scene] = &[
     ("archived", archived),
     ("finished-menu", finished_menu),
     ("archived-task", archived_task),
+    ("workflows", workflows),
     ("artefacts", artefacts),
 ];
 
