@@ -120,6 +120,8 @@ test("reports are imported once on upgrade and remain authoritative after restar
         yield* sql`DROP INDEX collie_runs_reports`;
         yield* sql`ALTER TABLE collie_runs DROP COLUMN report_pending`;
         yield* sql`ALTER TABLE collie_runs DROP COLUMN report`;
+        yield* sql`DROP TABLE IF EXISTS collie_run_usage_totals`;
+        yield* sql`DROP TABLE IF EXISTS collie_run_usage_events`;
         yield* sql`DROP TABLE IF EXISTS collie_run_recovery_state`;
         yield* sql`DROP TABLE IF EXISTS collie_run_card_latest`;
         yield* sql`DROP TABLE IF EXISTS collie_run_step_state`;

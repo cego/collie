@@ -204,6 +204,7 @@ import {
   runCheckoutsSweeper,
   buildCachesSweeper,
   retentionSweeper,
+  usageLedgerSweeper,
   runnersSweeper,
   settlingOf,
   stateSweeper,
@@ -2101,6 +2102,15 @@ const hostBoard = (dir: string) =>
               : `${desktopRootOf(dataHomeOf(env.home, env.raw["XDG_DATA_HOME"]))}/app/Resources/version.json`,
           ),
           // WARNING: Last: a Task is kept while its workspace or checkout remains.
+          usageLedgerSweeper({
+            facts: Effect.all({
+              archived: CardRows.use((rows) => rows.archive),
+              runs: board.runs,
+            }).pipe(
+              Effect.orElseSucceed(() => ({ archived: new Map(), runs: [] })),
+              Effect.provideContext(bun),
+            ),
+          }),
           retentionSweeper({
             stateDir: env.stateDir,
             sessions,

@@ -210,6 +210,14 @@ export const hostRunRecords: (stateDir: () => string) => RunRecordsApi = (stateD
     cardLatest: (run) => at((records) => records.cardLatest?.(run) ?? Effect.succeed(null)),
     recoveryState: (run) => at((records) => records.recoveryState?.(run) ?? Effect.succeed(null)),
     familyMrsOf: (run) => at((records) => records.familyMrsOf?.(run) ?? Effect.succeed([])),
+    usageEvents: (run) => at((records) => records.usageEvents?.(run) ?? Effect.succeed([])),
+    usageTotals: (run) => at((records) => records.usageTotals?.(run) ?? Effect.succeed([])),
+    recordUsageEntries: (run, entries, healAgent) =>
+      at((records) => records.recordUsageEntries?.(run, entries, healAgent) ?? Effect.void),
+    pruneUsageEvents: (runs) =>
+      at((records) => records.pruneUsageEvents?.(runs) ?? Effect.succeed(0)),
+    usageEventsPrunable: (runs, limit) =>
+      at((records) => records.usageEventsPrunable?.(runs, limit) ?? Effect.succeed([])),
   };
 };
 

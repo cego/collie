@@ -348,6 +348,31 @@ test("hot host queries use indexes without unindexed scans or TEMP B-TREE sorts"
           ["gitlab.example.com/g/p!1", "gitlab.example.com/g/p!2"],
         );
         assertIndexed("RunRecords.familyMrsOf(shared)", runMrsByMrPlan);
+
+        const usageEventsPlan = yield* explain(
+          sql,
+          `SELECT data FROM collie_run_usage_events WHERE run = ? ORDER BY id`,
+          ["run-1"],
+        );
+        assertIndexed("RunRecords.usageEvents", usageEventsPlan, {
+          requireSubstrings: ["collie_run_usage_events_run"],
+        });
+
+        const usageSessionPlan = yield* explain(
+          sql,
+          `SELECT entry_key, data FROM collie_run_usage_events WHERE run = ? AND kind = 'session' AND agent = ?`,
+          ["run-1", "build"],
+        );
+        assertIndexed("RunRecords.usageSession(heal)", usageSessionPlan, {
+          requireSubstrings: ["collie_run_usage_events_session"],
+        });
+
+        const usageTotalsPlan = yield* explain(
+          sql,
+          `SELECT run, model, input_tokens FROM collie_run_usage_totals WHERE run = ? ORDER BY model`,
+          ["run-1"],
+        );
+        assertIndexed("RunRecords.usageTotals", usageTotalsPlan);
       }).pipe(Effect.provide(full));
     }).pipe(Effect.scoped),
   ));

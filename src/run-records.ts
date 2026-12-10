@@ -9,6 +9,15 @@ import { HeldRecords, StoreWrites, journalTopic } from "./store-writes";
 import type { RecordTopic } from "./store-writes";
 import { touchCardsOf } from "./archive";
 import { mrId, mrsNamedIn } from "./board-model";
+import { nowIso } from "./time";
+import {
+  entryKeyOf,
+  ledgerOf,
+  mergeUsageEntry,
+  UsageEntry,
+  usageEntryChanged,
+} from "./usage-ledger-model";
+import type { UsageTotalRow } from "./usage-ledger-model";
 
 export const RUN_RECORDS_MIGRATION_ID = 25;
 export const RUN_RECORDS_MIGRATION = `${RUN_RECORDS_MIGRATION_ID}_run_records`;
@@ -163,6 +172,9 @@ const IntentGoalJson = Schema.fromJsonString(
   Schema.Struct({ goal: Schema.optionalKey(Schema.NullOr(Schema.String)) }),
 );
 const decodeIntentGoal = Schema.decodeUnknownOption(IntentGoalJson);
+const UsageEntryJson = Schema.fromJsonString(UsageEntry);
+const decodeUsageEntry = Schema.decodeUnknownOption(UsageEntryJson);
+const encodeUsageEntry = flow(Schema.encodeResult(UsageEntryJson), Result.getOrThrow);
 const JsonRecordCodec = Schema.fromJsonString(Schema.Record(Schema.String, Schema.Json));
 const decodeJsonRecord = Schema.decodeOption(JsonRecordCodec);
 const encodeJsonRecord = flow(Schema.encodeResult(JsonRecordCodec), Result.getOrThrow);
@@ -324,6 +336,18 @@ export interface RunRecordsApi {
   readonly cardLatest?: (run: string) => Effect.Effect<CardLatestRow | null>;
   readonly recoveryState?: (run: string) => Effect.Effect<RecoveryStateRow | null>;
   readonly familyMrsOf?: (run: string) => Effect.Effect<ReadonlyArray<string>>;
+  readonly usageEvents?: (run: string) => Effect.Effect<ReadonlyArray<string>>;
+  readonly usageTotals?: (run: string) => Effect.Effect<ReadonlyArray<UsageTotalRow>>;
+  readonly recordUsageEntries?: (
+    run: string,
+    entries: ReadonlyArray<UsageEntry>,
+    healAgent?: string,
+  ) => Effect.Effect<void>;
+  readonly pruneUsageEvents?: (runs: ReadonlyArray<string>) => Effect.Effect<number>;
+  readonly usageEventsPrunable?: (
+    runs: ReadonlyArray<string>,
+    limit: number,
+  ) => Effect.Effect<ReadonlyArray<{ readonly run: string; readonly bytes: number }>>;
 }
 
 export interface ControlRow {
@@ -1274,6 +1298,256 @@ export const runRecordsLayer = Layer.effect(RunRecords)(
                   `;
           return Arr.map(matched, (row) => row.run);
         }).pipe(Effect.orDie),
+      usageEvents: (run) =>
+        sql<{ readonly data: string }>`
+          SELECT data FROM collie_run_usage_events WHERE run = ${run} ORDER BY id
+        `.pipe(
+          Effect.map((rows) => Arr.map(rows, (row) => row.data)),
+          Effect.orDie,
+        ),
+      usageTotals: (run) =>
+        sql<UsageTotalRow>`
+          SELECT run, model, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,
+                 reasoning_tokens, requests, cost_usd, updated_at
+          FROM collie_run_usage_totals WHERE run = ${run} ORDER BY model
+        `.pipe(Effect.orDie),
+      recordUsageEntries: (run, entries, healAgent) =>
+        entries.length === 0 && healAgent === undefined
+          ? Effect.void
+          : Effect.gen(function* () {
+              const now = yield* nowIso;
+              const batch = ledgerOf(entries);
+              const deduped: ReadonlyArray<UsageEntry> = [
+                ...batch.requests.values(),
+                ...batch.happenings.values(),
+                ...batch.sessions.values(),
+              ];
+              if (healAgent !== undefined) {
+                const existingSessions = yield* sql<{
+                  readonly entry_key: string;
+                  readonly data: string;
+                }>`
+                  SELECT entry_key, data FROM collie_run_usage_events
+                  WHERE run = ${run} AND kind = 'session' AND agent = ${healAgent}
+                `;
+                for (const row of existingSessions) {
+                  const parsed = Option.getOrUndefined(decodeUsageEntry(row.data));
+                  if (parsed?.what === "session" && !parsed.recovery) {
+                    const updated = encodeUsageEntry({ ...parsed, recovery: true });
+                    // oxlint-disable-next-line collie/no-n-plus-one-query -- Executed inside recordUsageEntries' sql.withTransaction.
+                    yield* sql`
+                      UPDATE collie_run_usage_events SET data = ${updated}
+                      WHERE run = ${run} AND entry_key = ${row.entry_key}
+                    `;
+                  }
+                }
+              }
+              const deltas = new Map<
+                string,
+                {
+                  input: number;
+                  output: number;
+                  cacheRead: number;
+                  cacheWrite: number;
+                  reasoning: number;
+                  requests: number;
+                  updatedAt: string;
+                }
+              >();
+              const addDelta = (
+                modelKey: string,
+                delta: {
+                  readonly input: number;
+                  readonly output: number;
+                  readonly cacheRead: number;
+                  readonly cacheWrite: number;
+                  readonly reasoning: number;
+                  readonly requests: number;
+                  readonly updatedAt: string;
+                },
+              ) => {
+                if (
+                  delta.input === 0 &&
+                  delta.output === 0 &&
+                  delta.cacheRead === 0 &&
+                  delta.cacheWrite === 0 &&
+                  delta.reasoning === 0 &&
+                  delta.requests === 0
+                ) {
+                  return;
+                }
+                const prev = deltas.get(modelKey) ?? {
+                  input: 0,
+                  output: 0,
+                  cacheRead: 0,
+                  cacheWrite: 0,
+                  reasoning: 0,
+                  requests: 0,
+                  updatedAt: now,
+                };
+                prev.input += delta.input;
+                prev.output += delta.output;
+                prev.cacheRead += delta.cacheRead;
+                prev.cacheWrite += delta.cacheWrite;
+                prev.reasoning += delta.reasoning;
+                prev.requests += delta.requests;
+                if (delta.updatedAt !== "") {
+                  prev.updatedAt = delta.updatedAt;
+                }
+                deltas.set(modelKey, prev);
+              };
+              const conflicts: Array<{ readonly key: string; readonly entry: UsageEntry }> = [];
+              for (const entry of deduped) {
+                const key = entryKeyOf(entry);
+                const at = entry.what === "session" ? "" : entry.at;
+                const model = entry.what === "request" ? entry.model : null;
+                const encoded = encodeUsageEntry(entry);
+                // oxlint-disable-next-line collie/no-n-plus-one-query -- Executed inside recordUsageEntries' sql.withTransaction.
+                const inserted = yield* sql<{ readonly id: number }>`
+                  INSERT OR IGNORE INTO collie_run_usage_events
+                    (run, entry_key, kind, at, agent, model, data)
+                  VALUES (${run}, ${key}, ${entry.what}, ${at}, ${entry.agent}, ${model}, ${encoded})
+                  RETURNING id
+                `;
+                if (inserted.length > 0) {
+                  if (entry.what === "request") {
+                    addDelta(entry.model ?? "", {
+                      input: entry.input ?? 0,
+                      output: entry.output ?? 0,
+                      cacheRead: entry.cacheRead ?? 0,
+                      cacheWrite: entry.cacheCreation ?? 0,
+                      reasoning: entry.reasoning ?? 0,
+                      requests: entry.count ?? 1,
+                      updatedAt: entry.at,
+                    });
+                  }
+                } else {
+                  conflicts.push({ key, entry });
+                }
+              }
+              if (conflicts.length > 0) {
+                const conflictKeys = Arr.map(conflicts, (one) => one.key);
+                const existingRows = yield* sql<{
+                  readonly entry_key: string;
+                  readonly data: string;
+                }>`
+                  SELECT entry_key, data FROM collie_run_usage_events
+                  WHERE run = ${run} AND entry_key IN ${sql.in(conflictKeys)}
+                `;
+                const byKey = new Map(
+                  Arr.map(existingRows, (row) => [row.entry_key, row.data] as const),
+                );
+                for (const { key, entry } of conflicts) {
+                  const prevRaw = byKey.get(key);
+                  if (prevRaw === undefined) {
+                    continue;
+                  }
+                  const prev = Option.getOrUndefined(decodeUsageEntry(prevRaw));
+                  if (prev === undefined) {
+                    continue;
+                  }
+                  const merged = mergeUsageEntry(prev, entry);
+                  if (!usageEntryChanged(prev, merged)) {
+                    continue;
+                  }
+                  const model = merged.what === "request" ? merged.model : null;
+                  const encoded = encodeUsageEntry(merged);
+                  // oxlint-disable-next-line collie/no-n-plus-one-query -- Executed inside recordUsageEntries' sql.withTransaction for conflicting entries only.
+                  yield* sql`
+                    UPDATE collie_run_usage_events SET model = ${model}, data = ${encoded}
+                    WHERE run = ${run} AND entry_key = ${key}
+                  `;
+                  if (prev.what === "request" && merged.what === "request") {
+                    const prevModel = prev.model ?? "";
+                    const nextModel = merged.model ?? "";
+                    if (prevModel === nextModel) {
+                      addDelta(nextModel, {
+                        input: (merged.input ?? 0) - (prev.input ?? 0),
+                        output: (merged.output ?? 0) - (prev.output ?? 0),
+                        cacheRead: (merged.cacheRead ?? 0) - (prev.cacheRead ?? 0),
+                        cacheWrite: (merged.cacheCreation ?? 0) - (prev.cacheCreation ?? 0),
+                        reasoning: (merged.reasoning ?? 0) - (prev.reasoning ?? 0),
+                        requests: 0,
+                        updatedAt: merged.at,
+                      });
+                    } else {
+                      addDelta(prevModel, {
+                        input: -(prev.input ?? 0),
+                        output: -(prev.output ?? 0),
+                        cacheRead: -(prev.cacheRead ?? 0),
+                        cacheWrite: -(prev.cacheCreation ?? 0),
+                        reasoning: -(prev.reasoning ?? 0),
+                        requests: -(prev.count ?? 1),
+                        updatedAt: merged.at,
+                      });
+                      addDelta(nextModel, {
+                        input: merged.input ?? 0,
+                        output: merged.output ?? 0,
+                        cacheRead: merged.cacheRead ?? 0,
+                        cacheWrite: merged.cacheCreation ?? 0,
+                        reasoning: merged.reasoning ?? 0,
+                        requests: merged.count ?? 1,
+                        updatedAt: merged.at,
+                      });
+                    }
+                  }
+                }
+              }
+              for (const [modelKey, delta] of deltas) {
+                // oxlint-disable-next-line collie/no-n-plus-one-query -- Executed inside recordUsageEntries' sql.withTransaction (1-3 models per Run).
+                yield* sql`
+                  INSERT INTO collie_run_usage_totals
+                    (run, model, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens, requests, cost_usd, updated_at)
+                  VALUES (
+                    ${run}, ${modelKey}, ${delta.input}, ${delta.output},
+                    ${delta.cacheRead}, ${delta.cacheWrite}, ${delta.reasoning},
+                    ${delta.requests}, 0, ${delta.updatedAt}
+                  )
+                  ON CONFLICT (run, model) DO UPDATE SET
+                    input_tokens = input_tokens + excluded.input_tokens,
+                    output_tokens = output_tokens + excluded.output_tokens,
+                    cache_read_tokens = cache_read_tokens + excluded.cache_read_tokens,
+                    cache_write_tokens = cache_write_tokens + excluded.cache_write_tokens,
+                    reasoning_tokens = reasoning_tokens + excluded.reasoning_tokens,
+                    requests = requests + excluded.requests,
+                    updated_at = excluded.updated_at
+                `;
+              }
+            }).pipe(sql.withTransaction, Effect.orDie),
+      pruneUsageEvents: (runs) =>
+        runs.length === 0
+          ? Effect.succeed(0)
+          : sql
+              .withTransaction(
+                sql`DELETE FROM collie_run_usage_events WHERE run IN ${sql.in(runs)}`.pipe(
+                  Effect.andThen(sql<{ readonly n: number }>`SELECT changes() AS n`),
+                  Effect.map(([row]) => row?.n ?? 0),
+                ),
+              )
+              .pipe(Effect.orDie),
+      usageEventsPrunable: (runs, limit) =>
+        runs.length === 0 || limit <= 0
+          ? Effect.succeed([])
+          : Effect.gen(function* () {
+              const found: Array<{ readonly run: string; readonly bytes: number }> = [];
+              for (const chunk of Arr.chunksOf(runs, 400)) {
+                const remaining = limit - found.length;
+                if (remaining <= 0) {
+                  break;
+                }
+                const rows = yield* sql<{ readonly run: string; readonly bytes: number }>`
+                  SELECT run, sum(length(data)) AS bytes
+                  FROM collie_run_usage_events
+                  WHERE run IN ${sql.in(chunk)}
+                  GROUP BY run
+                  LIMIT ${remaining}
+                `;
+                for (const row of rows) {
+                  found.push(row);
+                }
+              }
+              return found;
+            }).pipe(Effect.orDie),
     };
     return returned;
   }),

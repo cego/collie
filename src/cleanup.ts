@@ -2108,6 +2108,52 @@ export const buildCachesSweeper: (
 };
 
 const RETAIN_MS = 365 * DAY_MS;
+const USAGE_EVENTS_KEEP_MS = 30 * DAY_MS;
+const USAGE_EVENTS_BATCH = 50;
+
+export const usageLedgerSweeper: (opts: {
+  facts: Effect.Effect<RetentionFacts, never, PlatformServices>;
+}) => Sweeper = (opts) => {
+  const kind = "usage-events";
+  return {
+    kind,
+    judge: Effect.gen(function* () {
+      const now = yield* Clock.currentTimeMillis;
+      const facts = yield* opts.facts;
+      const candidates: Array<string> = [];
+      for (const run of facts.runs) {
+        const card = run.task ?? run.id;
+        const archived = facts.archived.get(card)?.archived ?? null;
+        if (archived !== null && now - archived >= USAGE_EVENTS_KEEP_MS) {
+          candidates.push(run.id);
+        }
+      }
+      if (candidates.length === 0) {
+        return { remove: [], keep: [] };
+      }
+      const prunable = yield* RunRecords.use((records) =>
+        records.usageEventsPrunable !== undefined
+          ? records.usageEventsPrunable(candidates, USAGE_EVENTS_BATCH)
+          : Effect.succeed([]),
+      );
+      return {
+        remove: Arr.map(prunable, (one) => ({
+          kind,
+          target: one.run,
+          bytes: one.bytes,
+          reason: "archived over 30 days ago; summary totals kept",
+        })),
+        keep: [],
+      };
+    }),
+    remove: (item) =>
+      RunRecords.use((records) =>
+        records.pruneUsageEvents !== undefined
+          ? records.pruneUsageEvents([item.target])
+          : Effect.succeed(0),
+      ).pipe(Effect.as({ freed: item.bytes })),
+  };
+};
 
 export interface RetentionFacts {
   readonly archived: ReadonlyMap<string, Archived>;

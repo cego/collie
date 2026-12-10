@@ -43,6 +43,7 @@ import type { Solution } from "./board-model";
 import { nowIso } from "./time";
 import { factMoved } from "./costs";
 import { Observed, WatchCursor, Woke } from "./mr-watch-model";
+import { entryKeyOf, ledgerOf, UsageEntry } from "./usage-ledger-model";
 import { ShippingGo } from "./shipping";
 import { PROOF_SQL } from "./verify-model";
 
@@ -1515,6 +1516,142 @@ export const migrations = (imports: {
     }
     yield* sql`INSERT OR IGNORE INTO collie_run_mrs_unread (run) SELECT run FROM collie_runs`;
   }),
+  "50_token_ledger": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`
+      CREATE TABLE IF NOT EXISTS collie_run_usage_events (
+        id INTEGER PRIMARY KEY,
+        run TEXT NOT NULL,
+        entry_key TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        at TEXT NOT NULL,
+        agent TEXT,
+        model TEXT,
+        data TEXT NOT NULL,
+        UNIQUE (run, entry_key)
+      )
+    `;
+    yield* sql`
+      CREATE INDEX IF NOT EXISTS collie_run_usage_events_run
+      ON collie_run_usage_events (run, id)
+    `;
+    yield* sql`
+      CREATE INDEX IF NOT EXISTS collie_run_usage_events_session
+      ON collie_run_usage_events (run, kind, agent)
+      WHERE kind = 'session'
+    `;
+    yield* sql`
+      CREATE TABLE IF NOT EXISTS collie_run_usage_totals (
+        run TEXT NOT NULL,
+        model TEXT NOT NULL,
+        input_tokens INTEGER NOT NULL,
+        output_tokens INTEGER NOT NULL,
+        cache_read_tokens INTEGER NOT NULL,
+        cache_write_tokens INTEGER NOT NULL,
+        reasoning_tokens INTEGER NOT NULL DEFAULT 0,
+        requests INTEGER NOT NULL,
+        cost_usd REAL NOT NULL,
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (run, model)
+      )
+    `;
+    const runs = yield* sql<{ readonly run: string }>`
+      SELECT DISTINCT run FROM collie_run_lines WHERE journal = 'evidence/usage.jsonl'
+    `;
+    if (runs.length > 0) {
+      const UsageJson = Schema.fromJsonString(UsageEntry);
+      const decodeUsage = Schema.decodeUnknownOption(UsageJson);
+      const encodeUsage = flow(Schema.encodeResult(UsageJson), Result.getOrThrow);
+      const now = yield* nowIso;
+      for (const { run } of runs) {
+        // oxlint-disable-next-line collie/no-n-plus-one-query -- One-time per-run migration 50 read to bound memory across hundreds of thousands of legacy usage rows.
+        const lines = yield* sql<{ readonly line: string }>`
+          SELECT line FROM collie_run_lines
+          WHERE run = ${run} AND journal = 'evidence/usage.jsonl'
+          ORDER BY seq
+        `;
+        const decoded: Array<UsageEntry> = [];
+        for (const row of lines) {
+          const parsed = decodeUsage(row.line);
+          if (Option.isSome(parsed)) {
+            decoded.push(parsed.value);
+          }
+        }
+        const ledger = ledgerOf(decoded);
+        const deduped: ReadonlyArray<UsageEntry> = [
+          ...ledger.requests.values(),
+          ...ledger.happenings.values(),
+          ...ledger.sessions.values(),
+        ];
+        const totals = new Map<
+          string,
+          {
+            input: number;
+            output: number;
+            cacheRead: number;
+            cacheWrite: number;
+            reasoning: number;
+            requests: number;
+            updatedAt: string;
+          }
+        >();
+        for (const entry of deduped) {
+          const entryKey = entryKeyOf(entry);
+          const at = entry.what === "session" ? "" : entry.at;
+          const model = entry.what === "request" ? entry.model : null;
+          // oxlint-disable-next-line collie/no-n-plus-one-query -- One-time backfill inside migration 50 transaction.
+          yield* sql`
+            INSERT OR IGNORE INTO collie_run_usage_events
+              (run, entry_key, kind, at, agent, model, data)
+            VALUES (${run}, ${entryKey}, ${entry.what}, ${at}, ${entry.agent}, ${model}, ${encodeUsage(entry)})
+          `;
+          if (entry.what === "request") {
+            const modelKey = entry.model ?? "";
+            const prev = totals.get(modelKey) ?? {
+              input: 0,
+              output: 0,
+              cacheRead: 0,
+              cacheWrite: 0,
+              reasoning: 0,
+              requests: 0,
+              updatedAt: now,
+            };
+            prev.input += entry.input ?? 0;
+            prev.output += entry.output ?? 0;
+            prev.cacheRead += entry.cacheRead ?? 0;
+            prev.cacheWrite += entry.cacheCreation ?? 0;
+            prev.reasoning += entry.reasoning ?? 0;
+            prev.requests += entry.count ?? 1;
+            if (entry.at !== "") {
+              prev.updatedAt = entry.at;
+            }
+            totals.set(modelKey, prev);
+          }
+        }
+        for (const [modelKey, sum] of totals) {
+          // oxlint-disable-next-line collie/no-n-plus-one-query -- One-time backfill inside migration 50 transaction.
+          yield* sql`
+            INSERT INTO collie_run_usage_totals
+              (run, model, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens, requests, cost_usd, updated_at)
+            VALUES (
+              ${run}, ${modelKey}, ${sum.input}, ${sum.output},
+              ${sum.cacheRead}, ${sum.cacheWrite}, ${sum.reasoning},
+              ${sum.requests}, 0, ${sum.updatedAt}
+            )
+            ON CONFLICT (run, model) DO UPDATE SET
+              input_tokens = excluded.input_tokens,
+              output_tokens = excluded.output_tokens,
+              cache_read_tokens = excluded.cache_read_tokens,
+              cache_write_tokens = excluded.cache_write_tokens,
+              reasoning_tokens = excluded.reasoning_tokens,
+              requests = excluded.requests,
+              updated_at = excluded.updated_at
+          `;
+        }
+      }
+      yield* sql`DELETE FROM collie_run_lines WHERE journal = 'evidence/usage.jsonl'`;
+    }
+  }),
 });
 
 export const migrate = (stateDir: string | undefined) =>
@@ -1530,12 +1667,15 @@ export const migrate = (stateDir: string | undefined) =>
         SqlClient.SqlClient | FileSystem.FileSystem | Path.Path
       >,
     ) => (stateDir === undefined ? Effect.void : Effect.provideContext(read(stateDir), files));
-    const had46 = yield* sql<{ readonly n: number }>`
-      SELECT 1 AS n FROM collie_migrations WHERE migration_id = 46 LIMIT 1
-    `.pipe(
-      Effect.map((rows) => rows.length > 0),
-      Effect.orElseSucceed(() => false),
-    );
+    const hadMigration = (id: number) =>
+      sql<{ readonly n: number }>`
+        SELECT 1 AS n FROM collie_migrations WHERE migration_id = ${id} LIMIT 1
+      `.pipe(
+        Effect.map((rows) => rows.length > 0),
+        Effect.orElseSucceed(() => false),
+      );
+    const had46 = yield* hadMigration(46);
+    const had50 = yield* hadMigration(50);
     const bytesOf = sql<{ readonly page_count: number }>`PRAGMA page_count`.pipe(
       Effect.flatMap(([pages]) =>
         Effect.map(
@@ -1545,7 +1685,7 @@ export const migrate = (stateDir: string | undefined) =>
       ),
       Effect.orElseSucceed(() => 0),
     );
-    const beforeBytes = had46 ? 0 : yield* bytesOf;
+    const beforeBytes = had46 && had50 ? 0 : yield* bytesOf;
     const beganAt = yield* Clock.currentTimeMillis;
     // WARNING: a database that will not migrate is a broken host, not a request that failed.
     yield* SqliteMigrator.run({
@@ -1563,9 +1703,9 @@ export const migrate = (stateDir: string | undefined) =>
       ),
       table: "collie_migrations",
     }).pipe(Effect.orDie);
-    if (!had46) {
+    if (!had46 || !had50) {
       const migratedRows = yield* sql<{ readonly n: number }>`
-        SELECT count(*) AS n FROM collie_run_lines
+        SELECT (SELECT count(*) FROM collie_run_lines) + (SELECT count(*) FROM collie_run_usage_events) AS n
       `.pipe(
         Effect.map(([row]) => row?.n ?? 0),
         Effect.orElseSucceed(() => 0),
@@ -1576,7 +1716,7 @@ export const migrate = (stateDir: string | undefined) =>
         const afterBytes = yield* bytesOf;
         const tookMs = (yield* Clock.currentTimeMillis) - beganAt;
         yield* Effect.logInfo(
-          `migration 46 rebuilt collie_run_lines (${migratedRows} rows) in ${tookMs} ms, reclaimed ${Math.max(0, beforeBytes - afterBytes)} bytes`,
+          `storage migration vacuumed ${migratedRows} rows in ${tookMs} ms, reclaimed ${Math.max(0, beforeBytes - afterBytes)} bytes`,
         );
       }
     }
@@ -2250,6 +2390,12 @@ function makeStore(stateDir: string | undefined) {
                   Effect.orDie,
                 );
                 yield* sql`DELETE FROM collie_run_recovery_state WHERE run = ${run}`.pipe(
+                  Effect.orDie,
+                );
+                yield* sql`DELETE FROM collie_run_usage_events WHERE run = ${run}`.pipe(
+                  Effect.orDie,
+                );
+                yield* sql`DELETE FROM collie_run_usage_totals WHERE run = ${run}`.pipe(
                   Effect.orDie,
                 );
                 yield* sql`DELETE FROM collie_run_blobs WHERE run = ${run}`.pipe(Effect.orDie);
