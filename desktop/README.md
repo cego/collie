@@ -66,6 +66,14 @@ cannot be read, each paired Machine that has no route is listed as out of reach,
 row goes once core is read again or does not list it. `test/desktop-roster.test.ts` holds
 this, and `rosterFollowed` in `src/bun/machine.ts` is where it lives.
 
+A defect stays where it happened. Desktop's core and every host serve their RPCs through
+`rpcServer` in `src/rpc-server.ts`, so a call that dies fails alone and the caller's other
+calls go on; Effect's default would fail every open call with it. A Machine whose board dies
+is listed as out of reach in the defect's words and reconnected with the usual backoff, while
+the other Machines stay live, and a board that cannot be saved leaves the others saving.
+`test/rpc-server.test.ts` refuses an RPC server built any other way; `test/desktop-view.test.ts`,
+`test/desktop-local.test.ts` and `test/desktop-saved.test.ts` hold the rest.
+
 A transport failure does not establish a version mismatch. Chat names the transport failure
 and reserves upgrade advice for an unknown operation or an incompatible protocol. A submitted
 write cut off before its reply has an unknown outcome and is not replayed on the new connection.
@@ -114,7 +122,10 @@ warnings`, `cargo test`, and the contract, drift and shell tests.
 Ghostty honors `ZIG_LOCAL_CACHE_DIR`, which CI's Zig setup supplies and caches across runs.
 Without it, the Zig cache stays in Cargo's build output directory. The build downloads
 libghostty-vt's Zig packages with `curl` and `tar` into that cache's `ghostty-pkg` and passes
-it as `--system`, since Zig 0.17.1 sometimes crashes fetching them itself.
+it as `--system`, since Zig 0.17.1 sometimes crashes fetching them itself. It also keeps its own
+Zig global cache in that cache's `global` rather than `~/.cache/zig`: Zig 0.17.1 aborts unpacking
+package tarballs another Zig build (a full Ghostty build, say) left in `~/.cache/zig/p`. The cost
+is that compiler_rt and libc++ are built once per cache dir, not once per machine.
 
 ## Implementation and historical spike notes
 

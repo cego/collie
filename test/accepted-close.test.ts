@@ -325,6 +325,11 @@ test("end-agent refuses the agent at work while its Output is still owed", () =>
       const door = yield* on.door;
       const { runId } = yield* begun(on, "owed", true, "ask");
       const builder = yield* agentOf(runId, "build");
+      const collecting = yield* Collecting;
+      yield* until(
+        () => collecting.has(runId, builder),
+        (sending) => !sending,
+      );
       const refused = yield* door
         .endAgent({ runId, agent: builder, request: "end-owed" })
         .pipe(Effect.flip);
