@@ -197,14 +197,11 @@ fn an_unreachable_machine_says_its_schedules_still_fire_there_and_offers_nothing
 }
 
 #[test]
-fn a_machine_with_none_says_so_and_that_the_flock_chat_adds_them() {
+fn a_machine_with_none_says_so() {
     let view = machine_schedules(&machine(json!({})));
     assert_eq!(
         (view.state, view.said.as_deref()),
-        (
-            Standing::Empty,
-            Some("No Schedules on vm. Ask the Flock chat to add one.")
-        )
+        (Standing::Empty, Some("No Schedules on vm."))
     );
 }
 
@@ -233,10 +230,7 @@ fn the_page_lists_each_machines_schedules_and_says_which_has_none() {
     assert_eq!(harness.fake.asked_of("schedules").len(), 1);
     let mut runtime = runtime;
     runtime.frame_at(100.0);
-    assert!(said(
-        &runtime,
-        "No Schedules on mk-pc. Ask the Flock chat to add one."
-    ));
+    assert!(said(&runtime, "No Schedules on mk-pc."));
     assert!(said(&runtime, "Runs: Every day at 07:00"));
     assert!(said(&runtime, "0 7 * * * Europe/Copenhagen"));
     assert!(said(&runtime, "self-improve in /src/collie"));
@@ -595,4 +589,121 @@ fn a_schedule_on_a_day_of_the_month_reads_in_words_beside_its_expression() {
     runtime.frame_at(100.0);
     assert!(said(&runtime, "Runs: On day 1 of each month at 07:00"));
     assert!(said(&runtime, "0 7 1 * * Europe/Copenhagen"));
+}
+
+#[test]
+fn a_machine_with_no_schedules_offers_a_new_one_there_copied_from_the_latest() {
+    let harness = Harness::<App>::new();
+    let mut runtime = schedules_page(&harness);
+    let mut at = 100.0;
+    tap(&mut runtime, "schedules-i-pc/schedule-new-on", &mut at);
+    assert!(said(
+        &runtime,
+        "Start self-improve on mk-pc every day at 07:00, in /src/collie."
+    ));
+    assert!(said(
+        &runtime,
+        "On mk-pc, as asked. The rest is copied from daily on vm."
+    ));
+    tap(&mut runtime, "new-schedule-create", &mut at);
+    let asked = harness.fake.asked_of("changeSchedule");
+    assert_eq!(asked.len(), 1);
+    assert_eq!(asked[0]["installation"], "i-pc");
+}
+
+#[test]
+fn the_new_schedule_says_what_it_copied_from() {
+    let harness = Harness::<App>::new();
+    let mut runtime = schedules_page(&harness);
+    let mut at = 100.0;
+    tap(&mut runtime, "schedule-new", &mut at);
+    assert!(said(
+        &runtime,
+        "Copied from daily on vm, the first Schedule listed."
+    ));
+}
+
+#[test]
+fn with_no_schedule_to_copy_new_schedule_starts_a_workflow_this_computer_has_in_its_projects_root()
+{
+    let harness = Harness::<App>::new();
+    let mut app = flock_app(&harness);
+    app.open_page(Page::Schedules);
+    let mut runtime = runtime(app);
+    harness.fake.answer(
+        "schedules",
+        Ok(json!([on(
+            json!({ "installation": "i-pc", "profile": "local", "name": "mk-pc" })
+        )])),
+    );
+    settle(&harness, &mut runtime);
+    let mut at = 100.0;
+    tap(&mut runtime, "schedule-new", &mut at);
+    assert_eq!(
+        harness.fake.asked_of("workflows"),
+        [json!({ "installation": "i-pc", "project": "projects-root" })]
+    );
+    harness.fake.answer(
+        "workflows",
+        Ok(json!([
+            { "id": "plan", "title": "Plan", "description": "", "inputs": [{ "name": "goal", "required": true, "schema": null }] },
+            { "id": "review", "title": "Review", "description": "", "inputs": [{ "name": "focus", "required": false, "schema": null }] },
+        ])),
+    );
+    settle(&harness, &mut runtime);
+    runtime.frame_at(at);
+    assert!(said(
+        &runtime,
+        "Start review on mk-pc every day at 07:00, in its Projects root."
+    ));
+    assert!(said(
+        &runtime,
+        "No Schedule to copy: this computer, its Projects root, and the first of its Workflows that needs no Inputs."
+    ));
+    tap(&mut runtime, "new-schedule-create", &mut at);
+    assert_eq!(
+        harness.fake.asked_of("changeSchedule"),
+        [
+            json!({ "installation": "i-pc", "change": "add", "name": "review", "cron": "0 7 * * *",
+            "start": { "workflow": "review", "inputs": {}, "workspace": "projects-root", "verify": [] } })
+        ]
+    );
+}
+
+#[test]
+fn new_schedule_says_when_it_fires_next_on_the_schedules_clock() {
+    use collie_desktop_board::pages::clock::Zone;
+    use collie_desktop_board::pages::schedules::NewSchedule;
+    let cet = Zone::fixed(3600);
+    let now = collie_desktop_board::pages::clock::epoch_ms("2026-10-14T05:01:00.000Z").unwrap();
+    let next = |cron: &str| {
+        let listed = [machine(
+            json!({ "schedules": [entry(json!({ "cron": cron }))] }),
+        )];
+        let mut new = NewSchedule::prefill(&listed, None);
+        new.zone = Some(cet.clone());
+        new.next_said(now, &cet)
+    };
+    assert_eq!(next("0 7 * * *").as_deref(), Some("Next: 07:00, in 59m."));
+    assert_eq!(
+        next("0 6 * * *").as_deref(),
+        Some("Next: 15 Oct, 06:00, in 23h 59m.")
+    );
+    assert_eq!(
+        next("30 6 * * 5").as_deref(),
+        Some("Next: 16 Oct, 06:30, in 2d 0h.")
+    );
+    assert_eq!(
+        next("0 7 1 * *").as_deref(),
+        Some("Next: 1 Nov, 07:00, in 18d 0h.")
+    );
+    assert_eq!(
+        next("*/15 9-17 * * 1-5").as_deref(),
+        Some("Next: 09:00, in 2h 59m.")
+    );
+    assert_eq!(
+        next("0 7 * JAN *"),
+        None,
+        "a cron it cannot read says no Next"
+    );
 }

@@ -278,12 +278,13 @@ pub fn related_tasks(
     Some(panel(k, "related", "Related Tasks").child(list))
 }
 
-/// The prefilled form: one line saying what its confirm does, and a labelled "Change…" that
-/// opens the fields behind it.
+/// The prefilled form: one line saying what its confirm does, a quieter one saying where its
+/// values came from, and a labelled "Change…" that opens the fields behind it.
 pub fn prefilled(
     k: &Kit,
     key: &str,
     summary: El,
+    from: &str,
     open: bool,
     toggle: impl Fn(&mut App) + 'static,
     fields: impl FnOnce() -> El,
@@ -293,6 +294,7 @@ pub fn prefilled(
         .w_full()
         .gap(10.0)
         .child(summary)
+        .child(muted(k, from.to_string()).key(format!("{key}-from")))
         .child(
             row().child(
                 rune_kit::Button::new("Change…")

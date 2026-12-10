@@ -4179,13 +4179,14 @@ for an upgrade.
 
 **New Schedule** opens filled in from the Schedule that ran last (Workflow, its Inputs and
 checks, directory, Machine, time and time zone) and says it in one line, such as "Start
-self-improve on vm every day at 07:00, in /src/collie."; **Create Schedule** adds it as it
-reads. **Change…** opens the Workflow, Machine, directory, how it repeats (Daily, Weekdays,
+self-improve on vm every day at 07:00, in /src/collie.", with when it fires next and, in a
+quieter line, which Schedule it copied; **Create Schedule** adds it as it reads. **Change…** opens the Workflow, Machine, directory, how it repeats (Daily, Weekdays,
 Weekly or a Cron of your own) and when. There is no one-off: a Schedule is a cron. Its name is
 the Workflow's, numbered where that Machine already has one by that name. A Workflow changed
 there starts with no Inputs, so one that requires Inputs is refused by its host, which the form
-says. With no Schedule to copy it starts on this computer and asks for the Workflow and
-directory.
+says. With no Schedule to copy it starts on this computer, in its Projects root, with the first
+Workflow there that needs no Inputs. A Machine with no Schedules offers **New Schedule on
+<machine>**, the same form on that Machine.
 
 **Moving** a Schedule takes three steps over the two Machines' hosts: it is added on the
 other Machine, paused, with the same start; removed from this one; then resumed there. It

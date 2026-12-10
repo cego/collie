@@ -2,13 +2,13 @@
 //! resuming, removing or moving the chosen one. A port of `desktop/src/shared/schedules.ts`,
 //! `useSchedules` and `MoveScheduleDialog.vue`.
 
-use super::clock::{Zone, epoch_ms, reset_in, when_of};
+use super::clock::{Zone, epoch_ms, reset_in, until, when_of};
 use super::common::{Told, Tone, muted, prefilled, toasts, toned};
 use crate::App;
 use crate::status::{self, Status};
 use collie_desktop_protocol::generated::{
     Change, ChangeSchedulePayload, Last, LastOutcome, MoveSchedulePayload, Schedule, ScheduleStart,
-    SchedulesSuccessItem,
+    SchedulesSuccessItem, WorkflowsSuccessItem,
 };
 use rune::{El, TextEdit, col, el, row, text};
 use rune_kit::{
@@ -298,10 +298,7 @@ pub fn machine_schedules(machine: &SchedulesSuccessItem) -> MachineView {
     if machine.schedules.is_empty() {
         return MachineView {
             state: Standing::Empty,
-            said: Some(format!(
-                "No Schedules on {}. Ask the Flock chat to add one.",
-                machine.name
-            )),
+            said: Some(format!("No Schedules on {}.", machine.name)),
             rows: vec![],
         };
     }
@@ -346,6 +343,7 @@ const REPEATS: [Repeats; 4] = [
     Repeats::Cron,
 ];
 const REPEATS_SAID: [&str; 4] = ["Daily", "Weekdays", "Weekly", "Cron"];
+const NO_COPY: &str = "No Schedule to copy: {machine}, its Projects root, and the first of its Workflows that needs no Inputs.";
 /// Monday first; a day's cron number is its index plus one, modulo 7.
 const WEEK: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 
@@ -361,10 +359,82 @@ pub struct NewSchedule {
     pub day: usize,
     pub cron: TextEdit,
     pub tz: Option<String>,
+    /// The clock its cron is read on, where Desktop knows it.
+    pub zone: Option<Zone>,
     copied: Option<ScheduleStart>,
+    /// The copied Schedule's name and its Machine's.
+    source: Option<(String, String)>,
+    /// Where the prefilled values came from, said under the summary.
+    pub from: String,
     pub changing: bool,
     pub busy: bool,
     pub refused: Option<String>,
+}
+
+/// One cron field's values: `*`, numbers, ranges, lists and steps; `None` for names.
+fn cron_values(part: &str, lo: u32, hi: u32) -> Option<Vec<u32>> {
+    let mut values = Vec::new();
+    for item in part.split(',') {
+        let (range, step) = match item.split_once('/') {
+            Some((range, step)) => (range, step.parse::<usize>().ok().filter(|s| *s > 0)?),
+            None => (item, 1),
+        };
+        let (from, to) = match range.split_once('-') {
+            _ if range == "*" => (lo, hi),
+            Some((from, to)) => (from.parse().ok()?, to.parse().ok()?),
+            None => {
+                let from = range.parse().ok()?;
+                (from, if step > 1 { hi } else { from })
+            }
+        };
+        if from < lo || to > hi || from > to {
+            return None;
+        }
+        values.extend((from..=to).step_by(step));
+    }
+    values.sort_unstable();
+    values.dedup();
+    Some(values)
+}
+
+/// When `cron` next fires after `now` on `zone`'s clock, in epoch milliseconds.
+pub fn next_fire(cron: &str, zone: &Zone, now: f64) -> Option<f64> {
+    let parts: Vec<&str> = cron.split_whitespace().collect();
+    let [minute, hour, day, month, weekday] = parts[..] else {
+        return None;
+    };
+    let (minutes, hours) = (cron_values(minute, 0, 59)?, cron_values(hour, 0, 23)?);
+    let (days, months) = (cron_values(day, 1, 31)?, cron_values(month, 1, 12)?);
+    let weekdays: Vec<u32> = cron_values(weekday, 0, 7)?
+        .into_iter()
+        .map(|d| d % 7)
+        .collect();
+    // Cron fires on either day field when both are restricted, else on both.
+    let either = !day.starts_with('*') && !weekday.starts_with('*');
+    let now_s = (now / 1000.0).floor() as i64;
+    let today = (now_s + zone.offset_at(now_s)).div_euclid(86_400);
+    for date in today..today + 4 * 366 {
+        let civil = Zone::utc().civil((date * 86_400) as f64 * 1000.0);
+        let (by_day, by_weekday) = (days.contains(&civil.day), weekdays.contains(&civil.weekday));
+        let on = if either {
+            by_day || by_weekday
+        } else {
+            by_day && by_weekday
+        };
+        if !on || !months.contains(&civil.month) {
+            continue;
+        }
+        for hour in &hours {
+            for minute in &minutes {
+                let local = date * 86_400 + i64::from(*hour) * 3600 + i64::from(*minute) * 60;
+                let at = local - zone.offset_at(local - zone.offset_at(local));
+                if at > now_s {
+                    return Some(at as f64 * 1000.0);
+                }
+            }
+        }
+    }
+    None
 }
 
 fn repeats_of(cron: &str) -> (Repeats, Option<String>, usize) {
@@ -395,7 +465,7 @@ fn time_of(at: &str) -> Option<(u32, u32)> {
 
 impl NewSchedule {
     /// Filled in from the Schedule that ran last (else the first listed), or on `here`, this
-    /// computer, with nothing to start yet when there is none.
+    /// computer, in its Projects root when there is none; its Workflow is then `pick`ed.
     pub fn prefill(machines: &[SchedulesSuccessItem], here: Option<&str>) -> NewSchedule {
         let latest = machines
             .iter()
@@ -405,13 +475,23 @@ impl NewSchedule {
         let Some((machine, from)) = latest else {
             return NewSchedule {
                 machine: here.map(str::to_string),
+                checkout: TextEdit::new(crate::board::PROJECTS_ROOT_OPTION),
                 at: TextEdit::new("07:00"),
-                changing: true,
+                zone: here.map(|_| Zone::here()),
+                from: NO_COPY.replace("{machine}", "this computer"),
                 ..NewSchedule::default()
             };
         };
         let (repeats, at, day) = repeats_of(&from.cron);
+        let ran = if from.last.is_some() {
+            "the Schedule that ran last"
+        } else {
+            "the first Schedule listed"
+        };
         NewSchedule {
+            zone: Zone::named(&from.tz),
+            source: Some((from.name.clone(), machine.name.clone())),
+            from: format!("Copied from {} on {}, {ran}.", from.name, machine.name),
             workflow: TextEdit::new(&from.workflow),
             machine: Some(machine.installation.clone()),
             checkout: TextEdit::new(&from.checkout),
@@ -423,6 +503,52 @@ impl NewSchedule {
             copied: Some(from.start.clone()),
             ..NewSchedule::default()
         }
+    }
+
+    /// Puts it on `installation`, keeping what it copied.
+    pub fn put_on(&mut self, installation: &str, machines: &[SchedulesSuccessItem]) {
+        if self.machine.as_deref() == Some(installation) {
+            return;
+        }
+        let name = machines
+            .iter()
+            .find(|m| m.installation == installation)
+            .map_or(installation, |m| m.name.as_str());
+        self.from = match &self.source {
+            Some((schedule, on)) => {
+                format!("On {name}, as asked. The rest is copied from {schedule} on {on}.")
+            }
+            None => {
+                self.zone = None;
+                NO_COPY.replace("{machine}", name)
+            }
+        };
+        self.machine = Some(installation.to_string());
+    }
+
+    /// Takes the first of the Machine's Workflows that needs no Inputs, where none is named
+    /// yet; with none, the fields open to name one.
+    pub fn pick(&mut self, workflows: &[WorkflowsSuccessItem]) {
+        if !self.workflow.text.trim().is_empty() {
+            return;
+        }
+        match workflows
+            .iter()
+            .find(|w| w.inputs.iter().all(|input| !input.required))
+        {
+            Some(one) => self.workflow = TextEdit::new(&one.id),
+            None => self.changing = true,
+        }
+    }
+
+    /// `Next: 15 Oct, 07:00, in 23h 59m.`, on this computer's clock.
+    pub fn next_said(&self, now: f64, here: &Zone) -> Option<String> {
+        let at = next_fire(&self.cron()?, self.zone.as_ref()?, now)?;
+        Some(format!(
+            "Next: {}, {}.",
+            when_of(at, now, here),
+            until(at, now)
+        ))
     }
 
     /// The cron the fields make, if they make one.
@@ -465,6 +591,9 @@ impl NewSchedule {
             Some(cron) => cron_words(&cron).unwrap_or_else(|| format!("on cron {cron}")),
             None => "at a time not yet set".into(),
         };
+        if checkout == crate::board::PROJECTS_ROOT_OPTION {
+            return format!("Start {workflow} on {on} {when}, in its Projects root.");
+        }
         format!("Start {workflow} on {on} {when}, in {checkout}.")
     }
 
@@ -642,13 +771,46 @@ impl App {
     }
 
     pub fn open_new_schedule(&mut self) {
+        self.open_new_schedule_on(None);
+    }
+
+    /// Opens New Schedule prefilled, on `on` where it is given; with nothing to copy, asks
+    /// that Machine which Workflows it can start.
+    pub fn open_new_schedule_on(&mut self, on: Option<&str>) {
         let here = self
             .machines
             .iter()
             .find(|m| m.machine.profile == "local")
             .map(|m| m.machine.installation.clone());
         let state = &mut self.pages.schedules;
-        state.adding = Some(NewSchedule::prefill(&state.machines, here.as_deref()));
+        let mut new = NewSchedule::prefill(&state.machines, here.as_deref());
+        if let Some(on) = on {
+            new.put_on(on, &state.machines);
+        }
+        let ask = new
+            .workflow
+            .text
+            .is_empty()
+            .then(|| new.machine.clone())
+            .flatten();
+        state.adding = Some(new);
+        let (Some(installation), Some(core)) = (ask, &self.core) else {
+            return;
+        };
+        core.request(
+            "workflows",
+            serde_json::json!({ "installation": installation, "project": crate::board::PROJECTS_ROOT_OPTION }),
+            move |app: &mut App, read: Result<Vec<WorkflowsSuccessItem>, crate::calls::CallError>| {
+                let Some(adding) = schedules(app)
+                    .adding
+                    .as_mut()
+                    .filter(|a| a.machine.as_deref() == Some(installation.as_str()))
+                else {
+                    return;
+                };
+                adding.pick(&read.unwrap_or_default());
+            },
+        );
     }
 
     /// Adds the Schedule the New Schedule form says; it closes once added, or says why not.
@@ -940,6 +1102,16 @@ fn new_schedule_dialog(state: &Schedules, k: &Kit, layer: &mut Vec<El>) {
                 .wrap()
                 .w_full(),
         )
+        .children(
+            new.next_said(collie_desktop_protocol::epoch_ms(), &Zone::here())
+                .map(|next| {
+                    text(next)
+                        .key("new-schedule-next")
+                        .color(k.c.text_strong)
+                        .wrap()
+                        .w_full()
+                }),
+        )
         .children(new.expression().map(|e| {
             text(e)
                 .font(k.ty.mono)
@@ -958,6 +1130,7 @@ fn new_schedule_dialog(state: &Schedules, k: &Kit, layer: &mut Vec<El>) {
             k,
             "new-schedule",
             summary,
+            &new.from,
             new.changing,
             |app: &mut App| adding(app).changing ^= true,
             || fields,
@@ -1147,12 +1320,25 @@ fn machine_section(k: &Kit, machine: &SchedulesSuccessItem, now: f64, zone: &Zon
         .border(1.0, k.c.border_weak);
     if view.rows.is_empty() {
         let said = view.said.unwrap_or_default();
+        let installation = machine.installation.clone();
         body = body.child(
             col()
                 .w_full()
                 .px(16.0)
                 .py(14.0)
-                .child(toned(k, said, tone).key(format!("schedules-said-{}", machine.profile))),
+                .gap(10.0)
+                .child(toned(k, said, tone).key(format!("schedules-said-{}", machine.profile)))
+                .children((view.state == Standing::Empty).then(|| {
+                    row().child(
+                        Button::new(format!("New Schedule on {}", machine.name))
+                            .control_size(ControlSize::Small)
+                            .on_press(move |app: &mut App| {
+                                app.open_new_schedule_on(Some(&installation))
+                            })
+                            .build(k)
+                            .key("schedule-new-on"),
+                    )
+                })),
         );
     }
     let n = view.rows.len();

@@ -545,7 +545,7 @@ after Back, until another card is pressed. Rune has no
 reaches before whether they are In sync), the Workflows page (a Tree of what this computer's
 host read, a definition read under a ruled header, its metadata folded), Schedules (each
 Machine's in its own section, next and last on this computer's clock, each row's own actions,
-Move to…, and New Schedule, the first prefilled form: one line, one confirm, and `common::prefilled`'s
+Move to…, and New Schedule, the first prefilled form: one line, a quieter line saying where its values came from, one confirm, and `common::prefilled`'s
 "Change…" over the fields; read again whenever the live Machines change, through an `on_layout` marker keyed by
 them), and Usage (one section per Subscription account, ADR-0049; a thread asks again every
 minute while the app holds the page, as `useUsage` does). Settings draws each Machine's own as
