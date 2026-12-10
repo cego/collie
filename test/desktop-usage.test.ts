@@ -6,7 +6,14 @@ import * as RpcClient from "effect/rpc/RpcClient";
 import * as RpcGroup from "effect/rpc/RpcGroup";
 import type * as RpcMessage from "effect/rpc/RpcMessage";
 import * as RpcServer from "effect/rpc/RpcServer";
-import { bridgeCommand, fellBackOf, openBridge, usageOn } from "../desktop/src/bun/machine";
+import {
+  bridgeCommand,
+  fallbacksOn,
+  fellBackOf,
+  openBridge,
+  usageOn,
+} from "../desktop/src/bun/machine";
+import { ActionFailed } from "../desktop/src/shared/flock";
 import { FrontDoorRpcs } from "../src/board-model";
 import { epochMs } from "../src/time";
 import { codexUsage } from "../src/usage-model";
@@ -571,4 +578,27 @@ describe("which agents are on a fallback", () => {
       ),
     ).toEqual([{ run: "run-1", agent: "build", on: "codex/default", from: "claude/opus" }]);
   });
+
+  test("a Run that cannot be read is named, and the other Runs' fallbacks are still listed", () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const read = yield* fallbacksOn(
+          mkPc,
+          (run) =>
+            run === "run-1"
+              ? Effect.succeed([launch("build", "codex", "claude")])
+              : Effect.fail(new ActionFailed({ reason: "its host did not answer in time" })),
+          [
+            { run: "run-1", agents: ["build"] },
+            { run: "run-2", agents: ["review"] },
+          ],
+        );
+        expect(read).toEqual({
+          profile: "local",
+          name: "mk-pc",
+          fallbacks: [{ run: "run-1", agent: "build", on: "codex/default", from: "claude/opus" }],
+          problem: "run-2: its host did not answer in time",
+        });
+      }),
+    ));
 });

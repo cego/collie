@@ -113,6 +113,7 @@ import {
   cardDetailOn,
   usageOn,
   fallbacksOn,
+  launchesOn,
   cataloguesOn,
   machineOwnOn,
   schedulesOn,
@@ -1494,7 +1495,7 @@ const main = Effect.gen(function* () {
         ([installation, door]) =>
           fallbacksOn(
             door.machine,
-            door.record,
+            launchesOn(door.record),
             Arr.filter(live, (one) => one.installation === installation),
           ),
         { concurrency: "unbounded" },

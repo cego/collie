@@ -498,13 +498,16 @@ fn a_session_used_faster_than_its_window_passes_reads_ahead_of_pace_and_a_slower
         meter_label(&runtime, "window-1:Session").as_deref(),
         Some("Session: 10%, under pace, 80% of the window has passed")
     );
-    assert_eq!(
-        text_of(&runtime, "pace-0:Session").as_deref(),
-        Some("ahead of pace")
+    let ahead = text_of(&runtime, "pace-0:Session").unwrap_or_default();
+    assert!(
+        ahead.starts_with("resets ")
+            && ahead.ends_with(" · ahead of pace: at this rate it runs out before it resets"),
+        "the reset and the pace flow as one line: {ahead}"
     );
-    assert_eq!(
-        text_of(&runtime, "pace-1:Session").as_deref(),
-        Some("under pace")
+    let under = text_of(&runtime, "pace-1:Session").unwrap_or_default();
+    assert!(
+        under.starts_with("resets ") && under.ends_with(" · under pace"),
+        "the reset and the pace flow as one line: {under}"
     );
 }
 
@@ -571,7 +574,7 @@ fn fallbacks(on: &[(&str, &str)]) -> Value {
 fn read_fallbacks(harness: &Harness<App>, runtime: &mut rune::Runtime<App>, answer: Value) {
     runtime.update(|app, _| app.read_usage());
     harness.fake.answer("usage", Ok(json!([])));
-    harness.fake.answer("fallbacks", Ok(answer));
+    harness.fake.answer_newest("fallbacks", Ok(answer));
     settle(harness, runtime);
 }
 
@@ -668,4 +671,32 @@ fn a_fold_turned_by_hand_still_opens_when_a_fallback_starts_and_closes_when_it_e
     at += 100.0;
     runtime.frame_at(at);
     assert_eq!(fold_open(&runtime), Some(true), "another fallback started");
+}
+
+#[test]
+fn an_older_fallback_read_answering_last_leaves_the_newer_one_shown() {
+    let harness = Harness::<App>::new();
+    let mut runtime = usage_runtime(&harness);
+    harness
+        .fake
+        .push("flockSettings", Ok(json!({ "settings": {} })));
+    with_live_agent(&mut runtime);
+    runtime.update(|app, _| app.read_usage());
+    runtime.update(|app, _| app.read_usage());
+    harness.fake.answer_newest(
+        "fallbacks",
+        Ok(fallbacks(&[("codex/default", "claude/opus")])),
+    );
+    harness.fake.answer("fallbacks", Ok(fallbacks(&[])));
+    settle(&harness, &mut runtime);
+    runtime.frame_at(100.0);
+    assert_eq!(
+        fold_open(&runtime),
+        Some(true),
+        "the newer read found build on a fallback"
+    );
+    assert!(said(
+        &runtime,
+        "build of run-1 is on codex/default, fallen back from claude/opus"
+    ));
 }

@@ -14,7 +14,7 @@ use collie_desktop_protocol::generated::{
     FallbacksPayload, FallbacksSuccessItem, FlockSettingsSuccess, LiveItem, Source, Subscription,
     UsageSuccessItem, UsageSuccessItemReading as Reading, Window, WindowKind,
 };
-use rune::{El, col, el, row, spacer, text};
+use rune::{El, Span, col, el, rich, row, spacer, text};
 use rune_kit::{
     Badge, BadgeVariant, Button, ButtonVariant, Collapsible, ControlSize, Kit, Spinner,
 };
@@ -386,6 +386,8 @@ fn live_agents(machines: &[Shown]) -> Vec<LiveItem> {
 pub struct Usage {
     pub machines: Vec<UsageSuccessItem>,
     pub fallbacks: Vec<FallbacksSuccessItem>,
+    /// Counts the fallback reads, so an older one never wins.
+    fallback_asks: u64,
     /// The fallback fold was opened or closed by hand, against how it opens by itself, since
     /// a fallback last started or ended.
     pub fold_turned: bool,
@@ -448,14 +450,19 @@ impl App {
         self.pages.usage.reading = true;
         ask_usage(core, &self.pages.usage.asks);
         if self.nav.page == Page::Usage {
+            self.pages.usage.fallback_asks += 1;
+            let ask = self.pages.usage.fallback_asks;
             core.request(
                 "fallbacks",
                 FallbacksPayload {
                     live: live_agents(&self.machines),
                 },
-                |app: &mut App, read: Result<Vec<FallbacksSuccessItem>, _>| {
+                move |app: &mut App, read: Result<Vec<FallbacksSuccessItem>, _>| {
+                    let state = &mut app.pages.usage;
+                    if state.fallback_asks != ask {
+                        return;
+                    }
                     if let Ok(machines) = read {
-                        let state = &mut app.pages.usage;
                         let in_use = |all: &[FallbacksSuccessItem]| {
                             all.iter().any(|machine| !machine.fallbacks.is_empty())
                         };
@@ -507,50 +514,43 @@ fn meter(k: &Kit, window: &WindowView) -> El {
             .child(el().w_frac(pace as f32 / 100.0).h_full())
             .child(el().w(2.0).h_full().radius(1.0).fill(k.c.text_strong))
     });
-    let mut sub = col()
-        .w_full()
-        .gap(2.0)
-        .children(window.reset.clone().map(|reset| {
-            text(reset)
-                .font(k.ty.text_xsmall)
-                .color(k.c.text_faint)
-                .wrap()
-                .w_full()
-        }));
-    if let Some((_, said)) = window.pace {
-        let (font, color) = match said {
-            "ahead of pace" => (k.ty.text_xsmall_medium, k.c.warning.fg),
-            "under pace" => (k.ty.text_xsmall, k.c.text_faint),
-            _ => (k.ty.text_xsmall_medium, k.c.danger.fg),
-        };
-        sub = sub.child(
-            row()
-                .w_full()
-                .items_start()
-                .child(
-                    text(said)
-                        .key(format!("pace-{}", window.key))
-                        .font(font)
-                        .color(color),
-                )
-                .children((said == "ahead of pace").then(|| {
-                    text(": at this rate it runs out before it resets")
-                        .font(k.ty.text_xsmall)
-                        .color(k.c.text_faint)
-                        .wrap()
-                        .grow(1.0)
-                        .shrink()
-                        .min_w(0.0)
-                })),
-        );
+    let reset = window.reset.clone().unwrap_or_default();
+    let sub = match window.pace {
+        None if reset.is_empty() => None,
+        Some((_, said)) => {
+            let lead = if reset.is_empty() {
+                String::new()
+            } else {
+                format!("{reset} · ")
+            };
+            let (weight, color) = match said {
+                "ahead of pace" => (Some(500.0), k.c.warning.fg),
+                "under pace" => (None, k.c.text_faint),
+                _ => (Some(500.0), k.c.danger.fg),
+            };
+            let mut span = Span::new(lead.len(), lead.len() + said.len()).color(color);
+            if let Some(weight) = weight {
+                span = span.weight(weight);
+            }
+            let tail = if said == "ahead of pace" {
+                ": at this rate it runs out before it resets"
+            } else {
+                ""
+            };
+            Some(
+                rich(format!("{lead}{said}{tail}"), vec![span]).key(format!("pace-{}", window.key)),
+            )
+        }
+        None => Some(text(reset).wrap()),
     }
+    .map(|sub| sub.font(k.ty.text_xsmall).color(k.c.text_faint).w_full());
     let bar = col()
         .grow(1.0)
         .shrink()
         .min_w(0.0)
         .gap(6.0)
         .child(col().w_full().h(14.0).pt(4.0).child(track).children(now))
-        .child(sub);
+        .children(sub);
     row()
         .key(format!("window-{}", window.key))
         .role("progressbar")

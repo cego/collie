@@ -2230,27 +2230,43 @@ export const fellBackOf = (
   );
 };
 
+export const launchesOn = (door: Pick<Door, "runDetail">) => (run: string) =>
+  door.runDetail({ runId: run, tail: false, pages: 1, refreshMr: false, parts: true }).pipe(
+    Stream.runHead,
+    Effect.map((read) =>
+      Option.isSome(read) && read.value !== null && !("_tag" in read.value)
+        ? (read.value.agents ?? [])
+        : [],
+    ),
+    Effect.mapError(refusal()),
+  );
+
 export const fallbacksOn = (
   { profile, name }: KnownMachine,
-  door: Pick<Door, "runDetail">,
+  launches: (run: string) => Effect.Effect<ReadonlyArray<RunAgent>, ActionFailed>,
   live: ReadonlyArray<{ readonly run: string; readonly agents: ReadonlyArray<string> }>,
 ) =>
-  answeredOr(
-    Effect.forEach(
-      live,
-      ({ run, agents }) =>
-        door.runDetail({ runId: run, tail: false, pages: 1, refreshMr: false }).pipe(
-          Stream.runHead,
-          Effect.map((read) =>
-            Option.isSome(read) && read.value !== null && !("_tag" in read.value)
-              ? fellBackOf(run, read.value.agents ?? [], agents)
-              : [],
-          ),
-        ),
-      { concurrency: 4 },
-    ).pipe(Effect.map(Arr.flatten), Effect.mapError(refusal())),
-    (fallbacks) => ({ profile, name, fallbacks, problem: null }),
-    (problem) => ({ profile, name, fallbacks: [], problem }),
+  Effect.forEach(
+    live,
+    ({ run, agents }) =>
+      answeredOr(
+        launches(run),
+        (read) => ({ fallbacks: fellBackOf(run, read, agents), problem: null }),
+        (problem) => ({ fallbacks: [], problem: `${run}: ${problem}` }),
+      ),
+    { concurrency: 4 },
+  ).pipe(
+    Effect.map((reads) => {
+      const problems = Arr.filterMap(reads, (one) =>
+        one.problem === null ? Result.failVoid : Result.succeed(one.problem),
+      );
+      return {
+        profile,
+        name,
+        fallbacks: Arr.flatMap(reads, (one) => one.fallbacks),
+        problem: problems.length === 0 ? null : Arr.join(problems, "; "),
+      };
+    }),
   );
 
 export const cataloguesOn = (
