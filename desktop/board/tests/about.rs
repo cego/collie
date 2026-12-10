@@ -1180,7 +1180,7 @@ fn opening_a_file_previews_and_acknowledges_its_revision_and_opening_a_link_hand
 #[test]
 fn a_reference_in_the_description_opens_its_artefact_and_one_removed_is_said_gone() {
     let harness = Harness::<App>::new();
-    let text = "# Payments\n\nRead [the brief](artefact:a1) and [old notes](artefact:gone).\n";
+    let text = "# Payments\n\nRead [the brief](artefact:a1), [old notes](artefact:gone) and [old plan][plan].\n\n[plan]: artefact:gone\n";
     let description =
         json!({ "text": text, "revision": 3, "at": "2026-12-01T09:30:00.000Z", "by": "mk" });
     let (mut runtime, _) = listing(
@@ -1189,6 +1189,7 @@ fn a_reference_in_the_description_opens_its_artefact_and_one_removed_is_said_gon
         vec![brief()],
     );
     assert!(said(&runtime, "old notes (no longer attached)"));
+    assert!(said(&runtime, "old plan (no longer attached)"));
     assert!(runtime.find("artefact:gone").is_none());
     let (x, y) = runtime
         .find("artefact:a1")

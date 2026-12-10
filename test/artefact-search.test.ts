@@ -21,7 +21,7 @@ import { costsTaken, countsIn } from "../src/costs";
 import { epochMs } from "../src/time";
 import { Store, migrate, migrations } from "../src/store";
 import { StoreWrites } from "../src/store-writes";
-import { Artefacts, artefactsLayer } from "../src/artefacts";
+import { Artefacts, artefactsLayer, projectOwner } from "../src/artefacts";
 import { SLOTS_PER_MS, ownerOf } from "../src/artefact-model";
 import { hostDatabase } from "../src/records";
 import * as SqliteMigrator from "@effect/sql-sqlite-bun/SqliteMigrator";
@@ -35,7 +35,7 @@ import { searchDoorOn } from "../desktop/src/bun/machine";
 import { removeTask, writeTask } from "../src/task";
 import { runEffect } from "./support/effect";
 import { Rig } from "./support/recorder";
-import { madeRun, recordsAt } from "./support/records";
+import { issued, madeRun, recordsAt } from "./support/records";
 import { collie, proves } from "./support/world";
 import { watching } from "./support/watching";
 
@@ -50,6 +50,31 @@ beforeEach(() =>
 afterEach(() => runEffect(rig.close()));
 
 const actor = { origin: "agent", requestId: "r" } as const;
+
+test("a Project search leaves out a removed artefact in one statement", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const catalogue = yield* Artefacts;
+      const payments = projectOwner(rig.stateDir, "project-pay");
+      const link = (title: string) =>
+        catalogue.register(
+          payments,
+          "inst",
+          { url: `https://example.com/${title}`, title },
+          title,
+          actor,
+        );
+      const kept = yield* link("runbook");
+      const gone = yield* link("old-plan");
+      yield* catalogue.mark(payments.id, gone.item.id, {
+        at: "2026-12-10T10:00:00.000Z",
+        by: "mk",
+      });
+      const found = yield* issued(catalogue.search({ project: payments.id }));
+      expect(Arr.map(found.value.items, (item) => item.id)).toEqual([kept.item.id]);
+      expect(found.statements).toBe(1);
+    }),
+  ));
 
 test("an unreadable collection leaves another Run's material found", () =>
   runEffect(

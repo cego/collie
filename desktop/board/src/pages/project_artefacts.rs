@@ -10,7 +10,7 @@ use collie_desktop_protocol::generated::{
     ArtefactRegisterPayload, ArtefactRegistered, ArtefactsPayload, ProjectArtefactRemove,
     ProjectArtefactRemoveTag, ProjectArtefactRestore, ProjectArtefactRestoreTag,
 };
-use pulldown_cmark::{Event, Parser, Tag};
+use pulldown_cmark::{Event, Parser, Tag, TagEnd};
 use rune::{El, TextEdit, Tx, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Kit, TextInput};
 use std::path::PathBuf;
@@ -39,24 +39,30 @@ pub fn reference(item: &Artefact) -> String {
 pub fn attached_only(md: &str, items: &[Artefact]) -> String {
     let mut shown = String::with_capacity(md.len());
     let mut from = 0;
+    let mut gone: Option<(std::ops::Range<usize>, Option<std::ops::Range<usize>>)> = None;
     for (event, range) in Parser::new(md).into_offset_iter() {
-        let Event::Start(Tag::Link { dest_url, .. }) = event else {
-            continue;
-        };
-        let Some(id) = dest_url.strip_prefix("artefact:") else {
-            continue;
-        };
-        if items.iter().any(|item| item.id == id) || range.start < from {
-            continue;
+        match (event, &mut gone) {
+            (Event::Start(Tag::Link { dest_url, .. }), None) => {
+                let gone_id = dest_url
+                    .strip_prefix("artefact:")
+                    .filter(|id| !items.iter().any(|item| item.id == *id));
+                if gone_id.is_some() && range.start >= from {
+                    gone = Some((range, None));
+                }
+            }
+            (Event::End(TagEnd::Link), Some((link, words))) => {
+                let words = words.as_ref().map_or("", |words| &md[words.clone()]);
+                shown.push_str(&md[from..link.start]);
+                shown.push_str(&format!("{words} {GONE}"));
+                from = link.end;
+                gone = None;
+            }
+            (_, Some((_, words))) => {
+                let start = words.as_ref().map_or(range.start, |words| words.start);
+                *words = Some(start..range.end);
+            }
+            _ => {}
         }
-        let link = &md[range.clone()];
-        let words = link
-            .strip_prefix('[')
-            .and_then(|rest| rest.rsplit_once("]("))
-            .map_or(link, |(words, _)| words);
-        shown.push_str(&md[from..range.start]);
-        shown.push_str(&format!("{words} {GONE}"));
-        from = range.end;
     }
     shown.push_str(&md[from..]);
     shown

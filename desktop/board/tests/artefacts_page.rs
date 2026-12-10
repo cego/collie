@@ -614,6 +614,31 @@ fn opened_on_vm(harness: &Harness<App>, keeps: bool) -> Runtime<App> {
 }
 
 #[test]
+fn reopened_after_its_only_capable_machine_is_removed_the_search_asks_for_no_project() {
+    let harness = Harness::<App>::new();
+    let mut runtime = opened_on_vm(&harness, true);
+    runtime.state.open_page(Page::Board);
+    runtime.state.apply(
+        serde_json::from_value(
+            json!({"_tag": "Removed", "machine": {"profile": "p-vm", "name": "vm"}}),
+        )
+        .unwrap(),
+    );
+    runtime.state.open_page(Page::Artefacts);
+    harness.fake.answer(
+        "capabilities",
+        Ok(json!({ "files": true, "artefacts": true, "faces": true, "projectArtefacts": false })),
+    );
+    settle(&harness, &mut runtime);
+    runtime.frame_at(100.0);
+    assert_eq!(
+        harness.fake.asked_of("artefactSearch").last(),
+        Some(&json!({}))
+    );
+    assert!(runtime.find("artefacts-project").is_none());
+}
+
+#[test]
 fn without_project_artefacts_the_search_names_no_project_and_asks_for_none() {
     let harness = Harness::<App>::new();
     let mut runtime = opened_on_vm(&harness, false);

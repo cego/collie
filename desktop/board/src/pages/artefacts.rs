@@ -39,13 +39,17 @@ pub struct Artefacts {
     /// The filters the shown results answer.
     shown: Option<ArtefactSearchPayload>,
     asks: u64,
+    openings: u64,
 }
 
 impl Artefacts {
     pub fn opened(app: &mut App) {
+        let state = &mut app.pages.artefacts;
+        state.projects = false;
+        state.openings += 1;
+        let opening = state.openings;
         app.search_artefacts();
         let Some(core) = app.core.clone() else { return };
-        let asks = app.pages.artefacts.asks;
         for shown in &app.machines {
             core.request(
                 "capabilities",
@@ -53,7 +57,7 @@ impl Artefacts {
                 move |app: &mut App, read: Result<Capabilities, CallError>| {
                     let state = &mut app.pages.artefacts;
                     let keeps = read.is_ok_and(|caps| caps.project_artefacts == Some(true));
-                    if keeps && !state.projects && state.asks >= asks {
+                    if keeps && !state.projects && state.openings == opening {
                         state.projects = true;
                         app.search_artefacts();
                     }

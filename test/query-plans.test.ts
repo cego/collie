@@ -283,6 +283,21 @@ test("hot host queries use indexes without unindexed scans or TEMP B-TREE sorts"
           allowScanTables: ["collie_artefact_words"],
         });
 
+        const projectSearchPlan = yield* explain(
+          sql,
+          `SELECT data FROM collie_artefact_words
+           JOIN collie_artefact_slots ON collie_artefact_slots.slot = collie_artefact_words.rowid
+           JOIN collie_artefacts USING (run, id)
+           WHERE collie_artefact_words MATCH ?
+             AND NOT EXISTS (SELECT 1 FROM collie_artefacts AS gone WHERE gone.run = collie_artefact_slots.run AND gone.id = collie_artefact_slots.id AND gone.removed_at IS NOT NULL)
+           ORDER BY collie_artefact_words.rowid DESC LIMIT 20`,
+          ["all"],
+        );
+        assertIndexed("Artefacts.search(project)", projectSearchPlan, {
+          allowScanTables: ["collie_artefact_words"],
+          requireSubstrings: ["SEARCH gone"],
+        });
+
         const taskPostsMarksPlan = yield* explain(
           sql,
           `SELECT task, COALESCE(MAX(seq), 0) AS m FROM collie_task_posts WHERE task IN (?, ?) GROUP BY task`,

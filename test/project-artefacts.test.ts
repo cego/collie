@@ -6,6 +6,7 @@ import { Rig } from "./support/recorder";
 import { watching } from "./support/watching";
 import { runEffect } from "./support/effect";
 import { fixtures } from "./support/host";
+import { artefactImportOn } from "../desktop/src/bun/machine";
 
 type Door = Effect.Success<ReturnType<typeof watching>["door"]>;
 interface Doors {
@@ -89,6 +90,24 @@ test("an agent attaches a file to a Project, a changed copy is its next revision
         offset: 0,
       });
       expect(Buffer.from(read.content, "base64").toString()).toBe("Refunds settle once.");
+    }),
+  ));
+
+test("a file dropped on a Project's About on another Machine is uploaded and registered as the Project's", () =>
+  onDoors(({ desktop }, payments) =>
+    Effect.gen(function* () {
+      const path = yield* brief(rig.projectDir, "Dropped from the pc.");
+      const vm = { machine: { installation: "i-vm", profile: "p-vm", name: "vm" }, desktop };
+      const placed = yield* artefactImportOn(vm, { project: payments }, path, "drop-1");
+      expect(placed.item).toMatchObject({ owner: payments, revision: 1 });
+      expect(placed.item).not.toHaveProperty("run");
+      const read = yield* desktop.artefactRead({
+        project: payments,
+        id: placed.item.id,
+        revision: 1,
+        offset: 0,
+      });
+      expect(Buffer.from(read.content, "base64").toString()).toBe("Dropped from the pc.");
     }),
   ));
 
