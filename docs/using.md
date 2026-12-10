@@ -674,7 +674,8 @@ amber, otherwise its state in grey (`Ready to ship` for work waiting to be relea
 it the Project's name, then the menu. Then the title, at most two lines. Then the question it
 shows with its options as buttons, the recommended one starred with its reason under them,
 and one press answers that question; with several open, **Answer N questions…** opens the
-form for the rest, and with one, **Answer…** in the menu opens it to hold or steer. A proposal lists each action it would
+form for the rest, and with one, **Answer…** in the menu opens it to hold or steer; a question
+with no options keeps **Answer…** on the card as its action. A proposal lists each action it would
 carry out, `✓` where it is allowed now and `?` where it needs your yes, with **Review…**;
 otherwise the sentence, at most two lines. Then the one action that moves the work, the only
 filled button; everything else is in the menu — each merge request's Open (usable on a saved
@@ -1198,9 +1199,8 @@ a run directory: an unsent answer is yours, not the run's.
 Machine it reaches — on one board. It lives in `desktop/` and is one more front door over
 the same board: it reads each host's stream and builds nothing of its own. The sections and
 the header sentence are counted across the Flock. A card from a Machine other than
-this computer names that Machine in its foot. An Unseen card is drawn above the collapsed Finished list with an **Unseen** badge
-and an **Acknowledge** button; opening its record or pressing Acknowledge tells its Machine it
-was seen, which clears it on every Desktop and board.
+this computer names that Machine in its foot. An Unseen Task is listed first in Done; opening its
+record tells its Machine it was seen, which clears it on every Desktop and board.
 
 **Finished earlier**, at the foot of the board, lists the Tasks archived off it — a day after
 they landed — in the Flock or in the Project shown, newest first, each with its Project, its
@@ -1562,7 +1562,7 @@ Machine no longer reached or listed is not shown.
 
 Every Decision and action a card has is on Desktop's cards, and goes to the Machine
 the card is on. A question card shows the first two lines of the question and its options; **Answer…**,
-in the card's menu, or **Answer 3 questions…** on the card where the Task's Runs have three
+in the card's menu (on the card for a question with no options), or **Answer 3 questions…** on the card where the Task's Runs have three
 open, opens a
 dialog that takes you through them one at a time: "Question 1 of 3" with the Workflow and
 Run that asks, the Machine it runs on and the agent that asked, where an agent did. Two Runs
