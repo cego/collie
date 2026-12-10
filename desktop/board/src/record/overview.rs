@@ -889,6 +889,7 @@ fn decisions(app: &App, record: &Record, k: &Kit) -> Option<El> {
                 &record.installation,
                 &record.machine,
                 question,
+                false,
             ))
     });
     Some(section("overview-decisions", "Open decisions", k, each))

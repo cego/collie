@@ -37,6 +37,9 @@ use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
+/// How long a card's answer waits for Undo before it is sent.
+pub const HOLD_MS: f64 = 5_000.0;
+
 /// Why the board's own subscription failed, which try comes next, and when (epoch ms).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Trouble {
@@ -184,6 +187,16 @@ pub enum Dialog {
     },
 }
 
+/// A card's answer Desktop holds until Undo can no longer take it back.
+struct Held {
+    key: String,
+    /// The questionnaire as it was before the answer, for Undo.
+    before: Questionnaire,
+    again: Again,
+    /// On the window's clock, in milliseconds; set by the first poll that sees it.
+    due: Option<f64>,
+}
+
 #[derive(Default)]
 pub struct Board {
     /// The Flock but its Machines' boards, which are `App::machines`.
@@ -200,6 +213,7 @@ pub struct Board {
     /// The keys of the questions the last board showed open; none before the first board.
     on_board: Option<HashSet<String>>,
     sends: u64,
+    held: Vec<Held>,
     /// Each read of a queued Task's Workflows, so a late one lands only where it was asked for.
     lookups: u64,
     /// Each read of a card's Check detail, so a late one lands only in the dialog that asked.
@@ -1755,16 +1769,19 @@ impl App {
         opened
     }
 
-    /// Feeds a question's questionnaire one event, and carries what it sends.
+    /// Feeds a question's questionnaire one event, and carries what it sends; an answer given
+    /// `on_card` is held for Undo first.
     pub fn step_question(
         &mut self,
         installation: &str,
         machine: &str,
         question: &Question,
         event: Event,
+        on_card: bool,
     ) -> Option<Does> {
         let key = answer_key(installation, &question.run, &question.id);
         let mut asked = self.questionnaire_of(installation, question);
+        let before = asked.clone();
         let was_settled = asked.view().settled;
         let does = asked.step(event);
         self.board.asking.insert(key.clone(), asked);
@@ -1775,6 +1792,7 @@ impl App {
                     machine,
                     question,
                     Event::Submit(new_request()),
+                    on_card,
                 );
             }
             Some(Does::Steer) => {
@@ -1783,6 +1801,7 @@ impl App {
                     machine,
                     question,
                     Event::Steer(new_request()),
+                    on_card,
                 );
             }
             Some(Does::Close) => {
@@ -1816,7 +1835,7 @@ impl App {
                     as_of_said(at, self.offset())
                 )
             });
-            self.send(Again {
+            let again = Again {
                 installation: installation.into(),
                 action: action.clone(),
                 request: request.clone(),
@@ -1828,7 +1847,20 @@ impl App {
                     question: Box::new(question.clone()),
                     send,
                 },
-            });
+            };
+            if on_card && send.is_some() {
+                self.board.answering.hold(&key, true);
+                self.board.held.push(Held {
+                    key: key.clone(),
+                    before,
+                    again,
+                    due: None,
+                });
+                self.sitting_sees();
+                self.sitting_answered();
+                return does;
+            }
+            self.send(again);
         }
         self.sitting_sees();
         // Answered: the dialog moves on to the next unanswered question.
@@ -1841,6 +1873,74 @@ impl App {
             self.sitting_answered();
         }
         does
+    }
+
+    /// Sends each held answer whose Undo window has closed by `clock`, in seconds.
+    pub fn send_held(&mut self, clock: f64, tx: &mut rune::Tx) -> bool {
+        let now = (clock * 1000.0).round();
+        let (due, kept): (Vec<Held>, Vec<Held>) = std::mem::take(&mut self.board.held)
+            .into_iter()
+            .map(|mut held| {
+                held.due.get_or_insert(now + HOLD_MS);
+                held
+            })
+            .partition(|held| held.due.is_some_and(|due| due <= now));
+        for held in &kept {
+            tx.wake_at(held.due.unwrap_or(now) / 1000.0);
+        }
+        self.board.held = kept;
+        let sent = !due.is_empty();
+        for held in due {
+            self.board.answering.hold(&held.key, false);
+            self.send(held.again);
+        }
+        sent
+    }
+
+    /// Answers Run `run`'s question `question` on the card with `option` in one click, held for Undo.
+    pub fn answer_on_card(&mut self, card: &str, run: &str, question: &str, option: &str) {
+        let Some((installation, machine)) = self
+            .placed_by(card)
+            .map(|p| (p.installation.to_string(), p.machine.clone()))
+        else {
+            return;
+        };
+        let Some(question) = self
+            .open_of(card)
+            .into_iter()
+            .find(|q| q.run == run && q.id == question)
+        else {
+            return;
+        };
+        let before = self.questionnaire_of(&installation, &question);
+        self.step_question(
+            &installation,
+            &machine,
+            &question,
+            Event::Pick(option.into()),
+            true,
+        );
+        self.step_question(
+            &installation,
+            &machine,
+            &question,
+            Event::Submit(new_request()),
+            true,
+        );
+        let key = answer_key(&installation, &question.run, &question.id);
+        if let Some(held) = self.board.held.iter_mut().find(|h| h.key == key) {
+            held.before = before;
+        }
+    }
+
+    /// Takes back one held answer, leaving its question as it was.
+    pub fn undo_answer(&mut self, key: &str) {
+        let Some(at) = self.board.held.iter().position(|h| h.key == key) else {
+            return;
+        };
+        let held = self.board.held.remove(at);
+        self.board.answering.undone(key);
+        self.board.asking.insert(held.key, held.before);
     }
 
     fn sitting_answered(&mut self) {
@@ -1884,6 +1984,7 @@ impl App {
             .collect();
         drop(placed);
         self.board.answering = answering;
+        self.board.held.retain(|held| open.contains_key(&held.key));
         self.board.on_board = Some(open.keys().cloned().collect());
         for (key, asked) in self.board.asking.iter_mut() {
             let question = open.get(key).cloned();

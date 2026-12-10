@@ -119,6 +119,20 @@ export const TaskRunView = Schema.Struct({
   unavailable: Schema.NullOr(Schema.String),
   // WARNING: a path on the Run's own Machine, absent once its worktree is gone.
   checkout: Schema.optionalKey(Schema.String),
+  disposition: Schema.optionalKey(
+    Schema.Struct({
+      kind: Schema.Literals(["merged", "abandoned", "superseded"]),
+      ref: Schema.String,
+      at: Schema.String,
+      by: Schema.String,
+      note: Schema.NullOr(Schema.String),
+      // WARNING: machine is the successor's Machine name, absent when it is on this one.
+      successor: Schema.optionalKey(
+        Schema.Struct({ run: Schema.String, machine: Schema.optionalKey(Schema.String) }),
+      ),
+    }).annotate({ identifier: "TaskRunDisposition" }),
+  ),
+  takesOverFrom: Schema.optionalKey(Schema.Array(Schema.String)),
 }).annotate({ identifier: "TaskRun" });
 
 export const TaskRunsRead = Schema.Struct({
@@ -158,6 +172,15 @@ export const FinishedTasksRead = Schema.Struct({
 });
 export type FinishedTasksRead = typeof FinishedTasksRead.Type;
 
+export const ChangeDid = Schema.Literals(["opened", "pushed", "none", "not-recorded"]).annotate({
+  identifier: "ChangeDid",
+});
+
+// WARNING: oldest first.
+export const PushedHeads = Schema.Array(
+  Schema.Struct({ head: Schema.String, at: Schema.String }).annotate({ identifier: "PushedHead" }),
+);
+
 // WARNING: what a Run recorded, so a legacy bare number stays on its Run instead of being guessed.
 export const ChangeRunView = Schema.Struct({
   installation: Schema.String,
@@ -165,13 +188,26 @@ export const ChangeRunView = Schema.Struct({
   workflow: Schema.String,
   relation: Schema.Literals(["opened", "targeted"]),
   said: Schema.String,
+  // WARNING: absent from an older host; `relation` keeps its two words so an older Desktop still decodes.
+  did: Schema.optionalKey(ChangeDid),
+  heads: Schema.optionalKey(PushedHeads),
 }).annotate({ identifier: "ChangeRun" });
+
+// WARNING: a Run that pushed to the merge request with no record naming it, so it has no `relation`.
+export const ChangePushView = Schema.Struct({
+  installation: Schema.String,
+  run: Schema.String,
+  workflow: Schema.String,
+  did: ChangeDid,
+  heads: PushedHeads,
+}).annotate({ identifier: "ChangePush" });
 
 export const TaskChangeView = Schema.Struct({
   id: Schema.String,
   label: Schema.String,
   url: Schema.NullOr(Schema.String),
   runs: Schema.Array(ChangeRunView),
+  pushers: Schema.optionalKey(Schema.Array(ChangePushView)),
 }).annotate({ identifier: "TaskChange" });
 
 export const ReviewFinding = Schema.Struct({

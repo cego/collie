@@ -234,6 +234,7 @@ export const BoardOffer = Schema.Struct({
   title: Schema.String,
   run: Schema.optionalKey(Schema.String),
   unavailable: Schema.optionalKey(Schema.String),
+  takesOver: Schema.optionalKey(Schema.Boolean),
 });
 export type BoardOffer = typeof BoardOffer.Type;
 
@@ -1130,6 +1131,8 @@ export const OfferView = Schema.Struct({
   kind: Schema.Literals(["action", "follow-up"]),
   ships: Schema.optionalKey(Schema.Literals(["merge", "release"])),
   confirm: Schema.optionalKey(Schema.String),
+  // WARNING: set by the run-dir input strategy, never by the follow-up's Workflow.
+  takesOver: Schema.optionalKey(Schema.Boolean),
   primary: Schema.Boolean,
   unavailable: Schema.NullOr(Schema.String),
   run: Schema.optionalKey(Schema.String),

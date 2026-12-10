@@ -3,6 +3,7 @@
 //! Flow strip (`flow-strip.ts`). The TypeScript stays their owner.
 
 use super::model::{Placed, can_resume, is_settled};
+use crate::status::Status;
 use collie_desktop_protocol::generated::{
     Action, Flow, Glyph, GlyphState, Mr, MrState, Offer, State, Task,
 };
@@ -632,11 +633,23 @@ pub fn card_flow(flow: Option<&Flow>) -> Option<CardFlow> {
             )
         }
     };
+    let steps: Vec<String> = glyphs
+        .iter()
+        .map(|(g, folded)| match folded {
+            Some(_) => g.title.clone(),
+            None => format!("{} {}", g.title, Status::of_step(&g.state).label()),
+        })
+        .chain(
+            flow.glyphs[end..]
+                .iter()
+                .map(|g| format!("{} {}", g.title, Status::of_step(&g.state).label())),
+        )
+        .collect();
     Some(CardFlow {
         run: glyphs,
         release: flow.glyphs[end..].to_vec(),
         label,
-        name,
+        name: format!("{name} Steps: {}.", steps.join(", ")),
     })
 }
 
@@ -653,12 +666,10 @@ pub fn state_label(state: &State) -> &'static str {
     }
 }
 
-/// A queued Task's own word: it has no Run whose state could be read.
 pub fn card_state_label(task: &Task) -> &'static str {
-    if task.queued == Some(true) {
-        "Queued"
-    } else {
-        state_label(&task.state)
+    match Status::of_task(task) {
+        status @ (Status::Queued | Status::Parked | Status::Held | Status::Ready) => status.label(),
+        _ => state_label(&task.state),
     }
 }
 

@@ -9,6 +9,7 @@ use super::{answers, as_of_said, dialogs};
 use crate::record::flow_of;
 use crate::record::tabs::recovery_of;
 use crate::shell::Page;
+use crate::status::{self, Status};
 use crate::{App, flow, icons};
 use collie_desktop_chat::glide::smooth;
 use collie_desktop_protocol::generated::{Decision, GlyphState, LostState, ProjectId, State};
@@ -692,48 +693,31 @@ fn disclosure(
         .child(icon(chevron, 14.0).color(k.c.icon_muted).a11y_hidden())
         .child(title)
 }
-/// A Step's glyph and its tone, as `FlowGlyph.vue` draws it.
-fn glyph_of(k: &Kit, state: &GlyphState) -> (&'static Icon, Color) {
-    match state {
-        GlyphState::Done => (&icons::STEP_DONE, k.c.success.fg),
-        GlyphState::Running => (&icons::STEP_RUNNING, k.c.info.fg),
-        GlyphState::NeedsYou => (&icons::STEP_NEEDS_YOU, k.c.warning.fg),
-        GlyphState::Failed => (&icons::STEP_FAILED, k.c.danger.fg),
-        GlyphState::Waiting => (&icons::STEP_WAITING, k.c.text_muted),
-        GlyphState::Stopped => (&icons::STEP_STOPPED, k.c.text_muted),
-        GlyphState::NotRun => (&icons::STEP_NOT_RUN, k.c.text_faint),
-        GlyphState::Expected => (&icons::STEP_EXPECTED, k.c.text_faint),
-    }
-}
-
 fn dot(k: &Kit, state: &GlyphState) -> El {
-    let (glyph, color) = glyph_of(k, state);
-    icon(glyph, 13.0).color(color)
-}
-/// A card state's tone, as today's badge colours it: warning, info, success, error or none.
-fn state_tone<'k>(k: &'k Kit, state: &State) -> Option<&'k StateColors> {
-    match state {
-        State::Blocked => Some(&k.c.warning),
-        State::Active => Some(&k.c.info),
-        State::Failed => Some(&k.c.danger),
-        State::Done => Some(&k.c.success),
-        State::Quiet | State::Stopped | State::Abandoned => None,
-    }
+    status::glyph(Status::of_step(state), 13.0, k)
 }
 
 /// A small soft pill: a card's state, or Unseen.
-fn pill(k: &Kit, key: &str, said: &str, tone: Option<&StateColors>) -> El {
+fn pill(k: &Kit, key: &str, said: &str, tone: Option<&StateColors>, lead: Option<El>) -> El {
     let (fill, ink) = match tone {
         Some(tone) => (tone.bg, tone.fg),
         None => (k.c.layer_02, k.c.text_muted),
     };
-    el().key(key.to_string())
+    row()
+        .key(key.to_string())
         .h(18.0)
         .px(6.0)
+        .gap(4.0)
         .radius(4.0)
         .fill(fill)
         .center()
-        .child(text(said.to_string()).font(k.ty.small_medium).color(ink))
+        .children(lead)
+        .child(
+            text(said.to_string())
+                .font(k.ty.small_medium)
+                .color(ink)
+                .a11y_hidden(),
+        )
 }
 
 /// A card action as this board does it, or none where Desktop has no way to yet.
@@ -907,21 +891,25 @@ fn card(
     let menu = menu.build(k, layer);
 
     // Its name, then how it stands and where its work is.
+    let state = Status::of_task(task);
+    let said = cards::card_state_label(task);
     let mut status = row().key("status").w_full().gap(6.0).center_y().child(pill(
         k,
         "state",
-        cards::card_state_label(task),
-        if queued {
-            None
-        } else {
-            state_tone(k, &task.state)
-        },
+        said,
+        status::soft(k, state.tone()),
+        Some(
+            status::glyph(state, 12.0, k)
+                .key(format!("{id}-state"))
+                .label(said),
+        ),
     ));
     if task.unseen == Some(true) {
         status = status.child(
-            pill(k, "unseen", "Unseen", Some(&c.info))
+            pill(k, "unseen", "Unseen", Some(&c.info), None)
                 .role("status")
-                .label("Unseen"),
+                .label("Unseen")
+                .a11y_hidden(),
         );
     }
     let place = cards::repo_and_branch(task);
@@ -933,7 +921,8 @@ fn card(
                 .color(c.text_faint)
                 .truncate()
                 .grow(1.0)
-                .shrink(),
+                .shrink()
+                .a11y_hidden(),
         );
     }
     let head = row().w_full().items_start().gap(6.0).child(
@@ -964,7 +953,7 @@ fn card(
                     .on_press(move |app: &mut App| app.open_card(&opens))
                     .child(name)
             })
-            .child(status.a11y_hidden()),
+            .child(status),
     );
     let head = head.child(el().mt(-3.0).mr(-4.0).child(menu));
 
@@ -1097,27 +1086,30 @@ fn card(
 
     // Its Flow strip, which opens its record.
     if let Some(strip) = cards::card_flow(task.flow.as_ref()) {
-        let glyphs = row()
-            .gap(2.0)
-            .center_y()
-            .a11y_hidden()
-            .children(strip.run.iter().map(|(g, folded)| {
-                match folded {
-                    Some(n) => row()
-                        .gap(3.0)
-                        .center_y()
-                        .child(dot(k, &g.state))
-                        .child(text(format!("{n}")).font(k.ty.small).color(c.text_faint)),
-                    None => dot(k, &g.state).help(g.title.clone()),
-                }
-            }))
-            .children((!strip.release.is_empty()).then(|| {
-                row()
-                    .gap(2.0)
-                    .ml(6.0)
-                    .center_y()
-                    .children(strip.release.iter().map(|g| dot(k, &g.state)))
-            }));
+        let glyphs =
+            row()
+                .gap(2.0)
+                .center_y()
+                .a11y_hidden()
+                .children(strip.run.iter().enumerate().map(|(at, (g, folded))| {
+                    let glyph = dot(k, &g.state).key(format!("{id}-flow-{at}"));
+                    match folded {
+                        Some(n) => row()
+                            .gap(3.0)
+                            .center_y()
+                            .child(glyph)
+                            .child(text(format!("{n}")).font(k.ty.small).color(c.text_faint)),
+                        None => glyph.help(g.title.clone()),
+                    }
+                }))
+                .children((!strip.release.is_empty()).then(|| {
+                    let after = strip.run.len();
+                    row().gap(2.0).ml(6.0).center_y().children(
+                        strip.release.iter().enumerate().map(|(at, g)| {
+                            dot(k, &g.state).key(format!("{id}-flow-{}", after + at))
+                        }),
+                    )
+                }));
         let open = key.clone();
         card = card.child(
             row()
@@ -1245,49 +1237,91 @@ fn card(
     }
 
     // What it asks: questions, or a proposal to review.
-    let asks = |key: &str, said: String| {
-        col().key(key.to_string()).gap(8.0).w_full().child(
-            text(said)
-                .font(k.ty.ui_medium)
-                .color(c.text_base)
-                .wrap()
-                .max_lines(2)
-                .w_full(),
-        )
+    let asks = |key: &str, said: Option<String>| {
+        col()
+            .key(key.to_string())
+            .gap(8.0)
+            .w_full()
+            .children(said.map(|said| {
+                text(said)
+                    .font(k.ty.ui_medium)
+                    .color(c.text_base)
+                    .wrap()
+                    .max_lines(2)
+                    .w_full()
+            }))
     };
     if let Some(asked) = answers::card_question(task, p.installation, &app.board.answering) {
         let mut block = asks("question", asked.text);
-        block = match (asked.pending, asked.label) {
-            (Some(pending), _) => block.child(
-                text(pending)
-                    .key("pending-answer")
+        for receipt in asked.receipts {
+            let mut line = row().w_full().gap(8.0).center_y().child(
+                text(format!("{} · {}", receipt.choice, receipt.said))
+                    .key(format!("{id}-receipt-{}", receipt.id))
                     .font(k.ty.small)
                     .color(c.text_muted)
                     .role("status")
                     .live_region(LiveRegion::Polite)
                     .wrap()
-                    .w_full(),
-            ),
-            (None, Some(label)) => {
-                let key = key.clone();
-                // In a row, so it is as wide as its label, not the card.
-                block.child(
-                    row().child(
-                        small_button(label, ButtonVariant::Contrast)
-                            .disabled(!live)
-                            .on_press(move |app: &mut App| app.answer_questions(&key))
-                            .build(k)
-                            .key(format!("{id}-answer")),
-                    ),
-                )
+                    .shrink(),
+            );
+            if receipt.held {
+                let held = receipt.key;
+                line = line.child(
+                    small_button("Undo".into(), ButtonVariant::Ghost)
+                        .on_press(move |app: &mut App| app.undo_answer(&held))
+                        .build(k)
+                        .label(format!("Undo answer to: {}", receipt.choice))
+                        .key(format!("{id}-undo-{}", receipt.id)),
+                );
             }
-            (None, None) => block,
-        };
+            block = block.child(line);
+        }
+        if let Some(question) = asked.asking.filter(|q| !q.options.is_empty()) {
+            block = block.child(row().w_full().gap(6.0).flex_wrap().children(
+                question.options.iter().map(|option| {
+                    let (key, run, asked, choice) = (
+                        key.clone(),
+                        question.run.clone(),
+                        question.id.clone(),
+                        option.id.clone(),
+                    );
+                    let recommended = option.recommended == Some(true);
+                    let mut button = small_button(option.title.clone(), ButtonVariant::Outline)
+                        .disabled(!live)
+                        .on_press(move |app: &mut App| {
+                            app.answer_on_card(&key, &run, &asked, &choice)
+                        });
+                    if recommended {
+                        button = button.icon(&icons::STAR);
+                    }
+                    let button = button.build(k).key(format!("{id}-choice-{}", option.id));
+                    if recommended {
+                        button.label(format!("{}, recommended", option.title))
+                    } else {
+                        button
+                    }
+                }),
+            ));
+        }
+        if let Some(label) = asked.label {
+            let key = key.clone();
+            // In a row, so it is as wide as its label, not the card.
+            block = block.child(
+                row().child(
+                    small_button(label, ButtonVariant::Contrast)
+                        .disabled(!live)
+                        .on_press(move |app: &mut App| app.answer_questions(&key))
+                        .build(k)
+                        .key(format!("{id}-answer")),
+                ),
+            );
+        }
         card = card.child(block);
-    } else if let Some(Decision::Proposal(proposal)) = &task.decision {
+    }
+    if let Some(Decision::Proposal(proposal)) = &task.decision {
         let key = key.clone();
         card = card.child(
-            asks("proposal", proposal.text.clone()).child(
+            asks("proposal", Some(proposal.text.clone())).child(
                 row().child(
                     small_button("Review…".into(), ButtonVariant::Contrast)
                         .disabled(!live)
