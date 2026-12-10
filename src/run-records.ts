@@ -48,6 +48,105 @@ export const BLOB_JOURNALS: ReadonlySet<string> = new Set([
   "reviews.jsonl",
 ]);
 export const VERIFICATIONS_JOURNAL = "evidence/steering/verifications.jsonl";
+export const CARDS_JOURNAL = "steering/cards.jsonl";
+export const METRICS_JOURNAL = "evidence/metrics.jsonl";
+
+export interface VerificationLatestRow {
+  readonly run: string;
+  readonly name: string;
+  readonly result: string;
+  readonly at: string;
+  readonly step: string | null;
+  readonly seconds: number | null;
+  readonly executable: string | null;
+  readonly place: string | null;
+  readonly seq: number;
+  readonly line: string;
+}
+
+export interface StepStateRow {
+  readonly run: string;
+  readonly current_step: string | null;
+  readonly current_key: string | null;
+  readonly entered_at: string | null;
+  readonly last_kind: string | null;
+  readonly last_at: string | null;
+  readonly step_count: number;
+}
+
+export interface CardLatestRow {
+  readonly run: string;
+  readonly seq: number;
+  readonly id: string;
+  readonly kind: string;
+  readonly step: string | null;
+  readonly readiness: string | null;
+  readonly summary: string | null;
+  readonly cross_run: string | null;
+  readonly at: string;
+  readonly final_at: string | null;
+}
+
+export interface RecoveryStateRow {
+  readonly run: string;
+  readonly last_halt_at: string | null;
+  readonly last_halt_park: string | null;
+  readonly recovery_count: number;
+  readonly recent_json: string;
+}
+
+const VerificationProjectionJson = Schema.fromJsonString(
+  Schema.Struct({
+    name: Schema.String,
+    result: Schema.optionalKey(Schema.String),
+    at: Schema.optionalKey(Schema.String),
+    step: Schema.optionalKey(Schema.NullOr(Schema.String)),
+    seconds: Schema.optionalKey(Schema.Finite),
+    executable: Schema.optionalKey(Schema.String),
+    place: Schema.optionalKey(Schema.Unknown),
+  }),
+);
+const decodeVerificationProj = Schema.decodeOption(VerificationProjectionJson);
+
+const StepProjectionJson = Schema.fromJsonString(
+  Schema.Struct({
+    kind: Schema.optionalKey(Schema.String),
+    key: Schema.optionalKey(Schema.String),
+    at: Schema.optionalKey(Schema.String),
+    step: Schema.optionalKey(Schema.Struct({ id: Schema.String })),
+  }),
+);
+const decodeStepProj = Schema.decodeOption(StepProjectionJson);
+
+const CardProjectionJson = Schema.fromJsonString(
+  Schema.Struct({
+    id: Schema.optionalKey(Schema.String),
+    kind: Schema.optionalKey(Schema.String),
+    step: Schema.optionalKey(Schema.NullOr(Schema.String)),
+    readiness: Schema.optionalKey(Schema.NullOr(Schema.String)),
+    summary: Schema.optionalKey(Schema.NullOr(Schema.String)),
+    cross_run: Schema.optionalKey(Schema.NullOr(Schema.String)),
+    at: Schema.optionalKey(Schema.String),
+  }),
+);
+const decodeCardProj = Schema.decodeOption(CardProjectionJson);
+
+const MetricProjectionJson = Schema.fromJsonString(
+  Schema.Struct({
+    kind: Schema.optionalKey(Schema.String),
+    at: Schema.optionalKey(Schema.String),
+    park: Schema.optionalKey(Schema.String),
+    recoveryId: Schema.optionalKey(Schema.String),
+  }),
+);
+const decodeMetricProj = Schema.decodeOption(MetricProjectionJson);
+const RecentArrayJson = Schema.fromJsonString(Schema.Array(Schema.Unknown));
+const decodeRecentArray = Schema.decodeOption(RecentArrayJson);
+const decodeUnknownJson = Schema.decodeOption(Schema.fromJsonString(Schema.Unknown));
+const encodeUnknownJson = flow(
+  Schema.encodeResult(Schema.fromJsonString(Schema.Unknown)),
+  Result.getOrThrow,
+);
 
 const LineMetaJson = Schema.fromJsonString(
   Schema.Struct({
@@ -212,6 +311,12 @@ export interface RunRecordsApi {
   ) => Effect.Effect<void>;
   readonly untilControl: (run: string, controls: ReadonlyArray<string>) => Effect.Effect<void>;
   readonly runTold: (run: string) => Stream.Stream<void>;
+  readonly latestVerifications?: (
+    run: string,
+  ) => Effect.Effect<ReadonlyArray<VerificationLatestRow>>;
+  readonly stepState?: (run: string) => Effect.Effect<StepStateRow | null>;
+  readonly cardLatest?: (run: string) => Effect.Effect<CardLatestRow | null>;
+  readonly recoveryState?: (run: string) => Effect.Effect<RecoveryStateRow | null>;
 }
 
 export interface ControlRow {
@@ -365,6 +470,16 @@ export const runRecordsLayer = Layer.effect(RunRecords)(
       readonly byName: ReadonlyMap<string, string>;
     }>(sql, "facts");
     const keptControls = held?.kept<ReadonlyArray<ControlRow>>(sql, "controls");
+    const keptVerificationsLatest = held?.kept<ReadonlyArray<VerificationLatestRow>>(
+      sql,
+      journalTopic(VERIFICATIONS_JOURNAL),
+    );
+    const keptStepState = held?.kept<StepStateRow | null>(sql, journalTopic(STEPS));
+    const keptCardLatest = held?.kept<CardLatestRow | null>(sql, journalTopic(CARDS_JOURNAL));
+    const keptRecoveryState = held?.kept<RecoveryStateRow | null>(
+      sql,
+      journalTopic(METRICS_JOURNAL),
+    );
     const inBatch = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
       held?.batch === undefined ? effect : held.batch(sql, effect);
     const routed = <A>(run: string, kept: Effect.Effect<A>, plain: Effect.Effect<A>) =>
@@ -705,6 +820,140 @@ export const runRecordsLayer = Layer.effect(RunRecords)(
                     VALUES (${run}, ${journal}, ${nextSeq}, ${prepared.blob})
                   `;
                 }
+                if (journal === VERIFICATIONS_JOURNAL) {
+                  const v = Option.getOrUndefined(decodeVerificationProj(raw));
+                  if (v !== undefined) {
+                    const briefLine =
+                      prepared.kind === "fail"
+                        ? reattachTail(prepared.line, prepared.blob)
+                        : prepared.line;
+                    const placeJson =
+                      v.place === undefined || v.place === null ? null : encodeUnknownJson(v.place);
+                    // oxlint-disable-next-line collie/no-n-plus-one-query -- Executed inside append()'s sql.withTransaction.
+                    yield* sql`
+                      INSERT INTO collie_run_verifications_latest
+                        (run, name, result, at, step, seconds, executable, place, seq, line)
+                      VALUES (
+                        ${run}, ${v.name}, ${v.result ?? ""}, ${v.at ?? ""}, ${v.step ?? null},
+                        ${v.seconds ?? null}, ${v.executable ?? null}, ${placeJson}, ${nextSeq}, ${briefLine}
+                      )
+                      ON CONFLICT (run, name) DO UPDATE SET
+                        result = excluded.result, at = excluded.at, step = excluded.step,
+                        seconds = excluded.seconds, executable = excluded.executable,
+                        place = excluded.place, seq = excluded.seq, line = excluded.line
+                      WHERE excluded.seq >= collie_run_verifications_latest.seq
+                    `;
+                  }
+                } else if (journal === STEPS) {
+                  const s = Option.getOrUndefined(decodeStepProj(raw));
+                  if (s !== undefined) {
+                    const isEnter = s.kind === "enter";
+                    // oxlint-disable-next-line collie/no-n-plus-one-query -- Executed inside append()'s sql.withTransaction.
+                    yield* sql`
+                      INSERT INTO collie_run_step_state
+                        (run, current_step, current_key, entered_at, last_kind, last_at, step_count)
+                      VALUES (
+                        ${run},
+                        ${isEnter ? (s.step?.id ?? null) : null},
+                        ${isEnter ? (s.key ?? null) : null},
+                        ${isEnter ? (s.at ?? null) : null},
+                        ${s.kind ?? null},
+                        ${s.at ?? null},
+                        ${isEnter ? 1 : 0}
+                      )
+                      ON CONFLICT (run) DO UPDATE SET
+                        current_step = CASE WHEN excluded.last_kind = 'enter' THEN excluded.current_step WHEN excluded.last_kind = 'leave' THEN NULL ELSE collie_run_step_state.current_step END,
+                        current_key = CASE WHEN excluded.last_kind = 'enter' THEN excluded.current_key WHEN excluded.last_kind = 'leave' THEN NULL ELSE collie_run_step_state.current_key END,
+                        entered_at = CASE WHEN excluded.last_kind = 'enter' THEN excluded.entered_at WHEN excluded.last_kind = 'leave' THEN NULL ELSE collie_run_step_state.entered_at END,
+                        last_kind = excluded.last_kind,
+                        last_at = excluded.last_at,
+                        step_count = collie_run_step_state.step_count + excluded.step_count
+                    `;
+                  }
+                } else if (journal === CARDS_JOURNAL) {
+                  const c = Option.getOrUndefined(decodeCardProj(raw));
+                  if (c !== undefined) {
+                    const finalAt = c.kind === "final" ? (c.at ?? null) : null;
+                    // oxlint-disable-next-line collie/no-n-plus-one-query -- Executed inside append()'s sql.withTransaction.
+                    yield* sql`
+                      INSERT INTO collie_run_card_latest
+                        (run, seq, id, kind, step, readiness, summary, cross_run, at, final_at)
+                      VALUES (
+                        ${run}, ${nextSeq}, ${c.id ?? ""}, ${c.kind ?? ""},
+                        ${c.step ?? null}, ${c.readiness ?? null}, ${c.summary ?? null},
+                        ${c.cross_run ?? null}, ${c.at ?? ""}, ${finalAt}
+                      )
+                      ON CONFLICT (run) DO UPDATE SET
+                        seq = excluded.seq, id = excluded.id, kind = excluded.kind,
+                        step = excluded.step, readiness = excluded.readiness,
+                        summary = excluded.summary, cross_run = excluded.cross_run,
+                        at = excluded.at,
+                        final_at = COALESCE(excluded.final_at, collie_run_card_latest.final_at)
+                    `;
+                  }
+                } else if (
+                  journal === METRICS_JOURNAL &&
+                  (prepared.kind === "halt" || prepared.kind === "recovery")
+                ) {
+                  const m = Option.getOrUndefined(decodeMetricProj(raw));
+                  if (m !== undefined) {
+                    if (prepared.kind === "halt") {
+                      // oxlint-disable-next-line collie/no-n-plus-one-query -- Executed inside append()'s sql.withTransaction.
+                      yield* sql`
+                        INSERT INTO collie_run_recovery_state
+                          (run, last_halt_at, last_halt_park, recovery_count, recent_json)
+                        VALUES (${run}, ${m.at ?? null}, ${m.park ?? null}, 0, '[]')
+                        ON CONFLICT (run) DO UPDATE SET
+                          last_halt_at = excluded.last_halt_at,
+                          last_halt_park = excluded.last_halt_park
+                      `;
+                    } else {
+                      // oxlint-disable-next-line collie/no-n-plus-one-query -- Executed inside append()'s sql.withTransaction on rare recovery events.
+                      const [existing] = yield* sql<{
+                        readonly last_halt_at: string | null;
+                        readonly last_halt_park: string | null;
+                        readonly recent_json: string;
+                      }>`
+                        SELECT last_halt_at, last_halt_park, recent_json
+                        FROM collie_run_recovery_state WHERE run = ${run}
+                      `;
+                      const prior = Option.getOrElse(
+                        decodeRecentArray(existing?.recent_json ?? "[]"),
+                        () => [] as ReadonlyArray<unknown>,
+                      );
+                      const recKey = m.recoveryId ?? `seq:${nextSeq}`;
+                      const decodedEntry = Option.getOrUndefined(decodeUnknownJson(raw));
+                      const map = new Map<string, unknown>();
+                      for (let i = 0; i < prior.length; i++) {
+                        const item = prior[i];
+                        const parsedItem = Option.getOrUndefined(
+                          decodeMetricProj(encodeUnknownJson(item)),
+                        );
+                        map.set(parsedItem?.recoveryId ?? `prior:${i}`, item);
+                      }
+                      if (decodedEntry !== undefined) {
+                        map.set(recKey, decodedEntry);
+                      }
+                      const nextList = [...map.values()];
+                      const nextJson = encodeUnknownJson(nextList);
+                      // oxlint-disable-next-line collie/no-n-plus-one-query -- Executed inside append()'s sql.withTransaction.
+                      yield* sql`
+                        INSERT INTO collie_run_recovery_state
+                          (run, last_halt_at, last_halt_park, recovery_count, recent_json)
+                        VALUES (
+                          ${run},
+                          ${existing?.last_halt_at ?? null},
+                          ${existing?.last_halt_park ?? null},
+                          ${nextList.length},
+                          ${nextJson}
+                        )
+                        ON CONFLICT (run) DO UPDATE SET
+                          recovery_count = excluded.recovery_count,
+                          recent_json = excluded.recent_json
+                      `;
+                    }
+                  }
+                }
               }
               yield* worked(run, journal);
               yield* touched(run);
@@ -924,6 +1173,49 @@ export const runRecordsLayer = Layer.effect(RunRecords)(
           .pipe(Stream.takeUntil(Boolean), Stream.runDrain, Effect.orDie);
       },
       runTold: (run) => reactivity.stream({ [RUN_MOVED]: [run] }, Effect.void),
+      latestVerifications: (run) => {
+        const read = sql<VerificationLatestRow>`
+          SELECT run, name, result, at, step, seconds, executable, place, seq, line
+          FROM collie_run_verifications_latest WHERE run = ${run} ORDER BY seq
+        `.pipe(Effect.orDie);
+        return keptVerificationsLatest === undefined
+          ? read
+          : routed(run, keptVerificationsLatest(run, "", read), read);
+      },
+      stepState: (run) => {
+        const read = sql<StepStateRow>`
+          SELECT run, current_step, current_key, entered_at, last_kind, last_at, step_count
+          FROM collie_run_step_state WHERE run = ${run}
+        `.pipe(
+          Effect.map(([row]) => row ?? null),
+          Effect.orDie,
+        );
+        return keptStepState === undefined ? read : routed(run, keptStepState(run, "", read), read);
+      },
+      cardLatest: (run) => {
+        const read = sql<CardLatestRow>`
+          SELECT run, seq, id, kind, step, readiness, summary, cross_run, at, final_at
+          FROM collie_run_card_latest WHERE run = ${run}
+        `.pipe(
+          Effect.map(([row]) => row ?? null),
+          Effect.orDie,
+        );
+        return keptCardLatest === undefined
+          ? read
+          : routed(run, keptCardLatest(run, "", read), read);
+      },
+      recoveryState: (run) => {
+        const read = sql<RecoveryStateRow>`
+          SELECT run, last_halt_at, last_halt_park, recovery_count, recent_json
+          FROM collie_run_recovery_state WHERE run = ${run}
+        `.pipe(
+          Effect.map(([row]) => row ?? null),
+          Effect.orDie,
+        );
+        return keptRecoveryState === undefined
+          ? read
+          : routed(run, keptRecoveryState(run, "", read), read);
+      },
     };
     return returned;
   }),

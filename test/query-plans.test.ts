@@ -177,6 +177,38 @@ test("hot host queries use indexes without unindexed scans or TEMP B-TREE sorts"
         );
         assertIndexed("RunRecords.lines(blobs)", blobLinesPlan);
 
+        const verLatestPlan = yield* explain(
+          sql,
+          `SELECT run, name, result, at, step, seconds, executable, place, seq, line
+           FROM collie_run_verifications_latest WHERE run = ? ORDER BY seq`,
+          ["run-1"],
+        );
+        assertIndexed("RunRecords.latestVerifications", verLatestPlan, { allowTempOrder: true });
+
+        const stepStatePlan = yield* explain(
+          sql,
+          `SELECT run, current_step, current_key, entered_at, last_kind, last_at, step_count
+           FROM collie_run_step_state WHERE run = ?`,
+          ["run-1"],
+        );
+        assertIndexed("RunRecords.stepState", stepStatePlan);
+
+        const cardLatestPlan = yield* explain(
+          sql,
+          `SELECT run, seq, id, kind, step, readiness, summary, cross_run, at, final_at
+           FROM collie_run_card_latest WHERE run = ?`,
+          ["run-1"],
+        );
+        assertIndexed("RunRecords.cardLatest", cardLatestPlan);
+
+        const recoveryStatePlan = yield* explain(
+          sql,
+          `SELECT run, last_halt_at, last_halt_park, recovery_count, recent_json
+           FROM collie_run_recovery_state WHERE run = ?`,
+          ["run-1"],
+        );
+        assertIndexed("RunRecords.recoveryState", recoveryStatePlan);
+
         const linesOfPlan = yield* explain(
           sql,
           `SELECT run, line FROM collie_run_lines WHERE journal = ? AND run IN (?, ?) ORDER BY run, seq`,

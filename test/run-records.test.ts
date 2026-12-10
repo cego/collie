@@ -1274,3 +1274,73 @@ test("store.run answers warm held Runs from memory with 0 SQL and reflects colli
       expect(afterAccept.value?.accepted).not.toBeNull();
     }).pipe(Effect.scoped),
   ));
+
+test("materialized hot journal projections stay atomically consistent with appends and serve warm held reads with 0 SQL", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const model = yield* held(["run-proj"]);
+      const one = yield* builtBy(model);
+
+      yield* one.append("run-proj", "steps.jsonl", [
+        '{"kind":"enter","key":"build#1","step":{"id":"build"},"at":"2026-10-01T00:00:00Z"}',
+      ]);
+      expect(yield* one.stepState!("run-proj")).toEqual({
+        run: "run-proj",
+        current_step: "build",
+        current_key: "build#1",
+        entered_at: "2026-10-01T00:00:00Z",
+        last_kind: "enter",
+        last_at: "2026-10-01T00:00:00Z",
+        step_count: 1,
+      });
+      expect((yield* issued(one.stepState!("run-proj"))).statements).toBe(0);
+
+      yield* one.append("run-proj", "steps.jsonl", [
+        '{"kind":"leave","key":"build#1","at":"2026-10-01T00:01:00Z"}',
+      ]);
+      expect(yield* one.stepState!("run-proj")).toEqual({
+        run: "run-proj",
+        current_step: null,
+        current_key: null,
+        entered_at: null,
+        last_kind: "leave",
+        last_at: "2026-10-01T00:01:00Z",
+        step_count: 1,
+      });
+
+      yield* one.append("run-proj", "evidence/steering/verifications.jsonl", [
+        '{"name":"unit","result":"fail","at":"2026-10-01T00:00:10Z","seconds":1.5,"tail":"err1"}',
+        '{"name":"unit","result":"pass","at":"2026-10-01T00:00:20Z","seconds":1.2,"tail":"ok"}',
+        '{"name":"lint","result":"fail","at":"2026-10-01T00:00:30Z","seconds":0.8,"tail":"bad"}',
+      ]);
+      const latestVers = yield* one.latestVerifications!("run-proj");
+      expect(Arr.map(latestVers, (r) => [r.name, r.result])).toEqual([
+        ["unit", "pass"],
+        ["lint", "fail"],
+      ]);
+      expect(latestVers[0]!.line).not.toContain("ok");
+      expect(latestVers[1]!.line).toContain("bad");
+      expect((yield* issued(one.latestVerifications!("run-proj"))).statements).toBe(0);
+
+      yield* one.append("run-proj", "steering/cards.jsonl", [
+        '{"id":"c1","kind":"round","step":"build","at":"2026-10-01T00:00:40Z"}',
+        '{"id":"c2","kind":"final","step":"review","at":"2026-10-01T00:00:50Z"}',
+      ]);
+      const card = yield* one.cardLatest!("run-proj");
+      expect(card?.id).toBe("c2");
+      expect(card?.kind).toBe("final");
+      expect(card?.final_at).toBe("2026-10-01T00:00:50Z");
+      expect((yield* issued(one.cardLatest!("run-proj"))).statements).toBe(0);
+
+      yield* one.append("run-proj", "evidence/metrics.jsonl", [
+        '{"kind":"halt","at":"2026-10-01T00:01:00Z","park":"p1","subject":"s","value":0,"note":""}',
+        '{"kind":"recovery","recoveryId":"r1","at":"2026-10-01T00:01:05Z","subject":"s","value":0,"note":"","outcome":"recovered"}',
+      ]);
+      const rec = yield* one.recoveryState!("run-proj");
+      expect(rec?.last_halt_at).toBe("2026-10-01T00:01:00Z");
+      expect(rec?.last_halt_park).toBe("p1");
+      expect(rec?.recovery_count).toBe(1);
+      expect(rec?.recent_json).toContain('"recoveryId":"r1"');
+      expect((yield* issued(one.recoveryState!("run-proj"))).statements).toBe(0);
+    }).pipe(Effect.scoped),
+  ));

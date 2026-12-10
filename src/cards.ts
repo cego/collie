@@ -88,6 +88,16 @@ export const readFinalCard = Effect.fn("Cards.final")(function* (runDir: string)
 
 // WARNING: read from the final card the finish writes, which the host records without the Run's module; null where stopped.
 export const finishedOnRecord = Effect.fn("Cards.finishedOnRecord")(function* (runDir: string) {
+  const projected = yield* RunRecords.use((records) =>
+    records.cardLatest === undefined
+      ? Effect.succeed<Option.Option<string | null>>(Option.none())
+      : Effect.map(records.cardLatest(runOfDir(runDir)), (row) =>
+          Option.some(row?.final_at ?? null),
+        ),
+  );
+  if (Option.isSome(projected)) {
+    return projected.value;
+  }
   return Option.getOrUndefined(yield* readFinalCard(runDir))?.at ?? null;
 });
 

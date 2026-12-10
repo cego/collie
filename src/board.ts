@@ -45,7 +45,7 @@ import {
   ranOneTest,
   ranCommand,
   passed,
-  readProofsOf,
+  readLatestProofs,
   readVerifications,
 } from "./verify";
 import type { CheckCommand, Verification } from "./verify";
@@ -2135,7 +2135,7 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
         const settledNow =
           state === "done" || state === "failed" || state === "stopped" || state === "abandoned";
         const failure =
-          state === "failed" ? lastFailure(yield* readProofsOf([leader.evidence])) : null;
+          state === "failed" ? lastFailure(yield* readLatestProofs(leader.evidence)) : null;
         const open = openReports(yield* readDrift(leader.dir).pipe(Effect.orElseSucceed(() => [])));
         const task = leader.task === null ? null : (tasks.get(leader.task) ?? null);
         const membership = task === null ? null : membershipOf(task);

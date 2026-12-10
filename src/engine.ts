@@ -145,6 +145,7 @@ import type { CheckoutKind, InputStrategy } from "./definitions";
 import { EXCLUSIVE_STRATEGIES } from "./strategies";
 import type { RunsAsked } from "./run-list";
 import {
+  MetricSchema,
   appendMetric,
   noteRound,
   noteSlice,
@@ -7659,6 +7660,9 @@ const decodeStringsOption = Schema.decodeUnknownOption(
   Schema.fromJsonString(Schema.Record(Schema.String, Schema.String)),
 );
 const decodeReportOption = Schema.decodeOption(Schema.fromJsonString(RunReport));
+const decodeRecoveryMetrics = Schema.decodeOption(
+  Schema.fromJsonString(Schema.Array(MetricSchema)),
+);
 
 interface DecodedRunRowFields {
   readonly input: Readonly<Record<string, Schema.Json>>;
@@ -9973,12 +9977,37 @@ const makeRegistry: (
         ),
       );
     const parked = control(PARKED);
-    const metrics = yield* readMetrics(evidenceDir(dir, row.run)).pipe(
-      Effect.provideService(FileSystem.FileSystem, fs),
-      Effect.provideContext(bun),
-    );
-    const recovery = recoveriesIn(metrics);
-    const lastPark = Option.getOrUndefined(Arr.findLast(metrics, (line) => line.kind === "halt"));
+    const projectedRecovery =
+      runRecords.recoveryState === undefined
+        ? Option.none()
+        : Option.some(yield* runRecords.recoveryState(row.run));
+    const { recovery, lastPark } = Option.isSome(projectedRecovery)
+      ? {
+          recovery:
+            projectedRecovery.value === null
+              ? []
+              : Option.getOrElse(
+                  decodeRecoveryMetrics(projectedRecovery.value.recent_json),
+                  () => [],
+                ),
+          lastPark:
+            projectedRecovery.value?.last_halt_at == null
+              ? undefined
+              : {
+                  at: projectedRecovery.value.last_halt_at,
+                  park: projectedRecovery.value.last_halt_park ?? undefined,
+                },
+        }
+      : yield* Effect.map(
+          readMetrics(evidenceDir(dir, row.run)).pipe(
+            Effect.provideService(FileSystem.FileSystem, fs),
+            Effect.provideContext(bun),
+          ),
+          (metrics) => ({
+            recovery: recoveriesIn(metrics),
+            lastPark: Option.getOrUndefined(Arr.findLast(metrics, (line) => line.kind === "halt")),
+          }),
+        );
     const info =
       parked === null
         ? null

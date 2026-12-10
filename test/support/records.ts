@@ -204,6 +204,11 @@ export const hostRunRecords: (stateDir: () => string) => RunRecordsApi = (stateD
         Stream.runDrain,
       ),
     runTold: moved,
+    latestVerifications: (run) =>
+      at((records) => records.latestVerifications?.(run) ?? Effect.succeed([])),
+    stepState: (run) => at((records) => records.stepState?.(run) ?? Effect.succeed(null)),
+    cardLatest: (run) => at((records) => records.cardLatest?.(run) ?? Effect.succeed(null)),
+    recoveryState: (run) => at((records) => records.recoveryState?.(run) ?? Effect.succeed(null)),
   };
 };
 

@@ -1012,6 +1012,220 @@ export const migrations = (imports: {
     yield* sql`ALTER TABLE collie_run_lines_v2 RENAME TO collie_run_lines`;
     yield* sql`CREATE INDEX collie_run_lines_kind ON collie_run_lines (journal, kind, run, key) WHERE kind IS NOT NULL`;
   }),
+  "47_hot_journal_projections": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`
+      CREATE TABLE IF NOT EXISTS collie_run_verifications_latest (
+        run TEXT NOT NULL,
+        name TEXT NOT NULL,
+        result TEXT NOT NULL,
+        at TEXT NOT NULL,
+        step TEXT,
+        seconds REAL,
+        executable TEXT,
+        place TEXT,
+        seq INTEGER NOT NULL,
+        line TEXT NOT NULL,
+        PRIMARY KEY (run, name)
+      )
+    `;
+    yield* sql`
+      CREATE TABLE IF NOT EXISTS collie_run_step_state (
+        run TEXT PRIMARY KEY,
+        current_step TEXT,
+        current_key TEXT,
+        entered_at TEXT,
+        last_kind TEXT,
+        last_at TEXT,
+        step_count INTEGER NOT NULL
+      )
+    `;
+    yield* sql`
+      CREATE TABLE IF NOT EXISTS collie_run_card_latest (
+        run TEXT PRIMARY KEY,
+        seq INTEGER NOT NULL,
+        id TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        step TEXT,
+        readiness TEXT,
+        summary TEXT,
+        cross_run TEXT,
+        at TEXT NOT NULL,
+        final_at TEXT
+      )
+    `;
+    yield* sql`
+      CREATE TABLE IF NOT EXISTS collie_run_recovery_state (
+        run TEXT PRIMARY KEY,
+        last_halt_at TEXT,
+        last_halt_park TEXT,
+        recovery_count INTEGER NOT NULL,
+        recent_json TEXT NOT NULL
+      )
+    `;
+    yield* sql`
+      WITH ranked AS (
+        SELECT
+          l.run,
+          json_extract(l.line, '$.name') AS name,
+          coalesce(json_extract(l.line, '$.result'), '') AS result,
+          coalesce(json_extract(l.line, '$.at'), '') AS at,
+          json_extract(l.line, '$.step') AS step,
+          json_extract(l.line, '$.seconds') AS seconds,
+          json_extract(l.line, '$.executable') AS executable,
+          CASE WHEN json_extract(l.line, '$.place') IS NOT NULL THEN json(l.line -> '$.place') END AS place,
+          l.seq,
+          CASE
+            WHEN l.kind = 'fail' AND b.body IS NOT NULL AND substr(rtrim(l.line), -1) = '}'
+            THEN substr(rtrim(l.line), 1, length(rtrim(l.line)) - 1) || ',"tail":' || b.body || '}'
+            ELSE l.line
+          END AS line,
+          row_number() OVER (PARTITION BY l.run, json_extract(l.line, '$.name') ORDER BY l.seq DESC) AS nth
+        FROM collie_run_lines l
+        LEFT JOIN collie_run_blobs b
+          ON l.kind = 'fail' AND b.run = l.run AND b.journal = l.journal AND b.seq = l.seq
+        WHERE l.journal = 'evidence/steering/verifications.jsonl'
+          AND json_valid(l.line)
+          AND json_extract(l.line, '$.name') IS NOT NULL
+      )
+      INSERT OR REPLACE INTO collie_run_verifications_latest
+        (run, name, result, at, step, seconds, executable, place, seq, line)
+      SELECT run, name, result, at, step, seconds, executable, place, seq, line
+      FROM ranked WHERE nth = 1
+    `;
+    yield* sql`
+      WITH latest AS (
+        SELECT
+          run,
+          kind AS last_kind,
+          CASE WHEN json_valid(line) THEN json_extract(line, '$.at') END AS last_at,
+          row_number() OVER (PARTITION BY run ORDER BY seq DESC) AS nth
+        FROM collie_run_lines
+        WHERE journal = 'steps.jsonl'
+      ),
+      entered AS (
+        SELECT
+          run,
+          CASE WHEN json_valid(line) THEN json_extract(line, '$.step.id') END AS current_step,
+          key AS current_key,
+          CASE WHEN json_valid(line) THEN json_extract(line, '$.at') END AS entered_at,
+          row_number() OVER (PARTITION BY run ORDER BY seq DESC) AS nth
+        FROM collie_run_lines
+        WHERE journal = 'steps.jsonl' AND kind = 'enter'
+      ),
+      counts AS (
+        SELECT run, count(*) AS step_count
+        FROM collie_run_lines
+        WHERE journal = 'steps.jsonl' AND kind = 'enter'
+        GROUP BY run
+      )
+      INSERT OR REPLACE INTO collie_run_step_state
+        (run, current_step, current_key, entered_at, last_kind, last_at, step_count)
+      SELECT
+        latest.run,
+        CASE WHEN latest.last_kind = 'enter' THEN entered.current_step END,
+        CASE WHEN latest.last_kind = 'enter' THEN entered.current_key END,
+        CASE WHEN latest.last_kind = 'enter' THEN entered.entered_at END,
+        latest.last_kind,
+        latest.last_at,
+        coalesce(counts.step_count, 0)
+      FROM latest
+      LEFT JOIN entered ON entered.run = latest.run AND entered.nth = 1
+      LEFT JOIN counts ON counts.run = latest.run
+      WHERE latest.nth = 1
+    `;
+    yield* sql`
+      WITH cards AS (
+        SELECT
+          l.run,
+          l.seq,
+          COALESCE(b.body, l.line) AS raw
+        FROM collie_run_lines l
+        LEFT JOIN collie_run_blobs b ON b.run = l.run AND b.journal = l.journal AND b.seq = l.seq
+        WHERE l.journal = 'steering/cards.jsonl'
+      ),
+      valid AS (
+        SELECT
+          run,
+          seq,
+          coalesce(json_extract(raw, '$.id'), '') AS id,
+          coalesce(json_extract(raw, '$.kind'), '') AS kind,
+          json_extract(raw, '$.step') AS step,
+          json_extract(raw, '$.readiness') AS readiness,
+          json_extract(raw, '$.summary') AS summary,
+          json_extract(raw, '$.cross_run') AS cross_run,
+          coalesce(json_extract(raw, '$.at'), '') AS at,
+          row_number() OVER (PARTITION BY run ORDER BY seq DESC) AS nth
+        FROM cards
+        WHERE json_valid(raw)
+      ),
+      finals AS (
+        SELECT
+          run,
+          json_extract(raw, '$.at') AS final_at,
+          row_number() OVER (PARTITION BY run ORDER BY seq DESC) AS nth
+        FROM cards
+        WHERE json_valid(raw) AND json_extract(raw, '$.kind') = 'final'
+      )
+      INSERT OR REPLACE INTO collie_run_card_latest
+        (run, seq, id, kind, step, readiness, summary, cross_run, at, final_at)
+      SELECT
+        v.run, v.seq, v.id, v.kind, v.step, v.readiness, v.summary, v.cross_run, v.at, f.final_at
+      FROM valid v
+      LEFT JOIN finals f ON f.run = v.run AND f.nth = 1
+      WHERE v.nth = 1
+    `;
+    const metricRows = yield* sql<{
+      readonly run: string;
+      readonly seq: number;
+      readonly kind: string;
+      readonly line: string;
+    }>`
+      SELECT run, seq, kind, line FROM collie_run_lines
+      WHERE journal = 'evidence/metrics.jsonl' AND kind IN ('halt', 'recovery')
+      ORDER BY run, seq
+    `;
+    const byRun = new Map<
+      string,
+      {
+        lastHaltAt: string | null;
+        lastHaltPark: string | null;
+        recoveries: Map<string, string>;
+      }
+    >();
+    const decodeMetricMeta = Schema.decodeOption(
+      Schema.fromJsonString(
+        Schema.Struct({
+          at: Schema.optionalKey(Schema.String),
+          park: Schema.optionalKey(Schema.String),
+          recoveryId: Schema.optionalKey(Schema.String),
+        }),
+      ),
+    );
+    for (const row of metricRows) {
+      let state = byRun.get(row.run);
+      if (state === undefined) {
+        state = { lastHaltAt: null, lastHaltPark: null, recoveries: new Map() };
+        byRun.set(row.run, state);
+      }
+      const parsed = Option.getOrUndefined(decodeMetricMeta(row.line));
+      if (row.kind === "halt") {
+        state.lastHaltAt = parsed?.at ?? null;
+        state.lastHaltPark = parsed?.park ?? null;
+      } else if (row.kind === "recovery") {
+        state.recoveries.set(parsed?.recoveryId ?? `seq:${row.seq}`, row.line);
+      }
+    }
+    for (const [run, state] of byRun) {
+      const recentJson = `[${Arr.join([...state.recoveries.values()], ",")}]`;
+      // oxlint-disable-next-line collie/no-n-plus-one-query -- One-time backfill inside migration 47 transaction.
+      yield* sql`
+        INSERT OR REPLACE INTO collie_run_recovery_state
+          (run, last_halt_at, last_halt_park, recovery_count, recent_json)
+        VALUES (${run}, ${state.lastHaltAt}, ${state.lastHaltPark}, ${state.recoveries.size}, ${recentJson})
+      `;
+    }
+  }),
 });
 
 export const migrate = (stateDir: string | undefined) =>
@@ -1738,6 +1952,16 @@ function makeStore(stateDir: string | undefined) {
                 yield* sql`DELETE FROM collie_narratives WHERE run = ${run}`.pipe(Effect.orDie);
                 yield* sql`DELETE FROM collie_narrative_work WHERE run = ${run}`.pipe(Effect.orDie);
                 yield* sql`DELETE FROM collie_watches WHERE run = ${run}`.pipe(Effect.orDie);
+                yield* sql`DELETE FROM collie_run_verifications_latest WHERE run = ${run}`.pipe(
+                  Effect.orDie,
+                );
+                yield* sql`DELETE FROM collie_run_step_state WHERE run = ${run}`.pipe(Effect.orDie);
+                yield* sql`DELETE FROM collie_run_card_latest WHERE run = ${run}`.pipe(
+                  Effect.orDie,
+                );
+                yield* sql`DELETE FROM collie_run_recovery_state WHERE run = ${run}`.pipe(
+                  Effect.orDie,
+                );
                 yield* sql`DELETE FROM collie_run_blobs WHERE run = ${run}`.pipe(Effect.orDie);
                 yield* sql`DELETE FROM collie_run_lines WHERE run = ${run}`.pipe(Effect.orDie);
                 yield* sql`DELETE FROM collie_run_facts WHERE run = ${run}`.pipe(Effect.orDie);
