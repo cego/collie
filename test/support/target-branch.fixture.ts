@@ -18,7 +18,7 @@ export const git = (cwd: string, ...args: ReadonlyArray<string>) =>
 export const commit = (cwd: string, title: string) =>
   git(cwd, "-c", "user.name=Tester", "-c", "user.email=t@example.com", "commit", "-qm", title);
 
-export const repo = (rig: Rig, narrow = false) =>
+export const repo = (rig: Rig, narrow = false, checks = narrow) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
     const cwd = rig.projectDir;
@@ -32,7 +32,7 @@ export const repo = (rig: Rig, narrow = false) =>
     yield* commit(cwd, "Start repository");
     yield* git(cwd, "switch", "-qc", SHARED);
     yield* fs.writeFileString(`${cwd}/shared.txt`, "shared\n");
-    if (narrow) {
+    if (checks) {
       yield* fs.makeDirectory(`${cwd}/.collie`);
       yield* fs.writeFileString(
         `${cwd}/.collie/verify.json`,

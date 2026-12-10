@@ -389,13 +389,20 @@ export const defaultStart = Effect.fn("worktree.defaultStart")(function* (
   onto: string | null = null,
 ) {
   const head = onto ?? (yield* defaultBase(run, cwd)) ?? "master";
+  const tracked = (yield* run("git", ["rev-parse", "--verify", `origin/${head}`], cwd)).code === 0;
   if (onto !== null) {
     const fetched = fetchedBranchRef(onto);
-    if ((yield* run("git", ["rev-parse", "--verify", fetched], cwd)).code === 0) {
+    const newer =
+      (yield* run("git", ["rev-parse", "--verify", fetched], cwd)).code === 0 &&
+      !(
+        tracked &&
+        (yield* run("git", ["merge-base", "--is-ancestor", fetched, `origin/${head}`], cwd))
+          .code === 0
+      );
+    if (newer) {
       return fetched;
     }
   }
-  const tracked = (yield* run("git", ["rev-parse", "--verify", `origin/${head}`], cwd)).code === 0;
   return tracked ? `origin/${head}` : head;
 });
 

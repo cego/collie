@@ -11,6 +11,15 @@ export default defineWorkflow({
   output: Schema.String,
   run: ({ input }) =>
     Effect.gen(function* () {
+      if (input.note === "override") {
+        const children = yield* Children;
+        const child = yield* children.start({
+          invocation: "child",
+          workflow: "targets",
+          input: { note: "child", onto: "feature/x" },
+        });
+        return String(yield* children.result(child));
+      }
       if (input.note === "chain" || input.note === "replay") {
         const children = yield* Children;
         const invocation = {

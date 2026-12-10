@@ -95,7 +95,8 @@ test.each([
           yield* rig.startCore();
           yield* installFakeSkills(rig.root);
           const narrow = mode === "renamed plan chain";
-          yield* repo(rig, narrow);
+          const sharedChecks = narrow || mode === "forge plan chain";
+          yield* repo(rig, narrow, sharedChecks);
           const forgeTarget = mode === "forge recovery" || mode === "forge plan chain";
           const forge = yield* host.gitlab({
             installed: true,
@@ -244,7 +245,7 @@ test.each([
               const build = yield* prompt(dir, runId, recovering ? "recovery" : "01-first.md");
               const view = (yield* registry.view(runId))!;
               expect(yield* git(view.cwd, "rev-parse", "HEAD")).toBe(base);
-              if (narrow) {
+              if (sharedChecks) {
                 expect(Arr.map(yield* (yield* Host).approved(runId), (one) => one.name)).toEqual([
                   "unit",
                   "shared",

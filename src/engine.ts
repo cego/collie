@@ -9304,6 +9304,33 @@ const makeRegistry: (
     return fetched.ref;
   });
 
+  // WARNING: a child merging into another branch than its parent was admitted for is held to that branch's checks.
+  const targetChecks = Effect.fn("Engine.targetChecks")(function* (
+    ask: Parameters<typeof startRefOf>[0] & {
+      readonly parent: string;
+      readonly inherited: ReadonlyArray<VerifySpec>;
+    },
+  ) {
+    const field = fieldWith(ask.generation.hints, "target-branch");
+    const onto = field === undefined ? undefined : ask.input[field];
+    if (!isText(onto) || Str.trim(onto) === "") {
+      return ask.inherited;
+    }
+    const admittedFor =
+      (yield* runRecords.control(TARGET_BRANCH, ask.parent)) ??
+      (yield* defaultBase(runShell, ask.project));
+    if (Str.trim(onto) === admittedFor) {
+      return ask.inherited;
+    }
+    const read = yield* approvedAt(ask.project, userDir, yield* startRefOf(ask)).pipe(
+      Effect.provideContext(bun),
+    );
+    return [
+      ...read,
+      ...Arr.filter(ask.inherited, (one) => !Arr.some(read, (named) => named.name === one.name)),
+    ];
+  });
+
   // WARNING: a checkout that cannot be cut is refused now, before anything exists to clean up.
   const placeRun = Effect.fn("Engine.placeRun")(function* (ask: {
     readonly generation: Generation;
@@ -9784,7 +9811,21 @@ const makeRegistry: (
       parent: ask.runId,
     }).pipe(Effect.mapError((failure) => refused(failure.reason)));
     // WARNING: a child's checks are frozen from its parent, grants included, never read when it asks.
-    const parentChecks = request.kind === "existing" ? [] : yield* approvedOf(dir, parent.run);
+    const inheritedChecks = request.kind === "existing" ? [] : yield* approvedOf(dir, parent.run);
+    const parentChecks =
+      request.kind !== "existing" && previous === null
+        ? yield* targetChecks({
+            generation,
+            runId,
+            from,
+            project: parent.project,
+            parent: parent.run,
+            input: settled.input,
+            provenance: settled.provenance,
+            options: asked,
+            inherited: inheritedChecks,
+          }).pipe(Effect.mapError((failure) => refused(failure.message)))
+        : inheritedChecks;
     yield* freezeApproved({
       dir,
       runId: claimed.row.run,

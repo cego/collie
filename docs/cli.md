@@ -607,12 +607,16 @@ a Project onto another branch is a Task of its own. A recovery or child start th
 no target inherits the preceding Run's target, including one read from its merge request
 after its checkout has been removed. A replayed child invocation keeps the target it was
 admitted with. A plan with a named target reads its approved checks from that branch on
-origin and passes them to its chained build.
+origin and passes them to its chained build. A child whose target differs from the one its
+parent was admitted for, such as a build whose plan learned its target from a merge
+request, reads that branch's checks instead, keeping any of its parent's it does not name.
 
 Admission requires an exact branch name that origin lists, even in a checkout that tracks
 only the default branch. If the branch is missing or origin cannot be read, the refusal
 names the branch. Admission is refused if the forge cannot supply an inherited target.
-A Run without `onto` uses the target of its merge request when it has one. Integration
+A Run without `onto` uses the target of its merge request when it has one. A target reads
+whichever is newer of Collie's own fetch and `origin/<branch>`, so a plain `git fetch`
+counts. Integration
 waits as `remote-unavailable` while the forge cannot supply that target.
 
 `task list` gives the Task id, label and its Runs. Historical `workspace` fields remain

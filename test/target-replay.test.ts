@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import * as Arr from "effect/Array";
 import { Effect } from "effect";
 import { Registry } from "../src/engine";
+import { Host } from "../src/sdk";
 import { fastForward, runEffect } from "./support/effect";
 import { FORGE_HOST, PROJECT } from "./support/forge";
 import { Rig } from "./support/recorder";
@@ -80,3 +81,47 @@ test.each(["retargeted", "unreadable"] as const)(
       ),
     ),
 );
+
+test("a child that names another target is held to that branch's checks, not its parent's", () =>
+  runEffect(
+    fastForward(
+      Effect.gen(function* () {
+        const rig = yield* Rig.scoped();
+        const host = watching(rig);
+        yield* rig.startCore();
+        yield* repo(rig, false, true);
+        const forge = yield* host.gitlab({
+          installed: true,
+          loggedIn: [FORGE_HOST.gitlab],
+          login: "tester",
+          mrs: [],
+        });
+        yield* host.session(
+          forge,
+          Effect.gen(function* () {
+            const registry = yield* Registry;
+            yield* registry.load(`${ROOT}test/fixtures/workflows/targets.workflow.ts`);
+            const { runId } = yield* (yield* host.door).start({
+              id: "targets",
+              project: rig.projectDir,
+              request: "start",
+              input: { note: "override" },
+            });
+            const finished = yield* until(
+              () => registry.status(runId),
+              (one) => one.status === "complete" || one.status === "failed",
+              120,
+            );
+            expect(finished).toEqual({ status: "complete", value: "targets:child" });
+            const host_ = yield* Host;
+            expect(Arr.map(yield* host_.approved(runId), (one) => one.name)).toEqual(["unit"]);
+            expect(Arr.map(yield* host_.approved(`${runId}.child`), (one) => one.name)).toEqual([
+              "unit",
+              "shared",
+            ]);
+          }),
+        );
+      }),
+      100,
+    ),
+  ));
