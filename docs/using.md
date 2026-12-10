@@ -2841,7 +2841,8 @@ reached again for it; **Put back**, or closing
 that window, returns it beside the board. **Hide the chat** folds the panel away, and the
 chat button in the board's header brings it back. Whether the panel is open is kept in
 Desktop's `settings.json` as `chatOpen`, so the next start shows it as you left it; a new
-install starts with it closed. While it is closed, the chat button carries how many of the
+install starts with it closed. Each Project and the Flock keep their own open or closed
+panel while Desktop runs; one you have not visited yet follows `chatOpen`. While it is closed, the chat button carries how many of the
 page's Tasks wait on you, and nothing when none do.
 
 One line above the message box says **Free to type**, or what the chat is doing, then

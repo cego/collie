@@ -477,6 +477,26 @@ fn the_chat_dock_starts_closed_unless_settings_say_it_was_left_open() {
 }
 
 #[test]
+fn a_scope_never_visited_opens_its_dock_as_settings_left_it() {
+    let harness = Harness::<App>::new();
+    for saved in [None, Some(false), Some(true)] {
+        let mut app = App::default();
+        app.core = Some(harness.core.clone());
+        let mut settings = app.chat.settings();
+        settings.chat_open = saved;
+        app.chat.settings = Some(settings);
+        app.keep_chat_width();
+        let mut runtime = runtime(app);
+        let mut open = None;
+        runtime.update(|app, tx| {
+            app.open_scope(Some(payments()), tx);
+            open = Some(app.nav.chat.is_open());
+        });
+        assert_eq!(open, Some(saved == Some(true)), "saved {saved:?}");
+    }
+}
+
+#[test]
 fn opening_and_closing_the_dock_is_saved_for_the_next_start() {
     let harness = Harness::<App>::new();
     let mut app = App::default();
@@ -517,7 +537,6 @@ fn the_closed_chat_toggle_carries_what_waits_on_you_in_the_pages_scope() {
             }),
             tx,
         );
-        app.toggle_chat();
     });
     runtime.settle_all();
     runtime.frame(0.0);

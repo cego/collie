@@ -104,14 +104,6 @@ pub struct ScopeView {
     pub following: bool,
     pub chat_open: bool,
 }
-impl Default for ScopeView {
-    fn default() -> Self {
-        ScopeView {
-            following: false,
-            chat_open: true,
-        }
-    }
-}
 pub struct Nav {
     pub page: Page,
     /// The Project the board and its chat are scoped to; none is the whole Flock.
@@ -168,7 +160,15 @@ impl App {
             .views
             .get(&self.view_key())
             .copied()
-            .unwrap_or_default()
+            .unwrap_or(ScopeView {
+                following: false,
+                chat_open: self
+                    .chat
+                    .settings
+                    .as_ref()
+                    .and_then(|s| s.chat_open)
+                    .unwrap_or(false),
+            })
     }
     pub fn following(&self) -> bool {
         self.view_of().following
