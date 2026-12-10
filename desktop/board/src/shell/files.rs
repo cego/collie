@@ -71,37 +71,53 @@ impl App {
     /// The pane the record shows that takes the keys: on its Terminal tab, the focused side
     /// of a split, else a Flow Step's in its Terminal part.
     pub(crate) fn shown_pane(&mut self) -> Option<&mut Held> {
-        let shown = self.pane_shown();
+        let side = self.shown_side()?;
+        self.pane_mut(side)
+    }
+
+    fn shown_side(&self) -> Option<Side> {
         let side = if self.record_tab() == "terminal" {
             self.focused_side()
         } else {
             Side::Step
         };
-        self.pane_mut(side).filter(|_| shown)
+        (self.pane_shown() && self.pane(side).is_some()).then_some(side)
     }
 
     /// A paste while the pane is shown: files are given to it, text is typed as it always was,
     /// and an empty paste gives the files the system clipboard holds.
     pub fn paste_into_pane(&mut self, pasted: &ClipboardContent) {
-        let Some(tab) = self.shown_pane() else {
-            return;
-        };
+        if let Some(side) = self.shown_side() {
+            self.paste_into(side, pasted);
+        }
+    }
+
+    /// A paste into the pane drawn on `side`, as `paste_into_pane` takes one.
+    pub fn paste_into(&mut self, side: Side, pasted: &ClipboardContent) {
         match files_in(pasted) {
-            Some(given) => self.give_pane(given),
-            None if pasted.text().is_empty() => self.give_pane(Given::Clipboard),
-            None => tab.paste(pasted.text()),
+            Some(given) => self.give(side, given),
+            None if pasted.text().is_empty() => self.give(side, Given::Clipboard),
+            None => {
+                if let Some(held) = self.pane_mut(side) {
+                    held.paste(pasted.text());
+                }
+            }
         }
     }
 
     /// Ctrl+V's clipboard, read: its files are given to the pane, else the key is typed.
     pub fn ctrl_v_into_pane(&mut self, key: &KeyEvent, held: &ClipboardContent) {
-        if self.shown_pane().is_none() {
-            return;
+        if let Some(side) = self.shown_side() {
+            self.ctrl_v_into(side, key, held);
         }
+    }
+
+    /// Ctrl+V's clipboard, read, for the pane drawn on `side`.
+    pub fn ctrl_v_into(&mut self, side: Side, key: &KeyEvent, held: &ClipboardContent) {
         match files_in(held) {
-            Some(given) => self.give_pane(given),
+            Some(given) => self.give(side, given),
             None => {
-                if let Some(tab) = self.shown_pane() {
+                if let Some(tab) = self.pane_mut(side) {
                     tab.key(key);
                 }
             }
@@ -111,27 +127,42 @@ impl App {
     /// Files dropped on the pane drawn on `side`, which then takes the keys.
     pub fn drop_on(&mut self, side: Side, paths: Vec<PathBuf>) {
         self.focus_side(side);
-        self.drop_on_pane(paths);
+        match side {
+            Side::Popped(_) if !paths.is_empty() => self.give(side, Given::Paths(paths)),
+            Side::Popped(_) => {}
+            _ => self.drop_on_pane(paths),
+        }
     }
 
     /// Files dropped on the window while the pane is shown.
     pub fn drop_on_pane(&mut self, paths: Vec<PathBuf>) {
-        if self.shown_pane().is_some() && !paths.is_empty() {
-            self.give_pane(Given::Paths(paths));
+        if let Some(side) = self.shown_side().filter(|_| !paths.is_empty()) {
+            self.give(side, Given::Paths(paths));
         }
     }
 
-    fn give_pane(&mut self, given: Given) {
-        let Some(opened) = self.shown_pane().map(|held| held.id) else {
+    /// Gives files to the pane drawn on `side`, placed on its own Machine.
+    fn give(&mut self, side: Side, given: Given) {
+        let Some(opened) = self.pane(side).map(|held| held.id) else {
             return;
         };
-        let (Some(record), Some(core)) = (&self.record.open, self.core.clone()) else {
+        let at = match side {
+            Side::Popped(n) => self.pop_outs[n]
+                .as_ref()
+                .map(|out| (out.installation.clone(), out.machine.clone())),
+            _ => self
+                .record
+                .open
+                .as_ref()
+                .map(|record| (record.installation.clone(), record.machine.clone())),
+        };
+        let (Some((installation, machine)), Some(core)) = (at, self.core.clone()) else {
             return;
         };
         let to = For {
             opened,
-            installation: record.installation.clone(),
-            machine: record.machine.clone(),
+            installation,
+            machine,
         };
         self.pane_said(&to, Some(format!("Placing files on {}…", to.machine)));
         match given {
@@ -229,7 +260,12 @@ impl App {
     /// The placed files' paths, typed into the pane they were given to if it is still shown.
     fn type_paths(&mut self, to: &For, paths: &[String]) {
         let words: Vec<String> = paths.iter().map(|p| shell_quoted(p)).collect();
-        let shown = self.pane_shown();
+        let shown = self.pane_shown()
+            || self
+                .popped
+                .iter()
+                .flatten()
+                .any(|held| held.id == to.opened);
         match self.held_mut(to.opened).filter(|_| shown) {
             Some(held) => {
                 held.tab.paste(&words.join(" "));

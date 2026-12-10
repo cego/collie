@@ -8,7 +8,7 @@ use support::clock::FrameAt;
 
 use collie_desktop_board::calls::testing::Harness;
 use collie_desktop_board::calls::{CallError, Post};
-use collie_desktop_board::shell::panes;
+use collie_desktop_board::shell::panes::{self, Window};
 use collie_desktop_board::{App, view};
 use collie_desktop_protocol::generated::TerminalPayload;
 use collie_desktop_terminal::view::{Link, Tab};
@@ -358,5 +358,34 @@ fn the_steps_pane_takes_files_and_keeps_its_size_while_it_says_what_became_of_th
         runtime.state.step.as_ref().unwrap().size(),
         size,
         "while it says why"
+    );
+}
+
+#[test]
+fn a_steps_terminal_popped_out_says_where_it_is_and_brings_its_window_forward() {
+    let harness = Harness::new();
+    let (mut runtime, asked) = on_flow(&harness);
+    let windows: Arc<Mutex<Vec<(usize, Window)>>> = Arc::default();
+    let into = windows.clone();
+    runtime.state.pop_window = Some(Box::new(move |n, window, _: &str| {
+        into.lock().unwrap().push((n, window))
+    }));
+    let mut at = 2.0;
+    tap(&mut runtime, "tab-terminal", &mut at);
+    tap(&mut runtime, "pane-shown/pane-pop-out", &mut at);
+    assert_eq!(*windows.lock().unwrap(), [(0, Window::Open)]);
+    let attached = agents_asked(&asked);
+    tap(&mut runtime, "tab-flow", &mut at);
+    settle(&harness, &mut runtime);
+    assert!(
+        path_of(&runtime, "step-terminal/pane-elsewhere").is_some(),
+        "the Step's part does not say its terminal is in a window"
+    );
+    tap(&mut runtime, "step-terminal/pane-show-window", &mut at);
+    assert_eq!(windows.lock().unwrap().last(), Some(&(0, Window::Focus)));
+    assert_eq!(
+        agents_asked(&asked),
+        attached,
+        "the builder was attached again"
     );
 }

@@ -10,9 +10,10 @@ use collie_desktop_board::shell::panes::{self, Side, Window};
 use collie_desktop_board::{App, view};
 use collie_desktop_protocol::client::Client;
 use collie_desktop_terminal::view::Link;
-use rune::{Env, Runtime};
+use rune::{ClipboardContent, Env, Runtime};
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use support::clock::FrameAt;
@@ -216,13 +217,18 @@ fn live(app: &App, side: Side) -> bool {
 /// The Task's record open on Terminal, its pane live and drawn, over a core that keeps what
 /// each pane is asked, sent and given back.
 fn two_panes(harness: &Harness<App>) -> (Runtime<App>, Queued, Panes) {
+    panes_of(harness, two_agents())
+}
+
+/// The record of `snapshot`'s Task open on Terminal, its pane live and drawn.
+fn panes_of(harness: &Harness<App>, snapshot: Value) -> (Runtime<App>, Queued, Panes) {
     let (client, _, _, log) = pane_core_logged();
     let queued: Queued = Arc::default();
     let into = queued.clone();
     let post: Post<App> = Arc::new(move |change| into.lock().unwrap().push(change));
     let mut app = App::default();
     app.core = Some(harness.core.clone());
-    app.apply(serde_json::from_value(two_agents()).unwrap());
+    app.apply(serde_json::from_value(snapshot).unwrap());
     app.go_to = Some(panes::opener(client, post));
     app.go_to_pane("i-vm".into(), RUN.into(), "vm-mk".into());
     let mut runtime = Runtime::new(
@@ -563,5 +569,183 @@ fn choosing_the_tab_of_a_popped_out_pane_focuses_its_window_and_attaches_nothing
     assert_eq!(
         runtime.state.pane(Side::Shown).unwrap().agent.as_deref(),
         Some(BUILDER)
+    );
+}
+
+/// Lets the pane core's answers and the fake core's settle for a while.
+fn settle_all(harness: &Harness<App>, runtime: &mut Runtime<App>, queued: &Queued) {
+    for _ in 0..20 {
+        harness.settle(&mut runtime.state);
+        let changes = std::mem::take(&mut *queued.lock().unwrap());
+        changes
+            .into_iter()
+            .for_each(|change| change(&mut runtime.state));
+        runtime.invalidate();
+        runtime.frame(5.0);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn reopening_the_record_of_a_popped_out_idle_agent_attaches_it_nowhere_else() {
+    let harness = Harness::new();
+    let mut only = two_agents();
+    only["message"]["tasks"][0]["agents"] = json!([
+        {"name": PLANNER, "role": "planner", "status": "idle", "now": null, "run": RUN}]);
+    let (mut runtime, queued, log) = panes_of(&harness, only);
+    let asked = windows(&mut runtime.state);
+    let mut at = 2.0;
+    tap(&mut runtime, "pane-shown/pane-pop-out", &mut at);
+    assert_eq!(*asked.lock().unwrap(), [(0, Window::Open)]);
+    let attached = log.lock().unwrap().asked.clone();
+    runtime.state.back();
+    runtime.invalidate();
+    runtime.frame(3.0);
+    runtime
+        .state
+        .go_to_pane("i-vm".into(), RUN.into(), "vm-mk".into());
+    settle_all(&harness, &mut runtime, &queued);
+    assert_eq!(
+        log.lock().unwrap().asked,
+        attached,
+        "the popped-out agent was attached a second time"
+    );
+    assert!(runtime.state.pane(Side::Shown).is_none());
+    assert!(path_of(&runtime, "pane-elsewhere/pane-show-window").is_some());
+}
+
+#[test]
+fn with_every_agent_popped_out_each_tab_stays_and_focuses_its_own_window() {
+    let harness = Harness::new();
+    let (mut runtime, queued, log, asked, _, _) = popped_planner(&harness);
+    drawn_until(&mut runtime, &queued, |app| live(app, Side::Shown));
+    let mut at = 20.0;
+    tap(&mut runtime, "pane-shown/pane-pop-out", &mut at);
+    assert_eq!(
+        *asked.lock().unwrap(),
+        [(0, Window::Open), (1, Window::Open)]
+    );
+    let attached = log.lock().unwrap().asked.len();
+    tap(&mut runtime, &format!("agent-{PLANNER}"), &mut at);
+    tap(&mut runtime, &format!("agent-{BUILDER}"), &mut at);
+    assert_eq!(
+        asked.lock().unwrap()[2..],
+        [(0, Window::Focus), (1, Window::Focus)]
+    );
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(log.lock().unwrap().asked.len(), attached);
+}
+
+fn staged(id: &str, name: &str) -> Value {
+    json!({"id": id, "name": name, "size": 4.0, "mediaType": "image/png",
+        "path": format!("/home/mk/.local/state/collie-desktop/attachments/{id}")})
+}
+
+/// The fake core stages `name` and places it on vm-mk's uploads.
+fn will_place(harness: &Harness<App>, name: &str) {
+    harness.fake.will_answer(
+        "stagePaths",
+        Ok(json!([staged(&format!("aa/{name}"), name)])),
+    );
+    harness.fake.will_answer(
+        "placeFiles",
+        Ok(json!([format!("/srv/collie/uploads/aa/{name}")])),
+    );
+}
+
+#[test]
+fn files_dropped_or_pasted_on_a_pop_out_are_placed_on_its_machine_and_typed_into_its_pane() {
+    let harness = Harness::new();
+    let (mut runtime, queued, log, _, mut window, planner) = popped_planner(&harness);
+    runtime.state.back();
+    will_place(&harness, "shot.png");
+    window.turn(&mut runtime, 10.0, |pop| {
+        pop.drop_files(
+            vec![PathBuf::from("/home/mk/shot.png")],
+            Some((450.0, 300.0)),
+        );
+    });
+    settle_all(&harness, &mut runtime, &queued);
+    will_place(&harness, "notes.txt");
+    window.turn(&mut runtime, 20.0, |pop| {
+        pop.paste_content(
+            ClipboardContent::new("").with_files(vec![PathBuf::from("/home/mk/notes.txt")]),
+        );
+    });
+    settle_all(&harness, &mut runtime, &queued);
+    assert_eq!(
+        harness.fake.asked_of("placeFiles"),
+        [
+            json!({"installation": "i-vm", "ids": ["aa/shot.png"]}),
+            json!({"installation": "i-vm", "ids": ["aa/notes.txt"]})
+        ]
+    );
+    let typed = typed_settled(&mut runtime, &log);
+    for name in ["shot.png", "notes.txt"] {
+        assert!(
+            typed.iter().any(|(pane, text)| *pane == planner
+                && text.contains(&format!("/srv/collie/uploads/aa/{name}"))),
+            "{name} was not typed into the pop-out's pane: {typed:?}"
+        );
+    }
+}
+
+/// The record of `run`, whose agents were launched as `agents` say.
+fn launched(run: &str, agents: Value) -> Value {
+    json!({"detail": {
+        "id": run, "dir": "/runs/r1", "title": "Front door", "status": "running",
+        "revision": {"epoch": "e1", "seq": 7.0},
+        "inputs": [], "steps": [], "handoffs": [], "outputs": [],
+        "review": {"_tag": "None", "reason": "no review"},
+        "attention": {"category": "none", "reason": "", "explanation": "", "actions": []},
+        "outcome": {"gaps": [], "metrics": {"verifications": {"pass": 0, "fail": 0, "unstable": 0, "byCollie": 0},
+            "slices": {"done": 0, "total": 0}, "rework": 0, "halts": [], "obstacles": []}},
+        "finishedAt": 0, "findings": [], "verifications": [], "steering": [], "evidence": [],
+        "tail": {"_tag": "Text", "text": "", "truncated": false}, "logStart": 1,
+        "agents": agents,
+    }, "asOf": null, "bytes": 100})
+}
+
+#[test]
+fn a_pop_outs_harness_and_model_arrive_after_its_record_has_closed() {
+    let harness = Harness::new();
+    let (mut runtime, queued, _, _, mut window, _) = popped_planner(&harness);
+    assert!(path_of(&window.0, "pane-popped-0/pane-harness").is_none());
+    runtime.state.back();
+    harness.fake.push(
+        "runDetail",
+        Ok(launched(
+            RUN,
+            json!([{"operation": "plan", "agent": PLANNER, "harness": "codex", "model": null}]),
+        )),
+    );
+    settle_all(&harness, &mut runtime, &queued);
+    window.turn(&mut runtime, 30.0, |_| {});
+    assert_eq!(
+        window.label("pane-popped-0/pane-harness"),
+        "Harness and model: codex · default"
+    );
+}
+
+#[test]
+fn a_fifth_pane_pops_out_into_a_window_of_its_own() {
+    let harness = Harness::new();
+    let mut five = two_agents();
+    five["message"]["tasks"][0]["agents"] = (1..=5)
+        .map(|n| {
+            json!({"name": format!("run-1-imp-r{n}"), "role": "implementer",
+            "status": "idle", "now": null, "run": RUN})
+        })
+        .collect();
+    let (mut runtime, queued, _) = panes_of(&harness, five);
+    let asked = windows(&mut runtime.state);
+    let mut at = 2.0;
+    for _ in 0..5 {
+        drawn_until(&mut runtime, &queued, |app| live(app, Side::Shown));
+        tap(&mut runtime, "pane-shown/pane-pop-out", &mut at);
+    }
+    assert_eq!(
+        *asked.lock().unwrap(),
+        (0..5).map(|n| (n, Window::Open)).collect::<Vec<_>>()
     );
 }

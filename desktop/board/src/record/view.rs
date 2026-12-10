@@ -3401,12 +3401,8 @@ fn popped_tab<const N: usize>(app: &mut App) -> Option<&mut Pane> {
     app.popped[N].as_mut().map(|held| &mut held.tab)
 }
 
-const POPPED_TABS: [fn(&mut App) -> Option<&mut Pane>; POP_OUTS] = [
-    popped_tab::<0>,
-    popped_tab::<1>,
-    popped_tab::<2>,
-    popped_tab::<3>,
-];
+const POPPED_TABS: [fn(&mut App) -> Option<&mut Pane>; POP_OUTS] =
+    crate::shell::panes::each_pop_out!(popped_tab);
 
 /// The pane's grid, and what is said over it while there is nothing to draw.
 fn pane_grid(held: Option<&Held>, side: Side, link: &Link, k: &Kit) -> Vec<El> {
@@ -3685,17 +3681,12 @@ fn pane_frame(app: &App, side: Side, framed: Framed, lead: El, k: &Kit, layer: &
                 app.focus_side(side);
             }
         });
-    // WARNING: files given to a pane go through the record's own pane, so a pop-out takes none.
-    let frame = if framed.pops {
-        frame.on_drop_files(
+    frame
+        .on_drop_files(
             move |app: &mut App, files: &[std::path::PathBuf], _: &mut Tx| {
                 app.drop_on(side, files.to_vec())
             },
         )
-    } else {
-        frame
-    };
-    frame
         .child(head)
         .children(place)
         .children(pane_ended(&link, &framed.machine, held, side, k).map(|ended| ended.px(10.0)))
@@ -3790,7 +3781,7 @@ fn terminal_tab(app: &App, record: &Record, k: &Kit, layer: &mut Vec<El>) -> El 
         ),
     };
     let shown_frame = match app.popped_agent(record, Side::Shown) {
-        Some(n) => elsewhere(n, k),
+        Some(n) => elsewhere(n, Some(shown_lead), k),
         None => pane_frame(
             app,
             Side::Shown,
@@ -3844,6 +3835,18 @@ fn step_terminal(app: &App, record: &Record, k: &Kit) -> El {
         .map(|t| t.agents.as_slice())
         .unwrap_or_default();
     let held = app.step.as_ref();
+    let popped = app
+        .step_pane()
+        .filter(|_| held.is_none())
+        .and_then(|agent| app.popped_at(&record.installation, &agent));
+    if let Some(n) = popped {
+        return col()
+            .key("step-terminal")
+            .grow(1.0)
+            .min_h(0.0)
+            .w_full()
+            .child(elsewhere(n, None, k));
+    }
     let shown = held.and_then(|held| held.agent.as_deref());
     let one = agent_tabs(agents, None)
         .into_iter()
@@ -4217,18 +4220,25 @@ fn mr_panel(mr: &collie_desktop_protocol::generated::Details, k: &Kit) -> El {
         .child(col().gap(4.0).children(rows))
 }
 
-/// Where the record's pane is while it is drawn in the `n`th pop-out window.
-fn elsewhere(n: usize, k: &Kit) -> El {
-    col()
-        .key("pane-elsewhere")
+/// Where a pane is while it is drawn in the `n`th pop-out window, under `lead` where it has one.
+fn elsewhere(n: usize, lead: Option<El>, k: &Kit) -> El {
+    let head = lead.map(|lead| {
+        row()
+            .key("pane-head")
+            .center_y()
+            .w_full()
+            .h(36.0)
+            .pl(6.0)
+            .fill(k.c.layer_01)
+            .child(lead)
+    });
+    let said = col()
         .role("status")
         .grow(1.0)
         .min_h(0.0)
         .w_full()
         .center()
         .gap(8.0)
-        .radius(k.radius.md)
-        .border(1.0, k.c.border_weak)
         .child(rune::icon(&icons::POP_OUT, 20.0).color(k.c.icon_faint))
         .child(
             text("This terminal is in its own window")
@@ -4241,7 +4251,17 @@ fn elsewhere(n: usize, k: &Kit) -> El {
                 .on_press(move |app: &mut App| app.show_pop_out(n))
                 .build(k)
                 .key("pane-show-window"),
-        )
+        );
+    col()
+        .key("pane-elsewhere")
+        .grow(1.0)
+        .min_h(0.0)
+        .w_full()
+        .radius(k.radius.md)
+        .border(1.0, k.c.border_weak)
+        .clip_rounded(k.radius.md)
+        .children(head)
+        .child(said)
 }
 
 /// The `N`th pop-out window: its pane in the same frame as on the record.
@@ -4262,7 +4282,7 @@ pub fn popped<const N: usize>(app: &App, cx: &mut rune::Cx<App>) -> El {
         }
         _ => rune::el().grow(1.0),
     };
-    rune_kit::root(
+    let root = rune_kit::root(
         col()
             .key("pop-out")
             .w_full()
@@ -4272,5 +4292,10 @@ pub fn popped<const N: usize>(app: &App, cx: &mut rune::Cx<App>) -> El {
             .fill(k.c.bg_base)
             .child(body),
         layer,
+    );
+    root.on_paste_content(
+        |app: &mut App, pasted: &rune::ClipboardContent, _: &mut Tx| {
+            app.paste_into(Side::Popped(N), pasted)
+        },
     )
 }

@@ -22,7 +22,18 @@ pub enum Side {
 
 /// How many panes are popped out at once: a shared window's view is a plain fn, so each slot
 /// has a view of its own.
-pub const POP_OUTS: usize = 4;
+pub const POP_OUTS: usize = 16;
+
+/// `$f` instantiated for each pop-out slot, in slot order.
+macro_rules! each_pop_out {
+    ($f:ident) => {
+        [
+            $f::<0>, $f::<1>, $f::<2>, $f::<3>, $f::<4>, $f::<5>, $f::<6>, $f::<7>, $f::<8>,
+            $f::<9>, $f::<10>, $f::<11>, $f::<12>, $f::<13>, $f::<14>, $f::<15>,
+        ]
+    };
+}
+pub(crate) use each_pop_out;
 
 /// What a popped-out pane's frame names, kept from the record it left, which may close.
 pub struct Out {
@@ -45,12 +56,10 @@ pub enum Window {
 pub type PopWindow = Box<dyn Fn(usize, Window, &str)>;
 
 /// Each pop-out window's view, by slot.
-pub const VIEWS: [fn(&App, &mut rune::Cx<App>) -> rune::El; POP_OUTS] = [
-    crate::record::view::popped::<0>,
-    crate::record::view::popped::<1>,
-    crate::record::view::popped::<2>,
-    crate::record::view::popped::<3>,
-];
+pub const VIEWS: [fn(&App, &mut rune::Cx<App>) -> rune::El; POP_OUTS] = {
+    use crate::record::view::popped;
+    each_pop_out!(popped)
+};
 
 /// A pane attached on the core: its terminal, the `opened` count that is its pane id, the
 /// agent it shows (the one asked for, then the one the core focused) and its Run, and what
@@ -179,6 +188,13 @@ fn popped_key<const N: usize>(app: &mut App, key: &rune::KeyEvent, tx: &mut rune
     let Some(held) = app.popped[N].as_mut().filter(|_| key.key != rune::Key::Tab) else {
         return false;
     };
+    if crate::shell::files::is_ctrl_v(key) {
+        let key = key.clone();
+        tx.read_clipboard(move |app: &mut App, held, _| {
+            app.ctrl_v_into(Side::Popped(N), &key, held)
+        });
+        return true;
+    }
     match held.tab.key(key) {
         Keyed::Passed => false,
         Keyed::Taken => true,
@@ -199,18 +215,9 @@ fn popped_closed<const N: usize>(app: &mut App, _: &mut rune::Tx) {
 
 /// The `n`th pop-out window over the app's own state; closing it gives its pane back.
 pub fn window(n: usize, title: &str) -> rune::SharedWindowSpec<App> {
-    const KEYS: [fn(&mut App, &rune::KeyEvent, &mut rune::Tx) -> bool; POP_OUTS] = [
-        popped_key::<0>,
-        popped_key::<1>,
-        popped_key::<2>,
-        popped_key::<3>,
-    ];
-    const CLOSED: [fn(&mut App, &mut rune::Tx); POP_OUTS] = [
-        popped_closed::<0>,
-        popped_closed::<1>,
-        popped_closed::<2>,
-        popped_closed::<3>,
-    ];
+    const KEYS: [fn(&mut App, &rune::KeyEvent, &mut rune::Tx) -> bool; POP_OUTS] =
+        each_pop_out!(popped_key);
+    const CLOSED: [fn(&mut App, &mut rune::Tx); POP_OUTS] = each_pop_out!(popped_closed);
     rune::SharedWindowSpec::new(format!("pane-{n}"), title, (960.0, 640.0), VIEWS[n])
         .min_size((560.0, 320.0))
         .on_key(KEYS[n])

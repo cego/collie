@@ -681,15 +681,13 @@ impl App {
         self.give_back(Side::Beside);
         self.give_back(Side::Shown);
         self.give_back(Side::Step);
-        for (_, (_, stop)) in self.launch_reads.drain() {
-            stop();
-        }
         if let Some(stop) = self.stop_record.take() {
             stop();
         }
         if let Some(mut record) = self.record.open.take() {
             record.stop_evidence();
         }
+        self.read_launches();
         self.open_run = None;
         self.diff = None;
         self.kept_diff = None;
@@ -1133,14 +1131,32 @@ impl App {
             },
             Side::Popped(_) => return,
         };
+        let tabs = self
+            .task_of_record()
+            .map(|task| agents::agent_tabs(&task.agents, None))
+            .unwrap_or_default();
+        let popped = |name: &str| self.popped_at(&record.installation, name).is_some();
+        // WARNING: the host's default agent may be one already popped out, so it is named here.
         let asked = self
             .task_of_record()
-            .and_then(|task| agents::asked_for(&task.agents, &record.run, picked));
+            .and_then(|task| agents::asked_for(&task.agents, &record.run, picked))
+            .or_else(|| {
+                let own = tabs.iter().filter(|tab| tab.run == record.run);
+                let free = own.clone().rev().find(|tab| !popped(&tab.name));
+                free.or_else(|| own.clone().find(|tab| popped(&tab.name)))
+                    .cloned()
+            });
         // WARNING: a pane is drawn in one place at a time; one popped out stays in its window.
-        if asked
+        if let Some(name) = asked
             .as_ref()
-            .is_some_and(|tab| self.popped_at(&record.installation, &tab.name).is_some())
+            .map(|tab| tab.name.clone())
+            .filter(|name| popped(name))
         {
+            if let Some(record) = &mut self.record.open
+                && side == Side::Shown
+            {
+                record.picked.get_or_insert(name);
+            }
             return;
         }
         let (cols, rows) = self
@@ -1181,18 +1197,29 @@ impl App {
     /// Follows how the agents of each drawn pane's Run were launched, where it is not the open
     /// record's own Run, whose record already says; stops following a Run no pane draws.
     fn read_launches(&mut self) {
-        let wanted: Vec<String> = match &self.record.open {
+        let mut wanted: Vec<(String, String)> = match &self.record.open {
             Some(record) => [&self.terminal, &self.beside, &self.step]
                 .into_iter()
                 .filter_map(|held| held.as_ref().and_then(|held| held.run.clone()))
                 .filter(|run| *run != record.run)
+                .map(|run| (run, record.installation.clone()))
                 .collect(),
             None => Vec::new(),
         };
+        // A popped-out pane outlives its record, so its own Run is followed for it.
+        wanted.extend(
+            self.popped
+                .iter()
+                .zip(&self.pop_outs)
+                .filter_map(|pair| match pair {
+                    (Some(held), Some(out)) => Some((held.run.clone()?, out.installation.clone())),
+                    _ => None,
+                }),
+        );
         let unwanted: Vec<String> = self
             .launch_reads
             .keys()
-            .filter(|run| !wanted.contains(run))
+            .filter(|run| !wanted.iter().any(|(wanted, _)| wanted == *run))
             .cloned()
             .collect();
         for run in unwanted {
@@ -1200,18 +1227,17 @@ impl App {
                 stop();
             }
         }
-        let (Some(record), Some(core)) = (&self.record.open, self.core.clone()) else {
+        let Some(core) = self.core.clone() else {
             return;
         };
-        let installation = record.installation.clone();
-        for run in wanted {
+        for (run, installation) in wanted {
             if self.launch_reads.contains_key(&run) {
                 continue;
             }
             self.launch_read_serial += 1;
             let read = self.launch_read_serial;
             let payload = RunDetailPayload {
-                installation: installation.clone(),
+                installation,
                 run_id: run.clone(),
             };
             let (heard_run, ended_run) = (run.clone(), run.clone());
@@ -1254,11 +1280,18 @@ impl App {
         let Some(detail) = kept.detail.filter(|detail| detail.id == run) else {
             return;
         };
-        let Some(record) = self.record.open.as_mut() else {
-            return;
-        };
         let agents = detail.agents.flatten().unwrap_or_default();
-        record.launches.insert(run.to_string(), agents);
+        for (held, out) in self.popped.iter().zip(self.pop_outs.iter_mut()) {
+            if let (Some(held), Some(out)) = (held, out)
+                && held.run.as_deref() == Some(run)
+                && let Some(said) = runs_said(&agents, held.agent.as_deref())
+            {
+                out.runs = Some(said);
+            }
+        }
+        if let Some(record) = self.record.open.as_mut() {
+            record.launches.insert(run.to_string(), agents);
+        }
     }
 
     pub fn focused_side(&self) -> Side {
@@ -1364,15 +1397,7 @@ impl App {
             Some(run) if run != record.run => record.launches.get(run).cloned(),
             _ => record.detail().and_then(|d| d.agents.clone().flatten()),
         };
-        let ran = launches?
-            .into_iter()
-            .rev()
-            .find(|a| Some(a.agent.as_str()) == name)?;
-        Some(format!(
-            "{} · {}",
-            ran.harness,
-            ran.model.as_deref().unwrap_or("default")
-        ))
+        runs_said(&launches?, name)
     }
 
     /// Moves the pane on `side` into a window of its own, still attached, keeping what its
@@ -1422,6 +1447,7 @@ impl App {
             window(n, Window::Open, &title);
         }
         self.sync_pane();
+        self.read_launches();
     }
 
     /// Brings the `n`th pop-out window forward.
@@ -1437,6 +1463,7 @@ impl App {
         self.give_back(Side::Popped(n));
         self.pop_outs[n] = None;
         self.sync_pane();
+        self.read_launches();
     }
 
     /// Opens the `n`th pop-out's pane again on the agent it showed, as Reconnect asks.
@@ -1709,4 +1736,17 @@ pub fn run_diff(client: &Client, installation: &str, run: &str) -> Result<String
 
 pub(crate) fn flow_of(board: &mut App) -> &mut flow::FlowMap {
     board.flow.as_mut().expect("a Flow map")
+}
+
+/// What ran `agent`, as its Run's record says: "harness · model", "default" for the harness's own.
+fn runs_said(launches: &[DetailAgent], agent: Option<&str>) -> Option<String> {
+    let ran = launches
+        .iter()
+        .rev()
+        .find(|a| Some(a.agent.as_str()) == agent)?;
+    Some(format!(
+        "{} · {}",
+        ran.harness,
+        ran.model.as_deref().unwrap_or("default")
+    ))
 }
