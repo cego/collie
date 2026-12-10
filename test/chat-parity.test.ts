@@ -1,6 +1,7 @@
 import * as Arr from "effect/Array";
 import * as Str from "effect/String";
 import { pipe as pipe_ } from "effect/Function";
+import * as Reactivity from "effect/reactivity/Reactivity";
 import {
   ConfigProvider,
   Effect,
@@ -300,6 +301,8 @@ const INVENTORY: ReadonlyArray<readonly [string, Route]> = [
   ["task progress", { route: "write", tool: "collie_do" }],
   ["task follow", { route: "write", tool: "collie_do" }],
   ["task unfollow", { route: "write", tool: "collie_do" }],
+  ["task archive", { route: "write", tool: "collie_do" }],
+  ["task restore", { route: "write", tool: "collie_do" }],
   ["task post", { route: "write", tool: "collie_do" }],
   ["task amend", { route: "write", tool: "collie_do" }],
   ["task changes", { route: "read", tool: "collie_task_changes", input: { task: "task-1" } }],
@@ -912,7 +915,7 @@ test("a Machine's Native chat and Desktop's Flock chat are given the same Standi
         [{ key: "standing_direction", ...flock.settings["standing_direction"]! }],
         "desktop-1",
         "2026-10-02T09:31:00.000Z",
-      );
+      ).pipe(Effect.provide(Reactivity.layer));
 
       const native = yield* chatContextFor(env);
       expect(native).toContain("Stage only; production waits for my go.");

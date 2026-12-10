@@ -1479,6 +1479,10 @@ const over = <A, R>({ machine }: Reached, call: Effect.Effect<A, Refused, R>, re
     }),
   );
 
+const ProposedGuidance = Schema.Struct({
+  proposal: Schema.Struct({ id: Schema.String, hash: Schema.String }),
+});
+
 interface Unsteered {
   readonly _tag: "Unsteered";
   readonly message: string;
@@ -1514,7 +1518,9 @@ const collieAction = (
     | Extract<DesktopAction, { _tag: "TaskFile" }>
     | Extract<DesktopAction, { _tag: "Start" }>
     | Extract<DesktopAction, { _tag: "TaskFollow" }>
-    | Extract<DesktopAction, { _tag: "TaskUnfollow" }>,
+    | Extract<DesktopAction, { _tag: "TaskUnfollow" }>
+    | Extract<DesktopAction, { _tag: "TaskArchive" }>
+    | Extract<DesktopAction, { _tag: "TaskRestore" }>,
 ) => {
   const returned: Action = (() => {
     switch (action._tag) {
@@ -1547,16 +1553,17 @@ const collieAction = (
       case "TaskFile":
         return { kind: "task_file", filings: action.filings };
       case "Start":
-        return {
-          kind: "start",
-          workflow: action.workflow,
-          task: action.task,
-          inputs: action.input,
-        };
+        return action.task === undefined
+          ? { kind: "start", workflow: action.workflow, inputs: action.input }
+          : { kind: "start", workflow: action.workflow, task: action.task, inputs: action.input };
       case "TaskFollow":
         return { kind: "task_follow", task: action.task };
       case "TaskUnfollow":
         return { kind: "task_unfollow", task: action.task };
+      case "TaskArchive":
+        return { kind: "task_archive", task: action.task };
+      case "TaskRestore":
+        return { kind: "task_restore", task: action.task };
     }
   })();
   return returned;
@@ -1573,6 +1580,8 @@ const aboutOf = (action: DesktopAction) => {
         about: action.proposal,
         what: `the decline of ${action.proposal}`,
       };
+    case "Guidance":
+      return { about: action.project, what: `guidance for ${action.project}` };
     case "Control":
       return {
         about: action.runId,
@@ -1603,9 +1612,13 @@ const aboutOf = (action: DesktopAction) => {
         what: "filing a Task",
       };
     case "Start":
-      return { about: action.task, what: `starting ${action.workflow} in ${action.task}` };
+      return action.task === undefined
+        ? { about: action.workflow, what: `starting ${action.workflow}` }
+        : { about: action.task, what: `starting ${action.workflow} in ${action.task}` };
     case "TaskFollow":
     case "TaskUnfollow":
+    case "TaskArchive":
+    case "TaskRestore":
       return { about: action.task, what: `${Str.toLowerCase(action._tag)} ${action.task}` };
     case "TaskPost":
       return { about: action.task, what: `a post to ${action.task}` };
@@ -1686,6 +1699,29 @@ export const act = (
         return door
           .decline({ proposal: action.proposal, hash: action.hash, request })
           .pipe(Effect.as("Declined"));
+      case "Guidance":
+        return door
+          .propose({
+            herd: null,
+            interpretation: "Written by the operator",
+            actions: [{ kind: "guidance", project: action.project, text: action.text }],
+            request,
+          })
+          .pipe(
+            Effect.flatMap((outcome) => {
+              const proposed = Schema.decodeUnknownOption(ProposedGuidance)(outcome.data);
+              return outcome.ok && Option.isSome(proposed)
+                ? door
+                    .confirm({
+                      proposal: proposed.value.proposal.id,
+                      hash: proposed.value.proposal.hash,
+                      request: `${request}-confirm`,
+                      text: action.text,
+                    })
+                    .pipe(Effect.as("Guidance added"))
+                : Effect.fail(new HostRefused({ reason: outcome.human }));
+            }),
+          );
       case "Dispose":
         return door
           .dispose({
@@ -1778,6 +1814,8 @@ export const act = (
       case "ProjectArtefactRestore":
       case "TaskFollow":
       case "TaskUnfollow":
+      case "TaskArchive":
+      case "TaskRestore":
         return door.act({ actions: [collieAction(action)], request }).pipe(
           Effect.flatMap(([done]) =>
             done?.state === "applied"
@@ -1931,8 +1969,9 @@ export const capabilitiesOn = (door: Reached) =>
 export const finishedTasksOn = (
   door: Reached,
   project: { readonly installation: string; readonly id: string } | undefined,
+  q: string | undefined,
   before: string | undefined,
-) => over(door, door.desktop.finishedTasks({ project, before }));
+) => over(door, door.desktop.finishedTasks({ project, q, before }));
 
 export const definitionsIn = (doors: ReadonlyMap<string, Reached>, installation: string) =>
   doorTo(doors, installation).pipe(

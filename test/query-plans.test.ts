@@ -11,10 +11,11 @@ import * as Statement from "effect/sql/Statement";
 import * as SqliteClient from "@effect/sql-sqlite-bun/SqliteClient";
 import { HeldRecords, StoreWrites, withHeldBatch } from "../src/store-writes";
 import { makeRunModel } from "../src/run-model";
-import { RunRecords, runRecordsLayer } from "../src/run-records";
+import { PUSHES_MIGRATION_ID, RunRecords, runRecordsLayer } from "../src/run-records";
 import { storeLayer } from "../src/store";
 import { runEffect } from "./support/effect";
-import { isVersionProbe } from "./support/records";
+import { isVersionProbe, issued } from "./support/records";
+import { pushedBy } from "../src/pushes";
 
 interface PlanRow {
   readonly id: number;
@@ -152,7 +153,7 @@ test("hot host queries use indexes without unindexed scans or TEMP B-TREE sorts"
 
         const onMrPlan = yield* explain(
           sql,
-          `SELECT run FROM collie_runs WHERE run IN (SELECT run FROM collie_run_mrs WHERE mr = ?) ORDER BY admitted, run`,
+          `SELECT run FROM collie_runs WHERE run IN (SELECT DISTINCT run FROM collie_run_mrs WHERE mr = ? AND source NOT IN ('goal', 'push')) ORDER BY admitted, run`,
           ["github.com/o/r!1"],
         );
         assertIndexed("Store.onMergeRequest", onMrPlan, {
@@ -352,9 +353,22 @@ test("hot host queries use indexes without unindexed scans or TEMP B-TREE sorts"
           requireSubstrings: ["collie_tasks_project"],
         });
 
+        const readmeRunPlan = yield* explain(
+          sql,
+          `SELECT runs.project, runs.checkout FROM collie_tasks tasks
+           JOIN collie_runs runs ON runs.task = tasks.id
+           WHERE tasks.project_installation = ? AND tasks.project_id = ?
+           ORDER BY runs.admitted DESC, runs.run DESC LIMIT 1`,
+          ["inst-1", "proj-1"],
+        );
+        assertIndexed("ProjectSources.readme", readmeRunPlan, {
+          allowTempOrder: true,
+          requireSubstrings: ["collie_tasks_project", "collie_runs_task"],
+        });
+
         const runMrsByRunPlan = yield* explain(
           sql,
-          `SELECT mr, source FROM collie_run_mrs WHERE run = ?`,
+          `SELECT mr, source FROM collie_run_mrs WHERE run = ? AND source != 'push'`,
           ["run-1"],
         );
         assertIndexed("RunRecords.familyMrsOf(own)", runMrsByRunPlan, {
@@ -363,10 +377,23 @@ test("hot host queries use indexes without unindexed scans or TEMP B-TREE sorts"
 
         const runMrsByMrPlan = yield* explain(
           sql,
-          `SELECT DISTINCT run FROM collie_run_mrs WHERE mr IN (?, ?)`,
-          ["gitlab.example.com/g/p!1", "gitlab.example.com/g/p!2"],
+          `SELECT DISTINCT run FROM collie_run_mrs
+           WHERE mr IN (?, ?) AND source != 'push' AND (source != 'goal' OR mr IN (?))`,
+          ["gitlab.example.com/g/p!1", "gitlab.example.com/g/p!2", "gitlab.example.com/g/p!1"],
         );
         assertIndexed("RunRecords.familyMrsOf(shared)", runMrsByMrPlan);
+
+        const pushersPlan = yield* explain(
+          sql,
+          `SELECT run, mr FROM collie_run_mrs WHERE run IN (?, ?, ?) AND source = 'push'`,
+          ["run-1", "run-2", "run-3"],
+        );
+        assertIndexed("Pushes.pushedBy", pushersPlan, {
+          requireSubstrings: ["collie_run_mrs_run"],
+        });
+        const pushers = yield* issued(pushedBy(["run-1", "run-2", "run-3", "run-4", "run-5"]));
+        expect(pushers.statements).toBe(1);
+        expect(yield* issued(pushedBy([]))).toMatchObject({ statements: 0 });
 
         const usageEventsPlan = yield* explain(
           sql,
@@ -393,6 +420,44 @@ test("hot host queries use indexes without unindexed scans or TEMP B-TREE sorts"
         );
         assertIndexed("RunRecords.usageTotals", usageTotalsPlan);
 
+        const archivedPage = (where: string) => `
+          SELECT archive.task, tasks.record, archive.archived_at, newest.run, newest.workflow,
+            archive.ending, archive.mr, archive.archived_by,
+            (SELECT count(*) FROM collie_runs WHERE task = archive.task) AS runs
+          FROM collie_archive archive
+          JOIN collie_tasks tasks ON tasks.id = archive.task
+          LEFT JOIN collie_runs newest ON newest.run = (
+            SELECT run FROM collie_runs WHERE task = archive.task
+            ORDER BY admitted DESC, run DESC LIMIT 1
+          )
+          WHERE archive.archived_at IS NOT NULL
+            AND (archive.archived_at, archive.task) < (?, ?) ${where}
+          ORDER BY archive.archived_at DESC, archive.task DESC LIMIT 50`;
+        const archivedPlan = yield* explain(sql, archivedPage(""), [1, "task-9"]);
+        assertIndexed("Tasks.archived", archivedPlan, {
+          requireSubstrings: ["collie_archive_archived"],
+        });
+        expect(Arr.join(archivedPlan, "\n")).not.toContain("TEMP B-TREE");
+        const archivedInProjectPlan = yield* explain(
+          sql,
+          archivedPage("AND tasks.project_installation = ? AND tasks.project_id = ?"),
+          [1, "task-9", "inst-1", "proj-1"],
+        );
+        assertIndexed("Tasks.archived(project)", archivedInProjectPlan);
+        expect(Arr.join(archivedInProjectPlan, "\n")).not.toContain("TEMP B-TREE");
+        const archivedSearchPlan = yield* explain(
+          sql,
+          archivedPage(
+            `AND (json_extract(tasks.record, '$.label') LIKE ? ESCAPE '\\'
+              OR archive.mr LIKE ? ESCAPE '\\' OR archive.ending LIKE ? ESCAPE '\\')`,
+          ),
+          [1, "task-9", "%refund%", "%refund%", "%refund%"],
+        );
+        assertIndexed("Tasks.archived(q)", archivedSearchPlan, {
+          requireSubstrings: ["collie_archive_archived"],
+        });
+        expect(Arr.join(archivedSearchPlan, "\n")).not.toContain("TEMP B-TREE");
+
         const clusterPrunePlan = yield* explain(
           sql,
           `SELECT id FROM cluster_messages WHERE entity_id = ? AND processed = 1`,
@@ -401,6 +466,13 @@ test("hot host queries use indexes without unindexed scans or TEMP B-TREE sorts"
         assertIndexed("RunRecords.pruneClusterExecution", clusterPrunePlan, {
           requireSubstrings: ["cluster_messages_entity_id_idx"],
         });
+
+        const pushesBeganPlan = yield* explain(
+          sql,
+          `SELECT created_at FROM collie_migrations WHERE migration_id = ?`,
+          [PUSHES_MIGRATION_ID],
+        );
+        assertIndexed("Pushes.journalBegan", pushesBeganPlan);
       }).pipe(Effect.provide(full));
     }).pipe(Effect.scoped),
   ));

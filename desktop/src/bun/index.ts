@@ -1495,9 +1495,9 @@ const main = Effect.gen(function* () {
       doorTo(doors, installation).pipe(Effect.flatMap((door) => projectSourcesOn(door, project))),
     capabilities: ({ installation }) =>
       doorTo(doors, installation).pipe(Effect.flatMap(capabilitiesOn)),
-    finishedTasks: ({ installation, project, before }) =>
+    finishedTasks: ({ installation, project, q, before }) =>
       doorTo(doors, installation).pipe(
-        Effect.flatMap((door) => finishedTasksOn(door, project, before)),
+        Effect.flatMap((door) => finishedTasksOn(door, project, q, before)),
       ),
     updates: () => Stream.map(updates.news, (news) => ({ version: manifest.version, news })),
     checkForUpdates: () => updates.check,
