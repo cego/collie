@@ -565,6 +565,7 @@ export const ProjectView = Schema.Struct({
   starred: Schema.Boolean,
   archived: Schema.Boolean,
   tasks: Schema.Finite,
+  archivedAt: Schema.optionalKey(Schema.Finite),
   // WARNING: Tasks that need the operator, counted once each however many Runs or questions they carry.
   needs: Schema.Finite,
   linear: Schema.optionalKey(
@@ -2005,6 +2006,7 @@ export const FrontDoorRpcs = RpcGroup.make(
   Rpc.make("finishedTasks", {
     payload: {
       project: Schema.optional(Schema.Struct({ installation: Schema.String, id: Schema.String })),
+      q: Schema.optional(Schema.String),
       before: Schema.optional(Schema.String),
       limit: Schema.optional(Schema.Int),
     },
@@ -3094,6 +3096,7 @@ export interface ProjectFacts {
   readonly name: string;
   readonly starred?: boolean;
   readonly archived?: boolean;
+  readonly archivedAt?: number | undefined;
   readonly linear?: { readonly name: string; readonly url: string } | undefined;
 }
 // WARNING: counted per Task, so two questions on one Task add one to Needs you.
@@ -3123,9 +3126,11 @@ export function projectViews(options: {
       tasks: counted.tasks,
       needs: counted.needs,
     };
+    const dated: ProjectView =
+      project.archivedAt === undefined ? view : { ...view, archivedAt: project.archivedAt };
     return project.linear === undefined
-      ? view
-      : { ...view, linear: { name: project.linear.name, url: project.linear.url } };
+      ? dated
+      : { ...dated, linear: { name: project.linear.name, url: project.linear.url } };
   });
 }
 const SECTION_ORDER = new Map(Arr.map(SECTIONS, ([section], at) => [section, at]));

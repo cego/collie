@@ -99,6 +99,8 @@ pub struct Project {
     pub starred: bool,
     pub archived: bool,
     pub tasks: f64,
+    #[serde(rename = "archivedAt", default, skip_serializing_if = "Option::is_none")]
+    pub archived_at: Option<f64>,
     pub needs: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub linear: Option<ProjectLinear>,
@@ -5063,4 +5065,18 @@ pub struct FinishedTask {
     pub run: Option<String>,
     pub runs: f64,
     pub workflow: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ending: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mr: Option<String>,
+    #[serde(rename = "archivedBy", default, skip_serializing_if = "Option::is_none")]
+    pub archived_by: Option<ArchivedBy>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum ArchivedBy {
+    #[serde(rename = "age")]
+    Age,
+    #[serde(rename = "hand")]
+    Hand,
 }

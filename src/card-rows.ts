@@ -1,8 +1,9 @@
 import * as Arr from "effect/Array";
+import * as Str from "effect/String";
 import { Clock, Context, Effect, Layer, Option, Result, Schema, Semaphore, flow } from "effect";
 import * as Reactivity from "effect/reactivity/Reactivity";
 import * as SqlClient from "effect/sql/SqlClient";
-import { TaskView } from "./board-model";
+import { LANDED_STATES, TaskView, mrWords, readMrRef } from "./board-model";
 import type { KeptCard, KeptCards } from "./board";
 import { archiveFlipped, reviveCards } from "./archive";
 
@@ -22,6 +23,7 @@ export interface Archiving {
   readonly moved?: number;
   // WARNING: checked at the write, so an agent turning after eligibility was read still stops the archive.
   readonly turns?: number;
+  readonly by?: "hand";
 }
 
 export interface Archived {
@@ -30,6 +32,36 @@ export interface Archived {
 }
 
 const ViewJson = Schema.fromJsonString(TaskView);
+
+// WARNING: the order is the precedence ADR-draft-a-done-task-is-archived-by-hand-or-by-its-age D4 gives.
+const endingOf = (view: TaskView) => {
+  const mrs = view.mrs ?? [];
+  const states = [view.mrState, ...Arr.map(mrs, (one) => one.state)];
+  const settled = (kind: "merged" | "abandoned" | "superseded") =>
+    Arr.some(mrs, (one) => one.settled === kind) || Str.startsWith(kind)(view.disposition ?? "");
+  const ending = states.includes("in-prod")
+    ? "released"
+    : Arr.some(states, (state) => state !== null && LANDED_STATES.has(state)) || settled("merged")
+      ? "merged"
+      : settled("superseded")
+        ? "superseded"
+        : settled("abandoned")
+          ? "abandoned"
+          : view.state === "stopped"
+            ? "stopped"
+            : "finished";
+  const ref = view.mr === null ? null : readMrRef(view.mr);
+  return {
+    ending,
+    mr: Option.getOrElse(
+      Option.map(
+        Arr.findFirst(mrs, (one) => one.mr === view.mr),
+        (one) => one.short,
+      ),
+      () => (ref === null ? view.mr : mrWords(ref).short),
+    ),
+  };
+};
 const encodeView = flow(Schema.encodeResult(ViewJson), Result.getOrThrow);
 const decodeView = Schema.decodeUnknownOption(ViewJson);
 
@@ -135,9 +167,19 @@ export const cardRowsLayer = Layer.effect(CardRows)(
                       if (one.turns !== undefined && one.turns !== turned) {
                         continue;
                       }
+                      const [last] = yield* sql<{
+                        readonly view: string | null;
+                      }>`SELECT view FROM collie_cards WHERE task = ${one.task}`;
+                      const ended = Option.map(
+                        Option.flatMap(Option.fromNullishOr(last?.view), decodeView),
+                        endingOf,
+                      );
                       yield* sql`
-                      INSERT INTO collie_archive (task, archived_at) VALUES (${one.task}, ${one.at})
-                      ON CONFLICT (task) DO UPDATE SET archived_at = excluded.archived_at
+                      INSERT INTO collie_archive (task, archived_at, ending, mr, archived_by)
+                      VALUES (${one.task}, ${one.at}, ${Option.getOrNull(Option.map(ended, (end) => end.ending))},
+                        ${Option.getOrNull(Option.flatMapNullishOr(ended, (end) => end.mr))}, ${one.by ?? "age"})
+                      ON CONFLICT (task) DO UPDATE SET archived_at = excluded.archived_at,
+                        ending = excluded.ending, mr = excluded.mr, archived_by = excluded.archived_by
                       WHERE collie_archive.archived_at IS NULL AND (${one.moved ?? null} IS NULL
                         OR coalesce(collie_archive.moved, 0) <= ${one.moved ?? null})
                     `;

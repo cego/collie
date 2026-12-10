@@ -826,6 +826,17 @@ archived. A restored Task stays in Done its full Done-days from the restore. Onl
 is refused archiving a Task or a Project: it reads repositories and trackers, and an
 instruction planted there must not take work out of your sight. A chat acting on your word
 archives as you do, and anyone, a Run's agent included, can restore.
+When a Task is archived, by its Done-days or by hand, its host records how it ended, from its
+last card, as the first of these that holds: **Released**, a merge request it carries is in
+production; **Merged**, one is merged or on stage, or a Run recorded it merged; **Superseded**
+or **Abandoned**, what it owed was settled that way; **Stopped**, its leading Run was stopped
+with nothing to land; **Finished**, anything else, such as a review, an investigation or a plan
+with a disposition. So a Task whose merge request merged and whose last Run was stopped reads
+Merged. Beside it go the leading merge request's short reference, such as `api!42`, and whether
+its Done-days or a hand archived it. A restore keeps the record until the next archive replaces
+it. A Task archived before Endings were recorded shows none, and none is guessed. The archive
+can be searched: a word matches a Task's label, its merge request reference or its Ending, in
+any case, across the Flock or within one Project, newest first a page at a time.
 An **Unseen** card — a Run that ended by itself with a report and nothing to land, which
 nobody has opened since — is drawn above that line, marked `● unseen`, and still counted in
 it, however old: it does not go behind `older…` until it is seen. Its sentence states how the Run ended and then quotes the report as the Run's own:

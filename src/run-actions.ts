@@ -1445,7 +1445,7 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
       yield* rows.write(
         [],
         [],
-        [{ task: action.task, at: yield* Clock.currentTimeMillis, ...drawn }],
+        [{ task: action.task, at: yield* Clock.currentTimeMillis, ...drawn, by: "hand" }],
       );
       if (!(yield* archived)) {
         return failed(

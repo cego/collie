@@ -124,6 +124,8 @@ test("a Task archived a day after it lands is listed Finished in its Project and
             label: "Handle duplicate refunds",
             projectId: PAYMENTS,
             archivedAt: A_DAY_LATER,
+            ending: "finished",
+            archivedBy: "age",
             run: "r2-build",
             runs: 2,
             workflow: "implement",

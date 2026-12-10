@@ -2,7 +2,7 @@ import * as Arr from "effect/Array";
 import * as Option from "effect/Option";
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import * as SqlClient from "effect/sql/SqlClient";
-import { Effect, FileSystem, Result, Schema, Stream, flow } from "effect";
+import { Effect, FileSystem, Result, Schedule, Schema, Stream, flow } from "effect";
 import { BoardMessage, sectionOf, stillOwes } from "../src/board-model";
 import type { TaskView } from "../src/board-model";
 import { CardRows } from "../src/card-rows";
@@ -135,6 +135,13 @@ const finishedTask = (door: Door, label: string) =>
     const task = yield* taskOf(label);
     yield* startedIn(task, "plain", { note: label });
     yield* shownWhen(door, task, finished);
+    // WARNING: the board shows a card before its row is written, and an archive reads the row.
+    yield* CardRows.use((rows) => rows.all).pipe(
+      Effect.filterOrFail((all) =>
+        Arr.some(all, (row) => row.task === task && sectionOf(row.view) === "finished"),
+      ),
+      Effect.retry(Schedule.spaced("1 second")),
+    );
     return task;
   });
 
@@ -281,7 +288,7 @@ test("a Run's agent is refused archiving a Task or a Project, by act or by the e
       });
       const chat = yield* host.door;
       yield* chat.declare({ frontDoor: "chat", conversation: "flock@mk-pc", said: "put it away" });
-      const agent = yield* host.doorWith();
+      const agent = yield* host.door;
       yield* agent.declare({ frontDoor: "agent", from: { agent: "build-1" } });
       const project =
         (yield* acted(chat, { kind: "project_create", name: "Payments" }, "project-1"))?.project ??

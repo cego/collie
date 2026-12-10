@@ -1836,6 +1836,7 @@ const hostBoard = (dir: string) =>
             name: one.name,
             starred: isStarred(one),
             archived: isArchived(one),
+            archivedAt: one.archived_at === undefined ? undefined : epochMs(one.archived_at),
             linear: one.linear,
           })),
           views,
@@ -3737,8 +3738,8 @@ export const frontDoorHandlers = (
             Effect.mapError((cause) => new HostRefused({ reason: reason(cause) })),
             Effect.provideContext(bun),
           ),
-        finishedTasks: ({ project, before, limit }) =>
-          readFinishedTasks({ installation, project, before, limit }).pipe(
+        finishedTasks: ({ project, q, before, limit }) =>
+          readFinishedTasks({ installation, project, q, before, limit }).pipe(
             Effect.provideContext(bun),
           ),
         definitions: () =>
