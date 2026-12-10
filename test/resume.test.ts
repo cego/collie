@@ -4,16 +4,22 @@ import * as Option from "effect/Option";
 import * as Str from "effect/String";
 import { expect, test } from "bun:test";
 import type { PlatformServices } from "../src/platform";
-import { Duration, Effect, FileSystem } from "effect";
+import { Duration, Effect, FileSystem, Stream } from "effect";
 import type { Scope } from "effect";
+import { Registry } from "../src/engine";
 import { connect, ownerOf } from "../src/host";
+import { deliveriesOf } from "../src/steering";
 import { deliveredTo } from "./support/records";
-import { until, stopHost } from "./support/host";
+import { fixtures, until, stopHost } from "./support/host";
 import { collie, proves } from "./support/world";
 import type { World } from "./support/world";
 import { settledRun } from "./support/hosted";
 import { signalProcess } from "../src/lock";
 import type { FakeHc } from "./support/fake-hc";
+import { installFakeSkills } from "./support/defs";
+import { fastForward, runEffect } from "./support/effect";
+import { Rig } from "./support/recorder";
+import { watching } from "./support/watching";
 
 const stopCompletely = (state: string) =>
   Effect.gen(function* () {
@@ -255,32 +261,76 @@ test("resume takes up uncertain work without resending, then retains a rejected 
   ));
 
 test("sent reconciliation resumes collection without another Step delivery", () =>
-  withLostPrompt("collie-resume-sent-", (world) =>
-    Effect.gen(function* () {
-      const { client, runId, delivery } = yield* parkedAgent(world);
-      yield* client
-        .settleDelivery({
-          runId,
-          delivery: delivery.id,
-          as: "sent",
-          request: "sent-reconciliation",
-        })
-        .pipe(Effect.orDie);
-      yield* client
-        .control({ runId, control: "hold", set: true, request: "hold" })
-        .pipe(Effect.orDie);
-      expect(
-        (yield* client
-          .control({ runId, control: "hold", set: false, request: "release" })
-          .pipe(Effect.orDie)).applied,
-      ).toBe(true);
-      const woken = yield* until(
-        () => client.run({ runId }).pipe(Effect.orDie),
-        (one) => one?.parked === null,
-      );
-      expect(woken?.parked).toBeNull();
-      expect(yield* stepDeliveries(world.state, runId)).toHaveLength(1);
-    }),
+  runEffect(
+    fastForward(
+      Effect.gen(function* () {
+        const rig = yield* Rig.scoped();
+        yield* installFakeSkills(rig.root);
+        const core = yield* rig.startCore();
+        core.answer("terminal.send", { turn: 0, started: null, status: "idle" });
+        const host = watching(rig, undefined, { confirmGraceMs: 40 });
+        const forge = yield* host.gitlab({ installed: true, loggedIn: [], login: "mk", mrs: [] });
+        yield* host.session(
+          forge,
+          Effect.gen(function* () {
+            const client = yield* host.door;
+            const registry = yield* Registry;
+            const { runId } = yield* host.started(`${fixtures}/told.workflow.ts`, "start", {
+              work: "resume",
+            });
+            const views = registry.watch(runId);
+            const steps = deliveriesOf(runId).pipe(
+              Effect.map((deliveries) =>
+                Arr.filter(deliveries, (one) => one.cause.kind === "step"),
+              ),
+            );
+            const parked = yield* views.pipe(
+              Stream.filter((view) => view?.status.status === "suspended" && view.parked !== null),
+              Stream.runHead,
+            );
+            const [delivery] = yield* steps;
+            expect(delivery?.state).toBe("submitted");
+            expect(Option.getOrNull(parked)?.parked).toContain(delivery!.id);
+
+            yield* client.settleDelivery({
+              runId,
+              delivery: delivery!.id,
+              as: "sent",
+              request: "sent-reconciliation",
+            });
+            expect(yield* steps).toEqual([
+              expect.objectContaining({
+                id: delivery!.id,
+                state: "superseded",
+                note: expect.stringContaining("reconciled as sent"),
+              }),
+            ]);
+            yield* client.control({ runId, control: "hold", set: true, request: "hold" });
+            expect(
+              (yield* client.control({ runId, control: "hold", set: false, request: "release" }))
+                .applied,
+            ).toBe(true);
+            yield* views.pipe(
+              Stream.filter((view) => view?.status.status === "pending" && view.parked === null),
+              Stream.runHead,
+            );
+            yield* (yield* FileSystem.FileSystem).writeFileString(
+              `${host.dir()}/agents/${runId}/build.json`,
+              '{"verdict":"built"}',
+            );
+            const completed = yield* views.pipe(
+              Stream.filter((view) => view?.status.status === "complete"),
+              Stream.runHead,
+            );
+            expect(Option.getOrNull(completed)).toMatchObject({
+              status: { status: "complete", value: "built" },
+              parked: null,
+            });
+            expect(yield* steps).toHaveLength(1);
+          }),
+        );
+      }),
+    ),
   ));
 
 test("resume refuses failed work without changing its result", () =>

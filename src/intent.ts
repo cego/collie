@@ -79,6 +79,19 @@ export const readIntent = Effect.fn("Intent.read")(function* (dir: string) {
   return raw === null ? null : yield* decodeIntent(dir)(raw);
 });
 
+export const readGoalsOf = Effect.fn("Intent.readGoalsOf")(function* (runs: ReadonlyArray<string>) {
+  const raws = yield* RunRecords.use((records) => records.factsOf(runs, INTENT_FILE));
+  const decode = Schema.decodeUnknownOption(IntentJson);
+  return new Map(
+    Arr.flatMap([...raws], ([run, raw]) =>
+      Option.match(decode(raw), {
+        onNone: () => [],
+        onSome: (intent) => [[run, intent.goal] as const],
+      }),
+    ),
+  );
+});
+
 // WARNING: Read, decision and write are one transaction, so two amendments cannot erase each other.
 export const updateIntent = <E, R>(
   dir: string,

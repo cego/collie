@@ -12,7 +12,7 @@ import type * as WorkflowEngine from "effect/workflow/WorkflowEngine";
 import { Rig } from "./support/recorder";
 import { exec } from "./support/command";
 import { runEffect as runShared } from "./support/effect";
-import { overHost } from "./support/records";
+import { issued, overHost } from "./support/records";
 import type { Agents } from "../src/agents";
 import { agentsLayer } from "../src/agents";
 import type { Host } from "../src/sdk";
@@ -1400,7 +1400,6 @@ const familiesOf = (runIds: ReadonlyArray<string>) =>
         ...(yield* familyOf(
           rows,
           Option.getOrUndefined(Arr.findFirst(rows, (row) => row.run === id))!,
-          (one) => runDir(dir, one),
         )),
       ].sort();
     }
@@ -1466,6 +1465,32 @@ test("a Run about another merge request, or about none, is not judged with them"
         r4: ["r4"],
         r5: ["r3", "r5"],
       });
+    }),
+  ));
+
+test("a Run's family costs as many statements among many Runs as among few", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const cost = (runs: number) =>
+        Effect.gen(function* () {
+          const rows = yield* (yield* Store).runs;
+          const row = Option.getOrThrow(Arr.findFirst(rows, (one) => one.run === "r1"));
+          const read = yield* issued(familyOf(rows, row));
+          expect(read.value).toHaveLength(runs);
+          return read.statements + read.probes;
+        });
+      const [few, many] = yield* session(
+        Effect.gen(function* () {
+          yield* admitted("r1", null, MR_223);
+          yield* admitted("r2", `Fix ${MR_223}`, null);
+          const few = yield* cost(2);
+          for (let n = 3; n <= 22; n += 1) {
+            yield* admitted(`r${n}`, `Fix ${MR_223}`, null);
+          }
+          return [few, yield* cost(22)] as const;
+        }),
+      );
+      expect(many).toBe(few);
     }),
   ));
 

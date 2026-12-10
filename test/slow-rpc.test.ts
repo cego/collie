@@ -109,11 +109,13 @@ test("a Desktop's toasts stream waits past the slow mark for its first toast and
       yield* host.session(
         forge,
         Effect.gen(function* () {
+          const toasted = yield* PubSub.unbounded<Toasted>();
+          // WARNING: built off the TestClock, so the board's own build timing cannot see its jump.
+          const handlers = yield* host.doorHandlersWith(toasted);
           const clock = yield* TestClock.make();
           yield* clock.setTime(yield* Clock.currentTimeMillis);
           yield* Effect.gen(function* () {
-            const toasted = yield* PubSub.unbounded<Toasted>();
-            const desktop = yield* host.doorWith(toasted);
+            const desktop = yield* host.doorOver(handlers);
             const heard = yield* desktop.toasts().pipe(Stream.runHead, Effect.forkScoped);
             yield* Effect.yieldNow.pipe(
               Effect.repeat({ until: () => toasted.subscribers.size > 0, times: 10_000 }),
