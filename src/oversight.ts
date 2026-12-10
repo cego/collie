@@ -47,7 +47,14 @@ import {
   outputsIn,
 } from "./drift";
 import type { EvidenceBlock, JudgementDeps, RuleFacts, ShownOutput } from "./drift";
-import { extractRequirements, followPlan, PLAN_AUTHOR, readIntent, updateIntent } from "./intent";
+import {
+  extractRequirements,
+  followPlan,
+  PLAN_AUTHOR,
+  readGoalsOf,
+  readIntent,
+  updateIntent,
+} from "./intent";
 import type { Intent } from "./intent";
 import { mrId, mrPath, parseMrUrl } from "./board-model";
 import type { RunReply } from "./board-model";
@@ -620,7 +627,6 @@ const namedIn = (goal: string | null) =>
 export const familyOf = Effect.fn("Oversight.familyOf")(function* (
   rows: ReadonlyArray<{ readonly run: string; readonly parent: string | null }>,
   row: { readonly run: string; readonly parent: string | null },
-  dirOf: (runId: string) => string,
 ) {
   const related = new Set([row.run]);
   for (const one of rows) {
@@ -631,19 +637,16 @@ export const familyOf = Effect.fn("Oversight.familyOf")(function* (
       related.add(one.run);
     }
   }
-  const records = yield* RunRecords;
-  const recordedBy = (runId: string) =>
-    Effect.map(records.fact(runId, MERGE_REQUEST), (url) => (url === null ? null : mrId(url)));
-  const namedBy = (runId: string) =>
-    readIntent(dirOf(runId)).pipe(
-      Effect.map((intent) => namedIn(intent?.goal ?? null)),
-      Effect.orElseSucceed(() => {
-        const returned: ReadonlyArray<string> = [];
-        return returned;
-      }),
-    );
-  const recorded = yield* recordedBy(row.run);
-  const about = new Set([...(recorded === null ? [] : [recorded]), ...(yield* namedBy(row.run))]);
+  const runs = [row.run, ...Arr.map(rows, (one) => one.run)];
+  const mergeRequests = yield* RunRecords.use((records) => records.factsOf(runs, MERGE_REQUEST));
+  const recordedBy = (runId: string) => {
+    const url = mergeRequests.get(runId);
+    return url === undefined ? null : mrId(url);
+  };
+  const recorded = recordedBy(row.run);
+  const goals = yield* readGoalsOf(recorded === null ? [row.run] : runs);
+  const namedBy = (runId: string) => namedIn(goals.get(runId) ?? null);
+  const about = new Set([...(recorded === null ? [] : [recorded]), ...namedBy(row.run)]);
   if (about.size === 0) {
     return [...related];
   }
@@ -651,10 +654,10 @@ export const familyOf = Effect.fn("Oversight.familyOf")(function* (
     if (related.has(one.run)) {
       continue;
     }
-    const theirs = yield* recordedBy(one.run);
+    const theirs = recordedBy(one.run);
     if (
       (theirs !== null && about.has(theirs)) ||
-      (recorded !== null && (yield* namedBy(one.run)).includes(recorded))
+      (recorded !== null && namedBy(one.run).includes(recorded))
     ) {
       related.add(one.run);
     }

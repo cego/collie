@@ -11,17 +11,71 @@ export interface Journal<A> {
 
 const textsOf = (raw: string) => Arr.filter(Str.split(raw, "\n"), (text) => Str.trim(text) !== "");
 
-const tally = <A>(decoded: ReadonlyArray<Option.Option<A>>) => {
+const DECODE_CHUNK = 256;
+
+const decoders = new WeakMap<object, (text: string) => Option.Option<unknown>>();
+
+const decoderOf = <A>(json: Schema.Codec<A, string, never, never>) => {
+  // WARNING: each entry in decoders was stored under its own Schema.Codec<A, string> key.
+  let decode = decoders.get(json) as ((text: string) => Option.Option<A>) | undefined;
+  if (decode === undefined) {
+    decode = Schema.decodeUnknownOption(json);
+    decoders.set(json, decode);
+  }
+  return decode;
+};
+
+// WARNING: RunRecords.lines returns the same immutable array reference while a held Run's journal is unchanged, so keying decoded records on that reference drops automatically on invalidation.
+const decodedByLines = new WeakMap<
+  ReadonlyArray<string>,
+  WeakMap<object, { readonly lines: ReadonlyArray<unknown>; readonly corrupt: number }>
+>();
+
+const decodeSync = <A>(
+  texts: ReadonlyArray<string>,
+  decode: (text: string) => Option.Option<A>,
+) => {
   const lines: Array<A> = [];
   let corrupt = 0;
-  for (const [at, one] of decoded.entries()) {
+  const last = texts.length - 1;
+  for (let i = 0; i < texts.length; i++) {
+    const one = decode(texts[i]!);
     if (one._tag === "Some") {
       lines.push(one.value);
-    } else if (at < decoded.length - 1) {
+    } else if (i < last) {
       corrupt += 1;
     }
   }
   return { lines, corrupt };
+};
+
+const decodeChunked = <A>(
+  texts: ReadonlyArray<string>,
+  decode: (text: string) => Option.Option<A>,
+) => {
+  if (texts.length <= DECODE_CHUNK) {
+    return Effect.sync(() => decodeSync(texts, decode));
+  }
+  return Effect.gen(function* () {
+    const lines: Array<A> = [];
+    let corrupt = 0;
+    const last = texts.length - 1;
+    for (let i = 0; i < texts.length; i += DECODE_CHUNK) {
+      const end = Math.min(i + DECODE_CHUNK, texts.length);
+      for (let j = i; j < end; j++) {
+        const one = decode(texts[j]!);
+        if (one._tag === "Some") {
+          lines.push(one.value);
+        } else if (j < last) {
+          corrupt += 1;
+        }
+      }
+      if (end < texts.length) {
+        yield* Effect.yieldNow;
+      }
+    }
+    return { lines, corrupt };
+  });
 };
 
 export const readJournalWhole = Effect.fn("Journal.readWhole")(function* <A>(
@@ -30,14 +84,11 @@ export const readJournalWhole = Effect.fn("Journal.readWhole")(function* <A>(
 ) {
   const fs = yield* FileSystem.FileSystem;
   const raw = yield* fs.readFileString(file).pipe(Effect.orElseSucceed(() => ""));
-  const decode = Schema.decodeUnknownOption(json);
-  return tally(yield* Effect.forEach(textsOf(raw), (text) => Effect.sync(() => decode(text))));
+  return yield* decodeChunked(textsOf(raw), decoderOf(json));
 });
 
-export const journalOf = <A>(raw: string, json: Schema.Codec<A, string, never, never>) => {
-  const decode = Schema.decodeUnknownOption(json);
-  return tally(Arr.map(textsOf(raw), (text) => decode(text)));
-};
+export const journalOf = <A>(raw: string, json: Schema.Codec<A, string, never, never>) =>
+  decodeSync(textsOf(raw), decoderOf(json));
 
 export const readJournal = <A>(file: string, json: Schema.Codec<A, string, never, never>) =>
   readJournalWhole(file, json).pipe(Effect.map((journal) => journal.lines));
@@ -50,7 +101,7 @@ export const lastRunJournal = Effect.fn("Journal.lastRun")(function* <A>(
   const newest =
     (yield* RunRecords.use((records) => records.lastOf([at.run], at.name, kinds))).get(at.run) ??
     [];
-  const decode = Schema.decodeUnknownOption(json);
+  const decode = decoderOf(json);
   for (const line of newest) {
     const read = decode(line);
     if (Option.isSome(read)) {
@@ -91,10 +142,20 @@ export const readRunJournalWhole = Effect.fn("Journal.readRunWhole")(function* <
   at: RunJournal,
   json: Schema.Codec<A, string, never, never>,
 ) {
-  const decode = Schema.decodeUnknownOption(json);
-  return tally(
-    yield* Effect.forEach(yield* textsAt(at), (text) => Effect.sync(() => decode(text))),
-  );
+  const texts = yield* textsAt(at);
+  let bySchema = decodedByLines.get(texts);
+  const hit = bySchema?.get(json);
+  if (hit !== undefined) {
+    // WARNING: hit was decoded and stored under the exact same `json` Schema.Codec<A, string> key.
+    return { lines: hit.lines.slice() as Array<A>, corrupt: hit.corrupt };
+  }
+  const decoded = yield* decodeChunked(texts, decoderOf(json));
+  if (bySchema === undefined) {
+    bySchema = new WeakMap();
+    decodedByLines.set(texts, bySchema);
+  }
+  bySchema.set(json, { lines: decoded.lines.slice(), corrupt: decoded.corrupt });
+  return decoded;
 });
 
 export const readRunJournal = <A>(at: RunJournal, json: Schema.Codec<A, string, never, never>) =>
@@ -105,12 +166,19 @@ export const readBriefsOf = Effect.fn("Journal.readBriefsOf")(function* <A>(
   name: string,
   json: Schema.Codec<A, string, never, never>,
 ) {
-  const decode = Schema.decodeUnknownOption(json);
+  const decode = decoderOf(json);
   const briefs = yield* RunRecords.use((records) => records.briefsOf(runs, name));
-  return Arr.flatMap(
-    runs,
-    (run) => tally(Arr.map(briefs.get(run) ?? [], (one) => decode(one))).lines,
-  );
+  const out: Array<A> = [];
+  for (const run of runs) {
+    const raw = briefs.get(run);
+    if (raw !== undefined) {
+      const { lines } = decodeSync(raw, decode);
+      for (const item of lines) {
+        out.push(item);
+      }
+    }
+  }
+  return out;
 });
 
 export const findLastRunJournal = Effect.fn("Journal.findLastRun")(function* <A>(
@@ -119,11 +187,25 @@ export const findLastRunJournal = Effect.fn("Journal.findLastRun")(function* <A>
   matches: (record: A) => boolean,
 ) {
   const lines = yield* textsAt(at);
-  const decode = Schema.decodeUnknownOption(json);
+  const hit = decodedByLines.get(lines)?.get(json);
+  if (hit !== undefined) {
+    for (let i = hit.lines.length - 1; i >= 0; i--) {
+      // WARNING: hit was decoded and stored under the exact same `json` Schema.Codec<A, string> key.
+      const record = hit.lines[i] as A;
+      if (matches(record)) {
+        return Option.some(record);
+      }
+    }
+    return Option.none<A>();
+  }
+  const decode = decoderOf(json);
   for (let i = lines.length - 1; i >= 0; i--) {
-    const read = yield* Effect.sync(() => decode(lines[i]));
+    const read = decode(lines[i]!);
     if (read._tag === "Some" && matches(read.value)) {
       return read;
+    }
+    if (i > 0 && ((lines.length - i) & (DECODE_CHUNK - 1)) === 0) {
+      yield* Effect.yieldNow;
     }
   }
   return Option.none<A>();

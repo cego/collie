@@ -2,7 +2,7 @@ import { recordsAt } from "./support/records";
 import * as Arr from "effect/Array";
 import * as Str from "effect/String";
 import { expect, test } from "bun:test";
-import { Effect, FileSystem, Option, Result, Schema, Stream, flow } from "effect";
+import { Effect, FileSystem, Option, Order, Result, Schema, Stream, flow } from "effect";
 import type { ChildProcessSpawner } from "effect/process";
 import type { TaskView } from "../src/board-model";
 import { buildBoard } from "../src/board";
@@ -283,6 +283,27 @@ test("each change made outside the host reaches the board once the host is told 
         yield* told(runDir);
         yield* arrival(mark, changed);
         yield* equalsDisk;
+
+        const heldNow = client.runs({ _tag: "live" }).pipe(
+          Effect.orDie,
+          Effect.map(
+            (views) =>
+              factsOfView(
+                env.stateDir,
+                Option.getOrThrow(Arr.findFirst(views, (view) => view.runId === agent)),
+              ).held,
+          ),
+        );
+        expect(yield* heldNow).toBe(false);
+        const other = yield* frontDoor(socketOf(world.state)).pipe(Effect.orDie);
+        yield* other
+          .control({ runId: agent, control: "hold", set: true, request: "hold-then-read" })
+          .pipe(Effect.orDie);
+        expect(yield* heldNow).toBe(true);
+        yield* door
+          .control({ runId: agent, control: "hold", set: false, request: "release-then-read" })
+          .pipe(Effect.orDie);
+        expect(yield* heldNow).toBe(false);
       }).pipe(Effect.provide(recordsAt(world.state))),
     [
       "plain.workflow.ts",
@@ -291,4 +312,140 @@ test("each change made outside the host reaches the board once the host is told 
       "checks-branch.workflow.ts",
       "notes.md",
     ],
+  ));
+
+test("a write the running host makes is read by the door's next read of a Live Run's record", () =>
+  proves(
+    "collie-run-model-door-",
+    (world) =>
+      Effect.gen(function* () {
+        const ok = (args: ReadonlyArray<string>) =>
+          collie(world, args).pipe(
+            Effect.tap(({ envelope }) => Effect.sync(() => expect(envelope.ok).toBe(true))),
+          );
+        const { envelope } = yield* ok([
+          "run",
+          "start",
+          "plain",
+          "--input",
+          "note=hi",
+          "--goal",
+          "first",
+        ]);
+        const { runId } = yield* Schema.decodeUnknownEffect(
+          Schema.Struct({ runId: Schema.String }),
+        )(envelope.data);
+        yield* ok(["run", "wait", runId]);
+        const door = yield* frontDoor(socketOf(world.state));
+        const goal = door.runDetail({ runId, tail: false, pages: 1, refreshMr: false }).pipe(
+          Stream.runHead,
+          Effect.map((head) =>
+            head._tag === "Some" && head.value !== null && !("_tag" in head.value)
+              ? (head.value.intent?.goal ?? null)
+              : null,
+          ),
+          Effect.timeout("30 seconds"),
+        );
+        expect(yield* goal).toBe("first");
+        expect(yield* goal).toBe("first");
+        yield* ok(["run", "intent", "set-goal", runId, "second"]);
+        expect(yield* goal).toBe("second");
+      }).pipe(Effect.orDie),
+    ["plain.workflow.ts"],
+  ));
+
+test("a decision answered through the door is read by the very next read of the Run's view", () =>
+  proves(
+    "collie-run-model-asked-",
+    (world) =>
+      Effect.gen(function* () {
+        const { envelope } = yield* collie(world, [
+          "run",
+          "start",
+          "waits-here",
+          "--input",
+          "work=decide",
+        ]);
+        expect(envelope.ok).toBe(true);
+        const { runId } = yield* Schema.decodeUnknownEffect(
+          Schema.Struct({ runId: Schema.String }),
+        )(envelope.data);
+        const client = yield* connect(world.state);
+        const answers = client
+          .run({ runId })
+          .pipe(
+            Effect.map((view) => Arr.map(view?.waiting ?? [], (one) => [one.name, one.answer])),
+          );
+        yield* until(
+          () => answers,
+          (seen) => seen.length > 0,
+        );
+        expect(yield* answers).toEqual([["go", null]]);
+        expect(yield* answers).toEqual([["go", null]]);
+        const door = yield* frontDoor(socketOf(world.state));
+        yield* door.answer({ runId, decision: "go", value: "yes", request: "answer-go" });
+        expect(yield* answers).toEqual([["go", "yes"]]);
+      }).pipe(Effect.orDie),
+    ["waits-here.workflow.ts"],
+  ));
+
+test("a launch the engine records is read by the door's very next read of a Live Run's flow", () =>
+  proves(
+    "collie-run-model-launch-",
+    (world) =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        yield* fs.writeFileString(
+          `${world.home}/outputs.json`,
+          '[{"verdict":"built"},{"verdict":"checked"}]',
+        );
+        const { envelope } = yield* collie(world, [
+          "run",
+          "start",
+          "attended",
+          "--input",
+          "work=launch",
+        ]);
+        expect(envelope.ok).toBe(true);
+        const { runId } = yield* Schema.decodeUnknownEffect(
+          Schema.Struct({ runId: Schema.String }),
+        )(envelope.data);
+        const host = yield* connect(world.state);
+        yield* until(
+          () => host.run({ runId }),
+          (view) => Arr.some(view?.waiting ?? [], (one) => one.answer === null),
+        );
+        const launched = Effect.map(host.launches({ run: runId }), (all) =>
+          Arr.sort(
+            Arr.map(all, (one) => one.agent),
+            Order.String,
+          ),
+        );
+        const door = yield* frontDoor(socketOf(world.state));
+        const agentsShown = door.runDetail({ runId, tail: false, pages: 1, refreshMr: false }).pipe(
+          Stream.runHead,
+          Effect.map((head) =>
+            head._tag === "Some" && head.value !== null && !("_tag" in head.value)
+              ? Arr.sort(
+                  Arr.flatMap(head.value.flow?.lanes ?? [], (lane) =>
+                    Arr.flatMap(lane.nodes, (node) => (node.agent == null ? [] : [node.agent])),
+                  ),
+                  Order.String,
+                )
+              : null,
+          ),
+          Effect.timeout("30 seconds"),
+        );
+        const built = yield* launched;
+        expect(built).toHaveLength(1);
+        expect(yield* agentsShown).toEqual(built);
+        expect(yield* agentsShown).toEqual(built);
+        yield* door.answer({ runId, decision: "go", value: "yes", request: "answer-go" });
+        const both = yield* until(
+          () => launched,
+          (agents) => agents.length === 2,
+        );
+        expect(yield* agentsShown).toEqual(both);
+      }).pipe(Effect.orDie),
+    ["attended.workflow.ts"],
   ));
