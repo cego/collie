@@ -1,7 +1,20 @@
 import * as Arr from "effect/Array";
 import type { PlatformServices } from "./platform";
 import type { Schema } from "effect";
-import { Config, Context, Data, Deferred, Duration, Effect, Option, Queue, Stream } from "effect";
+import {
+  Config,
+  Context,
+  Data,
+  Deferred,
+  Duration,
+  Effect,
+  Exit,
+  Fiber,
+  Option,
+  PubSub,
+  Scope,
+  Stream,
+} from "effect";
 import type { PluginEnv } from "./env";
 import { reason } from "./naming";
 import type { HerdrMachine } from "./peers-model";
@@ -166,8 +179,8 @@ const AGENT_EVENTS = new Set([
   "lost",
 ]);
 
-const rosterOf = (snapshot: HcSnapshot) =>
-  Arr.map(Arr.filter([...snapshot.terminals.values()], isAgentTerminal), coreAgent);
+const rosterOf = (agents: ReadonlyMap<string, HcTerminal>) =>
+  Arr.map([...agents.values()], coreAgent);
 
 export const sameRoster = Arr.makeEquivalence<AgentInfo>(
   (before, after) =>
@@ -177,38 +190,219 @@ export const sameRoster = Arr.makeEquivalence<AgentInfo>(
     before.cwd === after.cwd,
 );
 
-const watching = new Map<string, Deferred.Deferred<{ current: HcSnapshot }, HerdrError>>();
+interface Told {
+  readonly note: HcNote | null;
+  readonly named: HcTerminal["name"] | undefined;
+  readonly moved: { readonly pane: string; readonly agent: HcTerminal | undefined } | undefined;
+  readonly agents: ReadonlyMap<string, HcTerminal> | undefined;
+}
 
-const watched = (socket: string) =>
-  Effect.suspend(() => {
-    const found = watching.get(socket);
-    if (found !== undefined) {
-      return Deferred.await(found);
-    }
-    const ready = Deferred.makeUnsafe<{ current: HcSnapshot }, HerdrError>();
-    watching.set(socket, ready);
-    const follow = Effect.gen(function* () {
-      const hc = yield* connectCore(socket);
-      const view = { current: snapshotOf(yield* hc.call("events.subscribe", {})) };
-      yield* Deferred.succeed(ready, view);
-      for (;;) {
-        view.current = applyNote(view.current, yield* Queue.take(hc.notes));
+// WARNING: applyNote and this update the view and agents in place, so a note carries only the agent it moved, and a resync a copy of them all.
+export const toldOf = (view: HcSnapshot, agents: Map<string, HcTerminal>, note: HcNote | null) => {
+  if (note === null || note.method === "missed") {
+    agents.clear();
+    for (const [pane, terminal] of view.terminals) {
+      if (isAgentTerminal(terminal)) {
+        agents.set(pane, terminal);
       }
-    }).pipe(
-      Effect.scoped,
-      Effect.mapError(coreFailure),
-      Effect.onExit((exit) =>
-        Effect.suspend(() => {
-          if (watching.get(socket) === ready) {
-            watching.delete(socket);
+    }
+    const resync: Told = { note, named: undefined, moved: undefined, agents: new Map(agents) };
+    return resync;
+  }
+  const pane = note.method === "event" ? note.params.terminal : undefined;
+  const seen = pane === undefined ? undefined : view.terminals.get(pane);
+  const agent = seen !== undefined && isAgentTerminal(seen) ? seen : undefined;
+  const moves =
+    pane !== undefined &&
+    note.method === "event" &&
+    note.params.type !== "size" &&
+    agent !== agents.get(pane);
+  if (moves) {
+    if (agent === undefined) {
+      agents.delete(pane);
+    } else {
+      agents.set(pane, agent);
+    }
+  }
+  const told: Told = {
+    note,
+    named: seen?.name,
+    moved: moves ? { pane, agent } : undefined,
+    agents: undefined,
+  };
+  return told;
+};
+
+interface SharedTold {
+  readonly news: PubSub.PubSub<Told>;
+  readonly agents: Map<string, HcTerminal>;
+  view: HcSnapshot | undefined;
+  dropped: Deferred.Deferred<void>;
+  readers: number;
+  follow: Fiber.Fiber<void> | undefined;
+}
+
+// WARNING: subscribed again at once when the stream drops, and backed off only while core cannot be reached; each subscription's snapshot, as a told of null, resyncs what moved while it was down.
+const toldBy = (socket: string, shared: SharedTold) => {
+  let failures = 0;
+  const subscribed = Stream.unwrap(
+    Effect.gen(function* () {
+      const hc = yield* connectCore(socket);
+      let view = snapshotOf(yield* hc.call("events.subscribe", {}));
+      failures = 0;
+      shared.view = view;
+      return Stream.concat(
+        Stream.succeed(toldOf(view, shared.agents, null)),
+        // WARNING: a closed connection shuts its queue down, which reads as an interruption, not an end.
+        Stream.fromQueue(hc.notes).pipe(
+          Stream.catchCause(() => Stream.empty),
+          Stream.map((note) => {
+            view = applyNote(view, note);
+            shared.view = view;
+            return toldOf(view, shared.agents, note);
+          }),
+        ),
+      );
+    }),
+  ).pipe(
+    Stream.ensuring(
+      Effect.sync(() => {
+        shared.view = undefined;
+        Deferred.doneUnsafe(shared.dropped, Effect.void);
+        shared.dropped = Deferred.makeUnsafe<void>();
+      }),
+    ),
+  );
+  return resubscribingToCore(
+    subscribed.pipe(
+      Stream.catch(() => {
+        failures += 1;
+        return Stream.empty;
+      }),
+    ),
+    () => failures,
+  );
+};
+
+const sharing = new Map<string, SharedTold>();
+
+// WARNING: one core subscription per socket, whatever the number of readers and status reads: each reader applying every note itself cost the host a copy of core's whole terminal map per note per reader.
+const joinShared = (socket: string) =>
+  Effect.gen(function* () {
+    const services = yield* Effect.context<PlatformServices>();
+    return yield* Effect.acquireRelease(
+      Effect.gen(function* () {
+        const news = yield* PubSub.unbounded<Told>();
+        const joined = Effect.sync(() => {
+          const found = sharing.get(socket);
+          const one: SharedTold = found ?? {
+            news,
+            agents: new Map(),
+            view: undefined,
+            dropped: Deferred.makeUnsafe<void>(),
+            readers: 0,
+            follow: undefined,
+          };
+          if (found === undefined) {
+            sharing.set(socket, one);
           }
-          return exit._tag === "Failure"
-            ? Deferred.failCause(ready, exit.cause).pipe(Effect.asVoid)
-            : Effect.void;
+          one.readers += 1;
+          return { one, started: found === undefined };
+        });
+        const { one, started } = yield* joined;
+        if (started) {
+          one.follow = yield* Effect.forkDetach(
+            Stream.runForEach(toldBy(socket, one), (told) => PubSub.publish(one.news, told)).pipe(
+              Effect.provideContext(services),
+            ),
+          );
+        } else {
+          yield* PubSub.shutdown(news);
+        }
+        return one;
+      }),
+      (one) =>
+        Effect.suspend(() => {
+          one.readers -= 1;
+          if (one.readers > 0) {
+            return Effect.void;
+          }
+          if (sharing.get(socket) === one) {
+            sharing.delete(socket);
+          }
+          return Effect.andThen(
+            one.follow === undefined ? Effect.void : Fiber.interrupt(one.follow),
+            PubSub.shutdown(one.news),
+          );
         }),
-      ),
     );
-    return Effect.forkDetach(follow).pipe(Effect.andThen(Deferred.await(ready)));
+  });
+
+// WARNING: a reader that joins late starts from the current agents, as a told of null; a move it then reads again sets what it already holds.
+const sharedTold = (socket: string) =>
+  Stream.unwrap(
+    Effect.gen(function* () {
+      const shared = yield* joinShared(socket);
+      const reading = yield* PubSub.subscribe(shared.news);
+      const rest = Stream.fromSubscription(reading);
+      if (shared.view === undefined) {
+        return rest;
+      }
+      const resynced: Told = {
+        note: null,
+        named: undefined,
+        moved: undefined,
+        agents: new Map(shared.agents),
+      };
+      return Stream.concat(Stream.succeed(resynced), rest);
+    }),
+  );
+
+const holding = new Set<string>();
+
+// WARNING: a status read holds the shared subscription until it drops, and reads core's current view; undefined while core cannot be followed.
+const liveView = (socket: string) =>
+  Effect.gen(function* () {
+    const held = sharing.get(socket)?.view;
+    if (held !== undefined && holding.has(socket)) {
+      return held;
+    }
+    const scope = yield* Scope.make();
+    let kept = false;
+    return yield* Effect.gen(function* () {
+      const shared = yield* joinShared(socket).pipe(Scope.provide(scope));
+      const dropped = shared.dropped;
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          const reading = yield* PubSub.subscribe(shared.news);
+          if (shared.view === undefined) {
+            yield* Effect.raceFirst(PubSub.take(reading), Deferred.await(dropped));
+          }
+        }),
+      );
+      const view = shared.view;
+      if (view !== undefined && !holding.has(socket)) {
+        yield* Effect.uninterruptible(
+          Effect.suspend(() => {
+            holding.add(socket);
+            kept = true;
+            return Effect.forkDetach(
+              Deferred.await(shared.dropped).pipe(
+                Effect.ensuring(
+                  Effect.andThen(
+                    Effect.sync(() => holding.delete(socket)),
+                    Scope.close(scope, Exit.void),
+                  ),
+                ),
+              ),
+            );
+          }),
+        );
+      }
+      return view;
+    }).pipe(
+      Effect.ensuring(Effect.suspend(() => (kept ? Effect.void : Scope.close(scope, Exit.void)))),
+    );
   });
 
 export class Herdr {
@@ -244,36 +438,11 @@ export class Herdr {
     return returned;
   }
 
-  // WARNING: subscribed again at once when the stream drops, and backed off only while core cannot be reached; each subscription's snapshot, as a told of null, resyncs what moved while it was down.
   private told() {
-    const env = this.env;
-    let failures = 0;
-    const subscribed = Stream.unwrap(
-      Effect.gen(function* () {
-        const hc = yield* connectCore(yield* coreSocket(env.raw));
-        let view = snapshotOf(yield* hc.call("events.subscribe", {}));
-        failures = 0;
-        const unnoted: HcNote | null = null;
-        const first = { view, note: unnoted };
-        return Stream.concat(
-          Stream.succeed(first),
-          // WARNING: a closed connection shuts its queue down, which reads as an interruption, not an end.
-          Stream.fromQueue(hc.notes).pipe(
-            Stream.catchCause(() => Stream.empty),
-            Stream.map((note) => ({ view: (view = applyNote(view, note)), note })),
-          ),
-        );
-      }),
+    const returned: Stream.Stream<Told, never, PlatformServices> = Stream.unwrap(
+      Effect.map(coreSocket(this.env.raw), sharedTold),
     );
-    return resubscribingToCore(
-      subscribed.pipe(
-        Stream.catch(() => {
-          failures += 1;
-          return Stream.empty;
-        }),
-      ),
-      () => failures,
-    );
+    return returned;
   }
 
   private followed(counts: (type: string) => boolean) {
@@ -295,42 +464,54 @@ export class Herdr {
       never,
       PlatformServices
     > = Stream.suspend(() => {
-      let statuses: ReadonlyMap<string, AgentInfo["status"]> | undefined;
-      let names: ReadonlyMap<string, string> = new Map();
-      let turns: ReadonlyMap<string, number> = new Map();
+      let mine: Map<string, HcTerminal> | undefined;
+      let roster: ReadonlyArray<AgentInfo> = [];
+      const statusOf = (agent: HcTerminal | undefined) =>
+        agent === undefined ? undefined : coreStatus(agent);
       return this.told().pipe(
-        Stream.map(({ view, note }) => {
-          const roster = rosterOf(view);
-          if (onAgentMoved === undefined) {
+        Stream.map(({ note, moved, agents }) => {
+          const at = note?.method === "event" ? (note.params.terminal ?? "") : "";
+          const before = agents === undefined ? undefined : mine;
+          const was = mine?.get(at);
+          if (agents !== undefined) {
+            mine = new Map(agents);
+            roster = rosterOf(mine);
+          } else if (mine !== undefined && moved !== undefined) {
+            const after = moved.agent;
+            if (after === undefined) {
+              mine.delete(moved.pane);
+            } else {
+              mine.set(moved.pane, after);
+            }
+            if (
+              was === undefined ||
+              after === undefined ||
+              !sameRoster([coreAgent(was)], [coreAgent(after)])
+            ) {
+              roster = rosterOf(mine);
+            }
+          }
+          if (onAgentMoved === undefined || mine === undefined) {
             return roster;
           }
-          const now = new Map(Arr.map(roster, (agent) => [agent.paneId, agent.status] as const));
-          const named = new Map(Arr.map(roster, (agent) => [agent.paneId, agent.name] as const));
-          const turned = new Map(
-            Arr.map(
-              roster,
-              (agent) => [agent.paneId, view.terminals.get(agent.paneId)?.turn ?? 0] as const,
-            ),
-          );
-          const at = note?.method === "event" ? (note.params.terminal ?? "") : "";
+          const now = mine.get(at);
           if (
             note?.method === "event" &&
             AGENT_EVENTS.has(note.params.type) &&
-            (now.has(at) || statuses?.has(at)) &&
-            (note.params.type !== "status" || now.get(at) !== statuses?.get(at))
+            (now !== undefined || was !== undefined) &&
+            (note.params.type !== "status" || statusOf(now) !== statusOf(was))
           ) {
-            onAgentMoved(named.get(at) ?? names.get(at) ?? at, false);
+            onAgentMoved(now?.name ?? was?.name ?? at, false);
           }
-          if ((note === null || note.method === "missed") && statuses !== undefined) {
-            for (const pane of new Set([...now.keys(), ...statuses.keys()])) {
-              if (now.get(pane) !== statuses.get(pane) || turned.get(pane) !== turns.get(pane)) {
-                onAgentMoved(named.get(pane) ?? names.get(pane) ?? pane, true);
+          if (before !== undefined) {
+            for (const pane of new Set([...mine.keys(), ...before.keys()])) {
+              const after = mine.get(pane);
+              const prior = before.get(pane);
+              if (statusOf(after) !== statusOf(prior) || after?.turn !== prior?.turn) {
+                onAgentMoved(after?.name ?? prior?.name ?? pane, true);
               }
             }
           }
-          statuses = now;
-          names = named;
-          turns = turned;
           return roster;
         }),
         Stream.changesWith(sameRoster),
@@ -342,11 +523,10 @@ export class Herdr {
   agentTold(name: string) {
     const returned: Stream.Stream<void, never, PlatformServices> = this.told().pipe(
       Stream.filter(
-        ({ view, note }) =>
+        ({ note, named }) =>
           note === null ||
           note.method === "missed" ||
-          (note.method === "event" &&
-            (view.terminals.get(note.params.terminal ?? "")?.name ?? name) === name),
+          (note.method === "event" && (named ?? name) === name),
       ),
       Stream.as(undefined),
     );
@@ -484,9 +664,9 @@ export class Herdr {
   private liveTerminal(target: string) {
     const returned: HerdrEffect<HcTerminal> = this.onCore((socket) =>
       Effect.gen(function* () {
-        const view = yield* watched(socket);
+        const view = yield* liveView(socket);
         const named = Arr.filter(
-          [...view.current.terminals.values()],
+          view === undefined ? [] : [...view.terminals.values()],
           (one) => one.name === target,
         );
         // WARNING: A restarted agent shares its name with the incarnation core lost: prefer the live one.

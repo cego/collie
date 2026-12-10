@@ -1,13 +1,12 @@
 import * as Arr from "effect/Array";
 import * as Option from "effect/Option";
 import { expect, test } from "bun:test";
-import { Effect, Fiber, Layer, Schema, Stream, flow, Result } from "effect";
+import { Deferred, Effect, Exit, Fiber, Layer, Schema, Stream, flow, Result } from "effect";
 import * as RpcClient from "effect/rpc/RpcClient";
-import * as RpcServer from "effect/rpc/RpcServer";
 import { foldFinished, headerSentence, primaryAction, sectionsOf } from "../src/board-model";
 import { afterGesture, seenBy, seenOnOpening } from "../desktop/src/shared/board-clicks";
 import type { BoardState } from "../desktop/src/shared/board-clicks";
-import { clientProtocol, heldUntilListened, serverProtocol } from "../desktop/src/shared/channel";
+import { clientProtocol, heldUntilListened, servedOver } from "../desktop/src/shared/channel";
 import type { Channel, ToMain, ToView } from "../desktop/src/shared/channel";
 import {
   applyItem,
@@ -87,107 +86,105 @@ const told: ReadonlyArray<MachineMessage> = [
   { machine, message: { _tag: "Remove", seq: 5, id: "t-ask" } },
 ];
 
-const served = (main: Channel<ToView, ToMain>) =>
-  RpcServer.layer(DesktopRpcs).pipe(
-    Layer.provide(
-      DesktopRpcs.toLayer({
-        flock: () => Stream.fromIterable(told),
-        act: () => Effect.die("not asked"),
-        offers: () => Effect.die("not asked"),
-        cardDetail: () => Effect.die("not asked"),
-        definitions: () => Effect.die("not asked"),
-        workflows: () => Effect.die("not asked"),
-        taskContext: () => Effect.die("not asked"),
-        taskRuns: () => Effect.die("not asked"),
-        taskChanges: () => Effect.die("not asked"),
-        finishedTasks: () => Effect.die("not asked"),
-        say: () => Stream.die("not asked"),
-        goToPane: () => Effect.die("not asked"),
-        openLink: () => Effect.die("not asked"),
-        updates: () => Stream.die("not asked"),
-        restart: () => Effect.die("not asked"),
-        checkForUpdates: () => Effect.die("not asked"),
-        onboard: () => Effect.die("not asked"),
-        addMachine: () => Effect.die("not asked"),
-        removeMachine: () => Effect.die("not asked"),
-        syncNow: () => Effect.die("not asked"),
-        credentials: () => Stream.die("not asked"),
-        slackUser: () => Stream.die("not asked"),
-        signInSlackUser: () => Effect.die("not asked"),
-        signOutSlackUser: () => Effect.die("not asked"),
-        slackUserChannels: () => Effect.die("not asked"),
-        flockSettings: () => Stream.die("not asked"),
-        setFlockSetting: () => Effect.die("not asked"),
-        setFlockSettings: () => Effect.die("not asked"),
-        saveGitlab: () => Effect.die("not asked"),
-        saveGitlabHost: () => Effect.die("not asked"),
-        saveHelle: () => Effect.die("not asked"),
-        checkHelle: () => Effect.die("not asked"),
-        saveLinear: () => Effect.die("not asked"),
-        checkLinear: () => Effect.die("not asked"),
-        openSlack: () => Effect.die("not asked"),
-        copyText: () => Effect.die("not asked"),
-        claudeLogin: () => Effect.die("not asked"),
-        ksshLogin: () => Effect.die("not asked"),
-        pasteCode: () => Effect.die("not asked"),
-        terminal: () => Stream.die("not asked"),
-        terminalSend: () => Effect.die("not asked"),
-        runDetail: () => Stream.die("not asked"),
-        runFile: () => Effect.die("not asked"),
-        changeDiff: () => Effect.die("not asked"),
-        changeThreads: () => Effect.die("not asked"),
-        changeThreadWrite: () => Effect.die("not asked"),
-        artefacts: () => Effect.die("not asked"),
-        artefactSearch: () => Effect.die("not asked"),
-        artefactRead: () => Effect.die("not asked"),
-        artefactSeen: () => Effect.die("not asked"),
-        artefactRegister: () => Effect.die("not asked"),
-        artefactImport: () => Effect.die("not asked"),
-        usage: () => Effect.die("not asked"),
-        catalogues: () => Effect.die("not asked"),
-        connectionReadings: () => Effect.die("not asked"),
-        reuseConnection: () => Effect.die("not asked"),
-        githubLogin: () => Effect.die("not asked"),
-        linearSetup: () => Effect.die("not asked"),
-        pasteGitlab: () => Effect.die("not asked"),
-        schedules: () => Effect.die("not asked"),
-        guidance: () => Effect.die("not asked"),
-        cleanup: () => Effect.die("not asked"),
-        sweep: () => Effect.die("not asked"),
-        changeSchedule: () => Effect.die("not asked"),
-        moveSchedule: () => Effect.die("not asked"),
-        stage: () => Effect.die("not asked"),
-        attachmentFile: () => Effect.die("not asked"),
-        stagePaths: () => Effect.die("not asked"),
-        pickFiles: () => Effect.die("not asked"),
-        clipboardFiles: () => Effect.die("not asked"),
-        placeFiles: () => Effect.die("not asked"),
-        answer: () => Effect.die("not asked"),
-        transcript: () => Effect.die("not asked"),
-        conversations: () => Effect.die("not asked"),
-        reopen: () => Effect.die("not asked"),
-        draft: () => Effect.die("not asked"),
-        saveDraft: () => Effect.die("not asked"),
-        popOut: () => Effect.die("not asked"),
-        popIn: () => Effect.die("not asked"),
-        conversationChanges: () => Stream.make("current"),
-        desktopTurns: () => Stream.die("not asked"),
-        settings: () => Effect.die("not asked"),
-        chatChoices: () => Stream.die("not asked"),
-        setSettings: () => Effect.die("not asked"),
-        drawn: () => Stream.die("not asked"),
-        recordMark: () => Effect.die("not asked"),
-        setupOffer: () => Stream.die("not asked"),
-        declineSetup: () => Effect.die("not asked"),
-        setupInventory: () => Effect.die("not asked"),
-        chooseSetup: () => Effect.die("not asked"),
-        setupChosen: () => Stream.die("not asked"),
-        takeSetup: () => Effect.die("not asked"),
-        setUp: () => Stream.die("not asked"),
-      }),
-    ),
-    Layer.provide(Layer.effect(RpcServer.Protocol, serverProtocol(main))),
-  );
+const notAsked = {
+  flock: () => Stream.fromIterable(told),
+  act: () => Effect.die("not asked"),
+  offers: () => Effect.die("not asked"),
+  cardDetail: () => Effect.die("not asked"),
+  definitions: () => Effect.die("not asked"),
+  workflows: () => Effect.die("not asked"),
+  taskContext: () => Effect.die("not asked"),
+  taskRuns: () => Effect.die("not asked"),
+  taskRunEvidence: () => Stream.die("not asked"),
+  taskChanges: () => Effect.die("not asked"),
+  finishedTasks: () => Effect.die("not asked"),
+  say: () => Stream.die("not asked"),
+  goToPane: () => Effect.die("not asked"),
+  openLink: () => Effect.die("not asked"),
+  updates: () => Stream.die("not asked"),
+  restart: () => Effect.die("not asked"),
+  checkForUpdates: () => Effect.die("not asked"),
+  onboard: () => Effect.die("not asked"),
+  addMachine: () => Effect.die("not asked"),
+  removeMachine: () => Effect.die("not asked"),
+  syncNow: () => Effect.die("not asked"),
+  credentials: () => Stream.die("not asked"),
+  slackUser: () => Stream.die("not asked"),
+  signInSlackUser: () => Effect.die("not asked"),
+  signOutSlackUser: () => Effect.die("not asked"),
+  slackUserChannels: () => Effect.die("not asked"),
+  flockSettings: () => Stream.die("not asked"),
+  setFlockSetting: () => Effect.die("not asked"),
+  setFlockSettings: () => Effect.die("not asked"),
+  saveGitlab: () => Effect.die("not asked"),
+  saveGitlabHost: () => Effect.die("not asked"),
+  saveHelle: () => Effect.die("not asked"),
+  checkHelle: () => Effect.die("not asked"),
+  saveLinear: () => Effect.die("not asked"),
+  checkLinear: () => Effect.die("not asked"),
+  openSlack: () => Effect.die("not asked"),
+  copyText: () => Effect.die("not asked"),
+  claudeLogin: () => Effect.die("not asked"),
+  ksshLogin: () => Effect.die("not asked"),
+  pasteCode: () => Effect.die("not asked"),
+  terminal: () => Stream.die("not asked"),
+  terminalSend: () => Effect.die("not asked"),
+  runDetail: () => Stream.die("not asked"),
+  runFile: () => Effect.die("not asked"),
+  changeDiff: () => Effect.die("not asked"),
+  changeThreads: () => Effect.die("not asked"),
+  changeThreadWrite: () => Effect.die("not asked"),
+  artefacts: () => Effect.die("not asked"),
+  artefactSearch: () => Effect.die("not asked"),
+  artefactRead: () => Effect.die("not asked"),
+  artefactSeen: () => Effect.die("not asked"),
+  artefactRegister: () => Effect.die("not asked"),
+  artefactImport: () => Effect.die("not asked"),
+  usage: () => Effect.die("not asked"),
+  catalogues: () => Effect.die("not asked"),
+  connectionReadings: () => Effect.die("not asked"),
+  reuseConnection: () => Effect.die("not asked"),
+  githubLogin: () => Effect.die("not asked"),
+  linearSetup: () => Effect.die("not asked"),
+  pasteGitlab: () => Effect.die("not asked"),
+  schedules: () => Effect.die("not asked"),
+  guidance: () => Effect.die("not asked"),
+  cleanup: () => Effect.die("not asked"),
+  sweep: () => Effect.die("not asked"),
+  changeSchedule: () => Effect.die("not asked"),
+  moveSchedule: () => Effect.die("not asked"),
+  stage: () => Effect.die("not asked"),
+  attachmentFile: () => Effect.die("not asked"),
+  stagePaths: () => Effect.die("not asked"),
+  pickFiles: () => Effect.die("not asked"),
+  clipboardFiles: () => Effect.die("not asked"),
+  placeFiles: () => Effect.die("not asked"),
+  answer: () => Effect.die("not asked"),
+  transcript: () => Effect.die("not asked"),
+  conversations: () => Effect.die("not asked"),
+  reopen: () => Effect.die("not asked"),
+  draft: () => Effect.die("not asked"),
+  saveDraft: () => Effect.die("not asked"),
+  popOut: () => Effect.die("not asked"),
+  popIn: () => Effect.die("not asked"),
+  conversationChanges: () => Stream.make("current"),
+  desktopTurns: () => Stream.die("not asked"),
+  settings: () => Effect.die("not asked"),
+  chatChoices: () => Stream.die("not asked"),
+  setSettings: () => Effect.die("not asked"),
+  drawn: () => Stream.die("not asked"),
+  recordMark: () => Effect.die("not asked"),
+  setupOffer: () => Stream.die("not asked"),
+  declineSetup: () => Effect.die("not asked"),
+  setupInventory: () => Effect.die("not asked"),
+  chooseSetup: () => Effect.die("not asked"),
+  setupChosen: () => Stream.die("not asked"),
+  takeSetup: () => Effect.die("not asked"),
+  setUp: () => Stream.die("not asked"),
+};
+
+const served = (main: Channel<ToView, ToMain>, handlers: typeof notAsked = notAsked) =>
+  servedOver(DesktopRpcs, main).pipe(Layer.provide(DesktopRpcs.toLayer(handlers)));
 
 test("the view decodes every board message its main process relays, a reload included", () =>
   Effect.runPromise(
@@ -212,6 +209,41 @@ test("the view decodes every board message its main process relays, a reload inc
         expect(Arr.map(sectionsOf(tasks, "").needs, (one) => one.name)).toEqual(["Busy"]);
         expect(headerSentence(tasks).text).toBe("One task is waiting on you. 0 working.");
       }
+    }).pipe(Effect.scoped),
+  ));
+
+test("a call that dies fails alone, and the view's other calls go on", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const { view, main } = channels();
+      const died = yield* Deferred.make<void>();
+      yield* Layer.build(
+        served(main, {
+          ...notAsked,
+          flock: () =>
+            Stream.die(new Error('Expected object | null\n  at ["tasks"][7]["check"]')).pipe(
+              Stream.ensuring(Deferred.succeed(died, undefined)),
+            ),
+          conversationChanges: () =>
+            Stream.fromEffect(Deferred.await(died).pipe(Effect.as("current"))),
+        }),
+      );
+      const { flock, changes } = yield* Effect.gen(function* () {
+        const client = yield* RpcClient.make(DesktopRpcs);
+        return yield* Effect.all(
+          {
+            changes: client.conversationChanges().pipe(Stream.runCollect, Effect.exit),
+            flock: client.flock().pipe(Stream.runCollect, Effect.exit),
+          },
+          { concurrency: "unbounded" },
+        );
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(Layer.effect(RpcClient.Protocol, clientProtocol(view))),
+        Effect.timeout("2 seconds"),
+      );
+      expect(Exit.hasDies(flock)).toBe(true);
+      expect(changes).toEqual(Exit.succeed(["current"]));
     }).pipe(Effect.scoped),
   ));
 

@@ -1,6 +1,7 @@
 import cloudflare from "@cloudflare/oxlint-config";
 import { correctness, effectNative, strict } from "@effect/tsgo/oxlint-presets";
 import { defineConfig } from "oxlint";
+import { dataGuardrailOverrides } from "./tools/oxlint/collie/data-guardrails.ts";
 import { hostClockOverrides } from "./tools/oxlint/collie/host-clocks.ts";
 
 const correctnessDefaults = {
@@ -183,6 +184,7 @@ export default defineConfig({
   overrides: [
     ...cloudflare.overrides,
     ...hostClockOverrides,
+    ...dataGuardrailOverrides,
     {
       // WARNING: these drivers and core ports speak to processes and sockets on their own terms.
       files: [

@@ -3,14 +3,12 @@ import * as Arr from "effect/Array";
 import * as Str from "effect/String";
 import { Effect, FileSystem, Option, Result, Schema } from "effect";
 import { taskMrs } from "./board";
-import type { PluginEnv } from "./env";
 import { launchesOf } from "./launches";
 import { reviewedMr } from "./merges";
 import type { Mutable } from "effect/Types";
 import type { Launched } from "./launches";
-import { runViews } from "./lifecycle";
 import { FINDINGS_FILE, REVIEW_FILE } from "./output";
-import { factsOfView, newestFirst } from "./runs";
+import { newestFirst } from "./runs";
 import type { RunFacts } from "./runs";
 import { readTask } from "./task";
 import type { ReviewFinding, TaskChangesRead } from "./task-context-model";
@@ -242,19 +240,17 @@ export const taskChangesText = (task: string, read: TaskChangesRead | null) =>
       );
 
 export const readTaskChanges = Effect.fn("TaskChanges.read")(function* (input: {
-  readonly env: PluginEnv;
   readonly installation: string;
+  readonly runs: Effect.Effect<ReadonlyArray<RunFacts>>;
   readonly task: string;
 }) {
   const task = yield* readTask(input.task).pipe(Effect.orElseSucceed(() => null));
   if (task === null) {
     return null;
   }
-  const listing = yield* runViews(input.env, { _tag: "task", task: input.task });
-  const runs = Arr.map(listing.runs, (view) => factsOfView(input.env.stateDir, view));
   return {
     task: task.id,
-    ...(yield* taskChangesOf(input.installation, runs)),
-    unreadable: listing.unreadable,
+    ...(yield* taskChangesOf(input.installation, yield* input.runs)),
+    unreadable: null,
   } satisfies TaskChangesRead;
 });
