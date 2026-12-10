@@ -1,13 +1,14 @@
 import { Session } from "node:inspector";
 import { Database } from "bun:sqlite";
 import type { Statement } from "bun:sqlite";
-import { Context, Effect, Fiber, FileSystem, Option, Schema, Semaphore, Tracer } from "effect";
+import { Effect, Fiber, FileSystem, Option, Schema, Semaphore } from "effect";
 import * as Arr from "effect/Array";
 import * as Str from "effect/String";
 import { HostRefused } from "./board-model";
 import { monotonicMs } from "./costs";
 import { stringifyJson } from "./json";
 import { nowIso } from "./time";
+import { spanNameOf, startTurnTime, stopTurnTime } from "./turns";
 
 export const MAX_PROFILE_MS = 600_000;
 const SAMPLE_US = 1000;
@@ -45,12 +46,20 @@ export const RankedStatement = Schema.Struct({
 });
 export type RankedStatement = typeof RankedStatement.Type;
 
+export const RankedTurn = Schema.Struct({
+  span: Schema.String,
+  ms: Schema.Finite,
+  share: Schema.Finite,
+});
+export type RankedTurn = typeof RankedTurn.Type;
+
 export const HostProfile = Schema.Struct({
   path: Schema.String,
   windowMs: Schema.Finite,
   cpu: Schema.Struct({ processMs: Schema.Finite, mainThreadMs: Schema.Finite }),
   functions: Schema.Array(RankedFunction),
   statements: Schema.Array(RankedStatement),
+  turns: Schema.Array(RankedTurn),
 });
 export type HostProfile = typeof HostProfile.Type;
 
@@ -107,14 +116,10 @@ interface Tally {
 }
 let tallies: Map<string, Map<string, Tally>> | undefined;
 const timed = new WeakSet<Statement>();
-const NO_SPAN = "(no span)";
 
 const tallied = (sql: string, began: number, rows: number) => {
   if (tallies !== undefined) {
-    const fiber = Fiber.getCurrent();
-    const parent =
-      fiber === undefined ? undefined : Context.getOrUndefined(fiber.context, Tracer.ParentSpan);
-    const span = parent?._tag === "Span" ? parent.name : NO_SPAN;
+    const span = spanNameOf(Fiber.getCurrent());
     const bySpan = tallies.get(sql) ?? new Map<string, Tally>();
     const tally = bySpan.get(span) ?? { calls: 0, rows: 0, ms: 0 };
     tally.calls += 1;
@@ -195,6 +200,26 @@ export const rankStatements = (
   return ranked;
 };
 
+const turnsTimedOver = (window: Effect.Effect<void>) =>
+  Effect.acquireUseRelease(
+    Effect.sync(startTurnTime),
+    () => Effect.andThen(window, Effect.sync(stopTurnTime)),
+    () => Effect.sync(stopTurnTime),
+  );
+
+const rankTurns = (kept: ReadonlyMap<string, number>, mainThreadMs: number, top: number) => {
+  const ranked: ReadonlyArray<RankedTurn> = Arr.map(
+    Arr.take(
+      Arr.sort([...kept], (a: readonly [string, number], b: readonly [string, number]) =>
+        a[1] > b[1] ? -1 : a[1] < b[1] ? 1 : 0,
+      ),
+      top,
+    ),
+    ([span, ms]) => ({ span, ms, share: mainThreadMs === 0 ? 0 : ms / mainThreadMs }),
+  );
+  return ranked;
+};
+
 const posting = (session: Session, method: string, params: { readonly interval?: number } = {}) =>
   Effect.callback<unknown>((resume) => {
     session.post(method, params, (error, result) =>
@@ -222,15 +247,14 @@ const sampleHost = Effect.fn("Host.profile")(function* (
   yield* posting(session, "Profiler.setSamplingInterval", { interval: SAMPLE_US });
   yield* posting(session, "Profiler.start");
   const { kept } = yield* statementsTimed;
-  const began = { at: monotonicMs(), cpu: process.cpuUsage(), thread: process.threadCpuUsage() };
-  yield* window;
+  const began = { at: monotonicMs(), cpu: process.cpuUsage() };
+  const { bySpan, mainThreadMs } = yield* turnsTimedOver(window);
+  const used = process.cpuUsage(began.cpu);
+  const windowMs = monotonicMs() - began.at;
   const { profile } = yield* Schema.decodeUnknownEffect(Stopped)(
     yield* posting(session, "Profiler.stop"),
   ).pipe(Effect.orDie);
   const ranked = yield* Schema.decodeUnknownEffect(CpuProfile)(profile).pipe(Effect.orDie);
-  const used = process.cpuUsage(began.cpu);
-  const threadUsed = process.threadCpuUsage(began.thread);
-  const windowMs = monotonicMs() - began.at;
   const dir = `${stateDir}/profiles`;
   const path = `${dir}/host-${Str.replaceAll(":", "-")(yield* nowIso)}.cpuprofile`;
   yield* fs.makeDirectory(dir, { recursive: true });
@@ -238,12 +262,10 @@ const sampleHost = Effect.fn("Host.profile")(function* (
   const answered: HostProfile = {
     path,
     windowMs,
-    cpu: {
-      processMs: (used.user + used.system) / 1000,
-      mainThreadMs: (threadUsed.user + threadUsed.system) / 1000,
-    },
+    cpu: { processMs: (used.user + used.system) / 1000, mainThreadMs },
     functions: rankProfile(ranked, top),
     statements: rankStatements(kept, top),
+    turns: rankTurns(bySpan, mainThreadMs, top),
   };
   return answered;
 }, Effect.scoped);

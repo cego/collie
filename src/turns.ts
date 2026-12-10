@@ -1,3 +1,4 @@
+import { Context, Fiber, Tracer } from "effect";
 import * as Arr from "effect/Array";
 import * as Scheduler from "effect/Scheduler";
 
@@ -5,6 +6,121 @@ export const TURN_MS = 8;
 
 // oxlint-disable-next-line no-restricted-globals -- A scheduler runs outside every fiber, so no Clock.
 const platformNow = () => performance.now();
+
+type RunningFiber = Parameters<Scheduler.Scheduler["shouldYield"]>[0];
+
+export const NO_SPAN = "(no span)";
+
+export const spanNameOf = (fiber: Pick<RunningFiber, "context"> | undefined) => {
+  const parent =
+    fiber === undefined ? undefined : Context.getOrUndefined(fiber.context, Tracer.ParentSpan);
+  return parent?._tag === "Span" ? parent.name : NO_SPAN;
+};
+
+interface TurnTime {
+  bySpan: Map<string, number> | undefined;
+  inTurn: boolean;
+  span: string | undefined;
+  from: number;
+  began: number;
+}
+
+const threadCpuMs = () => {
+  const used = process.threadCpuUsage();
+  return (used.user + used.system) / 1000;
+};
+
+export const turnTime: TurnTime = {
+  bySpan: undefined,
+  inTurn: false,
+  span: undefined,
+  from: 0,
+  began: 0,
+};
+
+const switchTo = (span: string | undefined) => {
+  const bySpan = turnTime.bySpan;
+  if (!turnTime.inTurn || bySpan === undefined || span === turnTime.span) {
+    return;
+  }
+  const at = threadCpuMs();
+  if (turnTime.span !== undefined) {
+    bySpan.set(turnTime.span, (bySpan.get(turnTime.span) ?? 0) + at - turnTime.from);
+  }
+  turnTime.span = span;
+  turnTime.from = at;
+};
+
+interface WatchedFiber {
+  setContext: (this: RunningFiber, context: RunningFiber["context"]) => void;
+}
+
+const CURRENT_FIBER = "~effect/Fiber/currentFiber";
+
+let unwatch: (() => void) | undefined;
+
+const watchFibers = (fiber: RunningFiber | undefined) => {
+  if (fiber === undefined || unwatch !== undefined) {
+    return;
+  }
+  const fibers: WatchedFiber = Object.getPrototypeOf(fiber);
+  const { setContext } = fibers;
+  fibers.setContext = function (context) {
+    setContext.call(this, context);
+    if (this === Fiber.getCurrent()) {
+      switchTo(spanNameOf(this));
+    }
+  };
+  const held = Object.getOwnPropertyDescriptor(globalThis, CURRENT_FIBER);
+  let current: RunningFiber | undefined = fiber;
+  // WARNING: every run loop, one already running when the window opened included, sets Effect's current fiber on entry and restores it on exit.
+  Object.defineProperty(globalThis, CURRENT_FIBER, {
+    configurable: true,
+    get: () => current,
+    set: (next: RunningFiber | undefined) => {
+      current = next;
+      switchTo(next === undefined ? undefined : spanNameOf(next));
+    },
+  });
+  unwatch = () => {
+    fibers.setContext = setContext;
+    Object.defineProperty(globalThis, CURRENT_FIBER, { ...held, value: current });
+    unwatch = undefined;
+  };
+};
+
+export const startTurnTime = () => {
+  turnTime.bySpan = new Map();
+  watchFibers(Fiber.getCurrent());
+  turnTime.began = turnTime.from = threadCpuMs();
+  turnTime.inTurn = aTurnRuns();
+  turnTime.span = turnTime.inTurn ? spanNameOf(Fiber.getCurrent()) : undefined;
+};
+
+export const stopTurnTime = () => {
+  const bySpan = turnTime.bySpan ?? new Map<string, number>();
+  switchTo(undefined);
+  const ended = threadCpuMs();
+  turnTime.bySpan = undefined;
+  turnTime.inTurn = false;
+  unwatch?.();
+  return { bySpan, mainThreadMs: ended - turnTime.began };
+};
+
+const TURNING: Array<() => void> = [];
+const dispatchers = new Set<WeakRef<TurnDispatcher>>();
+
+const aTurnRuns = () => {
+  for (const ref of dispatchers) {
+    const dispatcher = ref.deref();
+    if (dispatcher === undefined) {
+      dispatchers.delete(ref);
+    } else if (dispatcher.turning) {
+      return true;
+    }
+  }
+  return false;
+};
 
 class TurnDispatcher implements Scheduler.SchedulerDispatcher {
   readonly front: Array<() => void> = [];
@@ -16,7 +132,9 @@ class TurnDispatcher implements Scheduler.SchedulerDispatcher {
   constructor(
     private readonly first: () => boolean,
     private readonly now: () => number,
-  ) {}
+  ) {
+    dispatchers.add(new WeakRef(this));
+  }
 
   scheduleTask(task: () => void, priority: number) {
     if (this.first()) {
@@ -53,24 +171,47 @@ class TurnDispatcher implements Scheduler.SchedulerDispatcher {
     });
   }
 
+  get turning() {
+    return this.left === TURNING;
+  }
+
+  private run(task: () => void) {
+    if (turnTime.bySpan !== undefined) {
+      turnTime.inTurn = true;
+      turnTime.span = undefined;
+    }
+    try {
+      task();
+    } finally {
+      if (turnTime.bySpan !== undefined) {
+        switchTo(undefined);
+        turnTime.inTurn = false;
+      }
+    }
+  }
+
   private turn(budget: number) {
     const tasks = [...this.left, ...Arr.flatMap(this.buckets, ([, tasks]) => tasks)];
-    this.left = [];
+    // WARNING: `left` doubles as the turn's mark, so an unprofiled turn writes nothing more.
+    this.left = TURNING;
     this.buckets = [];
     const started = this.now();
     const over = () => this.now() - started > budget;
-    for (this.at = 0; ;) {
-      while (this.front.length > 0 && !over()) {
-        this.front.shift()!();
+    try {
+      for (this.at = 0; ;) {
+        while (this.front.length > 0 && !over()) {
+          this.run(this.front.shift()!);
+        }
+        if (this.at >= tasks.length || over()) {
+          break;
+        }
+        this.run(tasks[this.at++]!);
       }
-      if (this.at >= tasks.length || over()) {
-        break;
+    } finally {
+      this.left = tasks.slice(this.at);
+      if (this.front.length > 0 || this.left.length > 0 || this.buckets.length > 0) {
+        this.wake();
       }
-      tasks[this.at++]!();
-    }
-    this.left = tasks.slice(this.at);
-    if (this.front.length > 0 || this.left.length > 0 || this.buckets.length > 0) {
-      this.wake();
     }
   }
 }

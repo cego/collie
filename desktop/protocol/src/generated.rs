@@ -5005,6 +5005,18 @@ pub struct TaskRun {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TaskRunEvidencePayload {
+    pub installation: String,
+    pub runs: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TaskRunEvidence {
+    pub run: String,
+    pub evidence: Vec<Artefact>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TaskChangesSuccess {
     pub task: String,
     pub changes: Vec<TaskChange>,

@@ -7277,9 +7277,7 @@ export const hostLayer: (options: {
             family:
               row === null
                 ? [runId]
-                : yield* familyOf(yield* store.runs, row, (id) => runDir(dir, id)).pipe(
-                    Effect.provideContext(bun),
-                  ),
+                : yield* familyOf(yield* store.runs, row).pipe(Effect.provideContext(bun)),
             dirOf: (id: string) => runDir(dir, id),
             cwdOf: (id: string) =>
               store.run(id).pipe(
