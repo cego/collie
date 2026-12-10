@@ -286,7 +286,7 @@ import { SELF, argumentsWithout, inputsFor, offersFrom } from "./offers";
 import type { Declared, Offer } from "./offers";
 import { isOutcome, REQUESTABLE } from "./outcome";
 import { Foreground } from "./foreground";
-import { MovedFacts, StoreWrites } from "./store-writes";
+import { HeldRecords, MovedFacts, StoreWrites } from "./store-writes";
 import type { Named } from "./store-writes";
 import {
   Store,
@@ -3600,7 +3600,13 @@ export function engineLayer(options: {
           const storage = Layer.effect(MessageStorage.MessageStorage)(
             Effect.gen(function* () {
               const inner = yield* MessageStorage.MessageStorage;
-              return touching(inner, yield* SqlClient.SqlClient, yield* EngineTouches);
+              const db = yield* SqlClient.SqlClient;
+              yield* db`
+                CREATE INDEX IF NOT EXISTS cluster_messages_wake_idx
+                ON cluster_messages (shard_id, entity_type, entity_id, deliver_at)
+                WHERE processed = 0
+              `.pipe(Effect.orDie);
+              return touching(inner, db, yield* EngineTouches);
             }),
           ).pipe(Layer.provide(SqlMessageStorage.layer));
           const cluster = Sharding.layer.pipe(
@@ -7297,8 +7303,11 @@ export const hostLayer: (options: {
             held: yield* set(HOLD, runId),
             family:
               row === null
-                ? [runId]
-                : yield* familyOf(yield* store.runs, row).pipe(Effect.provideContext(bun)),
+                ? Effect.succeed([runId])
+                : store.runs.pipe(
+                    Effect.flatMap((rows) => familyOf(rows, row)),
+                    Effect.provideContext(bun),
+                  ),
             dirOf: (id: string) => runDir(dir, id),
             cwdOf: (id: string) =>
               store.run(id).pipe(
@@ -8628,6 +8637,12 @@ const makeRegistry: (
     ));
   const bun = yield* Effect.context<PlatformServices | SecureRandom.SecureRandom | Records>();
   const runRecords = Context.get(bun, RunRecords);
+  const heldRecords = Option.getOrUndefined(yield* Effect.serviceOption(HeldRecords));
+  const engineSql = Option.getOrUndefined(yield* Effect.serviceOption(SqlClient.SqlClient));
+  const inHeldBatch = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+    heldRecords?.batch === undefined || engineSql === undefined
+      ? effect
+      : heldRecords.batch(engineSql, effect);
   const mergeRequestOf = (runId: string) =>
     recordedMergeRequest(runId).pipe(Effect.provideContext(bun));
 
@@ -10384,29 +10399,33 @@ const makeRegistry: (
     kept?: KeptViews,
     load?: boolean,
   ) =>
-    Effect.gen(function* () {
-      if (kept === undefined) {
-        return yield* Effect.forEach(rows, (row) => viewOf(row, read, load), { concurrency });
-      }
-      keeping.add(kept);
-      const decided = yield* store.decided;
-      const live = new Set(
-        Arr.map(yield* store.liveOf(Arr.map(rows, (row) => row.run)), (row) => row.run),
-      );
-      const views: Array<RunView | undefined> = Arr.map(rows, (row) => keptHit(row, decided, kept));
-      yield* Effect.forEach(
-        rows,
-        (row, at) =>
-          views[at] === undefined
-            ? Effect.map(keepView(row, decided, kept, live.has(row.run), read, load), (view) => {
-                views[at] = view;
-              })
-            : Effect.void,
-        { concurrency, discard: true },
-      );
-      // WARNING: every slot a hit left empty was filled by its keepView above.
-      return views as Array<RunView>;
-    });
+    inHeldBatch(
+      Effect.gen(function* () {
+        if (kept === undefined) {
+          return yield* Effect.forEach(rows, (row) => viewOf(row, read, load), { concurrency });
+        }
+        keeping.add(kept);
+        const decided = yield* store.decided;
+        const live = new Set(
+          Arr.map(yield* store.liveOf(Arr.map(rows, (row) => row.run)), (row) => row.run),
+        );
+        const views: Array<RunView | undefined> = Arr.map(rows, (row) =>
+          keptHit(row, decided, kept),
+        );
+        yield* Effect.forEach(
+          rows,
+          (row, at) =>
+            views[at] === undefined
+              ? Effect.map(keepView(row, decided, kept, live.has(row.run), read, load), (view) => {
+                  views[at] = view;
+                })
+              : Effect.void,
+          { concurrency, discard: true },
+        );
+        // WARNING: every slot a hit left empty was filled by its keepView above.
+        return views as Array<RunView>;
+      }),
+    );
 
   const rowsAsked = (asked: RunsAsked) => {
     switch (asked._tag) {
@@ -10431,13 +10450,15 @@ const makeRegistry: (
   };
 
   const view = (runId: string) =>
-    store
-      .run(runId)
-      .pipe(
-        Effect.flatMap((row) =>
-          row === null ? Effect.succeed(null) : viewOf(row, undefined, true),
+    inHeldBatch(
+      store
+        .run(runId)
+        .pipe(
+          Effect.flatMap((row) =>
+            row === null ? Effect.succeed(null) : viewOf(row, undefined, true),
+          ),
         ),
-      );
+    );
 
   const watched = new Map<string, { readonly row: RunRow; said: string }>();
   const runOf = new Map<string, string>();
