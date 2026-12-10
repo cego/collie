@@ -96,18 +96,17 @@ const CHAT_MAX: f32 = 820.0;
 /// The window the chat leaves to the sidebar and the board: 224 and stable's `boardMin`, 480.
 const CHAT_BESIDE: f32 = 224.0 + 480.0;
 
-/// How one scope of the board is left: whether it shows followed Tasks only, and its chat beside
-/// the board.
+/// The chat's width is the window's, not a scope's.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ScopeView {
     pub following: bool,
-    pub chat: PaneState,
+    pub chat_open: bool,
 }
 impl Default for ScopeView {
     fn default() -> Self {
         ScopeView {
             following: false,
-            chat: default_chat(),
+            chat_open: true,
         }
     }
 }
@@ -175,24 +174,23 @@ impl App {
         let key = self.view_key();
         let mut view = self.view_of();
         view.following = !view.following;
-        view.chat = self.nav.chat;
+        view.chat_open = self.nav.chat.is_open();
         self.nav.views.set(&key, view);
     }
     /// Scopes the board and its chat to `scope`, keeping what the one left had and restoring
-    /// what the one entered had: its Following, its chat, and where its board was scrolled.
+    /// what the one entered had: its Following, its chat's openness, and where its board was scrolled.
     pub fn open_scope(&mut self, scope: Option<Scope>, tx: &mut Tx) {
         // WARNING: an open record and its pane belong to the scope left; its Run carries on.
         self.back();
         let leaving = self.view_key();
         let mut left = self.view_of();
-        left.chat = self.nav.chat;
+        left.chat_open = self.nav.chat.is_open();
         self.nav.views.set(&leaving, left);
         self.nav.scope = scope;
         self.finished_rescoped();
         self.nav.page = Page::Board;
         self.nav.returns_to = None;
-        let entering = self.view_of();
-        self.nav.chat = entering.chat;
+        self.nav.chat.set_open(self.view_of().chat_open);
         self.chat_to_board();
         let scroll = self
             .nav

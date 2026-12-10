@@ -5,6 +5,7 @@ import {
   Effect,
   FileSystem,
   Layer,
+  Option,
   PubSub,
   Result,
   Schema,
@@ -717,6 +718,7 @@ export const makeRunModel = Effect.fn("RunModel.make")(function* (
       : undefined;
     return held;
   };
+  const batchedVersions = new WeakMap<SqlClient.SqlClient, { depth: number; version: number }>();
   const heldRecords: HeldRecordsApi = {
     keeps: (run) => enabled && holds(run),
     kept: <A>(sql?: SqlClient.SqlClient) => {
@@ -731,12 +733,12 @@ export const makeRunModel = Effect.fn("RunModel.make")(function* (
           : sql === undefined
             ? Effect.succeed(0)
             : dataVersion(sql, link?.published).pipe(Effect.orDie);
-      return (run: string, key: string, read: Effect.Effect<A>) =>
+      const lookup = (run: string, key: string, read: Effect.Effect<A>) =>
         Effect.suspend(() => {
           if (!heldRecords.keeps(run)) {
             return read;
           }
-          return Effect.flatMap(versionNow, (now) => {
+          const check = (now: number) => {
             if (now !== version) {
               byRun.clear();
               version = now;
@@ -763,10 +765,81 @@ export const makeRunModel = Effect.fn("RunModel.make")(function* (
                 ),
               ),
             );
-          });
+          };
+          if (writerVersion !== undefined) {
+            return check(writerVersion());
+          }
+          if (sql === undefined) {
+            return check(0);
+          }
+          const active = batchedVersions.get(sql);
+          if (active !== undefined) {
+            return check(active.version);
+          }
+          return Effect.flatMap(versionNow, check);
         });
+      const peek = (run: string, key: string) =>
+        Effect.suspend(() => {
+          if (!heldRecords.keeps(run)) {
+            return Effect.succeed(Option.none<A>());
+          }
+          const check = (now: number) => {
+            if (now !== version) {
+              byRun.clear();
+              version = now;
+            }
+            const at = revisions.get(run) ?? 0;
+            const hit = byRun.get(run)?.get(key);
+            return Effect.succeed(hit?.at === at ? Option.some(hit.value) : Option.none<A>());
+          };
+          if (writerVersion !== undefined) {
+            return check(writerVersion());
+          }
+          if (sql === undefined) {
+            return check(0);
+          }
+          const active = batchedVersions.get(sql);
+          if (active !== undefined) {
+            return check(active.version);
+          }
+          return Effect.flatMap(versionNow, check);
+        });
+      return Object.assign(lookup, { peek });
     },
     published: (version) => link?.published?.(version),
+    batch: <A, E, R>(sql: SqlClient.SqlClient, effect: Effect.Effect<A, E, R>) => {
+      if (link?.writerVersion !== undefined) {
+        return effect;
+      }
+      return Effect.acquireUseRelease(
+        Effect.suspend(() => {
+          const existing = batchedVersions.get(sql);
+          if (existing !== undefined) {
+            existing.depth += 1;
+            return Effect.succeed(existing);
+          }
+          return Effect.map(dataVersion(sql, link?.published).pipe(Effect.orDie), (now) => {
+            const current = batchedVersions.get(sql);
+            if (current !== undefined) {
+              current.depth += 1;
+              current.version = now;
+              return current;
+            }
+            const created = { depth: 1, version: now };
+            batchedVersions.set(sql, created);
+            return created;
+          });
+        }),
+        () => effect,
+        (entry) =>
+          Effect.sync(() => {
+            entry.depth -= 1;
+            if (entry.depth <= 0 && batchedVersions.get(sql) === entry) {
+              batchedVersions.delete(sql);
+            }
+          }),
+      );
+    },
   };
   const unfinished = (run: string, step: string) =>
     finishes.delete(`${run}\0${step}`) || (strays.get(run)?.delete(step) ?? false);
