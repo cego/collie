@@ -49,7 +49,6 @@ import {
 } from "./lifecycle";
 import type { ScheduleChange } from "./schedule-model";
 import { listRuns } from "./runs";
-import { planSent } from "./plan-sent";
 import { humanBytes } from "./bytes";
 import { agentStartRefusal, CHAT_CHECKOUT_FIX } from "./agent-start";
 import { RESERVED_INPUTS } from "./sdk";
@@ -271,21 +270,12 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
           mode: action.mode,
           step: action.step,
           attachments: action.attachments,
+          plan: action.plan,
           door: by,
         }),
       ),
     );
-    if (action.plan !== true) {
-      return delivered;
-    }
-    return findRun(env, action.run).pipe(
-      Effect.flatMap((run) => (run === null ? delivered : planSent(run, by, delivered))),
-      Effect.catch((cause) =>
-        Effect.succeed(
-          failed(`Nothing was delivered: the plan was not kept as sent. ${reason(cause)}`),
-        ),
-      ),
-    );
+    return delivered;
   });
   registerExecutor("withdraw_note", (action, by, env) =>
     carry(

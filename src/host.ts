@@ -351,6 +351,7 @@ import { epochMs, nowIso } from "./time";
 import { appendLog } from "./oversight";
 import { decodeVerifying, VERIFYING, verifyingOf } from "./verify";
 import { reason } from "./naming";
+import { planSent } from "./plan-sent";
 import { editString, globFiles, grepFiles, readPart, writeWhole } from "./host-files";
 import { receive, uploadsDir } from "./uploads";
 import { ownInventory, readOwnWords, SESSION_STORES } from "./own-words";
@@ -695,6 +696,7 @@ export const HostRpcs = RpcGroup.make(
       agent: Schema.optional(Schema.String),
       mode: Schema.optional(Schema.Literals(["boundary", "now", "interrupt"])),
       attachments: Schema.optional(Attachments),
+      plan: Schema.optional(Schema.Boolean),
     },
     success: Steered,
     error: Schema.Union([HostRefused, RequestConflict]),
@@ -1498,7 +1500,7 @@ const handlers = (
             registry.grant({ runId, name, command }),
           ).pipe(Effect.provideContext(bun)),
         steer: (
-          { runId, text: given, request, to, operation, agent, mode, attachments, step },
+          { runId, text: given, request, to, operation, agent, mode, attachments, step, plan },
           { client },
         ) => {
           const { text, removed } = scrub(given);
@@ -1560,8 +1562,8 @@ const handlers = (
                       "\n",
                     ),
                   ),
-                  Effect.flatMap((told) =>
-                    registry.steer({
+                  Effect.flatMap((told) => {
+                    const steered = registry.steer({
                       runId,
                       text: told,
                       request,
@@ -1571,8 +1573,22 @@ const handlers = (
                       mode,
                       actor,
                       step,
-                    }),
-                  ),
+                    });
+                    return plan === true
+                      ? Effect.flatMap(registry.view(runId), (view) =>
+                          view === null
+                            ? steered
+                            : planSent(
+                                factsOfView(dir, view),
+                                {
+                                  name: whoActed(actorOf(actor, request)),
+                                  origin: actor.origin,
+                                },
+                                steered,
+                              ),
+                        )
+                      : steered;
+                  }),
                   Effect.map(saying(removed)),
                 ),
               );

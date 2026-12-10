@@ -1,11 +1,12 @@
 import * as Arr from "effect/Array";
 import * as Str from "effect/String";
-import { Effect, Exit, FileSystem, Option, Path, Schema, Semaphore, Stream } from "effect";
+import { Effect, FileSystem, Option, Path, Schema, Semaphore, Stream } from "effect";
 import { ATTACHMENT_BYTES } from "./attachments";
 import { Artefacts } from "./artefacts";
-import { actorOf, readAudit, whoActed } from "./audit";
+import { HostRefused } from "./board-model";
 import type { PlanFileChange, PlanSent } from "./board-model";
-import type { Actor } from "./proposals";
+import type { Steered } from "./delivery-queue";
+import { reason } from "./naming";
 import { RunRecords } from "./run-records";
 import type { RunFacts } from "./runs";
 import { sectionChanges } from "./task-spec";
@@ -51,45 +52,38 @@ const sentOf = (run: RunFacts) =>
     Effect.map((kept) => (kept === null ? Option.none() : Schema.decodeOption(Sent)(kept))),
   );
 
-const capturePlan = Effect.fn("PlanSent.capture")(function* (run: RunFacts, by: Actor) {
-  const kept = yield* (yield* Artefacts).observePlan(run);
-  if (kept.length === 0) {
-    return undefined;
-  }
-  return yield* Schema.encodeEffect(Sent)({
-    at: yield* nowIso,
-    by: { name: whoActed(actorOf(by, by.requestId)), origin: by.origin },
-    files: Arr.map(kept, (item) => ({
-      file: Str.slice(PLAN.length)(item.ref),
-      id: item.id,
-      revision: item.revision,
-      digest: item.digest,
-      size: item.size,
-    })),
-  });
-});
-
-export const planSent = <A extends { readonly state: string }, E, R>(
+export const planSent = <E, R>(
   run: RunFacts,
-  by: Actor,
-  delivery: Effect.Effect<A, E, R>,
+  by: { readonly name: string; readonly origin: string },
+  delivery: Effect.Effect<typeof Steered.Type, E, R>,
 ) =>
   sendingPlan(run.id).withPermit(
     Effect.gen(function* () {
-      const replayed = Arr.some(yield* readAudit(run.dir), (line) => line.request === by.requestId);
-      const capture = replayed ? undefined : yield* capturePlan(run, by);
-      if (capture === undefined) {
-        return yield* delivery;
-      }
-      const prior = yield* RunRecords.use((records) => records.fact(run.id, PLAN_SENT));
-      yield* RunRecords.use((records) => records.put(run.id, PLAN_SENT, capture));
-      return yield* delivery.pipe(
-        Effect.onExit((exit) =>
-          Exit.isSuccess(exit) && exit.value.state === "applied"
-            ? Effect.void
-            : RunRecords.use((records) => records.put(run.id, PLAN_SENT, prior)),
+      const staged = yield* (yield* Artefacts).observePlan(run).pipe(
+        Effect.mapError(
+          (cause) =>
+            new HostRefused({
+              reason: `Nothing was delivered: the plan was not kept as sent. ${reason(cause)}`,
+            }),
         ),
       );
+      const prior = yield* RunRecords.use((records) => records.fact(run.id, PLAN_SENT));
+      const sent = yield* delivery;
+      if ((sent.delivered || sent.queued === true) && (staged.length > 0 || prior !== null)) {
+        const record = yield* Schema.encodeEffect(Sent)({
+          at: yield* nowIso,
+          by,
+          files: Arr.map(staged, (item) => ({
+            file: Str.slice(PLAN.length)(item.ref),
+            id: item.id,
+            revision: item.revision,
+            digest: item.digest,
+            size: item.size,
+          })),
+        }).pipe(Effect.orDie);
+        yield* RunRecords.use((records) => records.put(run.id, PLAN_SENT, record));
+      }
+      return sent;
     }),
   );
 
@@ -118,11 +112,10 @@ const currentPlan = Effect.fn("PlanSent.current")(function* (run: RunFacts) {
     if (Option.isNone(real) || !Str.startsWith(`${base}${path.sep}`)(real.value)) {
       continue;
     }
-    const info = yield* fs.stat(real.value).pipe(Effect.option);
-    if (Option.isSome(info) && info.value.type === "File") {
-      const size = Number(info.value.size);
-      const mtime = Option.getOrUndefined(info.value.mtime)?.getTime() ?? "";
-      files.set(name, { real: real.value, size, stamp: `${size}:${mtime}` });
+    const info = yield* Effect.tryPromise(() => Bun.file(real.value).stat()).pipe(Effect.option);
+    if (Option.isSome(info) && info.value.isFile()) {
+      const { size, mtimeMs, ctimeMs, ino } = info.value;
+      files.set(name, { real: real.value, size, stamp: `${size}:${mtimeMs}:${ctimeMs}:${ino}` });
     }
   }
   return files;

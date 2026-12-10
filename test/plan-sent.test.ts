@@ -334,7 +334,11 @@ test("a plan directory linked out of its Run is neither kept nor compared", () =
         };
         expect((yield* planPanel(door, runId))?.sent).toMatchObject(removedAll);
         yield* sent(door, runId, "send-linked", true);
-        expect((yield* planPanel(door, runId))?.sent).toMatchObject(removedAll);
+        expect((yield* planPanel(door, runId))?.sent).toMatchObject({
+          added: [],
+          revised: [],
+          removed: [],
+        });
         yield* stopHost(world.state);
       }).pipe(Effect.orDie),
     ["stepped.workflow.ts"],
@@ -356,6 +360,60 @@ test("a plan directory removed after a send lists every sent file as removed", (
           revised: [],
           removed: expect.arrayContaining(["SPEC.md", "issues/01-a.md", "notes/huge.md"]),
         });
+        yield* stopHost(world.state);
+      }).pipe(Effect.orDie),
+    ["stepped.workflow.ts"],
+  ));
+
+test("a marked send after the last plan file is gone is the new send", () =>
+  proves(
+    "collie-plan-emptied-",
+    (world) =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const { runId, plan } = yield* planned(world, "emptied");
+        const door = yield* desktop(world);
+        yield* sent(door, runId, "send-first", true);
+        const first = (yield* planPanel(door, runId))?.sent;
+        yield* fs.remove(plan, { recursive: true });
+        yield* fs.makeDirectory(plan);
+        yield* tellHost(world.state, [`${plan}/SPEC.md`]);
+        yield* sent(door, runId, "send-empty", true);
+        const emptied = (yield* planPanel(door, runId))?.sent;
+        expect(emptied).toMatchObject({ added: [], revised: [], removed: [] });
+        expect(emptied?.at).not.toBe(first?.at ?? "");
+        yield* stopHost(world.state);
+      }).pipe(Effect.orDie),
+    ["stepped.workflow.ts"],
+  ));
+
+test("an edit that keeps a plan file's size and mtime still reads as revised", () =>
+  proves(
+    "collie-plan-same-stamp-",
+    (world) =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const { runId, plan } = yield* planned(world, "same-stamp");
+        const door = yield* desktop(world);
+        yield* sent(door, runId, "send-first", true);
+        expect((yield* planPanel(door, runId))?.sent?.revised).toEqual([]);
+        const ticket = `${plan}/issues/02-b.md`;
+        const mtime = Option.getOrThrow((yield* fs.stat(ticket)).mtime);
+        yield* fs.writeFileString(ticket, "# B\n\n- [ ] Anotherxcriterion.\n");
+        yield* fs.utimes(ticket, mtime, mtime);
+        yield* tellHost(world.state, [ticket]);
+        expect((yield* planPanel(door, runId))?.sent?.revised).toEqual([
+          {
+            file: "issues/02-b.md",
+            sections: [
+              {
+                heading: "B",
+                added: ["- [ ] Anotherxcriterion."],
+                removed: ["- [ ] Another criterion."],
+              },
+            ],
+          },
+        ]);
         yield* stopHost(world.state);
       }).pipe(Effect.orDie),
     ["stepped.workflow.ts"],
