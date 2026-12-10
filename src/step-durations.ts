@@ -1,5 +1,5 @@
 import { Effect } from "effect";
-import { RunRecords } from "./run-records";
+import { RunRecords, STEP_SAMPLES } from "./run-records";
 
 const usualOf = (samples: ReadonlyArray<number>) => {
   if (samples.length < 3) {
@@ -16,7 +16,11 @@ export const stepTimesByWorkflow = RunRecords.use((records) => records.stepSampl
     for (const row of rows) {
       const steps = byStep.get(row.workflow) ?? new Map<string, Array<number>>();
       byStep.set(row.workflow, steps);
-      steps.set(row.step, [...(steps.get(row.step) ?? []), row.ms]);
+      const list = steps.get(row.step) ?? [];
+      if (list.length < STEP_SAMPLES) {
+        list.push(row.ms);
+        steps.set(row.step, list);
+      }
     }
     const byWorkflow = new Map<string, ReadonlyMap<string, number>>();
     for (const [workflow, steps] of byStep) {

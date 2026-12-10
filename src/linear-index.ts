@@ -214,6 +214,7 @@ export const linearIndexLayer = Layer.effect(LinearIndex)(
           ON CONFLICT (issue, event) DO UPDATE SET record = excluded.record
         `.pipe(Effect.as(progress), Effect.orDie),
       journal: (issue, task) =>
+        // oxlint-disable-next-line collie/no-json-extract-in-where -- Ordered within one issue's small primary-key slice.
         sql<{ readonly record: string }>`
           SELECT record FROM collie_linear_progress WHERE issue = ${issue}
           ORDER BY CASE WHEN json_valid(record) THEN json_extract(record, '$.at') END, event

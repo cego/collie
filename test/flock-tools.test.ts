@@ -162,6 +162,7 @@ const machine = (
               text: "r-1 finished.",
               at: "",
               significance: "consequential" as const,
+              project: { installation: `inst-${name}`, id: "project-r1" },
             },
           ],
           omitted: 0,
@@ -973,8 +974,12 @@ test("News is read from every Herd on every Machine, and only what was handed ov
     Effect.gen(function* () {
       const asked: Array<Asked> = [];
       const said = yield* call(asked, "collie_news", {});
-      expect(said).toContain("[consequential] mk-pc:r-1");
-      expect(said).toContain("[consequential] vm-mk:r-1");
+      expect(said).toContain(
+        "[consequential] mk-pc:r-1: [Project inst-mk-pc:project-r1] r-1 finished.",
+      );
+      expect(said).toContain(
+        "[consequential] vm-mk:r-1: [Project inst-vm-mk:project-r1] r-1 finished.",
+      );
       const reads = Arr.filter(asked, ({ op }) => op === "news");
       expect(Arr.map(reads, ({ machine, payload }) => [machine, payload])).toEqual([
         ["mk-pc", expect.objectContaining({ herd: "h1", as: "sent", keys: [] })],
