@@ -2674,7 +2674,10 @@ export const frontDoorHandlers = (
       } = yield* SharedBoard;
       const collecting = yield* Collecting;
       const forgeHttp = yield* ForgeHttp;
-      const createWaiting = createSuggested(env).pipe(
+      const failedSuggestions = new Map<string, string>();
+      const creating = yield* Semaphore.make(1);
+      const createWaiting = createSuggested(env, failedSuggestions).pipe(
+        creating.withPermits(1),
         Effect.provideContext(bun),
         Effect.ignore({ log: "Warn" }),
       );
@@ -3906,6 +3909,7 @@ export const frontDoorHandlers = (
               yield* trimAudit(trail, SETTINGS_TRAIL).pipe(Effect.orDie);
               yield* offerShared;
               if (Arr.some(settings, ({ key }) => key === CREATE_SUGGESTED)) {
+                failedSuggestions.clear();
                 yield* Effect.forkIn(createWaiting, layerScope);
               }
               return taken;

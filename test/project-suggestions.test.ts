@@ -717,6 +717,43 @@ const takenIn = (door: Door, action: Schema.Json, request: string) =>
     Effect.map((made) => made?.task ?? ""),
   );
 
+test("under create them a create that fails is not tried again on later board builds, and turning the setting on again retries it", () =>
+  hosting((host) =>
+    Effect.gen(function* () {
+      yield* linearKeyed();
+      const desktop = yield* declared(host, { frontDoor: "desktop", from: { client: "mk-pc" } });
+      yield* takenIn(desktop, { kind: "linear_intake", issue: "PAY-60" }, "pay-60");
+      const opsKey = `linear:${linear.projects[1]?.id}`;
+      yield* suggestedNow(desktop, [opsKey]);
+      const key = linear.key;
+      linear.key = "expired";
+      const links = () => Arr.filter(linear.seen, (one) => one.operation === "LinkProject").length;
+      yield* desktop.setSettings({
+        request: "create-them",
+        settings: [{ key: CREATE_SUGGESTED, value: true, at: "2099-12-10T10:00:00.000Z" }],
+      });
+      yield* until(
+        () => Effect.succeed(links()),
+        (count) => count === 1,
+      );
+      for (const _ of [1, 2]) {
+        const later = yield* unsorted(rig.projectDir);
+        yield* ranAt(later, rig.projectDir);
+        yield* onBoard(desktop, later);
+      }
+      yield* suggestedNow(desktop, [opsKey]);
+      const refused = links();
+      linear.key = key;
+      yield* desktop.setSettings({
+        request: "create-them-again",
+        settings: [{ key: CREATE_SUGGESTED, value: true, at: "2099-12-10T11:00:00.000Z" }],
+      });
+      const [made] = yield* madeBy(desktop, 1);
+      expect(made?.origin?.suggestion).toBe(opsKey);
+      expect(refused).toBe(1);
+    }),
+  ));
+
 test("an issue taken in keeps its Linear project: Tasks outside any repository suggest it, a repository whose issues share one carries it, and a Task moved while the Project is made is skipped", () =>
   hosting((host, root) =>
     Effect.gen(function* () {

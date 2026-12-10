@@ -2608,7 +2608,10 @@ const outsideAuthority = Effect.fn("runActions.outsideAuthority")(function* (
   return null;
 });
 
-export const createSuggested = Effect.fn("runActions.createSuggested")(function* (env: PluginEnv) {
+export const createSuggested = Effect.fn("runActions.createSuggested")(function* (
+  env: PluginEnv,
+  failed: Map<string, string>,
+) {
   if (!(yield* createsSuggested(env))) {
     return;
   }
@@ -2622,11 +2625,20 @@ export const createSuggested = Effect.fn("runActions.createSuggested")(function*
   );
   for (const one of yield* deriveSuggestions(env)) {
     const key = one.suggestion.key;
-    if (!ever.has(key)) {
-      yield* carryOutAsked(env, [{ kind: "project_create", suggestion: key }], {
-        origin: "collie",
-        requestId: `suggested-${key}`,
-      });
+    const seen = Arr.join([one.suggestion.linear?.id ?? "", ...one.suggestion.tasks], " ");
+    if (ever.has(key) || failed.get(key) === seen) {
+      continue;
+    }
+    const [result] = yield* carryOutAsked(env, [{ kind: "project_create", suggestion: key }], {
+      origin: "collie",
+      requestId: `suggested-${key}`,
+    });
+    if (result?.state === "applied") {
+      failed.delete(key);
+    } else {
+      // WARNING: held until the suggestion or the setting changes, so a failing create is not retried on every board build.
+      failed.set(key, seen);
+      yield* Effect.logWarning(`Collie did not create suggested Project ${key}: ${result?.note}`);
     }
   }
 });
