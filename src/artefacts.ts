@@ -9,6 +9,7 @@ import {
   Layer,
   Option,
   Path,
+  Predicate,
   Schema,
   Semaphore,
   Schedule,
@@ -916,6 +917,22 @@ const make = Effect.gen(function* () {
         ),
       };
     });
+  const heldListings = new Map<string, DiscoveryListings>();
+  const listingsOf = (run: string) => {
+    const known = heldListings.get(run);
+    if (known !== undefined) {
+      return known;
+    }
+    const made: DiscoveryListings = new Map();
+    heldListings.set(run, made);
+    return made;
+  };
+  const release = (run: string, listings?: DiscoveryListings) => {
+    listings?.clear();
+    if (listings !== undefined && heldListings.get(run) === listings) {
+      heldListings.delete(run);
+    }
+  };
   const stale = new Set<string>();
   const discoveryJob = (run: RunFacts, listings?: DiscoveryListings) => ({
     key: `${run.id}:~discovery`,
@@ -937,45 +954,59 @@ const make = Effect.gen(function* () {
           if (more) {
             return "more" as const;
           }
-          listings?.clear();
+          release(run.id, listings);
           return true;
         }),
       )
-      .pipe(Effect.onInterrupt(() => Effect.sync(() => listings?.clear()))),
+      .pipe(Effect.onInterrupt(() => Effect.sync(() => release(run.id, listings)))),
   });
-  const listings = new Map<string, DiscoveryListings>();
-  const listingsOf = (run: string) => {
-    const known = listings.get(run);
-    if (known !== undefined) {
-      return known;
-    }
-    const made: DiscoveryListings = new Map();
-    listings.set(run, made);
-    return made;
-  };
+  const heard = new Set<string>();
+  const rediscovering = new Set<string>();
   const rediscover = (run: RunFacts) =>
     Effect.gen(function* () {
+      rediscovering.add(run.id);
+      heard.delete(run.id);
       stale.add(run.id);
       const job = discoveryJob(run, listingsOf(run.id));
       let result = yield* refreshing.refresh(job);
       while (result !== true || stale.has(run.id)) {
         result = yield* refreshing.refresh(job);
       }
-    });
+    }).pipe(Effect.ensuring(Effect.sync(() => rediscovering.delete(run.id))));
+  const discovery = (run: string) => ({
+    idle:
+      !heard.has(run) &&
+      !rediscovering.has(run) &&
+      !refreshing.status({ key: `${run}:~discovery`, observed: 0 }, 0).pending,
+    listing: heldListings.has(run),
+  });
   const follow = (runs: ReadonlyArray<RunFacts>) =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
       const present = (at: string) => fs.exists(at).pipe(Effect.orElseSucceed(() => false));
-      const live = (at: string, recursive: boolean) =>
+      const live = (at: string, recursive: boolean, hear = () => {}) =>
         Stream.unwrap(
           Effect.map(Deferred.make<void>(), (ready) =>
             Stream.merge(
               fs
-                .watch(at, { recursive, onReady: () => Deferred.doneUnsafe(ready, Effect.void) })
+                .watch(at, {
+                  recursive,
+                  onReady: () => {
+                    hear();
+                    Deferred.doneUnsafe(ready, Effect.void);
+                  },
+                })
                 .pipe(
+                  Stream.tap(() => Effect.sync(hear)),
                   Stream.map((event) => event.path),
                   Stream.ignore,
+                  // WARNING: a path removed between watch's stat and its registration dies with ENOENT.
+                  Stream.catchDefect((defect) =>
+                    Predicate.hasProperty(defect, "code") && defect.code === "ENOENT"
+                      ? Stream.empty
+                      : Stream.die(defect),
+                  ),
                 ),
               Stream.fromEffect(Effect.as(Deferred.await(ready), "")),
               { haltStrategy: "left" },
@@ -1009,7 +1040,7 @@ const make = Effect.gen(function* () {
             );
           }),
         );
-      const watched: (root: string) => Stream.Stream<string> = (root) =>
+      const watched: (root: string, hear: () => void) => Stream.Stream<string> = (root, hear) =>
         Stream.unwrap(
           Effect.map(Deferred.make<void>(), (moved) => {
             const name = path.basename(root);
@@ -1023,7 +1054,9 @@ const make = Effect.gen(function* () {
                       changed === name
                         ? move
                         : Stream.unwrap(
-                            Effect.map(present(root), (here) => (here ? live(root, true) : move)),
+                            Effect.map(present(root), (here) =>
+                              here ? live(root, true, hear) : move,
+                            ),
                           ),
                     { concurrency: "unbounded" },
                   ),
@@ -1034,8 +1067,8 @@ const make = Effect.gen(function* () {
                 Stream.unwrap(
                   Effect.map(Effect.all([Deferred.isDone(moved), present(root)]), ([gone, here]) =>
                     gone || !here
-                      ? Stream.concat(Stream.succeed(""), watched(root))
-                      : live(root, true),
+                      ? Stream.concat(Stream.succeed(""), watched(root, hear))
+                      : live(root, true, hear),
                   ),
                 ),
               ),
@@ -1048,7 +1081,7 @@ const make = Effect.gen(function* () {
           Stream.mergeAll(
             Arr.map(
               [`${run.dir}/attachments`, run.evidence, `${run.dir}/handoffs`, `${run.dir}/plan`],
-              watched,
+              (root) => watched(root, () => heard.add(run.id)),
             ),
             { concurrency: "unbounded" },
           ).pipe(
@@ -1274,6 +1307,7 @@ const make = Effect.gen(function* () {
       ),
     pass,
     follow,
+    discovery,
     search,
     reconcile: (run: RunFacts) =>
       reconciling(run.id)
