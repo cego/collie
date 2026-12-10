@@ -102,6 +102,9 @@ export interface ModelLink {
   readonly touched: (run: string, seq: number, facts: boolean) => void;
   readonly invalidated: (path: string) => void;
   readonly disabled: () => void;
+  // WARNING: the writer's data_version moves only on another connection's commit, so a reader compares it instead of its own.
+  readonly published?: (version: number) => void;
+  readonly writerVersion?: () => number;
 }
 
 export const STRAYS_KEPT = 1024;
@@ -712,15 +715,19 @@ export const makeRunModel = Effect.fn("RunModel.make")(function* (
     kept: <A>(sql?: SqlClient.SqlClient) => {
       const byRun = new Map<string, Map<string, { readonly at: number; readonly value: A }>>();
       keptRecords.push(byRun);
-      // WARNING: another connection's commit names no Run, so it drops every answer kept through this one.
+      // WARNING: a commit no Run names drops every answer kept through this one.
       let version = Number.NaN;
+      const writerVersion = link?.writerVersion;
       const versionNow =
-        sql === undefined
-          ? Effect.succeed(0)
-          : sql<{ readonly data_version: number }>`PRAGMA data_version`.pipe(
-              Effect.map(([row]) => row?.data_version ?? Number.NaN),
-              Effect.orDie,
-            );
+        writerVersion !== undefined
+          ? Effect.sync(writerVersion)
+          : sql === undefined
+            ? Effect.succeed(0)
+            : sql<{ readonly data_version: number }>`PRAGMA data_version`.pipe(
+                Effect.map(([row]) => row?.data_version ?? Number.NaN),
+                Effect.tap((now) => Effect.sync(() => link?.published?.(now))),
+                Effect.orDie,
+              );
       return (run: string, key: string, read: Effect.Effect<A>) =>
         Effect.suspend(() => {
           if (!heldRecords.keeps(run)) {

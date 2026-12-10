@@ -2291,6 +2291,10 @@ its time.
     their revision, or still going, when a record's Run has a merge request, or for the
     offers of a Run the board has not read.
   - A store write moves the revision of the Runs it names.
+  - A held Run's facts, controls and journal lines it keeps are dropped by that Run's revision
+    moving, and all of them when the engine's writer connection sees another connection's
+    commit: the engine publishes that connection's `PRAGMA data_version` in shared memory each
+    time it reads it, so a host commit drops only the Runs it moved.
   - A Step a record first showed finished is told to the engine, which judges acts.
   - At its first listing it reads the first ten Runs' records, for its JIT, and the engine
     logs how long that took ("the door has read 10 records to warm it").

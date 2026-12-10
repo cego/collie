@@ -5488,9 +5488,10 @@ export const serve: (
         const { port, gone } = yield* doorThread;
         const door = yield* engineEnd(port, ServedRpcs);
         const counter = new SharedArrayBuffer(4);
+        const version = new SharedArrayBuffer(4);
         const epoch = `${installation}.${yield* (yield* SecureRandom.SecureRandom).uuidV4()}`;
         const model = modelled
-          ? yield* Layer.build(runModelLayer(dir, installation, door.link(counter, epoch)))
+          ? yield* Layer.build(runModelLayer(dir, installation, door.link(counter, epoch, version)))
           : undefined;
         const checks = yield* hostChecks(
           {
@@ -5523,7 +5524,7 @@ export const serve: (
         yield* Effect.raceAll([
           model === undefined
             ? own(dir, checks, sweep, door, undefined, writer)
-            : own(dir, checks, sweep, door, { counter, epoch, installation }, writer).pipe(
+            : own(dir, checks, sweep, door, { counter, version, epoch, installation }, writer).pipe(
                 Effect.provideContext(model),
               ),
           orphaned(dir).pipe(Effect.flatMap(stop)),

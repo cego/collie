@@ -58,7 +58,12 @@ const silentEngine = (
       socket,
       env: readEnv({ COLLIE_STATE_DIR: dir, COLLIE_CWD: "/project" }),
       identity,
-      model: { counter: new SharedArrayBuffer(4), epoch: "e", installation: "i" },
+      model: {
+        counter: new SharedArrayBuffer(4),
+        version: new SharedArrayBuffer(4),
+        epoch: "e",
+        installation: "i",
+      },
     });
     tell({
       _tag: "Listed",
