@@ -94,6 +94,16 @@ fn step(app: &mut App) {
     app.nav.chat.set_open(true);
 }
 
+fn machines(app: &mut App) {
+    for line in FLOCK.lines() {
+        let item: collie_desktop_protocol::generated::FlockItem =
+            serde_json::from_str(line).unwrap();
+        app.apply(item.clone());
+        app.pages.machines.heard(&item);
+    }
+    app.open_page(collie_desktop_board::shell::Page::Machines);
+}
+
 type Scene = (&'static str, fn(&mut App));
 
 const SCENES: &[Scene] = &[
@@ -101,6 +111,7 @@ const SCENES: &[Scene] = &[
     ("record", record),
     ("asking", asking),
     ("step", step),
+    ("machines", machines),
 ];
 
 fn main() {

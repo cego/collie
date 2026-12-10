@@ -1201,10 +1201,11 @@ with that Run's Flow, plan, diff, review, evidence and log; Back returns to the 
 ### Projects, Following and the archive
 
 The sidebar has **Board**, then the **Projects** one Machine made, then **Flock** (Machines,
-Schedules, Usage) and **Playbook** (Workflows, Guidance, Artefacts); Settings stays at the
+Schedules, Usage) and **Playbook** (Workflows, Guidance, Proposals, Artefacts); Settings stays at the
 foot however long the list runs. In a window narrower than 1300 points the sidebar folds to
 a rail of icons that keeps each entry's name and count; the toolbar's sidebar button unfolds
-it, or folds it at any width. Pages use the width of their pane. Choose one and the board shows only its
+it, or folds it at any width. Pages use the width of their pane, and a paragraph stops at
+about 76 characters. Choose a Project and the board shows only its
 Tasks, and the sidebar keeps that Project's place, its Following and its chat as you left
 them; **Board** is one press away and comes back to the whole Flock, and choosing the
 Project again returns to what you had there. Choosing a Project or **Board** closes the record
@@ -1292,7 +1293,7 @@ reads the Linear MCP server that agents use, as before.
 
 A Project's **Manager**, or any agent, can propose an instruction for a Project: guidance,
 with the rationale for it and the Task it came out of. Nothing becomes guidance until you
-accept it. **Proposals**, opened from the switcher (Ctrl K), lists each one: **Accept** keeps its wording,
+accept it. **Proposals** in the sidebar lists each one: **Accept** keeps its wording,
 **Edit and accept** opens the wording for you to change and accepts yours instead, and
 **Reject** says no. Each answer names the proposal's exact contents, so a proposal that
 changed since you read it is refused, and a proposal already answered cannot be answered

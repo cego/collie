@@ -688,16 +688,21 @@ fn sidebar(app: &App, k: &Kit, side: &Kit, layer: &mut Vec<El>) -> El {
         (
             "flock",
             "Flock",
-            [Page::Machines, Page::Schedules, Page::Usage],
+            &[Page::Machines, Page::Schedules, Page::Usage][..],
         ),
         (
             "playbook",
             "Playbook",
-            [Page::Workflows, Page::Guidance, Page::Artefacts],
+            &[
+                Page::Workflows,
+                Page::Guidance,
+                Page::Proposals,
+                Page::Artefacts,
+            ],
         ),
     ] {
         sidebar = sidebar.child(group(key, title));
-        for page in pages {
+        for &page in pages {
             sidebar = sidebar.child(draw(nav_entry(app, page)));
         }
     }

@@ -42,7 +42,7 @@ fn tap(runtime: &mut Runtime<App>, key: &str, at: f64) {
 fn each_sidebar_row_opens_its_page_and_the_toolbar_names_it() {
     let mut runtime = runtime(App::default());
     let mut at = 100.0;
-    for page in Page::ALL.iter().rev().filter(|p| **p != Page::Proposals) {
+    for page in Page::ALL.iter().rev() {
         tap(&mut runtime, page.key(), at);
         at += 400.0;
         assert_eq!(runtime.state.nav.page, *page);
@@ -724,6 +724,7 @@ fn the_sidebar_groups_its_pages_under_flock_and_playbook() {
             "Playbook:",
             "Workflows",
             "Guidance",
+            "Proposals",
             "Artefacts",
             "Settings",
         ]
@@ -753,13 +754,32 @@ fn below_1300_points_the_sidebar_is_a_rail_that_says_what_it_did_and_the_toggle_
 
 #[test]
 fn a_page_uses_the_width_of_a_wide_window() {
-    let mut runtime = sized(App::default(), 1720.0);
+    let harness = Harness::<App>::new();
+    let mut runtime = sized(support::flock_app(&harness), 1720.0);
     runtime.update(|app, _| app.open_page(Page::Machines));
     settled(&mut runtime);
     let tree = runtime.accessibility_json();
     let page = keyed(&tree, "machines-page").expect("the Machines page");
     let content = within_bounds(page, "page-content").expect("its content");
     assert!(content > 920.0, "{content}");
+    let prose: Vec<_> = runtime
+        .elements()
+        .into_iter()
+        .filter(|e| {
+            e.path.contains("machines-page")
+                && (e.path.contains("reach") || e.path.contains("in-sync"))
+                && e.text.as_deref().is_some_and(|t| !t.is_empty())
+        })
+        .collect();
+    assert!(!prose.is_empty(), "the page says how its Machines are");
+    for line in prose {
+        assert!(
+            line.rect[2] <= 680.0,
+            "prose keeps a reading measure: {:?} is {} wide",
+            line.text,
+            line.rect[2]
+        );
+    }
 }
 
 #[test]

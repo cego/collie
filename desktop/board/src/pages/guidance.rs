@@ -296,11 +296,7 @@ fn edit_dialog(state: &Guidance, k: &Kit, layer: &mut Vec<El>) {
 }
 
 fn line(k: &Kit, said: String) -> El {
-    text(said)
-        .font(k.ty.text_small)
-        .color(k.c.text_muted)
-        .wrap()
-        .w_full()
+    super::common::muted(k, said)
 }
 
 fn provenance(item: &GuidanceItem) -> String {
@@ -326,6 +322,7 @@ fn wording(k: &Kit, said: &str) -> El {
         .color(k.c.text_strong)
         .wrap()
         .w_full()
+        .max_w(super::common::MEASURE)
         .selectable(true)
         .selection_color(k.selection())
 }
