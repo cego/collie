@@ -43,6 +43,7 @@ here are in [`src/README.md`](src/README.md).
 - **Board** → [`docs/using.md`](docs/using.md#the-control-plane),
   [ADR-0009](docs/adr/0009-the-collie-tab-is-the-herds.md), [ADR-0013](docs/adr/0013-the-board-is-cards-of-tasks.md)
   (supersedes [ADR-0005](docs/adr/0005-collie-tab-is-an-application.md) on what it draws),
+  its Phase columns: [ADR-draft-the-board-is-the-loop](docs/adr/draft-the-board-is-the-loop.md),
   what the host works on and when: [ADR-draft-the-host-works-only-when-asked-or-told](docs/adr/draft-the-host-works-only-when-asked-or-told.md),
   its History-size bench: `bench/history-size/`, `src/costs.ts`, `test/history-size-bench.test.ts`,
   `src/board-model.ts`, `src/board.ts`, the Home's board and chat
