@@ -525,7 +525,7 @@ fn ctrl_k(runtime: &mut Runtime<App>) {
         cmd: true,
         ..rune::Mods::default()
     };
-    press(runtime, rune::Key::Text("k".into()), mods);
+    press(runtime, rune::Key::Command('k'), mods);
 }
 
 #[test]

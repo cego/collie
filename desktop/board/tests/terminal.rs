@@ -675,7 +675,7 @@ fn ctrl_k_typed_after_go_to_pane_reaches_the_pane_and_opens_no_switcher() {
     tap(&mut runtime, "card-t1-primary", &mut at);
     until(&mut runtime, &queued, pane_live);
     runtime.key(rune::KeyEvent {
-        key: rune::Key::Text("k".into()),
+        key: rune::Key::Command('k'),
         mods: rune::Mods {
             ctrl: true,
             cmd: true,

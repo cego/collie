@@ -37,8 +37,12 @@ struct Item {
 
 /// Ctrl K, or ⌘K on macOS.
 pub fn is_switcher_key(key: &KeyEvent) -> bool {
-    matches!(&key.key, Key::Text(t) if t.eq_ignore_ascii_case("k"))
-        && key.mods.cmd
+    let k = match &key.key {
+        Key::Command(c) => c.eq_ignore_ascii_case(&'k'),
+        Key::Text(t) => t.eq_ignore_ascii_case("k"),
+        _ => false,
+    };
+    k && key.mods.cmd
         && !(cfg!(target_os = "macos") && key.mods.ctrl)
         && !key.mods.shift
         && !key.mods.alt
