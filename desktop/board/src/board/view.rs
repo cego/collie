@@ -1482,7 +1482,7 @@ fn card(app: &App, k: &Kit, p: &Placed<'_>, id: &str, layer: &mut Vec<El>) -> El
         footer = footer.child(
             row()
                 .key(format!("{id}-flow"))
-                .min_w(0.0)
+                .min_w(56.0)
                 .shrink()
                 .gap(8.0)
                 .h(26.0)
@@ -1528,14 +1528,13 @@ fn card(app: &App, k: &Kit, p: &Placed<'_>, id: &str, layer: &mut Vec<El>) -> El
                 .label(said.clone())
                 .font(k.ty.small)
                 .color(c.text_faint);
-            if key != "machine" {
-                shown
-            } else {
-                shown
+            match key {
+                "age" | "as-of" => shown,
+                _ => shown
                     .truncate()
                     .help_when_truncated(said)
-                    .min_w(40.0)
-                    .shrink()
+                    .min_w(if key == "mr" { 56.0 } else { 40.0 })
+                    .shrink(),
             }
         }));
     // Pinned to the card's foot, so a row of cards ends level.
