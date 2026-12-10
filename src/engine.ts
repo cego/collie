@@ -228,7 +228,7 @@ import {
   RecordedSolution,
   recommendedFirst,
 } from "./board-model";
-import { readMrStates } from "./merges";
+import { readForge, readMrStates } from "./merges";
 import { MergeRequests } from "./merge-requests";
 import { COLLIE_REPOSITORY, FORGES, forgeOf } from "./forge/forge";
 import { links } from "./forge/review";
@@ -4086,10 +4086,36 @@ const passAsked: (asked: Parameters<Sdk.HostApi["verify"]>[0]) => CheckPass = (a
   return { pass: asked.pass ?? "check" };
 };
 
-// WARNING: anything acting for a Run asks this, never defaultBase, or it judges an onto Run against the wrong branch.
-const targetBranchOf = (store: StoreApi, runId: string, cwd: string) =>
+type MergesInto = (
+  mr: string,
+  cwd: string,
+) => Effect.Effect<
+  string,
+  TargetUnreadable,
+  ChildProcessSpawner.ChildProcessSpawner | ForgeHttp | MergeRequests
+>;
+
+const liveMergesInto: MergesInto = (mr, cwd) => forgeTargetOf(mr, cwd, runShell);
+
+// WARNING: Oversight reads the saved forge reading, as the Run Diff does, so a checkpoint never asks the forge; only a merge request not read yet is asked live.
+const savedMergesInto: MergesInto = (mr, cwd) =>
   Effect.gen(function* () {
-    return (yield* chosenTarget(store, runId, cwd)) ?? (yield* defaultBase(runShell, cwd));
+    const id = yield* mrIdIn(mr, cwd, runShell);
+    const saved = id === null ? undefined : (yield* readForge("", [id])).get(id)?.target;
+    return saved || (yield* liveMergesInto(mr, cwd));
+  });
+
+// WARNING: anything acting for a Run asks this, never defaultBase, or it judges an onto Run against the wrong branch.
+const targetBranchOf = (
+  store: StoreApi,
+  runId: string,
+  cwd: string,
+  mergesInto: MergesInto = liveMergesInto,
+) =>
+  Effect.gen(function* () {
+    return (
+      (yield* chosenTarget(store, runId, cwd, mergesInto)) ?? (yield* defaultBase(runShell, cwd))
+    );
   });
 
 export const keepTarget = (
@@ -4114,7 +4140,12 @@ export const keepTarget = (
     }
   });
 
-const chosenTarget = (store: StoreApi, runId: string, cwd: string) =>
+const chosenTarget = (
+  store: StoreApi,
+  runId: string,
+  cwd: string,
+  mergesInto: MergesInto = liveMergesInto,
+) =>
   Effect.gen(function* () {
     const records = yield* RunRecords;
     const seen = new Set<string>();
@@ -4135,7 +4166,7 @@ const chosenTarget = (store: StoreApi, runId: string, cwd: string) =>
       const given: string | null = mergeRequestIn(pointed);
       const opened: string | null = yield* recordedMergeRequest(at);
       const target: string | null = yield* chosenTargetOf({ onto, mr: opened ?? given }, (mr) =>
-        forgeTargetOf(mr, cwd, runShell),
+        mergesInto(mr, cwd),
       );
       if (target === null) {
         return null;
@@ -4370,6 +4401,12 @@ export const hostLayer: (options: {
       // WARNING: null where the target cannot be read, which every caller but Integration treats as nothing to judge against.
       const knownTargetOf = (runId: string, cwd: string) =>
         targetOf(runId, cwd).pipe(Effect.catchTag("TargetUnreadable", () => Effect.succeed(null)));
+      const oversightTargetOf = (runId: string, cwd: string) =>
+        under(
+          targetBranchOf(store, runId, cwd, savedMergesInto).pipe(
+            Effect.provideService(RunRecords, runRecords),
+          ),
+        ).pipe(Effect.catchTag("TargetUnreadable", () => Effect.succeed(null)));
       const journalWatch = (event: WatchEvent) => under(recordWatchEvent(dir)(event));
       const beganRoundOf = (runId: string) =>
         Effect.flatMap(runRecords.control(STARTED_ROUND, runId), (text) =>
@@ -7450,7 +7487,7 @@ export const hostLayer: (options: {
                 Effect.flatMap(checkoutOf),
                 Effect.map((one) => one.cwd),
               ),
-            targetOf: knownTargetOf,
+            targetOf: oversightTargetOf,
             herd: task?.herd ?? (yield* hostHerd),
           };
         });
