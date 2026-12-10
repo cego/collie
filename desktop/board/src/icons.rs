@@ -43,11 +43,6 @@ icon!(
     r#"<path d="M2.5 13.5H13.5" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/><path d="M4.5 11V8M8 11V4.5M11.5 11V6.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>"#
 );
 icon!(
-    PROPOSALS,
-    "collie-proposals",
-    r#"<path d="M3 3.5H13V10.5H7.5L4.5 13V10.5H3Z" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round" fill="none"/><path d="M6 7H10" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/>"#
-);
-icon!(
     SETTINGS,
     "collie-settings",
     r#"<circle cx="8" cy="8" r="2" stroke="currentColor" stroke-width="1.2" fill="none"/><path d="M8 1.75V3.5M8 12.5V14.25M1.75 8H3.5M12.5 8H14.25M3.6 3.6L4.8 4.8M11.2 11.2L12.4 12.4M3.6 12.4L4.8 11.2M11.2 4.8L12.4 3.6" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/>"#
@@ -111,46 +106,6 @@ icon!(
     CHEVRON_DOWN,
     "collie-chevron-down",
     r#"<path d="M3.5 6L8 10.5L12.5 6" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#
-);
-icon!(
-    STEP_DONE,
-    "collie-step-done",
-    r#"<circle cx="8" cy="8" r="6.25" stroke="currentColor" stroke-width="1.5" fill="none"/><path d="M5.3 8.2L7.2 10L10.8 6.2" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#
-);
-icon!(
-    STEP_RUNNING,
-    "collie-step-running",
-    r#"<circle cx="8" cy="8" r="6.25" stroke="currentColor" stroke-width="1.5" fill="none"/><circle cx="8" cy="8" r="2.75" fill="currentColor"/>"#
-);
-icon!(
-    STEP_NEEDS_YOU,
-    "collie-step-needs-you",
-    r#"<circle cx="8" cy="8" r="6.25" stroke="currentColor" stroke-width="1.5" fill="none"/><path d="M8 4.8V8.6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><circle cx="8" cy="11" r=".9" fill="currentColor"/>"#
-);
-icon!(
-    STEP_FAILED,
-    "collie-step-failed",
-    r#"<circle cx="8" cy="8" r="6.25" stroke="currentColor" stroke-width="1.5" fill="none"/><path d="M5.8 5.8L10.2 10.2M10.2 5.8L5.8 10.2" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>"#
-);
-icon!(
-    STEP_WAITING,
-    "collie-step-waiting",
-    r#"<circle cx="8" cy="8" r="6.25" stroke="currentColor" stroke-width="1.5" fill="none"/><path d="M8 5V8L10 9.4" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#
-);
-icon!(
-    STEP_STOPPED,
-    "collie-step-stopped",
-    r#"<circle cx="8" cy="8" r="6.25" stroke="currentColor" stroke-width="1.5" fill="none"/><rect x="5.8" y="5.8" width="4.4" height="4.4" rx=".8" fill="currentColor"/>"#
-);
-icon!(
-    STEP_NOT_RUN,
-    "collie-step-not-run",
-    r#"<circle cx="8" cy="8" r="6.25" stroke="currentColor" stroke-width="1.5" fill="none"/><path d="M3.8 3.8L12.2 12.2" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/>"#
-);
-icon!(
-    STEP_EXPECTED,
-    "collie-step-expected",
-    r#"<circle cx="8" cy="8" r="6.25" stroke="currentColor" stroke-width="1.5" stroke-dasharray="2.4 2.2" fill="none"/>"#
 );
 icon!(
     SPARKLES,

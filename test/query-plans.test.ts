@@ -428,6 +428,44 @@ test("hot host queries use indexes without unindexed scans or TEMP B-TREE sorts"
         );
         assertIndexed("RunRecords.usageTotals", usageTotalsPlan);
 
+        const archivedPage = (where: string) => `
+          SELECT archive.task, tasks.record, archive.archived_at, newest.run, newest.workflow,
+            archive.ending, archive.mr, archive.archived_by,
+            (SELECT count(*) FROM collie_runs WHERE task = archive.task) AS runs
+          FROM collie_archive archive
+          JOIN collie_tasks tasks ON tasks.id = archive.task
+          LEFT JOIN collie_runs newest ON newest.run = (
+            SELECT run FROM collie_runs WHERE task = archive.task
+            ORDER BY admitted DESC, run DESC LIMIT 1
+          )
+          WHERE archive.archived_at IS NOT NULL
+            AND (archive.archived_at, archive.task) < (?, ?) ${where}
+          ORDER BY archive.archived_at DESC, archive.task DESC LIMIT 50`;
+        const archivedPlan = yield* explain(sql, archivedPage(""), [1, "task-9"]);
+        assertIndexed("Tasks.archived", archivedPlan, {
+          requireSubstrings: ["collie_archive_archived"],
+        });
+        expect(Arr.join(archivedPlan, "\n")).not.toContain("TEMP B-TREE");
+        const archivedInProjectPlan = yield* explain(
+          sql,
+          archivedPage("AND tasks.project_installation = ? AND tasks.project_id = ?"),
+          [1, "task-9", "inst-1", "proj-1"],
+        );
+        assertIndexed("Tasks.archived(project)", archivedInProjectPlan);
+        expect(Arr.join(archivedInProjectPlan, "\n")).not.toContain("TEMP B-TREE");
+        const archivedSearchPlan = yield* explain(
+          sql,
+          archivedPage(
+            `AND (json_extract(tasks.record, '$.label') LIKE ? ESCAPE '\\'
+              OR archive.mr LIKE ? ESCAPE '\\' OR archive.ending LIKE ? ESCAPE '\\')`,
+          ),
+          [1, "task-9", "%refund%", "%refund%", "%refund%"],
+        );
+        assertIndexed("Tasks.archived(q)", archivedSearchPlan, {
+          requireSubstrings: ["collie_archive_archived"],
+        });
+        expect(Arr.join(archivedSearchPlan, "\n")).not.toContain("TEMP B-TREE");
+
         const clusterPrunePlan = yield* explain(
           sql,
           `SELECT id FROM cluster_messages WHERE entity_id = ? AND processed = 1`,

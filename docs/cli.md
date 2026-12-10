@@ -330,6 +330,7 @@ collie --json run start <workflow> --inputs-json '{"goal":"ship it"}'
 | `--inputs-json`   | Every input at once, as one JSON object.                                    |
 | `--decide s=t`    | Refused: a Run asks its questions when it reaches them.                     |
 | `--task <id>`     | Continue that Task instead of starting a new one, as `task list` prints it. |
+| `--onto <branch>` | The branch its merge request merges into, as `--input onto=`; see below.    |
 | `--title <t>`     | What a new Task is called, instead of a name inferred from the work.        |
 | `--verify <json>` | Repeatable. A check Collie may run to prove it, as one `verify.json` entry. |
 | `--harness <h>`   | The harness this Run's agents run on, over the workflow's own preference.   |
@@ -597,6 +598,27 @@ A create answered once answers the same Task after its Project is archived, and 
 request naming another Project is refused, so neither a retry nor a reuse files a second
 Task.
 
+`--onto <branch>` on `run start` or `task create` names the branch the work merges into,
+in place of the default branch, for a Workflow that takes one (`plan` and `implement`).
+The Run's branch is cut from the target branch's head on origin. Integration merges it, the
+review reads the diff against it and its merge request targets it. A Task created with
+`--onto` gives it to every Run started into it that names none, and the same Task asked of
+a Project onto another branch is a Task of its own. A recovery or child start that names
+no target inherits the preceding Run's target, including one read from its merge request
+after its checkout has been removed. A replayed child invocation keeps the target it was
+admitted with. A plan with a named target reads its approved checks from that branch on
+origin and passes them to its chained build. A child whose target differs from the one its
+parent was admitted for, such as a build whose plan learned its target from a merge
+request, reads that branch's checks instead, keeping any of its parent's it does not name.
+
+Admission requires an exact branch name that origin lists, even in a checkout that tracks
+only the default branch. If the branch is missing or origin cannot be read, the refusal
+names the branch. Admission is refused if the forge cannot supply an inherited target.
+A Run without `onto` uses the target of its merge request when it has one. A target reads
+whichever is newer of Collie's own fetch and `origin/<branch>`, so a plain `git fetch`
+counts. Integration
+waits as `remote-unavailable` while the forge cannot supply that target.
+
 `task list` gives the Task id, label and its Runs. Historical `workspace` fields remain
 readable; no external workspace is created.
 
@@ -676,6 +698,25 @@ that entry again and leaves the ones that landed where they are.
 `task follow --task <id>` keeps a Task in the Following filter of both the global board and
 its Project's board; `task unfollow` drops it. Following is the operator's interest, not a
 decision: a followed Task stays in whichever section its state puts it in.
+`task archive <id>` takes a Finished Task off the board now rather than after its Done-days,
+and `task restore <id>` brings an archived Task back; each undoes the other:
+
+```sh
+collie --json task archive task-1a2b3c4d
+collie --json task restore task-1a2b3c4d
+```
+
+Archive takes only a Task the board draws under **Finished**: one that has landed, with no Run
+going or asking. Any other Task is refused `operation_failed` with what it still owes or is
+doing, such as the merge request still open, the Run asking, or a Run that joined, was
+steered or whose agent changed state since the board last drew it, and stays on the board, so archiving never hides open work. A Flock chat
+finds an archived Task by its bare id on the Machine that has it, so it can restore it. An Unseen Task can be archived. Archiving an archived Task, or restoring
+one still on the board, changes nothing and succeeds. A restored Task is worked out again from
+its facts and, if it is still Finished, stays its Done-days counted from the restore.
+A Run's agent is refused `task_archive` and `project_archive` through whatever it uses,
+`collie_do`, a proposal it carries out, or this CLI: it reads repositories and trackers, and an instruction planted there
+could take work out of your sight before you saw it. Every other front door, a chat acting on
+your word included, can archive, and every front door, a Run's agent too, can restore.
 `task changes --task <id>` lists a Task's merge requests, each once with every Run that opened
 or targeted it (a Run that did both is listed under both), the Runs whose bare number names no
 repository, and each review report with the revision it recorded. It reads the Machine that
@@ -706,8 +747,8 @@ before screening commit messages and uses that commit for the push and its journ
 The text agents read uses `did` to show `opened it`, `pushed it` with short heads,
 `no change`, or `pushes not recorded`. If `did` is absent, the text uses `relation`.
 An agent reaches all of this through `collie_do`'s `project_create`, `project_star`,
-`project_unstar`, `project_archive`, `project_restore`, `task_file`, `task_follow` and
-`task_unfollow`, which take the same ids and are carried out by the Machine that owns them. Labels come from the work and existing Task
+`project_unstar`, `project_archive`, `project_restore`, `task_file`, `task_follow`,
+`task_unfollow`, `task_archive` and `task_restore`, which take the same ids and are carried out by the Machine that owns them. Labels come from the work and existing Task
 labels, and do not decide membership. A label you change is left alone.
 
 An agent's commands retain their Run's Task scope, with related Runs reachable through
@@ -755,13 +796,13 @@ Examples:
 collie run start review --input target=https://gitlab.example.com/acme/app/-/merge_requests/2 --input plan= --input proves=
 collie run start review --input target=https://github.com/acme/app/pull/30 --input plan= --input proves=
 collie run start review --input target=worktree --input plan= --input proves=
-collie run start implement --input plan=ENG-123 --input recovery= --input then=
-collie run start plan --input goal="one registry" --input then= --input workspace=projects-root
+collie run start implement --input plan=ENG-123 --input recovery= --input onto= --input then=
+collie run start plan --input goal="one registry" --input then= --input onto= --input workspace=projects-root
 ```
 
-`plan` takes `goal` and `then`. `then=implement` builds the plan as soon as its tickets are
+`plan` takes `goal`, `then` and `onto`. `then=implement` builds the plan as soon as its tickets are
 written, with nothing asked of anyone; empty, its end menu is asked
-([`plan`](workflows.md#plan)). `implement` takes `plan`, `recovery`, and `then`. Leave
+([`plan`](workflows.md#plan)). `implement` takes `plan`, `recovery`, `onto`, and `then`. Leave
 `recovery=` empty for new work; an explicit follow-up supplies the finished Run it recovers.
 `then=release` releases
 its merge request on a human's go, `finish` ends at the merge request, and empty asks
@@ -1067,6 +1108,7 @@ Task of its own; a Repo run of a fan-out is its parent's `children` rather than 
 | `projectId`, `membershipSeq` | The Project the Task is filed into, qualified by the installation that owns it, or `null`; and the version of that membership a `task file --expected` names. `project` above stays the display label.                    |
 | `following`                  | `true` where the operator follows the Task, so it is in the Following filter of its board. Absent from an older host.                                                                                                     |
 | `run`, `runs[]`              | The Run a card acts on, and every Run of the Task.                                                                                                                                                                        |
+| `phase`, `needs`             | Where the Task is in the loop (`planning`, `building`, `review`, `done`, [ADR-draft-the-board-is-the-loop](adr/draft-the-board-is-the-loop.md) D2); `needs` is `true` in Needs you. Absent from an older host.            |
 | `flow`                       | The card's **Flow** strip: `glyphs`, the leading Run's then the Release row's, `release`, how many are the Release row's, and `current`, or `null`.                                                                       |
 
 A fan-out finds its plan from its work source even where the kind was never recorded with
@@ -2826,6 +2868,10 @@ to every Machine: the latest edit of a key wins
 anything else in `config.json` are not settings and are refused. `agent_profile` takes its
 JSON as one quoted argument and is refused as a whole where any part of it is
 ([What Collie's agents get](using.md#what-collies-agents-get)).
+
+`collie settings set board.done_days 3` keeps Seen Finished Tasks in Done for three days.
+The setting accepts whole days of at least 1 and defaults to 1. See
+[Days in Done](using.md#the-control-plane) for how edits affect Tasks already in Done.
 
 ## Cleaning up
 

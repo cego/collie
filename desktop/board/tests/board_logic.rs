@@ -400,7 +400,7 @@ fn a_question_answered_elsewhere_stays_as_no_longer_open_and_one_answered_here_r
 }
 
 #[test]
-fn the_card_counts_only_questions_with_no_answer_in_flight_then_says_how_many_are_sending() {
+fn the_card_counts_only_questions_with_no_answer_in_flight_and_gives_each_answer_its_receipt() {
     let (a, b) = (question("a", "r-1"), question("b", "r-1"));
     let board: Task = serde_json::from_value(task(
         "t",
@@ -411,24 +411,31 @@ fn the_card_counts_only_questions_with_no_answer_in_flight_then_says_how_many_ar
     let mut state = Answering::default();
     let said = card_question(&board, "vm", &state).unwrap();
     assert_eq!(
-        (said.text.as_str(), said.label.as_deref()),
-        ("About a?", Some("Answer 2 questions…"))
+        (said.text.as_deref(), said.label.as_deref()),
+        (Some("About a?"), Some("Answer 2 questions…"))
     );
     sending(&mut state, &a, "yes", 1);
     let said = card_question(&board, "vm", &state).unwrap();
     assert_eq!(
-        (said.text.as_str(), said.label.as_deref()),
-        ("About b?", Some("Answer…"))
+        (said.text.as_deref(), said.label.as_deref()),
+        (Some("About b?"), Some("Answer…"))
     );
     sending(&mut state, &b, "no", 2);
-    let said = card_question(&board, "vm", &state).unwrap();
-    assert_eq!(said.pending.as_deref(), Some("Sending 2 answers to vm-mk…"));
     state.tried(&answer_key("vm", "r-1", "a"), 1, Some(true));
-    state.tried(&answer_key("vm", "r-1", "b"), 2, Some(true));
-    let said = card_question(&board, "vm", &state).unwrap();
+    let receipts = |state: &Answering| -> Vec<String> {
+        card_question(&board, "vm", state)
+            .unwrap()
+            .receipts
+            .into_iter()
+            .map(|r| r.said)
+            .collect()
+    };
     assert_eq!(
-        said.pending.as_deref(),
-        Some("Answered 2 questions; waiting for vm-mk's board")
+        receipts(&state),
+        [
+            "Answered yes; waiting for vm-mk's board",
+            "Sending no to vm-mk…"
+        ]
     );
     // A failed try takes its answer back; a try a newer answer replaced changes nothing.
     sending(&mut state, &a, "no", 3);
@@ -663,14 +670,17 @@ fn a_flow_with_no_step_under_way_says_done_only_when_every_step_is() {
     let all = card_flow(Some(&flow(&["done", "done"], Value::Null))).unwrap();
     assert_eq!(
         (all.label.as_str(), all.name.as_str()),
-        ("Done", "Flow: 2 of 2 Steps done.")
+        (
+            "Done",
+            "Flow: 2 of 2 Steps done. Steps: done Done, done Done."
+        )
     );
     let failed = card_flow(Some(&flow(&["done", "failed", "not-run"], Value::Null))).unwrap();
     assert_eq!(
         (failed.label.as_str(), failed.name.as_str()),
         (
             "1 of 3 Steps done",
-            "Flow: no Step under way. 1 of 3 Steps done."
+            "Flow: no Step under way. 1 of 3 Steps done. Steps: done Done, failed Failed, not-run Not run."
         )
     );
 }
@@ -947,4 +957,19 @@ fn a_project_holds_the_tasks_filed_into_it_whichever_machine_owns_them() {
         "a Task on another Machine is in the Project it was filed into, named by its own Machine"
     );
     assert!(scoped(&machines, None, false).len() == 2);
+}
+
+#[test]
+fn a_card_strip_names_each_steps_state() {
+    let mut flow = flow(
+        &["done", "stopped", "not-run", "waiting", "waiting"],
+        Value::Null,
+    );
+    flow.release = 1.0;
+    flow.glyphs[4].title = "CI".into();
+    let strip = card_flow(Some(&flow)).unwrap();
+    assert_eq!(
+        strip.name,
+        "Flow: no Step under way. 1 of 4 Steps done. Steps: done Done, stopped Stopped, not-run Not run, waiting Waiting, CI Waiting."
+    );
 }

@@ -3,6 +3,7 @@ import * as Option from "effect/Option";
 import * as Str from "effect/String";
 import { expect, test } from "bun:test";
 import { Clock, ConfigProvider, Effect, Fiber, FileSystem, SubscriptionRef } from "effect";
+import * as Reactivity from "effect/reactivity/Reactivity";
 import { readAudit } from "../src/audit";
 import { BUILD, connectPeer, frontDoor, ownerOf, socketOf } from "../src/host";
 import { readSettingsSet, setSetting, sharedSettings, takeShared } from "../src/config";
@@ -126,6 +127,7 @@ test("paired hosts share the latest settings without Desktop, keep edit times an
                 takeShared(side.world.config, settings, "Desktop", "2099-10-12T15:00:00.000Z").pipe(
                   Effect.andThen(tellHost(side.world.state, [`${side.world.config}/config.json`])),
                   Effect.andThen(sharedSettings(side.world.config)),
+                  Effect.provide(Reactivity.layer),
                   Effect.provideContext(services),
                 ),
             },
