@@ -5,6 +5,7 @@ mod support;
 use support::clock::FrameAt;
 
 use collie_desktop_board::App;
+use collie_desktop_board::calls::CallError;
 use collie_desktop_board::calls::testing::Harness;
 use collie_desktop_board::record::artefacts::Preview;
 use collie_desktop_board::shell::Page;
@@ -636,6 +637,93 @@ fn reopened_after_its_only_capable_machine_is_removed_the_search_asks_for_no_pro
         Some(&json!({}))
     );
     assert!(runtime.find("artefacts-project").is_none());
+}
+
+fn remove_vm(runtime: &mut Runtime<App>) {
+    runtime.state.apply(
+        serde_json::from_value(
+            json!({"_tag": "Removed", "machine": {"profile": "p-vm", "name": "vm"}}),
+        )
+        .unwrap(),
+    );
+}
+
+/// The page on a capable vm, showing its Project's brief with more to load.
+fn showing_payments(harness: &Harness<App>) -> Runtime<App> {
+    let mut runtime = opened_on_vm(harness, true);
+    harness
+        .fake
+        .answer("artefactSearch", Ok(page(vec![], Value::Null, vec![])));
+    harness.fake.answer(
+        "artefactSearch",
+        Ok(page(
+            vec![found("vm", brief_of_payments())],
+            json!("c1"),
+            vec![searched("i-vm", "vm", 1, 1)],
+        )),
+    );
+    settle(harness, &mut runtime);
+    runtime
+}
+
+#[test]
+fn a_failed_search_without_the_capable_machine_offers_no_load_more_of_the_earlier_project_search() {
+    let harness = Harness::<App>::new();
+    let mut runtime = showing_payments(&harness);
+    runtime.state.open_page(Page::Board);
+    remove_vm(&mut runtime);
+    runtime.state.open_page(Page::Artefacts);
+    harness
+        .fake
+        .answer("artefactSearch", Err(CallError("offline".into())));
+    settle(&harness, &mut runtime);
+    runtime.frame_at(100.0);
+    assert_eq!(
+        harness.fake.asked_of("artefactSearch").last(),
+        Some(&json!({}))
+    );
+    assert!(runtime.find("artefacts-more").is_none());
+}
+
+#[test]
+fn a_capable_reply_from_a_machine_removed_since_it_was_asked_enables_no_project_search() {
+    let harness = Harness::<App>::new();
+    let mut app = flock_app(&harness);
+    payments_vm(&mut app);
+    app.open_page(Page::Artefacts);
+    let mut runtime = runtime(app);
+    remove_vm(&mut runtime);
+    for keeps in [false, true] {
+        harness.fake.answer(
+            "capabilities",
+            Ok(json!({ "files": true, "artefacts": true, "faces": true, "projectArtefacts": keeps })),
+        );
+    }
+    settle(&harness, &mut runtime);
+    runtime.frame_at(100.0);
+    assert_eq!(harness.fake.asked_of("artefactSearch"), [json!({})]);
+    assert!(runtime.find("artefacts-project").is_none());
+}
+
+#[test]
+fn reopened_while_its_machine_is_offline_the_project_search_keeps_its_rows_as_stale() {
+    let harness = Harness::<App>::new();
+    let mut runtime = showing_payments(&harness);
+    runtime.state.open_page(Page::Board);
+    runtime.state.open_page(Page::Artefacts);
+    harness.fake.answer(
+        "artefactSearch",
+        Ok(page(
+            vec![],
+            Value::Null,
+            vec![away(json!("i-vm"), "vm", "offline")],
+        )),
+    );
+    settle(&harness, &mut runtime);
+    assert_eq!(
+        rows(&runtime),
+        [("i-vm".to_string(), "p1".to_string(), true)]
+    );
 }
 
 #[test]

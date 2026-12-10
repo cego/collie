@@ -73,6 +73,9 @@ test("a Project search leaves out a removed artefact in one statement", () =>
       const found = yield* issued(catalogue.search({ project: payments.id }));
       expect(Arr.map(found.value.items, (item) => item.id)).toEqual([kept.item.id]);
       expect(found.statements).toBe(1);
+      const written = yield* issued(catalogue.search({ project: payments.id, written: true }));
+      expect(Arr.map(written.value.items, (item) => item.id)).toEqual([kept.item.id]);
+      expect(written.statements).toBe(1);
     }),
   ));
 

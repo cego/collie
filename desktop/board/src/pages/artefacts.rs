@@ -13,6 +13,7 @@ use collie_desktop_protocol::generated::{
 use rune::{El, TextEdit, Tx, col, row, text};
 use rune_kit::{Button, ButtonVariant, Checkbox, ControlSize, Kit, TextInput};
 use serde_json::json;
+use std::collections::HashSet;
 
 pub struct Found {
     pub found: FoundArtefact,
@@ -38,27 +39,41 @@ pub struct Artefacts {
     pub failed: Option<String>,
     /// The filters the shown results answer.
     shown: Option<ArtefactSearchPayload>,
+    /// Installations whose host last said it keeps Project artefacts.
+    capable: HashSet<String>,
     asks: u64,
     openings: u64,
 }
 
 impl Artefacts {
     pub fn opened(app: &mut App) {
+        app.pages.artefacts.projects = app.keeps_project_artefacts();
         let state = &mut app.pages.artefacts;
-        state.projects = false;
+        state.next = None;
         state.openings += 1;
         let opening = state.openings;
         app.search_artefacts();
         let Some(core) = app.core.clone() else { return };
         for shown in &app.machines {
+            let installation = shown.machine.installation.clone();
             core.request(
                 "capabilities",
-                json!({ "installation": shown.machine.installation }),
+                json!({ "installation": installation }),
                 move |app: &mut App, read: Result<Capabilities, CallError>| {
+                    let capable = &mut app.pages.artefacts.capable;
+                    match read {
+                        Ok(caps) if caps.project_artefacts == Some(true) => {
+                            capable.insert(installation);
+                        }
+                        Ok(_) => {
+                            capable.remove(&installation);
+                        }
+                        Err(_) => {}
+                    }
+                    let keeps = app.keeps_project_artefacts();
                     let state = &mut app.pages.artefacts;
-                    let keeps = read.is_ok_and(|caps| caps.project_artefacts == Some(true));
-                    if keeps && !state.projects && state.openings == opening {
-                        state.projects = true;
+                    if state.openings == opening && keeps != state.projects {
+                        state.projects = keeps;
                         app.search_artefacts();
                     }
                 },
@@ -106,6 +121,13 @@ fn away<'a>(machines: &'a [MachineSearched], found: &FoundArtefact) -> Option<&'
 }
 
 impl App {
+    fn keeps_project_artefacts(&self) -> bool {
+        let capable = &self.pages.artefacts.capable;
+        self.machines
+            .iter()
+            .any(|shown| capable.contains(&shown.machine.installation))
+    }
+
     fn artefacts_asked(&self) -> ArtefactSearchPayload {
         let state = &self.pages.artefacts;
         ArtefactSearchPayload {

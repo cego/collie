@@ -39,7 +39,7 @@ pub fn reference(item: &Artefact) -> String {
 pub fn attached_only(md: &str, items: &[Artefact]) -> String {
     let mut shown = String::with_capacity(md.len());
     let mut from = 0;
-    let mut gone: Option<(std::ops::Range<usize>, Option<std::ops::Range<usize>>)> = None;
+    let mut gone: Option<(std::ops::Range<usize>, String)> = None;
     for (event, range) in Parser::new(md).into_offset_iter() {
         match (event, &mut gone) {
             (Event::Start(Tag::Link { dest_url, .. }), None) => {
@@ -47,19 +47,23 @@ pub fn attached_only(md: &str, items: &[Artefact]) -> String {
                     .strip_prefix("artefact:")
                     .filter(|id| !items.iter().any(|item| item.id == *id));
                 if gone_id.is_some() && range.start >= from {
-                    gone = Some((range, None));
+                    gone = Some((range, String::new()));
                 }
             }
             (Event::End(TagEnd::Link), Some((link, words))) => {
-                let words = words.as_ref().map_or("", |words| &md[words.clone()]);
                 shown.push_str(&md[from..link.start]);
                 shown.push_str(&format!("{words} {GONE}"));
                 from = link.end;
                 gone = None;
             }
-            (_, Some((_, words))) => {
-                let start = words.as_ref().map_or(range.start, |words| words.start);
-                *words = Some(start..range.end);
+            (Event::SoftBreak | Event::HardBreak, Some((_, words))) => words.push(' '),
+            (Event::Text(said) | Event::Code(said), Some((_, words))) => {
+                for c in said.chars() {
+                    if c.is_ascii_punctuation() {
+                        words.push('\\');
+                    }
+                    words.push(c);
+                }
             }
             _ => {}
         }
