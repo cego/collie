@@ -46,7 +46,9 @@ here are in [`src/README.md`](src/README.md).
   its Phase columns: [ADR-draft-the-board-is-the-loop](docs/adr/draft-the-board-is-the-loop.md),
   what the host works on and when: [ADR-draft-the-host-works-only-when-asked-or-told](docs/adr/draft-the-host-works-only-when-asked-or-told.md),
   its History-size bench: `bench/history-size/`, `src/costs.ts`, `test/history-size-bench.test.ts`,
-  `src/board-model.ts`, `src/board.ts`, the Home's board and chat
+  `src/board-model.ts`, `src/board.ts`, what a Run did to each merge request and its Disposition on a Task:
+  [ADR-draft-a-run-records-what-it-did-to-each-merge-request](docs/adr/draft-a-run-records-what-it-did-to-each-merge-request.md),
+  `src/task-changes.ts`, `src/task-context-model.ts`, the Home's board and chat
   terminals: `keepTerminals` in `src/side-jobs.ts`, `test/board-chat-terminals.test.ts`.
 - **Agent to agent, agent reports** → [ADR-0058](docs/adr/0058-an-agent-speaks-to-another-as-itself.md),
   `src/harness.ts`, `src/tools.ts`, `asksRun` in `src/lifecycle.ts`, `src/dispatcher.ts`, `src/handoff.ts`,

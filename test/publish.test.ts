@@ -2,15 +2,15 @@ import { expect, test } from "bun:test";
 import * as Arr from "effect/Array";
 import * as Rec from "effect/Record";
 import * as Str from "effect/String";
-import { Effect, Fiber, FileSystem, Schema } from "effect";
+import { Effect, Fiber, FileSystem } from "effect";
+import { connect } from "../src/host";
 import { proves, collie } from "./support/world";
 import { until } from "./support/host";
 import type { World } from "./support/world";
 import { exec } from "./support/command";
 import { FakeBin } from "./support/bin";
+import { suiteEnv } from "./support/effect";
 import { forgeOnPath, serveForges, PROJECT, FORGE_HOST } from "./support/forge";
-
-const Started = Schema.Struct({ runId: Schema.String });
 
 const publishing = (world: World, forge: "github" | "gitlab", commit: ReadonlyArray<string>) =>
   Effect.gen(function* () {
@@ -42,12 +42,22 @@ const publishing = (world: World, forge: "github" | "gitlab", commit: ReadonlyAr
       login: "mk",
       mrs: [],
     });
-    const api = yield* serveForges(fake);
-    const started = yield* collie(world, ["run", "start", "plain", "--input", "note=cache"], {
-      COLLIE_FORGE_API: api,
-      PATH: Bun.env.PATH!,
+    const client = yield* connect(world.state, {
+      hostEnv: {
+        ...(yield* suiteEnv),
+        HC_SOCKET: Bun.env.HC_SOCKET!,
+        HOME: world.home,
+        COLLIE_CWD: world.project,
+        COLLIE_FORGE_API: yield* serveForges(fake),
+        PATH: Bun.env.PATH!,
+      },
     });
-    const { runId } = yield* Schema.decodeUnknownEffect(Started)(started.envelope.data);
+    const { runId } = yield* client.start({
+      project: world.project,
+      id: "plain",
+      request: "start-publish",
+      input: { note: "cache" },
+    });
     const file = `${world.home}/description.md`;
     yield* (yield* FileSystem.FileSystem).writeFileString(
       file,
@@ -72,6 +82,7 @@ const publishing = (world: World, forge: "github" | "gitlab", commit: ReadonlyAr
     return {
       git,
       fake,
+      client,
       runId,
       file,
       publish,
@@ -92,11 +103,12 @@ test.each(["github", "gitlab"] as const)(
       (world) =>
         Effect.gen(function* () {
           const fs = yield* FileSystem.FileSystem;
-          const { git, fake, runId, file, publish, push, pushes } = yield* publishing(
-            world,
-            forge,
-            ["-m", "Keep cached results", "-m", "Built by this Run."],
-          );
+          const { git, fake, client, runId, file, push, pushes } = yield* publishing(world, forge, [
+            "-m",
+            "Keep cached results",
+            "-m",
+            "Built by this Run.",
+          ]);
           const sha = Str.trim((yield* git(["rev-parse", "--short", "HEAD"])).stdout);
           const skipCiRefused = yield* collie(world, [
             "run",
@@ -109,10 +121,12 @@ test.each(["github", "gitlab"] as const)(
             "skip-ci-with-mr",
           ]);
           expect(skipCiRefused.envelope.error?.message).toContain("--skip-ci requires --push-only");
-          const refused = yield* publish("leak");
-          expect(refused.envelope.ok).toBe(false);
-          expect(refused.envelope.error?.message).toContain(sha);
-          expect(refused.envelope.error?.message).toContain("this Run");
+          const refused = yield* client
+            .publish({ runId, title: "Keep cached results", file, request: "leak" })
+            .pipe(Effect.flip);
+          const reason = refused._tag === "HostRefused" ? refused.reason : null;
+          expect(reason).toContain(sha);
+          expect(reason).toContain("this Run");
           expect(yield* fs.exists(pushes)).toBe(false);
           expect((yield* fake.model()).mrs).toEqual([]);
           const earlyRefused = yield* push("early-leak");
@@ -127,7 +141,16 @@ test.each(["github", "gitlab"] as const)(
           const full = Str.trim((yield* git(["rev-parse", "HEAD"])).stdout);
           const earlyPushed = yield* push("early-clean");
           expect(earlyPushed.envelope).toMatchObject({ ok: true, data: { pushed: true } });
-          expect((yield* push("early-clean")).envelope).toEqual(earlyPushed.envelope);
+          expect(
+            yield* client.publish({
+              runId,
+              title: "",
+              file: "",
+              pushOnly: true,
+              skipCi: true,
+              request: "early-clean",
+            }),
+          ).toEqual({ url: "" });
           expect((yield* fake.model()).mrs).toEqual([]);
           expect(yield* fs.readFileString(pushes)).toBe(
             `push origin ${full}^{commit}:refs/heads/fix/cache${forge === "gitlab" ? " -o ci.skip" : ""}\n`,
@@ -145,24 +168,30 @@ test.each(["github", "gitlab"] as const)(
       (world) =>
         Effect.gen(function* () {
           const fs = yield* FileSystem.FileSystem;
-          const { git, fake, runId, file, publish, push, pushes, pinned, earlyLine } =
+          const { git, fake, client, runId, file, publish, pushes, pinned, earlyLine } =
             yield* publishing(world, forge, ["-m", "Keep cached results"]);
+          const send = (request: string) =>
+            client.publish({ runId, title: "Keep cached results", file, request });
+          const url = `https://${PROJECT[forge]}/${forge === "github" ? "pull" : "-/merge_requests"}/1`;
           const opened = yield* publish("clean");
-          expect(opened.envelope).toMatchObject({ ok: true });
-          expect((yield* publish("clean")).envelope).toEqual(opened.envelope);
+          expect(opened.envelope).toMatchObject({ ok: true, data: { mr_url: url, pushed: true } });
+          expect(yield* send("clean")).toEqual({ url });
           expect((yield* fake.model()).mrs).toHaveLength(1);
           expect(yield* fs.readFileString(pushes)).toBe(`${pinned}\n`);
-          const shown = yield* collie(world, ["run", "show", runId]);
-          const view = yield* Schema.decodeUnknownEffect(
-            Schema.Struct({ run: Schema.Struct({ mr: Schema.String }) }),
-          )(shown.envelope.data);
-          expect(view.run.mr).toBe(
-            `https://${PROJECT[forge]}/${forge === "github" ? "pull" : "-/merge_requests"}/1`,
-          );
-          expect((yield* push("existing-push")).envelope.ok).toBe(true);
+          expect((yield* client.run({ runId }))?.mr).toBe(url);
+          expect(
+            yield* client.publish({
+              runId,
+              title: "",
+              file: "",
+              pushOnly: true,
+              skipCi: true,
+              request: "existing-push",
+            }),
+          ).toEqual({ url });
           expect(Arr.flatten(Rec.values((yield* fake.model()).notes ?? {}))).toEqual([]);
           yield* fs.writeFileString(file, "Also retain results after a timeout.");
-          expect((yield* publish("note")).envelope.ok).toBe(true);
+          expect(yield* send("note")).toEqual({ url });
           const model = yield* fake.model();
           expect(model.mrs).toHaveLength(1);
           expect(Arr.flatten(Rec.values(model.notes ?? {}))).toEqual([
@@ -186,7 +215,10 @@ test.each(["github", "gitlab"] as const)(
             ...model,
             mrs: Arr.map(model.mrs, (mr) => ({ ...mr, targetBranch: "stable" })),
           });
-          expect((yield* publish("existing-target")).envelope.error?.message).toContain("this Run");
+          expect(yield* Effect.result(send("existing-target"))).toMatchObject({
+            _tag: "Failure",
+            failure: { reason: expect.stringContaining("this Run") },
+          });
           expect(yield* fs.readFileString(pushes)).toBe(`${pinned}\n${earlyLine}${pinned}\n`);
         }),
       ["plain.workflow.ts"],
@@ -230,24 +262,35 @@ test.each(["github", "gitlab"] as const)(
       (world) =>
         Effect.gen(function* () {
           const fs = yield* FileSystem.FileSystem;
-          const { fake, runId, file, publish } = yield* publishing(world, forge, [
+          const { fake, client, runId, file, publish } = yield* publishing(world, forge, [
             "-m",
             "Keep cached results",
           ]);
-          const replace = (request: string) => publish(request, "--replace-description");
+          const replace = (request: string) =>
+            client.publish({
+              runId,
+              title: "Keep cached results",
+              file,
+              replaceDescription: true,
+              request,
+            });
           const descriptions = Effect.map(fake.model(), (model) =>
             Arr.map(model.mrs, (mr) => mr.body),
           );
           expect((yield* publish("opened")).envelope.ok).toBe(true);
           yield* fs.writeFileString(file, "Also retain results for this Run.");
-          const refused = yield* replace("leak");
-          expect(refused.envelope.error?.message).toContain("description: ");
-          expect(refused.envelope.error?.message).toContain("this Run");
+          const refused = yield* Effect.result(replace("leak"));
+          const reason =
+            refused._tag === "Failure" && refused.failure._tag === "HostRefused"
+              ? refused.failure.reason
+              : null;
+          expect(reason).toContain("description: ");
+          expect(reason).toContain("this Run");
           expect(yield* descriptions).toEqual([
             `Retain results across reconnects.\n\n<!-- collie:${runId} -->`,
           ]);
           yield* fs.writeFileString(file, "Also retain results after a timeout.");
-          expect((yield* replace("replaced")).envelope).toMatchObject({ ok: true });
+          yield* replace("replaced");
           const model = yield* fake.model();
           expect(Arr.map(model.mrs, (mr) => mr.body)).toEqual([
             `Also retain results after a timeout.\n\n<!-- collie:${runId} -->`,
