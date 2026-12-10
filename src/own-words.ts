@@ -5,6 +5,7 @@ import * as Str from "effect/String";
 import { pipe } from "effect/Function";
 import { Database } from "bun:sqlite";
 import { Effect, FileSystem, Result, Schema, flow } from "effect";
+import { decodeBlob } from "./blob-codec";
 import { withinCaps } from "./own-words-model";
 import type { OwnMessage, OwnSource, OwnStore, OwnWords } from "./own-words-model";
 import { redact } from "./redact";
@@ -329,7 +330,12 @@ const decodeSessions = flow(
 );
 const decodeTrailLines = flow(
   Schema.decodeUnknownResult(
-    Schema.Array(Schema.Struct({ run: Schema.String, line: Schema.String })),
+    Schema.Array(
+      Schema.Struct({
+        run: Schema.String,
+        line: Schema.Union([Schema.String, Schema.Uint8Array]),
+      }),
+    ),
   ),
   Result.getOrThrow,
 );
@@ -549,19 +555,21 @@ const collieWords = Effect.fn("OwnWords.collie")(function* (stateDir: string, re
         create: false,
       });
       try {
-        const byRun = new Map<string, Array<string>>();
-        for (const { run, line } of decodeTrailLines(
+        const hasBlobs =
           db
-            .query(
-              "SELECT l.run, COALESCE(b.body, l.line) AS line FROM collie_run_lines l LEFT JOIN collie_run_blobs b ON b.run = l.run AND b.journal = l.journal AND b.seq = l.seq WHERE l.journal = ? ORDER BY l.run, l.seq",
-            )
-            .all("operations.jsonl"),
-        )) {
+            .query("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'collie_run_blobs'")
+            .get() !== null;
+        const query = hasBlobs
+          ? "SELECT l.run, COALESCE(b.body, l.line) AS line FROM collie_run_lines l LEFT JOIN collie_run_blobs b ON b.run = l.run AND b.journal = l.journal AND b.seq = l.seq WHERE l.journal = ? ORDER BY l.run, l.seq"
+          : "SELECT run, line FROM collie_run_lines WHERE journal = ? ORDER BY run, seq";
+        const byRun = new Map<string, Array<string>>();
+        for (const { run, line } of decodeTrailLines(db.query(query).all("operations.jsonl"))) {
           const trail = byRun.get(run);
+          const text = decodeBlob(line);
           if (trail === undefined) {
-            byRun.set(run, [line]);
+            byRun.set(run, [text]);
           } else {
-            trail.push(line);
+            trail.push(text);
           }
         }
         return byRun;

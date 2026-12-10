@@ -43,6 +43,7 @@ import type { Solution } from "./board-model";
 import { nowIso } from "./time";
 import { factMoved } from "./costs";
 import { Observed, WatchCursor, Woke } from "./mr-watch-model";
+import { encodeBlob } from "./blob-codec";
 import { entryKeyOf, ledgerOf, UsageEntry } from "./usage-ledger-model";
 import { ShippingGo } from "./shipping";
 import { PROOF_SQL } from "./verify-model";
@@ -1652,6 +1653,29 @@ export const migrations = (imports: {
       yield* sql`DELETE FROM collie_run_lines WHERE journal = 'evidence/usage.jsonl'`;
     }
   }),
+  "51_compress_run_blobs": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    let lastId = 0;
+    for (;;) {
+      // oxlint-disable-next-line collie/no-n-plus-one-query -- Keyset-paged one-time zstd compression batch inside migration 51 transaction.
+      const rows = yield* sql<{ readonly id: number; readonly body: string }>`
+        SELECT id, body FROM collie_run_blobs
+        WHERE id > ${lastId} AND typeof(body) = 'text'
+        ORDER BY id
+        LIMIT 500
+      `;
+      if (rows.length === 0) {
+        break;
+      }
+      for (const row of rows) {
+        // oxlint-disable-next-line collie/no-n-plus-one-query -- Executed inside migration 51 transaction.
+        yield* sql`
+          UPDATE collie_run_blobs SET body = ${encodeBlob(row.body)} WHERE id = ${row.id}
+        `;
+      }
+      lastId = rows.at(-1)!.id;
+    }
+  }),
 });
 
 export const migrate = (stateDir: string | undefined) =>
@@ -1676,6 +1700,7 @@ export const migrate = (stateDir: string | undefined) =>
       );
     const had46 = yield* hadMigration(46);
     const had50 = yield* hadMigration(50);
+    const had51 = yield* hadMigration(51);
     const bytesOf = sql<{ readonly page_count: number }>`PRAGMA page_count`.pipe(
       Effect.flatMap(([pages]) =>
         Effect.map(
@@ -1685,7 +1710,7 @@ export const migrate = (stateDir: string | undefined) =>
       ),
       Effect.orElseSucceed(() => 0),
     );
-    const beforeBytes = had46 && had50 ? 0 : yield* bytesOf;
+    const beforeBytes = had46 && had50 && had51 ? 0 : yield* bytesOf;
     const beganAt = yield* Clock.currentTimeMillis;
     // WARNING: a database that will not migrate is a broken host, not a request that failed.
     yield* SqliteMigrator.run({
@@ -1703,7 +1728,7 @@ export const migrate = (stateDir: string | undefined) =>
       ),
       table: "collie_migrations",
     }).pipe(Effect.orDie);
-    if (!had46 || !had50) {
+    if (!had46 || !had50 || !had51) {
       const migratedRows = yield* sql<{ readonly n: number }>`
         SELECT (SELECT count(*) FROM collie_run_lines) + (SELECT count(*) FROM collie_run_usage_events) AS n
       `.pipe(
@@ -1713,6 +1738,7 @@ export const migrate = (stateDir: string | undefined) =>
       if (migratedRows > 0) {
         yield* sql`PRAGMA auto_vacuum = INCREMENTAL`.pipe(Effect.ignore);
         yield* sql`VACUUM`.pipe(Effect.ignore);
+        yield* sql`PRAGMA wal_checkpoint(TRUNCATE)`.pipe(Effect.ignore);
         const afterBytes = yield* bytesOf;
         const tookMs = (yield* Clock.currentTimeMillis) - beganAt;
         yield* Effect.logInfo(

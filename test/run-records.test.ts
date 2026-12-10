@@ -373,6 +373,10 @@ test("migration 46 rebuilds collie_run_lines as ROWID, splits cold blobs and ver
         readonly n: number;
       }>`SELECT count(*) AS n FROM collie_run_blobs`;
       expect(blobCount[0]?.n).toBe(5);
+      const blobTypes = yield* sql<{
+        readonly kind: string;
+      }>`SELECT DISTINCT typeof(body) AS kind FROM collie_run_blobs`;
+      expect(blobTypes).toEqual([{ kind: "blob" }]);
 
       const rawCardLine = yield* sql<{ readonly line: string; readonly kind: string | null }>`
         SELECT line, kind FROM collie_run_lines WHERE run = 'run-a' AND journal = 'steering/cards.jsonl'
