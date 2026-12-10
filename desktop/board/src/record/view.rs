@@ -3505,31 +3505,50 @@ fn pane_frame(
             .color(k.c.text_muted)
     });
     let link = pane_link(held);
-    // WARNING: a narrow record cuts the header's facts short, never its actions, and gives where input goes and the link's state a line of their own.
+    // WARNING: a narrow record's header line keeps only the label, status glyph and actions; the status word, harness · model and Machine go on two lines under it.
     let narrow = record.width > 0.0 && record.width < NARROW_RECORD;
-    let cut = |el: El| {
-        if narrow {
-            el.truncate().shrink().min_w(0.0)
-        } else {
-            el
-        }
-    };
     let (said, state) = pane_facts(app, held, &link, k, narrow);
     let place = held
         .and_then(|held| held.place())
         .filter(|_| !narrow)
         .unwrap_or_else(|| record.machine.clone());
-    let (inline, state, under) = if narrow {
-        (
-            Vec::new(),
-            Vec::new(),
-            said.into_iter().chain(state).collect(),
-        )
+    let status_said = text(status)
+        .key("pane-status-said")
+        .help(status)
+        .font(k.ty.text_xsmall)
+        .color(k.c.text_muted)
+        .a11y_hidden();
+    let machine = text(place.clone())
+        .key("pane-machine")
+        .label(format!("Machine: {}", record.machine))
+        .help(place)
+        .font(k.ty.text_xsmall)
+        .color(k.c.text_muted);
+    let (lead, status_said, runs, machine, inline, state, under) = if narrow {
+        let line = |key: &str| row().key(key).gap(8.0).center_y().w_full();
+        let under = vec![
+            line("terminal-status")
+                .child(status_said)
+                .children(said)
+                .children(state),
+            line("terminal-runs")
+                .children(runs.map(|runs| runs.truncate().shrink().min_w(0.0)))
+                .child(machine),
+        ];
+        let lead = lead.truncate().shrink().min_w(0.0);
+        (lead, None, None, None, Vec::new(), Vec::new(), under)
     } else {
-        (said, state, Vec::new())
+        let machine = machine.truncate().shrink().min_w(0.0);
+        (
+            lead,
+            Some(status_said),
+            runs,
+            Some(machine),
+            said,
+            state,
+            Vec::new(),
+        )
     };
-    let runs = runs.map(cut);
-    let lead = cut(lead);
     let split = record.split.is_some();
     let menu_open = record.pane_menu == Some(side);
     let id = match side {
@@ -3554,7 +3573,7 @@ fn pane_frame(
         .build(k, layer);
     let head = row()
         .key("pane-head")
-        .gap(if narrow { 2.0 } else { 10.0 })
+        .gap(if narrow { 4.0 } else { 10.0 })
         .center_y()
         .w_full()
         .h(36.0)
@@ -3567,30 +3586,13 @@ fn pane_frame(
                 .key("pane-status")
                 .role("status")
                 .label(format!("Status: {status}"))
-                .gap(if narrow { 2.0 } else { 6.0 })
+                .gap(6.0)
                 .center_y()
-                .shrink()
-                .min_w(12.0)
                 .child(crate::flow::glyph::glyph(&glyph, 12.0, k))
-                .child(cut(text(status)
-                    .key("pane-status-said")
-                    .help(status)
-                    .font(k.ty.text_xsmall)
-                    .color(k.c.text_muted)
-                    .a11y_hidden())),
+                .children(status_said),
         )
         .children(runs)
-        .child(
-            text(place.clone())
-                .key("pane-machine")
-                .label(format!("Machine: {}", record.machine))
-                .help(place)
-                .font(k.ty.text_xsmall)
-                .color(k.c.text_muted)
-                .truncate()
-                .shrink()
-                .min_w(0.0),
-        )
+        .children(machine)
         .children(inline)
         .child(rune::spacer())
         .children(state)
@@ -3614,14 +3616,8 @@ fn pane_frame(
                 .key("pane-pop-out"),
         )
         .child(menu);
-    let place = (!under.is_empty()).then(|| {
-        row()
-            .key("terminal-place")
-            .gap(12.0)
-            .px(10.0)
-            .w_full()
-            .children(under)
-    });
+    let place =
+        (!under.is_empty()).then(|| col().key("terminal-place").px(6.0).w_full().children(under));
     let focused = split && app.focused_side() == side;
     col()
         .key(id)

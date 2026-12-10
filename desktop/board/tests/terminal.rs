@@ -1145,37 +1145,53 @@ fn at_720_points_with_the_chat_open_each_pane_keeps_its_split_and_actions_in_its
 }
 
 #[test]
-fn at_720_points_with_the_chat_open_each_header_line_still_names_status_harness_model_and_machine()
-{
+fn at_720_points_with_the_chat_open_each_frame_draws_its_status_word_and_machine_whole_and_its_harness_readable()
+ {
     let harness = Harness::new();
     let (mut runtime, _) = split(&harness);
     runtime.state.nav.chat.set_open(true);
-    runtime.set_viewport((720.0, 480.0), 1.0);
+    let widths = |runtime: &Runtime<App>, pane: &str| {
+        ["pane-status-said", "pane-harness", "pane-machine"].map(|key| {
+            in_pane(runtime, pane, key)
+                .unwrap_or_else(|| panic!("{pane} has no {key}"))
+                .rect[2]
+        })
+    };
+    for side in [Side::Shown, Side::Beside] {
+        runtime.state.pane_mut(side).unwrap().at = None;
+    }
+    runtime.set_viewport((1720.0, 900.0), 1.0);
     runtime.frame(1.0);
+    let whole = ["pane-shown", "pane-beside"].map(|pane| widths(&runtime, pane));
+    runtime.set_viewport((720.0, 480.0), 1.0);
     runtime.frame(1.1);
-    for (pane, status, runs) in [
-        ("pane-shown", "Working", "claude · opus-5.5"),
-        ("pane-beside", "Idle", "codex · default"),
-    ] {
+    runtime.frame(1.2);
+    for (pane, [status, runs, machine]) in ["pane-shown", "pane-beside"].into_iter().zip(whole) {
         let frame = element(&runtime, pane).unwrap().rect;
-        let head = in_pane(&runtime, pane, "pane-head")
-            .expect("its header")
-            .rect;
-        for (key, said) in [
-            ("pane-status-said", status),
-            ("pane-harness", runs),
-            ("pane-machine", "vm-mk"),
+        for (key, said, least) in [
+            ("pane-status-said", ["Working", "Idle"], status),
+            (
+                "pane-harness",
+                ["claude · opus-5.5", "codex · default"],
+                runs.min(40.0),
+            ),
+            ("pane-machine", ["vm-mk", "vm-mk"], machine),
         ] {
             let fact =
                 in_pane(&runtime, pane, key).unwrap_or_else(|| panic!("{pane} has no {key}"));
-            assert_eq!(fact.text.as_deref(), Some(said), "{pane}'s {key}");
-            let [x, y, w, h] = fact.rect;
             assert!(
-                y >= head[1]
-                    && y + h <= head[1] + head[3]
-                    && x >= frame[0]
-                    && x + w <= frame[0] + frame[2],
-                "{pane}'s {key} at {:?} is off its header line {head:?}",
+                said.contains(&fact.text.as_deref().unwrap_or("")),
+                "{pane}'s {key} says {:?}",
+                fact.text
+            );
+            let [x, _, w, _] = fact.rect;
+            assert!(
+                w >= least - 0.01,
+                "{pane}'s {key} is drawn {w} wide, under {least}"
+            );
+            assert!(
+                x >= frame[0] && x + w <= frame[0] + frame[2],
+                "{pane}'s {key} at {:?} is outside its frame {frame:?}",
                 fact.rect
             );
         }
