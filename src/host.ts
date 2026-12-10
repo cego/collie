@@ -1,5 +1,5 @@
 import type { Verification, VerifyEvent } from "./verify-model";
-import { Artefacts } from "./artefacts";
+import { Artefacts, WatchesCollections } from "./artefacts";
 import { submitOutput } from "./output-submit";
 import { Artefact } from "./artefact-model";
 
@@ -3663,6 +3663,29 @@ export const frontDoorHandlers = (
           ),
         taskRunEvidence: ({ runs }) =>
           artefacts.changed(runs).pipe(
+            Stream.merge(
+              Stream.fromEffectDrain(
+                Effect.gen(function* () {
+                  const facts: Array<RunFacts> = [];
+                  for (const run of runs) {
+                    const view = yield* registry.view(run);
+                    if (view !== null) {
+                      facts.push(shared.factsOf(view));
+                    }
+                  }
+                  const tasks = [
+                    ...new Set(Arr.flatMap(facts, (run) => (run.task === null ? [] : [run.task]))),
+                  ];
+                  const archive = yield* CardRows.use((rows) => rows.archiveOf(tasks));
+                  yield* artefacts.follow(
+                    Arr.filter(
+                      facts,
+                      (run) => run.task !== null && archive.get(run.task)?.archived != null,
+                    ),
+                  );
+                }).pipe(Effect.provideContext(bun)),
+              ),
+            ),
             Stream.debounce("100 millis"),
             Stream.mapEffect(() =>
               Effect.forEach(
@@ -5563,13 +5586,20 @@ const refusingOutside = <A, E, R>(derivation: Effect.Effect<A, E, R>) =>
     ),
   );
 
-// WARNING: a host holds no file watch; under COLLIE_HOST_REFUSES one coming back is a defect.
-const refusingWatch = <A, E, R>(host: Effect.Effect<A, E, R>) =>
+// WARNING: a host holds no file watch but Overview's archived collections; under COLLIE_HOST_REFUSES any other is a defect.
+export const refusingWatch = <A, E, R>(host: Effect.Effect<A, E, R>) =>
   Effect.flatMap(hostRefuses, (refuses) =>
     refuses
       ? Effect.updateService(host, FileSystem.FileSystem, (fs) => ({
           ...fs,
-          watch: (path) => Stream.die(`the host watched ${path}, and a host holds no file watch`),
+          watch: (path, options) =>
+            Stream.unwrap(
+              Effect.gen(function* () {
+                return (yield* WatchesCollections)
+                  ? fs.watch(path, options)
+                  : Stream.die(`the host watched ${path}, and a host holds no file watch`);
+              }),
+            ),
         }))
       : host,
   );
