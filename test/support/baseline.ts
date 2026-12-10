@@ -97,6 +97,7 @@ import {
   declaredByModule,
   evidenceDir,
   foundationLayer,
+  keepTarget,
   loadEntry,
   pollStatus,
   registryLayer,
@@ -377,7 +378,10 @@ const loaded = (entry: string, runId: string) =>
     Effect.tap((described) =>
       described.metadata?.slices === true ? featuresOnce(runId, true) : Effect.void,
     ),
-    Effect.map((described) => described.make(`${described.id}@${runId}`)),
+    Effect.map((described) => ({
+      ...described.make(`${described.id}@${runId}`),
+      hints: described.metadata?.hints,
+    })),
     Effect.tap(() => Effect.sync(() => modules.set(runId, entry))),
     Effect.orDie,
   );
@@ -406,6 +410,7 @@ const runChild = (
     yield* admit({
       runId,
       workflow: made.workflow.name,
+      hints: made.hints,
       input: ask.input,
       options: ask.options ?? {},
       parent,
@@ -532,6 +537,7 @@ const laneWhen = (options: {
       yield* admit({
         runId: options.runId,
         workflow: made.workflow.name,
+        hints: made.hints,
         input: options.input,
         options: options.options,
       });
@@ -616,6 +622,7 @@ const admit = (options: {
   readonly options?: Readonly<Record<string, string>>;
   readonly parent?: string;
   readonly task?: string;
+  readonly hints?: Readonly<Record<string, string>>;
 }) =>
   Store.pipe(
     Effect.flatMap((store) =>
@@ -633,6 +640,7 @@ const admit = (options: {
         parent: options.parent ?? null,
       }),
     ),
+    Effect.andThen(keepTarget(options.runId, options.hints, options.input)),
     Effect.orDie,
   );
 
@@ -652,6 +660,7 @@ const parked = (options: {
       yield* admit({
         runId: options.runId,
         workflow: made.workflow.name,
+        hints: made.hints,
         input: options.input,
         options: options.options,
         parent: options.parent,
@@ -3450,6 +3459,56 @@ scenario(
     ),
 );
 
+scenario(
+  "an onto Run's Keep going and its plan's Implement now carry its onto, and a plan chained into implement passes it on",
+  () =>
+    runEffect(
+      Effect.gen(function* () {
+        const facts: ActionFacts = {
+          outcome: "feature",
+          succeeded: true,
+          branch: "feature",
+          mrUrl: null,
+          planIssues: 2,
+          disposed: false,
+          openFindings: 0,
+          diffTarget: null,
+          claim: null,
+        };
+        const carried = (entry: string, id: string, input: Readonly<Record<string, string>>) =>
+          Effect.gen(function* () {
+            const declared = yield* loadEntry(entry).pipe(
+              Effect.map((described) => declaredByModule(described.metadata)),
+              Effect.orDie,
+            );
+            const offer = Option.getOrUndefined(
+              Arr.findFirst(offersFrom(declared, facts), (one) => one.id === id),
+            )!;
+            return inputsFor(offer, { runId: "r", runDir: "/r", facts, input }).onto;
+          });
+        expect(
+          yield* carried(shipped("implement"), "follow-up", { plan: "/p", onto: "shared/x" }),
+        ).toBe("shared/x");
+        expect(
+          yield* carried(shipped("plan"), "implement-now", { goal: "g", onto: "shared/x" }),
+        ).toBe("shared/x");
+        expect(yield* carried(shipped("implement"), "follow-up", { plan: "/p" })).toBeUndefined();
+
+        yield* sharedBranch();
+        yield* rig.queueOutputs([SPEC, TICKETS]);
+        yield* ran({
+          entry: shipped("plan"),
+          runId: "r-plan-onto",
+          // oxlint-disable-next-line unicorn/no-thenable -- Workflow input selects the next workflow; its value is a string.
+          input: { ...GOAL, then: "implement", onto: "shared/x" },
+        });
+        expect(Arr.map(started, (one) => one.input)).toEqual([
+          { plan: `${runDir(dir, "r-plan-onto")}/plan`, ...FINISH, onto: "shared/x" },
+        ]);
+      }),
+    ),
+);
+
 scenario("implement offers Stage as a follow-up on a succeeded Run with its merge request", () =>
   runEffect(
     Effect.gen(function* () {
@@ -3682,32 +3741,34 @@ once("moved to a directory of its own, a shipped module is the same workflow", (
   ),
 );
 
-const ran = (options: {
+const execute = (options: {
   readonly entry: string;
   readonly runId: string;
   readonly input: Readonly<Record<string, Schema.Json>>;
   readonly options?: Readonly<Record<string, string>>;
-  readonly host?: HostOverride;
-  readonly agents?: Partial<AgentHost>;
   readonly task?: string;
 }) =>
-  session(
-    Effect.gen(function* () {
-      const made = yield* loaded(options.entry, options.runId);
-      yield* admit({
-        runId: options.runId,
-        workflow: made.workflow.name,
-        input: options.input,
-        options: options.options,
-        task: options.task,
-      });
-      const payload = { runId: options.runId, input: options.input };
-      // oxlint-disable-next-line effecttsgo/any-unknown-in-error-context -- Authored modules expose Schema.Unknown failures; this test records their actual result.
-      return yield* made.workflow.execute(payload).pipe(Effect.result, Effect.provide(made.layer));
-    }),
-    options.host,
-    options.agents,
-  );
+  Effect.gen(function* () {
+    const made = yield* loaded(options.entry, options.runId);
+    yield* admit({
+      runId: options.runId,
+      workflow: made.workflow.name,
+      hints: made.hints,
+      input: options.input,
+      options: options.options,
+      task: options.task,
+    });
+    const payload = { runId: options.runId, input: options.input };
+    // oxlint-disable-next-line effecttsgo/any-unknown-in-error-context -- Authored modules expose Schema.Unknown failures; this test records their actual result.
+    return yield* made.workflow.execute(payload).pipe(Effect.result, Effect.provide(made.layer));
+  });
+
+const ran = (
+  options: Parameters<typeof execute>[0] & {
+    readonly host?: HostOverride;
+    readonly agents?: Partial<AgentHost>;
+  },
+) => session(execute(options), options.host, options.agents);
 
 scenario("Flow: investigate's reported work is one completed Investigate Step", () =>
   runEffect(
@@ -5137,6 +5198,85 @@ scenario(
     ),
 );
 
+const mergedOnlyInto = (runId: string, onto: Readonly<Record<string, string>>) =>
+  Effect.gen(function* () {
+    const { git, bin, forge, open, other, run } = yield* awaitingPrerequisite(runId);
+    const upstream = `${rig.root}/upstream`;
+    yield* git(rig.projectDir, "update-ref", "refs/remotes/origin/shared", "master");
+    yield* git(upstream, "branch", "shared/x");
+    yield* git(upstream, "push", "-q", "origin", "shared/x");
+    yield* git(
+      rig.projectDir,
+      "config",
+      "remote.origin.fetch",
+      "+refs/heads/master:refs/remotes/origin/master",
+    );
+    const waiting = yield* Effect.forkChild(ran({ ...run, input: { ...run.input, ...onto } }));
+    const line = `${other}'s Change to merge`;
+    yield* until(
+      () => awaitingOn(runId),
+      (on) => on === line,
+    );
+    yield* git(upstream, "switch", "-qc", "side");
+    yield* (yield* FileSystem.FileSystem)
+      .writeFileString(`${upstream}/side.txt`, "side\n")
+      .pipe(Effect.orDie);
+    yield* git(upstream, "add", "side.txt");
+    yield* git(upstream, "commit", "-qm", "the other Run's Change");
+    const merged = yield* git(upstream, "rev-parse", "HEAD");
+    const into = (branch: string) =>
+      Effect.gen(function* () {
+        yield* git(upstream, "switch", "-q", branch);
+        yield* git(upstream, "merge", "-q", "--no-edit", "side");
+        yield* git(upstream, "push", "-q", "origin", branch);
+      });
+    yield* into(onto.onto === undefined ? "shared/x" : "master");
+    yield* forge.set({ ...open, mrs: [{ ...open.mrs[0]!, state: "merged", mergedSha: merged }] });
+    const asked = forge.requests().length;
+    yield* until(
+      () => Effect.sync(() => forge.requests().length),
+      (now) => now >= asked + 2,
+    );
+    return { bin, line, waiting, into };
+  });
+
+scenario(
+  "a ticket onto a shared branch waits through its prerequisite's merge into master, and lands once the shared branch has it",
+  () =>
+    runEffect(
+      Effect.gen(function* () {
+        const runId = "r-prerequisite-onto";
+        const { bin, line, waiting, into } = yield* mergedOnlyInto(runId, { onto: "shared/x" });
+        expect(yield* Fiber.join(waiting).pipe(Effect.timeoutOption("5 seconds"))).toEqual(
+          Option.none(),
+        );
+        expect(yield* awaitingOn(runId)).toBe(line);
+
+        yield* into("shared/x");
+        const result = yield* Fiber.join(waiting).pipe(Effect.timeoutOption("5 seconds"));
+        yield* bin.restore();
+        expect(Option.map(result, said)).toEqual(Option.some("Landed"));
+      }),
+    ),
+);
+
+scenario(
+  "a default-branch ticket waits on while its prerequisite is merged only into a shared branch",
+  () =>
+    runEffect(
+      Effect.gen(function* () {
+        const runId = "r-prerequisite-shared-only";
+        const { bin, line, waiting } = yield* mergedOnlyInto(runId, {});
+        expect(yield* Fiber.join(waiting).pipe(Effect.timeoutOption("5 seconds"))).toEqual(
+          Option.none(),
+        );
+        expect(yield* awaitingOn(runId)).toBe(line);
+        yield* Fiber.interrupt(waiting);
+        yield* bin.restore();
+      }),
+    ),
+);
+
 scenario("a hold ends a ticket's wait on another Run's Change, and clears what it awaited", () =>
   runEffect(
     Effect.gen(function* () {
@@ -5330,6 +5470,7 @@ const builtUntilDelivering = (
   tickets: ReadonlyArray<string>,
   outputs: ReadonlyArray<Schema.Json | null>,
   hands: ReadonlyArray<{ readonly operation: string; readonly step: Step }>,
+  given: Readonly<Record<string, string>> = {},
 ) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
@@ -5345,7 +5486,7 @@ const builtUntilDelivering = (
     // WARNING: a Slice pushes its branch, which must not be the default branch that moves under it.
     yield* exec(["git", "checkout", "-q", "-b", "feature"], { cwd: rig.projectDir });
     const running = yield* Effect.forkChild(
-      ran({ entry: shipped("implement"), runId, input: { plan, ...FINISH } }),
+      ran({ entry: shipped("implement"), runId, input: { plan, ...FINISH, ...given } }),
     );
     const agents = `${dir}/agents/${runId}`;
     for (const { operation, step } of hands) {
@@ -5399,6 +5540,92 @@ scenario("implement merges a moved default branch before the next Slice", () =>
       expect(yield* asked("r-drift", "02-second.md")).not.toContain("conflicts in");
     }),
   ),
+);
+
+const sharedBranch = () =>
+  Effect.gen(function* () {
+    const origin = yield* withOrigin();
+    const upstream = `${rig.root}/upstream`;
+    const fs = yield* FileSystem.FileSystem;
+    const moveShared = (file: string, body: string) =>
+      Effect.gen(function* () {
+        yield* origin.git(upstream, "checkout", "-q", "shared/x");
+        yield* fs.writeFileString(`${upstream}/${file}`, body);
+        yield* origin.git(upstream, "add", file);
+        yield* origin.git(upstream, "commit", "-qm", `change ${file}`);
+        yield* origin.git(upstream, "push", "-q", "origin", "shared/x");
+        const sha = yield* origin.git(upstream, "rev-parse", "HEAD");
+        yield* origin.git(upstream, "checkout", "-q", "master");
+        return sha;
+      }).pipe(Effect.orDie);
+    yield* origin.git(upstream, "branch", "shared/x");
+    const shared = yield* moveShared("shared.txt", "shared\n");
+    yield* origin.git(rig.projectDir, "fetch", "-q", "origin");
+    yield* origin.git(rig.projectDir, "checkout", "-q", "-B", "start", "origin/shared/x");
+    return { ...origin, shared, moveShared };
+  });
+
+scenario(
+  "implement onto a shared branch integrates that branch and never the moved default branch",
+  () =>
+    runEffect(
+      Effect.gen(function* () {
+        const { git, moveMaster, moveShared } = yield* sharedBranch();
+        let master = "";
+        let shared = "";
+        const { log } = yield* builtUntilDelivering(
+          "r-onto-drift",
+          TWO_TICKETS,
+          [null, CLEAN_SYNTHESIS, slicedAs("made the second"), CLEAN_SYNTHESIS],
+          [
+            {
+              operation: "01-first.md",
+              step: Effect.gen(function* () {
+                master = yield* moveMaster("upstream.txt", "theirs\n");
+                shared = yield* moveShared("feature.txt", "shared\n");
+              }),
+            },
+          ],
+          { onto: "shared/x" },
+        );
+
+        expect(log).toContain(`integrated shared/x@${shared}`);
+        expect(log).not.toContain("integrated master@");
+        yield* git(rig.projectDir, "merge-base", "--is-ancestor", shared, "HEAD");
+        yield* git(rig.projectDir, "fetch", "-q", "origin");
+        const carried = yield* exec(["git", "merge-base", "--is-ancestor", master, "HEAD"], {
+          cwd: rig.projectDir,
+        });
+        expect(carried.exitCode).toBe(1);
+      }),
+    ),
+);
+
+scenario(
+  "implement onto a shared branch with no commits over it has nothing to land, though the default branch differs",
+  () =>
+    runEffect(
+      Effect.gen(function* () {
+        const runId = "r-onto-nothing";
+        const { bin } = yield* onSlices(runId, ["unit"], () =>
+          Effect.gen(function* () {
+            const { moveMaster } = yield* sharedBranch();
+            yield* moveMaster("upstream.txt", "theirs\n");
+          }),
+        );
+        const plan = yield* planOf(ONE_SLICE);
+        yield* rig.queueOutputs([slicedAs("found it already met"), CLEAN_SYNTHESIS]);
+        const result = yield* ran({
+          entry: shipped("implement"),
+          runId,
+          input: { plan, onto: "shared/x", ...FINISH },
+        });
+        yield* bin.restore();
+
+        expect(said(result)).toStartWith("nothing to land: no commits over ");
+        expect(said(result)).toContain("where this branch leaves shared/x");
+      }),
+    ),
 );
 
 scenario("a conflict with the moved default branch is the next Slice's first work", () =>
@@ -6382,6 +6609,7 @@ const outcomeChangedAtChecks = (
   how: {
     readonly recovery?: boolean;
     readonly stacked?: boolean;
+    readonly onto?: boolean;
     readonly slices?: ReadonlyArray<Schema.Json>;
     readonly first?: Readonly<Record<string, string>>;
     readonly last?: Readonly<Record<string, string>>;
@@ -6405,6 +6633,11 @@ const outcomeChangedAtChecks = (
       yield* committed("blocker");
       yield* exec(["git", "push", "-q", "origin", "HEAD:mk/one-registry"], { cwd: rig.projectDir });
     }
+    if (how.onto === true) {
+      yield* committed("shared");
+      yield* exec(["git", "push", "-q", "origin", "HEAD:shared/x"], { cwd: rig.projectDir });
+      yield* committed("ours");
+    }
     // WARNING: the default branch moves on origin, so the first Slice integrates it.
     if (how.masterMoves === true) {
       yield* exec(["git", "checkout", "-q", "-b", "mover", "master"], { cwd: rig.projectDir });
@@ -6424,6 +6657,7 @@ const outcomeChangedAtChecks = (
                 body: how.stacked === true ? "\n**Repo:** .\n\n**Change:** schema\n" : "",
               },
             ]),
+            onto: how.onto === true ? "shared/x" : "",
             ...FINISH,
           };
     const host = how.stacked === true ? placedOn("mk/one-registry--schema") : undefined;
@@ -6637,6 +6871,32 @@ scenario(
         ]);
         expect(yield* shaOf(["git", "rev-list", `${base}..feature`])).not.toContain(moved);
         expect(reviewing).toContain(`git diff ${base} HEAD`);
+      }),
+    ),
+);
+
+scenario(
+  "slice path: an onto Run's whole-change review reads from its shared branch, never the moved default branch",
+  () =>
+    runEffect(
+      Effect.gen(function* () {
+        const runId = "r-slices-whole-onto";
+        const { said: result } = yield* outcomeChangedAtChecks(
+          runId,
+          (forge) => [
+            { ...CLEAN_SYNTHESIS, behavior_preserved: true },
+            deliveredAs(forge, "passed"),
+          ],
+          { onto: true, masterMoves: true },
+        );
+
+        expect(result).toBe(SLICES_MR);
+        const shaOf = (argv: ReadonlyArray<string>) =>
+          exec(argv, { cwd: rig.projectDir }).pipe(Effect.map((got) => Str.trim(got.stdout)));
+        const shared = yield* shaOf(["git", "rev-parse", "origin/shared/x"]);
+        const reviewing = yield* asked(runId, "gate.review-3.review-1");
+        expect(reviewing).toContain(`the whole change since ${shared}`);
+        expect(yield* shaOf(["git", "diff", "--name-only", `${shared}..feature`])).toBe("ours");
       }),
     ),
 );
@@ -7708,7 +7968,7 @@ const ciOn: (head: string, job: FakeJob, base?: FakeJob["state"], target?: strin
   head: string,
   job: FakeJob,
   base?: FakeJob["state"],
-  target = "main",
+  target = "master",
 ) => ({
   installed: true,
   loggedIn: [FORGE_HOST.gitlab],
@@ -8077,6 +8337,7 @@ const running = <A, E>(
       yield* admit({
         runId: options.runId,
         workflow: made.workflow.name,
+        hints: made.hints,
         input: options.input,
         options: options.options,
       });
@@ -10231,6 +10492,7 @@ const driven = <A, E>(
         yield* admit({
           runId: options.runId,
           workflow: made.workflow.name,
+          hints: made.hints,
           input: options.input,
           options: options.options,
         });
@@ -20807,13 +21069,19 @@ const TUNE_REVIEWED = {
   measurement_valid: true,
 };
 
+const TUNE_MR = {
+  project: "gitlab.example.com/group/project",
+  iid: "7",
+  state: "open",
+  targetBranch: "master",
+} as const;
 const tuneForge = Effect.gen(function* () {
   const bin = yield* FakeBin.make(`${rig.root}/bin`);
   const forge = yield* forgeOnPath(bin, "gitlab", {
     installed: true,
     loggedIn: [FORGE_HOST.gitlab],
     login: "tester",
-    mrs: [],
+    mrs: [TUNE_MR],
   });
   yield* forgeOnPath(bin, "github", { installed: true, loggedIn: [], login: null, mrs: [] });
   return { bin, forge };
@@ -21156,7 +21424,13 @@ const openedOn = (
     output,
   };
 };
-const MR_31 = { project: PROJECT.gitlab, iid: "31", state: "open", head: "OPENED_AT" } as const;
+const MR_31 = {
+  project: PROJECT.gitlab,
+  iid: "31",
+  state: "open",
+  head: "OPENED_AT",
+  targetBranch: "master",
+} as const;
 const onGitlab = (mrs: ForgeModel["mrs"], more: Partial<ForgeModel> = {}) =>
   ({
     installed: true,
@@ -21348,7 +21622,15 @@ scenario(
           (yield* exec(["git", "branch", "--show-current"], { cwd: rig.projectDir })).stdout,
         );
         yield* forge.set(
-          onGitlab([{ project: PROJECT.gitlab, iid: "31", state: "open", sourceBranch: branch }]),
+          onGitlab([
+            {
+              project: PROJECT.gitlab,
+              iid: "31",
+              state: "open",
+              sourceBranch: branch,
+              targetBranch: "master",
+            },
+          ]),
         );
         const minor = (title: string) => ({
           ...OPENED_CI,
@@ -21997,7 +22279,7 @@ scenario(
         expect(reasonOf(result)).toContain(`accepted tradeoff: ${tradeoff}`);
         expect(yield* wasAsked(runId, "drop")).toBe(false);
         expect(yield* wasAsked(runId, "mr")).toBe(false);
-        expect((yield* forge.model()).mrs ?? []).toEqual([]);
+        expect((yield* forge.model()).mrs ?? []).toEqual([TUNE_MR]);
         const body = yield* readText(`${runDir(dir, runId)}/handoffs/tune-up-merge-request.md`);
         const [table, rest] = Str.split(body, "### Accepted tradeoffs");
         expect(table).toContain("| bench.size | guardrail |");

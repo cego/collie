@@ -89,9 +89,15 @@ const create = Command.make(
       Flag.withDescription("The Project on this Machine to file it in as it is queued"),
       Flag.optional,
     ),
+    onto: Flag.String("onto").pipe(
+      Flag.withDescription(
+        "The branch its Runs' merge requests merge into; the default branch otherwise",
+      ),
+      Flag.optional,
+    ),
     requestId: requestIdFlag,
   },
-  ({ instruction, label, project, requestId }) =>
+  ({ instruction, label, project, onto, requestId }) =>
     mutating(
       {
         operation: "create_task",
@@ -100,6 +106,7 @@ const create = Command.make(
           instruction,
           label: label._tag === "Some" ? label.value : "",
           project: project._tag === "Some" ? project.value : "",
+          onto: onto._tag === "Some" ? onto.value : "",
         },
       },
       requestId,
@@ -115,6 +122,9 @@ const create = Command.make(
           }
           if (project._tag === "Some") {
             action.project = project.value;
+          }
+          if (onto._tag === "Some") {
+            action.onto = onto.value;
           }
           const [done] = yield* actAsked(env, {
             door: yield* cliDoor(env),

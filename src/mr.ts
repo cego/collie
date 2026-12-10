@@ -33,6 +33,49 @@ export interface Ran {
   readonly stderr?: string;
 }
 
+export const fetchedBranchRef = (branch: string) =>
+  `refs/collie/targets/${new Bun.CryptoHasher("sha256").update(branch).digest("hex")}`;
+
+export const fetchOriginBranch = <R>(run: Runner<R>, cwd: string, branch: string) =>
+  Effect.gen(function* () {
+    const source = `refs/heads/${branch}`;
+    const ref = fetchedBranchRef(branch);
+    const legal = yield* run("git", ["check-ref-format", source], cwd);
+    if (legal.code !== 0) {
+      return { ref, code: legal.code, stdout: "", stderr: `${branch} is not a branch name` };
+    }
+    const fetch = (...options: Array<string>) =>
+      run(
+        "git",
+        [
+          "fetch",
+          "--quiet",
+          "--atomic",
+          "--no-write-fetch-head",
+          ...options,
+          "origin",
+          `+${source}:${ref}`,
+        ],
+        cwd,
+      );
+    const tracked = yield* fetch();
+    // WARNING: a stale origin/feature can block origin/feature/x, so retry without the configured refmap.
+    const fetched = tracked.code === 0 ? tracked : yield* fetch("--refmap=");
+    return { ...fetched, ref };
+  });
+
+// WARNING: only a start may fall back to the last fetch; Integration needs origin's current head.
+export const fetchStartBranch = <R>(run: Runner<R>, cwd: string, branch: string) =>
+  Effect.gen(function* () {
+    const fetched = yield* fetchOriginBranch(run, cwd, branch);
+    if (fetched.code === 0) {
+      return fetched;
+    }
+    const last = `refs/remotes/origin/${branch}`;
+    const kept = yield* run("git", ["rev-parse", "--verify", "--quiet", `${last}^{commit}`], cwd);
+    return kept.code === 0 ? { ...fetched, code: 0, ref: last } : fetched;
+  });
+
 export function whatItSaid(result: Ran) {
   return Arr.join(
     Arr.filter(
