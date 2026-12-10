@@ -6,6 +6,7 @@ mod support;
 
 use collie_desktop_board::calls::Post;
 use collie_desktop_board::calls::testing::Harness;
+use collie_desktop_board::record::act::Notice;
 use collie_desktop_board::shell::panes::{self, Side, Window};
 use collie_desktop_board::{App, view};
 use collie_desktop_protocol::client::Client;
@@ -752,6 +753,7 @@ fn sixteen_panes_pop_out_each_into_a_window_of_its_own_and_a_seventeenth_is_refu
     );
     drawn_until(&mut runtime, &queued, |app| live(app, Side::Shown));
     let seventeenth = pane_id(&runtime.state, Side::Shown);
+    runtime.state.record.sending = true;
     tap(&mut runtime, "pane-shown/pane-pop-out", &mut at);
     assert_eq!(
         *asked.lock().unwrap(),
@@ -762,7 +764,19 @@ fn sixteen_panes_pop_out_each_into_a_window_of_its_own_and_a_seventeenth_is_refu
     runtime.frame_at(at);
     assert!(
         said(&runtime, "Desktop holds 16 pop-out windows at once"),
-        "the record does not say why the seventeenth stayed"
+        "the pane does not say why it stayed while an action is sending"
+    );
+    runtime.state.record.sending = false;
+    runtime.state.record.notice = Some(Notice {
+        said: "Comment posted".into(),
+        failed: false,
+        again: None,
+    });
+    runtime.invalidate();
+    runtime.frame_at(at);
+    assert!(
+        said(&runtime, "Desktop holds 16 pop-out windows at once"),
+        "the action's reply takes the place of why the pane stayed"
     );
     let mut window = PopOut::new(15);
     window.turn(&mut runtime, at, |_| {});

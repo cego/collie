@@ -1413,13 +1413,11 @@ impl App {
             .position(Option::is_none)
             .unwrap_or(self.popped.len());
         if n == POP_OUTS {
-            self.record.notice = Some(Notice {
-                said: format!(
+            if let Some(held) = self.slot(side).as_mut() {
+                held.said = Some(format!(
                     "Desktop holds {POP_OUTS} pop-out windows at once: close one to pop out another"
-                ),
-                failed: true,
-                again: None,
-            });
+                ));
+            }
             return;
         }
         let agent = held.agent.clone();

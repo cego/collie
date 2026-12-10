@@ -220,7 +220,7 @@ next agent beside the shown one, both attached (`App::terminal` and `App::beside
 `Held` in `shell/panes.rs`); keys go to the pane last clicked, and closing the split keeps
 that one; a dropped file goes to the pane under it (`drop_on`). Choosing an agent already drawn focuses its pane and opens nothing.
 Pop out (`App::pop_out`) moves a pane, still attached, into a slot of `App::popped`, which grows
-as panes pop out up to `POP_OUTS` (16); a seventeenth is refused with a notice saying so. Each slot is its own Rune shared window over `App`, keyed `pane-<slot>`
+as panes pop out up to `POP_OUTS` (16); a seventeenth is refused, saying so in its pane's bar. Each slot is its own Rune shared window over `App`, keyed `pane-<slot>`
 (`shell::panes::window`, opened by `pop_window` in `main.rs`). Its view (`record::view::popped`),
 keys and close read their slot from `Cx::window_key` and `Tx::window_key`, and the view draws the
 pane in the same frame as the record does. The frame keeps the label and Machine
