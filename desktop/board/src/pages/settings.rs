@@ -5,6 +5,7 @@ pub mod agents;
 pub mod connections;
 pub mod model;
 pub mod registry;
+pub mod sync;
 pub mod time;
 mod view;
 
@@ -126,6 +127,13 @@ pub struct Settings {
     pub host_said: Option<Result<String, String>>,
 
     streams: Vec<Stop>,
+    flock_stream: Option<Stop>,
+    /// A retired setting removed, kept for its Undo.
+    pub removed: Option<(String, collie_desktop_protocol::generated::Setting)>,
+    /// Why the latest Remove or Undo failed.
+    pub sync_trouble: Option<String>,
+    /// Whether the sync panel shows what each Machine reported.
+    pub sync_open: bool,
     /// The Machines page's count of onboardings moved on, as Connections were last read for it.
     pub onboardings_read: u64,
 }
@@ -144,13 +152,6 @@ impl Settings {
         page.saved.clear();
         page.refusals.clear();
         page.streams = vec![
-            core.stream(
-                "flockSettings",
-                (),
-                |app: &mut App, read: Result<FlockSettingsSuccess, CallError>| {
-                    app.pages.settings.flock_read(read)
-                },
-            ),
             core.stream(
                 "settings",
                 (),
@@ -184,6 +185,7 @@ impl Settings {
                 },
             ),
         ];
+        read_flock(app);
         app.listen_updates();
         refresh_catalogues(app);
         app.pages.settings.onboardings_read = app.pages.machines.onboardings;
@@ -341,6 +343,24 @@ impl Settings {
         }
         self.forget(&id);
     }
+}
+
+/// Reads the Flock's settings again, which syncs every connected Machine's settings; Settings
+/// and Machines both show what it reads.
+pub fn read_flock(app: &mut App) {
+    let Some(core) = app.core.clone() else {
+        return;
+    };
+    if let Some(stop) = app.pages.settings.flock_stream.take() {
+        stop();
+    }
+    app.pages.settings.flock_stream = Some(core.stream(
+        "flockSettings",
+        (),
+        |app: &mut App, read: Result<FlockSettingsSuccess, CallError>| {
+            app.pages.settings.flock_read(read)
+        },
+    ));
 }
 
 /// Each Machine on the board, as an edit's reach is said of it.

@@ -1993,7 +1993,16 @@ at the top of the nav runs over every setting's name, key and description in eve
 and says "2 settings match “quiet”", or "No setting matches" with **Clear the search**.
 The page's top says how the Flock's settings sync: "In sync with all 4 Machines", "In sync with
 3 of 4 · old-mini out of reach", or "Showing the Flock's settings as last read" while they
-cannot be read.
+cannot be read. In sync, that is one grey line. When something stops the sync, a panel under
+it says what in one sentence. A key in the Flock's settings that Collie has retired
+(`agent_sessions`, `inline_plan`, `slice_path`) makes every Machine refuse the settings, so
+the panel names it and offers **Remove <key>**, then **Undo**, which puts the same entry back.
+A key this Desktop doesn't know but Collie hasn't retired may be a newer Collie's, so the panel
+names it and says to update this Desktop, with nothing to remove. Otherwise it gives the first
+Machine's reason as that Machine sent it. **What the Machines reported** folds away each
+Machine's report and **Try the sync now**, which runs Sync now on every live Machine. The
+Machines page shows the same panel once, under its top line. While the panel is there, the
+cards leave out the settings problem and the page's main button leaves settings to the panel.
 
 Under **Agents › Who does the work**, harness, model, and effort use the Flock chat's
 pickers. Settings merges the catalogues read on your Machines. Each model and effort says

@@ -3629,6 +3629,17 @@ pub struct SetFlockSettingsPayload {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RemoveFlockSettingPayload {
+    pub key: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RestoreFlockSettingPayload {
+    pub key: String,
+    pub setting: Setting,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CredentialsSuccess {
     pub gitlab: Option<Gitlab>,
     pub helle: bool,
@@ -3651,11 +3662,6 @@ pub struct SaveGitlabPayload {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SaveGitlabHostPayload {
     pub host: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct CheckLinearPayload {
-    pub key: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

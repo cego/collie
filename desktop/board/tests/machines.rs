@@ -1183,3 +1183,40 @@ fn a_projects_root_not_served_is_not_reported_never_not_set() {
     assert!(said(&runtime, "Projects root not reported"));
     assert!(!said(&runtime, "Not set"));
 }
+
+#[test]
+fn a_setting_desktop_doesnt_know_is_one_callout_on_the_page_not_a_problem_on_each_machine() {
+    let harness = Harness::<App>::new();
+    let refused = "agent_sessions is not one of Collie's settings";
+    let items = [("local", "mk-pc"), (VM.0, VM.1)]
+        .into_iter()
+        .map(|(profile, name)| {
+            item(json!({ "_tag": "Synced", "part": "settings",
+                "machine": { "profile": profile, "name": name }, "failed": refused }))
+        })
+        .collect();
+    let mut runtime = checked_page(&harness, items);
+    harness.fake.push(
+        "flockSettings",
+        Ok(json!({ "settings": { "agent_sessions": {
+            "value": "ticket", "at": "2026-11-01T09:00:00.000Z", "from": "vm", "differed": false
+        } }, "synced": [] })),
+    );
+    settle(&harness, &mut runtime);
+    runtime.frame_at(2400.0);
+    let panels = runtime
+        .elements()
+        .into_iter()
+        .filter(|e| e.key.as_deref() == Some("sync-panel") && !e.exiting)
+        .count();
+    assert_eq!(panels, 1);
+    assert!(said(&runtime, "a setting Collie has retired"));
+    for card in ["machine-local", "machine-p-vm"] {
+        assert!(
+            problems_of(&runtime, card)
+                .iter()
+                .all(|p| !p.starts_with("Settings")),
+            "{card} repeats the settings problem"
+        );
+    }
+}

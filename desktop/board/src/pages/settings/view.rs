@@ -2311,7 +2311,10 @@ pub fn view(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
         .child(
             text(pill.said.clone())
                 .font(k.ty.text_small)
-                .color(tone(k, pill.tone))
+                .color(match pill.tone {
+                    Tone::Ok => k.c.text_muted,
+                    Tone::Warn => tone(k, pill.tone),
+                })
                 .a11y_hidden(),
         );
     let mut main = col()
@@ -2333,7 +2336,8 @@ pub fn view(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
                         "A Machine out of reach gets every edit made meanwhile when it connects, unless it made a later one itself.",
                     )
                     .color(k.c.warning.fg)
-                })),
+                }))
+                .children(super::sync::view(app, k)),
         );
     if let Some(why) = &page.trouble {
         main = main.child(notice(

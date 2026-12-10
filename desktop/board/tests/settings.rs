@@ -1566,3 +1566,103 @@ fn a_notification_groups_switch_turns_every_kind_in_it() {
         ] })]
     );
 }
+
+// The settings-sync panel.
+
+const HELD_AT: &str = "2026-11-01T09:00:00.000Z";
+
+/// Settings opened with the Flock's settings holding `key`, a setting this Desktop doesn't know.
+fn holding(key: &str) -> (Harness<App>, Runtime<App>) {
+    let (harness, mut runtime) = opened();
+    let mut settings = serde_json::Map::new();
+    settings.insert(key.into(), edit(json!("ticket"), HELD_AT, "vm"));
+    harness.fake.push(
+        "flockSettings",
+        Ok(json!({ "settings": settings, "synced": [] })),
+    );
+    settle(&harness, &mut runtime, 800.0);
+    (harness, runtime)
+}
+
+#[test]
+fn a_retired_setting_is_named_with_remove_and_undo_restores_the_same_entry() {
+    let (harness, mut runtime) = holding("agent_sessions");
+    assert_eq!(
+        said(&runtime, "sync-said").as_deref(),
+        Some(
+            "Settings don't sync: the Flock's settings hold agent_sessions, a setting Collie has retired."
+        )
+    );
+    assert_eq!(
+        said(&runtime, "sync-fix").as_deref(),
+        Some("Remove agent_sessions")
+    );
+    tap(&mut runtime, "sync-fix", 1000.0);
+    assert_eq!(
+        harness.fake.asked_of("removeFlockSetting"),
+        [json!({ "key": "agent_sessions" })]
+    );
+    let entry = edit(json!("ticket"), HELD_AT, "vm");
+    assert!(harness.fake.answer("removeFlockSetting", Ok(entry.clone())));
+    harness
+        .fake
+        .push("flockSettings", Ok(json!({ "settings": {}, "synced": [] })));
+    settle(&harness, &mut runtime, 1200.0);
+    assert!(element(&runtime, "sync-panel").is_none());
+    assert_eq!(
+        said(&runtime, "sync-removed").as_deref(),
+        Some("Removed agent_sessions")
+    );
+    tap(&mut runtime, "sync-undo", 1400.0);
+    assert_eq!(
+        harness.fake.asked_of("restoreFlockSetting"),
+        [json!({ "key": "agent_sessions", "setting": entry })]
+    );
+}
+
+#[test]
+fn a_setting_this_desktop_doesnt_know_and_collie_hasnt_retired_says_to_update_desktop() {
+    let (harness, runtime) = holding("next_feature");
+    assert_eq!(
+        said(&runtime, "sync-said").as_deref(),
+        Some(
+            "The Flock's settings hold next_feature, a setting this Desktop doesn't know; it may be a newer Collie's, so update this Desktop."
+        )
+    );
+    assert!(element(&runtime, "sync-fix").is_none());
+    assert!(harness.fake.asked_of("removeFlockSetting").is_empty());
+}
+
+#[test]
+fn a_machine_that_refused_the_settings_says_its_reason_and_the_fold_tries_the_sync_again() {
+    let (harness, mut runtime) = opened();
+    runtime
+        .state
+        .board
+        .flock
+        .synced
+        .set("vm", Some("the host is busy".into()));
+    settle(&harness, &mut runtime, 800.0);
+    assert_eq!(
+        said(&runtime, "sync-said").as_deref(),
+        Some("Settings didn't sync to vm: the host is busy")
+    );
+    assert!(element(&runtime, "sync-fix").is_none());
+    tap(&mut runtime, "sync-reported/trigger", 1000.0);
+    tap(&mut runtime, "sync-try", 1200.0);
+    assert_eq!(
+        harness.fake.asked_of("syncNow"),
+        [json!({ "profile": "laptop" }), json!({ "profile": "vm" })]
+    );
+}
+
+#[test]
+fn every_machine_in_sync_is_one_grey_line_and_no_fix() {
+    let (_harness, runtime) = opened();
+    assert_eq!(
+        said(&runtime, "sync-pill").as_deref(),
+        Some("In sync with all 2 Machines")
+    );
+    assert!(element(&runtime, "sync-panel").is_none());
+    assert!(element(&runtime, "sync-fix").is_none());
+}

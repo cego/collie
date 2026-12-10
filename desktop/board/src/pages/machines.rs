@@ -73,6 +73,7 @@ impl Machines {
     /// The sidebar has opened this page.
     pub fn opened(app: &mut App) {
         app.listen_machines();
+        super::settings::read_flock(app);
     }
 
     /// What Desktop holds for every Machine, once its version and the board's `credentials` have said.
@@ -607,6 +608,7 @@ fn machine(
     holds: &DesktopHolds,
     own: Option<&Reading>,
     open: bool,
+    sync_panel: bool,
 ) -> El {
     let verdict = in_sync(row, holds);
     let (word, tone) = verdict_word(&verdict.state);
@@ -643,6 +645,7 @@ fn machine(
     for check in checks
         .iter()
         .filter(|c| matches!(c.standing, Standing::Problem(_)))
+        .filter(|c| !(sync_panel && c.key == "settings"))
     {
         body = body.child(check_row(k, check, format!("problem-{}", check.key), false));
         if !check.steps.is_empty() {
@@ -749,9 +752,13 @@ enum Fix {
     Onboard(String, String),
 }
 
-fn fix(rows: &[MachineRow], holds: &DesktopHolds) -> Option<Fix> {
+/// While the sync panel stands, settings are its to fix.
+fn fix(rows: &[MachineRow], holds: &DesktopHolds, sync_panel: bool) -> Option<Fix> {
     rows.iter().find_map(|row| {
-        let verdict = in_sync(row, holds);
+        let mut verdict = in_sync(row, holds);
+        if sync_panel {
+            verdict.behind.retain(|l| l.part != Part::Settings);
+        }
         if verdict.state == Verdict::NotLive(LostState::UpdateDesktop) {
             Some(Fix::Update)
         } else if syncable(&verdict) {
@@ -891,7 +898,13 @@ pub fn view(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
         version: String::new(),
         credentials: vec![],
     });
-    let fix = fix(&rows, &holds);
+    let callout = super::settings::sync::view(app, k);
+    let sync_panel = super::settings::sync::block(
+        app.pages.settings.flock.as_ref(),
+        &super::settings::reached(app),
+    )
+    .is_some();
+    let fix = fix(&rows, &holds, sync_panel);
     let variant = |main: bool| {
         if main {
             ButtonVariant::Contrast
@@ -965,6 +978,7 @@ pub fn view(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
                 &holds,
                 app.board.flock.own.get(&row.profile),
                 machines.checks.contains(&row.profile),
+                sync_panel,
             )
         }));
     add_dialog(app, k, layer);
@@ -979,6 +993,12 @@ pub fn view(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
     super::common::page(
         "machines-page",
         "Machines",
-        [vec![top, list], related.into_iter().collect()].concat(),
+        [
+            vec![top],
+            callout.into_iter().collect(),
+            vec![list],
+            related.into_iter().collect(),
+        ]
+        .concat(),
     )
 }
