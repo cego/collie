@@ -8,7 +8,7 @@ use crate::App;
 use crate::status::{self, Status};
 use collie_desktop_protocol::generated::{
     Change, ChangeSchedulePayload, Last, LastOutcome, MoveSchedulePayload, Schedule, ScheduleStart,
-    SchedulesSuccessItem, WorkflowsSuccessItem,
+    SchedulesSuccessItem, TaskRunsSuccess, WorkflowsSuccessItem,
 };
 use rune::{El, TextEdit, col, el, row, text};
 use rune_kit::{
@@ -148,6 +148,21 @@ const DAYS: [&str; 7] = [
     "Saturday",
 ];
 
+const MONTHS: [&str; 12] = [
+    "January",
+    "February",
+    "March",
+    "April",
+    "May",
+    "June",
+    "July",
+    "August",
+    "September",
+    "October",
+    "November",
+    "December",
+];
+
 fn number(part: &str) -> bool {
     !part.is_empty() && part.chars().all(|c| c.is_ascii_digit())
 }
@@ -159,7 +174,16 @@ pub fn cron_words(cron: &str) -> Option<String> {
         return None;
     };
     if month != "*" {
-        return None;
+        let months: Vec<&str> = cron_values(month, 1, 12)?
+            .into_iter()
+            .map(|m| MONTHS[m as usize - 1])
+            .collect();
+        let months = and_list(&months);
+        if number(day) && number(minute) && number(hour) && weekday == "*" {
+            return Some(format!("on {day} {months} at {hour:0>2}:{minute:0>2}"));
+        }
+        let every = cron_words(&format!("{minute} {hour} {day} * {weekday}"))?;
+        return Some(format!("{every}, in {months}"));
     }
     if day != "*" {
         return (number(day) && number(minute) && number(hour) && weekday == "*")
@@ -366,6 +390,10 @@ pub struct NewSchedule {
     source: Option<(String, String)>,
     /// Where the prefilled values came from, said under the summary.
     pub from: String,
+    /// The Workflow the board's latest Task ran, taken when its checkout's catalogue has it.
+    wanted: Option<String>,
+    /// Which ask a reply answers; an earlier one's reply is dropped.
+    asks: u64,
     pub changing: bool,
     pub busy: bool,
     pub refused: Option<String>,
@@ -527,6 +555,9 @@ impl NewSchedule {
                 let home = here == Some(installation);
                 self.zone = home.then(Zone::here);
                 self.workflow = TextEdit::default();
+                if self.wanted.take().is_some() {
+                    self.checkout = TextEdit::new(crate::board::PROJECTS_ROOT_OPTION);
+                }
                 NO_COPY.replace("{machine}", if home { "this computer" } else { name })
             }
         };
@@ -539,9 +570,14 @@ impl NewSchedule {
         if !self.workflow.text.trim().is_empty() {
             return;
         }
-        match workflows
-            .iter()
-            .find(|w| w.inputs.iter().all(|input| !input.required))
+        let startable = || {
+            workflows
+                .iter()
+                .filter(|w| w.inputs.iter().all(|input| !input.required))
+        };
+        match startable()
+            .find(|w| self.wanted.as_deref() == Some(w.id.as_str()))
+            .or_else(|| startable().next())
         {
             Some(one) => self.workflow = TextEdit::new(&one.id),
             None => self.changing = true,
@@ -808,33 +844,91 @@ impl App {
         if let Some(on) = on {
             new.put_on(on, &state.machines, here.as_deref());
         }
-        state.adding = Some(new);
-        self.ask_new_schedule_workflows();
+        let latest = self
+            .machines
+            .iter()
+            .flat_map(|m| m.cards.iter().map(move |t| (m, t)))
+            .filter(|(_, t)| t.started.is_some())
+            .max_by(|(_, a), (_, b)| {
+                a.started
+                    .unwrap_or(0.0)
+                    .total_cmp(&b.started.unwrap_or(0.0))
+            });
+        match latest {
+            Some((machine, task)) if new.source.is_none() && on.is_none() => {
+                let installation = machine.machine.installation.clone();
+                new.put_on(&installation, &state.machines, here.as_deref());
+                new.from = format!(
+                    "From {}, the latest Task on today's board: its Workflow and checkout.",
+                    task.name
+                );
+                let (task, name) = (task.id.clone(), machine.machine.name.clone());
+                state.adding = Some(new);
+                self.ask_board_task_runs(installation, task, name);
+            }
+            _ => {
+                state.adding = Some(new);
+                self.ask_new_schedule_workflows();
+            }
+        }
     }
 
-    fn ask_new_schedule_workflows(&mut self) {
-        let ask = self
-            .pages
-            .schedules
-            .adding
-            .as_ref()
-            .filter(|new| new.workflow.text.is_empty())
-            .and_then(|new| new.machine.clone());
-        let (Some(installation), Some(core)) = (ask, &self.core) else {
+    /// Reads the latest Run of the board's Task, for its Workflow and checkout; the Projects
+    /// root stays where it has neither.
+    fn ask_board_task_runs(&mut self, installation: String, task: String, machine: String) {
+        let (Some(core), Some(new)) = (&self.core, self.pages.schedules.adding.as_mut()) else {
             return;
         };
+        new.asks += 1;
+        let asked = new.asks;
         core.request(
-            "workflows",
-            serde_json::json!({ "installation": installation, "project": crate::board::PROJECTS_ROOT_OPTION }),
-            move |app: &mut App, read: Result<Vec<WorkflowsSuccessItem>, crate::calls::CallError>| {
-                let Some(adding) = schedules(app)
-                    .adding
-                    .as_mut()
-                    .filter(|a| a.machine.as_deref() == Some(installation.as_str()))
+            "taskRuns",
+            serde_json::json!({ "installation": installation, "task": task }),
+            move |app: &mut App, read: Result<Option<TaskRunsSuccess>, crate::calls::CallError>| {
+                let Some(adding) = schedules(app).adding.as_mut().filter(|a| a.asks == asked)
                 else {
                     return;
                 };
-                adding.pick(&read.unwrap_or_default());
+                let runs = read.ok().flatten().map(|r| r.runs).unwrap_or_default();
+                match runs
+                    .into_iter()
+                    .filter(|r| r.checkout.is_some())
+                    .max_by(|a, b| a.created.cmp(&b.created))
+                {
+                    Some(run) => {
+                        adding.checkout =
+                            TextEdit::new(run.checkout.as_deref().unwrap_or_default());
+                        adding.wanted = Some(run.workflow);
+                    }
+                    None => adding.from = NO_COPY.replace("{machine}", &machine),
+                }
+                app.ask_new_schedule_workflows();
+            },
+        );
+    }
+
+    fn ask_new_schedule_workflows(&mut self) {
+        let Some(new) = self
+            .pages
+            .schedules
+            .adding
+            .as_mut()
+            .filter(|new| new.workflow.text.is_empty())
+        else {
+            return;
+        };
+        let (Some(installation), Some(core)) = (new.machine.clone(), &self.core) else {
+            return;
+        };
+        new.asks += 1;
+        let asked = new.asks;
+        core.request(
+            "workflows",
+            serde_json::json!({ "installation": installation, "project": new.checkout.text.trim() }),
+            move |app: &mut App, read: Result<Vec<WorkflowsSuccessItem>, crate::calls::CallError>| {
+                if let Some(adding) = schedules(app).adding.as_mut().filter(|a| a.asks == asked) {
+                    adding.pick(&read.unwrap_or_default());
+                }
             },
         );
     }

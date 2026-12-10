@@ -111,7 +111,7 @@ fn a_row_says_when_it_fires_in_words_with_its_cron_expression_and_time_zone() {
         when("30 6 * * 1-5"),
         "weekdays at 06:30 (30 6 * * 1-5 Europe/Copenhagen)"
     );
-    assert_eq!(when("0 7 1 */2 *"), "0 7 1 */2 * Europe/Copenhagen");
+    assert_eq!(when("0 7 1 JAN *"), "0 7 1 JAN * Europe/Copenhagen");
 }
 
 #[test]
@@ -756,6 +756,129 @@ fn a_first_schedule_moved_to_another_machine_and_back_says_when_it_fires_next_ag
         &runtime,
         "No Schedule to copy: this computer, its Projects root, and the first of its Workflows that needs no Inputs."
     ));
+}
+
+#[test]
+fn a_schedule_on_a_date_reads_in_words_beside_its_expression() {
+    let harness = Harness::<App>::new();
+    let mut app = flock_app(&harness);
+    app.open_page(Page::Schedules);
+    let mut runtime = runtime(app);
+    harness.fake.answer(
+        "schedules",
+        Ok(json!([on(json!({ "schedules": [
+            entry(json!({ "name": "yearly", "cron": "0 12 10 12 *" })),
+            entry(json!({ "name": "twice", "cron": "30 6 * 1,7 1-5" })),
+        ] }))])),
+    );
+    settle(&harness, &mut runtime);
+    runtime.frame_at(100.0);
+    assert!(said(&runtime, "Runs: On 10 December at 12:00"));
+    assert!(said(&runtime, "0 12 10 12 * Europe/Copenhagen"));
+    assert!(said(
+        &runtime,
+        "Runs: Weekdays at 06:30, in January and July"
+    ));
+}
+
+/// A Task on this computer's board, last started at `started`.
+fn on_this_computers_board(app: &mut App, started: f64) {
+    let task = json!({ "id": "t-docs", "name": "Write the docs", "project": "collie",
+        "state": "active", "steps": [], "sentence": "Write the docs is under way.",
+        "age": "5m", "drift": null, "held": null, "heldBy": null, "decision": null,
+        "agents": [], "children": [], "mr": null, "branch": null, "disposition": null,
+        "landed": false, "ended": null, "mrState": null, "planReady": false, "offer": null,
+        "run": "r-docs", "runs": ["r-docs"], "at": 0.0, "started": started });
+    let item = json!({ "machine": { "installation": "i-pc", "profile": "local", "name": "mk-pc" },
+        "message": { "_tag": "Snapshot", "installation": "i-pc", "build": "0.35.0",
+            "protocol": 5, "herds": [], "tasks": [task], "seq": 1 } });
+    app.apply(serde_json::from_value(item).unwrap());
+}
+
+#[test]
+fn with_no_schedule_to_copy_new_schedule_starts_from_the_latest_task_on_todays_board() {
+    let harness = Harness::<App>::new();
+    let mut app = flock_app(&harness);
+    on_this_computers_board(&mut app, 1000.0);
+    app.open_page(Page::Schedules);
+    let mut runtime = runtime(app);
+    harness.fake.answer(
+        "schedules",
+        Ok(json!([on(
+            json!({ "installation": "i-pc", "profile": "local", "name": "mk-pc" })
+        )])),
+    );
+    settle(&harness, &mut runtime);
+    let mut at = 100.0;
+    tap(&mut runtime, "schedule-new", &mut at);
+    assert_eq!(
+        harness.fake.asked_of("taskRuns"),
+        [json!({ "installation": "i-pc", "task": "t-docs" })]
+    );
+    harness.fake.answer(
+        "taskRuns",
+        Ok(
+            json!({ "task": "t-docs", "older": 0.0, "unreadable": null, "runs": [
+            { "installation": "i-pc", "run": "r-docs", "workflow": "review", "state": "complete",
+              "created": "2026-12-10T08:00:00.000Z", "finished": null, "evidence": [],
+              "unavailable": null, "checkout": "/home/mk/src/collie" },
+        ] }),
+        ),
+    );
+    settle(&harness, &mut runtime);
+    assert_eq!(
+        harness.fake.asked_of("workflows"),
+        [json!({ "installation": "i-pc", "project": "/home/mk/src/collie" })]
+    );
+    harness.fake.answer(
+        "workflows",
+        Ok(json!([
+            { "id": "plan", "title": "Plan", "description": "", "inputs": [] },
+            { "id": "review", "title": "Review", "description": "", "inputs": [] },
+        ])),
+    );
+    settle(&harness, &mut runtime);
+    runtime.frame_at(at);
+    assert!(said(
+        &runtime,
+        "Start review on mk-pc every day at 07:00, in /home/mk/src/collie."
+    ));
+    assert!(said(
+        &runtime,
+        "From Write the docs, the latest Task on today's board: its Workflow and checkout."
+    ));
+    tap(&mut runtime, "new-schedule-create", &mut at);
+    assert_eq!(
+        harness.fake.asked_of("changeSchedule")[0]["start"]["workspace"],
+        "/home/mk/src/collie"
+    );
+}
+
+#[test]
+fn a_workflows_reply_for_an_earlier_visit_to_a_machine_is_not_taken() {
+    let harness = Harness::<App>::new();
+    let mut app = flock_app(&harness);
+    app.open_page(Page::Schedules);
+    let mut runtime = runtime(app);
+    harness.fake.answer(
+        "schedules",
+        Ok(json!([
+            on(json!({ "installation": "i-pc", "profile": "local", "name": "mk-pc" })),
+            on(json!({})),
+        ])),
+    );
+    settle(&harness, &mut runtime);
+    let mut at = 100.0;
+    tap(&mut runtime, "schedule-new", &mut at);
+    runtime.state.choose_new_schedule_machine("i-vm");
+    runtime.state.choose_new_schedule_machine("i-pc");
+    for id in ["stale", "on-vm", "fresh"] {
+        let one = json!([{ "id": id, "title": id, "description": "", "inputs": [] }]);
+        harness.fake.answer("workflows", Ok(one));
+    }
+    settle(&harness, &mut runtime);
+    let adding = runtime.state.pages.schedules.adding.as_ref().unwrap();
+    assert_eq!(adding.workflow.text, "fresh");
 }
 
 #[test]
