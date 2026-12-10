@@ -1,11 +1,13 @@
 // WARNING: Written out in full rather than cast, so a field a rule reads cannot silently disappear.
 import * as Arr from "effect/Array";
+import * as Str from "effect/String";
 import { Data, Effect, FileSystem, Layer, Option, Stream } from "effect";
 import type { RunFacts } from "../../src/runs";
 import { readLaunches, runAgents } from "../../src/launches";
 import { hostDatabase, recordsAt, recordsLayer, recordsReadLayer } from "../../src/records";
 import { storeLayer } from "../../src/store";
 import * as Reactivity from "effect/reactivity/Reactivity";
+import * as Statement from "effect/sql/Statement";
 import type { Records } from "../../src/records";
 import { everyRegistered } from "../../src/registry";
 import { deliveriesOf, readLedger } from "../../src/steering";
@@ -65,6 +67,29 @@ export const madeRun = Effect.fn("test.madeRun")(function* (
 });
 
 export { recordsAt };
+
+// WARNING: the check a held Run's kept read makes before it answers; any other statement reads a record.
+export const isVersionProbe = (statement: Statement.Statement<unknown>) =>
+  Str.trim(statement.compile()[0]) === "PRAGMA data_version";
+
+export const issued = <A, E, R>(read: Effect.Effect<A, E, R>) =>
+  Effect.gen(function* () {
+    let statements = 0;
+    let probes = 0;
+    const value = yield* read.pipe(
+      Effect.provideService(Statement.CurrentTransformer, (statement) =>
+        Effect.sync(() => {
+          if (isVersionProbe(statement)) {
+            probes++;
+          } else {
+            statements++;
+          }
+          return statement;
+        }),
+      ),
+    );
+    return { value, statements, probes };
+  });
 
 export class NoHostDb extends Data.TaggedError("NoHostDb")<{ readonly stateDir: string }> {}
 
@@ -179,6 +204,25 @@ export const hostRunRecords: (stateDir: () => string) => RunRecordsApi = (stateD
         Stream.runDrain,
       ),
     runTold: moved,
+    latestVerifications: (run) =>
+      at((records) => records.latestVerifications?.(run) ?? Effect.succeed([])),
+    stepState: (run) => at((records) => records.stepState?.(run) ?? Effect.succeed(null)),
+    cardLatest: (run) => at((records) => records.cardLatest?.(run) ?? Effect.succeed(null)),
+    recoveryState: (run) => at((records) => records.recoveryState?.(run) ?? Effect.succeed(null)),
+    familyMrsOf: (run) => at((records) => records.familyMrsOf?.(run) ?? Effect.succeed([])),
+    usageEvents: (run) => at((records) => records.usageEvents?.(run) ?? Effect.succeed([])),
+    usageTotals: (run) => at((records) => records.usageTotals?.(run) ?? Effect.succeed([])),
+    recordUsageEntries: (run, entries, healAgent) =>
+      at((records) => records.recordUsageEntries?.(run, entries, healAgent) ?? Effect.void),
+    pruneUsageEvents: (runs) =>
+      at((records) => records.pruneUsageEvents?.(runs) ?? Effect.succeed(0)),
+    usageEventsPrunable: (runs, limit) =>
+      at((records) => records.usageEventsPrunable?.(runs, limit) ?? Effect.succeed([])),
+    clusterPrunable: (runs, limit) =>
+      at((records) => records.clusterPrunable?.(runs, limit) ?? Effect.succeed([])),
+    pruneClusterExecution: (execution) =>
+      at((records) => records.pruneClusterExecution?.(execution) ?? Effect.succeed(0)),
+    reclaimSpace: (pages) => at((records) => records.reclaimSpace?.(pages) ?? Effect.void),
   };
 };
 
