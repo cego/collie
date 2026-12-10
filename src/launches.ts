@@ -152,10 +152,10 @@ export const launchesLayer = Layer.effect(Launches)(
     const told = Option.getOrUndefined(yield* Effect.serviceOption(StoreWrites));
     const kept = Option.getOrUndefined(yield* Effect.serviceOption(HeldRecords))?.kept<
       ReadonlyMap<string, ReadonlyArray<Launched>>
-    >(sql);
+    >(sql, "launches");
     const moved = (run: string) =>
       Effect.andThen(
-        Effect.sync(() => told?.([run])),
+        Effect.sync(() => told?.([run], "launches")),
         reactivity.invalidate([LAUNCHES]),
       );
     // WARNING: Launches from before the order was kept sort first, by their file name.
@@ -206,6 +206,7 @@ export const launchesLayer = Layer.effect(Launches)(
           : sql<{ readonly record: string }>`
               SELECT record FROM collie_launches WHERE agent IN ${sql.in(agents)} ${inOrder}
             `.pipe(Effect.map(decoded), Effect.orDie),
+      // oxlint-disable-next-line collie/no-json-extract-in-where -- Cold session lookup over collie_launches.
       sessions: sql<{ readonly record: string }>`
         SELECT record FROM collie_launches WHERE json_extract(record, '$.agentSession') IS NOT NULL
       `.pipe(

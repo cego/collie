@@ -1,7 +1,12 @@
 import { Effect, Schema } from "effect";
 import * as Arr from "effect/Array";
 import * as Struct from "effect/Struct";
-import { StepPlace } from "./steps";
+
+export const StepPlace = Schema.Union([
+  Schema.Struct({ round: Schema.Int, of: Schema.NullOr(Schema.Int) }),
+  Schema.Struct({ item: Schema.String, items: Schema.Array(Schema.String) }),
+]);
+export type StepPlace = typeof StepPlace.Type;
 
 export const PASSES = [
   "gate",
@@ -37,6 +42,29 @@ export const PrepareSchema = Schema.Struct({
   argv: Schema.Array(Schema.String),
 });
 export type Prepare = typeof PrepareSchema.Type;
+
+export const markRefused: (spec: {
+  readonly ci?: string;
+  readonly before_review?: boolean;
+}) => string | undefined = (spec) =>
+  spec.ci !== undefined && spec.before_review === true
+    ? "a check left to CI cannot run before review: nobody runs it locally"
+    : undefined;
+
+// WARNING: argv is exact and whole: the wrapper is part of the check and nothing here is a shell string.
+export const VerifySpecSchema = Schema.Struct({
+  name: Schema.String,
+  executable: Schema.String,
+  argv: Schema.Array(Schema.String),
+  cwd: Schema.String,
+  // WARNING: a ci check is proved by its pipeline job; nobody runs it locally.
+  ci: Schema.optionalKey(Schema.String),
+  // WARNING: a detached checkout of its start tree, so edits in the Worktree cannot move it.
+  isolated: Schema.optionalKey(Schema.Boolean),
+  prepare: Schema.optionalKey(PrepareSchema),
+  before_review: Schema.optionalKey(Schema.Boolean),
+}).check(Schema.makeFilter(markRefused));
+export type VerifySpec = Schema.Schema.Type<typeof VerifySpecSchema>;
 
 export const IsolatedSchema = Schema.Struct({
   checkout: Schema.String,
