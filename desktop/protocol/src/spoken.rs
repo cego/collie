@@ -37,6 +37,9 @@ pub fn retyped(tag: &str, part: Part, value: Value) -> serde_json::Result<Value>
         ("runDetail", Part::Payload) => through::<crate::generated::RunDetailPayload>(value),
         ("runDetail", Part::Chunk) => through::<crate::generated::KeptRecord>(value),
         ("runDetail", Part::Error) => through::<ActionFailed>(value),
+        ("taskRuns", Part::Payload) => through::<crate::generated::TaskRunsPayload>(value),
+        ("taskRuns", Part::Done) => through::<Option<crate::generated::TaskRunsSuccess>>(value),
+        ("taskRuns", Part::Error) => through::<ActionFailed>(value),
         ("taskRunEvidence", Part::Payload) => {
             through::<crate::generated::TaskRunEvidencePayload>(value)
         }

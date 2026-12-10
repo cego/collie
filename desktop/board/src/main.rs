@@ -251,6 +251,7 @@ fn marks(client: &Client) -> impl FnMut(&rune::Runtime<App>) + 'static {
     });
     move |drawn| {
         collie_desktop_board::record::artefacts::frame_drawn(drawn);
+        collie_desktop_board::pages::artefacts::frame_drawn(drawn);
         for mark in frame_drawn(drawn, epoch_ms()) {
             let _ = marked.send(mark);
         }
@@ -387,6 +388,7 @@ fn main() {
         families: rune_theme_opencode::FAMILIES,
         min_size: Some((720.0, 480.0)),
         on_key: Some(collie_desktop_board::shell::on_key),
+        poll: Some(collie_desktop_board::poll),
         setup: Some(start),
         ..AppSpec::new("Collie", (1280.0, 860.0), App::default, view)
     })

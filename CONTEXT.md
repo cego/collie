@@ -320,12 +320,17 @@ is required. Questions about a Herd are Native chat's, and about the whole Flock
 
 **Review comment** — A human's words about a quoted span of a Run's plan, or a line
 range of one file in its diff, written where Desktop's record shows it. A draft held by
-Desktop until it is sent, never a Collie record. Sent together, a Task's private comments
-are one **Delivery**, word for word, to one live agent of the Run they are sent from: not a
-Steer, because no model reads them first (ADR-0051). On a merge request's lines, the human
+Desktop until it is sent, never a Collie record. Sent together to one live agent of the Run they are sent from, a Task's private comments
+are one **Delivery**, word for word: not a Steer, because no model reads them first
+(ADR-0051). On a merge request's lines, the human
 can post one as a forge thread instead, or post one on the Task's Activity
-(ADR-draft-a-review-comment-goes-where-the-human-sends-it). Not a finding, which is an
-agent's.
+(ADR-draft-a-review-comment-goes-where-the-human-sends-it). A draft comments, suggests a
+replacement, or marks the quoted text for deletion. Diff comments go to the Run's live
+builder by default; with no live agent on a finished Run whose host offers a Follow-up, they
+are not a Delivery: Send back starts its **Follow-up Run** with one `followUp` carrying a
+drafted note and the comments word for word. Sending plan comments records the plan as it was, so the Plan view shows what
+changed since (ADR-draft-review-comments-go-to-the-builder-or-start-a-follow-up). Not a
+finding, which is an agent's.
 
 **Proposal** — A durable, hash-bound set of actions. Explicit requests execute through
 this record immediately. Unsolicited background suggestions remain pending.
@@ -431,7 +436,11 @@ corrections to it stop until an explicit `run clear-override`; nothing times it 
 
 **MR id** — A merge request's one identity, made of its host, project path and number in lower case: `gitlab.cego.dk/spilnu/app!42`, `github.com/cego/collie#300`. Every comparison of two merge requests goes through it: joining a Task, the merge watch and what it keeps, landing, cleanup and Dispositions. A legacy bare `mr:42`, or a hostless Disposition ref such as `app!42`, is resolved against the Run's checkout when it is read. One whose project cannot be told has none, and is never matched to another. A human is still shown the forge's own word and name ([ADR-draft-a-tasks-merge-requests-are-its-waves-changes](docs/adr/draft-a-tasks-merge-requests-are-its-waves-changes.md)).
 
-**Disposition** — What became of a Run's work, which is not how its execution ended. Recorded by a human beside the Run's status and never over it — `merged`, `abandoned` or `superseded`, with the merge request, commit or Run that backs it up. A Run that failed still failed; its disposition says whether the work landed anyway. A Disposition is the Run's, not its Task's: it settles what that Run carries as **Landed** says, and `superseded` only hands the Run's obligation on — to the successor it names, so a successor in the same Task leaves that Task owing the same merge request. Append-only, so a correction keeps what was believed before. Nothing to do with **Delivery**, which is one message to one agent.
+**Disposition** — What became of a Run's work, which is not how its execution ended. Recorded by a human beside the Run's status and never over it — `merged`, `abandoned` or `superseded`, with the merge request, commit or Run that backs it up. A Run that failed still failed; its disposition says whether the work landed anyway. A Disposition is the Run's, not its Task's: it settles what that Run carries as **Landed** says, and `superseded` only hands the Run's obligation on — to the successor it names, so a successor in the same Task leaves that Task owing the same merge request. The successor a Run's latest `superseded` line names lists that Run as one it "takes over from", when both are Runs of the same Task; a later Disposition on the Run replaces the link ([ADR-draft-a-run-records-what-it-did-to-each-merge-request](docs/adr/draft-a-run-records-what-it-did-to-each-merge-request.md)). Append-only, so a correction keeps what was believed before. Nothing to do with **Delivery**, which is one message to one agent.
+
+**Push** — A Run's relation to a merge request it pushed to, with the heads it pushed, oldest first. Recorded as it happens: each successful publish, push-only too, appends the branch's **MR id** (or none yet), the branch, the head, the time and whether it opened the merge request to the Run's own journal, and records the Run on that merge request in the host's one index of Runs and merge requests. Which Runs pushed to a merge request is read from that index, and the journal is only each push's history. A publish onto an existing merge request is a push, not an open. What a Run did to a merge request is read from that journal as `opened`, `pushed` or `none` (given it, pushed nothing). Only a Run with no journal line at all falls back: it reads `opened` where its own merge-request record names the merge request, as before, and otherwise `not-recorded` when it was admitted before its host kept the journal. A Run with any journal line reads from its lines alone. Pushes decide nothing about what a Task owes, which Runs Oversight judges together, or which Task a new Run joins: **Landed** reads the merge requests its Runs carry, as before ([ADR-draft-a-run-records-what-it-did-to-each-merge-request](docs/adr/draft-a-run-records-what-it-did-to-each-merge-request.md)).
+
+**Take over** — A **Follow-up Run** that continues a Run's own work in its directory, on its branch and merge request, then supersedes it: the new Run is started and `superseded` is recorded on the old one naming it. The host marks such an offer by an input it binds to the `run-dir` source, the offering Run's directory, never by a Workflow's name. Marking stays a human's choice, which an agent may take when asked ([ADR-draft-a-run-records-what-it-did-to-each-merge-request](docs/adr/draft-a-run-records-what-it-did-to-each-merge-request.md)).
 
 **Verification** — An independently collected command result bound to the tree it ran on,
 before and after. A tree is its content: committing exactly the bytes a Verification ran on
@@ -544,7 +553,21 @@ plain sentence about what is happening, its age, drift, hold, pending **Decision
 children, branch, merge request and disposition. Built by one function from the Runs the
 host reports, the live agents and what each Run left in its directory, so the Home's cards, `collie board` and
 `collie --json board` are the same model rather than three readings of it. A Run belonging
-to no Task is a TaskView of its own.
+to no Task is a TaskView of its own. It carries its **Phase** and whether it **needs you**,
+both optional so an older Desktop reads it unchanged.
+
+**Phase** — Where a Task is in the loop, and its column on Desktop's board: **Planning**,
+**Building**, **Review & test** or **Done**. Derived once by the host from facts it has, in this order: Done
+is **Finished**, merge request or not; otherwise Planning is a Task with no branch and no merge request that is queued (whatever its section), has a
+plan ready or whose leading Run's Outcome is `plan`; Review & test is a Task with a branch or
+merge request that is not **Working**; Building is the rest. Not a section: the sections
+are what Collie wants of you, the phase is where the work is
+([ADR-draft-the-board-is-the-loop](docs/adr/draft-the-board-is-the-loop.md)).
+
+**Needs you** — A Task in the host's Needs you section: a **Decision** open or **Stalled**, except
+a shipping Go whose gates hold, which is **Ready to ship**: the human has to act before its work goes on. On Desktop it is a mark
+on the card, a count on its Phase's column and a filter, never a place; in `collie board` it
+is still the first section.
 
 **Decision** — What a Task is waiting on a human for, and one of the two things that put
 it in **Needs you**: a **question** a Run asked, or a **Proposal** Collie made (an
@@ -906,7 +929,8 @@ is free. Collie proves stage per environment from the forge. It holds stage unti
 human says `Done`, which rolls stage back, or `Leave it on stage`, and `Stage again` takes
 the head as it is then. A failed stage is rolled back. It starts from implement's "What
 next?", from a succeeded implement Run's `Stage` offer, or on its own, and it is the
-**Task**'s whose merge request it is
+**Task**'s whose merge request it is. Each environment it proves on stage is a link
+Artefact on the Run with the role `stage`
 (ADR-draft-an-open-merge-request-is-staged-by-a-run-of-its-own).
 
 **External review comment** — A comment on a merge request by anyone but the forge login
@@ -985,7 +1009,7 @@ resource within its namespace, or by its URL; what a caller says of it is
 
 **Merged in** — A Task whose merge request merged into a **Shared branch**. It is **Landed** as any merged one already is; to be built, its status names the branch: "Merged into `<branch>`".
 
-**Acceptance criterion** — One checkbox under a ticket's Acceptance criteria heading: something the implement Run can show before its merge request. The builder's Output answers each with how it is met (a test, a file), `not met: <reason>`, or `after merge: <reason>` where only CI, a merge or a deploy can show it. One unanswered or not met goes back to the builder before any reviewer sees the work, and the criteria are read again before each hand-back, so an amended ticket is judged as it reads now. The reviewer is shown every answer, and raises as blocking an `after merge` the Run could have shown. An outcome the planner already knows only a merge or a deploy can show is listed under the ticket's `## After merge` heading instead, and is not a criterion. Both reach the merge request under **Not settled by the run** (ADR-draft-a-criterion-is-what-the-run-can-show-before-its-merge-request).
+**Acceptance criterion** — One checkbox under a ticket's Acceptance criteria heading: something the implement Run can show before its merge request. The builder's Output answers each with how it is met (a test, a file), `not met: <reason>`, or `after merge: <reason>` where only CI, a merge or a deploy can show it. One unanswered or not met goes back to the builder before any reviewer sees the work, and the criteria are read again before each hand-back, so an amended ticket is judged as it reads now. The reviewer is shown every answer, and raises as blocking an `after merge` the Run could have shown. An outcome the planner already knows only a merge or a deploy can show is listed under the ticket's `## After merge` heading instead, and is not a criterion. Both reach the merge request under **Not settled by the run** (ADR-draft-a-criterion-is-what-the-run-can-show-before-its-merge-request). Anyone may **tick** a criterion to record that they checked it by hand: a Task record naming who and when, which holds while the criterion reads the same. Only a human's tick counts as checked; an agent's reads as that agent saying it is met. A tick is not proof: Release warns about criteria no human ticked and never refuses for them (that ADR's D5).
 
 **Check pass** — One run of one of a Run's **Checks** by Collie, or the pass on this tree it
 relies on instead, with why it runs: `gate` on the

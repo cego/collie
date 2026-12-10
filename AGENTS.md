@@ -43,9 +43,12 @@ here are in [`src/README.md`](src/README.md).
 - **Board** → [`docs/using.md`](docs/using.md#the-control-plane),
   [ADR-0009](docs/adr/0009-the-collie-tab-is-the-herds.md), [ADR-0013](docs/adr/0013-the-board-is-cards-of-tasks.md)
   (supersedes [ADR-0005](docs/adr/0005-collie-tab-is-an-application.md) on what it draws),
+  its Phase columns: [ADR-draft-the-board-is-the-loop](docs/adr/draft-the-board-is-the-loop.md),
   what the host works on and when: [ADR-draft-the-host-works-only-when-asked-or-told](docs/adr/draft-the-host-works-only-when-asked-or-told.md),
   its History-size bench: `bench/history-size/`, `src/costs.ts`, `test/history-size-bench.test.ts`,
-  `src/board-model.ts`, `src/board.ts`, the Home's board and chat
+  `src/board-model.ts`, `src/board.ts`, what a Run did to each merge request and its Disposition on a Task:
+  [ADR-draft-a-run-records-what-it-did-to-each-merge-request](docs/adr/draft-a-run-records-what-it-did-to-each-merge-request.md),
+  `src/task-changes.ts`, `src/task-context-model.ts`, the Home's board and chat
   terminals: `keepTerminals` in `src/side-jobs.ts`, `test/board-chat-terminals.test.ts`.
 - **Agent to agent, agent reports** → [ADR-0058](docs/adr/0058-an-agent-speaks-to-another-as-itself.md),
   `src/harness.ts`, `src/tools.ts`, `asksRun` in `src/lifecycle.ts`, `src/dispatcher.ts`, `src/handoff.ts`,
@@ -84,7 +87,9 @@ here are in [`src/README.md`](src/README.md).
   `src/commands/models.ts`, `test/catalogue-model.test.ts`, `test/catalogue.test.ts`.
 - **Review comments** → [ADR-0051](docs/adr/0051-a-review-comment-is-written-on-desktops-own-views.md),
   where they go and a Task's together: [ADR-draft-a-review-comment-goes-where-the-human-sends-it](docs/adr/draft-a-review-comment-goes-where-the-human-sends-it.md),
-  `desktop/src/shared/review-comments.ts`. **Desktop Zoom** → [ADR-0047](docs/adr/0047-desktop-draws-at-its-monitors-own-scale.md).
+  the builder or a follow-up, replace and delete, what changed since:
+  [ADR-draft-review-comments-go-to-the-builder-or-start-a-follow-up](docs/adr/draft-review-comments-go-to-the-builder-or-start-a-follow-up.md),
+  `desktop/src/shared/review-comments.ts`, `desktop/board/src/record/review.rs`. **Desktop Zoom** → [ADR-0047](docs/adr/0047-desktop-draws-at-its-monitors-own-scale.md).
 - **Schedules** → [ADR-0052](docs/adr/0052-a-schedule-is-a-saved-start-its-host-fires.md),
   [`docs/using.md`](docs/using.md#schedules), `src/schedule-model.ts`, `src/schedules.ts`,
   `src/schedule-move.ts`, `src/commands/schedule.ts`, the `schedule_*` actions in `src/actions.ts`,

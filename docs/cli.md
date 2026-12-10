@@ -702,6 +702,31 @@ decision: a followed Task stays in whichever section its state puts it in.
 or targeted it (a Run that did both is listed under both), the Runs whose bare number names no
 repository, and each review report with the revision it recorded. It reads the Machine that
 owns the Task; agents and chat read the same through `collie_task_changes`.
+
+Each Run beside a merge request also says what it did to it, in `did`
+([ADR-draft-a-run-records-what-it-did-to-each-merge-request](adr/draft-a-run-records-what-it-did-to-each-merge-request.md)):
+
+- `opened` with `heads` means the push journal records that the Run opened the merge
+  request. When a Run has no push journal entries, Collie infers `opened` from the Run's
+  legacy `merge-request` record. That record can also come from updating an existing
+  merge request. An inferred `opened` has no `heads`.
+- `pushed`: it pushed to a merge request it did not open. A full publish onto an existing
+  merge request is a push, though its `relation` still reads `opened`;
+- `none`: it was given the merge request and pushed nothing to it;
+- `not-recorded`: it was admitted before its host began recording pushes and has no push
+  record, so Collie cannot know whether it pushed.
+
+`heads` lists each head the Run pushed there, with its time, oldest first. A push is recorded
+when a publish's `git push` succeeds — `run publish`, `--push-only` included, or a
+Workflow's own publish: one line in the Run's records with the merge request's id (none while
+the branch has no merge request), the branch, the head, the time and whether that publish
+opened the merge request. A failed push records nothing, and no older Run's pushes are
+filled in. A Run that pushed to a merge request no record of it names is listed in that
+merge request's `pushers`, with `did: opened` where its own publish opened it, and a
+merge request Runs only pushed to is listed with no `runs`. Collie resolves the publish ref
+before screening commit messages and uses that commit for the push and its journal entry.
+The text agents read uses `did` to show `opened it`, `pushed it` with short heads,
+`no change`, or `pushes not recorded`. If `did` is absent, the text uses `relation`.
 An agent reaches all of this through `collie_do`'s `project_create`, `project_star`,
 `project_unstar`, `project_archive`, `project_restore`, `task_file`, `task_follow` and
 `task_unfollow`, which take the same ids and are carried out by the Machine that owns them. Labels come from the work and existing Task
@@ -1438,7 +1463,7 @@ through a generated extension; this is the third way in.
 | `collie_herd`         | Every run in the Herd, bounded, saying how many it left out, and each merge request of a card with several, with its state, readiness and wait                                                                                                                                                        |
 | `collie_run`          | One run: its goal, constraints, the Choice it waits on and how to answer it, its answers with who and when, its result, the Runs it started, its merge request and branch, plan, findings, disposition, last log lines, cards and open drift, and Ready to release for each merge request of its Task |
 | `collie_workspaces`   | The workspaces this session has (the Home marked as no checkout), the Tasks whose workspace is open, the Projects root, and each workflow with its Inputs                                                                                                                                             |
-| `collie_task_changes` | One Task's merge requests with the Runs that opened or targeted each, and every review report with its verdict, findings and the revision it recorded                                                                                                                                                 |
+| `collie_task_changes` | One Task's merge requests with the Runs that opened, targeted or pushed to each, and every review report with its verdict, findings and the revision it recorded                                                                                                                                      |
 | `collie_change_diff`  | One merge request's exact diff as its forge has it: a page of its files, or one file's patch by line                                                                                                                                                                                                  |
 | `collie_receipts`     | What one run waits on the human for — its Choice and proposals — and what state each message to its agents actually reached                                                                                                                                                                           |
 | `collie_definitions`  | The Workflows and Personas there are; one resolved and checked, or one Persona's body                                                                                                                                                                                                                 |
@@ -1602,6 +1627,31 @@ worktree that branch already has — and updates the parent's merge request rath
 opening another. `--input` is only what is left to say, under whatever name the follow-up's
 workflow gives it (`plan` for implement); the board's **Follow up** asks for those words and
 sends them there.
+
+To take over a Run's work in a new Run, start the follow-up that hands over the Run's own
+directory, then record the old Run superseded by the new one:
+
+```sh
+collie --json run action <run-id> follow-up --input plan="carry on from where it stopped"
+collie --json run disposition <run-id> --as superseded --ref <new-run-id>
+```
+
+The new Run publishes onto the same merge request, so `task changes` reads it as a push there
+and no second merge request is opened. The old Run's status stays what it was.
+
+What makes a follow-up a take-over is its inputs, never its Workflow's name: a follow-up offer
+with an input filled by the `run-dir` strategy (ADR-0019), which hands the new Run the old
+one's directory, carries `takesOver: true` in the host's offers and on the board's.
+
+A Task's Run list (the host's `taskRuns`) carries, on each Run with
+a Disposition, its latest line as `disposition`: `kind`, `ref`, `at`, `by` and `note`, and
+for a `superseded` line that names a Run this host has, the first such Run as `successor`, with the successor's
+Machine name as `machine` when the line was verified against another Machine. A Run that
+another of the Task's Runs here names in its latest `superseded` line lists those Runs in
+`takesOverFrom`. Both are read from the Dispositions of every Run of the Task, not only the
+page asked for, so a Run names its successor whichever page each is on. Only the latest line
+counts: a later `merged` on the old Run replaces its `superseded` one, and the new Run then
+no longer lists it.
 
 ## What became of the work
 

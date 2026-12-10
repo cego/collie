@@ -314,6 +314,7 @@ import type {
   StoreApi,
 } from "./store";
 import { HostRefused, RequestedBy, RunReport } from "./board-model";
+import { recordPush } from "./pushes";
 import type { Disposition } from "./board-model";
 import {
   TASK_INPUT,
@@ -4358,6 +4359,10 @@ const recoveryFor = Effect.fn("Engine.recoveryFor")(function* (
   });
 });
 
+export const PinnedPublishHead = Context.Reference<string | undefined>("collie/PinnedPublishHead", {
+  defaultValue: () => undefined,
+});
+
 export const hostLayer: (options: {
   readonly dir: string;
   readonly userDir?: string;
@@ -6265,22 +6270,27 @@ export const hostLayer: (options: {
               if (!target) {
                 return yield* fail("origin's default branch could not be read; name --onto");
               }
+              const headRef = asked.head ?? "HEAD";
+              const head =
+                (yield* PinnedPublishHead) ??
+                (yield* runShell(
+                  "git",
+                  ["rev-parse", "--verify", "--end-of-options", `${headRef}^{commit}`],
+                  cwd,
+                ).pipe(
+                  Effect.map((resolved) => (resolved.code === 0 ? Str.trim(resolved.stdout) : "")),
+                ));
+              if (!head) {
+                return yield* fail(`${headRef} could not be resolved to a commit in ${cwd}`);
+              }
               const ref = named == null ? target : yield* defaultStart(cwd, runShell, named);
-              const base = yield* runShell(
-                "git",
-                ["merge-base", "--", ref, asked.head ?? "HEAD"],
-                cwd,
-              );
+              const base = yield* runShell("git", ["merge-base", "--", ref, head], cwd);
               if (base.code !== 0 || !Str.trim(base.stdout)) {
                 return yield* fail(whatItSaid(base) || `cannot find the merge base with ${target}`);
               }
               const commits = yield* runShell(
                 "git",
-                [
-                  "log",
-                  "--format=%h%x00%s%x00%B%x00",
-                  `${Str.trim(base.stdout)}..${asked.head ?? "HEAD"}`,
-                ],
+                ["log", "--format=%h%x00%s%x00%B%x00", `${Str.trim(base.stdout)}..${head}`],
                 cwd,
               );
               if (commits.code !== 0) {
@@ -6317,9 +6327,8 @@ export const hostLayer: (options: {
                 "git",
                 [
                   "push",
-                  ...(asked.head === undefined
-                    ? ["-u", "origin", "HEAD"]
-                    : ["origin", `${asked.head}^{commit}:refs/heads/${branch}`]),
+                  "origin",
+                  `${head}^{commit}:refs/heads/${branch}`,
                   ...(asked.skipCi && here.forge.name === "gitlab" ? ["-o", "ci.skip"] : []),
                 ],
                 cwd,
@@ -6333,12 +6342,20 @@ export const hostLayer: (options: {
                 branch,
                 state: "",
               });
-              if (asked.head !== undefined) {
-                yield* runShell(
-                  "git",
-                  ["branch", `--set-upstream-to=origin/${branch}`, branch],
-                  cwd,
-                );
+              yield* runShell("git", ["branch", `--set-upstream-to=origin/${branch}`, branch], cwd);
+              const journalPush = (url: string | null, opened: boolean) =>
+                Effect.flatMap(nowIso, (at) =>
+                  recordPush(runDir(dir, asked.runId), {
+                    at,
+                    branch,
+                    head,
+                    mr: url === null ? null : mrId(url),
+                    url,
+                    opened,
+                  }),
+                ).pipe(Effect.provideService(RunRecords, runRecords));
+              if (asked.pushOnly || ready.existing) {
+                yield* journalPush(ready.existing || null, false);
               }
               if (asked.pushOnly) {
                 return { url: ready.existing ?? "" };
@@ -6370,8 +6387,10 @@ export const hostLayer: (options: {
                 runShell,
               );
               if (!opened.ok) {
+                yield* journalPush(null, false);
                 return yield* fail(opened.reason);
               }
+              yield* journalPush(opened.url, true);
               return { url: opened.url };
             }).pipe(
               Effect.mapError((error) =>
