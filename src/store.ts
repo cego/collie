@@ -1676,7 +1676,7 @@ export const migrations = (imports: {
       lastId = rows.at(-1)!.id;
     }
   }),
-  "52_criterion_ticks": Effect.gen(function* () {
+  "55_criterion_ticks": Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     yield* sql`
       CREATE TABLE IF NOT EXISTS collie_criterion_ticks (
