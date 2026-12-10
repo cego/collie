@@ -94,6 +94,30 @@ fn step(app: &mut App) {
     app.nav.chat.set_open(true);
 }
 
+fn parked(app: &mut App) {
+    let park = json!({"cause": "no-progress", "kind": "needs-you", "since": "2026-12-09T09:40:00Z",
+        "history": ["2026-12-09T10:05:00Z: rechecked failed — the same checks still fail",
+            "2026-12-09T09:50:00Z: resumed resumed — the Slice ran one more round"],
+        "healing": "run-83475d7c-heal-r1"});
+    for line in FLOCK.lines() {
+        let mut item: Value = serde_json::from_str(line).unwrap();
+        if let Some(tasks) = item["message"]["tasks"].as_array_mut() {
+            for task in tasks.iter_mut().filter(|task| task["run"] == "r1") {
+                task["state"] = json!("blocked");
+                task["park"] = park.clone();
+            }
+        }
+        app.apply(serde_json::from_value(item).unwrap());
+    }
+    let harness = Harness::<App>::new();
+    app.core = Some(harness.core.clone());
+    app.open_card("inst-build:b1");
+    let mut shown = detail(&json!(null));
+    shown["detail"]["park"] = park;
+    harness.fake.push("runDetail", Ok(shown));
+    harness.settle(app);
+}
+
 type Scene = (&'static str, fn(&mut App));
 
 const SCENES: &[Scene] = &[
@@ -101,6 +125,7 @@ const SCENES: &[Scene] = &[
     ("record", record),
     ("asking", asking),
     ("step", step),
+    ("parked", parked),
 ];
 
 fn main() {

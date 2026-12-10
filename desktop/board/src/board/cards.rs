@@ -5,7 +5,7 @@
 use super::model::{Placed, can_resume, is_settled};
 use crate::status::Status;
 use collie_desktop_protocol::generated::{
-    Action, Flow, Glyph, GlyphState, Mr, MrState, Offer, State, Task,
+    Action, Flow, Glyph, GlyphState, Kind, Mr, MrState, Offer, Park, State, Task,
 };
 
 /// A merge request reference: `host/group/project` (none for an old bare iid) and its number.
@@ -323,6 +323,26 @@ pub fn card_actions(task: &Task) -> Vec<CardAction> {
     actions
 }
 
+/// The step a park leaves the human: the Task's own offer first, else what its kind asks.
+pub fn step_left(park: &Park, task: Option<&Task>) -> CardAction {
+    let offered = task.and_then(|task| {
+        task.offers
+            .as_deref()
+            .unwrap_or(task.offer.as_slice())
+            .iter()
+            .find(|offer| offer.unavailable.is_none())
+            .cloned()
+    });
+    offered.map_or(
+        match park.kind {
+            Kind::AsksAgent => CardAction::Steer,
+            Kind::Rechecks => CardAction::Resume,
+            Kind::NeedsYou => CardAction::GoToTab,
+        },
+        CardAction::Offer,
+    )
+}
+
 pub fn ships_by_merge(task: &Task) -> bool {
     task.shipping == Some(Some(Action::Merge))
 }
@@ -334,6 +354,9 @@ pub fn primary_action(task: &Task) -> Option<CardAction> {
     }
     if task.decision.is_some() {
         return None;
+    }
+    if let Some(Some(park)) = &task.park {
+        return Some(step_left(park, Some(task)));
     }
     if matches!(task.state, State::Active | State::Quiet) {
         return Some(CardAction::GoToTab);

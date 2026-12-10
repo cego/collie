@@ -849,7 +849,7 @@ fn pill(k: &Kit, key: &str, said: &str, tone: Option<&StateColors>, lead: Option
 }
 
 /// A card action as this board does it, or none where Desktop has no way to yet.
-fn label_of(action: &CardAction, primary: bool) -> Option<String> {
+pub(crate) fn label_of(action: &CardAction, primary: bool) -> Option<String> {
     Some(match action {
         CardAction::GoToTab => "Go to pane".into(),
         CardAction::OpenTask => "Open Task".into(),
