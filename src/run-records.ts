@@ -449,6 +449,7 @@ export const runRecordsLayer = Layer.effect(RunRecords)(
               `;
               let seq = last?.seq ?? -1;
               for (const line of lines) {
+                // oxlint-disable-next-line collie/no-n-plus-one-query -- Executed inside write()'s sql.withTransaction.
                 yield* sql`
                   INSERT INTO collie_run_lines (run, journal, seq, line)
                   VALUES (${run}, ${journal}, ${++seq}, ${line})

@@ -50,6 +50,8 @@ export const narrativeReports = (
 ) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
+    const decodeReport = Schema.decodeEffect(json);
+    const encodeReport = Schema.encodeEffect(json);
     const kept = Option.getOrUndefined(yield* Effect.serviceOption(HeldRecords))?.kept<
       ReadonlyArray<NarrativeReport>
     >(sql);
@@ -59,7 +61,7 @@ export const narrativeReports = (
       }>`SELECT data FROM collie_narratives WHERE run = ${run} ORDER BY ordinal`.pipe(
         Effect.orDie,
         Effect.flatMap((rows) =>
-          Effect.forEach(rows, (row) => Schema.decodeEffect(json)(row.data).pipe(Effect.orDie)),
+          Effect.forEach(rows, (row) => decodeReport(row.data).pipe(Effect.orDie)),
         ),
       );
       return kept === undefined ? read : kept(run, "", read);
@@ -207,6 +209,7 @@ export const narrativeReports = (
           }
           if (source.address !== undefined) {
             const address = source.address;
+            // oxlint-disable-next-line collie/no-n-plus-one-query, collie/no-json-extract-in-where -- Reconciles bounded narrative sources per Run; installation column promoted in Wave 2.
             const retained = (yield* sql<{
               digest: string;
               size: number;
@@ -259,13 +262,15 @@ export const narrativeReports = (
             : result._tag === "Success"
               ? { ...base, state: "ready", address: result.success }
               : { ...base, state: "failed", reason: String(result.failure) };
-        const data = yield* Schema.encodeEffect(json)(report).pipe(Effect.orDie);
+        const data = yield* encodeReport(report).pipe(Effect.orDie);
         const changed = previous?.data !== data;
         if (changed) {
+          // oxlint-disable-next-line collie/no-n-plus-one-query -- Narrative reconcile writes each source and immediately advances its cursor.
           yield* sql`INSERT INTO collie_narratives (run, key, ordinal, fingerprint, data) VALUES (${run.id}, ${source.key}, ${ordinal}, ${result._tag === "Success" || source.linked !== undefined ? fingerprint : ""}, ${data}) ON CONFLICT(run, key) DO UPDATE SET ordinal = excluded.ordinal, fingerprint = excluded.fingerprint, data = excluded.data`.pipe(
             Effect.orDie,
           );
         }
+        // oxlint-disable-next-line collie/no-n-plus-one-query -- Narrative reconcile advances its checkpoint cursor after each source.
         yield* sql`INSERT INTO collie_narrative_work (run, cursor) VALUES (${run.id}, ${source.key}) ON CONFLICT(run) DO UPDATE SET cursor = excluded.cursor`.pipe(
           Effect.orDie,
         );

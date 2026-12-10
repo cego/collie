@@ -781,6 +781,7 @@ export const migrations = (imports: {
   // WARNING: a Task is published once, and its issue id is fixed before Linear is asked.
   "42_linear_publish": Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
+    // oxlint-disable-next-line collie/no-wide-without-rowid -- Historical migration; predates ROWID guardrail.
     yield* sql`
       CREATE TABLE IF NOT EXISTS collie_linear_publications (
         task TEXT PRIMARY KEY,
@@ -792,6 +793,7 @@ export const migrations = (imports: {
   // WARNING: one comment per issue and event, its id fixed before Linear is asked.
   "43_linear_progress": Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
+    // oxlint-disable-next-line collie/no-wide-without-rowid -- Historical migration; predates ROWID guardrail.
     yield* sql`
       CREATE TABLE IF NOT EXISTS collie_linear_progress (
         issue TEXT NOT NULL,
@@ -810,6 +812,7 @@ export const migrations = (imports: {
   // WARNING: a rollback keeps these rows for the next upgrade, which runs this again over them.
   "32_task_context": Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
+    // oxlint-disable-next-line collie/no-wide-without-rowid -- Historical migration; predates ROWID guardrail.
     yield* sql`
       CREATE TABLE IF NOT EXISTS collie_task_specs (
         task TEXT NOT NULL,
@@ -819,6 +822,7 @@ export const migrations = (imports: {
         PRIMARY KEY (task, revision)
       ) WITHOUT ROWID
     `;
+    // oxlint-disable-next-line collie/no-wide-without-rowid -- Historical migration; predates ROWID guardrail.
     yield* sql`
       CREATE TABLE IF NOT EXISTS collie_task_pins (
         run TEXT PRIMARY KEY,
@@ -828,6 +832,7 @@ export const migrations = (imports: {
       ) WITHOUT ROWID
     `;
     yield* sql`CREATE INDEX IF NOT EXISTS collie_task_pins_task ON collie_task_pins (task, revision)`;
+    // oxlint-disable-next-line collie/no-wide-without-rowid -- Historical migration; predates ROWID guardrail.
     yield* sql`
       CREATE TABLE IF NOT EXISTS collie_task_posts (
         task TEXT NOT NULL,
@@ -843,6 +848,7 @@ export const migrations = (imports: {
   // WARNING: a rollback keeps these rows for the next upgrade, which runs this again over them.
   "37_commitments": Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
+    // oxlint-disable-next-line collie/no-wide-without-rowid -- Historical migration; predates ROWID guardrail.
     yield* sql`
       CREATE TABLE IF NOT EXISTS collie_commitments (
         project TEXT NOT NULL,
@@ -872,6 +878,7 @@ export const migrations = (imports: {
   }),
   [RUN_RECORDS_MIGRATION]: Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
+    // oxlint-disable-next-line collie/no-wide-without-rowid -- Historical migration; rebuilt as ROWID in Wave 2.
     yield* sql.unsafe(`
       CREATE TABLE collie_run_lines (
         run TEXT NOT NULL,
@@ -885,6 +892,7 @@ export const migrations = (imports: {
       ) WITHOUT ROWID
     `);
     yield* sql`CREATE INDEX collie_run_lines_kind ON collie_run_lines (journal, kind, run, key) WHERE kind IS NOT NULL`;
+    // oxlint-disable-next-line collie/no-wide-without-rowid -- Historical migration; predates ROWID guardrail.
     yield* sql`
       CREATE TABLE collie_run_facts (
         run TEXT NOT NULL,
@@ -894,6 +902,7 @@ export const migrations = (imports: {
       ) WITHOUT ROWID
     `;
     yield* sql`CREATE TABLE collie_run_activity (run TEXT PRIMARY KEY, at INTEGER NOT NULL) WITHOUT ROWID`;
+    // oxlint-disable-next-line collie/no-wide-without-rowid -- Historical migration; predates ROWID guardrail.
     yield* sql`
       CREATE TABLE collie_controls (
         control TEXT NOT NULL,
@@ -1330,6 +1339,7 @@ function makeStore(stateDir: string | undefined) {
         // WARNING: a superseded workflow question with no revision still takes the messaged agent's answer.
         const settled = yield* mutation(
           [answer.run],
+          // oxlint-disable-next-line collie/no-json-extract-in-where -- Filters a tiny per-row json_each array on a primary-key lookup.
           sql`
               UPDATE collie_decisions
               SET answer = ${answer.value}, request = ${answer.request}, answered = ${at},
@@ -1434,6 +1444,7 @@ function makeStore(stateDir: string | undefined) {
         yield* decide(messaging.run);
         const written = yield* mutation(
           [messaging.run],
+          // oxlint-disable-next-line collie/no-json-extract-in-where -- Filters a tiny per-row json_each array on a primary-key lookup.
           sql`
             UPDATE collie_decisions
             SET messaged = json_insert(

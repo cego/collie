@@ -3644,8 +3644,10 @@ const oneShard = Layer.effectDiscard(
     }>`SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('cluster_messages', 'cluster_locks')`;
     for (const { name } of tables) {
       yield* name === "cluster_messages"
-        ? sql`UPDATE cluster_messages SET shard_id = ${ONE_SHARD} WHERE shard_id < ${ONE_SHARD} OR shard_id > ${ONE_SHARD}`
-        : sql`DELETE FROM cluster_locks WHERE shard_id < ${ONE_SHARD} OR shard_id > ${ONE_SHARD}`;
+        ? // oxlint-disable-next-line collie/no-n-plus-one-query -- One-time startup shard migration over at most 2 table names.
+          sql`UPDATE cluster_messages SET shard_id = ${ONE_SHARD} WHERE shard_id < ${ONE_SHARD} OR shard_id > ${ONE_SHARD}`
+        : // oxlint-disable-next-line collie/no-n-plus-one-query -- One-time startup shard migration over at most 2 table names.
+          sql`DELETE FROM cluster_locks WHERE shard_id < ${ONE_SHARD} OR shard_id > ${ONE_SHARD}`;
     }
   }).pipe(Effect.orDie),
 );
@@ -3722,6 +3724,7 @@ const lineageIn = (store: StoreApi) =>
   Effect.fn("Engine.lineageOf")(function* (runId: string) {
     const lineage = [runId];
     for (let at = 0; at < lineage.length; at++) {
+      // oxlint-disable-next-line collie/no-n-plus-one-query -- Sequential parent-pointer walk; each step discovers the next parent id.
       const row = yield* store.run(lineage[at]!);
       if (row === null) {
         continue;
@@ -4442,6 +4445,7 @@ export const hostLayer: (options: {
         let from = runId;
         while (from !== "" && !lineage.includes(from)) {
           lineage.unshift(from);
+          // oxlint-disable-next-line collie/no-n-plus-one-query -- Sequential recovery-parent pointer chain; each hop discovers the next id.
           from = (yield* runRecords.fact(from, RECOVERY_PARENT)) ?? "";
         }
         return lineage;
@@ -4454,6 +4458,7 @@ export const hostLayer: (options: {
         Effect.map(
           Effect.forEach(runs, (runId) =>
             Effect.gen(function* () {
+              // oxlint-disable-next-line collie/no-n-plus-one-query -- Small lineage slice cached in RunRow HeldRecords once Wave 1 Ticket 05 lands.
               const row = yield* store.run(runId).pipe(Effect.orDie);
               const consumed =
                 row === null
@@ -5247,6 +5252,7 @@ export const hostLayer: (options: {
             details.set(run, {
               repo: options.repo || ".",
               change: options.change || null,
+              // oxlint-disable-next-line collie/no-n-plus-one-query -- Held Run family lookup; served from HeldRecords.
               ended: (yield* set(STOP, run)) || (yield* runRecords.fact(run, TERMINAL)) !== null,
               mr: yield* mergeRequestOf(run),
             });
@@ -10031,6 +10037,7 @@ const makeRegistry: (
   const controlsOf = Effect.fn("Engine.controlsOf")(function* (runId: string) {
     const set: Array<string> = [];
     for (const control of [HOLD, STOP]) {
+      // oxlint-disable-next-line collie/no-n-plus-one-query -- Checks the 2 fixed control flags on one held Run; served from HeldRecords.
       if ((yield* runRecords.control(control, runId)) !== null) {
         set.push(control);
       }

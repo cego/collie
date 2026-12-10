@@ -131,12 +131,13 @@ export const approvedFrom = Effect.fn("VerifySpec.approvedFrom")(function* (laye
     ...(remembered === null ? [] : [onDisk(remembered)]),
     onDisk(path.join(layers.userDir, USER_FILE)),
   ];
+  const decodeApproved = Schema.decodeEffect(ApprovedJson);
   for (const { file, text: reading } of files) {
     const text = yield* reading;
     if (text === null) {
       continue;
     }
-    const decoded = yield* Schema.decodeEffect(ApprovedJson)(Str.trim(text)).pipe(Effect.result);
+    const decoded = yield* decodeApproved(Str.trim(text)).pipe(Effect.result);
     if (decoded._tag === "Failure") {
       return yield* new ApprovedUnreadable({ file, why: String(decoded.failure) });
     }

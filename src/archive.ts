@@ -26,12 +26,14 @@ const moveCards = (cards: ReadonlyArray<string>, revive: boolean) =>
     yield* sql`UPDATE collie_archive_moves SET n = n + 1`;
     for (const card of cards) {
       yield* revive
-        ? sql`
+        ? // oxlint-disable-next-line collie/no-n-plus-one-query -- Executed inside caller's sql.withTransaction.
+          sql`
             INSERT INTO collie_archive (task, moved) VALUES (${card}, (SELECT n FROM collie_archive_moves))
             ON CONFLICT (task) DO UPDATE SET archived_at = NULL, moved = excluded.moved,
               revived_at = CASE WHEN archived_at IS NULL THEN revived_at ELSE ${at} END
           `
-        : sql`
+        : // oxlint-disable-next-line collie/no-n-plus-one-query -- Executed inside caller's sql.withTransaction.
+          sql`
             INSERT INTO collie_archive (task, moved) VALUES (${card}, (SELECT n FROM collie_archive_moves))
             ON CONFLICT (task) DO UPDATE SET moved = excluded.moved
           `;
@@ -84,6 +86,7 @@ export const archiveMigration = Effect.gen(function* () {
     INSERT OR IGNORE INTO collie_archive_moves (one, n)
     VALUES (1, (SELECT coalesce(max(moved), 0) FROM collie_archive))
   `;
+  // oxlint-disable-next-line collie/no-json-extract-in-where -- One-time migration backfilling historical archive timestamps.
   yield* sql`
     INSERT INTO collie_archive (task, archived_at)
     SELECT card.task, COALESCE((

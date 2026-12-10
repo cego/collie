@@ -275,6 +275,7 @@ const CheckpointSchema = Schema.Struct({
 });
 export type Checkpoint = Schema.Schema.Type<typeof CheckpointSchema>;
 const CheckpointJson = Schema.fromJsonString(CheckpointSchema);
+const decodeCheckpoint = Schema.decodeOption(CheckpointJson);
 
 const PROGRESS = "steering/progress/";
 
@@ -282,7 +283,7 @@ export const readCheckpoints = Effect.fn("Cards.readCheckpoints")(function* (run
   const rows = yield* RunRecords.use((records) => records.factsUnder(runOfDir(runDir), PROGRESS));
   return Arr.flatMap(rows, (row) =>
     pipe_(
-      Schema.decodeOption(CheckpointJson)(row.data),
+      decodeCheckpoint(row.data),
       Option.match({
         onNone: () => [],
         onSome: (checkpoint) => [{ file: `${runDir}/${row.name}`, checkpoint }],

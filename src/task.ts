@@ -174,7 +174,8 @@ export const tasksLayer = Layer.effect(Tasks)(
               : sql`(archive.archived_at, archive.task) < (${after.at}, ${after.task})`,
             project === undefined
               ? sql`1`
-              : sql`json_extract(tasks.record, '$.project.installation') = ${project.installation}
+              : // oxlint-disable-next-line collie/no-json-extract-in-where -- Replaced by typed indexed columns on collie_tasks in Wave 2.
+                sql`json_extract(tasks.record, '$.project.installation') = ${project.installation}
                   AND json_extract(tasks.record, '$.project.id') = ${project.id}`,
           ])}
           ORDER BY archive.archived_at DESC, archive.task DESC LIMIT ${limit}
