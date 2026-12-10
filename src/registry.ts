@@ -6,7 +6,7 @@ import { Context, Layer, Schema, Effect, flow, Result } from "effect";
 import * as Reactivity from "effect/reactivity/Reactivity";
 import * as SqlClient from "effect/sql/SqlClient";
 import type { AgentInfo } from "./herdr";
-import { StoreWrites } from "./store-writes";
+import { HeldRecords, StoreWrites, dataVersion } from "./store-writes";
 import { epochMs } from "./time";
 
 // WARNING: an agent name names a role, not a process; the incarnation identifies the process.
@@ -98,6 +98,7 @@ export const registeredLayer = Layer.effect(Registered)(
     const sql = yield* SqlClient.SqlClient;
     const reactivity = yield* Reactivity.Reactivity;
     const told = Option.getOrUndefined(yield* Effect.serviceOption(StoreWrites));
+    const held = Option.getOrUndefined(yield* Effect.serviceOption(HeldRecords));
     const inRegister = (register: string) =>
       sql<{ readonly record: string }>`
         SELECT record FROM collie_agents WHERE register = ${register} ORDER BY rowid
@@ -115,7 +116,8 @@ export const registeredLayer = Layer.effect(Registered)(
       ofRuns: (runs) =>
         runs.length === 0
           ? Effect.succeed([])
-          : sql<{ readonly record: string }>`
+          : // oxlint-disable-next-line collie/no-json-extract-in-where -- Uses the expression index collie_agents_run on json_extract(record, '$.runId').
+            sql<{ readonly record: string }>`
               SELECT record FROM collie_agents WHERE json_extract(record, '$.runId') IN ${sql.in(runs)}
               ORDER BY rowid
             `.pipe(Effect.map(decoded), Effect.orDie),
@@ -126,8 +128,7 @@ export const registeredLayer = Layer.effect(Registered)(
               SELECT record FROM collie_agents WHERE agent IN ${sql.in(agents)} ORDER BY rowid
             `.pipe(Effect.map(decoded), Effect.orDie),
       all: Effect.gen(function* () {
-        const [read] = yield* sql<{ readonly data_version: number }>`PRAGMA data_version`;
-        const version = read?.data_version ?? Number.NaN;
+        const version = yield* dataVersion(sql, held?.published);
         if (kept !== undefined && kept.version === version && kept.writes === writes) {
           return kept.entries;
         }

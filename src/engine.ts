@@ -145,6 +145,7 @@ import type { CheckoutKind, InputStrategy } from "./definitions";
 import { EXCLUSIVE_STRATEGIES } from "./strategies";
 import type { RunsAsked } from "./run-list";
 import {
+  MetricSchema,
   appendMetric,
   noteRound,
   noteSlice,
@@ -215,6 +216,7 @@ import type { Metrics, Solution, Answered, Controlled, RequestConflict } from ".
 import {
   forgeOfRef,
   mrId,
+  mrsNamedIn,
   mrLabel,
   mrRefOf,
   mrRefsIn,
@@ -286,7 +288,7 @@ import { SELF, argumentsWithout, inputsFor, offersFrom } from "./offers";
 import type { Declared, Offer } from "./offers";
 import { isOutcome, REQUESTABLE } from "./outcome";
 import { Foreground } from "./foreground";
-import { MovedFacts, StoreWrites } from "./store-writes";
+import { HeldRecords, MovedFacts, StoreWrites } from "./store-writes";
 import type { Named } from "./store-writes";
 import {
   Store,
@@ -3599,7 +3601,17 @@ export function engineLayer(options: {
           const storage = Layer.effect(MessageStorage.MessageStorage)(
             Effect.gen(function* () {
               const inner = yield* MessageStorage.MessageStorage;
-              return touching(inner, yield* SqlClient.SqlClient, yield* EngineTouches);
+              const db = yield* SqlClient.SqlClient;
+              yield* db`
+                CREATE INDEX IF NOT EXISTS cluster_messages_wake_idx
+                ON cluster_messages (shard_id, entity_type, entity_id, deliver_at)
+                WHERE processed = 0
+              `.pipe(Effect.orDie);
+              yield* db`
+                CREATE INDEX IF NOT EXISTS cluster_messages_entity_id_idx
+                ON cluster_messages (entity_id, processed)
+              `.pipe(Effect.orDie);
+              return touching(inner, db, yield* EngineTouches);
             }),
           ).pipe(Layer.provide(SqlMessageStorage.layer));
           const cluster = Sharding.layer.pipe(
@@ -3638,8 +3650,10 @@ const oneShard = Layer.effectDiscard(
     }>`SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('cluster_messages', 'cluster_locks')`;
     for (const { name } of tables) {
       yield* name === "cluster_messages"
-        ? sql`UPDATE cluster_messages SET shard_id = ${ONE_SHARD} WHERE shard_id < ${ONE_SHARD} OR shard_id > ${ONE_SHARD}`
-        : sql`DELETE FROM cluster_locks WHERE shard_id < ${ONE_SHARD} OR shard_id > ${ONE_SHARD}`;
+        ? // oxlint-disable-next-line collie/no-n-plus-one-query -- One-time startup shard migration over at most 2 table names.
+          sql`UPDATE cluster_messages SET shard_id = ${ONE_SHARD} WHERE shard_id < ${ONE_SHARD} OR shard_id > ${ONE_SHARD}`
+        : // oxlint-disable-next-line collie/no-n-plus-one-query -- One-time startup shard migration over at most 2 table names.
+          sql`DELETE FROM cluster_locks WHERE shard_id < ${ONE_SHARD} OR shard_id > ${ONE_SHARD}`;
     }
   }).pipe(Effect.orDie),
 );
@@ -3716,6 +3730,7 @@ const lineageIn = (store: StoreApi) =>
   Effect.fn("Engine.lineageOf")(function* (runId: string) {
     const lineage = [runId];
     for (let at = 0; at < lineage.length; at++) {
+      // oxlint-disable-next-line collie/no-n-plus-one-query -- Sequential parent-pointer walk; each step discovers the next parent id.
       const row = yield* store.run(lineage[at]!);
       if (row === null) {
         continue;
@@ -4436,6 +4451,7 @@ export const hostLayer: (options: {
         let from = runId;
         while (from !== "" && !lineage.includes(from)) {
           lineage.unshift(from);
+          // oxlint-disable-next-line collie/no-n-plus-one-query -- Sequential recovery-parent pointer chain; each hop discovers the next id.
           from = (yield* runRecords.fact(from, RECOVERY_PARENT)) ?? "";
         }
         return lineage;
@@ -4448,6 +4464,7 @@ export const hostLayer: (options: {
         Effect.map(
           Effect.forEach(runs, (runId) =>
             Effect.gen(function* () {
+              // oxlint-disable-next-line collie/no-n-plus-one-query -- Small lineage slice cached in RunRow HeldRecords once Wave 1 Ticket 05 lands.
               const row = yield* store.run(runId).pipe(Effect.orDie);
               const consumed =
                 row === null
@@ -5241,6 +5258,7 @@ export const hostLayer: (options: {
             details.set(run, {
               repo: options.repo || ".",
               change: options.change || null,
+              // oxlint-disable-next-line collie/no-n-plus-one-query -- Held Run family lookup; served from HeldRecords.
               ended: (yield* set(STOP, run)) || (yield* runRecords.fact(run, TERMINAL)) !== null,
               mr: yield* mergeRequestOf(run),
             });
@@ -7274,8 +7292,9 @@ export const hostLayer: (options: {
             held: yield* set(HOLD, runId),
             family:
               row === null
-                ? [runId]
-                : yield* familyOf(yield* store.runs, row, (id) => runDir(dir, id)).pipe(
+                ? Effect.succeed([runId])
+                : store.runs.pipe(
+                    Effect.flatMap((rows) => familyOf(rows, row)),
                     Effect.provideContext(bun),
                   ),
             dirOf: (id: string) => runDir(dir, id),
@@ -7635,10 +7654,61 @@ const REVIEWED = "reviewed";
 const decodeInput = Schema.decodeUnknownEffect(
   Schema.fromJsonString(Schema.Record(Schema.String, Schema.Json)),
 );
+const decodeInputOption = Schema.decodeUnknownOption(
+  Schema.fromJsonString(Schema.Record(Schema.String, Schema.Json)),
+);
 
 const decodeStrings = Schema.decodeUnknownEffect(
   Schema.fromJsonString(Schema.Record(Schema.String, Schema.String)),
 );
+const decodeStringsOption = Schema.decodeUnknownOption(
+  Schema.fromJsonString(Schema.Record(Schema.String, Schema.String)),
+);
+const decodeReportOption = Schema.decodeOption(Schema.fromJsonString(RunReport));
+const decodeRecoveryMetrics = Schema.decodeOption(
+  Schema.fromJsonString(Schema.Array(MetricSchema)),
+);
+
+interface DecodedRunRowFields {
+  readonly input: Readonly<Record<string, Schema.Json>>;
+  readonly placing: typeof PlacingJson.Type | undefined;
+  readonly report: RunReport | undefined;
+  readonly provenance: Readonly<Record<string, string>>;
+  readonly options: Readonly<Record<string, string>>;
+}
+
+const decodedRunRowCache = new WeakMap<RunRow, DecodedRunRowFields>();
+const decodedRowJsonByKey = new Map<string, DecodedRunRowFields>();
+const DECODED_ROW_CACHE_LIMIT = 512;
+
+const EMPTY_INPUT: Readonly<Record<string, Schema.Json>> = {};
+const EMPTY_STRINGS: Readonly<Record<string, string>> = {};
+
+const decodedRowFieldsOf = (row: RunRow) => {
+  const byObj = decodedRunRowCache.get(row);
+  if (byObj !== undefined) {
+    return byObj;
+  }
+  const key = `${row.input}\0${row.placing ?? ""}\0${row.report ?? ""}\0${row.provenance ?? ""}\0${row.options ?? ""}`;
+  const byText = decodedRowJsonByKey.get(key);
+  if (byText !== undefined) {
+    decodedRunRowCache.set(row, byText);
+    return byText;
+  }
+  const decoded: DecodedRunRowFields = {
+    input: Option.getOrElse(decodeInputOption(row.input), () => EMPTY_INPUT),
+    placing: Option.getOrUndefined(decodePlacing(row.placing ?? "")),
+    report: Option.getOrUndefined(decodeReportOption(row.report ?? "")),
+    provenance: Option.getOrElse(decodeStringsOption(row.provenance ?? "{}"), () => EMPTY_STRINGS),
+    options: Option.getOrElse(decodeStringsOption(row.options ?? "{}"), () => EMPTY_STRINGS),
+  };
+  if (decodedRowJsonByKey.size >= DECODED_ROW_CACHE_LIMIT) {
+    decodedRowJsonByKey.delete(decodedRowJsonByKey.keys().next().value!);
+  }
+  decodedRowJsonByKey.set(key, decoded);
+  decodedRunRowCache.set(row, decoded);
+  return decoded;
+};
 
 export interface Given {
   readonly json: Readonly<Record<string, Schema.Json>>;
@@ -8607,6 +8677,12 @@ const makeRegistry: (
     ));
   const bun = yield* Effect.context<PlatformServices | SecureRandom.SecureRandom | Records>();
   const runRecords = Context.get(bun, RunRecords);
+  const heldRecords = Option.getOrUndefined(yield* Effect.serviceOption(HeldRecords));
+  const engineSql = Option.getOrUndefined(yield* Effect.serviceOption(SqlClient.SqlClient));
+  const inHeldBatch = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+    heldRecords?.batch === undefined || engineSql === undefined
+      ? effect
+      : heldRecords.batch(engineSql, effect);
   const mergeRequestOf = (runId: string) =>
     recordedMergeRequest(runId).pipe(Effect.provideContext(bun));
 
@@ -9216,7 +9292,7 @@ const makeRegistry: (
     }
     const pointed = yield* mrIdOf(pointedAt(generation, ask.input), placed.cwd);
     if (pointed !== null) {
-      yield* store.noteMergeRequest(ask.runId, pointed);
+      yield* store.noteMergeRequest(ask.runId, pointed, "placement");
     }
     if (ask.taskLabel === undefined) {
       // WARNING: the first Run of a queued Task adopts where it was placed; until then the Task had none.
@@ -9864,11 +9940,10 @@ const makeRegistry: (
     load = false,
   ) {
     const fs = read ?? hostFs;
-    const input = yield* decodeInput(row.input).pipe(Effect.orElseSucceed(() => ({})));
-    const placing = Option.getOrUndefined(decodePlacing(row.placing ?? ""));
-    const report = Option.getOrUndefined(
-      Schema.decodeOption(Schema.fromJsonString(RunReport))(row.report ?? ""),
-    );
+    const fields = decodedRowFieldsOf(row);
+    const input = fields.input;
+    const placing = fields.placing;
+    const report = fields.report;
     const linkNotices = yield* readLinkDeliveries(runDir(dir, row.run)).pipe(
       Effect.provideContext(bun),
     );
@@ -9888,18 +9963,8 @@ const makeRegistry: (
       registration: row.generation,
       entry: entryOf(row.generation),
       input,
-      provenance: yield* decodeStrings(row.provenance ?? "{}").pipe(
-        Effect.orElseSucceed(() => {
-          const none: Record<string, string> = {};
-          return none;
-        }),
-      ),
-      options: yield* decodeStrings(row.options ?? "{}").pipe(
-        Effect.orElseSucceed(() => {
-          const none: Record<string, string> = {};
-          return none;
-        }),
-        Effect.flatMap((options) => optionsNow(dir, row.run, options)),
+      provenance: fields.provenance,
+      options: yield* optionsNow(dir, row.run, fields.options).pipe(
         Effect.provideService(FileSystem.FileSystem, fs),
         Effect.provideContext(bun),
       ),
@@ -9917,12 +9982,37 @@ const makeRegistry: (
         ),
       );
     const parked = control(PARKED);
-    const metrics = yield* readMetrics(evidenceDir(dir, row.run)).pipe(
-      Effect.provideService(FileSystem.FileSystem, fs),
-      Effect.provideContext(bun),
-    );
-    const recovery = recoveriesIn(metrics);
-    const lastPark = Option.getOrUndefined(Arr.findLast(metrics, (line) => line.kind === "halt"));
+    const projectedRecovery =
+      runRecords.recoveryState === undefined
+        ? Option.none()
+        : Option.some(yield* runRecords.recoveryState(row.run));
+    const { recovery, lastPark } = Option.isSome(projectedRecovery)
+      ? {
+          recovery:
+            projectedRecovery.value === null
+              ? []
+              : Option.getOrElse(
+                  decodeRecoveryMetrics(projectedRecovery.value.recent_json),
+                  () => [],
+                ),
+          lastPark:
+            projectedRecovery.value?.last_halt_at == null
+              ? undefined
+              : {
+                  at: projectedRecovery.value.last_halt_at,
+                  park: projectedRecovery.value.last_halt_park ?? undefined,
+                },
+        }
+      : yield* Effect.map(
+          readMetrics(evidenceDir(dir, row.run)).pipe(
+            Effect.provideService(FileSystem.FileSystem, fs),
+            Effect.provideContext(bun),
+          ),
+          (metrics) => ({
+            recovery: recoveriesIn(metrics),
+            lastPark: Option.getOrUndefined(Arr.findLast(metrics, (line) => line.kind === "halt")),
+          }),
+        );
     const info =
       parked === null
         ? null
@@ -10018,6 +10108,7 @@ const makeRegistry: (
   const controlsOf = Effect.fn("Engine.controlsOf")(function* (runId: string) {
     const set: Array<string> = [];
     for (const control of [HOLD, STOP]) {
+      // oxlint-disable-next-line collie/no-n-plus-one-query -- Checks the 2 fixed control flags on one held Run; served from HeldRecords.
       if ((yield* runRecords.control(control, runId)) !== null) {
         set.push(control);
       }
@@ -10363,29 +10454,33 @@ const makeRegistry: (
     kept?: KeptViews,
     load?: boolean,
   ) =>
-    Effect.gen(function* () {
-      if (kept === undefined) {
-        return yield* Effect.forEach(rows, (row) => viewOf(row, read, load), { concurrency });
-      }
-      keeping.add(kept);
-      const decided = yield* store.decided;
-      const live = new Set(
-        Arr.map(yield* store.liveOf(Arr.map(rows, (row) => row.run)), (row) => row.run),
-      );
-      const views: Array<RunView | undefined> = Arr.map(rows, (row) => keptHit(row, decided, kept));
-      yield* Effect.forEach(
-        rows,
-        (row, at) =>
-          views[at] === undefined
-            ? Effect.map(keepView(row, decided, kept, live.has(row.run), read, load), (view) => {
-                views[at] = view;
-              })
-            : Effect.void,
-        { concurrency, discard: true },
-      );
-      // WARNING: every slot a hit left empty was filled by its keepView above.
-      return views as Array<RunView>;
-    });
+    inHeldBatch(
+      Effect.gen(function* () {
+        if (kept === undefined) {
+          return yield* Effect.forEach(rows, (row) => viewOf(row, read, load), { concurrency });
+        }
+        keeping.add(kept);
+        const decided = yield* store.decided;
+        const live = new Set(
+          Arr.map(yield* store.liveOf(Arr.map(rows, (row) => row.run)), (row) => row.run),
+        );
+        const views: Array<RunView | undefined> = Arr.map(rows, (row) =>
+          keptHit(row, decided, kept),
+        );
+        yield* Effect.forEach(
+          rows,
+          (row, at) =>
+            views[at] === undefined
+              ? Effect.map(keepView(row, decided, kept, live.has(row.run), read, load), (view) => {
+                  views[at] = view;
+                })
+              : Effect.void,
+          { concurrency, discard: true },
+        );
+        // WARNING: every slot a hit left empty was filled by its keepView above.
+        return views as Array<RunView>;
+      }),
+    );
 
   const rowsAsked = (asked: RunsAsked) => {
     switch (asked._tag) {
@@ -10410,13 +10505,15 @@ const makeRegistry: (
   };
 
   const view = (runId: string) =>
-    store
-      .run(runId)
-      .pipe(
-        Effect.flatMap((row) =>
-          row === null ? Effect.succeed(null) : viewOf(row, undefined, true),
+    inHeldBatch(
+      store
+        .run(runId)
+        .pipe(
+          Effect.flatMap((row) =>
+            row === null ? Effect.succeed(null) : viewOf(row, undefined, true),
+          ),
         ),
-      );
+    );
 
   const watched = new Map<string, { readonly row: RunRow; said: string }>();
   const runOf = new Map<string, string>();
@@ -11642,6 +11739,13 @@ const makeRegistry: (
           [yield* mergeRequestOf(row.run), pointedAt(recorded, given)],
           (said) => mrIdOf(said, cwd),
         );
+        const intent = yield* readIntent(runDir(dir, row.run)).pipe(
+          Effect.orElseSucceed(() => null),
+        );
+        const goalMrs = mrsNamedIn(intent?.goal ?? null);
+        if (goalMrs.length > 0) {
+          yield* store.syncRunMrs(row.run, "goal", goalMrs);
+        }
         yield* store.mrsRead(
           row.run,
           Arr.filter(mrs, (mr) => mr !== null),

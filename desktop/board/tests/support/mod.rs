@@ -112,3 +112,38 @@ pub fn core_takes_key(key: &str) -> bool {
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
 }
+
+/// One Machine with Payments and Ledger: Nightly works for no Project, Refunds works for
+/// Payments, and Payout waits on the human there.
+pub fn busy_board() -> App {
+    let task = |id: &str, name: &str, state: &str, project: Option<&str>| {
+        json!({
+            "id": id, "name": name, "project": "content", "state": state, "steps": [],
+            "sentence": "", "age": "5m", "drift": null, "held": null, "heldBy": null,
+            "decision": null, "agents": [], "children": [], "mr": null, "branch": null,
+            "disposition": null, "landed": false, "ended": null, "mrState": null,
+            "planReady": false, "offer": null, "run": format!("r-{id}"),
+            "runs": [format!("r-{id}")], "at": 1.0,
+            "projectId": project.map(|id| json!({"installation": "inst-pc", "id": id})),
+        })
+    };
+    let project = |id: &str, name: &str| {
+        json!({"installation": "inst-pc", "id": id, "name": name, "starred": false,
+            "archived": false, "tasks": 0.0, "needs": 0.0})
+    };
+    let snapshot = json!({
+        "machine": {"installation": "inst-pc", "profile": "local", "name": "mk-pc"},
+        "message": {"_tag": "Snapshot", "installation": "inst-pc", "build": "0.118.0",
+            "protocol": 7, "files": true, "herds": [{"id": "h1"}],
+            "projects": [project("payments", "Payments"), project("ledger", "Ledger")],
+            "tasks": [
+                task("t-1", "Nightly", "active", None),
+                task("t-2", "Refunds", "active", Some("payments")),
+                task("t-3", "Payout", "blocked", Some("payments")),
+            ],
+            "seq": 1}
+    });
+    let mut board = App::default();
+    board.apply(serde_json::from_value(snapshot).unwrap());
+    board
+}
