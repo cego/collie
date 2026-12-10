@@ -257,11 +257,12 @@ export const taskContextLayer = Layer.effect(TaskContext)(
                 SELECT task, COALESCE(MAX(revision), 0) AS m FROM collie_task_specs
                 WHERE task IN ${sql.in(tasks)} GROUP BY task
               `;
+              const ticks = yield* sql<{ readonly task: string; readonly m: number }>`
+                SELECT task, COALESCE(MAX(seq), 0) AS m FROM collie_criterion_ticks
+                WHERE task IN ${sql.in(tasks)} GROUP BY task
+              `;
               const marks = new Map<string, number>();
-              for (const row of posts) {
-                marks.set(row.task, row.m);
-              }
-              for (const row of specs) {
+              for (const row of [...posts, ...specs, ...ticks]) {
                 marks.set(row.task, (marks.get(row.task) ?? 0) + row.m);
               }
               return marks;
