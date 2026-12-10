@@ -791,7 +791,7 @@ fn at_320_points_the_pane_names_its_agent_and_place_and_back_returns_to_the_butt
         Some("terminal-grid"),
         "F6 leaves the pane"
     );
-    focus_by(&mut runtime, rune::Key::Tab, true, "back", &mut at);
+    focus_by(&mut runtime, rune::Key::Tab, false, "back", &mut at);
     press_key(&mut runtime, rune::Key::Text(" ".into()), &mut at);
     assert_eq!(runtime.state.record_tab(), "overview");
     assert_eq!(

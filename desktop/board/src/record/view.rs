@@ -590,7 +590,6 @@ fn header(app: &App, record: &Record, k: &Kit) -> El {
                 .gap(3.0)
                 .grow(1.0)
                 .min_w(0.0)
-                .children(super::overview::breadcrumb(app, k))
                 .child(
                     text(title)
                         .key("record-title")

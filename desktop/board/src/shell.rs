@@ -3,6 +3,7 @@
 
 mod files;
 pub mod panes;
+pub mod titlebar;
 mod usage;
 
 pub use files::shell_quoted;
@@ -12,13 +13,12 @@ use crate::board::model::{
     Ordered, ProjectRow, Scope, Section, needs_by_project, project_rows, section_of,
 };
 use crate::calls::CallError;
-use crate::pages::usage::Level;
-use crate::{App, board_pane, chat_pane_in, icons, pages, status};
+use crate::{App, board_pane, chat_pane_in, icons, pages};
 use collie_desktop_protocol::generated::Scope as ChatScope;
 use collie_desktop_terminal::view::Keyed;
 use rune::{Cx, El, Icon, Tx, col, row, text};
 use rune_kit::shell::{PaneState, Sidebar, SidebarHeader, SidebarRow, SplitView, Toolbar};
-use rune_kit::{Button, ButtonVariant, ControlSize, IconButton, Kit};
+use rune_kit::{Button, ButtonVariant, ControlSize, Kit};
 use serde_json::{Value, json};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -132,6 +132,9 @@ pub struct Nav {
     pub chat_window: Option<Box<dyn Fn()>>,
     /// The page Back returns to from a record opened there.
     pub returns_to: Option<Page>,
+    pub switcher: Option<titlebar::Switcher>,
+    /// The status button's popover is open.
+    pub status_open: bool,
 }
 
 fn default_chat() -> PaneState {
@@ -151,6 +154,8 @@ impl Default for Nav {
             usage_asked_of: Vec::new(),
             chat_window: None,
             returns_to: None,
+            switcher: None,
+            status_open: false,
         }
     }
 }
@@ -506,60 +511,6 @@ fn page_pane(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
     }
 }
 
-/// Each account's busiest window, in its level's tone; pressing it opens the Usage page.
-fn usage_button(app: &App, k: &Kit) -> El {
-    let entries = app.usage_entries();
-    let mut words = row().gap(6.0).center_y().a11y_hidden();
-    if entries.is_empty() {
-        words = words.child(text("Usage").font(k.ty.ui).color(k.c.text_muted));
-    }
-    for (at, entry) in entries.iter().enumerate() {
-        if at > 0 {
-            words = words.child(text("·").font(k.ty.ui).color(k.c.text_faint));
-        }
-        let (font, color) = match status::soft(k, entry.level.tone()) {
-            Some(tone) if entry.level != Level::Ok => (k.ty.ui_medium, tone.fg),
-            _ => (k.ty.ui, k.c.text_muted),
-        };
-        words = words.child(
-            text(entry.text.clone())
-                .key(format!("toolbar-usage-{}", entry.key))
-                .font(font)
-                .color(color),
-        );
-    }
-    let said: Vec<String> = entries.iter().map(|e| e.text.clone()).collect();
-    let titles: Vec<String> = entries
-        .iter()
-        .map(|e| format!("{}: {}", e.text, e.title))
-        .collect();
-    let shown = app.nav.page == Page::Usage;
-    let mut button = row()
-        .key("usage")
-        .role("button")
-        .label(if said.is_empty() {
-            "Usage".to_string()
-        } else {
-            format!("Usage: {}", said.join(", "))
-        })
-        .checked(shown)
-        .focusable(true)
-        .h(28.0)
-        .px(10.0)
-        .radius(6.0)
-        .center_y()
-        .hover(k.c.hover)
-        .on_press(move |app: &mut App| app.open_page(if shown { Page::Board } else { Page::Usage }))
-        .child(words);
-    if shown {
-        button = button.fill(k.c.pressed);
-    }
-    if !titles.is_empty() {
-        button = button.help(titles.join("\n"));
-    }
-    button
-}
-
 pub fn view(app: &App, cx: &mut Cx<App>) -> El {
     let k = collie_desktop_theme::kit(cx.system_dark());
     let side = collie_desktop_theme::sidebar(cx.system_dark());
@@ -603,17 +554,6 @@ pub fn view(app: &App, cx: &mut Cx<App>) -> El {
     let sidebar = sidebar
         .footer(nav_row(app, Page::Settings, side))
         .build(side);
-    let chat_toggle = IconButton::new(&icons::CHAT)
-        .label(if app.chat.popped {
-            "Show the chat's window"
-        } else if app.nav.chat.is_open() {
-            "Hide the chat"
-        } else {
-            "Show the chat"
-        })
-        .on_press(|app: &mut App| app.toggle_chat())
-        .build(k)
-        .key("open-chat");
     if let Some(tab) = &app.terminal {
         tab.set_scale(cx.env().scale);
     }
@@ -638,20 +578,26 @@ pub fn view(app: &App, cx: &mut Cx<App>) -> El {
             chat_pane_in(app, k, &mut layer),
         )
         .toolbar({
-            let mut toolbar = Toolbar::new().title(app.title());
+            let mut toolbar = Toolbar::new()
+                .leading(titlebar::breadcrumb(app, k))
+                .trailing(titlebar::switcher_button(k));
             if let Some(update) = crate::updates::toolbar(app, k) {
                 toolbar = toolbar.trailing(update);
             }
             for control in project_controls(app, side) {
                 toolbar = toolbar.trailing(control);
             }
-            toolbar.trailing(usage_button(app, k)).trailing(chat_toggle)
+            toolbar
+                .trailing(titlebar::status_button(app, k, &mut layer))
+                .trailing(titlebar::chat_toggle(app, k))
         })
         .titlebar_inset(cx.titlebar_inset())
         .reduced_motion(cx.is_reduced_motion())
         .build(k);
     crate::standing::view(app, k, &mut layer);
+    titlebar::switcher(app, k, &mut layer);
     rune_kit::root(split, layer)
+        .on_key_preview(|app: &mut App, key: &rune::KeyEvent, _: &mut Tx| app.switcher_key(key))
         .on_layout_tx(|app: &mut App, [_, _, width, _], _| app.fit_chat(width))
         .on_window_focus(|app: &mut App, focused: bool, _: &mut Tx| {
             if let Some(tab) = &mut app.terminal {
@@ -673,7 +619,12 @@ pub fn view(app: &App, cx: &mut Cx<App>) -> El {
 /// the keys once Go to pane opens it. Tab still moves focus into the app, and nothing is
 /// typed into a pane under a dialog.
 pub fn on_key(app: &mut App, key: &rune::KeyEvent, tx: &mut Tx) -> bool {
-    let over = app.board.dialog.is_some()
+    if app.switcher_key(key) {
+        return true;
+    }
+    let over = app.nav.switcher.is_some()
+        || app.nav.status_open
+        || app.board.dialog.is_some()
         || app.board.menu.is_some()
         || app.standing.open
         || app.pages.machines.job.is_some();

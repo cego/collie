@@ -550,12 +550,15 @@ impl App {
         );
     }
 
-    /// Opens the board of the Task's Project, or the board the record was opened over.
-    pub fn open_crumb(&mut self, project: Option<Scope>, tx: &mut Tx) {
-        match project {
-            Some(scope) => self.open_scope(Some(scope), tx),
-            None => self.back(),
-        }
+    /// The open record's Task as the breadcrumb names it, under its Project where the board
+    /// knows one.
+    pub fn record_crumbs(&self) -> Option<(Option<(String, Scope)>, String)> {
+        let task = self.task_of_record();
+        let name = match task {
+            Some(task) => task.name.clone(),
+            None => label_read(self.record.open.as_ref()?)?,
+        };
+        Some((task.and_then(|task| project_of(self, task)), name))
     }
 }
 
@@ -605,47 +608,6 @@ fn runs_read(record: &Record) -> Vec<String> {
         Some(Ok(Some(read))) => read.runs.iter().map(|one| one.run.clone()).collect(),
         _ => Vec::new(),
     }
-}
-
-/// Project, then Task: the Task's own Project, or the Board where it has none or the board
-/// no longer lists the Task.
-pub(super) fn breadcrumb(app: &App, k: &Kit) -> Option<El> {
-    let task = app.task_of_record();
-    let name = match task {
-        Some(task) => task.name.clone(),
-        None => label_read(app.record.open.as_ref()?)?,
-    };
-    let (said, scope) = match task.and_then(|task| project_of(app, task)) {
-        Some((name, scope)) => (name, Some(scope)),
-        None => ("Board".to_string(), None),
-    };
-    let crumb = |said: String, key: &str| {
-        Button::new(said)
-            .variant(ButtonVariant::Ghost)
-            .control_size(ControlSize::Small)
-            .build(k)
-            .key(key.to_string())
-    };
-    Some(
-        row()
-            .key("record-breadcrumb")
-            .role("navigation")
-            .label(format!("{said} › {name}"))
-            .gap(2.0)
-            .center_y()
-            .min_w(0.0)
-            .child(
-                crumb(said, "crumb-project")
-                    .on_press_tx(move |app: &mut App, tx| app.open_crumb(scope.clone(), tx)),
-            )
-            .child(
-                text("›")
-                    .font(k.ty.text_xsmall)
-                    .color(k.c.text_faint)
-                    .a11y_hidden(),
-            )
-            .child(crumb(name, "crumb-task").on_press(App::show_overview)),
-    )
 }
 
 /// The Task's Runs as a compact selector, where it has more than one.
