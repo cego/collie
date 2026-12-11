@@ -1375,7 +1375,8 @@ Undo (`linear_move_back` with the issue, from Desktop, `collie act` at a termina
 carrying your words) moves each back to the state it was suggested from. It is refused, and
 Linear is not written, when the issue is no longer in the state Collie set, since someone has
 changed it since, and the refusal names the state it is in now. An issue is moved back once:
-after that `moved` says it can no longer be. Like the yes, only a human may undo: an agent's
+after that `moved` says it can no longer be, and Collie does not suggest it again, since you have
+said it is not done; you move it in Linear yourself when it is. Like the yes, only a human may undo: an agent's
 `linear_move_back` is refused with the reason.
 
 `collie task intake-issue --issue '#12' --project <id>`, or `issue_intake` in chat, takes a

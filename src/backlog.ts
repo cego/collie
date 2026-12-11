@@ -417,9 +417,13 @@ type Decision =
 
 const decide = (
   lines: ReadonlyArray<ProposalLine>,
-  finished: ReadonlyArray<string>,
+  judged: ReadonlyArray<string>,
   unjudged: ReadonlyArray<string>,
 ) => {
+  const movedBack = new Set(
+    Arr.flatMap(finishedMoves(lines), (move) => (move.back ? [move.action.issue] : [])),
+  );
+  const finished = Arr.filter(judged, (id) => !movedBack.has(id));
   const answer: (suggestion: Suggestion | undefined) => Decision = (suggestion) => ({
     kind: "answer",
     suggestion,

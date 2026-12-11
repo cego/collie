@@ -1206,6 +1206,46 @@ test("an agent's move back is refused with the reason, and chat carrying the hum
     }),
   ));
 
+test("an issue moved back is not suggested again, and the next finished issue's suggestion holds across reads until the human's yes", () =>
+  hosting(threeMerged(MERGED, {}), "github", (host, faked) =>
+    Effect.gen(function* () {
+      const door = yield* host.door;
+      const operator = yield* operatorOf(host);
+      const { payments, task } = yield* linkedIssue(door);
+      withReleased(linear);
+      yield* worked(host, task, "owns-mr", PULL);
+      const taken = yield* acted(
+        door,
+        { kind: "linear_intake", issue: "PAY-2", project: payments },
+        "in-PAY-2",
+      );
+      yield* worked(host, taken?.task ?? "", "owns-mr", PULL_8);
+      const suggested = () => Effect.map(backlogOf(door, payments), (read) => read.suggestion);
+
+      const first = yield* suggested();
+      expect(first?.issues).toEqual(["PAY-1"]);
+      yield* operator.confirm({
+        proposal: first?.id ?? "",
+        hash: first?.hash ?? "",
+        request: "yes-1",
+      });
+      yield* movedBack(operator, "PAY-1", "back-1");
+      expect(yield* suggested()).toBeUndefined();
+
+      yield* faked.set(threeMerged(MERGED_8, { [MERGED_8]: [MERGED] }));
+      const next = yield* suggested();
+      expect(next?.issues).toEqual(["PAY-2"]);
+      expect(yield* suggested()).toEqual(next);
+      const carried = yield* operator.confirm({
+        proposal: next?.id ?? "",
+        hash: next?.hash ?? "",
+        request: "yes-2",
+      });
+      expect(carried.results).toMatchObject([{ kind: "linear_complete", state: "applied" }]);
+      expect(linearState(1)?.name).toBe("Todo");
+    }),
+  ));
+
 test("the host says it can move finished issues", () =>
   hosting(mergedPull(), "github", (host) =>
     Effect.gen(function* () {
