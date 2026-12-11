@@ -8,7 +8,7 @@ use support::clock::FrameAt;
 
 use collie_desktop_board::calls::testing::Harness;
 use collie_desktop_board::calls::{CallError, Post};
-use collie_desktop_board::shell::panes;
+use collie_desktop_board::shell::panes::{self, Side};
 use collie_desktop_board::{App, view};
 use collie_desktop_terminal::view::Link;
 use rune::clipboard::MemoryClipboard;
@@ -16,8 +16,10 @@ use rune::{ClipboardContent, Env, Key, KeyEvent, Mods, Runtime};
 use serde_json::{Value, json};
 use std::path::PathBuf;
 use std::sync::Arc;
-use support::pane::{Queued, Typed, pane_core, typed_after, until};
-use support::said;
+use support::pane::{
+    Queued, Typed, pane_core, pane_core_logged, typed_after, typed_settled, until,
+};
+use support::{path_of, said};
 
 const RUN: &str = "run-1.implement";
 
@@ -431,5 +433,61 @@ fn a_paste_into_the_chat_beside_the_pane_attaches_there_and_types_nothing_into_t
         typed_after(&typed, 0),
         Vec::<String>::new(),
         "the pane got nothing"
+    );
+}
+
+/// The record split over two live agents' panes, on a core that keeps what each pane is sent.
+fn split(harness: &Harness<App>) -> (Runtime<App>, support::pane::Panes) {
+    let mut two = snapshot();
+    two["message"]["tasks"][0]["agents"] = json!([
+        {"name": "run-1-plan-r1", "role": "planner", "status": "blocked", "now": null, "run": RUN},
+        {"name": "run-1-imp-r1", "role": "implementer", "status": "working", "now": null, "run": RUN}]);
+    let (client, _, _, log) = pane_core_logged();
+    let queued: Queued = Arc::default();
+    let into = queued.clone();
+    let post: Post<App> = Arc::new(move |change| into.lock().unwrap().push(change));
+    let mut app = App::default();
+    app.core = Some(harness.core.clone());
+    app.apply(serde_json::from_value(two).unwrap());
+    app.go_to = Some(panes::opener(client, post));
+    app.go_to_pane("i-vm".into(), RUN.into(), "vm-mk".into());
+    let mut runtime = Runtime::new(
+        app,
+        view,
+        (1720.0, 900.0),
+        Env {
+            system_dark: true,
+            scale: 1.0,
+        },
+    );
+    runtime.frame(0.0);
+    runtime.update(|app, _| app.toggle_split());
+    until(&mut runtime, &queued, |app| {
+        [Side::Shown, Side::Beside].into_iter().all(|side| {
+            app.pane(side)
+                .is_some_and(|t| t.link() == Link::Live && t.frame().line(0).starts_with('$'))
+        })
+    });
+    (runtime, log)
+}
+
+#[test]
+fn a_file_dropped_on_the_second_of_two_panes_is_placed_on_its_machine_and_typed_into_it_only() {
+    let harness = Harness::new();
+    let (mut runtime, log) = split(&harness);
+    will_place(&harness);
+    let path = path_of(&runtime, "pane-beside/terminal-body").expect("the second pane");
+    let at = runtime.find(&path).expect("the second pane drawn");
+    runtime.drop_files(files(), Some(at));
+    runtime.frame(1.5);
+    settle(&harness, &mut runtime);
+    assert_eq!(
+        harness.fake.asked_of("placeFiles"),
+        [json!({"installation": "i-vm", "ids": ["aa/shot.png", "bb/my notes.txt"]})]
+    );
+    let beside = runtime.state.pane(Side::Beside).unwrap().id.to_string();
+    assert_eq!(
+        typed_settled(&mut runtime, &log),
+        [(beside, PLACED.to_string())]
     );
 }

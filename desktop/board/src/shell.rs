@@ -793,8 +793,11 @@ pub fn view(app: &App, cx: &mut Cx<App>) -> El {
     let mut layer = Vec::new();
     let rail = app.rail_at(cx.window_size().0);
     let sidebar = sidebar(app, k, side, rail, &mut layer);
-    if let Some(tab) = &app.terminal {
-        tab.set_scale(cx.env().scale);
+    for held in [&app.terminal, &app.beside, &app.step]
+        .into_iter()
+        .flatten()
+    {
+        held.set_scale(cx.env().scale);
     }
     let main = page_pane(app, k, &mut layer, cx);
     let split = SplitView::new(main)
@@ -847,8 +850,15 @@ pub fn view(app: &App, cx: &mut Cx<App>) -> El {
             app.nav.window = Some(width);
         })
         .on_window_focus(|app: &mut App, focused: bool, _: &mut Tx| {
-            if let Some(tab) = &mut app.terminal {
-                tab.focus(focused);
+            if !focused {
+                use panes::Side;
+                for side in [Side::Shown, Side::Beside, Side::Step] {
+                    if let Some(held) = app.pane_mut(side) {
+                        held.focus(false);
+                    }
+                }
+            } else if let Some(held) = app.shown_pane() {
+                held.focus(true);
             }
         })
         .on_paste_content(

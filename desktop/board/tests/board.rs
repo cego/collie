@@ -203,9 +203,11 @@ fn record_panes(app: &mut App) -> Arc<Mutex<Vec<(String, String, String)>>> {
     let asked: Arc<Mutex<Vec<(String, String, String)>>> = Arc::default();
     let said = asked.clone();
     app.go_to = Some(Box::new(move |payload: TerminalPayload, machine, _| {
-        said.lock()
-            .unwrap()
-            .push((payload.installation, payload.run_id, machine.clone()));
+        said.lock().unwrap().push((
+            payload.installation,
+            payload.run_id.unwrap_or_default(),
+            machine.clone(),
+        ));
         Tab::new(None, machine, 100, 30)
     }));
     asked

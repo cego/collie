@@ -522,8 +522,10 @@ export const DesktopRpcs = RpcGroup.make(
   Rpc.make("terminal", {
     payload: {
       installation: Schema.String,
-      runId: Schema.String,
+      pane: Schema.String,
+      runId: Schema.optionalKey(Schema.String),
       agent: Schema.optionalKey(Schema.String),
+      terminal: Schema.optionalKey(Schema.String),
       cols: Schema.Int,
       rows: Schema.Int,
     },
@@ -532,7 +534,10 @@ export const DesktopRpcs = RpcGroup.make(
     stream: true,
   }),
   // WARNING: never recorded anywhere.
-  Rpc.make("terminalSend", { payload: { command: TerminalCommand }, error: ActionFailed }),
+  Rpc.make("terminalSend", {
+    payload: { pane: Schema.String, command: TerminalCommand },
+    error: ActionFailed,
+  }),
   Rpc.make("openLink", { payload: { url: Schema.String } }),
   Rpc.make("definitions", {
     payload: { installation: Schema.String },
