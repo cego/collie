@@ -11627,8 +11627,26 @@ const makeRegistry: (
         first,
         ...Arr.map(shared, (one) => ({ const: one.branch, title: one.name })),
       ];
-      const own = Arr.findFirst(choices, (one) => one.const === task?.onto);
-      return { choices, chosen: Option.getOrElse(own, () => first).const };
+      const checkout = placedOf(row, {}).cwd;
+      const cwd = (yield* fs.exists(checkout).pipe(Effect.orElseSucceed(() => false)))
+        ? checkout
+        : row.project;
+      const carried = yield* chosenTarget(store, row.run, cwd, keptMergesInto).pipe(
+        Effect.provideService(RunRecords, runRecords),
+        Effect.provideService(ForgeHttp, Context.get(hostServices, ForgeHttp)),
+        Effect.orElseSucceed(() => null),
+      );
+      // WARNING: chosen as inheritedTarget would resolve a follow-up naming no target, so the form starts the Run a text follow-up would.
+      const inherited = carried === base ? null : (carried ?? (task?.onto || null));
+      if (inherited === null) {
+        return { choices, chosen: first.const };
+      }
+      return {
+        choices: Arr.some(choices, (one) => one.const === inherited)
+          ? choices
+          : [...choices, { const: inherited, title: inherited }],
+        chosen: inherited,
+      };
     }).pipe(Effect.provideContext(bun));
 
   const unfilled = (offer: Offer, row: RunRow, filled: Readonly<Record<string, Schema.Json>>) =>

@@ -1366,7 +1366,8 @@ Desktop say where it **Merges into**: the branch and its shared branch's name, o
 branch. A Task merging into the default branch carries no target. Its merge request offers
 **Merge** but not **Release** or **Stage**, which happen once, on the final merge request. A
 follow-up that asks where its work merges draws **Merge into**: the default branch, then the
-Task's Project's shared branches, with the Task's own target chosen, else the default branch.
+Task's Project's shared branches, with chosen the branch a follow-up naming none would merge
+into: the Run's own target, which its merge request's target counts as, else the Task's, else the default branch.
 Choosing the default branch names it, so that Run merges into it even on a Task that merges
 into a shared branch.
 

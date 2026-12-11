@@ -424,7 +424,7 @@ const ontoChoices = (client: HostClient, runId: string) =>
     ),
   );
 
-test("the onto offer argument names the default branch first, then the Task's Project's shared branches, chooses the Task's own target, and offers the default branch alone for a Task in no Project", () =>
+test("the onto offer argument names the default branch first, then the Task's Project's shared branches, and chooses where a follow-up naming none would merge, offering that branch even when no Project shares it", () =>
   proves(
     "collie-shared-onto-",
     (world) =>
@@ -447,16 +447,18 @@ test("the onto offer argument names the default branch first, then the Task's Pr
           () => client.run({ runId: inShop }),
           (view) => view?.status.status === "complete",
         );
-        expect((yield* cardOf(door, inShop))?.projectId?.id).toBe(project);
+        expect(
+          (yield* until(
+            () => cardOf(door, inShop),
+            (seen) => (seen?.mrState ?? null) !== null,
+          ))?.projectId?.id,
+        ).toBe(project);
         const shopChoices = [
           { const: "master", title: "master · the default branch" },
           { const: SHARED, title: "Checkout v2" },
           { const: "feature/search", title: "Search" },
         ];
-        expect(yield* ontoChoices(client, inShop)).toEqual({
-          chosen: "master",
-          anyOf: shopChoices,
-        });
+        expect(yield* ontoChoices(client, inShop)).toEqual({ chosen: SHARED, anyOf: shopChoices });
 
         const into =
           (yield* acted(
@@ -494,8 +496,11 @@ test("the onto offer argument names the default branch first, then the Task's Pr
           (view) => view?.status.status === "complete",
         );
         expect(yield* ontoChoices(client, alone)).toEqual({
-          chosen: "master",
-          anyOf: [{ const: "master", title: "master · the default branch" }],
+          chosen: SHARED,
+          anyOf: [
+            { const: "master", title: "master · the default branch" },
+            { const: SHARED, title: SHARED },
+          ],
         });
       }).pipe(Effect.orDie),
     [],
