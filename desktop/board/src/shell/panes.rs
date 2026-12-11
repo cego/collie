@@ -184,8 +184,18 @@ impl App {
                     held.paste(&s.text);
                 }
             }
-            Heard::Failed(why) => held.tab.failed_with(why),
-            Heard::Closed => held.tab.closed(),
+            ended => {
+                if sending
+                    .as_ref()
+                    .is_some_and(|s| held.agent.as_deref() == Some(s.terminal.as_str()))
+                {
+                    sending = None;
+                }
+                match ended {
+                    Heard::Failed(why) => held.tab.failed_with(why),
+                    _ => held.tab.closed(),
+                }
+            }
         }
         self.sending = sending;
     }

@@ -136,12 +136,12 @@ impl App {
                     .and_then(|card| card.chat.as_ref())
                     .map(|chat| chat.terminal.clone());
                 let Some(terminal) = terminal else { return };
+                self.open_card(&card_key(&installation, &task));
                 self.sending = Some(Sending {
-                    installation: installation.clone(),
+                    installation,
                     terminal,
                     text,
                 });
-                self.open_card(&card_key(&installation, &task));
                 self.chat_about_task();
             }
         }

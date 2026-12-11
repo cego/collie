@@ -520,9 +520,10 @@ impl App {
                     app.task_chat_opened(installation, id, opened.chat)
                 }
                 Ok(TaskChatSuccess::NotOffered(_)) if app.on_task(&installation, &id) => {
+                    app.sending = None;
                     app.draw_task_chat(installation, id, name)
                 }
-                Ok(TaskChatSuccess::NotOffered(_)) => {}
+                Ok(TaskChatSuccess::NotOffered(_)) => app.sending = None,
                 Err(why) => {
                     app.sending = None;
                     app.warn(format!("The Task chat did not open: {why}"))
@@ -548,6 +549,7 @@ impl App {
                 r.installation == installation && r.task.as_deref() == Some(task.as_str())
             })
         else {
+            self.sending = None;
             return;
         };
         if self.terminal.is_none() {

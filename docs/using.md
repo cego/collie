@@ -1740,7 +1740,8 @@ finish the sentence yourself. It lists the panes drawn now (a record's shown, sp
 Step panes, and every pop-out window), then each live Task chat that is not drawn, each with its
 status. Choosing a pane types into it and focuses it, bringing a pop-out window forward;
 choosing a Task chat opens its Task's record on it, as **Chat about this Task** does, and types
-once its terminal draws. Dragging a card onto a pane is not offered yet.
+once its terminal draws. Leaving that record or its Terminal tab before then types nothing, nor
+does a host that does not open the chat. Dragging a card onto a pane is not offered yet.
 
 The tab
 does not switch by itself when agents start or stop work. **Reconnect** looks up the

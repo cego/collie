@@ -690,6 +690,7 @@ impl App {
 
     /// Closes the open record and leaves its terminal.
     fn close_record(&mut self) {
+        self.sending = None;
         self.give_back(Side::Beside);
         self.give_back(Side::Shown);
         self.give_back(Side::Step);
@@ -905,6 +906,7 @@ impl App {
             record.chosen = Some(tab.into());
             if tab != "terminal" {
                 record.launched = None;
+                self.sending = None;
             }
         }
         self.tab_opened();

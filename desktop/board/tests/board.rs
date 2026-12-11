@@ -3930,6 +3930,89 @@ fn send_to_a_live_task_chat_not_drawn_opens_it_through_task_chat_and_types_once_
     );
 }
 
+/// Chooses the Task chat of t1 from t2's card menu, so `vm-mk:t2 ` waits for it to draw.
+fn send_to_the_chat(harness: &Harness<App>) -> (Runtime<App>, Queued, Panes) {
+    let chat = json!({"terminal": "t1-chat", "harness": "claude", "model": "opus",
+        "status": "blocked"});
+    let (mut runtime, queued, log, _) = send_board(harness, Some(chat), false);
+    press(&mut runtime, "card-t2-menu");
+    choose(&mut runtime, "Send to…");
+    press_named(
+        &mut runtime,
+        "button",
+        "Task chat of Handle duplicate refunds on vm-mk, Waiting on you",
+    );
+    (runtime, queued, log)
+}
+
+fn chat_opened(harness: &Harness<App>, runtime: &mut Runtime<App>) {
+    harness.fake.answer(
+        "taskChat",
+        Ok(
+            json!({"_tag": "Opened", "chat": {"terminal": "t1-chat", "harness": "claude",
+            "model": "opus", "attach": "hc attach t1-chat"}}),
+        ),
+    );
+    settle(harness, runtime);
+}
+
+fn chat_drawn(runtime: &mut Runtime<App>, queued: &Queued) {
+    drawn_until(runtime, queued, |app| {
+        app.pane(Side::Shown).is_some_and(|held| {
+            held.agent.as_deref() == Some("t1-chat") && held.link() == Link::Live
+        })
+    });
+}
+
+#[test]
+fn send_to_a_task_chat_is_dropped_when_its_record_is_left_before_it_opens() {
+    let harness = Harness::new();
+    let (mut runtime, queued, log) = send_to_the_chat(&harness);
+    runtime.update(|app, _| app.back());
+    chat_opened(&harness, &mut runtime);
+    runtime.update(|app, _| {
+        app.open_card(&model::card_key("inst-vm", "t1"));
+        app.chat_about_task();
+    });
+    chat_opened(&harness, &mut runtime);
+    chat_drawn(&mut runtime, &queued);
+    assert!(
+        typed_settled(&mut runtime, &log).is_empty(),
+        "the Task chat opened by hand is typed nothing"
+    );
+}
+
+#[test]
+fn send_to_a_task_chat_is_dropped_when_its_terminal_tab_is_left_before_it_draws() {
+    let harness = Harness::new();
+    let (mut runtime, queued, log) = send_to_the_chat(&harness);
+    chat_opened(&harness, &mut runtime);
+    runtime.update(|app, _| app.show_tab("overview"));
+    runtime.update(|app, _| app.show_tab("terminal"));
+    chat_drawn(&mut runtime, &queued);
+    assert!(
+        typed_settled(&mut runtime, &log).is_empty(),
+        "the Task chat shown again by hand is typed nothing"
+    );
+}
+
+#[test]
+fn send_to_a_task_chat_the_host_does_not_offer_types_nothing_later() {
+    let harness = Harness::new();
+    let (mut runtime, queued, log) = send_to_the_chat(&harness);
+    harness
+        .fake
+        .answer("taskChat", Ok(json!({"_tag": "NotOffered"})));
+    settle(&harness, &mut runtime);
+    runtime.update(|app, _| app.chat_about_task());
+    chat_opened(&harness, &mut runtime);
+    chat_drawn(&mut runtime, &queued);
+    assert!(
+        typed_settled(&mut runtime, &log).is_empty(),
+        "the Task chat opened by hand is typed nothing"
+    );
+}
+
 #[test]
 fn send_to_lists_drawn_panes_then_live_task_chats_with_status_and_is_reached_by_keyboard() {
     let harness = Harness::new();
