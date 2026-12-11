@@ -466,6 +466,12 @@ pub fn scoped<'a>(
     });
     all
 }
+/// Every Task its host says belongs to no Project; a host that says nothing of it cannot file it.
+pub fn unsorted(machines: &[Shown]) -> Vec<Placed<'_>> {
+    let mut all = placed(machines);
+    all.retain(|one| matches!(one.task.project_id, Some(None)));
+    all
+}
 /// Every Project's Tasks that need the operator, counted once each however many Runs or
 /// questions they carry, in one pass over the board, as its sidebar badge says.
 pub fn needs_by_project(machines: &[Shown]) -> HashMap<Scope, usize> {

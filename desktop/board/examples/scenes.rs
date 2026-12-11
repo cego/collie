@@ -521,6 +521,37 @@ fn guidance_write(app: &mut App) {
     }
 }
 
+/// The test Flock with two Projects on its first Machine, the Unsorted page open.
+fn unsorted_empty(app: &mut App) {
+    board(app);
+    let installation = app.machines[0].machine.installation.clone();
+    for (id, name) in [("content", "Content"), ("payments", "Payments")] {
+        app.machines[0].projects.push(
+            serde_json::from_value(json!({"installation": installation, "id": id, "name": name,
+                "starred": false, "archived": false, "tasks": 0.0, "needs": 0.0}))
+            .unwrap(),
+        );
+    }
+    app.open_page(collie_desktop_board::shell::Page::Unsorted);
+}
+
+/// The Unsorted page with every Task of the test Flock in no Project.
+fn unsorted(app: &mut App) {
+    unsorted_empty(app);
+    for shown in &mut app.machines {
+        for card in &mut shown.cards {
+            card.project_id = Some(None);
+        }
+    }
+}
+
+/// Move to Project opened from the first unsorted card's menu.
+fn move_to_project(app: &mut App) {
+    unsorted(app);
+    let key = app.placed()[0].key.clone();
+    app.move_card(&key);
+}
+
 type Scene = (&'static str, fn(&mut App));
 
 const SCENES: &[Scene] = &[
@@ -539,6 +570,9 @@ const SCENES: &[Scene] = &[
     ("archived-task", archived_task),
     ("workflows", workflows),
     ("artefacts", artefacts),
+    ("unsorted", unsorted),
+    ("unsorted-empty", unsorted_empty),
+    ("move-to-project", move_to_project),
 ];
 
 fn main() {

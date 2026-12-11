@@ -86,35 +86,39 @@ pub fn dialog(app: &App, k: &Kit, layer: &mut Vec<El>) {
                 .on_close(close)
                 .build(collie_desktop_theme::dialog(k.dark), layer);
         }
-        Dialog::FileTasks => {
-            let many = app.machines.len() > 1;
+        Dialog::FileTasks { only } => {
+            let targets = app.filing_targets();
+            let moving = match only {
+                Some(_) => 1,
+                None => app.picking(),
+            };
+            let named = only
+                .as_deref()
+                .and_then(|key| app.placed_by(key))
+                .map(|card| card.task.name.clone());
             let mut body = col()
                 .gap(8.0)
                 .padding(16.0)
                 .pt(0.0)
-                .child(
-                    text("Every Task joins the Project you chose, whichever Machine owns it.")
-                        .key("file-note")
+                .children(named.map(|name| {
+                    text(name)
+                        .key("file-task")
                         .font(k.ty.small)
                         .color(k.c.text_muted)
                         .wrap()
-                        .w_full(),
-                )
-                .child(
-                    Button::new("No Project")
-                        .variant(ButtonVariant::Ghost)
-                        .expanded(true)
-                        .help("Leave these Tasks outside every Project")
-                        .on_press(|app: &mut App| app.file_into(None))
-                        .build(k)
-                        .key("file-none"),
-                );
-            for target in app.filing_targets() {
+                        .w_full()
+                }));
+            for target in targets.iter().cloned() {
                 let key = format!("file-into-{}-{}", target.installation, target.id);
-                let name = if many {
-                    format!("{} · {}", target.name, target.installation)
-                } else {
-                    target.name.clone()
+                // WARNING: a Machine is named only where Projects on several share the name.
+                let shared = targets.iter().filter(|one| one.name == target.name).count() > 1;
+                let name = match app
+                    .machines
+                    .iter()
+                    .find(|shown| shown.machine.installation == target.installation)
+                {
+                    Some(shown) if shared => format!("{} · {}", target.name, shown.machine.name),
+                    _ => target.name.clone(),
                 };
                 body = body.child(
                     Button::new(name)
@@ -125,7 +129,48 @@ pub fn dialog(app: &App, k: &Kit, layer: &mut Vec<El>) {
                         .key(key),
                 );
             }
-            Modal::new("file-tasks", "File into a Project".to_string())
+            body = body
+                .child(
+                    Button::new("Unsorted")
+                        .variant(ButtonVariant::Ghost)
+                        .expanded(true)
+                        .help("In no Project")
+                        .on_press(|app: &mut App| app.file_into(None))
+                        .build(k)
+                        .key("file-none"),
+                )
+                .child(
+                    row()
+                        .w_full()
+                        .gap(8.0)
+                        .center_y()
+                        .pt(8.0)
+                        .child(
+                            text("Dragging a card onto a Project in the sidebar does the same.")
+                                .key("file-note")
+                                .font(k.ty.small)
+                                .color(k.c.text_muted)
+                                .wrap()
+                                .grow(1.0)
+                                .shrink(),
+                        )
+                        .child(
+                            Button::new("New Project…")
+                                .icon(&crate::icons::PLUS)
+                                .variant(ButtonVariant::Ghost)
+                                .control_size(ControlSize::Small)
+                                .disabled(app.local_installation().is_none())
+                                .on_press(App::new_project)
+                                .build(k)
+                                .key("file-new-project"),
+                        ),
+                );
+            let title = if moving == 1 {
+                "Move to a Project".to_string()
+            } else {
+                format!("Move {moving} Tasks to a Project")
+            };
+            Modal::new("file-tasks", title)
                 .open(true)
                 .fit()
                 .child(body)

@@ -158,3 +158,8 @@ icon!(
     "collie-bell",
     r#"<path d="M4 11.5V7.5C4 5.3 5.8 3.5 8 3.5C10.2 3.5 12 5.3 12 7.5V11.5L13 12.5H3Z" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round" fill="none"/><path d="M6.8 14H9.2" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/>"#
 );
+icon!(
+    FOLDER,
+    "collie-folder",
+    r#"<path d="M2.5 4.5C2.5 3.9 2.9 3.5 3.5 3.5H6.3L7.8 5H12.5C13.1 5 13.5 5.4 13.5 6V12C13.5 12.6 13.1 13 12.5 13H3.5C2.9 13 2.5 12.6 2.5 12Z" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round" fill="none"/>"#
+);

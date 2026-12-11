@@ -1268,7 +1268,7 @@ restart empties it. **Choose what notifies** opens Settings at **Notifications**
 
 ### Projects, Following and the archive
 
-The sidebar has **Board**, then the **Projects** one Machine made and **Archived**, then **Flock** (Machines,
+The sidebar has **Board** and **Unsorted**, then the **Projects** one Machine made and **Archived**, then **Flock** (Machines,
 Schedules, Usage) and **Playbook** (Workflows, Guidance, Proposals, Artefacts); Settings stays at the
 foot however long the list runs. In a window narrower than 1300 points the sidebar folds to
 a rail of icons that keeps each entry's name and count; the toolbar's sidebar button unfolds
@@ -1287,18 +1287,26 @@ Tasks and Runs. Archiving is not deleting: its Runs keep going, and anything wai
 stays in **Needs you** on the global board, so putting the Project away never hides a
 question. Each Project's row carries the number of its Tasks that need you, counted once per
 Task however many Runs or questions it has.
-**Select for filing** in a card's menu picks that Task, even on a Machine that is away, and the
-board says how many are picked. **File into…** files them with the Machine that owns each Task —
+**Unsorted** lists, as cards, the Tasks of every Machine that belong to no Project, and its row
+counts them. With none, it says every Task is filed and that new Tasks started outside a
+Project land there, and offers **New Project**. A Task moves to a Project three ways:
+**Move to Project…** in its card's menu; **Select for filing** on several cards, then **Move to
+Project…** on the bar that counts them, which moves them together in one filing; or dragging its card onto a
+Project in the sidebar, or onto **Unsorted** to take it out of its Project. Only those rows
+take a card; an archived Project takes none until it is restored. The dialog lists the
+Projects and **Unsorted**, and names a Machine only beside a Project whose name more than one
+Machine uses.
+**Select for filing** picks a Task even on a Machine that is away. The move files the picked Tasks with the Machine that owns each Task —
 one send per Machine, so a Machine that cannot be reached is tried again with its own entries
 alone once its board is live, and a send that landed is never repeated. Every entry names the
 Project you chose by the Machine that owns it, so a Task on another Machine is filed into that
 same Project, never into one that merely shares its name; when that Machine cannot be reached
 nothing changes and the same filing can be tried again, offered as **Try again** rather than
-a refusal, and the entries that did land are not moved again. **No Project** takes the picked Tasks
+a refusal, and the entries that did land are not moved again. **Unsorted** takes the picked Tasks
 out of the Project they are in. Filing a Task into another Project moves it there with its Runs and its
 questions, and the board it left no longer shows it. Two operators moving the same Task at once
 cannot undo each other: the move names the membership it saw, and the one that is stale is
-refused with the membership that won.
+refused, its notice naming the Project, or Unsorted, the Task was moved to first.
 
 ### Suggested Projects
 

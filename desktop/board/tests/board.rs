@@ -3796,3 +3796,172 @@ fn a_stopped_step_and_one_never_run_have_shapes_of_their_own_in_the_card_strip()
         stopped.len()
     );
 }
+
+fn unsorted(card: Value) -> Value {
+    let mut card = card;
+    card["projectId"] = Value::Null;
+    card
+}
+
+#[test]
+fn the_unsorted_page_lists_the_cards_in_no_project_and_says_when_everything_is_filed() {
+    let harness = Harness::new();
+    let mut runtime = runtime_of(
+        &harness,
+        vec![
+            snapshot_with(
+                &pc(),
+                vec![
+                    unsorted(task("t-1", "Refunds", "active", json!({}))),
+                    in_payments(task("t-2", "Payouts", "active", json!({})), false),
+                ],
+                vec![project("project-payments", "Payments", false, false)],
+            ),
+            snapshot(
+                &vm(),
+                vec![
+                    unsorted(task("t-3", "Ledger", "active", json!({}))),
+                    task("t-4", "From an older host", "active", json!({})),
+                ],
+            ),
+        ],
+    );
+    press(&mut runtime, "nav-unsorted");
+    let mut listed = cards_in(&runtime, "unsorted-page");
+    listed.sort();
+    assert_eq!(listed, ["Ledger", "Refunds"]);
+    assert!(node(&runtime, "unsorted-empty").is_none());
+
+    let mut runtime = runtime_of(
+        &harness,
+        vec![snapshot_with(
+            &pc(),
+            vec![in_payments(
+                task("t-2", "Payouts", "active", json!({})),
+                false,
+            )],
+            vec![project("project-payments", "Payments", false, false)],
+        )],
+    );
+    press(&mut runtime, "nav-unsorted");
+    assert!(cards_in(&runtime, "unsorted-page").is_empty());
+    let empty = node(&runtime, "unsorted-empty").expect("the empty state");
+    let said: Vec<&str> = within(&empty)
+        .into_iter()
+        .filter_map(|n| n["name"].as_str())
+        .collect();
+    assert!(
+        said.iter()
+            .any(|s| s.contains("Every Task belongs to a Project")
+                && s.contains("New Tasks started outside a Project land here")),
+        "{empty:#}"
+    );
+    press(&mut runtime, "unsorted-new-project");
+    assert!(matches!(
+        runtime.state.board.dialog,
+        Some(Dialog::NewProject { .. })
+    ));
+}
+
+#[test]
+fn move_to_project_on_a_cards_menu_files_that_task_and_a_lost_race_names_where_it_went() {
+    let harness = Harness::new();
+    harness.fake.will_answer("act", Ok(json!("1 filed")));
+    let mut runtime = runtime_of(
+        &harness,
+        vec![snapshot_with(
+            &pc(),
+            vec![
+                unsorted(task(
+                    "t-1",
+                    "Refunds",
+                    "active",
+                    json!({"membershipSeq": 3.0}),
+                )),
+                unsorted(task("t-2", "Payouts", "active", json!({}))),
+            ],
+            vec![
+                project("project-payments", "Payments", false, false),
+                project("project-refunds", "Refund handling", false, false),
+            ],
+        )],
+    );
+    press(&mut runtime, "card-t-1-menu");
+    choose(&mut runtime, "Move to Project…");
+    let offered: Vec<String> = [
+        "file-into-inst-pc-project-payments",
+        "file-into-inst-pc-project-refunds",
+        "file-none",
+    ]
+    .iter()
+    .map(|key| {
+        node(&runtime, key).unwrap_or_else(|| panic!("no {key}"))["name"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    })
+    .collect();
+    assert_eq!(offered, ["Payments", "Refund handling", "Unsorted"]);
+    press(&mut runtime, "file-into-inst-pc-project-payments");
+    let sent = acts(&harness);
+    assert_eq!(sent.len(), 1);
+    assert_eq!(
+        sent[0]["action"]["filings"],
+        json!([{"task": "t-1", "project": {"installation": "inst-pc", "id": "project-payments"},
+            "expected": 3.0}]),
+        "only the card whose menu it was, with the membership it showed"
+    );
+
+    // Another move landed first: the host refuses, and Desktop says where the Task is.
+    press(&mut runtime, "card-t-2-menu");
+    choose(&mut runtime, "Move to Project…");
+    press(&mut runtime, "file-into-inst-pc-project-payments");
+    assert!(
+        harness
+            .fake
+            .refuse("act", "t-2: stale, in project-refunds at membership 5")
+    );
+    settle(&harness, &mut runtime);
+    let tree = runtime.accessibility_json();
+    assert!(
+        within(&tree).into_iter().any(|n| n["name"]
+            .as_str()
+            .is_some_and(|s| s.contains("“Payouts” was moved to Refund handling first"))),
+        "{tree:#}"
+    );
+}
+
+#[test]
+fn move_to_project_on_the_selection_bar_files_both_cards_in_one_action() {
+    let harness = Harness::new();
+    harness.fake.will_answer("act", Ok(json!("2 filed")));
+    let mut runtime = runtime_of(
+        &harness,
+        vec![snapshot_with(
+            &pc(),
+            vec![
+                in_payments(
+                    task("t-1", "Refunds", "active", json!({"membershipSeq": 4.0})),
+                    false,
+                ),
+                unsorted(task(
+                    "t-2",
+                    "Payouts",
+                    "active",
+                    json!({"membershipSeq": 2.0}),
+                )),
+            ],
+            vec![project("project-payments", "Payments", false, false)],
+        )],
+    );
+    select_for_filing(&mut runtime, "card-t-1");
+    select_for_filing(&mut runtime, "card-t-2");
+    press_named(&mut runtime, "button", "Move to Project…");
+    press(&mut runtime, "file-none");
+    let sent = acts(&harness);
+    assert_eq!(sent.len(), 1, "one action names both");
+    assert_eq!(
+        sent[0]["action"]["filings"],
+        json!([{"task": "t-1", "expected": 4.0}, {"task": "t-2", "expected": 2.0}])
+    );
+}

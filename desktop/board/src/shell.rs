@@ -13,6 +13,7 @@ use crate::board::model::{
     Ordered, ProjectRow, Scope, Section, needs_by_project, project_rows, scoped, section_of,
     sort_board,
 };
+use crate::board::{MovedCard, Target};
 use crate::calls::CallError;
 use crate::{App, board_pane, chat_pane_in, icons, pages};
 use collie_desktop_chat::chat::{Background, Listed};
@@ -27,6 +28,7 @@ use serde_json::{Value, json};
 pub enum Page {
     #[default]
     Board,
+    Unsorted,
     Workflows,
     Machines,
     Schedules,
@@ -40,8 +42,9 @@ pub enum Page {
 }
 
 impl Page {
-    pub const ALL: [Page; 9] = [
+    pub const ALL: [Page; 10] = [
         Page::Board,
+        Page::Unsorted,
         Page::Workflows,
         Page::Machines,
         Page::Schedules,
@@ -55,6 +58,7 @@ impl Page {
     pub fn title(self) -> &'static str {
         match self {
             Page::Board => "Board",
+            Page::Unsorted => "Unsorted",
             Page::Workflows => "Workflows",
             Page::Machines => "Machines",
             Page::Schedules => "Schedules",
@@ -70,6 +74,7 @@ impl Page {
     pub fn key(self) -> &'static str {
         match self {
             Page::Board => "nav-board",
+            Page::Unsorted => "nav-unsorted",
             Page::Workflows => "nav-workflows",
             Page::Machines => "nav-machines",
             Page::Schedules => "nav-schedules",
@@ -85,6 +90,7 @@ impl Page {
     fn icon(self) -> &'static Icon {
         match self {
             Page::Board => &icons::BOARD,
+            Page::Unsorted => &icons::FOLDER,
             Page::Workflows => &icons::WORKFLOWS,
             Page::Machines => &icons::MACHINES,
             Page::Schedules => &icons::SCHEDULES,
@@ -293,7 +299,7 @@ impl App {
         self.nav.returns_to = None;
         self.nav.page = page;
         match page {
-            Page::Board => {}
+            Page::Board | Page::Unsorted => {}
             Page::Workflows => pages::workflows::Workflows::opened(self),
             Page::Machines => pages::machines::Machines::opened(self),
             Page::Schedules => pages::schedules::Schedules::opened(self),
@@ -432,10 +438,23 @@ struct Entry {
     badge: Option<String>,
     selected: bool,
     select: Select,
+    /// Where a card dropped on the row is moved: a Project, or none for Unsorted.
+    takes: Option<Option<Target>>,
+}
+
+/// A row that takes a dragged card, where it has a place for one.
+fn taking(takes: Option<Option<Target>>, row: El) -> El {
+    let Some(target) = takes else {
+        return row;
+    };
+    row.on_payload_drop_as(move |app: &mut App, card: &MovedCard, _, _| {
+        app.drop_card(&card.0, target.clone())
+    })
 }
 
 impl Entry {
     fn full(self, k: &Kit) -> El {
+        let takes = self.takes.clone();
         let select = self.select;
         let mut row = SidebarRow::new(self.name).selected(self.selected);
         row = match self.icon {
@@ -448,9 +467,11 @@ impl Entry {
         if let Some(badge) = self.badge {
             row = row.badge(badge);
         }
-        row.on_select(move |app: &mut App, tx: &mut Tx| select(app, tx))
+        let row = row
+            .on_select(move |app: &mut App, tx: &mut Tx| select(app, tx))
             .build(k)
-            .key(self.key)
+            .key(self.key);
+        taking(takes, row)
     }
 
     fn rail(self, k: &Kit) -> El {
@@ -483,6 +504,7 @@ impl Entry {
                 ),
         };
         let select = self.select;
+        let takes = self.takes;
         let mut rail = row()
             .key(self.key)
             .role("listitem")
@@ -515,7 +537,7 @@ impl Entry {
                     .child(text(badge).font(k.ty.small_medium).color(k.c.text_muted)),
             );
         }
-        rail
+        taking(takes, rail)
     }
 }
 
@@ -536,6 +558,14 @@ fn project_entry(
             .flatten(),
         badge: (needs > 0).then(|| needs.to_string()),
         selected: app.nav.scope.as_ref() == Some(&scope),
+        // WARNING: an archived Project takes no work until it is restored.
+        takes: (!row.project.archived).then(|| {
+            Some(Target {
+                installation: row.installation.to_string(),
+                id: row.project.id.clone(),
+                name: row.project.name.clone(),
+            })
+        }),
         select: std::rc::Rc::new(move |app: &mut App, tx: &mut Tx| {
             app.open_scope(Some(scope.clone()), tx)
         }),
@@ -660,6 +690,7 @@ fn nav_entry(app: &App, page: Page) -> Entry {
             .iter()
             .filter(|p| section_of(p.task) == Section::NeedsYou)
             .count(),
+        Page::Unsorted => app.unsorted_count(),
         _ => 0,
     };
     Entry {
@@ -669,6 +700,7 @@ fn nav_entry(app: &App, page: Page) -> Entry {
         detail: None,
         badge: (needs > 0).then(|| needs.to_string()),
         selected: app.nav.page == page,
+        takes: (page == Page::Unsorted).then_some(None),
         select: std::rc::Rc::new(move |app: &mut App, tx: &mut Tx| {
             // WARNING: the Board is the whole Flock, so choosing it leaves whatever Project was open.
             if page == Page::Board {
@@ -702,7 +734,8 @@ fn sidebar(app: &App, k: &Kit, side: &Kit, rail: bool, layer: &mut Vec<El>) -> E
         .label("Pages")
         .row_gap(1.0)
         .header(signature(app, k, rail))
-        .child(draw(nav_entry(app, Page::Board)));
+        .child(draw(nav_entry(app, Page::Board)))
+        .child(draw(nav_entry(app, Page::Unsorted)));
     // WARNING: the rows are the list's own children, so the arrows reach them: only the heading
     // is grouped, which is what keeps two headings from sharing a sibling key.
     let (live, archived) = project_rows(&app.machines);
@@ -775,6 +808,7 @@ fn signature(app: &App, k: &Kit, rail: bool) -> El {
 fn page_pane(app: &App, k: &Kit, layer: &mut Vec<El>, cx: &Cx<App>) -> El {
     match app.nav.page {
         Page::Board => board_pane(app, k, layer),
+        Page::Unsorted => crate::board::view::unsorted(app, k, layer),
         Page::Workflows => pages::workflows::view(app, k, layer, cx.window_size().0),
         Page::Machines => pages::machines::view(app, k, layer),
         Page::Schedules => pages::schedules::view(app, k, layer),
