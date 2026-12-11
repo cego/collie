@@ -209,7 +209,7 @@ _Avoid_: stuck, failed, gave up.
 **Task note** — What a human says about a **Task** while its Run works. It is read by the next agent at its **Hand-over**, never typed into a running agent's pane.
 _Avoid_: steering a pane, injecting a message.
 
-**Task chat** — A conversation about one **Task**, held by a fresh agent opened on demand in the Task's worktree, seeded from its **Task context** and given the same setup as **Project chat**. It is how a human talks about a Task's work: a Run's own agents are never spoken to, and opening "an agent" from a Task opens a Task chat, never a Run's agent resumed.
+**Task chat** — A conversation about one **Task**: Claude Code's own TUI in a core terminal on the Task's Machine, started by the Task's host when asked and found again while it lives, at most one per Task. It runs in the Task's worktree, or a folder of its own when none is on disk, is seeded from its **Task context**, and keeps each message the human sends as a Task note. It is how a human talks about a Task's work: a Run's own agents are never spoken to, and opening "an agent" from a Task opens a Task chat, never a Run's agent resumed. Against a host that cannot start one, Desktop draws the conversation itself.
 _Avoid_: takeover, resuming a Run's agent, loop agent.
 
 **Flock chat** — Desktop's conversation about the **Flock**: one live conversation per scope
@@ -232,8 +232,41 @@ of it.
 
 **Project** — An operator-named scope for related **Tasks** and their **Runs**. Projects
 are peers in a flat list, and each can stand alone or draw planning context from a linked
-Linear project. [ADR-draft-a-projects-board-and-chat-share-a-scope](docs/adr/draft-a-projects-board-and-chat-share-a-scope.md)
+Linear project. It may name one repository by its forge identity, as context for its
+**Backlog**, **Suggested Projects** and description; it never bounds which Tasks it holds.
+It has a **Backlog** and carries a **Project description**. [ADR-draft-a-projects-board-and-chat-share-a-scope](docs/adr/draft-a-projects-board-and-chat-share-a-scope.md),
+[ADR-draft-a-project-names-its-repository](docs/adr/draft-a-project-names-its-repository.md)
+It keeps its own **Artefacts**, which every **Run** started in it is given by reference in its
+Task briefing. Any Actor attaches one; only a human removes one, and anyone restores it
+([ADR-draft-a-project-keeps-its-own-artefacts](docs/adr/draft-a-project-keeps-its-own-artefacts.md)).
 A Project may name **Shared branches** ([ADR-draft-tasks-merge-into-a-shared-branch](docs/adr/draft-tasks-merge-into-a-shared-branch.md)).
+
+**Backlog** — A **Project**'s open issues: its linked Linear project's, else its repository's
+open forge issues, else none. Each is shown beside the **Task** that took it in, if one did.
+Reading it takes nothing in; taking an issue in makes or opens its Task.
+
+**Suggested Project** — A derived proposal of a **Project** for a repository under the
+**Projects root** that **Unsorted** Tasks work in and no unarchived Project names, carrying
+the Linear project their issues share where no Project links it. Unsorted Tasks with no
+repository under the Projects root, whose issues share an unlinked Linear project, make a
+Linear-only one instead.
+Nothing is recorded until it is created or dismissed. A human creates or dismisses it, or an
+agent speaking for the human; under the "create them" setting, any agent may, and Collie
+creates each one no Project was ever created from or named.
+[ADR-draft-a-project-names-its-repository](docs/adr/draft-a-project-names-its-repository.md)
+
+**Unsorted** — The **Tasks** that belong to no **Project**.
+
+**Project description** — What a **Project** is, in the human's words: one markdown text
+with its revision, when it was last changed, by whom, and the prefill it came from, if any.
+The **Project chat** reads it, and every **Run** started in the Project gets it in its Task
+briefing, dated and attributed. It is context with the standing of the human's earlier
+words, never **Authority** or a **Go**. Only a human writes it; an agent's edit is a Proposal
+with one `project_description` action that waits, as **Guidance** does, for a human to accept
+it; any Actor may decline it. A write or an accept that names a revision that is no longer
+current is refused. It says what the Project is; **Guidance** is
+the approved wording for agents; the **Project handover** is the Manager's open commitments
+([ADR-draft-a-project-describes-itself](docs/adr/draft-a-project-describes-itself.md)).
 
 **Task context** — The goal, instructions, decisions, evidence and open questions shared
 by the operator and agents working on one **Task**. It can exist before the first **Run**
@@ -360,7 +393,8 @@ reached through `collie bridge` is the front door it was started as, and `deskto
 where it came from: the computer it named and the SSH client the bridge saw. Every front
 door's Actor names `from.machine` where the channel came from a **Peer**, stamped by the
 host that authenticated the link and never by a caller, and a host's own call to a peer is
-the `host` front door, which is never a human. An `agent` is never a human either;
+the `host` front door, which is never a human. What Collie does on its own by a setting, such
+as creating a **Suggested Project**, is the `collie` front door, which no channel can declare. An `agent` is never a human either;
 its `from.run` and `from.agent` name the launch or the registered pane. A chat's
 `collie_do` also names its conversation and carries the human's message from that turn,
 with the names of the **Attachments** it carried, attached by the tool host and never by
@@ -722,14 +756,16 @@ read this one derivation ([ADR-draft-a-task-lands-when-what-it-owes-is-settled](
 is **Finished**, the board's last section, as long as none of its Runs is still going,
 asking or stalled and none of its agents is working. Finished is what **Cleanup** waits
 for before it closes anything of a Task, and a checkout any Task still owes something on
-is kept whatever a Run's line says. Only a landed Task is archived a day after it ends;
-one that still owes a merge request stays on the board however old it is.
+is kept whatever a Run's line says. Only a landed Task is ever **Archived**, by its age or by
+hand; one that still owes a merge request stays on the board however old it is.
 
 **Host** — The one process that holds a Machine's Runs and answers every front door on it. As proposed, it does work only when a front door asks or a fact it is told of moves, and publishes what changed; only its syncers keep a clock, for an outside world that cannot tell it (ADR-draft-the-host-works-only-when-asked-or-told). CLI, board and chat all reach it over the same local RPC, and closing any of them leaves its work running. It owns the directory under `host.lock`, keeps its Runs in SQLite until **Cleanup** forgets them, and on restart hands every accepted Run back to the engine, so completed work is reused rather than repeated. A check it runs ends with it, unless a build at least its own replaces it and the host that starts adopts it; a newer build does that whatever installation it is from, while at the host's own build only a client of its own installation does, and a check the host does not supervise, such as a measurement's, still ends. Whatever stops a host ends its checks' processes first: a stop signal, a lost lock or directory, and a crash. Only such a replacement hands them over before its lock goes, and only the host of the build the handover names adopts each one. A host that starts ends any check a previous host left running before it hands Runs back, so the check runs once more and never twice at once (ADR-draft-a-check-ends-with-the-host-that-runs-it). A client older than the host is refused, naming the build the host runs and, when the host does not answer, the one it recorded, and never restarts it — as is one whose build it cannot name, since a successor takes the lock before it records its build; a newer one of the same installation replaces it. `HostRpcs` is for a client of the host's own build (ADR-0015); `FrontDoorRpcs` serves any build (ADR-0038).
 
 **Live Task** — Proposed (ADR-draft-the-host-works-only-when-asked-or-told): a Task that is not archived: every Task on the board, in any section. The host holds its Runs and keeps its card current. Not a section: Needs you, Waiting on you, Working and Finished are all Live.
 
-**Archived** — Proposed (ADR-draft-the-host-works-only-when-asked-or-told): what a Task becomes once it has been Finished for 24 hours and is not Unseen. Recorded once, never derived again. A steer to one of its agents, a resume, a Follow-up, or a new Run on its branch or merge request makes it Live again, and so does its merge request seen reopened by a read someone asked for, such as opening its detail; the forge is never polled about it while it is archived. Not Cleanup, which closes a Task's agents and worktrees once it is Finished, and not Landed.
+**Archived** — Proposed (ADR-draft-the-host-works-only-when-asked-or-told, ADR-draft-a-done-task-is-archived-by-hand-or-by-its-age): what a Task becomes once it has been Finished for `board.done_days` (a day unless set) and is not Unseen, or once someone archives it by hand while it is Finished. Recorded once, with its **Ending**, and never derived again. Restoring it, a steer to one of its agents, a resume, a Follow-up, or a new Run on its branch or merge request makes it Live again, and so does its merge request seen reopened by a read someone asked for, such as opening its detail; the forge is never polled about it while it is archived. A Run's agent cannot archive a Task or a Project. Not Cleanup, which closes a Task's agents and worktrees once it is Finished, and not Landed.
+
+**Ending** — Proposed (ADR-draft-a-done-task-is-archived-by-hand-or-by-its-age): how an archived Task ended, recorded once when it is archived: `released`, `merged`, `superseded`, `abandoned`, `stopped` or `finished`. It is the Task's, read from its last card. A Run's **Disposition** is one of the facts it is read from. A Task archived before Endings were recorded has none. _Avoid_: outcome, which is what a Run proves.
 
 **History** — Proposed (ADR-draft-the-host-works-only-when-asked-or-told): the Runs of archived Tasks. Kept a year, read on request, and never held, swept or derived by the host.
 
@@ -984,11 +1020,15 @@ What each is for, what it needs, and how they chain: `docs/workflows.md`.
 
 **Checks** — The commands Collie runs itself to prove one Run. Each is an executable and its arguments, bound argument for argument and run in a tree the Run owns, and nobody approves them. They are the ones given with the start (`run start --verify`, or chat's `start` with `verify`), else the project's `.collie/verify.json` as the Run's base has it, the ref a checkout for it is cut from, whatever the checkout it was started in holds (ADR-draft-a-runs-checks-are-read-where-its-checkout-starts), else the checks remembered for the checkout's remote (`~/.collie/user/verify/<host>/<path>.json`, written by `run intent remember` or chat's `remember_verification`), else `~/.collie/user/verify.json`. The first found is taken whole and kept with the Run: in its Intent's `run_verification`, or in the host's record for a workflow module's Run. Where none of those has any, the Run's own agent names them from what the repository says proves its work, before it builds, and Collie records and runs them without asking. Anyone (a human, chat, or the Run's agent) adds or withdraws a check on a live Run with `run intent verification` (chat's `set_verification`). The gate reads them at every pass. Nobody is asked to approve one, and no start is refused for want of one. A Run whose agent still names none after its gate fixes is held unproved, as a failing check is (ADR-0055). An agent may `collie verify` anything but the Run's own Checks, which only the gate runs: given one, `collie verify` answers with its latest record on the tree, or refuses and names the gate, for a human as for an agent (ADR-draft-a-runs-checks-are-run-by-its-gate). A check may be **left to CI**: its entry names, as `ci`, the merge request pipeline job that proves it. Nobody runs it locally, the gate skips it, and once the merge request is open the Run waits for that job on the merge request's head commit; a failed job is a fix round like a failed check (ADR-draft-a-check-left-to-ci-is-proved-by-its-pipeline-job). Formerly the "approved set"; code still calls them `approved`.
 
-**Artefact** — Material a Run's host retains for inspection, addressed by its owning
-installation, Run, and id. Content revisions are immutable; seen names an exact revision.
+**Artefact** — Material a host retains for inspection, owned by a Run or a **Project** and
+addressed by installation, owner, and id. A Run-owned Artefact reads as before: installation,
+Run, and id. Content revisions are immutable; seen names an exact revision.
 An Attachment remains what the Run was given, an Output remains an agent's structured
 answer, and Evidence remains proof. Listing material changes none of those meanings
-([ADR-draft-a-run-retains-its-material-by-revision](docs/adr/draft-a-run-retains-its-material-by-revision.md)).
+([ADR-draft-a-run-retains-its-material-by-revision](docs/adr/draft-a-run-retains-its-material-by-revision.md),
+[ADR-draft-a-project-keeps-its-own-artefacts](docs/adr/draft-a-project-keeps-its-own-artefacts.md)).
+A Project-owned Artefact is a snapshot taken when it is registered; it is given to the
+Project's Runs, never copied into them, and is not one of their Attachments.
 An external Artefact — a link, Claude artefact, or Site — is identified by its provider
 resource within its namespace, or by its URL; what a caller says of it is
 **caller-reported**, and only a verified provider reader makes it **provider-verified**.

@@ -1,10 +1,10 @@
 //! The Flock the board draws: `applyItem` and the board model of `desktop/src/shared/flock.ts`
-//! and `src/board-model.ts` (sections, order, folds, the header sentence). The TypeScript stays
+//! and `src/board-model.ts` (order, the headline). The TypeScript stays
 //! their owner; this is a faithful copy.
 
 use collie_desktop_protocol::generated::{
     Credential, FlockItem, Herd, Link, LostMachine, LostState, Machine, Message, Onboarding, Part,
-    Project, Reading, Run, State, Task,
+    Phase, Project, Reading, Run, State, Task,
 };
 use std::collections::HashMap;
 
@@ -441,7 +441,7 @@ pub fn project_rows(machines: &[Shown]) -> (Vec<ProjectRow<'_>>, Vec<ProjectRow<
     (live, archived)
 }
 /// Every Task in `scope`, and following ones only where the operator asked for those: the order
-/// is the board's own, so a Task that moves section moves with it.
+/// is the board's own, so a Task that moves column moves with it.
 // WARNING: a Task belongs to the Project it names, whichever Machine owns the Task, because a
 // Project may be filed into from another Machine.
 pub fn scoped<'a>(
@@ -471,7 +471,7 @@ pub fn scoped<'a>(
 pub fn needs_by_project(machines: &[Shown]) -> HashMap<Scope, usize> {
     let mut counts: HashMap<Scope, usize> = HashMap::new();
     for one in placed(machines) {
-        if section_of(one.task) != Section::NeedsYou {
+        if !needs_you(one.task) {
             continue;
         }
         let Some(project) = one.task.project_id.as_ref().and_then(|one| one.as_ref()) else {
@@ -490,83 +490,55 @@ pub fn needs_by_project(machines: &[Shown]) -> HashMap<Scope, usize> {
 pub fn needs_of(machines: &[Shown], scope: &Scope) -> usize {
     needs_by_project(machines).get(scope).copied().unwrap_or(0)
 }
-/// The board's six sections, in the order it draws them.
+/// The board's four Phase columns, in the order it draws them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Section {
-    NeedsYou,
-    ReadyToShip,
-    Waiting,
-    Working,
-    Queued,
-    Finished,
+pub enum Column {
+    Planning,
+    Building,
+    Review,
+    Done,
 }
 
-impl Section {
-    pub const ALL: [Section; 6] = [
-        Section::NeedsYou,
-        Section::ReadyToShip,
-        Section::Waiting,
-        Section::Working,
-        Section::Queued,
-        Section::Finished,
+impl Column {
+    pub const ALL: [Column; 4] = [
+        Column::Planning,
+        Column::Building,
+        Column::Review,
+        Column::Done,
     ];
     pub fn label(self) -> &'static str {
         match self {
-            Section::NeedsYou => "Needs you",
-            Section::ReadyToShip => "Ready to ship",
-            Section::Waiting => "Waiting on you",
-            Section::Working => "Working",
-            Section::Queued => "Queued",
-            Section::Finished => "Finished",
+            Column::Planning => "Planning",
+            Column::Building => "Building",
+            Column::Review => "Review & test",
+            Column::Done => "Done",
         }
     }
     pub fn key(self) -> &'static str {
         match self {
-            Section::NeedsYou => "needs-you",
-            Section::ReadyToShip => "ready-to-ship",
-            Section::Waiting => "waiting",
-            Section::Working => "working",
-            Section::Queued => "queued",
-            Section::Finished => "finished",
+            Column::Planning => "planning",
+            Column::Building => "building",
+            Column::Review => "review",
+            Column::Done => "done",
         }
     }
-    fn rank(self) -> usize {
-        Section::ALL.iter().position(|s| *s == self).unwrap_or(0)
+    pub fn rank(self) -> usize {
+        Column::ALL.iter().position(|c| *c == self).unwrap_or(0)
     }
 }
 
-/// A decision beats liveness, liveness beats history, and history is split by whether the
-/// work landed. Work its host found ready to ship is a section of its own.
-pub fn section_of(task: &Task) -> Section {
-    if task.queued == Some(true) {
-        // WARNING: a queued Task waiting on the operator's yes to an escalation needs them.
-        return if task.state == State::Blocked {
-            Section::NeedsYou
-        } else {
-            Section::Queued
-        };
-    }
-    let shipping = matches!(task.shipping, Some(Some(_)));
-    match task.state {
-        State::Blocked if shipping => Section::ReadyToShip,
-        State::Blocked => Section::NeedsYou,
-        State::Active | State::Quiet => Section::Working,
-        _ if task.landed => Section::Finished,
-        _ if shipping => Section::ReadyToShip,
-        _ => Section::Waiting,
+/// The column its host served; a host that serves no Phase has it drawn in Building.
+pub fn column_of(task: &Task) -> Column {
+    match task.phase {
+        Some(Phase::Planning) => Column::Planning,
+        Some(Phase::Review) => Column::Review,
+        Some(Phase::Done) => Column::Done,
+        Some(Phase::Building) | None => Column::Building,
     }
 }
 
-fn state_rank(state: &State) -> usize {
-    match state {
-        State::Blocked => 0,
-        State::Active => 1,
-        State::Quiet => 2,
-        State::Failed => 3,
-        State::Stopped => 4,
-        State::Abandoned => 5,
-        State::Done => 6,
-    }
+pub fn needs_you(task: &Task) -> bool {
+    task.phase.is_some() && task.needs == Some(true)
 }
 
 /// Nothing is driving it any more, so there is nothing to stop, steer or answer.
@@ -582,28 +554,14 @@ pub fn can_resume(state: &State) -> bool {
     matches!(state, State::Failed | State::Stopped | State::Abandoned)
 }
 
-/// The sections, the state order inside Needs you, the latest first inside Ready to ship,
-/// then whatever changed last.
+/// The columns, then inside each the Tasks that need you, then whatever changed last.
 pub fn sort_board(placed: &mut [Placed<'_>]) {
     placed.sort_by(|a, b| {
         let (a, b) = (a.task, b.task);
-        let (sa, sb) = (section_of(a), section_of(b));
-        sa.rank()
-            .cmp(&sb.rank())
-            .then_with(|| {
-                if sa == Section::NeedsYou {
-                    state_rank(&a.state).cmp(&state_rank(&b.state))
-                } else {
-                    std::cmp::Ordering::Equal
-                }
-            })
-            .then_with(|| {
-                if sa == Section::ReadyToShip {
-                    b.at.partial_cmp(&a.at).unwrap_or(std::cmp::Ordering::Equal)
-                } else {
-                    std::cmp::Ordering::Equal
-                }
-            })
+        column_of(a)
+            .rank()
+            .cmp(&column_of(b).rank())
+            .then_with(|| needs_you(b).cmp(&needs_you(a)))
             .then_with(|| {
                 let (ta, tb) = (a.ended.unwrap_or(a.at), b.ended.unwrap_or(b.at));
                 tb.partial_cmp(&ta).unwrap_or(std::cmp::Ordering::Equal)
@@ -669,90 +627,76 @@ pub fn sentence_at(task: &Task, now: f64) -> String {
     }
 }
 
+/// How long since a card's Task last changed, `asked` while its question is open: "18 min",
+/// "2h", "asked 3d ago".
+pub fn card_age(at: f64, asked: bool, now: f64) -> String {
+    let minutes = ((now - at) / 60_000.0).floor().max(0.0) as i64;
+    let span = match minutes {
+        0 => return (if asked { "asked just now" } else { "just now" }).into(),
+        1..60 => format!("{minutes} min"),
+        60..1440 => format!("{}h", minutes / 60),
+        _ => format!("{}d", minutes / 1440),
+    };
+    if asked {
+        format!("asked {span} ago")
+    } else {
+        span
+    }
+}
+
 /// A card's age at `now`, as `ageAt` in src/board-model.ts.
 pub fn age_at(task: &Task, now: f64) -> String {
     task.started
         .map_or_else(|| task.age.clone(), |started| ago_short(started, now))
 }
 
-/// Waiting on you shows a week open.
-pub const WAIT_FOLD_MS: f64 = 7.0 * 24.0 * 60.0 * 60.0 * 1000.0;
-
-fn older(task: &Task, now: f64) -> bool {
-    !task.ready.unwrap_or(false) && task.ended.unwrap_or(task.at) < now - WAIT_FOLD_MS
+fn are(n: usize) -> &'static str {
+    if n == 1 { "is" } else { "are" }
 }
 
-/// Waiting on you split at a week: `(recent, older)`; ready work never folds.
-pub fn fold_waiting<'a, 'b>(
-    waiting: &'b [Placed<'a>],
-    now: f64,
-) -> (Vec<&'b Placed<'a>>, Vec<&'b Placed<'a>>) {
-    waiting.iter().partition(|p| !older(p.task, now))
-}
-
-/// Finished split by whether a report in it is still unseen: `(unseen, seen)`.
-pub fn fold_finished<'a, 'b>(
-    finished: &'b [Placed<'a>],
-) -> (Vec<&'b Placed<'a>>, Vec<&'b Placed<'a>>) {
-    finished.iter().partition(|p| p.task.unseen == Some(true))
-}
-
-/// The one sentence over the board, and whether anything in it wants a human. Waiting on
-/// you counts the week's endings.
-pub fn header_sentence(tasks: &[&Task], now: Option<f64>) -> (String, bool) {
-    let needs = tasks
+/// The headline over the board, and whether anything in it needs the human: who needs them,
+/// what is building, the plans ready to hand over and what has gone quiet, each left out at zero.
+pub fn headline(tasks: &[&Task]) -> (String, bool) {
+    let needs = tasks.iter().filter(|t| needs_you(t)).count();
+    let rest: Vec<&&Task> = tasks.iter().filter(|t| !needs_you(t)).collect();
+    let building: Vec<&&&Task> = rest
         .iter()
-        .filter(|t| section_of(t) == Section::NeedsYou)
-        .count();
-    let working: Vec<_> = tasks
-        .iter()
-        .filter(|t| section_of(t) == Section::Working)
+        .filter(|t| column_of(t) == Column::Building)
         .collect();
-    let quiet = working.iter().filter(|t| t.state == State::Quiet).count();
-    let opening = match needs {
-        0 => "Nothing needs you.".to_string(),
-        1 => "One task is waiting on you.".to_string(),
-        n => format!("{n} tasks are waiting on you."),
+    let quiet = building.iter().filter(|t| t.state == State::Quiet).count();
+    let moving = building.len() - quiet;
+    let ready = rest.iter().filter(|t| t.plan_ready).count();
+    let mut said: Vec<String> = match needs {
+        0 => vec![],
+        1 => vec!["1 needs you".to_string()],
+        n => vec![format!("{n} need you")],
     };
-    let gone = if quiet == 0 {
-        String::new()
-    } else {
-        format!(", {quiet} gone quiet")
-    };
-    let waiting: Vec<_> = tasks
-        .iter()
-        .filter(|t| section_of(t) == Section::Waiting)
-        .filter(|t| now.is_none_or(|now| !older(t, now)))
-        .collect();
-    let ready = tasks
-        .iter()
-        .filter(|t| section_of(t) == Section::ReadyToShip)
-        .count();
-    let mut held = Vec::new();
+    if moving > 0 {
+        let others = match (needs, moving) {
+            (0, _) => "",
+            (_, 1) => " other",
+            _ => " others",
+        };
+        said.push(format!("{moving}{others} {} moving", are(moving)));
+    }
     if ready > 0 {
-        held.push(format!("{ready} ready to ship"));
+        said.push(format!(
+            "{ready} plan{} {} ready to hand over",
+            if ready == 1 { "" } else { "s" },
+            are(ready)
+        ));
     }
-    if !waiting.is_empty() {
-        held.push(format!("{} waiting on you", waiting.len()));
+    if quiet > 0 {
+        said.push(format!("{quiet} {} quiet", are(quiet)));
     }
-    let in_hand = if held.is_empty() {
-        String::new()
-    } else {
-        format!(" {}.", held.join(", "))
-    };
-    (
-        format!("{opening}{in_hand} {} working{gone}.", working.len()),
-        needs > 0,
-    )
+    (said.join(" · "), needs > 0)
 }
 
 /// Where a Fallback would move the card's work, its own Run's agent first.
-pub fn fallback_line(task: &Task) -> Option<String> {
+pub fn fallback_of(task: &Task) -> Option<&str> {
     let own = task.agents.iter().filter(|one| one.run == task.run);
     let others = task.agents.iter().filter(|one| one.run != task.run);
-    own.chain(others)
-        .find_map(|one| one.fallback.as_ref())
-        .map(|fallback| format!("Falls back to {fallback}"))
+    own.chain(others).find_map(|one| one.fallback.as_deref())
 }
 
 /// How the board's alert says a route is not live.

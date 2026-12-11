@@ -6,8 +6,8 @@
 pub mod answers;
 pub mod cards;
 pub mod clicks;
+mod details;
 mod dialogs;
-pub mod finished;
 pub mod model;
 pub mod offer_form;
 pub mod questionnaire;
@@ -22,11 +22,11 @@ pub use view::{view, view_in};
 use crate::App;
 use crate::calls::{CallError, Failure, Stop};
 use answers::{Answering, Sitting, answer_key, open_questions};
-use cards::CardAction;
+use cards::{CardAction, Disposition};
 use clicks::{BoardState, Gesture, Landed};
 use collie_desktop_protocol::generated::{
-    CardDetailSuccess, CardDetailSuccessCheck, CredentialsSuccess, FlockItem, OffersSuccessItem,
-    Proposal, Question, WorkflowsSuccessItem,
+    CardDetailSuccess, CardDetailSuccessCheck, CredentialsSuccess, FlockItem, KeptRecord,
+    OffersSuccessItem, Proposal, Question, TaskRunsSuccess, WorkflowsSuccessItem,
 };
 use questionnaire::{Does, Event, Questionnaire};
 use rune::TextEdit;
@@ -56,6 +56,8 @@ pub struct Notice {
     pub title: String,
     pub ok: bool,
     again: Option<Again>,
+    /// What Undo sends: the inverse of the action it said went well.
+    undo: Option<Again>,
     pub shown: crate::toasts::Shown,
 }
 
@@ -69,6 +71,8 @@ struct Again {
     /// A filing: what it carries is worked out again when it is actually sent, so a Machine
     /// that was away gets its own Projects.
     plan: Option<FilePlan>,
+    /// The action that undoes this one, offered once it has gone well.
+    undo: Option<Value>,
 }
 /// What a pick is to be filed into: the Project's identity on the Machine that owns it.
 #[derive(Debug, Clone, PartialEq)]
@@ -175,6 +179,19 @@ pub enum Dialog {
         /// The Workflow chosen again whenever this checkout's Workflows are read.
         preset: Option<String>,
     },
+    /// A Task's raw facts, and its record's where it was opened from one (`run`).
+    Details {
+        card: Option<String>,
+        installation: String,
+        machine: String,
+        task: String,
+        run: Option<String>,
+        runs: Option<Result<Option<TaskRunsSuccess>, String>>,
+        /// Its Run's record, read for the drawer where no open record is that Run's.
+        facts: Option<Box<crate::record::Record>>,
+        /// Which opening of the drawer this is; a reply to an earlier one is dropped.
+        read: u64,
+    },
     Proposal {
         card: String,
         installation: String,
@@ -218,6 +235,8 @@ pub struct Board {
     lookups: u64,
     /// Each read of a card's Check detail, so a late one lands only in the dialog that asked.
     check_reads: u64,
+    details_reads: u64,
+    details_stop: Option<Stop>,
     pub dialog: Option<Dialog>,
     /// The card whose actions menu is open, by key.
     pub menu: Option<String>,
@@ -229,14 +248,14 @@ pub struct Board {
     /// Why the last `kssh login` failed.
     pub login_refused: Option<String>,
     told: usize,
-    pub finished_open: bool,
-    pub older_open: bool,
-    /// The scope's Tasks archived off the board, once asked for.
-    pub finished: finished::Finished,
+    /// Needs you only: every card that does not need the human is dimmed.
+    pub needs_only: bool,
     /// The board's width, for its columns.
     pub width: f32,
-    /// The columns last drawn, so a change of them lands at once rather than springing.
-    pub columns: std::cell::Cell<usize>,
+    /// The column width last drawn, so a change of it lands at once rather than springing.
+    pub lane: std::cell::Cell<f32>,
+    /// How far the columns are scrolled sideways, as their viewport last said.
+    pub lanes_x: std::rc::Rc<std::cell::Cell<f32>>,
     /// The control the keyboard last had, and the card and place it was in, as a frame drew it.
     pub focus_seen: std::cell::RefCell<Option<view::FocusSeen>>,
     /// A control to put focus back on once the card it is in shows again.
@@ -404,6 +423,7 @@ impl App {
             self.route_returned();
         }
         self.keep_focus(seen);
+        self.settle_task_chats();
         self.settle_answers();
         self.read_credentials();
         let notices = self.board.flock.notices.len();
@@ -414,6 +434,7 @@ impl App {
         self.board.told = notices;
         self.settle_dialog();
         self.settle_check();
+        self.about_heard();
         // A record closes when its card leaves the Flock, except a Task's whose Machine is still
         // listed: an archived Task's host still holds its records.
         if let (Some(_), Some(key)) = (&self.open_run, self.board.opened.clone())
@@ -684,6 +705,142 @@ impl App {
         });
     }
 
+    /// Opens the Details drawer on the card `key`.
+    pub fn open_details(&mut self, key: &str) {
+        let Some(p) = self.placed_by(key) else {
+            return;
+        };
+        let (installation, machine, task) = (
+            p.installation.to_string(),
+            p.machine.clone(),
+            p.task.id.clone(),
+        );
+        let run = Some(p.task.run.clone()).filter(|run| !run.is_empty());
+        self.board.menu = None;
+        self.show_details(Some(key.to_string()), installation, machine, task, run);
+    }
+
+    pub(crate) fn show_details(
+        &mut self,
+        card: Option<String>,
+        installation: String,
+        machine: String,
+        task: String,
+        run: Option<String>,
+    ) {
+        self.stop_details();
+        self.board.details_reads += 1;
+        let asked = self.board.details_reads;
+        let unread = run.clone().filter(|run| {
+            self.record
+                .open
+                .as_ref()
+                .is_none_or(|open| open.run != *run)
+        });
+        self.board.dialog = Some(Dialog::Details {
+            card,
+            installation: installation.clone(),
+            machine: machine.clone(),
+            task: task.clone(),
+            run,
+            runs: None,
+            facts: unread.clone().map(|run| {
+                Box::new(crate::record::Record::new(
+                    installation.clone(),
+                    run,
+                    machine,
+                    0,
+                ))
+            }),
+            read: asked,
+        });
+        if let (Some(core), Some(run)) = (self.core.clone(), unread) {
+            let payload = json!({"installation": installation, "runId": run});
+            self.board.details_stop = Some(core.stream(
+                "runDetail",
+                payload,
+                move |app: &mut App, heard: Result<KeptRecord, CallError>| {
+                    if let (
+                        Some(Dialog::Details {
+                            facts: Some(record),
+                            read,
+                            ..
+                        }),
+                        Ok(kept),
+                    ) = (&mut app.board.dialog, heard)
+                        && *read == asked
+                    {
+                        record.kept = Some(kept);
+                    }
+                },
+            ));
+        }
+        if !task.is_empty() {
+            self.read_details_runs(installation, task, None, asked);
+        }
+    }
+
+    /// Ends the drawer's read of its Run's record.
+    pub(crate) fn stop_details(&mut self) {
+        if let Some(stop) = self.board.details_stop.take() {
+            stop();
+        }
+    }
+
+    /// Reads the Task's Runs a page at a time, newest first, until none older is left.
+    fn read_details_runs(
+        &mut self,
+        installation: String,
+        task: String,
+        before: Option<String>,
+        asked: u64,
+    ) {
+        let Some(core) = self.core.clone() else {
+            return;
+        };
+        let mut payload = json!({"installation": installation, "task": task});
+        if let Some(before) = before {
+            payload["before"] = json!(before);
+        }
+        core.request(
+            "taskRuns",
+            payload,
+            move |app: &mut App, read: Result<Option<TaskRunsSuccess>, CallError>| {
+                let Some(Dialog::Details {
+                    runs, read: open, ..
+                }) = &mut app.board.dialog
+                else {
+                    return;
+                };
+                if *open != asked {
+                    return;
+                }
+                let more = match (runs.as_mut(), read) {
+                    (Some(Ok(Some(had))), Ok(Some(page))) => {
+                        let more = !page.runs.is_empty();
+                        had.runs.extend(page.runs);
+                        had.older = page.older;
+                        had.unreadable = page.unreadable.or(had.unreadable.take());
+                        more
+                    }
+                    (_, read) => {
+                        *runs = Some(read.map_err(|failed| failed.0));
+                        true
+                    }
+                };
+                let next = match runs {
+                    Some(Ok(Some(had))) if more && had.older > 0.0 => {
+                        had.runs.last().map(|last| last.run.clone())
+                    }
+                    _ => None,
+                };
+                if let Some(before) = next {
+                    app.read_details_runs(installation, task, Some(before), asked);
+                }
+            },
+        );
+    }
+
     pub fn open_card(&mut self, key: &str) {
         self.gesture(Gesture::Name(key.into()));
     }
@@ -699,8 +856,22 @@ impl App {
             unsent: None,
             tried: Tried::Plain,
             plan: None,
+            undo: None,
         });
         request
+    }
+
+    /// Acts as `act` does, and offers `undo` on the toast once the action has gone well.
+    pub fn act_undoable(&mut self, installation: &str, action: Value, undo: Value) {
+        self.send(Again {
+            installation: installation.into(),
+            action,
+            request: new_request(),
+            unsent: None,
+            tried: Tried::Plain,
+            plan: None,
+            undo: Some(undo),
+        });
     }
 
     /// Why a Machine's board cannot take an action now, if it cannot: a saved board, whose time
@@ -778,7 +949,31 @@ impl App {
         match answer {
             Ok(said) => {
                 self.tried(&again.tried, &again.request, Some(Ok(())));
-                self.notify(said, true, None);
+                let tag = again.action["_tag"].as_str().unwrap_or_default();
+                let said = if tag == "ProjectArchive" {
+                    format!("{said} Its open Tasks stay on the board and keep running.")
+                } else {
+                    said
+                };
+                let id = self.notify(said, true, None);
+                let undo = again.undo.clone().map(|action| Again {
+                    installation: again.installation.clone(),
+                    action,
+                    request: new_request(),
+                    unsent: None,
+                    tried: Tried::Plain,
+                    plan: None,
+                    undo: None,
+                });
+                if let Some(notice) = self.board.notices.iter_mut().find(|n| n.id == id) {
+                    notice.undo = undo;
+                }
+                let archived = Some(crate::shell::Page::Archived);
+                if (Some(self.nav.page) == archived || self.nav.returns_to == archived)
+                    && matches!(tag, "TaskArchive" | "TaskRestore")
+                {
+                    self.read_archived();
+                }
             }
             Err(failed) => {
                 self.tried(&again.tried, &again.request, Some(Err(failed.clone())));
@@ -825,7 +1020,7 @@ impl App {
         self.notify(title, false, None);
     }
 
-    fn notify(&mut self, title: String, ok: bool, again: Option<Again>) {
+    fn notify(&mut self, title: String, ok: bool, again: Option<Again>) -> u64 {
         // What went well is said once; the next news takes its place.
         self.board.notices.retain(|n| !n.ok);
         let id = self.board.notices.iter().map(|n| n.id).max().unwrap_or(0) + 1;
@@ -834,6 +1029,7 @@ impl App {
             title,
             ok,
             again,
+            undo: None,
             shown: Default::default(),
         });
         // WARNING: a notice with something to try again is kept until it is tried or dismissed.
@@ -846,6 +1042,7 @@ impl App {
                 true
             }
         });
+        id
     }
 
     pub fn dismiss(&mut self, id: u64) {
@@ -859,6 +1056,15 @@ impl App {
         let notice = self.board.notices.remove(at);
         if let Some(again) = notice.again {
             self.send(again);
+        }
+    }
+
+    pub fn undo(&mut self, id: u64) {
+        let Some(at) = self.board.notices.iter().position(|n| n.id == id) else {
+            return;
+        };
+        if let Some(undo) = self.board.notices.remove(at).undo {
+            self.send(undo);
         }
     }
 
@@ -1105,11 +1311,12 @@ impl App {
             return;
         };
         let installation = card.installation.to_string();
-        let (run, name, as_of, unseen) = (
+        let (run, name, as_of, unseen, task) = (
             card.task.run.clone(),
             card.task.name.clone(),
             card.as_of,
             card.task.unseen == Some(true),
+            card.task.id.clone(),
         );
         match action {
             CardAction::OpenTask => self.open_card(key),
@@ -1189,6 +1396,13 @@ impl App {
                 );
             }
             CardAction::Dispose {
+                disposition: Disposition::Superseded,
+                r#ref,
+                ..
+            } if task != run => {
+                self.supersede_from_card(key, installation, task, run, r#ref.clone())
+            }
+            CardAction::Dispose {
                 disposition, r#ref, ..
             } => {
                 self.act(
@@ -1202,7 +1416,54 @@ impl App {
                     self.act(&installation, json!({"_tag": "Seen", "runId": run}), None);
                 }
             }
+            CardAction::Archive => {
+                let task = self.placed_by(key).map(|card| card.task.id.clone());
+                if let Some(task) = task {
+                    self.act_undoable(
+                        &installation,
+                        json!({"_tag": "TaskArchive", "task": task}),
+                        json!({"_tag": "TaskRestore", "task": task}),
+                    );
+                }
+            }
         }
+    }
+
+    /// A card's Superseded opens the Task's Flow with "Mark superseded by…" for its Run where
+    /// the Task has a later one, and otherwise records it naming `fallback`, as it always has.
+    fn supersede_from_card(
+        &mut self,
+        key: &str,
+        installation: String,
+        task: String,
+        run: String,
+        fallback: String,
+    ) {
+        let Some(core) = self.core.clone() else {
+            return;
+        };
+        let key = key.to_string();
+        core.request(
+            "taskRuns",
+            json!({"installation": installation, "task": task}),
+            move |app: &mut App, read: Result<Option<TaskRunsSuccess>, CallError>| match read {
+                Ok(Some(read)) if !crate::record::runs::later_runs(&read, &run).is_empty() => {
+                    app.open_card(&key);
+                    app.show_tab("flow");
+                    if let Some(record) = app.record.open.as_mut().filter(|r| r.run == run) {
+                        record.runs = Some(Ok(Some(read)));
+                    }
+                    app.mark_superseded(run);
+                }
+                _ => {
+                    app.act(
+                        &installation,
+                        json!({"_tag": "Dispose", "runId": run, "kind": "superseded", "ref": fallback}),
+                        None,
+                    );
+                }
+            },
+        );
     }
 
     /// Attaching is the chat's: the card becomes its chip and the chat opens, for the files
@@ -1283,7 +1544,9 @@ impl App {
                         *detail = got.and_then(|got| got.check);
                     }
                 }
-                Err(failed) => app.notify(failed.0, false, None),
+                Err(failed) => {
+                    app.notify(failed.0, false, None);
+                }
             },
         );
     }
@@ -1426,17 +1689,25 @@ impl App {
     }
     /// Stars or unstars a Project, or archives and restores it, on the Machine that owns it.
     pub fn change_project(&mut self, installation: String, project: String, change: &str) {
-        let tag = match change {
-            "star" => "ProjectStar",
-            "unstar" => "ProjectUnstar",
-            "archive" => "ProjectArchive",
-            _ => "ProjectRestore",
+        let action = |tag: &str| json!({"_tag": tag, "project": project});
+        match change {
+            "star" => {
+                self.act(&installation, action("ProjectStar"), None);
+            }
+            "unstar" => {
+                self.act(&installation, action("ProjectUnstar"), None);
+            }
+            "archive" => self.act_undoable(
+                &installation,
+                action("ProjectArchive"),
+                action("ProjectRestore"),
+            ),
+            _ => self.act_undoable(
+                &installation,
+                action("ProjectRestore"),
+                action("ProjectArchive"),
+            ),
         };
-        self.act(
-            &installation,
-            json!({"_tag": tag, "project": project}),
-            None,
-        );
     }
     pub fn follow_task(&mut self, installation: String, task: String, following: bool) {
         let tag = if following {
@@ -1522,6 +1793,7 @@ impl App {
                 unsent: None,
                 tried: Tried::Plain,
                 plan: Some(plan),
+                undo: None,
             });
         }
     }
@@ -1807,6 +2079,7 @@ impl App {
                 request: request.clone(),
                 unsent,
                 plan: None,
+                undo: None,
                 tried: Tried::Question {
                     installation: installation.into(),
                     question: Box::new(question.clone()),

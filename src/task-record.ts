@@ -6,9 +6,9 @@ import type { Schema } from "effect";
 import type { Mutable } from "effect/Types";
 import type { Artefact } from "./artefact-model";
 import type { Disposition } from "./board-model";
-import { latest, readDispositions, refRuns } from "./disposition";
+import { latestDispositions, refRuns } from "./disposition";
 import { MAX_LIMIT } from "./run-list";
-import { readAhead, RunRecords, runOfDir } from "./run-records";
+import { runOfDir } from "./run-records";
 import { factsOfView, newestFirst } from "./runs";
 import type { RunFacts } from "./runs";
 import { Registry } from "./engine";
@@ -275,23 +275,10 @@ export const readTaskRuns = Effect.fn("TaskRuns.read")(function* <E, R>(input: {
           () => runs.length - 1,
         ) + 1;
   const page = Arr.take(Arr.drop(runs, from), Math.min(Math.max(input.limit ?? 20, 1), 100));
-  const records = yield* RunRecords;
   // WARNING: read for every Run of the Task, so a Run on another page still names its successor.
-  const dispositions = Effect.forEach(
-    runs,
-    (run) =>
-      readDispositions(run.dir).pipe(
-        Effect.orElseSucceed(() => []),
-        Effect.map((lines) => [run.id, latest(lines)] as const),
-      ),
-    { concurrency: 4 },
-  ).pipe(
-    Effect.provideService(
-      RunRecords,
-      readAhead(
-        records,
-        Arr.map(runs, (run) => runOfDir(run.dir)),
-      ),
+  const dispositions = latestDispositions(Arr.map(runs, (run) => runOfDir(run.dir))).pipe(
+    Effect.map((read) =>
+      Arr.map(runs, (run) => [run.id, read.get(runOfDir(run.dir)) ?? null] as const),
     ),
     Effect.flatMap((latests) => {
       const ours = new Set(Arr.map(runs, (run) => run.id));
@@ -371,9 +358,12 @@ const cursorOf = (before: string | undefined) =>
     ),
   );
 
+type FinishedTask = FinishedTasksRead["tasks"][number];
+
 export const readFinishedTasks = Effect.fn("FinishedTasks.read")(function* (input: {
   readonly installation: string;
   readonly project?: { readonly installation: string; readonly id: string } | undefined;
+  readonly q?: string | undefined;
   readonly before?: string | undefined;
   readonly limit?: number | undefined;
 }) {
@@ -381,6 +371,7 @@ export const readFinishedTasks = Effect.fn("FinishedTasks.read")(function* (inpu
   const rows = yield* Tasks.use((tasks) =>
     tasks.archived({
       project: input.project,
+      q: input.q === undefined || Str.trim(input.q) === "" ? undefined : Str.trim(input.q),
       after: Option.getOrUndefined(cursorOf(input.before)),
       limit: limit + 1,
     }),
@@ -390,16 +381,24 @@ export const readFinishedTasks = Effect.fn("FinishedTasks.read")(function* (inpu
   return {
     tasks: Arr.flatMap(page, (row) =>
       Option.toArray(
-        Option.map(decodeTaskOption(row.record), (task) => ({
-          installation: input.installation,
-          task: row.task,
-          label: task.label,
-          projectId: task.project ?? null,
-          archivedAt: row.archived_at,
-          run: row.run,
-          runs: row.runs,
-          workflow: row.workflow,
-        })),
+        Option.map(decodeTaskOption(row.record), (task) => {
+          const listed: FinishedTask = {
+            installation: input.installation,
+            task: row.task,
+            label: task.label,
+            projectId: task.project ?? null,
+            archivedAt: row.archived_at,
+            run: row.run,
+            runs: row.runs,
+            workflow: row.workflow,
+          };
+          const ended: FinishedTask =
+            row.ending === null ? listed : { ...listed, ending: row.ending };
+          const merged: FinishedTask = row.mr === null ? ended : { ...ended, mr: row.mr };
+          return row.archived_by === "age" || row.archived_by === "hand"
+            ? { ...merged, archivedBy: row.archived_by }
+            : merged;
+        }),
       ),
     ),
     next: rows.length > limit && last !== undefined ? `${last.archived_at}:${last.task}` : null,

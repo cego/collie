@@ -15,6 +15,7 @@ here are in [`src/README.md`](src/README.md).
 - **Workflow authoring commands** (`list`, `show`, check, `needs_input`) → [`docs/authoring.md`](docs/authoring.md),
   [`docs/sdk.md`](docs/sdk.md), `src/authoring.ts`, `src/commands/workflow.ts`.
 - **Go to pane** → [ADR-0044](docs/adr/0044-go-to-pane-opens-the-pane-in-desktop.md),
+  several panes and the Task chat in core: [ADR-draft-desktop-holds-several-terminals](docs/adr/draft-desktop-holds-several-terminals.md),
   `desktop/src/bun/terminal.ts`, `test/desktop-terminal.test.ts`, `desktop/src/shared/test/terminal-input.test.ts`.
 - **Placement** of a start → [ADR-0033](docs/adr/0033-a-run-started-from-the-home-is-placed-not-asked.md),
   joining a Task: [ADR-draft-a-tasks-work-is-what-its-runs-worked-on](docs/adr/draft-a-tasks-work-is-what-its-runs-worked-on.md),
@@ -50,6 +51,9 @@ here are in [`src/README.md`](src/README.md).
   [ADR-draft-a-run-records-what-it-did-to-each-merge-request](docs/adr/draft-a-run-records-what-it-did-to-each-merge-request.md),
   `src/task-changes.ts`, `src/task-context-model.ts`, the Home's board and chat
   terminals: `keepTerminals` in `src/side-jobs.ts`, `test/board-chat-terminals.test.ts`.
+- **Archive, Done-days, Endings** → [ADR-draft-a-done-task-is-archived-by-hand-or-by-its-age](docs/adr/draft-a-done-task-is-archived-by-hand-or-by-its-age.md),
+  `src/board.ts`, `src/task-record.ts`, `test/archive.test.ts`, `test/finished-tasks-host.test.ts`,
+  `desktop/board/src/pages/archived.rs`, `desktop/board/tests/finished.rs`.
 - **Agent to agent, agent reports** → [ADR-0058](docs/adr/0058-an-agent-speaks-to-another-as-itself.md),
   `src/harness.ts`, `src/tools.ts`, `asksRun` in `src/lifecycle.ts`, `src/dispatcher.ts`, `src/handoff.ts`,
   `src/reports.ts`, `requestedBy` in `src/engine.ts`, `src/agent-start.ts`, `workflows/investigate.workflow.ts`,
@@ -73,6 +77,10 @@ here are in [`src/README.md`](src/README.md).
   a file pasted or dropped on a pane: [ADR-0065](docs/adr/0065-a-file-given-to-a-pane-is-placed-on-its-machine.md),
   `placeStaged` in `desktop/src/bun/carried.ts`, `desktop/board/src/shell/files.rs`,
   `test/desktop-place-files.test.ts`, `desktop/board/tests/pane_files.rs`.
+- **Project description** → [`docs/cli.md`](docs/cli.md#projects), `src/project-model.ts`,
+  `describe` in `src/run-actions.ts`, `proposeDescription` in `src/operations.ts`,
+  `projectAbout` in `src/proposals.ts`, `renderBriefing` in `src/task-context.ts`,
+  `projectFocus` in `desktop/src/bun/flock-tools.ts`, `test/project-description.test.ts`.
 - **Usage, fallbacks** → [ADR-0049](docs/adr/0049-work-goes-to-an-agent-with-usage-left.md),
   [`docs/using.md`](docs/using.md#usage), `src/usage-model.ts`, `src/usage.ts`, `src/commands/usage.ts`,
   `resolveWithRoom` in `src/harness.ts`, `choose` in `src/agents.ts`, `test/usage-model.test.ts`,

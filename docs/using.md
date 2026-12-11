@@ -651,8 +651,41 @@ It is a **board of Tasks, not a table of Runs**
 [Task](../CONTEXT.md), whatever Runs that Task took. A header sentence, then six sections:
 **Needs you**, **Ready to ship**, **Waiting on you**, **Working**, **Queued** (a Task queued
 from one instruction before any Run exists), and **Finished**. A decision beats liveness, liveness beats history, and history is
-split by whether the work **landed**. The order is the board model's own, and `collie board`,
-chat's `collie_herd` and Desktop list the sections the same way.
+split by whether the work **landed**. The order is the board model's own, and `collie board`
+and chat's `collie_herd` list the sections the same way.
+
+Desktop draws the same Tasks as the loop they go round, in four columns by the phase the
+host serves: **Planning**, **Building**, **Review & test** and **Done**. Each column's head
+counts its Tasks and, in amber, how many need you; inside it, Tasks that need you come
+first, then the newest. A card that needs you wears an amber **Needs you** chip, and the
+sidebar counts those per Project. Done is a quiet list, a line per Task with how it ended,
+the day and its Project, unseen first, with **Archived Tasks** at its foot. A Task from a
+host that serves no phase is drawn in Building with no chip, its question still on its
+card. The headline says `N need you · moving · plans ready to hand over · quiet`, leaving
+out a clause that counts nothing. **Needs you only** dims every other card and leaves the
+counts alone, **Following** is the same toggle as before, and the **Projects** menu scopes
+the board as the sidebar does. On a narrow board the headline wraps and the filters wrap
+below it. A window too narrow for the four columns scrolls them sideways, with **Back** and
+**More columns**.
+
+Every card reads the same way, top to bottom. A chip says how it stands: `Needs you · Parked`,
+`· Question`, `· Proposal`, `· Stalled` (an agent blocked in its pane) or `· Blocked` in
+amber, otherwise its state in grey (`Ready to ship` for work waiting to be released); beside
+it the Project's name, then the menu. Then the title, at most two lines. Then the question it
+shows with its options as buttons, the recommended one starred with its reason under them,
+and one press answers that question; with several open, **Answer N questions…** opens the
+form for the rest, and with one, **Answer…** in the menu opens it to hold or steer; a question
+with no options keeps **Answer…** on the card as its action. A proposal lists each action it would
+carry out, `✓` where it is allowed now and `?` where it needs your yes, with **Review…**;
+otherwise the sentence, at most two lines. Then the one action that moves the work, the only
+filled button; everything else is in the menu — each merge request's Open (usable on a saved
+card too), a confirmed Linear issue's link, **Open report**, and while a report is not ready
+**Retry report preparation** and **Read recovery detail**. The foot has the Flow's pips and
+words, the Machine only when it is not this computer, how long since the Task last changed
+(`asked 18 min ago` while a question is open), and the merge request the latest Run carried
+with `+N` for the others, wrapping onto a second line rather than cutting any of them; only a
+long Machine name or a Flow label wider than the card is shortened, whole on hover. The branch, a drift note, the report's blocker, next action and
+state, and the rest of the raw facts are in **Details**.
 
 A **Queued** card is a Task with no Run yet: its name opens the Task's **Overview**, whose
 goal is the instruction exactly as it was given, and **Start a Run…** offers the Workflows
@@ -670,6 +703,15 @@ older base is refused with the current revision, and the draft stays in the edit
 reconcile. **Overview** reads the objective and **Done when** from the current revision, and
 two revisions can be compared to see what one added: the requirement, the ticket that proves
 it and the reason recorded with it. An earlier revision's view is still its own tickets.
+A Run in a Project is briefed with the Project's
+[description](cli.md#projects), the human's own context, as it stood when the Run was admitted,
+with who wrote it and when; it is context, not an instruction. When another Machine keeps
+the Project, the briefing names that Machine and has the Run read it there with
+`collie_project` instead. The briefing also lists the Project's [artefacts](cli.md#projects):
+a link by its title, kind, revision and URL, and a file by the `collie_artefacts` call that
+reads it and the path its retained copy is kept at; one removed is left out. A Project's chat
+reads the description and its artefacts' titles and kinds whole on its first turn and
+whenever either changes, and otherwise only the description's revision line.
 Each Run keeps the revision and the briefing it was admitted with, so an amendment never
 rewrites what a Run was asked to do; a Run still working is told of the amendment at its
 next decision. **Activity** sits at the bottom of the record: comments, decisions,
@@ -738,7 +780,13 @@ why a person is needed when it could not. A Run with a Decision, Hold or Stop, a
 person can act on such as a missing login, a Heal's own park, and an implement Run on the
 Slice path go to you at once.
 `collie settings set recovery.heal false` sends every such park to you at once. A card keeps its latest two recovery actions, and the record's
-**recovery** section keeps the latest 20, including after the Run moves on. A park that needs
+**recovery** section keeps the latest 20, including after the Run moves on. In Desktop a
+parked card's main button is the step the park leaves you: the Task's own offer, else
+**Resume** for a park Collie rechecks, **Steer…** for one that asks its agent, and **Go to
+pane** for one that needs you. Its record, headed by the park's cause (such as **Parked: no
+progress**), lists **Already tried** (a Heal under way, then the
+park's rechecks, resumes and Heals) above that button, shown only on the record of the Run that leads its Task, with the park line and the full
+recovery folded under **What Collie recorded**. A park that needs
 you is notified once per cause. You can turn automatic resume off with
 `collie settings set recovery.resume false`; rechecks continue. See
 [Stop and resume](cli.md#stop-and-resume) for the rechecks and their limits. A Run watching a
@@ -798,38 +846,62 @@ action that ends its wait — Open MR (Open PR for a pull request), Resume, Mark
 the first offer its workflow declares, under the title it gave it (the shipped plan's is
 **Implement now**, refused with how to build it for a plan that spans repositories; a plan
 that declares none gets no button) — with Mark merged and Mark
-abandoned beside it in the menu. Within Waiting on you, the newest ending is at the top; anything
-older than a week folds into one counted line, `▸ 9 older than a week`, and the header
-counts the week's endings while the fold counts the rest. **Finished** is work that landed
+abandoned beside it in the menu. Within Waiting on you, the newest ending is at the top, and
+the host's header sentence counts only the week's endings. **Finished** is work that landed
 — everything it owes is settled: each merge request merged on its forge, recorded merged,
 abandoned, or superseded while closed or by a Run of another Task; a plan with a
-disposition; or nothing to file at all — as one line, `3 finished today,
-1 failed`, until you click it open; anything older than a day is behind `older…`, which
-reads it from this checkout's history rather than carding every Run Collie has ever kept.
-The day counts from when the Task's Runs last worked: opening a record, or recording what
-became of the work, is not work, so a month-old Task marked abandoned today goes straight
-behind `older…`.
-Only landed work goes behind `older…`: a Task that still owes a merge request stays on the
-board however old it is. Going behind it archives the Task, once: the host does not work its
+disposition; or nothing to file at all. On Desktop it is a line in the Done column; once it
+is older than its Done-days it is archived and opens from **Archived Tasks** at Done's foot,
+read from each Machine's history rather than carding every Run Collie has ever kept.
+The Done-days are **Days in Done** under Settings' Board (`board.done_days`): a whole number
+of days, at least 1, and 1 by default. They count from when the Task's Runs last worked:
+opening a record, or recording what became of the work, is not work, so a month-old Task
+marked abandoned today is archived at once. Lowering the setting immediately
+archives every Seen Finished Task older than the new limit. Unseen Tasks stay until you see
+them. Raising the setting keeps Tasks still in Done for longer. Archived Tasks stay archived.
+Only landed work is archived: a Task that still owes a merge request stays on the
+board however old it is. A Task is archived once: the host does not work its
 card out again until a steer to one of its agents, a resume, a Follow-up, or a new Run on its
 branch or merge request puts it back on the board. The forge is not polled about an archived
 Task's merge request; when you open its detail and the read finds it reopened, the Task is
 back on the board.
+You can archive a Finished Task by hand before its Done-days pass, with `collie task archive
+<task>` or by asking a chat, and bring it back with `collie task restore <task>`. Archive is
+refused for a Task that still owes a merge request or has a Run going, asking or newly joined,
+and the refusal names that merge request or Run, so it never hides open work; an Unseen Task can be
+archived. A restored Task stays in Done its full Done-days from the restore. Only a Run's agent
+is refused archiving a Task or a Project: it reads repositories and trackers, and an
+instruction planted there must not take work out of your sight. A chat acting on your word
+archives as you do, and anyone, a Run's agent included, can restore.
+In Desktop, **Archive** in the menu of a Finished card whose Task landed and owes no open
+merge request archives it now instead of after its Done-days, and its notice's **Undo**
+restores it; a refusal is shown with the host's reason.
+When a Task is archived, by its Done-days or by hand, its host records how it ended, from its
+last card, as the first of these that holds: **Released**, a merge request it carries is in
+production; **Merged**, one is merged or on stage, or a Run recorded it merged; **Superseded**
+or **Abandoned**, what it owed was settled that way; **Stopped**, its leading Run was stopped
+with nothing to land; **Finished**, anything else, such as a review, an investigation or a plan
+with a disposition. So a Task whose merge request merged and whose last Run was stopped reads
+Merged. Beside it go the leading merge request's short reference, such as `api!42`, and whether
+its Done-days or a hand archived it. A restore keeps the record until the next archive replaces
+it. A Task archived before Endings were recorded shows none, and none is guessed. The archive
+can be searched: a word matches a Task's label, its merge request reference or its Ending, in
+any case, across the Flock or within one Project, newest first a page at a time.
 An **Unseen** card — a Run that ended by itself with a report and nothing to land, which
-nobody has opened since — is drawn above that line, marked `● unseen`, and still counted in
-it, however old: it does not go behind `older…` until it is seen. Its sentence states how the Run ended and then quotes the report as the Run's own:
+nobody has opened since — is listed first in Done
+and counted with the rest, however old: it is not archived until it is seen. Its sentence states how the Run ended and then quotes the report as the Run's own:
 `Completed. It reported: “two blockers remain”`. Opening its record, or its **Acknowledge**
-button, records it seen once for the whole Flock, on every board and Desktop, and it goes back
-behind the line.
+button, records it seen once for the whole Flock, on every board and Desktop, and it takes its place
+among the rest of Done.
 
-Substantial agent findings and recovery diagnoses have **Open report** on the native
-card. It opens the complete retained Markdown while the card keeps a concise summary,
-blocker, and next action. See [reading an agent's report](artefacts.md#reading-an-agents-report)
+Substantial agent findings and recovery diagnoses have **Open report** in the native
+card's menu. It opens the complete retained Markdown while the card keeps a concise summary
+and **Details** its blocker and next action. See [reading an agent's report](artefacts.md#reading-an-agents-report)
 for preparation, helper ownership, retry, and exact revision receipts.
 
 A Task whose Runs opened or were given several merge requests — a fan-out across
-repositories, or a Follow-up Run that opened its own — lists each on its card, by wave, with
-its own state, checks and head. Each is judged Ready to release at its own head, and the
+repositories, or a Follow-up Run that opened its own — names the latest on its card with `+N`
+for the others and opens each from the card's menu; each has its own state, checks and head. Each is judged Ready to release at its own head, and the
 Task is when any one of them is. It has landed only once each is settled, judged by itself,
 and none of its Runs is still going. Its sentence says where each stands:
 `1 of 3 merged; app!12 ready to release; api!7 waits on app!12.` A merge request waits on
@@ -909,39 +981,28 @@ count, so a GitHub checkout that also has an old GitLab remote is GitHub. A chec
 any other host has no forge; generated branch naming and the merge request step both
 refuse it and name the host.
 
-The header sentence counts the whole Herd, not what the search left: `One task is
+`collie board` and chat open with a header sentence that counts the whole Herd: `One task is
 waiting on you. 1 ready to release, 2 waiting on you. 4 working, 1 gone quiet.` — the
-middle counts being this week's endings, the older ones sitting behind the fold — amber while anything needs
-you and muted otherwise. After it, each Subscription's busiest window in a few characters —
-`claude 31% · chatgpt 2%`, naming the model where a model's own window is the busiest
-(`claude Opus out`) — amber from 70%, red from 85% and `out` once one is Exhausted; see [Usage](#usage). Beside it, a search field matching a task's name, its project, its branch
-and what its agents are called and are doing, and **New run**.
+middle counts being this week's endings. Desktop's board opens with its headline instead
+(see above), amber while anything needs you, and its toolbar gives each Subscription's
+busiest window in a few characters — `claude 31% · chatgpt 2%`, naming the model where a
+model's own window is the busiest (`claude Opus out`) — amber from 70%, red from 85% and `out` once
+one is Exhausted; see [Usage](#usage).
 
 ```
-collie  One task is waiting on you. 1 ready to release. 2 working, 1 gone quiet.   ⌕ find a task   + New run
+1 needs you · 2 others are moving          Needs you only   Following   All Projects ▾
 
-NEEDS YOU
-┌─────────────────────────────────────────┐
-│◆ RUM sourcemap upload  frontend-core  9m│
-│Waiting on your answer about the cap.    │
-└─────────────────────────────────────────┘
-WAITING ON YOU · 1
-┌─────────────────────────────────────────┐
-│✓ Control plane redesign    collie    2h │
-│Ready to release: mk/collie!65 is open   │
-│and its checks passed at 1a2b3c4. Next:  │
-│merge it, or tell builder to.            │
-│✓✓✓✓✓  done                              │
-│ Open MR   ⋯                             │
-└─────────────────────────────────────────┘
-WORKING · 2
-┌─────────────────────────────────────────┐┌────────────────────────────────────┐
-│● Strapi prod seeder        content   58m││● Docs run          collie       5h │
-│Fixing the review findings, round 2 of 5.││Building, but silent for 3 hours.   │
-│↯ editing src/board.ts, outside the      ││                                    │
-│✓●○  review  2 agents                    ││●○○  build  1 agent                 │
-└─────────────────────────────────────────┘└────────────────────────────────────┘
-▸ 1 finished today
+PLANNING  0        BUILDING  2                REVIEW & TEST  1           DONE  1
+Nothing is being   ┌──────────────────────┐   ┌──────────────────────┐   Release 0.119.0
+planned.           │ Strapi prod seeder   │   │ Needs you            │   · Landed 5 Nov
+                   │ Fixing the review    │   │ RUM sourcemap upload │
+                   │ findings, round 2.   │   │ Waiting on your      │   ▸ Archived Tasks
+                   └──────────────────────┘   │ answer about the cap.│
+                   ┌──────────────────────┐   └──────────────────────┘
+                   │ Docs run             │
+                   │ Building, but silent │
+                   │ for 3 hours.         │
+                   └──────────────────────┘
 ```
 
 A held Task carries one more line under its sentence — `⏸ Held until 14:00.`, on your own
@@ -956,7 +1017,7 @@ directory until then. A proposal card lists every action it would carry out, `�
 now` where the target's own authority already covers it and `? needs your yes` where it
 does not, with the proposal's id and hash beside **Confirm** — your yes is consent to that
 payload, and nothing else on the card can give it. **Decline** declines it. Either way the
-card leaves Needs you and the header recounts.
+card stops needing you once the host says so, and the counts follow.
 
 A Choice's options sit on its card, and one click answers it. Desktop holds an answer given
 on a card for five seconds: the card says what you answered, with its own **Undo**, and the
@@ -979,9 +1040,8 @@ A Step that never ran uses a struck-through ring. Quiet uses a dashed ring, and 
 
 A card's Flow strip announces each displayed glyph's state for a screen reader and counts any
 folded Done Steps. Healthy states are grey. Colour is kept for what needs you.
-A card whose state is worth interrupting you for carries a coloured edge — amber
-for a question or a gate, red for a proposal or a failure, purple for one that has gone
-quiet. A [plan that spans repositories](workflows.md#plans-that-span-repositories) is one
+On Desktop a card the host says needs you is washed amber, with an amber edge and its
+**Needs you** chip; the others are drawn plain. A [plan that spans repositories](workflows.md#plans-that-span-repositories) is one
 card, whose sentence names the wave and which repository is next.
 
 **Click a card** and its whole record slides over the board — intent, the steps
@@ -1020,8 +1080,9 @@ open, and adds **Mark merged** and **Mark abandoned** once the work is over — 
 as the reference where the board knows one. A Task with several merge requests has one of
 each per merge request, `Mark merged app!12`, and `Open MR app!12`, with no key of their
 own. A finished delivery's card menu lists **Release** and **Stage** for each merge request,
-on the Run that owns it: **Release app!12**, for example. Available offers come first;
-an unavailable offer shows its reason. **What it offers…** lists the same owning Runs' offers.
+on the Run that owns it: **Release app!12**, for example, in its **What it offers** group.
+Offers held back for one shared reason read as one line; a lone one shows its reason.
+**What it offers…** lists the same owning Runs' offers.
 An offer that takes anything asks for it with a control drawn from what its workflow
 declares: a checkbox or a Yes / No / Not set choice for a flag, a choice of the declared
 values, a number, one item per line for a list, and the field's own description beside it.
@@ -1198,30 +1259,49 @@ a run directory: an unsent answer is yours, not the run's.
 **Desktop** is a desktop app, released for Linux (x64) and for Macs with Apple silicon, that shows the **Flock** — every Herd on every
 Machine it reaches — on one board. It lives in `desktop/` and is one more front door over
 the same board: it reads each host's stream and builds nothing of its own. The sections and
-the header sentence are counted across the Flock. Once there is more than one Machine, each
-card names its Machine. An Unseen card is drawn above the collapsed Finished list with an **Unseen** badge
-and an **Acknowledge** button; opening its record or pressing Acknowledge tells its Machine it
-was seen, which clears it on every Desktop and board.
+the header sentence are counted across the Flock. A card from a Machine other than
+this computer names that Machine in its foot. An Unseen Task is listed first in Done; opening its
+record tells its Machine it was seen, which clears it on every Desktop and board.
 
-**Finished earlier**, at the foot of the board, lists the Tasks archived off it — a day after
-they landed — in the Flock or in the Project shown, newest first, each with its Project, its
-Machine, its workflow, how many Runs it had and when it was archived. Nothing is read until it
-is opened; then each Machine is asked for one page, and **Older** asks only the Machine whose
-next page could hold the next Task. A Machine that cannot answer says so under the list, with
-**Retry** for it alone. Pressing a Task opens its newest Run's record on the Task's Overview,
-with that Run's Flow, plan, diff, review, evidence and log; Back returns to the list as it was.
+**Archived**, in the sidebar under the Projects, is where archived Tasks and Projects are kept;
+nothing there is deleted. **Archived Tasks** at the foot of the board's Done column opens it on the
+Project shown. Its **Tasks** list each archived Task, newest first, with its Project, how it
+ended (Released, Merged, Superseded, Abandoned, Stopped or Finished; one archived before Endings
+were recorded says _not recorded_), its merge request, when it was archived, and whether it
+went after its Done-days in Done or by hand. A search, sent when you press Enter, and a Project
+chosen from the list, archived Projects included, go to every Machine, each asked for one page;
+**Older** asks only the Machine whose next page could hold the next Task. A Machine that cannot
+answer says so, with **Retry** for it alone. Pressing a Task opens its newest Run's record on
+the Task's Overview, with that Run's Flow, plan, diff, review, evidence and log; Back, or
+**Archived** in its breadcrumb, returns to the page as it was. An archived Task's record is
+read-only in Desktop: it offers no steer, answer, review, offer, ship or stop, and a note above
+its tabs says how it ended and when and how it was archived, with **Restore to Done**. A steer
+from the CLI still reaches it and brings it back, as any finished Run takes steering
+([ADR-0041](adr/0041-a-finished-run-still-takes-steering.md)). **Restore** puts a Task back in Done, and its notice's **Undo** archives
+it again. Its **Projects** list each archived Project with its open Tasks and when it was
+archived, **Open** to show it and **Restore**, with an **Undo**, to bring it back. The note at
+the top names the Done-days and links to the setting.
+
+The toolbar's bell lists the notifications Desktop posted since it started, newest first, with
+a dot while one is unseen; opening it clears the dot. The list is kept only in memory, so a
+restart empties it. **Choose what notifies** opens Settings at **Notifications**.
 
 ### Projects, Following and the archive
 
-The sidebar lists the **Projects** one Machine made, below the pages and above Settings,
-which stays at the foot however long the list runs. Choose one and the board shows only its
+The sidebar has **Board**, then the **Projects** one Machine made and **Archived**, then **Flock** (Machines,
+Schedules, Usage) and **Playbook** (Workflows, Guidance, Proposals, Artefacts); Settings stays at the
+foot however long the list runs. In a window narrower than 1300 points the sidebar folds to
+a rail of icons that keeps each entry's name and count; the toolbar's sidebar button unfolds
+it, or folds it at any width. Pages use the width of their pane, and a paragraph stops at
+about 76 characters. Choose a Project and the board shows only its
 Tasks, and the sidebar keeps that Project's place, its Following and its chat as you left
 them; **Board** is one press away and comes back to the whole Flock, and choosing the
 Project again returns to what you had there. Choosing a Project or **Board** closes the record
 that was open and gives its terminal back; its Run carries on.
 A Project's toolbar carries the controls for that Project, beside the Following switch:
 **New Project** names one on this computer, **Star** moves it to the top of the list without
-changing what is filed into it, and **Archive** puts it away. An archived Project is listed
+changing what is filed into it, and **Archive** puts it away, with no question asked; its
+notice says its open Tasks stay on the board and keep running, and its **Undo** restores it. An archived Project is listed
 apart, under **Archive**, until **Restore** brings it back — the same Project, with the same
 Tasks and Runs. Archiving is not deleting: its Runs keep going, and anything waiting on you
 stays in **Needs you** on the global board, so putting the Project away never hides a
@@ -1239,6 +1319,124 @@ out of the Project they are in. Filing a Task into another Project moves it ther
 questions, and the board it left no longer shows it. Two operators moving the same Task at once
 cannot undo each other: the move names the membership it saw, and the one that is stale is
 refused with the membership that won.
+
+### Suggested Projects
+
+A Machine suggests a Project for unsorted Tasks that clearly belong together; `collie project
+suggestions` and chat's board read list them. Nothing is made or moved until you accept one. A Task's repository is the
+`origin` of the checkouts it worked in: its own and each of its Runs'. A repository is
+suggested when its Tasks worked in a checkout under the [Projects root](../CONTEXT.md)
+and no unarchived Project names it; it is called after the repository's last path segment,
+`cego/payments` as **Payments**. When every Linear issue among those Tasks is in one Linear
+project no Project links yet, the suggestion takes that project's name and links it. A
+checkout counts by its working tree's real path, symlinks resolved, and a linked worktree by the
+primary checkout Git names for it; a linked worktree whose primary keeps its Git metadata elsewhere
+(`--separate-git-dir`) is not suggested and waits for a Move. An `origin` added
+to it later is read once another Run is recorded there. A Task that worked in two repositories
+is not suggested. Tasks with no repository under the root
+that were taken in from Linear suggest their issues' Linear project, when no Project links it.
+The list is worked out again when the Machine is told something, such as a Run placing a
+checkout, never on a timer.
+
+Accepting a suggestion makes the Project and moves its Tasks in at once; a Task you moved
+elsewhere in the meantime stays where you put it, and the answer says so. Dismissing one stops
+it being suggested. Two accepts of one suggestion at once make one Project; the later is told
+it is no longer suggested. While the setting is "ask me", only you accept or dismiss one, whether on
+Desktop, at a terminal or in chat; an agent asking is told the setting asks you. Chat reads the
+suggestions, with the keys its actions take, in its board read. An issue taken
+in from Linear keeps its Linear project from then on, for suggestions; Tasks taken in earlier
+are not read again.
+
+The Suggested Projects setting, in Settings' Board group, has two choices. **Ask me**, the
+default, leaves every suggestion waiting for you, as above. **Create them** has Collie create
+each new suggestion itself, as the Actor `collie`, whenever the list is worked out again, and
+move its Tasks in; the Project records it was made automatically. Choosing it while suggestions
+wait creates them then, and any agent may then create or dismiss one too. Collie creates a
+suggestion only once: never one that a Project, archived ones included, was created from or
+names. So Undo sticks: archive the Project and move its Tasks back to Unsorted, and the archived
+Project still names the repository, so the suggestion comes back for you to accept or dismiss
+but Collie leaves it alone. The same holds once a Project made from a suggestion is given
+another repository. The setting is shared by every paired Machine; the latest change wins.
+
+### A Project's backlog
+
+A Project's backlog is read from what it is linked to, with no setting of its own: its Linear
+project's open issues when it has one, else the open issues of its repository on GitHub or
+GitLab, else nothing, with what to link. Desktop's Backlog tab, `collie project backlog` and
+`collie_backlog` in chat show the same rows, each with the Task it was taken in as. Reading
+takes nothing in. Linear is read with the Machine's own key (below), and a repository with the
+Machine's `gh` or `glab` sign-in; a missing key or a forge that refuses says why and what to do.
+
+`collie task intake-issue --issue '#12' --project <id>`, or `issue_intake` in chat, takes a
+repository's issue in as a Task of the Project, as `linear_intake` does for Linear. The same
+issue again opens its Task on this Machine unless `--distinct`; unlike Linear, Machines do not
+agree among themselves on a forge issue's Task.
+
+### A Project's About page
+
+**About** in a Project's toolbar opens what the Project is, in your words: its
+[description](cli.md#projects), drawn as the Flock chat draws markdown, with who last changed
+it and when. The Project Manager and every Run started in the Project read it, and the page
+says so. A description of more than 22 blocks — a heading, a paragraph and each item of a list
+count as one each — shows its first 13 and **Show all — N more lines**; **Show less** folds it
+again. Nothing is ever hidden for good.
+
+When a Project has no description, About offers to start one from what its host can read,
+beside **Write a description**: **Use the Linear project's description** when the Project is
+linked to a Linear project, which takes that project's overview, or its one-line summary
+when the overview is empty, read with the host's own Linear key; and **Use README.md from
+<repo>**, which takes `README.md` from the checkout of the Project's repository under the
+[Projects root](../CONTEXT.md) on its host, whichever checkout its Runs worked in. A Project
+that names no repository, or whose repository has no checkout there, has no README offer and
+says why. New Project offers the chosen repository's `README.md` the same way before the
+Project exists, and a Project created with that description keeps its source and author, as
+a save from About does. A source that cannot be read is listed with
+why, such as no Linear key on the Machine, a key for another workspace, a Linear project that
+is gone, or no `README.md` in the checkout. The editor's footer offers the same while you
+write. Taking one fills the editor and says "Filled from <source>. Nothing is saved until you
+save."; reading the sources and filling the editor write nothing. A save from a source names
+it, and a tag such as "from README.md" stands beside the author line until the next save,
+which drops it. An agent reads the same sources with `collie_project` and `"sources": true`.
+
+**Edit**, or **Write a description** when there is none, opens the text in place, with
+**Write** and **Preview**. **Ctrl+Enter** or **Save** saves it, and **Cancel** discards it and
+sends nothing. A save names the revision the editor opened on, so a save made after someone
+else changed the description is refused. Your text stays in the editor, and the page names who
+changed it and when; saving again writes over their change.
+
+When the Project chat proposes a change, About shows it above the description as the lines it
+removes and adds, with its reason. **Accept** takes it as proposed, **Edit first…** opens the
+editor on the proposed text and saving accepts it in your words, and **Dismiss** declines it.
+The proposal itself never changes the description. A proposal made against an older revision
+is refused when you accept it. If you had edited it first, your words stay in the editor, and
+saving again writes them as the description; the proposal stays open until you answer it.
+If the proposal was answered elsewhere while you edited it, your words stay in the editor to
+copy, and it no longer offers to save them.
+A proposal's lines are compared one by one up to a size; a larger rewrite is shown as all its
+old lines removed and all its new ones added.
+
+An archived Project's About is read-only: the description is still shown, with no Edit and no
+answers to a proposal, even when the Project is archived while About is open, whether the host's
+read or the board says so first; an unsaved edit
+waits there and comes back when the Project is restored. A Machine whose Collie host does not keep descriptions says
+"Upgrade this Machine's Collie host to use About" instead of an empty page; one that cannot be
+reached says why instead.
+
+Below the description, About lists what is attached to the Project, when its host keeps a
+Project's artefacts: each with its title, kind and when it was last seen to change, a dot when
+the revision is one you have not seen, and "attached by <agent>" when an agent attached it
+rather than you. Runs started in this Project get these as inputs. Drop a file on the list, paste
+a link into **Paste a link to attach**, or use **Attach…** for a link or a path on the Project's
+Machine with a title of its own. A dropped file is placed on the Project's Machine first when
+that is another computer. Opening a file shows its retained copy in the page and marks that
+revision seen once it is drawn; opening a link hands it to the browser and marks nothing. Each
+row's **⋯** offers **Open**, **Copy a reference for the description**, and **Remove from the
+Project**. Removing deletes neither the file nor the page, and its notice offers **Undo**, which
+attaches it again. A reference is a Markdown link to `artefact:<id>`: in the description it is a button
+that opens the artefact, and once the artefact is removed it is drawn as its words, marked
+"(no longer attached)". The Project Manager may attach one too, and its row says so; only you
+remove one. An archived Project's list is read-only. A host that does not keep
+a Project's artefacts shows no list.
 
 ### A Project's Linear project
 
@@ -1302,23 +1500,25 @@ reads the Linear MCP server that agents use, as before.
 
 A Project's **Manager**, or any agent, can propose an instruction for a Project: guidance,
 with the rationale for it and the Task it came out of. Nothing becomes guidance until you
-accept it. **Proposals** in the sidebar lists each one: **Accept** keeps its wording,
-**Edit and accept** opens the wording for you to change and accepts yours instead, and
-**Reject** says no. Each answer names the proposal's exact contents, so a proposal that
+accept it. **Guidance** in the sidebar lists the proposals waiting for your answer first,
+each with its rationale and its Task: **Accept as it is** keeps its wording, **In my words…**
+opens the wording for you to change and accepts yours instead, and **Reject** says no. Each answer names the proposal's exact contents, so a proposal that
 changed since you read it is refused, and a proposal already answered cannot be answered
-again, so a second accept never replaces the wording you chose. **Guidance** lists what you
-accepted, in the words you accepted, with what was proposed when you changed it, the
-rationale, who proposed it, the Task, and who approved it when.
+again, so a second accept never replaces the wording you chose. Below them, **Approved** lists
+what you accepted, in the words you accepted, with what was proposed when you changed it, the
+rationale, who proposed it, the Task, and who approved it when. **Write guidance…** adds
+your own instruction to a Project, the one the page or board is open on unless you pick
+another; it is proposed and accepted in your words at once.
 
-Both pages show the open Project's own, or, from the whole Flock, every Project's grouped by
-Project, archived ones too: a proposal from a Project you archived still waits here for your
-answer. The same records are `collie project guidance` on a terminal and `collie_guidance` in
+The sidebar's Guidance is every Project's, with each card naming its Project, archived ones
+too: a proposal from a Project you archived still waits here for your answer. The same records are `collie project guidance` on a terminal and `collie_guidance` in
 chat; `collie confirm <id> --hash <hash> --text "<your wording>"` accepts one in your words,
 and `collie decline` rejects it.
 
 A Task's **Overview** has **Project guidance**, which opens the Guidance of the Project the Task
 is in when you press it, so a Task you moved to another Project opens its new Project's. A
-Project chat's header has the same shortcut for its own Project.
+Project chat's header has the same shortcut for its own Project. Either shows that Project's
+guidance only.
 
 **Following** narrows the board in the scope you are in — the whole Flock or one Project —
 to the Tasks you follow. Following is your interest, not a decision: a followed Task stays
@@ -1340,7 +1540,34 @@ record: what is done there goes to that Machine's host, never to another. A card
 merge request on one Machine, and every card from a host older than the list, is drawn as
 before.
 
-A record's **Flow** has one row per Run, oldest first, then Release. A row
+A record opened through its Task lists every Run of the Task on **Flow**, newest first and
+numbered from the Task's first. The Run the record has open is expanded with its map; every
+other Run is folded to one line: its number, Workflow, state, when it started, its Machine,
+what it did to each merge request (**opened !609**, **pushed 3 heads to !609**, **no
+change to !609**, or **pushes to !609 not recorded** for a Run from before its host kept the
+push ledger), each naming its merge request,
+and its Disposition. Pressing a folded line opens that Run on Flow and folds the one open
+before, so one Run is expanded at a time; **Older Runs** pages in the rest. A superseded Run
+is greyed but keeps its own status: a failed Run still reads **failed**, followed by
+**superseded by Run 8**, which opens Run 8, or **superseded by Run … on <Machine>** when its
+successor is on another Machine, which opens that Run on its Machine. The successor's line
+reads **takes over from Run 7**, linking back. A link to a Run on a page not yet read pages
+it in and expands it, and one to a Run of another Task opens that Task's Runs. A host older than these facts draws the lines without the merge request words
+or the Disposition, and a record opened outside a Task shows its map alone.
+
+Every Run but the Task's newest offers **Mark superseded by…**: a picker of the Task's Runs
+admitted after it, the newest picked, which records `superseded` naming the Run you pick.
+The Run's own status stays as it is; what it owes moves to the Run picked. The Task's latest
+Run, while it is parked or failed and its host offers the follow-up that takes over its
+directory, also offers **Take over in a new Run…**: one confirmation starts that follow-up and
+then marks the Run superseded by the Run it started. Should the second step fail, the record
+says the new Run started but the old one was not marked, and **Mark superseded by…** is still
+there to do it. A card's **Mark superseded**, for a Task with a Run later than the card's,
+opens the same picker on the Task's Flow; with none, it is recorded as before.
+
+The map has one row per Run, oldest first, then Release. A Change run's row whose
+starting Step is a Step of the open Run is drawn beneath that Step, with its merge request
+named beside its Machine; any other row is drawn as its own. A row
 wraps its Steps to the record's width under a line naming the Run, its Machine and who
 started it; a long Step name is shortened, and its hover and spoken name give it whole.
 Selecting a Step turns the map into a rail: each Run on one line, its Steps
@@ -1393,7 +1620,7 @@ actions until their Machine is reached again.
 
 The work shows the selected Step's own **Terminal**, **Log** and **Evidence**,
 or the Slice or round picked in its list, under why it failed or its question where it
-has one. Its terminal is the same live core terminal as the Terminal tab: typing reaches
+has one. Its terminal is the same live core terminal as the Agents tab: typing reaches
 that agent, and selecting a Step of another agent switches to that agent's pane.
 Switching away releases the pane. The pane is resized once a resize of the record
 settles, not at every step of a drag. **Focus**, or Ctrl+Shift+F (Cmd+Shift+F on a Mac)
@@ -1468,11 +1695,10 @@ is up to date", "Downloading 0.35.0", the ready notice below, or why the check f
 check asked for while one runs joins it rather than downloading twice. It installs nothing until the
 tar it would install verifies against the same key, because the updater's bundle hash is
 not authentication. An update that is unsigned or does not match is thrown away and said
-so. One that verifies is announced above whichever page is open, the board, a record or
-Settings, with the chat open or not: "Collie 0.33.0 is ready", with **Restart now** and
-**Later**. The notice takes no focus. **Later** puts it away until a newer version is ready;
-meanwhile the toolbar's **Update ready** brings it back, and Settings keeps **Restart
-Collie**. While an update downloads the toolbar says so. **Restart now** is asked once
+so. One that verifies is announced by a small notice at the sidebar's foot, whichever page is
+open: "0.33.0 ready". Pressing it opens **Restart now** and **Later**. The notice takes no
+focus. **Later** puts it away until a newer version is ready; meanwhile Settings, under
+**About**, keeps **Restart Collie**. While an update downloads the toolbar says so. **Restart now** is asked once
 however often it is pressed, and a restart that did not happen says why in the notice.
 Desktop never restarts itself: an update that is ready when
 you quit is installed the next time you start Desktop. It updates itself the same way on a
@@ -1562,8 +1788,9 @@ dimmed, marked "as of", until each Machine's connection is live; a board saved t
 Machine no longer reached or listed is not shown.
 
 Every Decision and action a card has is on Desktop's cards, and goes to the Machine
-the card is on. A question card shows the first two lines of the question and one button,
-**Answer…**, or **Answer 3 questions…** where the Task's Runs have three open. It opens a
+the card is on. A question card shows the first two lines of the question and its options; **Answer…**,
+in the card's menu (on the card for a question with no options), or **Answer 3 questions…** on the card where the Task's Runs have three
+open, opens a
 dialog that takes you through them one at a time: "Question 1 of 3" with the Workflow and
 Run that asks, the Machine it runs on and the agent that asked, where an agent did. Two Runs
 asking a question of the same name are two entries, and each answer goes to its own Run.
@@ -1583,15 +1810,37 @@ is open joins it, and one answered elsewhere stays, marked "No longer open". Esc
 at any time and keeps your pick and your words. The record's Flow shows its open question
 the same way. A proposal is read in a record whose Confirm stays off until all of it has been on
 screen, then sent with its id
-and content hash. Each card's `⋯` menu offers the card's items, by the same rules —
-Steer…, the Run's offers (asked of its host when opened, with a field for each argument),
-Resume, Follow-up, Hold or Release, Stop, and Mark merged, abandoned or superseded — and
-its first action is the one the board's card leads with. Following a check's output is not on Desktop
-yet. Open merge request — Open pull request on GitHub — opens it in your browser.
+and content hash. Each card's `⋯` menu offers every one of the card's actions once, in
+groups:
+
+- **Open** — Open the Task, Go to its terminals (while an agent is live), Chat about this
+  Task, and Open merge request (Open pull request on GitHub) for each one, which opens it in
+  your browser.
+- **Guide** — Steer…, Attach files… and Check output….
+- **What it offers** — each offer the Run can take, asked of its host when opened, with a
+  field for each argument, then **What it offers…**. Offers held back for one shared reason
+  read as one line: while the Run is still going, "Release, Merge, Stage and Keep going open
+  when this Run finishes." A lone offer it cannot take stays visible with its reason and
+  cannot be selected.
+- **Run** — Hold run or Resume, Stop run, and Mark merged, abandoned or superseded.
+- Then Select for filing, Mark seen while the card is unseen, and **Details**.
+
+The card leads with the same first action. Following a check's output is not on Desktop yet.
 
 A finished delivery's menu lists Release and Stage for each merge request, on its owning
-Run. Unavailable actions stay visible with their reason and cannot be selected. The record's
-Facts tab lists these offers, their owning Runs, and any refusal, even while its details load.
+Run.
+
+**Details** opens a drawer beside the board with the Task's raw facts, each only when it is
+known: its Reference (`machine:task-id`), Branch, Machine, what its agents fall back to,
+and its Linear issue; why it is held and by whom; its park's recorded text and recovery
+attempts; its Runs, numbered oldest first, with each one's workflow, id and how long it
+took; the paths its Runs worked in on the Machine; and its Run's own facts: Run, Machine,
+Directory, Status, who started it, when it finished, its revision, diff base and handoffs,
+its agents with the harness, model and effort each ran on, its steering, its reports, its
+check's last lines, and its offers with their owning Runs and any refusal. The card itself no
+longer shows the park text, the recovery list, the holder or the fallback; it keeps the
+park's sentence and its retry. The record's header has a **Details** button that opens the
+same drawer.
 
 Each card names its merge request as its forge does: "merge request `group/app!42`" and
 "its pipeline" on GitLab, "pull request `cego/collie#30`" and "its checks" on GitHub. The
@@ -1600,7 +1849,7 @@ link card (`!42` or `#30`), the "opened" notification, chat's line for a Run and
 `collie run show`. Marking one merged or superseded records its short label, `collie!151`
 or `collie#30`.
 
-**Go to pane** opens the card's record on its **Terminal** tab. It asks the host for
+**Go to pane** opens the card's record on its **Agents** tab. It asks the host for
 the Task's live agent that is blocked waiting for you, else one working, else its newest
 live agent. Desktop attaches to that exact core terminal through this computer's
 `herdr-core connect`; a remote terminal uses `<machine>/<terminal>`. Core reaches the
@@ -1613,8 +1862,40 @@ terminal. Leaving the tab or closing the record releases the attachment. A slow 
 is repainted from the current screen instead of replaying a backlog. A terminal that
 ends says why, including its program's exit code where core supplied one.
 
-Where a Task has several live agents, the switcher lists them by role and status.
-Picking another releases the shown terminal and attaches to the chosen agent. The tab
+Where a Task has several live agents, the tab strip lists them by role and status glyph.
+Picking another releases the shown terminal and attaches to the chosen agent; a tab not
+drawn keeps the status the board serves. Each terminal has a one-line header: the agent's
+role, Working, Waiting on you or Idle, its harness and model ("default" when the harness's
+own), its Machine, **Split**, **Pop out** and a menu with **Reconnect**. **Split** draws the
+next agent's terminal beside the shown one, both live. Keys go to the terminal last clicked,
+and closing the split keeps that one; a dropped file goes to the terminal it is dropped on. Each terminal ends on its
+own, with its reason and **Reconnect**, while the other keeps drawing. **Pop out** moves a
+terminal, still live, into a window of its own with the same header. It stays open while you go to
+the board, a Project or another Task, and closing it releases the terminal. The record draws
+the next agent in its place. Choosing a popped-out agent's tab brings its window forward
+instead of opening it twice. Desktop holds up to sixteen pop-out windows at once; a seventeenth Pop out is refused and says why. A pop-out
+takes dropped and pasted files, placed on its own Machine, and its header keeps following the
+agent's harness and model after the record closes.
+
+A Task whose card carries its live Task chat lists it first in the strip, as "Task chat",
+before its agents; a Task without one lists none. A Task with no Run yet, or no live agent, opens on its
+Task chat; once its harness exits and the card stops carrying it, the tab is gone. **Chat about this Task** asks the Task's
+host for its Task chat and opens it there, attached to its core terminal by name, with the
+same header: the status core reports, the chat's harness and model, and its Machine. Its
+menu adds **Copy attach command**, which copies the command the host answered (`hc attach
+<task>-chat`), so the same session can be opened from a shell. A host too old to start a
+Task chat opens the chat Desktop draws itself beside the Task, as before, with no error.
+
+**Send to…**, on a card's menu and on a Task's Overview, types the Task's reference, such as
+`vm-mk:task-fc021352`, into a terminal: one paste with a trailing space and no Enter, so you
+finish the sentence yourself. It lists the panes drawn now (a record's shown, split and Flow
+Step panes, and every pop-out window), then each live Task chat that is not drawn, each with its
+status. Choosing a pane types into it and focuses it, bringing a pop-out window forward;
+choosing a Task chat opens its Task's record on it, as **Chat about this Task** does, and types
+once its terminal draws. Leaving that record or its Terminal tab before then types nothing, nor
+does a host that does not open the chat. Dragging a card onto a pane is not offered yet.
+
+The tab
 does not switch by itself when agents start or stop work. **Reconnect** looks up the
 agent the tab showed again, so a recovered agent's new terminal is found, and never moves
 to another agent at work: only picking one does. An agent whose pane ended stays in the
@@ -1677,7 +1958,11 @@ connection, or an older Collie refusing it — is said on the page in its own wo
 **Machines** is a page that lists every Machine Desktop reaches — this computer first, then
 core's — with how it stands, and is where Machines join the Flock. Each joins the same way:
 
-- **Add Machine** takes an SSH target and a name. It opens the Machine's shared SSH
+- **Add Machine** takes an SSH target and a name, filled in with the first `Host` in
+  `~/.ssh/config` that has no wildcard and is not a Machine yet. It first tests the
+  connection: ssh reaches the target in batch mode, and `uname` names a platform Collie has
+  a runner for. A failed test is shown with its reason, and nothing is saved or routed. Once
+  both pass, it opens the Machine's shared SSH
   connection, asks for its SSO approval where needed, onboards it, then adds it to core
   with a `via` that rides that connection. Core uses the Machine's default session and
   never logs in by itself.
@@ -1727,12 +2012,27 @@ listings. The button stays disabled until then.
 
 The page opens with one line saying whether the whole Flock is **In sync** with Desktop
 ("Every Machine is in sync with Desktop 0.35.0"), or naming each Machine that isn't and what
-it lags on. Each Machine's row shows the Collie it runs — "Collie 0.35.0", "development build
-0.35.0+abc1234", or "Build not known yet" for one never seen live — and one state: **In
-sync**, **Behind**, **Connecting**, or why it isn't live (**Out of reach**, **Waiting for
-SSO**, **Needs an SSH login**, **Collie isn't installed**, **Update Desktop**) with what it said, and **Check for
-updates** where it needs a newer Desktop. A live Machine is behind on its
-version when it runs a release older than Desktop's, which the row says with both versions;
+it lags on. Beside it are **Check for updates**, **Clean up…** and **Add Machine**; when a
+Machine needs fixing, the page's main button is that fix: **Check for updates** where a
+Machine needs a newer Desktop, otherwise **Sync <name> now** or **Onboard <name>** for the
+first Machine that one press fixes. A Machine out of reach gets none, since no one press fixes it.
+
+Each Machine's card heads with its state: **In sync**, **Behind**, **Connecting**, or why it
+isn't live (**Out of reach**, **Waiting for SSO**, **Needs an SSH login**, **Collie isn't
+installed**, **Update Desktop**). Under it, each thing wrong is one row in plain words, such
+as "Out of reach. Desktop shows what it last had and keeps trying." A direct link that fell
+back to SSH is one of them: it works, but is slower. What is fine is one grey line, "All
+fine: reached, Collie 0.35.0, direct link, …", which also names what the Machine did not
+report, such as "Projects root not reported". While a Machine isn't live, everything but its
+reach is unknown.
+
+**All checks and sync, onboard, remove** opens every check with the reason its Machine
+reported, and the Machine's actions: **Sync now**, **Onboard again** and **Remove** (this
+computer cannot be removed). The checks are the Collie it runs — "Collie 0.35.0",
+"development build 0.35.0+abc1234", or "Build not known yet" for one never seen live — its
+link, its settings, definitions, credentials, harnesses and projects root, and onboarding.
+A live Machine is behind on its
+version when it runs a release older than Desktop's, which the check says with both versions;
 never on a development checkout, and never while Desktop itself isn't a release. It is
 behind on settings when its last settings sync failed, with the host's reason; behind on
 definitions when its last sync of the user Layer's shared definitions failed, with the host's
@@ -1741,10 +2041,10 @@ development checkout, which nothing upgrades, says it is updated by hand; behind
 credentials for each credential Desktop holds that it lacks, with why the last give failed
 where one did, though never on one its onboarding skipped, which Desktop gives only when the
 token is saved or renewed; and behind on onboarding when `collie doctor` doesn't find it onboarded, and
-the row lists the missing steps with their fixes. A part not known yet, such as a first sync
+the card lists the missing steps with their fixes. A part not known yet, such as a first sync
 not finished or doctor not having answered, is not counted, and a credential Desktop holds
 none of is no Machine's to lack: the summary says "Desktop has no GitLab token to give"
-instead. **Sync now** on a Machine behind on its version, settings, definitions or credentials does what
+instead. **Sync now**, there for a Machine behind on its version, settings, definitions or credentials, does what
 connecting would: behind on its version, it reopens the Machine's connection, which asks the
 upgrade again and then syncs and gives on the new one; otherwise it syncs its settings and
 its definitions, gives it what it lacks, and renews all three channels even at the same version.
@@ -1769,11 +2069,19 @@ and every seat in it shares it. The provider counts usage per account, so the en
 the newest of its Machines' readings. The **Usage** page lists each Subscription account
 once across the live Machines, matched the same way: its plan and account, each window of
 its newest reading as a meter with its percent and when it resets, as a clock time and
-"in 2h 10m", how fresh the numbers are, which Machine read them and where they came from
-("as of 3 minutes ago · read on vm-mk · Claude's usage endpoint"), and the Machines logged
-in to it ("Logged in on mk-laptop, vm-mk"), each with its own reading's problem beside its
-name, such as an expired login. An account read only with problems is listed with them and
-no meters. Under **Not read** are a reading no account can be matched to, such as Codex not
+"in 2h 10m", and how fresh the numbers are ("as of 3 minutes ago"). A session or weekly
+window also carries a marker for now, the share of the window that has passed (a session is
+5 hours, a week 7 days), and says "ahead of pace" when its use is more than 15 points past
+the marker, so it runs out before it resets, "nearly used up" from 85%, and "under pace"
+otherwise; a window of another kind, or with no reset, has neither. Its bar is amber from
+70% or ahead of pace, and red from 85%. One grey line names the Machines logged in to it
+("Logged in on mk-laptop, vm-mk · read on vm-mk · Claude's usage endpoint"), each with its
+own reading's problem beside its name, such as an expired login. An account read only with
+problems is listed with them and no meters. **What happens when an allowance runs out** folds
+the Flock's chain, its harness and model then each of `fallbacks`, and each live agent
+whose latest launch fell back, with what it fell back from, even on the chain's last
+fallback; it opens by itself while one is, until it is opened or closed by hand, and
+**Change in Settings** opens Settings. Under **Not read** are a reading no account can be matched to, such as Codex not
 logged in, and a Machine whose host gave no readings; one running a Collie too old to read
 usage says "can't say; upgrade this Machine". The Machines page shows no usage. Desktop
 asks every live Machine when it opens, again each minute while its window is shown, and
@@ -1805,8 +2113,8 @@ that Machine skips it too.
 
 ### Connections
 
-**Settings → Every Machine → Connections** shows GitLab, GitHub, Linear, Helle and Slack.
-Each card names its account and the Machines that can reach it. The index counts cards that need you.
+**Settings → Connections** shows GitLab, GitHub, Linear, Helle and Slack.
+Each card names its account and the Machines that can reach it. The nav counts cards that need you.
 **Details** lists each Machine's reading and fix, plus the workflows that declare the Connection.
 The **With it** and **Without it** text comes from those declarations; a **needs** row says **Does not start**.
 **Refresh** reads the Machines again after a login finishes.
@@ -1955,7 +2263,9 @@ scope's rule once:
   **Board**, **Chat** and **Notifications**. Agents is split into **Who does the work**,
   **What agents may do**, **Context and patience**, and **Advanced**, which is collapsed and
   holds `models.<harness>`, `agent_profile` and `claude_subagents`. Runs keeps **Release
-  approvals** apart, and the ten notification switches sit in a two-column grid. Chat holds
+  approvals** apart. Notifications groups its ten switches by kind, **Needs you**,
+  **Outcomes** and **Collie acted for you**, each group with a switch that turns all of it,
+  above **Post notifications to**. Chat holds
   the Flock chat's **Machine rule** (`machine_rule`) and **Flock chat speaks first**
   (`flock_chat.proactive`) beside each Machine's **Native chat speaks first**
   (`proactive`), so every Desktop routes work the same way.
@@ -1974,15 +2284,31 @@ scope's rule once:
   mid-step is told to carry on. Explicitly ended agents stay ended. `worktrees_directory`
   is each Machine's own too: where new checkouts go, `~/.collie/worktrees` unless set.
 
-  A value never configured says **Not set**. A Machine out of reach keeps its last values
+  A value never configured says **Not set**, and a `projects.root` the Machine does not
+  report says **Not reported**. A Machine out of reach keeps its last values
   and says when they were read, including after Desktop reopens. A host without this read
   says **Not known** and names its Collie version; its paired link and board keep working.
 
-A left index lists the sections by scope, each with how many of its settings are set; a
-search runs over each setting's name, key and description, beside **Only what is set**.
-The header says how the Flock's settings sync: "In sync with all 4 Machines", "In sync with
+A nav at the left shows one section at a time: Agents, Runs, Board, Chat, Notifications and
+Connections, then Each Machine's own and About under **Elsewhere**, each group with how many
+of its settings you set. The nav narrows when the page is under 1000 points wide and moves
+above the settings under 680, as with the Flock chat docked in a small window; a row's control
+then goes under its words. A section's heading says "2 set by you · 18 in all"; with **Only what
+is set** on and none set, it says nothing in it is set. A dot marks a row you set. The search
+at the top of the nav runs over every setting's name, key and description in every section,
+and says "2 settings match “quiet”", or "No setting matches" with **Clear the search**.
+The page's top says how the Flock's settings sync: "In sync with all 4 Machines", "In sync with
 3 of 4 · old-mini out of reach", or "Showing the Flock's settings as last read" while they
-cannot be read.
+cannot be read. In sync, that is one grey line. When something stops the sync, a panel under
+it says what in one sentence. A key in the Flock's settings that Collie has retired
+(`agent_sessions`, `inline_plan`, `slice_path`) makes every Machine refuse the settings, so
+the panel names it and offers **Remove <key>**, then **Undo**, which puts the same entry back.
+A key this Desktop doesn't know but Collie hasn't retired may be a newer Collie's, so the panel
+names it and says to update this Desktop, with nothing to remove. Otherwise it gives the first
+Machine's reason as that Machine sent it. **What the Machines reported** folds away each
+Machine's report and **Try the sync now**, which runs Sync now on every live Machine. The
+Machines page shows the same panel once, under its top line. While the panel is there, the
+cards leave out the settings problem and the page's main button leaves settings to the panel.
 
 Under **Agents › Who does the work**, harness, model, and effort use the Flock chat's
 pickers. Settings merges the catalogues read on your Machines. Each model and effort says
@@ -2004,22 +2330,23 @@ Flock, where Collie reads one. The first entry with usage left runs the step; an
 waits for the reset. These controls write the existing `harness`, `model`, `effort`, and
 `fallbacks` settings.
 
-Each setting has a plain name with its config key in small print, a sentence or two on what
-it changes (what 0 or unset means where that matters), a control that fits it, its default, and
-the same refusals as the CLI. A choice of six options or fewer is a row of radio buttons, so
+Each setting has a plain name, a sentence or two on what it changes (what 0 or unset means
+where that matters), a control that fits it, and the same refusals as the CLI. Its config key,
+its default and its last edit wait behind its **Details**. A choice of six options or fewer is a row of radio buttons, so
 every option shows; a boolean is a switch; a number carries its unit in its field; JSON, the
 Machine rule and the Standing direction are typed over several lines. Durations — `quiet_ms`, `idle_close_ms`,
 `handoff_timeout_ms` and `board_quiet_ms` — are shown and typed in minutes, decimals where a
 value is not a whole number of them, and still stored in milliseconds, so `config.json` and
 `collie settings` are unchanged. A choice or a switch is saved when it changes; text is saved
-on **Set**, Enter, or Ctrl+Enter over several lines, and Esc puts it back. **Reset to
-default**, shown while a setting is set, unsets it. A refusal is said on the row itself,
+on **Set**, Enter, or Ctrl+Enter over several lines, and Esc puts it back. **Reset**,
+shown only while a setting is set, unsets it. A refusal is said on the row itself,
 never in a toast, and the field is marked invalid. What a value brings about is stated
 there and never asked to be confirmed: bypassing tool permissions, compaction or the quiet
 nudge at 0, a Pi model not written provider/model, and another GitLab host, which forgets
 the token.
 
-A set row says whose edit it is: "Last edit: vm-build · 28 Oct, 09:05". After a save it says
+A set row's Details say whose edit it is: "Last edit: vm-build · 28 Oct, 09:05", and an
+unset row's say "Not set: uses the default". After a save it says
 how far the edit reached, after a fresh exchange with connected Machines: "Given to all 4 Machines", or
 "Given to 3 of 4 · old-mini gets it when it connects". While the Flock's settings cannot be
 read, an edit to them is not sent, and the row says "Not set: the Flock's settings could not
@@ -2043,7 +2370,7 @@ with Desktop closed. Desktop also takes edits when it sees a Machine or Settings
 Each key is decided by whichever edit was made last, wherever it was made
 ([ADR-0043](adr/0043-a-shared-setting-is-its-latest-edit.md)); on the first sync a key set
 on one Machine only is taken from it, and a key set differently on several takes the latest,
-with the row saying "Taken from vm-gpu over a different value at the first sync" until the
+with the row's Details saying "Taken from vm-gpu over a different value at the first sync" until the
 key is next edited. A Machine on a Collie from before a key was added refuses the Flock's
 settings until it is upgraded, and Machines says it is behind on settings. A value a Machine holds that
 its setting refuses, written into its file by hand, is not taken. What stays each Machine's own
@@ -2140,7 +2467,7 @@ card go.
 The record takes the board's place in its column, under the header bar and beside the Flock
 chat, so you can ask the chat about the Run you are reading while its diff has the column's
 whole width — the window's, with the chat collapsed or popped out. What you read is
-centred in one of three columns: Plan, Review, Facts and Merge request, like Settings and
+centred in one of three columns: Plan, Review and Merge request, like Settings and
 Machines, in a reading column of about 80 characters; Evidence and Log in a wider one, with
 room for a 120-column log line; and Diff and Terminal across the full width. The page's
 header, the record's banner and its tabs sit in the reading column on every tab, so they do
@@ -2182,41 +2509,63 @@ board.
 open page, and with no page open Escape lets the selected card go, wherever the focus is in
 the window. Escape typed in a field, such as the Log search, stays with the field.
 
-In an open record, `[` and `]` move to the previous and next tab, passing over Terminal and
-stopping at the first and last, and on **Diff** `j` and `k` move to the next and previous file:
+In an open record, `[` and `]` move to the previous and next tab, passing over Agents and
+stopping at the first and last, and on the diff `j` and `k` move to the next and previous file:
 its header scrolls to the top and the tree highlights it, as a click on its row does, without
 opening or closing it. The keys go by the character typed, so `[` and `]` typed with Alt or
 AltGr, as on Nordic layouts, work too, while Ctrl or Meta with them, or an uppercase `J` or
 `K`, does nothing. They also do nothing while focus is in a field, a Review comment box
-included; while a dialog, menu or popover is open; on Terminal, whose pane takes the keys;
+included; while a dialog, menu or popover is open; on Agents, whose pane takes the keys;
 and while focus is elsewhere in the window, such as the Flock chat.
 
 Until its details arrive, a record shows a row of placeholder tabs and a placeholder body;
 a Run whose details are not on its Machine says so, and a Machine out of reach shows its
-banner. A card's record opens on its Task's **Overview**, unless the board asked for a tab
-or a jump chose one; a record opened another way opens on **Flow** where the host supplies
-one. **Overview** gives the goal and **Done when** from the Task's current spec, or the
-instruction the Task was queued with; how the Task stands now; each open decision with the
-Workflow, Run, Machine and agent it comes from, answered in place as the question dialog
-answers it; the agents it can reach, each opening its own pane on **Terminal**; its Runs,
-newest first, each with its Workflow, state and Machine, older ones a press away; its
-**Evidence**, every artefact its Runs hold, each named with its kind, revision, Run and
-Machine and opening on that Run's **Artefacts** with it chosen; its **Changes**, each merge
-request once by its repository and number, with every Run that opened or targeted it, each
-opening on that Run's **MR**, and a bare number whose repository is not recorded left on its
-own Run; its **Reviews**, every reviewer's report and the synthesis apart, each with its
+banner. A card's record is its Task's page, which opens on **Overview** unless the board asked for a
+tab or a jump chose one, or the Task is in Planning: then **Plan & chat** leads the tabs, Overview
+second, and the page opens on it; a Run's record opened outside a Task opens on **Flow** where the host
+supplies one. The page has six tabs, in order: **Overview**; **Plan & chat**, the plan with a
+button that opens the Task's chat; **Flow**; **Review & test**, the review, the checks not yet proved and the diff, with a
+switch between them where the Run has both; **Evidence**, with **Artefacts** and **Log** folded
+under it; and **Agents**, the live pane. A tab with nothing to show is left out: a queued Task
+has only Overview and Plan & chat, an ended Task with no live agent has no Agents, and a Run with no checks, files, artefacts
+or log has no Evidence. A tab
+asked for by an older name opens where it went: Summary and a merge request's tab on Overview
+with that fold open, Diff on Review & test, Artefacts and Log on Evidence with that fold open,
+Terminal on Agents, and Facts on Overview with **Details** open. Every fold opens in place and
+stays open across tabs and the Task's Runs while the Task is open.
+
+The header gives the Task's state, its title, its next move as one button, **Steer…** while
+the Task works outside Planning, **Details**, and a menu with the card menu's actions; an
+archived Task, read only, shows none of them. Below the title, a line names its Phase, its
+Project, its Machine where it is not this computer, and "Run N of M", which opens **Flow**.
+
+**Overview** puts what needs you first: each open decision with the Workflow, Run, Machine and
+agent it comes from, answered in place as the question dialog answers it. Then **Now**: how
+the Task stands, its Flow strip, which opens **Flow**, and one line saying how many of its
+checks are proved by each check's latest attempt and naming those that are not, which opens
+**Evidence**. Then its **Changes**, each merge
+request once by its repository and number, with every Run that opened it, pushed to it or was
+pointed at it, each choosing that Run: on its Overview with that merge request's fold open where the Run records just one, and on its first tab where it records none or several. Under each, a fold holds the merge request's own panel from this Run's record. Where its host keeps the push ledger, each Run says what it did there:
+"opened" or "pushed" with the number of heads it pushed, "no change", or "pushes not recorded"
+for a Run from before the ledger, and a superseded Run is marked "superseded by Run N" beside
+it, the Task's older Runs being read in for that without asking; an older host's Runs say
+"opened" or "targeted", and a bare number whose repository is not recorded left on its own Run. Then the goal and **Done when** from the Task's current
+spec, or the instruction the Task was queued with, quietly; its **Evidence**, every artefact its Runs hold, each named with its kind, revision, Run and
+Machine and opening that Run's **Evidence** with **Artefacts** open and it chosen; and its **Reviews**, every reviewer's report and the synthesis apart, each with its
 verdict, findings, the revision it recorded (never the merge request's current head) and its
-merge request, opening that Run's **Review**. Under a report, each finding its reviewer placed
+merge request, opening that Run's **Review & test**. Under a report, each finding its reviewer placed
 on a file and line of a merge request at a recorded head opens straight in that Run's Diff
-there, as its **Review** tab does, and **Back** returns to it on the Overview; and its Activity, each entry linking the Run it
-came from. When a Run's evidence, the Task's Runs or its changes cannot be read, its
+there, as its **Review & test** tab does, and **Back** returns to it on the Overview.
+Last come its folds: **Summary**; **Activity**, each entry linking the Run it came from, with
+the composer that posts to the Task; "Task chat and N agents", whose agents each open their own
+pane on **Agents**; and "N earlier Runs", the Task's other Runs. When a Run's evidence, the
+Task's Runs or its changes cannot be read, its
 **Retry** reads that source again and nothing else. **Back** returns to the record before,
 with the tab, the artefact and the control you left it from. An answer goes to the Run and
 decision it was given on, and one another actor gave first stays on its question saying
 what was settled while the others stay answerable. Above the title, the Task's Project and
 the Task name the record: the Project opens its board, the Task returns to the Overview.
-Where the Task has several Runs, the header has a selector for them; a Run opened there, from
-the Overview or from Activity keeps the Task. **Summary** gives the
+A Run opened from the Overview or from Activity keeps the Task. The **Summary** fold gives the
 Run's status; why it needs attention, in the board's words, unless nothing needs it; its
 outcome — what kind it is, what it still has to prove, what is in its way, what to do next
 and what it delivered; and the Inputs it was given, each with whether it was given or inferred. A section
@@ -2228,7 +2577,7 @@ you leave, and one still being read then waits for Play. A jump to a finding lan
 target instead. Closing the record, or opening another Task's, forgets every place.
 Switching Runs in the same Task resets those tabs but keeps the Flow and its selection.
 
-The record's **Plan** tab renders the spec, read whole from the host where it is longer than the
+The record's **Plan & chat** tab renders the spec, read whole from the host where it is longer than the
 details carry, and lists the tickets, each expanding
 in place, read from the host when first opened. Where the spec has two headings or more, a
 contents list above it names those of levels 1 to 3, and pressing one scrolls its heading to
@@ -2280,8 +2629,16 @@ checkbox: ticking it collapses the file, unticking leaves it as it is, and the t
 tick on its row and "N of M viewed" beside the file count. A file the Run changes again — its
 added or removed lines, its status, or the base the diff is against — loses its tick, and
 stays as it was rather than opening by itself. **Evidence** shows the Run's
-verifications as a checklist, every one collapsed, those that did not do what they were
-expected to first; opening one reads its output in its terminal colours; then every web
+checks as a table, under "Checks · N of M proved": one group per check name, in the order the
+checks first ran, its newest attempt leading and the earlier ones folded under "N earlier
+attempts". Each attempt's row gives its result (pass, fail or unstable), what it was expected to
+do (pass or fail), its exit code, who ran it (an agent or Collie), when, and its Step. A check is
+**proved** when its newest attempt did what it was expected to: passed where it was expected to
+pass, or failed where it was expected to fail; an unstable attempt never proves it, and an
+earlier attempt counts for nothing. Opening a row reads that attempt's output in its terminal
+colours. **Review & test** lists only the checks that are not proved, in the same rows, or says
+"Every check is proved.", and folds every check behind **All checks**, the same table as
+Evidence; a Run with checks has Review & test even with no review or diff. Then every web
 link the Run's Outputs, handoffs, review and findings name, as a card: a Claude artifact
 by the title its link was given, the merge request with its state, its pipelines with the head pipeline's
 status, and any other pipeline with the status GitLab gives it where `glab` is signed in to
@@ -2299,17 +2656,16 @@ line matches <search>." when the search keeps none. **Full log** reads the whole
 on request. Each Step run starts with `── <title> ──`, with its item or round after
 the title where present; recovery does not write that start again. **Merge request** (**Pull request** for one on GitHub) shows what the host's
 merge watch last read — title, state, pipeline or checks, approvals and comments — with
-Open in browser. **Facts** shows the files the Run was
-given, when it was given any (an image as a thumbnail, any other file by its name, type and
-size), its **Agents** — one row per agent the Run started, in launch order, with the
-harness, model and effort it ran on — its intent, its steering cards and, folded until you open it, the card's TaskView as the host sent it. Markdown is rendered with
+Open in browser. The header's **Details** opens the Task's Details drawer, the same one the
+board's card menu opens (below), on the record's Run. There is no Facts
+tab any more: a link or a remembered tab that names `facts` opens the Task with Details open. Markdown is rendered with
 Comark: tables, Shiki-highlighted code and mermaid diagrams, with anything that could run
 and every inline style removed, because agents write it. The view's own policy lets nothing
 on a page load from the network, and nothing may move Desktop's window off its own page;
 rendered markdown is kept inside its own box. A web link in it opens in your browser, never
 in Desktop.
 
-On the **Plan** tab you can write a Review comment on what you read: select text in the spec,
+On the **Plan & chat** tab you can write a Review comment on what you read: select text in the spec,
 in an expanded ticket or in a plan file a link opened, and a comment box with **Comment**
 opens at the top of the tab. On
 the **Diff** tab, select a line or a range of lines on either side, unified or side by
@@ -2336,10 +2692,10 @@ large, collapsed, or past its file limit) says so. The Diff tab then switches be
 **Branch patch**, the Run's own diff, and the merge request at its head. Each keeps its own
 viewed ticks and drafts, and a draft on a merge request is drawn only on the head it was
 written on. While a Run has drafts, the
-Plan and Diff tabs show them in one list, where you can edit or remove each, choose who
+Plan & chat tab and Review & test's diff show them in one list, where you can edit or remove each, choose who
 gets them — **The planner** for plan comments, otherwise **The agent at work** (the agent whose step is active, else the
 builder), a role the Run has a live agent in, or one of its live agents, labelled as the
-Terminal tab labels them; a Run on a Machine whose Collie predates addressed deliveries
+Agents tab labels them; a Run on a Machine whose Collie predates addressed deliveries
 (board protocol 3, or a saved board) offers only its live agents, with the planner first
 for plan comments and otherwise its live builder —
 and **Send**. Your explicit recipient choice takes precedence. Plan comments ask for revision
@@ -2366,7 +2722,7 @@ same branch, its text the note followed by the drafts as one message, as above. 
 are cleared once the follow-up has started; if the host refuses, its words are shown in the
 form and every draft is kept. With no live agent and no follow-up offered, Send is disabled
 and the list says nobody is live on the Run to take them. Desktop never edits the plan: the
-agent does, and the Plan tab shows its rewrite. An agent sends the same kind of message with
+agent does, and the Plan & chat tab shows its rewrite. An agent sends the same kind of message with
 `collie run steer --to`.
 
 A comment box names where its words go before you send them. **Private draft** is the
@@ -2892,7 +3248,8 @@ Drag the edge between the board and the chat to make the chat wider or narrower;
 board's cards re-lay out for the width left them. With the edge focused, ← widens the chat
 and → narrows it 16 px at a time, and a double-click puts back the default, 32rem or 40%
 of a narrower window. The chat is never narrower than 320 px, and leaves the board at least
-480 px unless the window is too narrow for both; a window resized, or a Zoom changed,
+480 px unless the window is too narrow for both; the sidebar then narrows so the board keeps
+at least 176 px beside the chat; a window resized, or a Zoom changed,
 clamps it again, and widening the window gives back the width you chose. Below 768 px the
 board's header shows its Workflows, Machines and Settings buttons as icons, and the
 Workflows page puts a workflow's Result and Failure side by side only where its own pane is
@@ -2925,6 +3282,17 @@ again, on a new conversation rather than the last one, which would carry that wh
 into every turn, and with the harness `chat_harness` names then. Claude's runs on the latest Opus at
 medium effort, with the auto-compact window a Run's agents get (see
 [Compaction between pieces of work](#compaction-between-pieces-of-work)).
+
+**A Task's chat can run in core too.** `collie task chat <task>`, an agent's or chat's
+`task_chat` action asks the Task's host for it, and the host keeps at most one
+live per Task. It is a Claude Code session in a core terminal on the Task's Machine, named
+`<task>-chat`, that `hc attach <task>-chat` opens. It runs in the Task's checkout while
+one is on disk, and otherwise in the Task's own folder, `task-chats/<task>` in the
+host's state directory. It gets the Task context, Collie tools and the hook that keeps each
+message you send on the Task as a note, as `collie chat --task` does. It keeps running
+when you detach or Desktop closes, and asking for it again reattaches to the same session;
+when its harness exits it is gone, and the next ask starts a fresh one. While it is live,
+the Task's card carries its terminal, harness, model and the status core reports.
 
 **Chat chooses a workflow by its description**, which `collie_workspaces` lists beside each
 one; an ad-hoc request that is none of the others is `general`, in either chat.
@@ -3656,6 +4024,12 @@ reads `…but silent for 9m` and takes the quiet edge. Five minutes by default. 
 nudged and nothing is given up on — it is shown, so a hung run is visible before you notice
 by accident.
 
+`board.done_days` ("Days in Done", under Settings' Board) is how many whole days a Finished
+Task stays on the board after its Runs last worked, before it is archived: at least 1, and 1
+by default. It is written `"board": { "done_days": 3 }` in `config.json`, and typed in days.
+Lowering it immediately archives Seen Finished Tasks older than the new limit. Unseen Tasks
+stay until you see them. Raising it leaves archived Tasks archived.
+
 `run_model` ("Run model", under Settings' Board) is whether the host keeps every Run in
 memory and serves the board from that [Run model](../CONTEXT.md). On by default; `false`
 reads every Run from disk again on each change, as before the model, and takes effect when
@@ -4236,11 +4610,26 @@ Native chat reads and manages its own Machine's Schedules and says which Machine
 for another Machine it runs `collie --machine <machine> schedule`.
 
 In Desktop, the Machines page has a **Schedules on <machine>** section for each Machine,
-with the same facts as `collie schedule list` and the cron expression put
-in words where it is a common one ("every day at 07:00"). Each row can be paused, resumed,
-removed, or moved with **Move to…**. A Machine Desktop cannot reach says so: its Schedules
-still fire there while its host runs. One whose Collie is too old to list them asks for an
-upgrade. There is no add form: ask the Flock chat to add one.
+with the same facts as `collie schedule list` and the cron in words ("every day at 07:00",
+"every Monday and Friday at 06:30", "on day 1 of each month at 07:00") with the expression
+beside it; a cron with no such reading shows its expression alone. Each row can be paused,
+resumed, removed, or moved with **Move to…**. A Machine Desktop cannot reach says so: its
+Schedules still fire there while its host runs. One whose Collie is too old to list them asks
+for an upgrade.
+
+**New Schedule** opens filled in from the Schedule that ran last (Workflow, its Inputs and
+checks, directory, Machine, time and time zone) and says it in one line, such as "Start
+self-improve on vm every day at 07:00, in /src/collie.", with when it fires next and, in a
+quieter line, which Schedule it copied; **Create Schedule** adds it as it reads. **Change…** opens the Workflow, Machine, directory, how it repeats (Daily, Weekdays,
+Weekly or a Cron of your own) and when. There is no one-off: a Schedule is a cron. Its name is
+the Workflow's, numbered where that Machine already has one by that name. A Workflow changed
+there starts with no Inputs, so one that requires Inputs is refused by its host, which the form
+says. With no Schedule to copy it starts on this computer from the latest Task on its board,
+with that Task's Workflow and checkout, and says so; where that Workflow needs Inputs, it takes
+the first Workflow there that needs none. With no such Task it starts in this computer's
+Projects root, with the first Workflow there that needs no Inputs. Choosing another Machine takes that Machine's first such
+Workflow instead and says no next time, since its clock is not known here. A Machine with no Schedules offers **New Schedule on
+<machine>**, the same form on that Machine.
 
 **Moving** a Schedule takes three steps over the two Machines' hosts: it is added on the
 other Machine, paused, with the same start; removed from this one; then resumed there. It
@@ -4780,14 +5169,17 @@ See [Authoring](authoring.md#skills) for how a workflow refers to one, and
 Open **Artefacts** in Desktop's navigation to search across retained Runs and Machines,
 including earlier Runs absent from today's board. Filter by Run, kind, role, or unseen
 revision. Coverage shows Machines that could not be searched. Select **Open** to inspect a result on its owning Run; **Back** returns to search.
+Where a Machine keeps a Project's artefacts, the search includes them, a **Project** filter
+narrows it to one Project by name or as `machine:project`, and such a result names its owner as
+"Project <name>"; **Open** shows it on that Project's About with the artefact open.
 See [Finding material across Runs and Machines](artefacts.md#finding-material-across-runs-and-machines)
 for stale results, owner qualification, and CLI/chat routes.
 
-The record's **Artefacts** tab brings together attachments, plan files, evidence files,
+The **Artefacts** fold under the record's **Evidence** tab brings together attachments, plan files, evidence files,
 and handoffs. Select an item to inspect its retained revision, or use **Open** and **Save**.
 Images, Markdown, and text have native previews; supported videos play inside the record.
 
-The tab distinguishes unseen material from updates to previously seen material. Old
+The fold distinguishes unseen material from updates to previously seen material. Old
 creation dates remain unknown where no trustworthy record exists. Missing sources can
 still have retained content. See [Inspecting a Run's material](artefacts.md) for receipt
 semantics, codec support, refresh limits, and the implementation's evidence mapping.

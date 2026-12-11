@@ -42,6 +42,7 @@ fn resize((cols, rows): Size) -> Command {
 
 impl Pane {
     pub fn open(client: &Client, payload: TerminalPayload) -> (Pane, Frames) {
+        let pane = payload.pane.clone();
         let frames = client.stream("terminal", payload);
         let (commands, queued) = channel::<Out>();
         let core = client.clone();
@@ -52,7 +53,10 @@ impl Pane {
                     Out::Send(command) => {
                         let _ = core.request::<_, Value, ActionFailed>(
                             "terminalSend",
-                            TerminalSendPayload { command },
+                            TerminalSendPayload {
+                                pane: pane.clone(),
+                                command,
+                            },
                         );
                     }
                     Out::OpenLink(url) => {

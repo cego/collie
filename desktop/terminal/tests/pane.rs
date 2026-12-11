@@ -48,8 +48,10 @@ fn a_burst_of_resizes_sends_one_size_once_it_settles_and_leaving_sends_the_relea
         &client,
         TerminalPayload {
             installation: "inst-local".into(),
-            run_id: "run-1".into(),
+            pane: "p1".into(),
+            run_id: Some("run-1".into()),
             agent: None,
+            terminal: None,
             cols: 80,
             rows: 24,
         },
@@ -72,10 +74,10 @@ fn a_burst_of_resizes_sends_one_size_once_it_settles_and_leaving_sends_the_relea
         heard,
         vec![
             json!({"_tag": "Hello"}),
-            json!({"_tag": "Request", "id": 0, "tag": "terminal", "payload": {"installation": "inst-local", "runId": "run-1", "cols": 80, "rows": 24}, "headers": []}),
-            json!({"_tag": "Request", "id": 1, "tag": "terminalSend", "payload": {"command": {"type": "terminal.resize", "cols": 80, "rows": 24}}, "headers": []}),
-            json!({"_tag": "Request", "id": 2, "tag": "terminalSend", "payload": {"command": {"type": "terminal.resize", "cols": 100, "rows": 30}}, "headers": []}),
-            json!({"_tag": "Request", "id": 3, "tag": "terminalSend", "payload": {"command": {"type": "terminal.input", "text": "ls\r"}}, "headers": []}),
+            json!({"_tag": "Request", "id": 0, "tag": "terminal", "payload": {"installation": "inst-local", "pane": "p1", "runId": "run-1", "cols": 80, "rows": 24}, "headers": []}),
+            json!({"_tag": "Request", "id": 1, "tag": "terminalSend", "payload": {"pane": "p1", "command": {"type": "terminal.resize", "cols": 80, "rows": 24}}, "headers": []}),
+            json!({"_tag": "Request", "id": 2, "tag": "terminalSend", "payload": {"pane": "p1", "command": {"type": "terminal.resize", "cols": 100, "rows": 30}}, "headers": []}),
+            json!({"_tag": "Request", "id": 3, "tag": "terminalSend", "payload": {"pane": "p1", "command": {"type": "terminal.input", "text": "ls\r"}}, "headers": []}),
             json!({"_tag": "Interrupt", "requestId": 0}),
         ]
     );
@@ -88,8 +90,10 @@ fn an_opened_controller_is_told_its_size_at_once() {
         &client,
         TerminalPayload {
             installation: "inst-local".into(),
-            run_id: "run-1".into(),
+            pane: "p1".into(),
+            run_id: Some("run-1".into()),
             agent: Some("implement".into()),
+            terminal: None,
             cols: 80,
             rows: 24,
         },
@@ -103,7 +107,7 @@ fn an_opened_controller_is_told_its_size_at_once() {
     assert_eq!(
         heard[2..],
         [
-            json!({"_tag": "Request", "id": 1, "tag": "terminalSend", "payload": {"command": {"type": "terminal.resize", "cols": 100, "rows": 30}}, "headers": []}),
+            json!({"_tag": "Request", "id": 1, "tag": "terminalSend", "payload": {"pane": "p1", "command": {"type": "terminal.resize", "cols": 100, "rows": 30}}, "headers": []}),
             json!({"_tag": "Interrupt", "requestId": 0}),
         ]
     );
@@ -118,8 +122,10 @@ fn what_is_done_before_the_pane_opens_goes_to_it_once_it_has() {
         &client,
         TerminalPayload {
             installation: "inst-local".into(),
-            run_id: "run-1".into(),
+            pane: "p1".into(),
+            run_id: Some("run-1".into()),
             agent: None,
+            terminal: None,
             cols: 80,
             rows: 24,
         },
@@ -137,8 +143,8 @@ fn what_is_done_before_the_pane_opens_goes_to_it_once_it_has() {
     assert_eq!(
         heard[2..],
         [
-            json!({"_tag": "Request", "id": 1, "tag": "terminalSend", "payload": {"command": {"type": "terminal.resize", "cols": 100, "rows": 30}}, "headers": []}),
-            json!({"_tag": "Request", "id": 2, "tag": "terminalSend", "payload": {"command": {"type": "terminal.input", "text": "y"}}, "headers": []}),
+            json!({"_tag": "Request", "id": 1, "tag": "terminalSend", "payload": {"pane": "p1", "command": {"type": "terminal.resize", "cols": 100, "rows": 30}}, "headers": []}),
+            json!({"_tag": "Request", "id": 2, "tag": "terminalSend", "payload": {"pane": "p1", "command": {"type": "terminal.input", "text": "y"}}, "headers": []}),
             json!({"_tag": "Interrupt", "requestId": 0}),
         ]
     );

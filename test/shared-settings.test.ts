@@ -2,12 +2,14 @@ import * as Arr from "effect/Array";
 import * as Option from "effect/Option";
 import { expect, test } from "bun:test";
 import { Effect, FileSystem, Schema } from "effect";
+import * as Reactivity from "effect/reactivity/Reactivity";
 import {
   loadDefaults,
   readConfig,
   readSettingsSet,
   savedReach,
   setSetting,
+  SETTINGS_MOVED,
   takeShared,
   writeConfigValue,
 } from "../src/config";
@@ -146,7 +148,35 @@ test("how far a launch went is shared per workflow and project, and so is its re
       );
       expect(held(cleared.settings)).toEqual({ key, value: null, at: "2026-11-12T11:00:00.000Z" });
       expect(yield* savedReach(userDir, "implement", project)).toBeNull();
-    }).pipe(Effect.scoped),
+    }).pipe(Effect.scoped, Effect.provide(Reactivity.layer)),
+  ));
+
+test("a setting taken from the Flock tells the board to judge its cards again, and one not taken does not", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const userDir = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped();
+      const reactivity = yield* Reactivity.Reactivity;
+      let told = 0;
+      const unwatch = reactivity.registerUnsafe([SETTINGS_MOVED], () => {
+        told++;
+      });
+      yield* takeShared(
+        userDir,
+        [{ key: "board.done_days", value: 1, at: "2026-11-12T10:00:00.000Z" }],
+        "vm-peer",
+        "2026-11-12T12:00:00.000Z",
+      );
+      expect(told).toBe(1);
+      yield* takeShared(
+        userDir,
+        [{ key: "board.done_days", value: 3, at: "2026-11-12T09:00:00.000Z" }],
+        "vm-peer",
+        "2026-11-12T12:00:00.000Z",
+      );
+      unwatch();
+      expect(told).toBe(1);
+      expect((yield* loadDefaults(userDir)).doneDays).toBe(1);
+    }).pipe(Effect.scoped, Effect.provide(Reactivity.layer)),
   ));
 
 test("a Flock's auto-compact window is taken when it is the latest edit, and refused whole when Claude Code would not take it", () =>
@@ -176,7 +206,7 @@ test("a Flock's auto-compact window is taken when it is the latest edit, and ref
         now,
       );
       expect((yield* loadDefaults(userDir)).claudeAutoCompactWindow).toBe(500_000);
-    }).pipe(Effect.scoped),
+    }).pipe(Effect.scoped, Effect.provide(Reactivity.layer)),
   ));
 
 test("a Run's agent cannot set the Standing direction, and a human or a chat can", () =>

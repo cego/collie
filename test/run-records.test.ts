@@ -12,7 +12,13 @@ import { parentOf, RunRecords, runRecordsLayer, stepSamplesOf } from "../src/run
 import type { RunRecordsApi } from "../src/run-records";
 import { makeRunModel } from "../src/run-model";
 import type { RunModelApi } from "../src/run-model";
-import { HeldRecords, StoreWrites, dataVersion, withHeldBatch } from "../src/store-writes";
+import {
+  HeldRecords,
+  StoreWrites,
+  dataVersion,
+  journalTopic,
+  withHeldBatch,
+} from "../src/store-writes";
 import { readRunJournalWhole, runJournal } from "../src/journal";
 import { fastForward, runEffect } from "./support/effect";
 import { isVersionProbe, recordsAt, runFacts } from "./support/records";
@@ -22,6 +28,7 @@ import type { RegisteredApi } from "../src/registry";
 import { LAST_KNOWN_MIGRATION_ID, rollbackAt } from "../src/records-import";
 import { Store } from "../src/store";
 import { listLiveTasks, writeTask } from "../src/task";
+import { listProjects, writeProject } from "../src/project";
 import { CardRows } from "../src/card-rows";
 import { encodeStepLine, STEPS_FILE } from "../src/steps";
 
@@ -1240,6 +1247,57 @@ test("listLiveTasks excludes archived tasks, serves warm hits with 0 SQL, and in
     }).pipe(Effect.scoped),
   ));
 
+test("listProjects serves a second board pass from memory without re-decoding, and reads again after a write", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const model = yield* held(["run-a"]);
+      const built = yield* Layer.build(recordsAt(stateDir)).pipe(
+        Effect.provideService(StoreWrites, model.wrote),
+        Effect.provideService(HeldRecords, model.heldRecords),
+      );
+      yield* Effect.gen(function* () {
+        const description = {
+          text: Str.repeat("A long Project description. ", 1000),
+          revision: 1,
+          at: "2026-10-30T09:30:00Z",
+          by: "operator",
+        };
+        yield* writeProject({
+          id: "project-described",
+          name: "Described",
+          created_at: "2026-10-30T09:00:00Z",
+          description,
+        });
+        yield* writeProject({
+          id: "project-plain",
+          name: "Plain",
+          created_at: "2026-10-30T08:00:00Z",
+        });
+        const first = yield* issued(listProjects);
+        expect(Arr.map(first.value, (one) => one.id)).toEqual([
+          "project-described",
+          "project-plain",
+        ]);
+        expect(first.value[0]?.description?.at).toBe("2026-10-30T09:30:00Z");
+        expect(first.statements).toBe(1);
+
+        const warm = yield* issued(listProjects);
+        expect(warm.statements).toBe(0);
+        expect(warm.value).toBe(first.value);
+
+        yield* writeProject({
+          id: "project-plain",
+          name: "Plain",
+          created_at: "2026-10-30T08:00:00Z",
+          starred_at: "2026-10-30T10:00:00Z",
+        });
+        const afterWrite = yield* issued(listProjects);
+        expect(afterWrite.statements).toBe(1);
+        expect(afterWrite.value[1]?.starred_at).toBe("2026-10-30T10:00:00Z");
+      }).pipe(Effect.provideContext(built));
+    }).pipe(Effect.scoped),
+  ));
+
 test("store.run answers warm held Runs from memory with 0 SQL and reflects collie_runs mutations immediately", () =>
   runEffect(
     Effect.gen(function* () {
@@ -1345,5 +1403,58 @@ test("materialized hot journal projections stay atomically consistent with appen
       expect(rec?.recovery_count).toBe(1);
       expect(rec?.recent_json).toContain('"recoveryId":"r1"');
       expect((yield* issued(one.recoveryState!("run-proj"))).statements).toBe(0);
+    }).pipe(Effect.scoped),
+  ));
+
+test("a held Run's latest Disposition is read once, then served decoded with no SQL until it moves", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const model = yield* held(["run-a", "run-b"]);
+      const one = yield* builtBy(model);
+      yield* one.append("run-a", "steering/disposition.jsonl", [
+        '{"at":"2026-12-09T10:00:00Z","by":"mk","kind":"abandoned","ref":"none","note":null}',
+      ]);
+      yield* one.append("run-b", "steering/disposition.jsonl", [
+        '{"at":"2026-12-09T10:00:00Z","by":"mk","kind":"merged","ref":"none","note":null}',
+      ]);
+      const cold = yield* issued(one.dispositionsOf(["run-a", "run-b"]));
+      const warm = yield* issued(one.dispositionsOf(["run-a", "run-b"]));
+      expect([cold.statements, warm.statements]).toEqual([1, 0]);
+      expect(cold.value.get("run-a")?.kind).toBe("abandoned");
+      expect(warm.value.get("run-a")).toBe(cold.value.get("run-a"));
+      yield* one.append("run-b", "steering/disposition.jsonl", [
+        '{"at":"2026-12-09T10:00:00Z","by":"mk","kind":"abandoned","ref":"none","note":null}',
+      ]);
+      const moved = yield* issued(one.dispositionsOf(["run-a", "run-b"]));
+      expect(moved.statements).toBe(1);
+      expect([moved.value.get("run-a")?.kind, moved.value.get("run-b")?.kind]).toEqual([
+        "abandoned",
+        "abandoned",
+      ]);
+    }).pipe(Effect.scoped),
+  ));
+
+test("a held Run's Disposition is not kept as current when its journal moves while the read is in flight", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const model = yield* held(["run-a"]);
+      const one = yield* builtBy(model);
+      yield* one.append("run-a", "steering/disposition.jsonl", [
+        '{"at":"2026-12-09T10:00:00Z","by":"mk","kind":"abandoned","ref":"none","note":null}',
+      ]);
+      let moved = false;
+      const racing = yield* one.dispositionsOf(["run-a"]).pipe(
+        Effect.provideService(Statement.CurrentTransformer, (statement) =>
+          Effect.sync(() => {
+            if (!moved && Str.includes("collie_run_disposition_latest")(statement.compile()[0])) {
+              moved = true;
+              model.wrote(["run-a"], journalTopic("steering/disposition.jsonl"));
+            }
+            return statement;
+          }),
+        ),
+      );
+      expect([moved, racing.get("run-a")?.kind]).toEqual([true, "abandoned"]);
+      expect((yield* issued(one.dispositionsOf(["run-a"]))).statements).toBe(1);
     }).pipe(Effect.scoped),
   ));

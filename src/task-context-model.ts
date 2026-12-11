@@ -174,6 +174,10 @@ export const FinishedTaskView = Schema.Struct({
   run: Schema.NullOr(Schema.String),
   runs: Schema.Finite,
   workflow: Schema.NullOr(Schema.String),
+  // WARNING: a word, not a closed set, so a later Ending reaches an older Desktop, which reads one it does not know as finished.
+  ending: Schema.optionalKey(Schema.String),
+  mr: Schema.optionalKey(Schema.String),
+  archivedBy: Schema.optionalKey(Schema.Literals(["age", "hand"])),
 }).annotate({ identifier: "FinishedTask" });
 
 // WARNING: newest archived first; `next` is the cursor of the page after this one, null at the last.

@@ -62,10 +62,40 @@ enum Locator {
     Url,
 }
 
+/// Where a preview is drawn: on the open record, for its Run, or on About, for its Project.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Shelf {
+    Record,
+    About,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub enum Owner {
+    Run(String),
+    Project(String),
+}
+
+impl Owner {
+    pub fn id(&self) -> &str {
+        match self {
+            Owner::Run(id) | Owner::Project(id) => id,
+        }
+    }
+
+    /// The `runId` and `project` a request names it by.
+    pub fn named(&self) -> (Option<Option<String>>, Option<Option<String>>) {
+        match self {
+            Owner::Run(run) => (Some(Some(run.clone())), None),
+            Owner::Project(project) => (None, Some(Some(project.clone()))),
+        }
+    }
+}
+
 #[derive(Clone, PartialEq, Eq)]
 struct Selection {
+    shelf: Shelf,
     installation: String,
-    run: String,
+    owner: Owner,
     serial: u64,
     generation: u64,
     id: String,
@@ -74,33 +104,42 @@ struct Selection {
 
 impl Selection {
     fn current(&self, app: &App) -> bool {
-        app.record_tab() == "artefacts"
-            && app.record.open.as_ref().is_some_and(|r| {
-                r.serial == self.serial
-                    && r.installation == self.installation
-                    && r.run == self.run
-                    && r.artefacts.generation == self.generation
-                    && r.artefacts.selected.as_ref() == Some(&(self.id.clone(), self.revision))
-            })
+        let shown = match self.shelf {
+            Shelf::Record => app.artefacts_shown(),
+            Shelf::About => app.nav.page == crate::shell::Page::About,
+        };
+        shown
+            && app
+                .artefacts_on(self.shelf)
+                .is_some_and(|(at, collection)| {
+                    at == (&self.installation, self.owner.clone(), self.serial)
+                        && collection.generation == self.generation
+                        && collection.selected.as_ref() == Some(&(self.id.clone(), self.revision))
+                })
     }
 }
 
-fn selection(record: &Record) -> Option<Selection> {
-    let (id, revision) = record.artefacts.selected.clone()?;
+fn selection(app: &App, shelf: Shelf) -> Option<Selection> {
+    let ((installation, owner, serial), collection) = app.artefacts_on(shelf)?;
+    let (id, revision) = collection.selected.clone()?;
     Some(Selection {
-        installation: record.installation.clone(),
-        run: record.run.clone(),
-        serial: record.serial,
-        generation: record.artefacts.generation,
+        shelf,
+        installation: installation.clone(),
+        owner,
+        serial,
+        generation: collection.generation,
         id,
         revision,
     })
 }
 
 pub fn selected(record: &Record) -> Option<&Artefact> {
-    let (id, revision) = record.artefacts.selected.as_ref()?;
-    record
-        .artefacts
+    chosen(&record.artefacts)
+}
+
+pub fn chosen(collection: &Collection) -> Option<&Artefact> {
+    let (id, revision) = collection.selected.as_ref()?;
+    collection
         .items
         .as_ref()?
         .iter()
@@ -146,7 +185,42 @@ fn prepare(item: &Artefact, bytes: &[u8]) -> Result<Preview, String> {
     Ok(Preview::Unsupported)
 }
 
+type Place<'a> = (&'a String, Owner, u64);
+
 impl App {
+    /// The artefacts `shelf` shows, and whose they are: an installation, an owner and the
+    /// opening they were read for.
+    fn artefacts_on(&self, shelf: Shelf) -> Option<(Place<'_>, &Collection)> {
+        match shelf {
+            Shelf::Record => {
+                let r = self.record.open.as_ref()?;
+                Some((
+                    (&r.installation, Owner::Run(r.run.clone()), r.serial),
+                    &r.artefacts,
+                ))
+            }
+            Shelf::About => {
+                let about = &self.pages.about;
+                let project = about.project.as_ref()?;
+                Some((
+                    (
+                        &project.installation,
+                        Owner::Project(project.id.clone()),
+                        about.opening(),
+                    ),
+                    &about.artefacts,
+                ))
+            }
+        }
+    }
+
+    fn artefacts_mut(&mut self, shelf: Shelf) -> Option<&mut Collection> {
+        match shelf {
+            Shelf::Record => self.record.open.as_mut().map(|r| &mut r.artefacts),
+            Shelf::About => Some(&mut self.pages.about.artefacts),
+        }
+    }
+
     pub fn read_artefacts(&mut self, refresh: bool) {
         let Some(core) = self.core.clone() else {
             return;
@@ -177,7 +251,8 @@ impl App {
             "artefacts",
             ArtefactsPayload {
                 installation: record.installation.clone(),
-                run_id: record.run.clone(),
+                run_id: Some(Some(record.run.clone())),
+                project: None,
                 refresh: Some(Some(refresh)),
             },
             move |app: &mut App, answer: Result<ArtefactCollection, _>| {
@@ -219,7 +294,7 @@ impl App {
                             if let Some((id, _)) = next {
                                 app.select_artefact(&id);
                             }
-                        } else if app.record_tab() == "artefacts"
+                        } else if app.artefacts_shown()
                             && app
                                 .record
                                 .open
@@ -315,7 +390,8 @@ impl App {
         };
         let payload = |path, url| ArtefactRegisterPayload {
             installation: installation.clone(),
-            run_id: run_id.clone(),
+            run_id: Some(Some(run_id.clone())),
+            project: None,
             request: request.clone(),
             path,
             url,
@@ -339,7 +415,8 @@ impl App {
                 "artefactImport",
                 ArtefactImportPayload {
                     installation,
-                    run_id,
+                    run_id: Some(Some(run_id)),
+                    project: None,
                     path: at,
                     request,
                 },
@@ -349,20 +426,28 @@ impl App {
     }
 
     pub fn hide_artefact(&mut self) {
-        if let Some(record) = &mut self.record.open {
-            record.artefacts.generation += 1;
-            record.artefacts.preview = None;
-            record.artefacts.bytes = None;
-            record.artefacts.attempted.store(false, Ordering::Release);
+        self.hide_on(Shelf::Record);
+    }
+
+    pub fn hide_on(&mut self, shelf: Shelf) {
+        if let Some(collection) = self.artefacts_mut(shelf) {
+            collection.generation += 1;
+            collection.preview = None;
+            collection.bytes = None;
+            collection.attempted.store(false, Ordering::Release);
         }
     }
 
     pub fn select_artefact(&mut self, id: &str) {
-        let Some(record) = &self.record.open else {
+        self.select_on(Shelf::Record, id);
+    }
+
+    /// Shows `id`'s latest revision on `shelf`, reading a retained copy; a link has none.
+    pub fn select_on(&mut self, shelf: Shelf, id: &str) {
+        let Some((_, collection)) = self.artefacts_on(shelf) else {
             return;
         };
-        let Some(item) = record
-            .artefacts
+        let Some(item) = collection
             .items
             .as_ref()
             .and_then(|items| items.iter().find(|one| one.id == id))
@@ -370,34 +455,36 @@ impl App {
         else {
             return;
         };
-        if record.artefacts.selected.as_ref() == Some(&(id.into(), item.revision))
-            && record.artefacts.preview.is_some()
+        if collection.selected.as_ref() == Some(&(id.into(), item.revision))
+            && collection.preview.is_some()
         {
             return;
         }
-        self.hide_artefact();
-        let Some(record) = &mut self.record.open else {
+        self.hide_on(shelf);
+        let Some(collection) = self.artefacts_mut(shelf) else {
             return;
         };
-        record.artefacts.selected = Some((id.into(), item.revision));
+        collection.selected = Some((id.into(), item.revision));
         if item.digest.is_empty() {
-            record.artefacts.preview = Some(Preview::Link);
+            collection.preview = Some(Preview::Link);
             return;
         }
-        record.artefacts.preview = Some(Preview::Loading);
-        let key = selection(record).unwrap();
+        collection.preview = Some(Preview::Loading);
+        let key = selection(self, shelf).unwrap();
         self.read_artefact_part(key, item, Vec::new());
     }
 
     pub fn retry_artefact(&mut self) {
+        self.retry_on(Shelf::Record);
+    }
+
+    pub fn retry_on(&mut self, shelf: Shelf) {
         let id = self
-            .record
-            .open
-            .as_ref()
-            .and_then(|record| record.artefacts.selected.as_ref().map(|(id, _)| id.clone()));
-        self.hide_artefact();
+            .artefacts_on(shelf)
+            .and_then(|(_, c)| c.selected.as_ref().map(|(id, _)| id.clone()));
+        self.hide_on(shelf);
         if let Some(id) = id {
-            self.select_artefact(&id);
+            self.select_on(shelf, &id);
         }
     }
 
@@ -405,7 +492,8 @@ impl App {
         let Some(core) = self.core.clone() else {
             return;
         };
-        core.request("artefactRead", ArtefactReadPayload { installation: key.installation.clone(), run_id: key.run.clone(), id: key.id.clone(), revision: key.revision, offset: bytes.len() as i64 }, move |app: &mut App, answer: Result<RunFile, _>| {
+        let (run_id, project) = key.owner.named();
+        core.request("artefactRead", ArtefactReadPayload { installation: key.installation.clone(), run_id, project, id: key.id.clone(), revision: key.revision, offset: bytes.len() as i64 }, move |app: &mut App, answer: Result<RunFile, _>| {
             if !key.current(app) { return; }
             let part = answer.map_err(|e| e.to_string()).and_then(|part| {
                 if part.size != item.size || part.size < 0 || part.size as usize > LIMIT || part.encoding != collie_desktop_protocol::generated::Encoding::Base64 {
@@ -429,7 +517,7 @@ impl App {
                 let verified = bytes.len() == item.size as usize && format!("{:x}", Sha256::digest(&bytes)) == item.digest;
                 let mut content = if verified { prepare(&item, &bytes) } else { Err("The retained file's size or digest does not match this revision. Refresh and try again.".into()) };
                 if content.is_ok() && item.media_type.starts_with("video/") {
-                    let path = super::evidence::aside(&key.installation, &key.run, &format!("{}-r{}-{}", item.id, item.revision, item.title.rsplit('/').next().unwrap_or("file")));
+                    let path = super::evidence::aside(&key.installation, key.owner.id(), &format!("{}-r{}-{}", item.id, item.revision, item.title.rsplit('/').next().unwrap_or("file")));
                     let written = path.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|_| std::fs::write(&path, &bytes));
                     content = written.map_err(|e| format!("The retained video could not be staged: {e}")).map(|_| {
                         let posted = Arc::new(AtomicBool::new(false));
@@ -450,7 +538,7 @@ impl App {
                             if timing.completed_at.is_none() || once.swap(true, Ordering::AcqRel) { return; }
                             let selected = selected.clone();
                             shown.post(move |app: &mut App| {
-                                if selected.current(app) && app.record.open.as_ref().is_some_and(|r| matches!(&r.artefacts.preview, Some(Preview::Video(player)) if player.state().error.is_none())) && !app.record.open.as_ref().unwrap().artefacts.attempted.swap(true, Ordering::AcqRel) { app.mark_artefact(true); }
+                                if selected.current(app) && app.artefacts_on(selected.shelf).is_some_and(|(_, c)| matches!(&c.preview, Some(Preview::Video(player)) if player.state().error.is_none()) && !c.attempted.swap(true, Ordering::AcqRel)) { app.mark_on(selected.shelf, true); }
                             });
                         }));
                         Preview::Video(player)
@@ -458,9 +546,9 @@ impl App {
                 }
                 core.post(move |app: &mut App| {
                     if !key.current(app) { return; }
-                    let record = app.record.open.as_mut().unwrap();
-                    record.artefacts.bytes = verified.then(|| Arc::new(bytes));
-                    record.artefacts.preview = Some(content.unwrap_or_else(Preview::Failed));
+                    let collection = app.artefacts_mut(key.shelf).unwrap();
+                    collection.bytes = verified.then(|| Arc::new(bytes));
+                    collection.preview = Some(content.unwrap_or_else(Preview::Failed));
                 });
             });
         });
@@ -468,23 +556,28 @@ impl App {
 
     fn artefact_failed(&mut self, key: &Selection, why: String) {
         if key.current(self) {
-            self.record.open.as_mut().unwrap().artefacts.preview = Some(Preview::Failed(why));
+            self.artefacts_mut(key.shelf).unwrap().preview = Some(Preview::Failed(why));
         }
     }
 
     pub fn mark_artefact(&self, seen: bool) {
-        let Some(record) = &self.record.open else {
+        self.mark_on(Shelf::Record, seen);
+    }
+
+    pub fn mark_on(&self, shelf: Shelf, seen: bool) {
+        let Some(key) = selection(self, shelf) else {
             return;
         };
-        let Some(key) = selection(record) else { return };
         let Some(core) = self.core.clone() else {
             return;
         };
+        let (run_id, project) = key.owner.named();
         core.request(
             "artefactSeen",
             ArtefactSeenPayload {
                 installation: key.installation.clone(),
-                run_id: key.run.clone(),
+                run_id,
+                project,
                 id: key.id.clone(),
                 revision: seen.then_some(key.revision),
                 request: act::new_request(),
@@ -493,15 +586,16 @@ impl App {
                 if !key.current(app) {
                     return;
                 }
-                match answer {
-                    Ok(_) => {
+                match (answer, key.shelf) {
+                    (Ok(_), Shelf::Record) => {
                         if let Some(record) = &mut app.record.open {
                             record.artefacts.items = None;
                         }
                         app.read_artefacts(false);
                     }
-                    Err(why) => {
-                        app.record.open.as_mut().unwrap().artefacts.failed = Some(why.to_string())
+                    (Ok(_), Shelf::About) => app.read_project_artefacts(),
+                    (Err(why), shelf) => {
+                        app.artefacts_mut(shelf).unwrap().failed = Some(why.to_string())
                     }
                 }
             },
@@ -509,16 +603,22 @@ impl App {
     }
 
     pub fn open_artefact(&mut self) {
-        let Some(record) = &self.record.open else {
+        self.open_on(Shelf::Record);
+    }
+
+    pub fn open_on(&mut self, shelf: Shelf) {
+        let Some(((installation, owner, _), collection)) = self.artefacts_on(shelf) else {
             return;
         };
-        let Some(item) = selected(record) else { return };
-        let Some(bytes) = record.artefacts.bytes.clone() else {
+        let Some(item) = chosen(collection) else {
+            return;
+        };
+        let Some(bytes) = collection.bytes.clone() else {
             return;
         };
         let path = super::evidence::aside(
-            &record.installation,
-            &record.run,
+            installation,
+            owner.id(),
             &format!(
                 "{}-r{}-{}",
                 item.id,
@@ -527,7 +627,7 @@ impl App {
             ),
         );
         let report = super::evidence::is_report(&item.title);
-        let key = selection(record).unwrap();
+        let key = selection(self, shelf).unwrap();
         let Some(core) = self.core.clone() else {
             return;
         };
@@ -552,7 +652,7 @@ impl App {
                 match written {
                     Ok(()) => app.open_link_in_record(format!("file://{}", path.display())),
                     Err(why) => {
-                        app.record.open.as_mut().unwrap().artefacts.failed =
+                        app.artefacts_mut(key.shelf).unwrap().failed =
                             Some(format!("Open failed: {why}"))
                     }
                 }
@@ -561,14 +661,20 @@ impl App {
     }
 
     pub fn save_artefact(&mut self, tx: &mut Tx) {
-        let Some(record) = &self.record.open else {
+        self.save_on(Shelf::Record, tx);
+    }
+
+    pub fn save_on(&mut self, shelf: Shelf, tx: &mut Tx) {
+        let Some((_, collection)) = self.artefacts_on(shelf) else {
             return;
         };
-        let Some(item) = selected(record) else { return };
-        let Some(bytes) = record.artefacts.bytes.clone() else {
+        let Some(item) = chosen(collection) else {
             return;
         };
-        let key = selection(record).unwrap();
+        let Some(bytes) = collection.bytes.clone() else {
+            return;
+        };
+        let key = selection(self, shelf).unwrap();
         tx.save_file(
             rune::FileDialogOptions {
                 title: "Save retained revision".into(),
@@ -588,14 +694,14 @@ impl App {
                                 if key.current(app)
                                     && let Err(why) = result
                                 {
-                                    app.record.open.as_mut().unwrap().artefacts.failed =
+                                    app.artefacts_mut(key.shelf).unwrap().failed =
                                         Some(format!("Save failed: {why}"));
                                 }
                             });
                         });
                     }
                     Err(why) => {
-                        app.record.open.as_mut().unwrap().artefacts.failed =
+                        app.artefacts_mut(key.shelf).unwrap().failed =
                             Some(format!("Save failed: {why}"))
                     }
                     Ok(None) => {}
@@ -604,13 +710,17 @@ impl App {
         );
     }
 
+    fn player_on(&self, shelf: Shelf) -> Option<&crate::video::Player> {
+        match self.artefacts_on(shelf)?.1.preview.as_ref()? {
+            Preview::Video(player) => Some(player),
+            _ => None,
+        }
+    }
     pub fn play_artefact(&mut self) {
-        if let Some(Preview::Video(player)) = self
-            .record
-            .open
-            .as_ref()
-            .and_then(|r| r.artefacts.preview.as_ref())
-        {
+        self.play_on(Shelf::Record);
+    }
+    pub fn play_on(&mut self, shelf: Shelf) {
+        if let Some(player) = self.player_on(shelf) {
             if player.state().playing {
                 player.pause();
             } else {
@@ -619,22 +729,18 @@ impl App {
         }
     }
     pub fn seek_artefact(&mut self, seconds: f64) {
-        if let Some(Preview::Video(player)) = self
-            .record
-            .open
-            .as_ref()
-            .and_then(|r| r.artefacts.preview.as_ref())
-        {
+        self.seek_on(Shelf::Record, seconds);
+    }
+    pub fn seek_on(&mut self, shelf: Shelf, seconds: f64) {
+        if let Some(player) = self.player_on(shelf) {
             player.seek(seconds);
         }
     }
     pub fn mute_artefact(&mut self) {
-        if let Some(Preview::Video(player)) = self
-            .record
-            .open
-            .as_ref()
-            .and_then(|r| r.artefacts.preview.as_ref())
-        {
+        self.mute_on(Shelf::Record);
+    }
+    pub fn mute_on(&mut self, shelf: Shelf) {
+        if let Some(player) = self.player_on(shelf) {
             player.mute(!player.state().muted);
         }
     }
@@ -642,48 +748,53 @@ impl App {
 
 pub fn frame_drawn(runtime: &rune::Runtime<App>) {
     let app = &runtime.state;
-    let Some(record) = &app.record.open else {
-        return;
-    };
-    if app.record_tab() != "artefacts" {
-        return;
-    }
-    let Some(([x, y, w, h], opacity)) = runtime.presented("artefact-preview") else {
-        return;
-    };
-    if opacity <= 0.0
-        || w <= 0.0
-        || h <= 0.0
-        || x >= runtime.viewport.0
-        || y >= runtime.viewport.1
-        || x + w <= 0.0
-        || y + h <= 0.0
-    {
-        return;
-    }
-    let loaded = match &record.artefacts.preview {
-        Some(Preview::Image(_) | Preview::Text { .. }) => true,
-        Some(Preview::Video(player)) => {
-            player.surface().counts().1 > 0 && player.state().error.is_none()
+    for (shelf, key) in [
+        (Shelf::Record, "artefact-preview"),
+        (Shelf::About, "about-artefact-preview"),
+    ] {
+        let Some((_, collection)) = app.artefacts_on(shelf) else {
+            continue;
+        };
+        if shelf == Shelf::Record && !app.artefacts_shown() {
+            continue;
         }
-        _ => false,
-    };
-    if !loaded {
-        return;
-    }
-    // An export's preview is not an inspection of the hosted page it stands beside.
-    if selected(record).is_none_or(|item| {
-        item.url.is_some()
-            || item.provider.is_some()
-            || item
-                .seen
-                .as_ref()
-                .is_some_and(|seen| seen.revision == item.revision)
-    }) {
-        return;
-    }
-    if !record.artefacts.attempted.swap(true, Ordering::AcqRel) {
-        app.mark_artefact(true);
+        let Some(([x, y, w, h], opacity)) = runtime.presented(key) else {
+            continue;
+        };
+        if opacity <= 0.0
+            || w <= 0.0
+            || h <= 0.0
+            || x >= runtime.viewport.0
+            || y >= runtime.viewport.1
+            || x + w <= 0.0
+            || y + h <= 0.0
+        {
+            continue;
+        }
+        let loaded = match &collection.preview {
+            Some(Preview::Image(_) | Preview::Text { .. }) => true,
+            Some(Preview::Video(player)) => {
+                player.surface().counts().1 > 0 && player.state().error.is_none()
+            }
+            _ => false,
+        };
+        if !loaded {
+            continue;
+        }
+        // An export's preview is not an inspection of the hosted page it stands beside.
+        if chosen(collection).is_none_or(|item| {
+            item.url.is_some()
+                || item.provider.is_some()
+                || item
+                    .seen
+                    .as_ref()
+                    .is_some_and(|seen| seen.revision == item.revision)
+        }) {
+            continue;
+        }
+        if !collection.attempted.swap(true, Ordering::AcqRel) {
+            app.mark_on(shelf, true);
+        }
     }
 }
 
@@ -937,17 +1048,27 @@ pub fn view(record: &Record, k: &Kit) -> El {
                 .build(k)
                 .key("artefact-unseen"),
         );
-    let preview = match &state.preview {
+    let preview = preview(Shelf::Record, state, item, record.width, k);
+    body.child(header).child(actions).child(preview)
+}
+
+/// `item`'s preview on `shelf`, drawn `width` wide.
+pub fn preview(shelf: Shelf, state: &Collection, item: &Artefact, width: f32, k: &Kit) -> El {
+    let key = |name: &str| match shelf {
+        Shelf::Record => format!("artefact-{name}"),
+        Shelf::About => format!("about-artefact-{name}"),
+    };
+    match &state.preview {
         Some(Preview::Image(image)) => rune::el().pixels_fit(image.pixels(), SurfaceFit::Fit).w_full().h(320.0).role("img").label(item.title.clone()),
-        Some(Preview::Text { text, markdown: md, truncated }) => col().w_full().child(if text.is_empty() { quiet("This file is empty.", k) } else if *md { markdown(text, k) } else { mono(text, "artefact-text", k) }).children(truncated.then(|| quiet("Preview truncated at 256 KiB. Open or Save provides the complete retained file.", k))),
+        Some(Preview::Text { text, markdown: md, truncated }) => col().w_full().child(if text.is_empty() { quiet("This file is empty.", k) } else if *md { markdown(text, k) } else { mono(text, &key("text"), k) }).children(truncated.then(|| quiet("Preview truncated at 256 KiB. Open or Save provides the complete retained file.", k))),
         Some(Preview::Unsupported) => quiet("Inline preview is unavailable for this type. Use Open or Save.", k),
         Some(Preview::Failed(why)) => col().w_full().gap(8.0)
             .child(quiet(format!("Preview failed: {why}"), k).role("alert"))
-            .child(Button::new("Retry report").on_press(App::retry_artefact).build(k).key("report-read-retry")),
+            .child(Button::new("Retry report").on_press(move |app: &mut App| app.retry_on(shelf)).build(k).key(match shelf { Shelf::Record => "report-read-retry".to_string(), Shelf::About => key("retry") })),
         Some(Preview::Video(player)) => {
             let state = player.state();
             let (w, h) = state.size.unwrap_or((16, 9));
-            let width = (record.width - 64.0).clamp(100.0, 920.0);
+            let width = (width - 64.0).clamp(100.0, 920.0);
             let duration = state.duration.unwrap_or(0.0);
             let seek_back = (state.time - 5.0).max(0.0);
             let seek_forward = (state.time + 5.0).min(duration);
@@ -956,14 +1077,13 @@ pub fn view(record: &Record, k: &Kit) -> El {
                 .children(state.loading.then(|| quiet("Loading video decoder…", k).role("status")))
                 .children(state.error.as_ref().map(|why| quiet(why, k).role("alert")))
                 .child(row().gap(8.0)
-                    .child(Button::new(if state.playing { "Pause" } else { "Play" }).on_press(App::play_artefact).build(k).key("artefact-play"))
-                    .child(Button::new("Seek back 5 seconds").on_press(move |app: &mut App| app.seek_artefact(seek_back)).build(k).key("artefact-seek-back"))
-                    .child(Button::new("Seek forward 5 seconds").on_press(move |app: &mut App| app.seek_artefact(seek_forward)).build(k).key("artefact-seek-forward"))
-                    .child(text(format!("{:.1} / {duration:.1} seconds", state.time)).key("artefact-time").role("status").label("Elapsed and duration"))
-                    .child(Button::new(if state.muted { "Unmute" } else { "Mute" }).on_press(App::mute_artefact).build(k).key("artefact-mute")))
+                    .child(Button::new(if state.playing { "Pause" } else { "Play" }).on_press(move |app: &mut App| app.play_on(shelf)).build(k).key(key("play")))
+                    .child(Button::new("Seek back 5 seconds").on_press(move |app: &mut App| app.seek_on(shelf, seek_back)).build(k).key(key("seek-back")))
+                    .child(Button::new("Seek forward 5 seconds").on_press(move |app: &mut App| app.seek_on(shelf, seek_forward)).build(k).key(key("seek-forward")))
+                    .child(text(format!("{:.1} / {duration:.1} seconds", state.time)).key(key("time")).role("status").label("Elapsed and duration"))
+                    .child(Button::new(if state.muted { "Unmute" } else { "Mute" }).on_press(move |app: &mut App| app.mute_on(shelf)).build(k).key(key("mute"))))
         },
         Some(Preview::Link) => quiet("No copy is retained for this link; Open in browser shows it.", k),
         _ => quiet("Loading selected revision…", k).role("status"),
-    }.key("artefact-preview");
-    body.child(header).child(actions).child(preview)
+    }.key(key("preview"))
 }

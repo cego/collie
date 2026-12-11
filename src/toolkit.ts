@@ -22,7 +22,7 @@ import {
   mrNounOf,
   sentenceAt,
 } from "./board-model";
-import type { TaskView } from "./board-model";
+import type { ProjectSuggestion, TaskView } from "./board-model";
 import { isString } from "./schema";
 import type { JsonObject } from "./schema";
 import { stringifyJson } from "./json";
@@ -143,11 +143,19 @@ export const ProposeInput = Schema.Struct({
   ),
 });
 
+const ProjectOwnerField = Schema.optionalKey(
+  Schema.String.annotate({
+    description:
+      "In place of run: the Project the artefact belongs to, as <project id> or <machine>:<project id>",
+  }),
+);
+
 const SettleSchema = Schema.Union([
   Schema.Struct({
     ...RegisterArtefact.fields,
     kind: Schema.Literal("artefact_register"),
-    run: Schema.String,
+    run: Schema.optionalKey(Schema.String),
+    project: ProjectOwnerField,
     artefactKind: RegisterArtefact.fields.kind,
   }),
   Schema.Struct({
@@ -157,7 +165,7 @@ const SettleSchema = Schema.Union([
     text: Schema.optionalKey(
       Schema.String.annotate({
         description:
-          "Guidance only: the operator's own wording, accepted instead of the proposed one",
+          "Guidance or a Project description only: the operator's own wording, accepted instead of the proposed one",
       }),
     ),
   }),
@@ -171,11 +179,17 @@ const SettleSchema = Schema.Union([
   Schema.Struct({ kind: Schema.Literal("seen"), run: Schema.String }),
   Schema.Struct({
     kind: Schema.Literal("artefact_seen"),
-    run: Schema.String,
+    run: Schema.optionalKey(Schema.String),
+    project: ProjectOwnerField,
     id: Schema.String,
     revision: Schema.Int,
   }),
-  Schema.Struct({ kind: Schema.Literal("artefact_unseen"), run: Schema.String, id: Schema.String }),
+  Schema.Struct({
+    kind: Schema.Literal("artefact_unseen"),
+    run: Schema.optionalKey(Schema.String),
+    project: ProjectOwnerField,
+    id: Schema.String,
+  }),
 ]);
 export type Settle = Schema.Schema.Type<typeof SettleSchema>;
 export const SETTLE_KINDS = [
@@ -280,6 +294,7 @@ const collieTool = <const Name extends string, P extends Schema.Constraint>(
 
 export const searchesArtefacts = (input: {
   readonly run?: string;
+  readonly project?: string;
   readonly query?: string;
   readonly kind?: string;
   readonly role?: string;
@@ -287,7 +302,7 @@ export const searchesArtefacts = (input: {
   readonly cursor?: string;
   readonly limit?: number;
 }) =>
-  input.run === undefined ||
+  (input.run === undefined && input.project === undefined) ||
   Arr.some(
     [input.query, input.kind, input.role, input.unseen, input.cursor, input.limit],
     (given) => given !== undefined,
@@ -301,6 +316,7 @@ export const CollieTools = Toolkit.make(
       "List a Run's attachments, plan, evidence and handoffs without marking them seen. Without run, or with query, kind, role, unseen, cursor or limit, search retained material across Runs and Machines instead: by words in a title, description, URL or source path (not file contents); run then filters to one Run, as <installation>:<run> or <machine>:<run> where the bare id is on two Machines; a page names each Machine not searched, and next is the cursor for more. Give id to inspect metadata; give id and revision to read that revision: a text one by line (start, count, or search for matching lines with one line either side), anything else, or with offset, an immutable part as base64. Give run and ref to read one of the Run's references (log, review, diff:<path>, evidence:<name>, plan:<file>, verification:<id>) the same way. A read by line states total, from and to, complete, and next: the start that reads on. refresh reconciles source files. Use collie_do artefact_seen with the inspected revision or artefact_unseen to change the receipt. To hand over a file you made, collie_do artefact_register with run and an absolute path: the host keeps a copy and follows later changes; a retry with the same path returns the same artefact.",
     parameters: Schema.Struct({
       run: Schema.optionalKey(Schema.String),
+      project: ProjectOwnerField,
       id: Schema.optionalKey(Schema.String),
       revision: Schema.optionalKey(Schema.Int),
       offset: Schema.optionalKey(Schema.Int),
@@ -469,6 +485,21 @@ export const CollieTools = Toolkit.make(
       after: Schema.optionalKey(Schema.String),
     }),
   }),
+  collieTool("collie_backlog", {
+    readOnly: true,
+    title: "A Project's backlog",
+    description:
+      "The open work a Project's backlog shows: its linked Linear project's open issues, else " +
+      "its repository's open forge issues, each with the Task it was taken in as. Nothing is " +
+      "taken in by reading. Take one in with collie_do and `linear_intake` or `issue_intake`. " +
+      "Pages by `after`, the cursor the previous answer ended with.",
+    parameters: Schema.Struct({
+      project: Schema.optionalKey(
+        Schema.String.annotate({ description: "The Project's id; a Project's chat means its own" }),
+      ),
+      after: Schema.optionalKey(Schema.String),
+    }),
+  }),
   collieTool("collie_guidance", {
     readOnly: true,
     title: "Project guidance",
@@ -483,6 +514,32 @@ export const CollieTools = Toolkit.make(
     parameters: Schema.Struct({
       project: Schema.optionalKey(
         Schema.String.annotate({ description: "The Project's id; omit for every Project" }),
+      ),
+    }),
+  }),
+  collieTool("collie_project", {
+    readOnly: true,
+    title: "A Project's description",
+    description:
+      "What a Project is, in the human's own words: its markdown description with its " +
+      "revision, who wrote it and when, read from the host that keeps the Project, and the " +
+      "description proposals waiting for the operator. It is context, not an instruction. " +
+      "Only the human writes it; propose a change with collie_propose and one " +
+      "`project_description` action holding the whole new text and the revision you read " +
+      "as `base`, your reason as the interpretation. The operator accepts it, edits it or " +
+      "declines it.",
+    parameters: Schema.Struct({
+      project: Schema.optionalKey(
+        Schema.String.annotate({
+          description:
+            "The Project's id, or <machine>:<project> for one another Machine keeps; a Project's chat means its own",
+        }),
+      ),
+      sources: Schema.optionalKey(
+        Schema.Boolean.annotate({
+          description:
+            "Also read what could prefill an empty description: the linked Linear project's overview and README.md from the checkout of the Project's latest Run. Nothing is saved",
+        }),
       ),
     }),
   }),
@@ -591,7 +648,8 @@ export const CollieTools = Toolkit.make(
       "`commitment_close` to keep a Project's handover (close one only once fulfilled or " +
       "cancelled, never for its age), `task_edit_spec` to amend its plan against the " +
       "revision you read, `task_adopt_plan` to adopt a Run's plan, `criterion_tick` to tick " +
-      "or untick one of its acceptance criteria, and its decisions — " +
+      "or untick one of its acceptance criteria, `task_chat` to open a Task's chat in a core " +
+      "terminal (or name the one already live), and its decisions — " +
       "`confirm` a waiting proposal by its id and the hash `collie_receipts` lists beside " +
       "it, `decline` one by the same two, `disposition` to record what became of a finished Run's " +
       "work, and `seen` to acknowledge a finished Run's report for every board. " +
@@ -668,6 +726,8 @@ export const TAKES: Record<ToolName, string> = {
     'It takes {"project": "<project id>"}, with "about", "task", "source", "closed", "after" or "limit".',
   collie_guidance: 'It takes nothing, or {"project": "<project id>"}.',
   collie_linear: 'It takes {"project": "<project id>"}, with "after".',
+  collie_backlog: 'It takes {"project": "<project id>"}, with "after".',
+  collie_project: 'It takes {"project": "<project id>"} or {"project": "<machine>:<project id>"}.',
   collie_report: 'It takes nothing, or {"since": "<ISO date>"}.',
   collie_news: "It takes nothing.",
   collie_definitions: 'It takes {"workflow": "<name>"} or {"persona": "<name>"}.',
@@ -715,6 +775,30 @@ export function cardLine(view: TaskView, now: number) {
   );
   return `- run ${view.run}: ${view.name}${project}, ${view.state}${where}${agents}. ${shippingLabel(view)}${sentenceAt(view, now)}${view.drift === null ? "" : ` ${view.drift}`}${offers.length === 0 ? "" : ` Offers: ${Arr.join(offers, "; ")}.`}`;
 }
+
+export const suggestionLines = (
+  suggestions: ReadonlyArray<{
+    readonly machine?: string;
+    readonly suggestion: ProjectSuggestion;
+  }>,
+) =>
+  suggestions.length === 0
+    ? ""
+    : Arr.join(
+        [
+          `## Suggested Projects · ${suggestions.length}`,
+          "collie_do project_create {suggestion: <key>} makes one and moves its Tasks in; project_suggestion_dismiss {key} stops suggesting it.",
+          ...Arr.map(suggestions, ({ machine, suggestion }) => {
+            const on = machine === undefined ? "" : ` on ${machine}`;
+            const repository =
+              suggestion.repository === undefined ? "" : `, repository ${suggestion.repository}`;
+            const linear =
+              suggestion.linear === undefined ? "" : `, Linear project "${suggestion.linear.name}"`;
+            return `- ${suggestion.key}${on}: "${suggestion.name}"${repository}${linear}, Tasks ${Arr.join(suggestion.tasks, ", ")}`;
+          }),
+        ],
+        "\n",
+      );
 
 export function herdLines(views: ReadonlyArray<TaskView>, now: number, after = 0) {
   if (views.length === 0) {

@@ -1,8 +1,22 @@
 import * as Arr from "effect/Array";
-import { Effect, Option } from "effect";
-import { Command, Flag } from "effect/cli";
-import { hostProjects } from "../lifecycle";
+import * as Str from "effect/String";
+import { Effect, FileSystem, Option, Path } from "effect";
+import { Argument, Command, Flag } from "effect/cli";
+import {
+  hostProjectAbout,
+  hostProjectBacklog,
+  hostProjectRepositories,
+  hostProjectSuggestions,
+  hostProjects,
+} from "../lifecycle";
+import { backlogText } from "../backlog";
+import { describedText } from "../project-model";
 import { actAsked } from "../lifecycle";
+import { mutation } from "../envelope";
+import type { Call, CollieError, Result as CommandResult } from "../envelope";
+import type { PluginEnv } from "../env";
+import { projectFromRemote } from "../mr";
+import type { PlatformServices } from "../platform";
 import { isArchived, isStarred } from "../project";
 import type { ProjectRecord } from "../project";
 import { err } from "../operations";
@@ -32,26 +46,93 @@ const list = Command.make("list", {}, () =>
   Command.withDescription("Every Project this Machine owns, and whether it is starred or archived"),
 );
 const nameFlag = Flag.String("name").pipe(Flag.withDescription("What the sidebar calls it"));
+const REPOSITORY_FORMS =
+  "A remote URL (HTTPS or SSH), host/path, or a checkout whose origin names it";
+const mutatingRepository = (
+  operation: "project_create" | "project_set_repository",
+  args: Call["args"] & { readonly repository: string | null },
+  requestId: Option.Option<string>,
+  apply: (
+    env: PluginEnv,
+    id: string,
+    repository: string | null,
+  ) => Effect.Effect<CommandResult, CollieError, PlatformServices>,
+) =>
+  answering(
+    (env) =>
+      Effect.gen(function* () {
+        const path = yield* Path.Path;
+        const { repository } = args;
+        const relative =
+          repository !== null &&
+          !path.isAbsolute(repository) &&
+          !Str.startsWith("~/")(repository) &&
+          !/^(?:https?|ssh):\/\//i.test(Str.trim(repository)) &&
+          (/^\.{1,2}\//.test(repository) || projectFromRemote(repository) === null);
+        return yield* mutation(
+          env,
+          { operation, run: null, destination: relative ? "cwd" : undefined, args },
+          requestId,
+          (id) => apply(env, id, relative ? `${env.cwd}/${repository}` : repository),
+        );
+      }),
+    "literal-cwd",
+  );
 const create = Command.make(
   "create",
-  { name: nameFlag, requestId: requestIdFlag },
-  ({ name, requestId }) =>
-    mutating({ operation: "project_create", run: null, args: { name } }, requestId, (env, id) =>
-      Effect.gen(function* () {
-        const [done] = yield* actAsked(env, {
-          door: yield* cliDoor(env),
-          actions: [{ kind: "project_create" as const, name }],
-          request: id,
-        });
-        if (done === undefined || done.state !== "applied" || done.project === undefined) {
-          return err("operation_failed", done?.note || "The host did not create a Project.");
-        }
-        return {
-          ok: true as const,
-          data: { project: done.project },
-          human: `Created ${done.note}`,
-        };
-      }),
+  {
+    name: nameFlag.pipe(Flag.optional),
+    suggestion: Flag.String("suggestion").pipe(
+      Flag.withDescription(
+        "A suggestion's key, from project suggestions: the Project takes its name, repository and Linear project, and its Tasks move in",
+      ),
+      Flag.optional,
+    ),
+    repository: Flag.String("repository").pipe(
+      Flag.withDescription(`The Project's repository. ${REPOSITORY_FORMS}`),
+      Flag.optional,
+    ),
+    linear: Flag.String("linear").pipe(
+      Flag.withDescription("The Linear project to link: its URL, slug id or id"),
+      Flag.optional,
+    ),
+    requestId: requestIdFlag,
+  },
+  ({ name, suggestion, repository, linear, requestId }) =>
+    mutatingRepository(
+      "project_create",
+      {
+        name: Option.getOrNull(name),
+        suggestion: Option.getOrNull(suggestion),
+        repository: Option.getOrNull(repository),
+        linear: Option.getOrNull(linear),
+      },
+      requestId,
+      (env, id, repository) =>
+        Effect.gen(function* () {
+          if (Option.isNone(name) && Option.isNone(suggestion)) {
+            return err("invalid_input", "Give --name, or --suggestion with a suggestion's key.");
+          }
+          const named = repository === null ? {} : { repository };
+          const linked = Option.isSome(linear) ? { linear: linear.value } : {};
+          const titled = Option.isSome(name) ? { name: name.value } : {};
+          const suggested = Option.isSome(suggestion) ? { suggestion: suggestion.value } : {};
+          const [done] = yield* actAsked(env, {
+            door: yield* cliDoor(env),
+            actions: [
+              { kind: "project_create" as const, ...titled, ...suggested, ...named, ...linked },
+            ],
+            request: id,
+          });
+          if (done === undefined || done.state !== "applied" || done.project === undefined) {
+            return err("operation_failed", done?.note || "The host did not create a Project.");
+          }
+          return {
+            ok: true as const,
+            data: { project: done.project },
+            human: `Created ${done.note}`,
+          };
+        }),
     ),
 ).pipe(Command.withDescription("Create a Project this Machine owns"));
 const change = (
@@ -162,6 +243,182 @@ const linkLinear = Command.make(
         }),
     ),
 ).pipe(Command.withDescription("Link a Project to a Linear project, its planning backlog"));
+const repository = Command.make(
+  "repository",
+  {
+    project: Flag.String("project").pipe(Flag.withDescription("The Project's id")),
+    repository: Argument.String("repository").pipe(
+      Argument.withDescription(REPOSITORY_FORMS),
+      Argument.optional,
+    ),
+    clear: Flag.Boolean("clear").pipe(
+      Flag.withDescription("Name no repository"),
+      Flag.withDefault(false),
+    ),
+    requestId: requestIdFlag,
+  },
+  (asked) =>
+    mutatingRepository(
+      "project_set_repository",
+      {
+        project: asked.project,
+        repository: Option.getOrNull(asked.repository),
+        clear: asked.clear,
+      },
+      asked.requestId,
+      (env, id, repository) =>
+        Effect.gen(function* () {
+          if (asked.clear === Option.isSome(asked.repository)) {
+            return err("invalid_input", "Give a repository, or --clear, and not both.");
+          }
+          const [done] = yield* actAsked(env, {
+            door: yield* cliDoor(env),
+            actions: [
+              { kind: "project_set_repository" as const, project: asked.project, repository },
+            ],
+            request: id,
+          });
+          if (done === undefined || done.state !== "applied") {
+            return err("operation_failed", done?.note || "The host did not change it.");
+          }
+          return { ok: true as const, data: { project: asked.project }, human: done.note };
+        }),
+    ),
+).pipe(Command.withDescription("Name a Project's repository, or clear it"));
+const repositories = Command.make("repositories", {}, () =>
+  answering((env) =>
+    Effect.map(hostProjectRepositories(env), (listed) => ({
+      ok: true as const,
+      data: { repositories: listed },
+      human:
+        Arr.join(
+          Arr.map(
+            listed,
+            (one) =>
+              `${one.repository}\t${one.forge}\t${one.path}${one.project === undefined ? "" : `\t${one.project.id} ${one.project.name}`}`,
+          ),
+          "\n",
+        ) || "No checkouts with a GitHub or GitLab origin under the Projects root.",
+    })),
+  ),
+).pipe(
+  Command.withDescription(
+    "The checkouts under this Machine's Projects root, each with its repository and the Project naming it",
+  ),
+);
+const suggestions = Command.make("suggestions", {}, () =>
+  answering((env) =>
+    Effect.map(hostProjectSuggestions(env), (listed) => ({
+      ok: true as const,
+      data: { suggestions: listed },
+      human:
+        Arr.join(
+          Arr.map(
+            listed,
+            (one) =>
+              `${one.key}\t${one.name}\t${one.tasks.length} Task${one.tasks.length === 1 ? "" : "s"}`,
+          ),
+          "\n",
+        ) || "No Projects are suggested.",
+    })),
+  ),
+).pipe(
+  Command.withDescription(
+    "The Projects this Machine suggests from its unsorted Tasks, each with its key and Tasks",
+  ),
+);
+const dismissSuggestion = Command.make(
+  "dismiss-suggestion",
+  {
+    key: Argument.String("key").pipe(Argument.withDescription("The suggestion's key")),
+    requestId: requestIdFlag,
+  },
+  ({ key, requestId }) =>
+    mutating(
+      { operation: "project_suggestion_dismiss", run: null, args: { key } },
+      requestId,
+      (env, id) =>
+        Effect.gen(function* () {
+          const [done] = yield* actAsked(env, {
+            door: yield* cliDoor(env),
+            actions: [{ kind: "project_suggestion_dismiss" as const, key }],
+            request: id,
+          });
+          if (done === undefined || done.state !== "applied") {
+            return err("operation_failed", done?.note || "The host did not dismiss it.");
+          }
+          return { ok: true as const, data: { key }, human: done.note };
+        }),
+    ),
+).pipe(Command.withDescription("Stop suggesting a Project"));
+const describe = Command.make(
+  "describe",
+  {
+    project: Flag.String("project").pipe(Flag.withDescription("The Project's id")),
+    text: optional("text", "The whole markdown description; empty clears it"),
+    file: optional("file", "A file holding the whole markdown description"),
+    base: Flag.Int("base").pipe(
+      Flag.withDescription("The revision this replaces; refused if the description has moved"),
+      Flag.optional,
+    ),
+    requestId: requestIdFlag,
+  },
+  (asked) =>
+    mutating(
+      { operation: "project_describe", run: null, args: { project: asked.project } },
+      asked.requestId,
+      (env, id) =>
+        Effect.gen(function* () {
+          const given = Option.isSome(asked.file)
+            ? Option.some(
+                yield* (yield* FileSystem.FileSystem)
+                  .readFileString(asked.file.value)
+                  .pipe(Effect.option),
+              ).pipe(Option.flatten)
+            : asked.text;
+          if (Option.isSome(asked.file) === Option.isSome(asked.text)) {
+            return err("invalid_input", "Give the description as --text or --file, one of them.");
+          }
+          if (Option.isNone(given)) {
+            return err("invalid_input", `Cannot read ${Option.getOrElse(asked.file, () => "")}.`);
+          }
+          const action = {
+            kind: "project_describe" as const,
+            project: asked.project,
+            text: given.value,
+          };
+          const [done] = yield* actAsked(env, {
+            door: yield* cliDoor(env),
+            actions: [Option.isSome(asked.base) ? { ...action, base: asked.base.value } : action],
+            request: id,
+          });
+          if (done === undefined || done.state !== "applied") {
+            return err("operation_failed", done?.note || "The host did not write it.");
+          }
+          return { ok: true as const, data: { project: asked.project }, human: done.note };
+        }),
+    ),
+).pipe(
+  Command.withDescription(
+    "Write a Project's description, the human's own context every Run in it reads",
+  ),
+);
+const show = Command.make(
+  "show",
+  { project: Flag.String("project").pipe(Flag.withDescription("The Project's id")) },
+  (asked) =>
+    answering((env) =>
+      Effect.map(hostProjectAbout(env, asked.project), (about) => ({
+        ok: true as const,
+        data: about,
+        human: describedText(about),
+      })),
+    ),
+).pipe(
+  Command.withDescription(
+    "A Project's description, and the proposals to change it that wait for you",
+  ),
+);
 const linear = Command.make(
   "linear",
   {
@@ -179,6 +436,24 @@ const linear = Command.make(
       ),
     ),
 ).pipe(Command.withDescription("The open issues of the Linear project a Project is linked to"));
+const backlog = Command.make(
+  "backlog",
+  {
+    project: Flag.String("project").pipe(Flag.withDescription("The Project's id")),
+    after: optional("after", "The cursor the previous page ended with"),
+  },
+  (asked) =>
+    answering((env) =>
+      Effect.map(
+        hostProjectBacklog(env, asked.project, Option.getOrUndefined(asked.after)),
+        (read) => ({ ok: true as const, data: read, human: backlogText(asked.project, read) }),
+      ),
+    ),
+).pipe(
+  Command.withDescription(
+    "A Project's backlog: its Linear project's open issues, else its repository's, with the Task each was taken in as",
+  ),
+);
 export const project = Command.make("project").pipe(
   Command.withDescription("The Projects this Machine owns"),
   Command.withSubcommands([
@@ -188,10 +463,17 @@ export const project = Command.make("project").pipe(
     change("unstar", "project_unstar", "unstar", "Unstar"),
     change("archive", "project_archive", "archive", "Archive"),
     change("restore", "project_restore", "restore", "Restore"),
+    repository,
+    repositories,
+    suggestions,
+    dismissSuggestion,
     linkLinear,
     change("unlink-linear", "project_unlink_linear", "unlink", "Unlink the Linear project from"),
     linear,
+    backlog,
     handover,
     guidance,
+    describe,
+    show,
   ]),
 );

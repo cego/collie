@@ -255,6 +255,25 @@ pub fn sections(
         .collect()
 }
 
+/// The notification kinds Settings turns on and off together, by group: its id, title and kinds.
+pub const NOTIFICATION_GROUPS: [(&str, &str, &[&str]); 3] = [
+    (
+        "needs-you",
+        "Needs you",
+        &["needs-you", "proposal-pending", "drift-unresolved"],
+    ),
+    (
+        "outcomes",
+        "Outcomes",
+        &["run-done", "run-failed", "mr-opened", "slice-ready"],
+    ),
+    (
+        "acted",
+        "Collie acted for you",
+        &["run-healed", "correction-sent", "intent-changed"],
+    ),
+];
+
 /// A Machine as an edit's reach is told: its name, whether it is live, and how its latest
 /// settings sync ended (`None` before any, `Some(None)` synced, `Some(Some(why))` failed).
 #[derive(Clone, Debug, PartialEq)]

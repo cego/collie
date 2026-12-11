@@ -2009,7 +2009,7 @@ pub fn view(app: &App, k: &Kit) -> El {
     let ships = tab
         .source
         .as_ref()
-        .filter(|_| tab.built && !tab.base.is_empty())
+        .filter(|_| tab.built && !tab.base.is_empty() && app.record_archived().is_none())
         .into_iter()
         .flat_map(|change| {
             record.ships.iter().map(move |offer| {

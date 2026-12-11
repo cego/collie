@@ -4,9 +4,9 @@ import * as Str from "effect/String";
 import { Effect, FileSystem, Path } from "effect";
 import type { Mutable } from "effect/Types";
 import type { ActionSchema } from "../actions";
-import { Command, Flag } from "effect/cli";
+import { Argument, Command, Flag } from "effect/cli";
 import { listRuns } from "../runs";
-import { actAsked, hostTasks } from "../lifecycle";
+import { actAsked, asks, hostTasks } from "../lifecycle";
 import type { PluginEnv } from "../env";
 import { hostInstallation } from "../project";
 import type { Filing } from "../task";
@@ -193,6 +193,61 @@ const intake = Command.make(
 ).pipe(
   Command.withDescription(
     "Open the Task a Linear issue was taken in as, or queue one for it with no Run",
+  ),
+);
+
+const intakeIssue = Command.make(
+  "intake-issue",
+  {
+    issue: Flag.String("issue").pipe(
+      Flag.withDescription(
+        "The forge issue's URL, host/path#n, or #n against the Project's repository",
+      ),
+    ),
+    project: Flag.String("project").pipe(
+      Flag.withDescription("The Project on this Machine a new Task is filed in"),
+      Flag.optional,
+    ),
+    distinct: Flag.Boolean("distinct").pipe(
+      Flag.withDescription("Take it in as a separate Task even when it already has one"),
+      Flag.withDefault(false),
+    ),
+    requestId: requestIdFlag,
+  },
+  ({ issue, project, distinct, requestId }) =>
+    mutating(
+      {
+        operation: "issue_intake",
+        run: null,
+        args: { issue, project: Option.getOrElse(project, () => ""), distinct },
+      },
+      requestId,
+      (env, id) =>
+        Effect.gen(function* () {
+          const action: Mutable<Extract<typeof ActionSchema.Encoded, { kind: "issue_intake" }>> = {
+            kind: "issue_intake",
+            issue,
+          };
+          if (Option.isSome(project)) {
+            action.project = project.value;
+          }
+          if (distinct) {
+            action.distinct = true;
+          }
+          const [done] = yield* actAsked(env, {
+            door: yield* cliDoor(env),
+            actions: [action],
+            request: id,
+          });
+          if (done === undefined || done.state !== "applied" || done.receipt === undefined) {
+            return err("operation_failed", done?.note || "The host took nothing in.");
+          }
+          return { ok: true as const, data: done.receipt, human: done.note };
+        }),
+    ),
+).pipe(
+  Command.withDescription(
+    "Open the Task a GitHub or GitLab issue was taken in as, or queue one for it with no Run",
   ),
 );
 
@@ -387,6 +442,65 @@ const follow = (kind: "task_follow" | "task_unfollow", said: string) =>
         }),
       ),
   ).pipe(Command.withDescription(`Stop or start keeping a Task in view (${said})`));
+const shelve = (kind: "task_archive" | "task_restore", said: string, title: string) =>
+  Command.make(
+    said,
+    {
+      task: Argument.String("task").pipe(
+        Argument.withDescription("The Task's id, as `task list` prints it"),
+      ),
+      requestId: requestIdFlag,
+    },
+    ({ task, requestId }) =>
+      mutating({ operation: kind, run: null, args: { task } }, requestId, (env, id) =>
+        Effect.gen(function* () {
+          const [done] = yield* actAsked(env, {
+            door: yield* cliDoor(env),
+            actions: [{ kind, task }],
+            request: id,
+          });
+          if (done === undefined || done.state !== "applied") {
+            return err("operation_failed", done?.note || `The host did not ${said} it.`);
+          }
+          return { ok: true as const, data: { task }, human: done.note };
+        }),
+      ),
+  ).pipe(Command.withDescription(title));
+const chat = Command.make(
+  "chat",
+  {
+    task: Argument.String("task").pipe(
+      Argument.withDescription("The Task's id, as `task list` prints it"),
+    ),
+    requestId: requestIdFlag,
+  },
+  ({ task, requestId }) =>
+    mutating({ operation: "task_chat", run: null, args: { task } }, requestId, (env, id) =>
+      Effect.gen(function* () {
+        const answered = yield* asks(
+          env,
+          (client) => client.act({ actions: [{ kind: "task_chat", task }], request: id }),
+          yield* cliDoor(env),
+        );
+        if (!answered.ok) {
+          return answered;
+        }
+        const [done] = answered.value;
+        if (done?.chat === undefined) {
+          return err("operation_failed", done?.note || "The host did not open the Task's chat.");
+        }
+        return {
+          ok: true as const,
+          data: { task, ...done.chat },
+          human: `${done.chat.terminal} (${done.chat.harness} · ${done.chat.model}); attach with ${done.chat.attach}`,
+        };
+      }),
+    ),
+).pipe(
+  Command.withDescription(
+    "Open the Task's chat in a core terminal on its host, or find the one already live",
+  ),
+);
 const post = Command.make(
   "post",
   {
@@ -481,11 +595,15 @@ export const task = Command.make("task").pipe(
     list,
     create,
     intake,
+    intakeIssue,
     publish,
     progress,
     file,
     follow("task_follow", "follow"),
     follow("task_unfollow", "unfollow"),
+    shelve("task_archive", "archive", "Take a Finished Task off the board now (archive)"),
+    shelve("task_restore", "restore", "Bring an archived Task back to the board (restore)"),
+    chat,
     post,
     amend,
     changes,

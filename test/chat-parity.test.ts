@@ -5,6 +5,7 @@ import * as BunSocketServer from "@effect/platform-bun/BunSocketServer";
 import * as RpcGroup from "effect/rpc/RpcGroup";
 import * as RpcSerialization from "effect/rpc/RpcSerialization";
 import * as RpcServer from "effect/rpc/RpcServer";
+import * as Reactivity from "effect/reactivity/Reactivity";
 import {
   ConfigProvider,
   Effect,
@@ -312,10 +313,14 @@ const INVENTORY: ReadonlyArray<readonly [string, Route]> = [
   ["task create", { route: "write", tool: "collie_do" }],
   ["task file", { route: "write", tool: "collie_do" }],
   ["task intake", { route: "write", tool: "collie_do" }],
+  ["task intake-issue", { route: "write", tool: "collie_do" }],
   ["task publish", { route: "write", tool: "collie_do" }],
   ["task progress", { route: "write", tool: "collie_do" }],
   ["task follow", { route: "write", tool: "collie_do" }],
   ["task unfollow", { route: "write", tool: "collie_do" }],
+  ["task archive", { route: "write", tool: "collie_do" }],
+  ["task restore", { route: "write", tool: "collie_do" }],
+  ["task chat", { route: "write", tool: "collie_do" }],
   ["task post", { route: "write", tool: "collie_do" }],
   ["task amend", { route: "write", tool: "collie_do" }],
   ["act", { route: "write", tool: "collie_do" }],
@@ -328,9 +333,16 @@ const INVENTORY: ReadonlyArray<readonly [string, Route]> = [
   ["project restore", { route: "write", tool: "collie_do" }],
   ["project link-linear", { route: "write", tool: "collie_do" }],
   ["project unlink-linear", { route: "write", tool: "collie_do" }],
+  ["project repository", { route: "write", tool: "collie_do" }],
+  ["project repositories", { route: "shell" }],
+  ["project suggestions", { route: "read", tool: "collie_herd" }],
+  ["project dismiss-suggestion", { route: "write", tool: "collie_do" }],
   ["project linear", { route: "read", tool: "collie_linear", input: { project: "p-1" } }],
+  ["project backlog", { route: "read", tool: "collie_backlog", input: { project: "p-1" } }],
   ["project handover", { route: "read", tool: "collie_handover", input: { project: "p-1" } }],
   ["project guidance", { route: "read", tool: "collie_guidance", input: {} }],
+  ["project describe", { route: "write", tool: "collie_do" }],
+  ["project show", { route: "read", tool: "collie_project", input: { project: "p-1" } }],
   ["settings list", { route: "shell" }],
   ["settings set", { route: "shell" }],
   ["run output", { route: "read", tool: "collie_run", input: { run: RUN } }],
@@ -1002,7 +1014,7 @@ test("a Machine's Native chat and Desktop's Flock chat are given the same Standi
         [{ key: "standing_direction", ...flock.settings["standing_direction"]! }],
         "desktop-1",
         "2026-10-02T09:31:00.000Z",
-      );
+      ).pipe(Effect.provide(Reactivity.layer));
 
       const native = yield* chatContextFor(env);
       expect(native).toContain("Stage only; production waits for my go.");

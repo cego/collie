@@ -19,13 +19,40 @@ use support::clock::FrameAt;
 const FLOCK: &str = include_str!("../../fixtures/flock.ndjson");
 
 #[test]
+fn a_run_whose_catalogue_is_all_it_has_keeps_evidence_without_opening_the_fold() {
+    let harness = Harness::<App>::new();
+    let mut runtime = opened(&harness);
+    runtime.update(|app, _| app.open_card("inst-build:b2"));
+    let no_log = json!({"tail": {"_tag": "None", "reason": "no log"}});
+    harness.fake.push("runDetail", Ok(detail(no_log)));
+    settle(&mut runtime, &harness, 100.0);
+    assert!(!keys(&runtime).contains(&"tab-evidence".to_string()));
+    assert_eq!(
+        harness.fake.asked_of("artefacts").len(),
+        1,
+        "the catalogue is read"
+    );
+    harness.fake.answer(
+        "artefacts",
+        Ok(json!({"items": [artefact("a1", "note.txt", "text/plain", b"one", 1)]})),
+    );
+    settle(&mut runtime, &harness, 200.0);
+    assert!(keys(&runtime).contains(&"tab-evidence".to_string()));
+}
+
+#[test]
 fn artefacts_are_a_native_record_tab_with_a_named_refresh_control() {
     let harness = Harness::<App>::new();
     let mut runtime = opened(&harness);
     runtime.update(|app, _| app.open_card("inst-build:b2"));
-    harness.fake.push("runDetail", Ok(detail(json!({}))));
+    harness.fake.push(
+        "runDetail",
+        Ok(detail(
+            json!({"tail": {"_tag": "Text", "text": "built\n", "truncated": false}}),
+        )),
+    );
     settle(&mut runtime, &harness, 100.0);
-    assert!(keys(&runtime).contains(&"tab-artefacts".to_string()));
+    assert!(keys(&runtime).contains(&"tab-evidence".to_string()));
     runtime.update(|app, _| app.show_tab("artefacts"));
     harness.fake.answer("artefacts", Ok(json!({"items": []})));
     settle(&mut runtime, &harness, 200.0);
@@ -139,7 +166,7 @@ fn returning_to_the_artefacts_tab_reloads_paused_and_drops_the_hidden_preview_ca
         vec![artefact("a1", "note.txt", "text/plain", b"note", 1)],
     );
     runtime.update(|app, _| app.select_artefact("a1"));
-    runtime.update(|app, _| app.show_tab("evidence"));
+    runtime.update(|app, _| app.show_tab("overview"));
     harness.fake.answer(
         "artefactRead",
         Ok(json!({"ref":"artefact:a1:1","encoding":"base64","size":4,"content":"bm90ZQ=="})),
@@ -492,7 +519,12 @@ fn an_older_host_keeps_legacy_record_tabs_and_explains_the_catalogue_upgrade() {
             Some("artefacts"),
         )
     });
-    harness.fake.push("runDetail", Ok(detail(json!({}))));
+    harness.fake.push(
+        "runDetail",
+        Ok(detail(
+            json!({"tail": {"_tag": "Text", "text": "built\n", "truncated": false}}),
+        )),
+    );
     settle(&mut runtime, &harness, 100.0);
     harness.fake.answer(
         "artefacts",
@@ -509,7 +541,7 @@ fn an_older_host_keeps_legacy_record_tabs_and_explains_the_catalogue_upgrade() {
     );
     runtime.update(|app, _| app.show_tab("summary"));
     runtime.frame_at(300.0);
-    assert!(keys(&runtime).contains(&"tab-summary".into()));
+    assert!(keys(&runtime).contains(&"tab-overview".into()));
     assert!(keys(&runtime).contains(&"tab-evidence".into()));
     assert!(harness.fake.asked_of("artefactSeen").is_empty());
 }
@@ -916,7 +948,7 @@ fn with_diff() -> Value {
 }
 
 #[test]
-fn facts_list_each_offer_with_its_owner_and_refusal_even_while_details_are_loading() {
+fn details_list_each_offer_with_its_owner_and_refusal_even_while_the_run_is_loading() {
     for run in ["r1", "r-app", "r-api"] {
         let harness = Harness::<App>::new();
         let mut runtime = opened(&harness);
@@ -942,7 +974,7 @@ fn facts_list_each_offer_with_its_owner_and_refusal_even_while_details_are_loadi
             app.open_record("inst-build".into(), run.into(), "Build box".into(), None);
         });
         runtime.frame_at(100.0);
-        tap(&mut runtime, "tab-facts", 200.0);
+        tap(&mut runtime, "record-details", 200.0);
         for reading in [true, false] {
             if !reading {
                 harness
@@ -995,7 +1027,7 @@ fn a_card_opens_its_tasks_overview_first_never_its_terminal_streaming_until_back
         .collect();
     assert_eq!(
         tabs,
-        ["tab-overview", "tab-log", "tab-terminal", "tab-facts"]
+        ["tab-overview", "tab-plan", "tab-evidence", "tab-agents"]
     );
 
     harness.fake.push("runDetail", Ok(with_diff()));
@@ -1006,16 +1038,8 @@ fn a_card_opens_its_tasks_overview_first_never_its_terminal_streaming_until_back
         .collect();
     assert_eq!(
         tabs,
-        [
-            "tab-overview",
-            "tab-summary",
-            "tab-diff",
-            "tab-evidence",
-            "tab-artefacts",
-            "tab-log",
-            "tab-terminal",
-            "tab-facts"
-        ]
+        ["tab-overview", "tab-plan", "tab-review", "tab-agents"],
+        "a Run with no checks, files, artefacts or log has no Evidence"
     );
     let states = named(&runtime, "tab-overview")["states"].clone();
     assert!(
@@ -1066,7 +1090,8 @@ fn a_record_shows_flow_first_and_the_summary_of_what_it_says() {
         !shown.iter().any(|k| k == "terminal-grid"),
         "no terminal is opened unasked"
     );
-    tap(&mut runtime, "tab-summary", 200.0);
+    tap(&mut runtime, "tab-overview", 200.0);
+    tap(&mut runtime, "fold-summary", 250.0);
     let inputs = named(&runtime, "summary-inputs");
     assert_eq!(inputs["name"], "Inputs");
     tap(&mut runtime, "tab-flow", 300.0);
@@ -1971,6 +1996,7 @@ fn a_parked_runs_record_names_its_park_and_keeps_its_recovery_after_it_clears() 
         }))),
     );
     settle(&mut runtime, &harness, 200.0);
+    tap(&mut runtime, "park-recorded", 250.0);
     assert_eq!(
         named(&runtime, "record-park")["name"],
         "Parked: login-missing · needs you"
@@ -1997,6 +2023,130 @@ fn a_parked_runs_record_names_its_park_and_keeps_its_recovery_after_it_clears() 
     assert_eq!(lines(&runtime), ["rechecked cleared", "resumed resumed"]);
 }
 
+fn parked_record(harness: &Harness<App>) -> Runtime<App> {
+    let mut runtime = opened(harness);
+    runtime.update(|app, _| app.open_card("inst-build:b2"));
+    runtime.frame_at(100.0);
+    harness.fake.push(
+        "runDetail",
+        Ok(detail(json!({
+            "park": {"cause": "ci-job-absent", "kind": "rechecks",
+                "history": ["2026-12-09T10:00:00Z: rechecked failed — no CI job yet"],
+                "healing": "run-heal-1"},
+            "recovery": ["2026-12-09T10:00:00Z: rechecked failed — no CI job yet"],
+        }))),
+    );
+    settle(&mut runtime, harness, 200.0);
+    runtime
+}
+
+#[test]
+fn what_collie_recorded_stays_open_on_the_tasks_next_run() {
+    let harness = Harness::<App>::new();
+    let mut runtime = parked_record(&harness);
+    tap(&mut runtime, "park-recorded", 300.0);
+    runtime.update(|app, _| app.open_in_task("r-next".into(), "overview"));
+    harness.fake.push(
+        "runDetail",
+        Ok(detail(
+            json!({"park": {"cause": "ci-job-absent", "kind": "rechecks"}}),
+        )),
+    );
+    settle(&mut runtime, &harness, 400.0);
+    assert_eq!(runtime.state.record.open.as_ref().unwrap().run, "r-next");
+    assert_eq!(
+        named(&runtime, "record-park")["name"],
+        "Parked: ci-job-absent · Collie rechecks"
+    );
+}
+
+fn said_in(runtime: &Runtime<App>, key: &str) -> Vec<String> {
+    within(&named(runtime, key))
+        .into_iter()
+        .filter_map(|n| n["name"].as_str().map(String::from))
+        .collect()
+}
+
+#[test]
+fn a_parked_tasks_record_says_what_collie_already_tried_and_leads_with_the_step_left() {
+    let harness = Harness::<App>::new();
+    let mut runtime = parked_record(&harness);
+    assert!(
+        said_in(&runtime, "park")
+            .iter()
+            .any(|s| s == "Parked: CI job absent"),
+        "{:?}",
+        said_in(&runtime, "park")
+    );
+    let tried = said_in(&runtime, "park-tried");
+    assert!(tried.iter().any(|s| s == "Already tried"), "{tried:?}");
+    assert!(
+        tried.iter().any(|s| s == "A Heal is under way: run-heal-1"),
+        "{tried:?}"
+    );
+    assert!(
+        tried
+            .iter()
+            .any(|s| s == "2026-12-09T10:00:00Z: rechecked failed — no CI job yet"),
+        "{tried:?}"
+    );
+    let step = named(&runtime, "park-step");
+    assert_eq!(step["role"], "button");
+    assert_eq!(step["name"], "Resume");
+    let buttons: Vec<String> = within(&runtime.accessibility_json())
+        .into_iter()
+        .filter(|n| n["role"] == "button")
+        .filter_map(|n| n["name"].as_str().map(String::from))
+        .collect();
+    assert!(!buttons.iter().any(|b| b.contains("Heal")), "{buttons:?}");
+    tap(&mut runtime, "park-step", 300.0);
+    let sent: Vec<Value> = harness
+        .fake
+        .asked_of("act")
+        .into_iter()
+        .map(|a| a["action"]["_tag"].clone())
+        .collect();
+    assert_eq!(sent, [json!("Resume")]);
+}
+
+#[test]
+fn a_parked_run_that_does_not_lead_its_task_offers_no_step_its_task_would_send_elsewhere() {
+    let harness = Harness::<App>::new();
+    let mut runtime = opened(&harness);
+    let snapshot: Value = serde_json::from_str(FLOCK.lines().nth(3).unwrap()).unwrap();
+    let mut task = snapshot["message"]["tasks"][1].clone();
+    assert_eq!(task["id"], "b2");
+    task["runs"] = json!(["r1", "r9"]);
+    let upsert = json!({"machine": snapshot["machine"],
+        "message": {"_tag": "Upsert", "seq": 3, "task": task}});
+    runtime.update(move |app, _| app.apply(serde_json::from_value(upsert.clone()).unwrap()));
+    runtime.update(|app, _| {
+        app.open_record("inst-build".into(), "r9".into(), "Build box".into(), None)
+    });
+    runtime.frame_at(100.0);
+    harness.fake.push(
+        "runDetail",
+        Ok(detail(json!({
+            "park": {"cause": "ci-job-absent", "kind": "rechecks"}, "recovery": [],
+        }))),
+    );
+    settle(&mut runtime, &harness, 200.0);
+    assert!(keys(&runtime).iter().any(|k| k == "park-tried"));
+    assert!(!keys(&runtime).iter().any(|k| k == "park-step"));
+}
+
+#[test]
+fn a_parks_cause_is_read_only_once_what_collie_recorded_is_opened() {
+    let harness = Harness::<App>::new();
+    let mut runtime = parked_record(&harness);
+    let cause = "Parked: ci-job-absent · Collie rechecks";
+    let fold = named(&runtime, "park-recorded");
+    assert_eq!(fold["name"], "What Collie recorded");
+    assert!(!runtime.accessibility_json().to_string().contains(cause));
+    tap(&mut runtime, "park-recorded", 300.0);
+    assert_eq!(named(&runtime, "record-park")["name"], cause);
+}
+
 /// 05e: with one place to send them, the review comments still say where they go.
 #[test]
 fn review_comments_with_one_destination_say_where_they_go() {
@@ -2021,4 +2171,53 @@ fn review_comments_with_one_destination_say_where_they_go() {
     runtime.frame_at(900.0);
     assert_eq!(runtime.state.delivery_choices().len(), 1);
     assert_eq!(named(&runtime, "deliver-to")["name"], "Send to implementer");
+}
+
+#[test]
+fn a_task_has_no_facts_tab_and_its_headers_details_shows_what_facts_did() {
+    let harness = Harness::<App>::new();
+    let mut runtime = opened(&harness);
+    runtime.update(|app, _| app.open_card("inst-build:b2"));
+    harness.fake.push("runDetail", Ok(detail(json!({}))));
+    settle(&mut runtime, &harness, 100.0);
+    assert!(!keys(&runtime).iter().any(|k| k == "tab-facts"));
+    tap(&mut runtime, "record-details", 200.0);
+    harness.settle(&mut runtime.state);
+    runtime.update(|_, _| {});
+    runtime.frame_at(300.0);
+    let drawer = named(&runtime, "details");
+    let said: Vec<String> = within(&drawer)
+        .into_iter()
+        .filter_map(|n| n["name"].as_str().map(String::from))
+        .collect();
+    for line in [
+        "Run",
+        "r1",
+        "Machine",
+        "Build box",
+        "Directory",
+        "/runs/r1",
+        "Status",
+        "running",
+    ] {
+        assert!(said.iter().any(|s| s == line), "no {line} in {said:?}");
+    }
+}
+
+#[test]
+fn a_link_to_the_facts_tab_opens_the_task_with_details_open() {
+    let harness = Harness::<App>::new();
+    let mut runtime = opened(&harness);
+    runtime.update(|app, _| {
+        app.open_record(
+            "inst-build".into(),
+            "r1".into(),
+            "Build box".into(),
+            Some("facts"),
+        )
+    });
+    harness.fake.push("runDetail", Ok(detail(json!({}))));
+    settle(&mut runtime, &harness, 100.0);
+    assert_ne!(runtime.state.record_tab(), "facts");
+    assert!(keys(&runtime).iter().any(|k| k == "details"));
 }

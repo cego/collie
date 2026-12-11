@@ -2,7 +2,7 @@ import * as Str from "effect/String";
 import * as Socket from "effect/socket/Socket";
 import * as Base64 from "effect/encoding/Base64";
 import { pipe as pipe_ } from "effect/Function";
-import { Effect, Option, Queue, Result, Schema, Stream } from "effect";
+import { Deferred, Effect, Option, Queue, Result, Schema, Stream } from "effect";
 import type { Cause } from "effect";
 import { CommandLine } from "effect/process";
 import type { PaneAt } from "../../../src/board-model";
@@ -10,8 +10,8 @@ import { Kind, connectOver, u32 } from "../../../src/hc";
 import type { HcError } from "../../../src/hc";
 import { ActionFailed } from "../shared/flock";
 import type { TerminalCommand, TerminalEvent } from "../shared/flock";
-import { localRoute, spawned, stderrTail } from "./machine";
-import type { ShellRoute } from "./machine";
+import { focusOn, localRoute, spawned, stderrTail } from "./machine";
+import type { Reached, ShellRoute } from "./machine";
 import { CHILD_CWD, childEnv } from "./login-env";
 
 const SSH_FAILED = 255;
@@ -201,6 +201,92 @@ export const openTerminal = Effect.fn("Desktop.openTerminal")(function* (
     send: opened.send,
   };
 });
+
+const paneAt: (
+  door: Reached,
+  request: string,
+  target: { readonly runId?: string; readonly agent?: string; readonly terminal?: string },
+) => Effect.Effect<PaneAt, ActionFailed> = (door, request, target) => {
+  if (target.terminal !== undefined) {
+    const { terminal } = target;
+    return Effect.succeed({ session: null, workspace: terminal, tab: null, core: terminal });
+  }
+  if (target.runId === undefined) {
+    return Effect.fail(new ActionFailed({ reason: "a pane names a Run or a core terminal" }));
+  }
+  return focusOn(door, request, target.runId, target.agent);
+};
+
+interface Held {
+  readonly send: (command: TerminalCommand) => Effect.Effect<void>;
+  readonly ended: Deferred.Deferred<void>;
+}
+
+const paneSet = () => {
+  const open = new Map<string, Held>();
+  const held = <E, R>(
+    pane: string,
+    opened: { readonly events: Stream.Stream<TerminalEvent, E, R>; readonly send: Held["send"] },
+  ) => {
+    const before = open.get(pane);
+    if (before !== undefined) {
+      Deferred.doneUnsafe(before.ended, Effect.void);
+    }
+    const mine: Held = { send: opened.send, ended: Deferred.makeUnsafe<void>() };
+    open.set(pane, mine);
+    return opened.events.pipe(
+      Stream.interruptWhen(Deferred.await(mine.ended)),
+      Stream.ensuring(Effect.sync(() => open.get(pane) === mine && open.delete(pane))),
+    );
+  };
+  const send = (pane: string, command: TerminalCommand) =>
+    open.get(pane)?.send(command) ??
+    Effect.fail(new ActionFailed({ reason: `pane ${pane} is not open` }));
+  return { held, send };
+};
+
+export const terminalRpcs = (
+  doorOf: (installation: string) => Effect.Effect<Reached, ActionFailed>,
+  routeOf: (profile: string) => Pick<ShellRoute, "machine" | "sh"> | undefined,
+  uuid: Effect.Effect<string>,
+) => {
+  const panes = paneSet();
+  return {
+    terminal: ({
+      installation,
+      pane,
+      cols,
+      rows,
+      ...target
+    }: {
+      readonly installation: string;
+      readonly pane: string;
+      readonly runId?: string;
+      readonly agent?: string;
+      readonly terminal?: string;
+      readonly cols: number;
+      readonly rows: number;
+    }) =>
+      Stream.unwrap(
+        Effect.gen(function* () {
+          const door = yield* doorOf(installation);
+          const route = routeOf(door.machine.profile);
+          if (route === undefined) {
+            return yield* new ActionFailed({ reason: "that Machine is not connected" });
+          }
+          const opened = yield* openTerminal(paneAt(door, yield* uuid, target), route, cols, rows);
+          return panes.held(pane, opened);
+        }),
+      ),
+    terminalSend: ({
+      pane,
+      command,
+    }: {
+      readonly pane: string;
+      readonly command: TerminalCommand;
+    }) => panes.send(pane, command),
+  };
+};
 
 const TERMINALS: ReadonlyArray<readonly [string, ReadonlyArray<string>]> = [
   ["x-terminal-emulator", ["-e"]],
