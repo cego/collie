@@ -1430,7 +1430,9 @@ const Deployment = Schema.Struct({
   environment: Schema.String,
   production_environment: optionalFlag,
 });
-const Statuses = Schema.Array(Schema.Struct({ state: Schema.String, log_url: optionalText }));
+const Statuses = Schema.Array(
+  Schema.Struct({ state: Schema.String, log_url: optionalText, environment_url: optionalText }),
+);
 const Compare = Schema.Struct({ status: Schema.String });
 const RunState = Schema.Struct({ status: Schema.String, conclusion: optionalText });
 
@@ -1684,6 +1686,7 @@ function stagingEnvironments<R>(
       }
       let live: string | null = null;
       let hasCommit = false;
+      let url: string | undefined;
       for (const deployment of all.value) {
         const candidate = deployment.sha === commit;
         if (live !== null && (!candidate || hasCommit)) {
@@ -1699,6 +1702,7 @@ function stagingEnvironments<R>(
         }
         if (live === null && latest.value[0]?.state === "success") {
           live = deployment.sha;
+          url = latest.value[0].environment_url || undefined;
         }
         const link =
           /^https:\/\/github\.com\/([^/]+\/[^/]+)\/actions\/runs\/\d+\/job\/(\d+)(?:[/?#]|$)/.exec(
@@ -1716,7 +1720,7 @@ function stagingEnvironments<R>(
           hasCommit = true;
         }
       }
-      environments.push({ name, live, hasCommit });
+      environments.push(url ? { name, live, hasCommit, url } : { name, live, hasCommit });
     }
     return { ok: true, environments };
   });

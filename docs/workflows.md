@@ -1066,6 +1066,13 @@ applications the Run already holds.
 If Helle refuses a give-back, the Run parks with the names of the claims still held.
 Resuming retries the give-back before the Run can end.
 
+**The stage link:** each environment Collie reads carrying the head is kept on the Run as a
+link Artefact with the role `stage`, titled with the environment's name, at the address the
+forge gives it: a GitLab environment's external URL, or the `environment_url` of a GitHub
+deployment's newest status. An environment with neither is linked with no address. Staging
+it again updates that link rather than adding one, even back to an address it had before.
+The link stays on the Run after a rollback. A Release Run leaves none.
+
 **Ends:** with `<mr> was staged at <head> for testing; stage is rolled back`, or `stage
 carries <mr> at <head>, unmerged`. A stage that fails is rolled back and proved off, its
 claims are given back, and the Run fails with `stage of <mr> at <head> failed: <why>; stage

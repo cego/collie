@@ -377,6 +377,7 @@ import { epochMs, nowIso } from "./time";
 import { appendLog } from "./oversight";
 import { decodeVerifying, VERIFYING, verifyingOf } from "./verify";
 import { reason } from "./naming";
+import { planSent } from "./plan-sent";
 import { editString, globFiles, grepFiles, readPart, writeWhole } from "./host-files";
 import { receive, uploadsDir } from "./uploads";
 import { ownInventory, readOwnWords, SESSION_STORES } from "./own-words";
@@ -722,6 +723,7 @@ export const HostRpcs = RpcGroup.make(
       agent: Schema.optional(Schema.String),
       mode: Schema.optional(Schema.Literals(["boundary", "now", "interrupt"])),
       attachments: Schema.optional(Attachments),
+      plan: Schema.optional(Schema.Boolean),
     },
     success: Steered,
     error: Schema.Union([HostRefused, RequestConflict]),
@@ -1525,7 +1527,7 @@ const handlers = (
             registry.grant({ runId, name, command }),
           ).pipe(Effect.provideContext(bun)),
         steer: (
-          { runId, text: given, request, to, operation, agent, mode, attachments, step },
+          { runId, text: given, request, to, operation, agent, mode, attachments, step, plan },
           { client },
         ) => {
           const { text, removed } = scrub(given);
@@ -1587,8 +1589,8 @@ const handlers = (
                       "\n",
                     ),
                   ),
-                  Effect.flatMap((told) =>
-                    registry.steer({
+                  Effect.flatMap((told) => {
+                    const steered = registry.steer({
                       runId,
                       text: told,
                       request,
@@ -1598,8 +1600,22 @@ const handlers = (
                       mode,
                       actor,
                       step,
-                    }),
-                  ),
+                    });
+                    return plan === true
+                      ? Effect.flatMap(registry.view(runId), (view) =>
+                          view === null
+                            ? steered
+                            : planSent(
+                                factsOfView(dir, view),
+                                {
+                                  name: whoActed(actorOf(actor, request)),
+                                  origin: actor.origin,
+                                },
+                                steered,
+                              ),
+                        )
+                      : steered;
+                  }),
                   Effect.map(saying(removed)),
                 ),
               );
@@ -1674,6 +1690,7 @@ const ACTED_KINDS = new Set<string>([
   "task_restore",
   "task_edit_spec",
   "task_adopt_plan",
+  "criterion_tick",
   "task_post",
   "task_decision",
   "task_challenge",
@@ -2705,7 +2722,7 @@ export const frontDoorHandlers = (
       const layerScope = yield* Effect.scope;
       const checks = yield* CheckProcesses;
       const offerShared = Effect.asVoid(Effect.forkIn(userDirMoved, layerScope));
-      const hosted = yield* Effect.context<HostServices>();
+      const hosted = yield* Effect.context<HostServices | Registry>();
       const reliance = yield* Reliance;
       const facts = Option.getOrUndefined(yield* Effect.serviceOption(MovedFacts));
       const {
@@ -3739,9 +3756,17 @@ export const frontDoorHandlers = (
             Effect.provideContext(bun),
           ),
         taskContext: ({ task, revision, before, limit, compare }) =>
-          readTaskContext({ task, revision, before, limit, compare }).pipe(
+          readTaskContext({
+            task,
+            stateDir: dir,
+            revision,
+            before,
+            limit,
+            compare,
+          }).pipe(
             Effect.mapError((cause) => new HostRefused({ reason: reason(cause) })),
             Effect.provideContext(bun),
+            Effect.provideService(Registry, registry),
           ),
         taskRuns: ({ task, before, limit }) =>
           Effect.gen(function* () {

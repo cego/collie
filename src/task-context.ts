@@ -123,6 +123,15 @@ const decodePost = Schema.decodeOption(PostJson);
 
 export const TASK_CONTEXT = "collie/task-context";
 
+interface CriterionTickRow {
+  readonly ticket: string;
+  readonly key: string;
+  readonly ticked: 0 | 1;
+  readonly name: string;
+  readonly origin: string;
+  readonly at: string;
+}
+
 export interface ContextApi {
   readonly revisions: (task: string) => Effect.Effect<ReadonlyArray<TaskSpec>>;
   readonly revision: (task: string, revision: number) => Effect.Effect<TaskSpec | null>;
@@ -135,6 +144,14 @@ export interface ContextApi {
     before: number | null,
   ) => Effect.Effect<ReadonlyArray<TaskPost>>;
   readonly add: (post: TaskPost) => Effect.Effect<TaskPost | null>;
+  readonly ticks: (task: string) => Effect.Effect<ReadonlyArray<CriterionTickRow>>;
+  readonly tick: (
+    row: CriterionTickRow & {
+      readonly task: string;
+      readonly request: string;
+      readonly criterion: string;
+    },
+  ) => Effect.Effect<void>;
   readonly mark: (task: string) => Effect.Effect<number>;
   readonly marksOf?: (tasks: ReadonlyArray<string>) => Effect.Effect<ReadonlyMap<string, number>>;
 }
@@ -208,10 +225,25 @@ export const taskContextLayer = Layer.effect(TaskContext)(
           ),
           Effect.orDie,
         ),
+      ticks: (task) =>
+        sql<CriterionTickRow>`
+          SELECT ticket, key, ticked, name, origin, at FROM collie_criterion_ticks
+          WHERE seq IN (
+            SELECT MAX(seq) FROM collie_criterion_ticks WHERE task = ${task} GROUP BY ticket, key
+          )
+        `.pipe(Effect.orDie),
+      tick: (row) =>
+        sql`
+          INSERT INTO collie_criterion_ticks (task, request, ticket, criterion, key, ticked, name, origin, at)
+          VALUES (${row.task}, ${row.request}, ${row.ticket}, ${row.criterion}, ${row.key},
+                  ${row.ticked}, ${row.name}, ${row.origin}, ${row.at})
+          ON CONFLICT (task, request) DO NOTHING
+        `.pipe(Effect.andThen(changed(row.task)), Effect.orDie),
       mark: (task) =>
         sql<{ readonly mark: number }>`
           SELECT (SELECT COALESCE(MAX(seq), 0) FROM collie_task_posts WHERE task = ${task})
-            + (SELECT COALESCE(MAX(revision), 0) FROM collie_task_specs WHERE task = ${task}) AS mark
+            + (SELECT COALESCE(MAX(revision), 0) FROM collie_task_specs WHERE task = ${task})
+            + (SELECT COALESCE(MAX(seq), 0) FROM collie_criterion_ticks WHERE task = ${task}) AS mark
         `.pipe(
           Effect.map((rows) => rows[0]?.mark ?? 0),
           Effect.orDie,
@@ -228,11 +260,12 @@ export const taskContextLayer = Layer.effect(TaskContext)(
                 SELECT task, COALESCE(MAX(revision), 0) AS m FROM collie_task_specs
                 WHERE task IN ${sql.in(tasks)} GROUP BY task
               `;
+              const ticks = yield* sql<{ readonly task: string; readonly m: number }>`
+                SELECT task, COALESCE(MAX(seq), 0) AS m FROM collie_criterion_ticks
+                WHERE task IN ${sql.in(tasks)} GROUP BY task
+              `;
               const marks = new Map<string, number>();
-              for (const row of posts) {
-                marks.set(row.task, row.m);
-              }
-              for (const row of specs) {
+              for (const row of [...posts, ...specs, ...ticks]) {
                 marks.set(row.task, (marks.get(row.task) ?? 0) + row.m);
               }
               return marks;

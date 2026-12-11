@@ -122,6 +122,7 @@ export interface StagingEnvironment {
   readonly name: string;
   readonly live: string | null;
   readonly hasCommit: boolean;
+  readonly url?: string;
 }
 
 export type StagingRead =

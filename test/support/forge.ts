@@ -207,6 +207,7 @@ export const ForgeModel = Schema.Struct({
         deployed: Schema.optionalKey(Schema.String),
         failed: Schema.optionalKey(Schema.String),
         job: Schema.optionalKey(Schema.String),
+        url: Schema.optionalKey(Schema.String),
         removed: Schema.optionalKey(Schema.Boolean),
         deployments: Schema.optionalKey(
           Schema.Array(
@@ -216,6 +217,7 @@ export const ForgeModel = Schema.Struct({
               job: Schema.optionalKey(Schema.String),
               jobId: Schema.optionalKey(Schema.Finite),
               logUrl: Schema.optionalKey(Schema.String),
+              url: Schema.optionalKey(Schema.String),
               pipeline: Schema.optionalKey(
                 Schema.Struct({ ref: Schema.String, sha: Schema.String }),
               ),
@@ -1140,7 +1142,11 @@ function glab(model: ForgeModel, args: ReadonlyArray<string>, under: Under) {
       const returned: Answer = json(
         pageOf(
           route,
-          Arr.map(environments, ({ name, tier }) => ({ name, tier })),
+          Arr.map(environments, ({ name, tier, url }) => ({
+            name,
+            tier,
+            external_url: url ?? null,
+          })),
         ),
       );
       return returned;
@@ -1920,6 +1926,7 @@ const deploymentsOf = (model: ForgeModel) =>
         jobId: "jobId" in one ? one.jobId : undefined,
         logUrl: "logUrl" in one ? one.logUrl : undefined,
         pipeline: "pipeline" in one ? one.pipeline : undefined,
+        url: "url" in one ? one.url : env.url,
       }),
     ),
   );
@@ -2205,6 +2212,7 @@ function ghApi(model: ForgeModel, route: string, args: ReadonlyArray<string>) {
         state: one.state,
         log_url:
           one.logUrl ?? (jobId > 0 ? `https://${mr?.project}/actions/runs/7/job/${jobId}` : ""),
+        environment_url: one.url ?? "",
       },
     ]);
     return returned;
