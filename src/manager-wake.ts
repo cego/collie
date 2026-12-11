@@ -524,17 +524,20 @@ export const managerTurns = (env: PluginEnv, herdr: Herdr) => {
           }
           const at = yield* nowIso;
           const used = yield* sessionUsage(env, one).pipe(Effect.orElseSucceed(() => null));
-          yield* appendJournal(yield* journalOf(env.stateDir, one.project), LineJson, {
-            kind: "ended",
-            at,
-          });
-          yield* remember(one.project, { lastTurnEnded: at });
+          // WARNING: usage is written before ended, so a reader that counts the turn also sees its tokens.
           if (used !== null) {
             yield* appendJournal(yield* journalOf(env.stateDir, one.project), LineJson, {
               kind: "usage",
               at,
               ...used,
             });
+          }
+          yield* appendJournal(yield* journalOf(env.stateDir, one.project), LineJson, {
+            kind: "ended",
+            at,
+          });
+          yield* remember(one.project, { lastTurnEnded: at });
+          if (used !== null) {
             const { compactAtTokens } = yield* loadDefaults(env.userDir).pipe(
               Effect.orElseSucceed(() => ({ compactAtTokens: COMPACT_AT_TOKENS })),
             );
