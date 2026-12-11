@@ -179,23 +179,35 @@ const difference = (before: ReadonlyArray<string>, after: ReadonlyArray<string>)
   return { added, removed: Arr.flatten(repeated) };
 };
 
-export const compareSpecs = (before: SpecRevision, after: SpecRevision) => {
-  const was = new Map(Arr.map(sectionsOf(before.text), (one) => [one.heading, one.lines] as const));
-  const now = sectionsOf(after.text);
+const keyedSections = (text: string) => {
+  const seen = new Map<string, number>();
+  return Arr.map(sectionsOf(text), (one) => {
+    const nth = (seen.get(one.heading) ?? 0) + 1;
+    seen.set(one.heading, nth);
+    return [`${nth}:${one.heading}`, one] as const;
+  });
+};
+
+export const sectionChanges = (before: string, after: string) => {
+  const was = new Map(keyedSections(before));
   const sections: Array<SectionChange> = [];
-  for (const one of now) {
-    const previous = was.get(one.heading) ?? (one.heading === "" ? [] : []);
-    was.delete(one.heading);
+  for (const [key, one] of keyedSections(after)) {
+    const previous = was.get(key)?.lines ?? [];
+    was.delete(key);
     const change = difference(previous, one.lines);
     if (change.added.length > 0 || change.removed.length > 0) {
       sections.push({ heading: one.heading, added: change.added, removed: change.removed });
     }
   }
-  for (const [heading, lines] of was) {
-    if (lines.length > 0) {
-      sections.push({ heading, added: [], removed: lines });
+  for (const one of was.values()) {
+    if (one.lines.length > 0) {
+      sections.push({ heading: one.heading, added: [], removed: one.lines });
     }
   }
+  return sections;
+};
+
+export const compareSpecs = (before: SpecRevision, after: SpecRevision) => {
   const ids = (one: SpecRevision) => new Set(Arr.map(one.tickets, (ticket) => ticket.id));
   const before_ = ids(before);
   const after_ = ids(after);
@@ -220,7 +232,7 @@ export const compareSpecs = (before: SpecRevision, after: SpecRevision) => {
     from: before.revision,
     to: after.revision,
     rationale: after.rationale,
-    sections,
+    sections: sectionChanges(before.text, after.text),
     addedTickets: Arr.filter(after.tickets, (ticket) => !before_.has(ticket.id)),
     removedTickets: Arr.filter(before.tickets, (ticket) => !after_.has(ticket.id)),
     changedTickets,

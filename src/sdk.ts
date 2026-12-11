@@ -1113,6 +1113,11 @@ export interface HostApi {
    * its card links it, says it waits on it, and follows what the forge says of it.
    */
   readonly mergeRequest: (runId: string, url: string) => Effect.Effect<void>;
+  /** The Project's shared branch a merge request merges into, by its forge or a Run carrying it; null where none is shared. */
+  readonly sharedTarget: (
+    mr: string,
+    cwd: string,
+  ) => Effect.Effect<{ readonly branch: string; readonly name: string } | null>;
   /** The merge request this Run recorded, or null where it recorded none. */
   readonly recordedMergeRequest: (runId: string) => Effect.Effect<string | null>;
   /** The child Run this Run started as `invocation`, or null where it started none. */
@@ -1406,14 +1411,16 @@ export interface HostApi {
    * passed on its head's pipeline, and the newest successful deployment of every stage
    * environment that pipeline deployed to, one at least, carries `head`, with each job's
    * address and those environments; `Moved` where its head is no longer `head`; else `Failed`
-   * with why, and the environments the pipeline reached where they could be read. Take it
-   * inside an Activity.
+   * with why, and the environments the pipeline reached where they could be read. With
+   * `links`, each environment it proves carries `head` is kept on the Run as a `stage` link
+   * Artefact at the forge's address for it, where it has one. Take it inside an Activity.
    */
   readonly readStage: (options: {
     readonly runId: string;
     readonly cwd: string;
     readonly head: string;
     readonly jobs: ReadonlyArray<string>;
+    readonly links?: boolean;
   }) => Effect.Effect<StageRead>;
   /**
    * A merge request as its forge reads it now, from `cwd`: its state and the branches it
@@ -2152,6 +2159,8 @@ export interface ActionFacts {
   readonly diffTarget: string | null;
   /** The shared claims it still holds, by the projects claimed; null where it holds none. */
   readonly claim: string | null;
+  /** The shared branch its merge request merges into, where a Project here names one; Release and Stage wait for that branch's final merge request. */
+  readonly sharedTarget?: string;
 }
 
 /**

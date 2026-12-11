@@ -6,7 +6,7 @@ import { Effect, FileSystem, Option, Schema, Stdio, Stream } from "effect";
 import type { ChildProcessSpawner } from "effect/process";
 import { Argument, Command, Flag } from "effect/cli";
 import { layers, loadDefinitions } from "../definitions";
-import { currentEnv } from "../env";
+import { currentEnv, cwdAsGiven } from "../env";
 import type { PluginEnv } from "../env";
 import { unsafePathComponent } from "../naming";
 import { err, workspaceNamed } from "../operations";
@@ -83,11 +83,12 @@ export const physicalDir = Effect.fn("collie.physicalDir")(function* (dir: strin
 const resolvedContext = Effect.fn("collie.resolvedContext")(function* (
   env: PluginEnv,
   workspace: NamedDirectory | null,
+  resolvePhysical = true,
 ) {
-  const physical = yield* physicalDir(env.cwd);
+  const cwd = resolvePhysical ? yield* physicalDir(env.cwd) : cwdAsGiven(env);
   const found: Extract<ContextResolution, { _tag: "ResolvedContext" }> = {
     _tag: "ResolvedContext",
-    env: physical === null ? env : { ...env, cwd: physical },
+    env: cwd === null || cwd === env.cwd ? env : { ...env, cwd },
     workspace,
   };
   return found;
@@ -100,7 +101,7 @@ const contextFailure: (result: Failure) => ContextResolution = (result) => ({
 
 export const context = Effect.fn("collie.context")(function* (
   global: Global,
-  resolveLive: boolean,
+  resolution: boolean | "literal-cwd",
   requireScope = false,
 ) {
   const id = yield* selected(global);
@@ -114,13 +115,11 @@ export const context = Effect.fn("collie.context")(function* (
     caller: yield* callerIn(baseEnv),
     asked: id === null ? null : Str.trim(id),
   };
-  if (!id) {
-    return requireScope
-      ? contextFailure(err("workspace_required", "This operation requires a workspace."))
-      : yield* resolvedContext(base, null);
+  if (!id && requireScope) {
+    return contextFailure(err("workspace_required", "This operation requires a workspace."));
   }
-  if (!resolveLive) {
-    return yield* resolvedContext(base, null);
+  if (!id || resolution !== true) {
+    return yield* resolvedContext(base, null, resolution !== "literal-cwd");
   }
 
   const named = yield* workspaceNamed(base, id);
@@ -307,13 +306,13 @@ export const root = Command.make("collie").pipe(
 
 export function answering<E, R>(
   apply: (env: PluginEnv) => Effect.Effect<Result, E, R>,
-  resolveLive = false,
+  resolution: boolean | "literal-cwd" = false,
 ) {
   return Effect.gen(function* () {
     const global = yield* root;
     yield* attempt(
       Effect.gen(function* () {
-        const resolved = yield* context(global, resolveLive);
+        const resolved = yield* context(global, resolution);
         if (resolved._tag === "ContextFailure") {
           return resolved.result;
         }

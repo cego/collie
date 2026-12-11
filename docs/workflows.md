@@ -1,6 +1,6 @@
 # Workflows
 
-Collie ships twelve workflows. This page is the "which one do I want" level: what each is
+Collie ships thirteen workflows. This page is the "which one do I want" level: what each is
 for, what it needs from you, and how they chain. The files under
 [`workflows/`](../workflows) are canonical for step-by-step behavior: each is a TypeScript
 module with its Markdown beside it as content ([the SDK](sdk.md)). Any of them is a fork
@@ -228,6 +228,12 @@ request is open and its checks left to CI are settled, the Run asks **What next?
   and asks what next again, with **Stage** back once the refusal is gone. A Stage that
   failed for any other reason is offered again.
 - **Finish** ends the Run with the merge request URL.
+
+Where the merge request targets one of a Project's
+[shared branches](using.md#a-projects-shared-branches), with `then` empty or `release`,
+the Run asks instead `<merge request> merges into <branch>: Release and Stage happen on
+<branch>'s final merge request. What next?` with **Merge**, which starts a `release` child
+with `ship: merge`, and **Finish**.
 
 `then=finish` ends at the merge request and `then=release` starts the release, without
 asking. A merge request set to merge itself once green is not asked about: the Run ends at
@@ -684,6 +690,14 @@ merge or from its tag after it, and to production on your go.
 or a set of them; and `ship`, optional: `release`, the default, or `merge` to merge it and
 stop.
 
+**On a shared branch:** a merge request whose target is one of a Project's
+[shared branches](using.md#a-projects-shared-branches), by the forge or by the `onto` of a
+Run that carries it, is not released alone. A start, from Desktop, the CLI or an agent, fails
+before it claims, stages or writes anything, saying
+`Release and Stage happen on <branch>'s final merge request`, and Implement offers neither
+**Release** nor **Stage** on it, as a follow-up or at **What next?**. One such merge request in a set fails the whole set. `ship: merge` is not
+refused, so **Merge** stays offered.
+
 **A set:** `mr` takes several references, separated by spaces or commas: URLs, `mr:`
 targets, `owner/repo#n`, or `!n` in the project the start is made from. Each is resolved to
 its MR id, and one named twice is released once. A start naming one that is no merge
@@ -996,6 +1010,10 @@ plays a production job. A merge request you want released after testing is `rele
 A Stage Run on a merge request joins that merge request's Task; one on a set joins the Task
 of its first.
 
+**On a shared branch:** a merge request that targets one of a Project's shared branches is
+refused as `release` refuses it, before any claim or staging, and Implement does not offer
+**Stage** on it, as a follow-up or at **What next?**: the shared branch is staged from its final merge request.
+
 **A set:** a set named as `release` takes one starts a Stage Run per merge request, as
 children of this one, all at once and with no Go: each claims its own Helle projects, so two
 that stage under one project wait on each other's claim as any two Stage Runs do. The Run
@@ -1066,6 +1084,13 @@ applications the Run already holds.
 If Helle refuses a give-back, the Run parks with the names of the claims still held.
 Resuming retries the give-back before the Run can end.
 
+**The stage link:** each environment Collie reads carrying the head is kept on the Run as a
+link Artefact with the role `stage`, titled with the environment's name, at the address the
+forge gives it: a GitLab environment's external URL, or the `environment_url` of a GitHub
+deployment's newest status. An environment with neither is linked with no address. Staging
+it again updates that link rather than adding one, even back to an address it had before.
+The link stays on the Run after a rollback. A Release Run leaves none.
+
 **Ends:** with `<mr> was staged at <head> for testing; stage is rolled back`, or `stage
 carries <mr> at <head>, unmerged`. A stage that fails is rolled back and proved off, its
 claims are given back, and the Run fails with `stage of <mr> at <head> failed: <why>; stage
@@ -1092,6 +1117,44 @@ Module: [`workflows/stage.workflow.ts`](../workflows/stage.workflow.ts), with it
 [`workflows/stage.github.md`](../workflows/stage.github.md); the claims and the staging are
 [`workflows/staging.ts`](../workflows/staging.ts), shared with `release`. Why:
 [ADR-draft-an-open-merge-request-is-staged-by-a-run-of-its-own](adr/draft-an-open-merge-request-is-staged-by-a-run-of-its-own.md).
+
+## `shared-branch`
+
+**For:** a Project's [shared branch](using.md#a-projects-shared-branches) kept current with
+the default branch, and, when its work is ready, its final merge request onto the default
+branch. It never merges, releases or stages.
+
+**Inputs:** `shared`, the shared branch, and `final`, `true` to also open the final merge
+request. The input is `shared` because `branch` is the host's own option.
+
+**Checkout:** the shared branch itself, at origin's head, never a branch of its own: every
+`shared-branch` Run on one shared branch is placed there, so together they are one Task. A
+shared branch origin does not have is refused before the Run is placed.
+
+**What happens:** Collie fetches the shared branch and merges the default branch into it with
+a merge commit, so the shared branch's history is kept and nothing is rebased. A conflict goes
+to the builder, who finishes the merge and commits it; Collie checks that the merge is
+finished and still carries the default branch's head. The Run's Checks run on the result, and
+any that fails ends the Run with nothing pushed. Collie then pushes the shared branch without
+force. A push origin refuses, such as a protected branch, parks the Run for you with what the
+forge said; resume it once that is repaired. If origin's shared branch moved while the Run
+merged to a head the merge does not carry, as when a Task's merge request merged into it, the
+park says so as well: resuming would push the same merge again, so stop the Run and start
+`shared-branch` again to merge onto the new head. A shared branch already current pushes
+nothing.
+
+**With `final`:** it opens the shared branch's merge request onto the default branch, or finds
+the one already open and opens no other. The Task then offers **Release**, **Merge** and
+**Stage** on it, as `implement` does, and is not Landed while it is open. `collie project
+shared-branches` names, for each shared branch, every Task merging into it with its merge
+request's state, this Task and its merge request, and whether it is ready: every Task merged
+in and nothing behind the default branch. A Task merges into it when its `onto` or its merge
+request's target names the branch in the Project's repository, whichever Project the Task is
+in, and a Task from another repository on a branch of that name does not. This Task is found
+the same way, so every Project sharing the branch in that repository reads it. A Run started
+with no Task, or as the first Run of a Task queued with no Project, on a shared branch or with
+`onto` naming one, files its Task in the Project whose repository it runs in and that shares
+the branch, so a Task with no merge request yet counts there too.
 
 ## `architecture`
 
@@ -1145,10 +1208,19 @@ the Run's `handoffs/<slug>.benchmark.json`, calibrates the base against itself w
 It reports the host's verdicts and Measurement id; see [`collie measure`](cli.md#measure).
 
 **Ends:** when the agent writes its Output. Its `summary` is the run's result and what the
-card says, as `Completed. It reported: “…”` — its status, then its claim, shown as one. A `blocked` reason fails the run with that reason. There
-is no menu, and the agent takes steering after the run has ended.
+card says, as `Completed. It reported: “…”` — its status, then its claim, shown as one. A `failed` reason, for work that went wrong, fails the run with that reason, and wins where
+`blocked` is set too.
 
-Its Flow forecasts one Step, Task, containing the generalist's work.
+A `blocked` reason is a decision, approval or action only a person can give, and the run
+asks it as a Choice, `blocked` and then `blocked-2`, `blocked-3`, … per round, with the
+blocker as its prompt. Tell the generalist your decision through the Steering entry or any
+message to it; the Choice is asked again once it has acted on it. **Resume**, recommended,
+sends the same generalist back as `task-2`, `task-3`, …, told its blocker and that what you
+said since is your decision, and its new Output ends or asks again as above. **Finish** ends
+the run complete, its result the summary followed by `Left undone:` and the blocker. The
+agent takes steering after the run has ended.
+
+Its Flow forecasts one Step, Task, containing every round of the generalist's work.
 
 Module: [`workflows/general.workflow.ts`](../workflows/general.workflow.ts), with its
 prompt in [`workflows/general.md`](../workflows/general.md).

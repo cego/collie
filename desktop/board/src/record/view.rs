@@ -6,6 +6,7 @@ use super::evidence::{plan_progress, sort_evidence};
 use super::review::{
     Anchor, Change, Draft, Recorded, add_draft, edit_draft, plan_anchor, remove_draft,
 };
+use super::runs::{RunLine, later_runs, run_lines, take_over};
 use super::tabs::{self, KeyAction, KeyFacts, Landing, SummarySection, Tab, Target};
 use super::when::{now, when_of};
 use super::{Form, Item, Record};
@@ -15,12 +16,13 @@ use crate::flow::inspector::{self, Part};
 use crate::{App, flow, icons};
 use collie_desktop_protocol::generated::{
     Agent, Category, DetailMr, EvidenceItem, Finding, GlyphState, Lane, Node, NodeRun, Review,
-    Side as FindingSide, VerificationResult,
+    Side as FindingSide, TaskChangesSuccess, VerificationResult,
 };
 use collie_desktop_terminal::view::{Link, rgb_of, terminal};
 use rune::{El, Key, KeyEvent, ScrollSpec, SurfaceFit, Transition, Tx, col, row, text};
 use rune_kit::markdown::Markdown;
-use rune_kit::{Badge, Button, ButtonVariant, IconButton, Kit, TextArea, TextInput};
+use rune_kit::{Badge, Button, ButtonVariant, ControlSize, IconButton, Kit, TextArea, TextInput};
+use std::collections::HashMap;
 
 fn scrolled(key: &str, content: El) -> El {
     let scroller = col()
@@ -503,9 +505,47 @@ pub fn view(app: &App, k: &Kit) -> Option<El> {
             .child(header(app, record, k))
             .children(standing(app, record, k))
             .children(notice(app, k))
-            .children(parked(record, k))
+            .children(parked(app, record, k))
+            .children(archived_note(app, k))
             .child(tab_bar(&tabs, &shown, k))
             .child(panel.child(body)),
+    )
+}
+
+/// An archived Task's record is read-only; Restore to Done puts it back on the board.
+fn archived_note(app: &App, k: &Kit) -> Option<El> {
+    let archived = app.record_archived()?;
+    let said = app.archived_note(archived);
+    let (installation, task) = (archived.installation.clone(), archived.task.clone());
+    Some(
+        row()
+            .key("archived-task-note")
+            .role("status")
+            .label(said.clone())
+            .gap(12.0)
+            .padding(12.0)
+            .center_y()
+            .w_full()
+            .radius(k.radius.lg)
+            .border(1.0, k.c.border_weak)
+            .child(
+                text(said)
+                    .font(k.ty.text_small)
+                    .color(k.c.text_muted)
+                    .wrap()
+                    .grow(1.0)
+                    .min_w(0.0),
+            )
+            .child(
+                Button::new("Restore to Done")
+                    .variant(ButtonVariant::Outline)
+                    .control_size(rune_kit::ControlSize::Small)
+                    .on_press(move |app: &mut App| {
+                        app.restore_task(installation.clone(), task.clone())
+                    })
+                    .build(k)
+                    .key("archived-task-restore"),
+            ),
     )
 }
 
@@ -590,7 +630,6 @@ fn header(app: &App, record: &Record, k: &Kit) -> El {
                 .gap(3.0)
                 .grow(1.0)
                 .min_w(0.0)
-                .children(super::overview::breadcrumb(app, k))
                 .child(
                     text(title)
                         .key("record-title")
@@ -626,26 +665,11 @@ fn unread(record: &Record, reading: &str, k: &Kit) -> El {
     }
 }
 
-fn parked(record: &Record, k: &Kit) -> Option<El> {
+fn parked(app: &App, record: &Record, k: &Kit) -> Option<El> {
     let detail = record.detail()?;
-    let recovery = super::tabs::recovery_of(
-        detail.park.as_ref().and_then(Option::as_ref),
-        detail.recovery.as_deref(),
-        20,
-    );
-    if recovery.park.is_none() && recovery.history.is_empty() {
-        return None;
-    }
-    let park = recovery.park.map(|park| {
-        text(park.clone())
-            .key("record-park")
-            .label(park)
-            .font(k.ty.small)
-            .color(k.c.text_muted)
-            .wrap()
-            .w_full()
-    });
-    let history = (!recovery.history.is_empty()).then(|| {
+    let park = detail.park.as_ref().and_then(Option::as_ref);
+    let recovery = super::tabs::recovery_of(park, detail.recovery.as_deref(), 20);
+    let history = |lines: Vec<String>| {
         col()
             .gap(4.0)
             .w_full()
@@ -658,10 +682,126 @@ fn parked(record: &Record, k: &Kit) -> Option<El> {
             .child(crate::board::view::recovery_list(
                 k,
                 "record-recovery".into(),
-                recovery.history,
+                lines,
             ))
+    };
+    let Some(park) = park else {
+        return (!recovery.history.is_empty()).then(|| history(recovery.history));
+    };
+    let tried: Vec<String> = park
+        .healing
+        .iter()
+        .map(|heal| format!("A Heal is under way: {heal}"))
+        .chain(
+            park.history
+                .clone()
+                .unwrap_or_else(|| recovery.history.clone()),
+        )
+        .collect();
+    let tried = col()
+        .key("park-tried")
+        .role("group")
+        .label("Already tried")
+        .gap(4.0)
+        .w_full()
+        .child(
+            text("Already tried")
+                .role("heading")
+                .font(k.ty.small_medium)
+                .color(k.c.text_base),
+        )
+        .child(if tried.is_empty() {
+            quiet("Nothing yet: Collie has not tried anything on its own.", k)
+        } else {
+            crate::board::view::recovery_list(k, "park-tried-list".into(), tried)
+        });
+    let task = app.task_of_record().filter(|task| task.run == record.run);
+    let step = cards::step_left(park, task);
+    let step = task
+        .zip(crate::board::view::label_of(&step, true))
+        .map(|(task, label)| {
+            let card = crate::board::model::card_key(&record.installation, &task.id);
+            Button::new(label)
+                .variant(ButtonVariant::Submit)
+                .on_press(move |app: &mut App| app.do_action(&card, &step))
+                .build(k)
+                .key("park-step")
+        });
+    let open = record.park_recorded;
+    let chevron = if open {
+        &icons::CHEVRON_DOWN
+    } else {
+        &icons::CHEVRON_RIGHT
+    };
+    let fold = row()
+        .key("park-recorded")
+        .role("button")
+        .label("What Collie recorded")
+        .expanded(open)
+        .focusable(true)
+        .focus_ring(2.0, 0.0, k.c.border_focus)
+        .gap(6.0)
+        .h(28.0)
+        .center_y()
+        .radius(k.radius.sm)
+        .hover(k.c.surface_hover)
+        .on_press(App::toggle_park_recorded)
+        .child(
+            rune::icon(chevron, 14.0)
+                .color(k.c.icon_muted)
+                .a11y_hidden(),
+        )
+        .child(
+            text("What Collie recorded")
+                .font(k.ty.small_medium)
+                .color(k.c.text_muted)
+                .a11y_hidden(),
+        );
+    let recorded = open.then(|| {
+        let cause = recovery.park.clone().unwrap_or_default();
+        col()
+            .gap(8.0)
+            .w_full()
+            .child(
+                text(cause.clone())
+                    .key("record-park")
+                    .label(cause)
+                    .font(k.ty.small)
+                    .color(k.c.text_muted)
+                    .selectable(true)
+                    .wrap()
+                    .w_full(),
+            )
+            .children((!recovery.history.is_empty()).then(|| history(recovery.history)))
     });
-    Some(col().gap(8.0).w_full().children(park).children(history))
+    Some(
+        col()
+            .key("park")
+            .role("group")
+            .label("Parked")
+            .gap(10.0)
+            .padding(14.0)
+            .w_full()
+            .radius(k.radius.md)
+            .fill(k.c.warning.bg)
+            .border(1.0, k.c.warning.border)
+            .child(
+                row()
+                    .gap(8.0)
+                    .center_y()
+                    .child(crate::status::glyph(crate::status::Status::Parked, 14.0, k))
+                    .child(
+                        text(super::tabs::park_title(park))
+                            .role("heading")
+                            .font(k.ty.text_small_medium)
+                            .color(k.c.text_strong),
+                    ),
+            )
+            .child(tried)
+            .children(step.map(|step| row().child(step)))
+            .child(fold)
+            .children(recorded),
+    )
 }
 
 /// Whether the record is current: still reading, no longer coming, or from a Machine out of
@@ -850,12 +990,14 @@ fn flow_tab(app: &App, record: &Record, k: &Kit) -> El {
         return quiet("This Run has no Flow.", k);
     };
     let live = app.record_live();
+    let acts = app.record_archived().is_none();
     let lane = map
         .flow
         .lanes
         .iter()
         .find(|l| l.run == record.run)
-        .or(map.flow.lanes.first());
+        .or(map.flow.lanes.first())
+        .filter(|_| acts);
     let lane_row = lane.map(|lane| {
         row().key("lane-actions").gap(6.0).center_y().children(
             lane_actions(lane, live)
@@ -863,7 +1005,7 @@ fn flow_tab(app: &App, record: &Record, k: &Kit) -> El {
                 .map(|a| action_button(a, format!("lane-{}", slug(&a.label)), k)),
         )
     });
-    let next = next_move(&map.flow).and_then(|next| {
+    let next = next_move(&map.flow).filter(|_| acts).and_then(|next| {
         let node = crate::flow::actions::as_run(next.node);
         let action = crate::flow::actions::flow_action(&next.action, &node, next.lane, live)?;
         let tone = match action.tone {
@@ -951,7 +1093,7 @@ fn flow_tab(app: &App, record: &Record, k: &Kit) -> El {
         })
         .scroll_anchor()
         .scroll_edge_fade(16.0)
-        .child(flow::flow_map(map, super::flow_of, App::step_chosen, k));
+        .child(runs_and_map(app, record, map, k));
     rail = if inspected {
         rail.shrink().max_h(record.flow_height * 0.3)
     } else {
@@ -979,6 +1121,179 @@ fn flow_tab(app: &App, record: &Record, k: &Kit) -> El {
         .children(form.filter(|_| !inspected))
 }
 
+fn task_changes(record: &Record) -> Option<&TaskChangesSuccess> {
+    match &record.changes {
+        Some(Ok(Some(read))) => Some(read),
+        _ => None,
+    }
+}
+
+/// Each lane's merge requests by its Run, as the Task's changes name them.
+fn lane_labels(record: &Record) -> HashMap<String, String> {
+    let mut labels: HashMap<String, String> = HashMap::new();
+    for change in task_changes(record).map_or(&[][..], |c| c.changes.as_slice()) {
+        let runs = change.runs.iter().map(|one| &one.run);
+        let pushers = change.pushers.iter().flatten().map(|one| &one.run);
+        for run in runs.chain(pushers) {
+            let said = labels.entry(run.clone()).or_default();
+            if !said.split(", ").any(|one| one == change.label) {
+                if !said.is_empty() {
+                    said.push_str(", ");
+                }
+                said.push_str(&change.label);
+            }
+        }
+    }
+    labels
+}
+
+fn run_marks(line: &RunLine, k: &Kit) -> Vec<El> {
+    line.marks
+        .iter()
+        .map(|mark| match &mark.to {
+            Some(to) => {
+                let pick = to.clone();
+                let on = mark.on.clone();
+                Button::new(mark.said.clone())
+                    .variant(ButtonVariant::Ghost)
+                    .control_size(ControlSize::Small)
+                    .on_press(move |app: &mut App| app.follow_hand_over(pick.clone(), on.clone()))
+                    .build(k)
+                    .key(format!("mark-{to}"))
+            }
+            None => quiet(mark.said.clone(), k),
+        })
+        .collect()
+}
+
+/// The Task's Runs newest first, the open one expanded with its map and every other folded to
+/// a line that opens it; a record outside a Task, or before its Runs are read, is its map alone.
+fn runs_and_map(app: &App, record: &Record, map: &flow::FlowMap, k: &Kit) -> El {
+    let drawn = flow::flow_map(
+        map,
+        super::flow_of,
+        App::step_chosen,
+        &lane_labels(record),
+        Some(&record.run),
+        k,
+    );
+    let read = match &record.runs {
+        Some(Ok(Some(read))) if record.task.is_some() && !read.runs.is_empty() => read,
+        _ => return drawn,
+    };
+    let lines = run_lines(
+        read,
+        task_changes(record),
+        &record.run,
+        &|installation| super::overview::machine_of(app, installation),
+        now(),
+    );
+    let mut drawn = Some(drawn);
+    let card = app.task_of_record();
+    let acting = app.record_archived().is_none();
+    let run_actions = |line: &RunLine| {
+        let mut shown = Vec::new();
+        if !acting {
+            return shown;
+        }
+        if !later_runs(read, &line.run).is_empty() {
+            let pick = line.run.clone();
+            shown.push(
+                Button::new("Mark superseded by…")
+                    .variant(ButtonVariant::Ghost)
+                    .control_size(ControlSize::Small)
+                    .on_press(move |app: &mut App| app.mark_superseded(pick.clone()))
+                    .build(k)
+                    .key(format!("flow-supersede-{}", line.run)),
+            );
+        }
+        if take_over(read, &line.run, card).is_some() {
+            let pick = line.run.clone();
+            shown.push(
+                Button::new("Take over in a new Run…")
+                    .variant(ButtonVariant::Ghost)
+                    .control_size(ControlSize::Small)
+                    .on_press(move |app: &mut App| app.take_over_run(pick.clone()))
+                    .build(k)
+                    .key(format!("flow-take-over-{}", line.run)),
+            );
+        }
+        shown
+    };
+    let mut body = col().key("flow-runs").gap(8.0).w_full();
+    if !lines.iter().any(|line| line.open) {
+        body = body.child(
+            col()
+                .key(format!("flow-open-{}", record.run))
+                .role("group")
+                .label("The Run shown")
+                .expanded(true)
+                .w_full()
+                .children(drawn.take()),
+        );
+    }
+    for line in &lines {
+        let words = text(line.said.clone())
+            .font(k.ty.text_small_medium)
+            .color(k.c.text_strong)
+            .wrap()
+            .min_w(0.0);
+        let shown = if line.open {
+            col()
+                .key(format!("flow-open-{}", line.run))
+                .role("group")
+                .label(format!("Run {}", line.n))
+                .expanded(true)
+                .gap(12.0)
+                .w_full()
+                .child(
+                    row()
+                        .gap(8.0)
+                        .center_y()
+                        .wrap()
+                        .w_full()
+                        .child(words.opacity(if line.greyed { 0.55 } else { 1.0 }))
+                        .children(run_marks(line, k))
+                        .children(run_actions(line)),
+                )
+                .children(drawn.take())
+        } else {
+            let pick = line.run.clone();
+            row()
+                .key(format!("flow-fold-{}", line.run))
+                .gap(8.0)
+                .center_y()
+                .wrap()
+                .w_full()
+                .child(
+                    Button::new(line.said.clone())
+                        .variant(ButtonVariant::Ghost)
+                        .control_size(ControlSize::Small)
+                        .help(format!("Open the Steps of Run {}", line.n))
+                        .on_press(move |app: &mut App| app.choose_run(pick.clone()))
+                        .build(k)
+                        .key("open")
+                        .expanded(false)
+                        .opacity(if line.greyed { 0.55 } else { 1.0 }),
+                )
+                .children(run_marks(line, k))
+                .children(run_actions(line))
+        };
+        body = body.child(shown);
+    }
+    if read.older > 0.0 {
+        body = body.child(
+            Button::new("Older Runs")
+                .variant(ButtonVariant::Ghost)
+                .control_size(ControlSize::Small)
+                .on_press(App::older_task_runs)
+                .build(k)
+                .key("flow-runs-older"),
+        );
+    }
+    body
+}
+
 /// The selected Step's details: its state, what it is for, its actions, facts and notes.
 fn step_context(
     app: &App,
@@ -997,6 +1312,7 @@ fn step_context(
     let found = inspector::facts_of(node, |iso| when_of(iso, now));
     let steering = inspector::step_steering(node);
     let actions = lane
+        .filter(|_| app.record_archived().is_none())
         .map(|lane| step_actions(node, lane, live))
         .unwrap_or_default();
     let state = crate::flow::written(&node.state).replace('-', " ");
@@ -1330,7 +1646,10 @@ fn inspector_view(app: &App, record: &Record, width: f32, k: &Kit) -> Option<El>
 }
 
 pub(super) fn form_view(app: &App, record: &Record, k: &Kit) -> Option<El> {
-    let form = record.form.as_ref()?;
+    let form = record
+        .form
+        .as_ref()
+        .filter(|_| app.record_archived().is_none())?;
     let cancel = Button::new("Cancel")
         .variant(ButtonVariant::Ghost)
         .on_press(|app: &mut App| {
@@ -1399,6 +1718,16 @@ pub(super) fn form_view(app: &App, record: &Record, k: &Kit) -> Option<El> {
                 .map(|change| (change, super::act::moved_from(record, change)));
             offer_form(offer.as_ref(), fields, at, cancel, k)
         }
+        Form::Supersede {
+            n,
+            state,
+            later,
+            picked,
+            ..
+        } => supersede_form(*n, state, later, *picked, cancel, k),
+        Form::TakeOver {
+            n, state, offer, ..
+        } => take_over_form(*n, state, offer, cancel, k),
         Form::Proposal { proposal, .. } => col().gap(8.0).child(markdown(&proposal.text, k)).child(
             row()
                 .gap(8.0)
@@ -1440,6 +1769,104 @@ pub(super) fn form_view(app: &App, record: &Record, k: &Kit) -> Option<El> {
         form,
         "flow-form-scroll",
     ))
+}
+
+fn form_title(said: String, k: &Kit) -> El {
+    text(said).font(k.ty.ui_medium).color(k.c.text_strong)
+}
+
+fn form_words(said: String, k: &Kit) -> El {
+    text(said)
+        .font(k.ty.text_small)
+        .color(k.c.text_base)
+        .wrap()
+        .min_w(0.0)
+}
+
+fn supersede_form(
+    n: usize,
+    state: &str,
+    later: &[super::runs::Later],
+    picked: usize,
+    cancel: El,
+    k: &Kit,
+) -> El {
+    let picks = col()
+        .key("supersede-picks")
+        .role("radiogroup")
+        .label("Superseded by")
+        .focus_group()
+        .gap(6.0)
+        .w_full()
+        .children(later.iter().enumerate().map(|(at, one)| {
+            rune_kit::RadioItem::new(one.said.clone(), at == picked)
+                .on_select(move |app: &mut App| {
+                    if let Some(Form::Supersede { picked, .. }) =
+                        app.record.open.as_mut().and_then(|r| r.form.as_mut())
+                    {
+                        *picked = at;
+                    }
+                })
+                .build(k)
+                .key(format!("supersede-pick-{}", one.run))
+        }));
+    col()
+        .gap(8.0)
+        .child(form_title(format!("Mark Run {n} superseded"), k))
+        .child(form_words(
+            format!(
+                "A Disposition sits beside a Run's status, never over it: Run {n} stays {state}. \
+                 What it owes moves to the Run picked."
+            ),
+            k,
+        ))
+        .child(picks)
+        .child(
+            row()
+                .gap(8.0)
+                .child(
+                    Button::new(format!("Mark Run {n} superseded"))
+                        .variant(ButtonVariant::Submit)
+                        .on_press(|app: &mut App| app.send_form(None))
+                        .build(k)
+                        .key("supersede-confirm"),
+                )
+                .child(cancel),
+        )
+}
+
+fn take_over_form(
+    n: usize,
+    state: &str,
+    offer: &collie_desktop_protocol::generated::Offer,
+    cancel: El,
+    k: &Kit,
+) -> El {
+    let start = offer.unavailable.is_none().then(|| {
+        Button::new("Start it and take over")
+            .variant(ButtonVariant::Submit)
+            .on_press(|app: &mut App| app.send_form(None))
+            .build(k)
+            .key("take-over-confirm")
+    });
+    col()
+        .gap(8.0)
+        .child(form_title("Take over in a new Run".into(), k))
+        .child(form_words(
+            format!(
+                "{} starts a new Run on Run {n}'s work, its branch and merge request, and marks \
+                 Run {n} superseded by it. Run {n} stays {state}.",
+                offer.title
+            ),
+            k,
+        ))
+        .children(
+            offer
+                .unavailable
+                .clone()
+                .map(|why| form_words(why, k).key("take-over-unavailable")),
+        )
+        .child(row().gap(8.0).children(start).child(cancel))
 }
 
 fn offer_form(
@@ -2527,7 +2954,7 @@ pub(super) const BESIDE_W: f32 = 1100.0;
 /// A tab with the Run's review comment drafts beside it, while it has any.
 fn with_drafts(app: &App, record: &Record, tab: El, k: &Kit) -> El {
     let drafts = app.record.drafts_of(record);
-    if drafts.is_empty() {
+    if drafts.is_empty() || app.record_archived().is_some() {
         return tab;
     }
     let tab = col().grow(1.0).min_w(0.0).min_h(0.0).child(tab);

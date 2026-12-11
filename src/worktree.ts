@@ -8,7 +8,14 @@ import type { ChildProcessSpawner } from "effect/process";
 import { isSettled } from "./herdr";
 import type { Herdr, AgentInfo } from "./herdr";
 import type { CheckoutKind } from "./definitions";
-import { diffTargetOf, ontoOf, planRunOf, repositoryOf, workSourceOf } from "./strategies";
+import {
+  diffTargetOf,
+  ontoOf,
+  planRunOf,
+  repositoryOf,
+  sharedOf,
+  workSourceOf,
+} from "./strategies";
 import { runningChecks } from "./check-processes";
 import { defaultBase, linearIssueOf } from "./inputs";
 import {
@@ -250,6 +257,10 @@ const branchName = Effect.fn("worktree.branchName")(function* (
   );
   if (explicit) {
     return verbatim(explicit, "explicit");
+  }
+  const shared = sharedOf(opts);
+  if (shared) {
+    return verbatim(shared, "explicit", true);
   }
   // WARNING: reviewed means the branch already holds the work, so it is cut from that work.
   const work = workSourceOf(opts);

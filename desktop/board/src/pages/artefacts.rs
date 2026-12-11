@@ -5,16 +5,19 @@ use super::clock::{ago, human_bytes};
 use super::common::{code, heading, muted, page, request_id};
 use crate::App;
 use crate::board::model;
+use crate::board::model::Scope;
+use crate::calls::CallError;
 use crate::shell::Page;
 use base64::Engine;
 use collie_desktop_protocol::generated::{
-    Artefact, ArtefactReadPayload, ArtefactSearchPayload, ArtefactSeenPayload, Encoding,
-    FlockArtefacts, FoundArtefact, MachineSearched, MachineSearchedState, RunFile,
+    Artefact, ArtefactReadPayload, ArtefactSearchPayload, ArtefactSeenPayload, Capabilities,
+    Encoding, FlockArtefacts, FoundArtefact, MachineSearched, MachineSearchedState, RunFile,
 };
 use rune::{El, TextEdit, Tx, col, el, row, text};
 use rune_kit::{
     Button, ButtonVariant, ControlSize, Kit, SegmentedControl, Select, SelectAppearance, TextInput,
 };
+use serde_json::json;
 use std::collections::{BTreeSet, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -47,7 +50,11 @@ pub struct Artefacts {
     pub role: Option<String>,
     pub other_role: Option<TextEdit>,
     pub choosing_role: bool,
+    /// A Project, by its name or as machine:project.
+    pub project: TextEdit,
     pub unseen: bool,
+    /// Whether some Machine keeps a Project's artefacts, so a search includes them.
+    pub projects: bool,
     pub found: Vec<Found>,
     pub machines: Vec<MachineSearched>,
     pub next: Option<String>,
@@ -58,9 +65,12 @@ pub struct Artefacts {
     task_runs: HashSet<String>,
     task_searches: usize,
     task_notes: BTreeSet<String>,
+    /// Installations whose host last said it keeps Project artefacts.
+    capable: HashSet<String>,
     asks: u64,
+    openings: u64,
     search_serial: u64,
-    /// The previewed result, as its installation, Run, id and revision.
+    /// The previewed result, as its installation, owning Run or Project, id and revision.
     pub selected: Option<(String, String, String, i64)>,
     pub peek: Peek,
     looked: AtomicBool,
@@ -78,25 +88,37 @@ pub enum Peek {
 
 impl Artefacts {
     pub fn opened(app: &mut App) {
+        app.pages.artefacts.projects = app.keeps_project_artefacts();
+        let state = &mut app.pages.artefacts;
+        state.next = None;
+        state.openings += 1;
+        let opening = state.openings;
         app.search_artefacts();
-    }
-
-    fn asked(&self) -> ArtefactSearchPayload {
-        let given = |edit: &TextEdit| {
-            let said = edit.text.trim();
-            (!said.is_empty()).then(|| Some(said.to_string()))
-        };
-        ArtefactSearchPayload {
-            query: given(&self.query),
-            run: given(&self.run),
-            kind: given(&self.kind),
-            role: match &self.other_role {
-                Some(typed) => given(typed),
-                None => self.role.clone().map(Some),
-            },
-            unseen: self.unseen.then_some(Some(true)),
-            cursor: None,
-            limit: None,
+        let Some(core) = app.core.clone() else { return };
+        for shown in &app.machines {
+            let installation = shown.machine.installation.clone();
+            core.request(
+                "capabilities",
+                json!({ "installation": installation }),
+                move |app: &mut App, read: Result<Capabilities, CallError>| {
+                    let capable = &mut app.pages.artefacts.capable;
+                    match read {
+                        Ok(caps) if caps.project_artefacts == Some(true) => {
+                            capable.insert(installation);
+                        }
+                        Ok(_) => {
+                            capable.remove(&installation);
+                        }
+                        Err(_) => {}
+                    }
+                    let keeps = app.keeps_project_artefacts();
+                    let state = &mut app.pages.artefacts;
+                    if state.openings == opening && keeps != state.projects {
+                        state.projects = keeps;
+                        app.search_artefacts();
+                    }
+                },
+            );
         }
     }
 
@@ -131,8 +153,41 @@ impl Artefacts {
     }
 }
 
+fn given(edit: &TextEdit) -> Option<Option<String>> {
+    let said = edit.text.trim();
+    (!said.is_empty()).then(|| Some(said.to_string()))
+}
+
 fn same(a: &FoundArtefact, b: &FoundArtefact) -> bool {
-    a.installation == b.installation && a.item.run == b.item.run && a.item.id == b.item.id
+    a.installation == b.installation
+        && a.item.run == b.item.run
+        && a.item.owner == b.item.owner
+        && a.item.id == b.item.id
+}
+
+/// The Run that owns `item`, or its Project when no Run does.
+fn held_by(item: &Artefact) -> &str {
+    item.run
+        .as_deref()
+        .or(item.owner.as_deref())
+        .unwrap_or_default()
+}
+
+/// The Project that owns `found`, when no Run does, as its id and name.
+fn project_of(app: &App, found: &FoundArtefact) -> Option<(String, String)> {
+    let owner = found
+        .item
+        .owner
+        .as_deref()
+        .filter(|_| found.item.run.is_none())?;
+    let name = app
+        .machines
+        .iter()
+        .filter(|shown| shown.machine.installation == found.installation)
+        .flat_map(|shown| &shown.projects)
+        .find(|project| project.id == owner)
+        .map_or(owner, |project| project.name.as_str());
+    Some((owner.to_string(), name.to_string()))
 }
 
 fn named(query: &str, task: &str) -> bool {
@@ -172,8 +227,49 @@ fn away<'a>(machines: &'a [MachineSearched], found: &FoundArtefact) -> Option<&'
 }
 
 impl App {
+    fn keeps_project_artefacts(&self) -> bool {
+        let capable = &self.pages.artefacts.capable;
+        self.machines
+            .iter()
+            .any(|shown| capable.contains(&shown.machine.installation))
+    }
+
+    fn artefacts_asked(&self) -> ArtefactSearchPayload {
+        let state = &self.pages.artefacts;
+        ArtefactSearchPayload {
+            query: given(&state.query),
+            run: given(&state.run),
+            project: given(&state.project)
+                .filter(|_| state.projects)
+                .map(|named| named.map(|named| self.project_named(&named))),
+            projects: state.projects.then_some(Some(true)),
+            kind: given(&state.kind),
+            role: match &state.other_role {
+                Some(typed) => given(typed),
+                None => state.role.clone().map(Some),
+            },
+            unseen: state.unseen.then_some(Some(true)),
+            cursor: None,
+            limit: None,
+        }
+    }
+
+    /// A Project named as the board names it, as its installation:id; anything else as said.
+    fn project_named(&self, named: &str) -> String {
+        self.machines
+            .iter()
+            .find_map(|shown| {
+                let project = shown
+                    .projects
+                    .iter()
+                    .find(|p| p.name.eq_ignore_ascii_case(named))?;
+                Some(format!("{}:{}", shown.machine.installation, project.id))
+            })
+            .unwrap_or_else(|| named.to_string())
+    }
+
     pub fn search_artefacts(&mut self) {
-        let asked = self.pages.artefacts.asked();
+        let asked = self.artefacts_asked();
         self.ask_artefacts(asked, false);
     }
 
@@ -201,7 +297,12 @@ impl App {
         let state = &mut self.pages.artefacts;
         state.role = None;
         state.other_role = None;
-        for edit in [&mut state.query, &mut state.run, &mut state.kind] {
+        for edit in [
+            &mut state.query,
+            &mut state.run,
+            &mut state.kind,
+            &mut state.project,
+        ] {
             *edit = TextEdit::default();
         }
         state.unseen = false;
@@ -219,7 +320,7 @@ impl App {
         let item = &found.item;
         let key = (
             found.installation.clone(),
-            item.run.clone(),
+            held_by(item).to_string(),
             item.id.clone(),
             item.revision,
         );
@@ -238,7 +339,8 @@ impl App {
             "artefactRead",
             ArtefactReadPayload {
                 installation: found.installation.clone(),
-                run_id: item.run.clone(),
+                run_id: item.run.clone().map(Some),
+                project: project_owner(item),
                 id: item.id.clone(),
                 revision: item.revision,
                 offset: 0,
@@ -290,6 +392,24 @@ impl App {
                 machine.to_string(),
             );
         }
+    }
+
+    /// Marks every unseen artefact `project` keeps on `installation` seen, as the shown filters find them.
+    fn mark_project_seen(&self, installation: &str, machine: &str, project: &str) {
+        let Some(shown) = &self.pages.artefacts.shown else {
+            return;
+        };
+        self.seen_pages(
+            ArtefactSearchPayload {
+                run: None,
+                project: Some(Some(format!("{installation}:{project}"))),
+                projects: Some(Some(true)),
+                unseen: Some(Some(true)),
+                cursor: None,
+                ..shown.clone()
+            },
+            machine.to_string(),
+        );
     }
 
     fn seen_pages(&self, asked: ArtefactSearchPayload, machine: String) {
@@ -490,7 +610,7 @@ impl App {
             .and_then(|(installation, run, id, revision)| {
                 state.found.iter().position(|one| {
                     one.found.installation == *installation
-                        && one.found.item.run == *run
+                        && held_by(&one.found.item) == run
                         && one.found.item.id == *id
                         && one.found.item.revision != *revision
                 })
@@ -498,6 +618,26 @@ impl App {
         if let Some(index) = moved {
             self.select_found(index);
         }
+    }
+
+    /// Opens the `index`th result where it is owned: its Project's About or its Run's record.
+    pub fn open_found_at(&mut self, index: usize, tx: &mut Tx) {
+        let Some(one) = self.pages.artefacts.found.get(index) else {
+            return;
+        };
+        let Some((project, _)) = project_of(self, &one.found) else {
+            return self.open_found(index);
+        };
+        let (scope, id) = (
+            Scope {
+                installation: one.found.installation.clone(),
+                id: project,
+            },
+            one.found.item.id.clone(),
+        );
+        self.open_scope(Some(scope), tx);
+        self.open_page(Page::About);
+        self.pages.about.wanted = Some(id);
     }
 
     /// Opens the `index`th result on its owning Run's record, at its artefact; Back returns here.
@@ -509,7 +649,7 @@ impl App {
         self.board.opened = None;
         self.open_record(
             found.installation,
-            found.item.run,
+            found.item.run.unwrap_or_default(),
             found.machine,
             Some("artefacts"),
         );
@@ -546,7 +686,8 @@ impl App {
             "artefactSeen",
             ArtefactSeenPayload {
                 installation: found.installation.clone(),
-                run_id: found.item.run.clone(),
+                run_id: found.item.run.clone().map(Some),
+                project: project_owner(&found.item),
                 id: found.item.id.clone(),
                 revision,
                 request: request_id(),
@@ -579,6 +720,9 @@ fn run_of(app: &mut App) -> &mut TextEdit {
 }
 fn kind_of(app: &mut App) -> &mut TextEdit {
     &mut app.pages.artefacts.kind
+}
+fn project_field(app: &mut App) -> &mut TextEdit {
+    &mut app.pages.artefacts.project
 }
 fn other_role_of(app: &mut App) -> &mut TextEdit {
     app.pages
@@ -619,6 +763,10 @@ fn labelled(k: &Kit, label: &str, control: El) -> El {
         .child(control)
 }
 
+fn project_owner(item: &Artefact) -> Option<Option<String>> {
+    item.owner.clone().filter(|_| item.run.is_none()).map(Some)
+}
+
 fn status_of(item: &Artefact) -> &'static str {
     match &item.seen {
         Some(seen) if seen.revision == item.revision => "Seen",
@@ -650,6 +798,8 @@ struct Group<'a> {
     key: String,
     task: Option<model::Placed<'a>>,
     run: String,
+    /// The owning Project's name, when a Project and not a Run owns the group.
+    project: Option<String>,
     machine: String,
     indices: Vec<usize>,
 }
@@ -662,14 +812,16 @@ fn groups<'a>(app: &'a App) -> Vec<Group<'a>> {
         if !state.visible(&one.found.item) {
             continue;
         }
-        let run = &one.found.item.run;
-        let task = placed.iter().find(|p| {
+        let run = held_by(&one.found.item).to_string();
+        let project = project_of(app, &one.found).map(|(_, name)| name);
+        let task = placed.iter().filter(|_| project.is_none()).find(|p| {
             p.installation == one.found.installation
-                && (p.task.run == *run || p.task.runs.contains(run))
+                && (p.task.run == run || p.task.runs.contains(&run))
         });
-        let key = match task {
-            Some(task) => format!("artefacts-task-{}", task.key),
-            None => format!("artefacts-run-{}-{run}", one.found.installation),
+        let key = match (task, &project) {
+            (Some(task), _) => format!("artefacts-task-{}", task.key),
+            (None, Some(_)) => format!("artefacts-project-{}-{run}", one.found.installation),
+            (None, None) => format!("artefacts-run-{}-{run}", one.found.installation),
         };
         match groups.iter_mut().find(|g| g.key == key) {
             Some(group) => group.indices.push(index),
@@ -683,13 +835,21 @@ fn groups<'a>(app: &'a App) -> Vec<Group<'a>> {
                     place: p.place.clone(),
                     as_of: p.as_of,
                 }),
-                run: run.clone(),
+                run,
+                project,
                 machine: one.found.machine.clone(),
                 indices: vec![index],
             }),
         }
     }
     groups
+}
+
+fn named_group(group: &Group) -> String {
+    match &group.project {
+        Some(name) => format!("Project {name}"),
+        None => format!("Run {}", group.run),
+    }
 }
 
 fn task_of(app: &App, installation: &str, run: &str) -> Option<String> {
@@ -719,7 +879,7 @@ fn result(app: &App, k: &Kit, index: usize, one: &Found) -> El {
         .selected
         .as_ref()
         .is_some_and(|(installation, run, id, _)| {
-            *installation == one.found.installation && *run == item.run && *id == item.id
+            *installation == one.found.installation && run == held_by(item) && *id == item.id
         });
     let mut line = row()
         .w_full()
@@ -777,7 +937,9 @@ fn result(app: &App, k: &Kit, index: usize, one: &Found) -> El {
     row()
         .key(format!(
             "found-{}-{}-{}",
-            one.found.installation, item.run, item.id
+            one.found.installation,
+            held_by(item),
+            item.id
         ))
         .w_full()
         .gap(4.0)
@@ -789,7 +951,7 @@ fn result(app: &App, k: &Kit, index: usize, one: &Found) -> El {
             Button::new("Open")
                 .variant(ButtonVariant::GhostMuted)
                 .control_size(ControlSize::Small)
-                .on_press(move |app: &mut App| app.open_found(index))
+                .on_press_tx(move |app: &mut App, tx: &mut Tx| app.open_found_at(index, tx))
                 .build(k)
                 .key("open")
                 .label(format!("Open {}", item.title)),
@@ -831,7 +993,7 @@ fn group(app: &App, k: &Kit, group: &Group) -> El {
                 .build(k)
                 .key("artefacts-open-task")
         }
-        None => text(format!("Run {}", group.run))
+        None => text(named_group(group))
             .font(k.ty.text_small_medium)
             .color(k.c.text_strong),
     };
@@ -841,6 +1003,7 @@ fn group(app: &App, k: &Kit, group: &Group) -> El {
         Some(task) => runs_of(&task.task.run, &task.task.runs),
         None => vec![group.run.clone()],
     };
+    let project = group.project.as_ref().map(|_| group.run.clone());
     let header = row()
         .w_full()
         .gap(8.0)
@@ -868,7 +1031,10 @@ fn group(app: &App, k: &Kit, group: &Group) -> El {
                 .variant(ButtonVariant::GhostMuted)
                 .control_size(ControlSize::Small)
                 .disabled(!unseen && app.pages.artefacts.next.is_none())
-                .on_press(move |app: &mut App| app.mark_all_seen(&installation, &machine, &runs))
+                .on_press(move |app: &mut App| match &project {
+                    Some(project) => app.mark_project_seen(&installation, &machine, project),
+                    None => app.mark_all_seen(&installation, &machine, &runs),
+                })
                 .build(k)
                 .key("artefacts-seen-all"),
         );
@@ -877,7 +1043,7 @@ fn group(app: &App, k: &Kit, group: &Group) -> El {
         .role("group")
         .label(match &group.task {
             Some(task) => task.task.name.clone(),
-            None => format!("Run {}", group.run),
+            None => named_group(group),
         })
         .w_full()
         .child(header)
@@ -910,7 +1076,7 @@ fn preview(app: &App, k: &Kit) -> El {
         .and_then(|(installation, run, id, revision)| {
             state.found.iter().position(|one| {
                 one.found.installation == *installation
-                    && one.found.item.run == *run
+                    && held_by(&one.found.item) == run
                     && one.found.item.id == *id
                     && one.found.item.revision == *revision
             })
@@ -940,7 +1106,11 @@ fn preview(app: &App, k: &Kit) -> El {
     let one = &state.found[index];
     let item = &one.found.item;
     let seen = status_of(item) == "Seen";
-    let task = task_of(app, &one.found.installation, &item.run)
+    let project = project_of(app, &one.found);
+    let task = item
+        .run
+        .as_deref()
+        .and_then(|run| task_of(app, &one.found.installation, run))
         .unwrap_or_else(|| "On no Task".to_string());
     let where_ = item.url.clone().unwrap_or_else(|| item.source.clone());
     let peek = match &state.peek {
@@ -985,7 +1155,10 @@ fn preview(app: &App, k: &Kit) -> El {
                 ),
         )
         .child(fact(k, "Task", muted(k, task)))
-        .child(fact(k, "Run", muted(k, item.run.clone())))
+        .child(match project {
+            Some((_, name)) => fact(k, "Project", muted(k, name)),
+            None => fact(k, "Run", muted(k, held_by(item).to_string())),
+        })
         .child(fact(
             k,
             "Role",
@@ -1022,7 +1195,7 @@ fn preview(app: &App, k: &Kit) -> El {
                 .child(
                     Button::new("Open")
                         .control_size(ControlSize::Small)
-                        .on_press(move |app: &mut App| app.open_found(index))
+                        .on_press_tx(move |app: &mut App, tx: &mut Tx| app.open_found_at(index, tx))
                         .build(k)
                         .key("found-open"),
                 )
@@ -1177,6 +1350,16 @@ pub fn view(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
             "artefacts-kind",
         ))
         .child(role_select(app, k, layer))
+        .children(state.projects.then(|| {
+            field(
+                k,
+                &state.project,
+                ("Project", "Project, by its name or as machine:project"),
+                "Name or machine:project",
+                project_field,
+                "artefacts-project",
+            )
+        }))
         .child(labelled(
             k,
             "Show",
@@ -1336,7 +1519,7 @@ pub fn frame_drawn(runtime: &rune::Runtime<App>) {
         .and_then(|(installation, run, id, revision)| {
             state.found.iter().find(|one| {
                 one.found.installation == *installation
-                    && one.found.item.run == *run
+                    && held_by(&one.found.item) == run
                     && one.found.item.id == *id
                     && one.found.item.revision == *revision
             })

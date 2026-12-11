@@ -1,13 +1,14 @@
 import * as Str from "effect/String";
 import { pipe as pipe_ } from "effect/Function";
 import * as Arr from "effect/Array";
-import { Clock, Effect, Option, Result, Schema, Stream } from "effect";
+import { Clock, Duration, Effect, FileSystem, Option, Result, Schema, Stream } from "effect";
 import { CommandLine } from "effect/process";
 import { verifiedRunner as sharedVerifiedRunner } from "../../../src/releases";
 import { SETTLED } from "../shared/flock";
 import type { OnboardRun, OnboardStep, Skippable } from "../shared/flock";
-import { collieSaid, spawned } from "./machine";
-import type { Route, ShellRoute } from "./machine";
+import { riderArgv } from "../../../src/ssh-argv";
+import { collieSaid, machineConnect, spawned } from "./machine";
+import type { Route, RouteFailure, ShellRoute } from "./machine";
 import { CHILD_CWD, childEnv } from "./login-env";
 
 export const RELEASES = "https://github.com/cego/collie/releases/download";
@@ -366,6 +367,125 @@ export const doctorOn = (route: Pick<Route, "collie">, gitlabHost?: string) =>
       ),
       Effect.option,
     );
+
+const HOST_LINE = /^\s*host(?:\s*=\s*|\s+)(.+)$/i;
+
+export const sshHosts = (home: string, known: ReadonlyArray<string>) =>
+  Effect.flatMap(FileSystem.FileSystem, (fs) => fs.readFileString(`${home}/.ssh/config`)).pipe(
+    Effect.orElseSucceed(() => ""),
+    Effect.map((config) =>
+      Arr.dedupe(
+        Arr.filter(
+          Arr.flatMap(Str.split(config, "\n"), (line) => {
+            const host = HOST_LINE.exec(line)?.[1];
+            return host === undefined ? [] : Str.split(Str.trim(host), /\s+/);
+          }),
+          (host) => !/[*?!]/.test(host) && !known.includes(host),
+        ),
+      ),
+    ),
+  );
+
+const REACH = { step: "reach", title: "Reach it over SSH" } as const;
+const PLATFORM = { step: "platform", title: "Recognise its platform" } as const;
+
+export interface Reaching {
+  readonly collie: ReadonlyArray<string>;
+  readonly label: string;
+  readonly target: string;
+  readonly ssh?: string;
+  readonly within?: Duration.Input;
+}
+
+const KSSH_LOGIN = "kssh login";
+
+export const testedOn = (
+  { collie, label, target, ssh = "ssh", within = "2 minutes" }: Reaching,
+  told: (run: OnboardRun) => Effect.Effect<void>,
+) =>
+  Effect.gen(function* () {
+    const run = tracked(told);
+    const shown = Duration.format(Duration.fromInputUnsafe(within));
+    const silent = `ssh did not answer within ${shown}`;
+    let signingIn = false;
+    const waiting = (said: string) =>
+      signingIn
+        ? Effect.void
+        : Effect.suspend(() => {
+            signingIn = true;
+            return run.step({ ...REACH, status: "needs_human", detail: said });
+          });
+    yield* run.step({ ...REACH, status: "running" });
+    // WARNING: an SSO login takes as long as its human does.
+    const bound = Effect.sleep(within).pipe(
+      Effect.andThen(
+        Effect.suspend(() =>
+          signingIn
+            ? Effect.never
+            : Effect.fail<RouteFailure>({ state: "unreachable", reason: silent }),
+        ),
+      ),
+    );
+    const connected = yield* Effect.raceFirst(
+      machineConnect(
+        collie,
+        { id: label, label, target, session: "default", enabled: true },
+        waiting,
+      ),
+      bound,
+    ).pipe(Effect.result);
+    if (Result.isFailure(connected)) {
+      const { state, reason } = connected.failure;
+      yield* run.step(
+        state === "ssh-login"
+          ? {
+              ...REACH,
+              status: "needs_human",
+              detail: `Log in to reach ${label}: ${reason}`,
+              command: KSSH_LOGIN,
+            }
+          : { ...REACH, status: "failed", detail: reason },
+      );
+      yield* run.end(false, null);
+      return run.current();
+    }
+    yield* run.step({ ...REACH, status: "done", detail: "its shared SSH connection is open" });
+    const said = yield* ranWith(riderArgv(connected.success, target, "uname -sm", ssh)).pipe(
+      Effect.timeoutOrElse({
+        duration: within,
+        orElse: () => Effect.succeed({ out: "", err: silent, code: null }),
+      }),
+    );
+    const platform = said.code === 0 ? platformOf(said.out) : null;
+    yield* run.step(
+      platform !== null
+        ? { ...PLATFORM, status: "done", detail: platform }
+        : {
+            ...PLATFORM,
+            status: "failed",
+            detail:
+              said.code === 0
+                ? `Collie has no runner for ${Str.trim(said.out) || "this Machine"}`
+                : Str.trim(said.err) || `ssh exited ${said.code}`,
+          },
+    );
+    if (platform === null) {
+      yield* run.end(false, null);
+    }
+    return run.current();
+  });
+
+export const addedOnceTested = <E, R>(
+  reaching: Reaching,
+  told: (run: OnboardRun) => Effect.Effect<void>,
+  add: (tested: OnboardRun) => Effect.Effect<void, E, R>,
+) =>
+  testedOn(reaching, told).pipe(
+    Effect.filterOrElse(
+      (tested) => !Arr.every(tested.steps, ({ status }) => status === "done"),
+      (tested) => Effect.as(add(tested), tested),
+    ),
+  );
 
 // WARNING: via rides the SSH connection onboarding opened; the release placed there must carry hc.
 export const addToCore = (collie: ReadonlyArray<string>, label: string, target: string) =>

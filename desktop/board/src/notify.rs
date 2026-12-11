@@ -11,14 +11,16 @@ pub trait Notifier {
     fn post(&self, notice: &Notice, clicked: Clicked);
 }
 
-/// Posts each notice until the core is gone.
+/// Posts each notice until the core is gone, and hands it to `heard` for the bell.
 pub fn deliver(
     notices: Receiver<Notice>,
     notifier: &dyn Notifier,
     raise: impl Fn(Option<String>) + Clone + Send + 'static,
+    heard: impl Fn(Notice),
 ) {
     for notice in notices {
         notifier.post(&notice, Box::new(raise.clone()));
+        heard(notice);
     }
 }
 

@@ -15,7 +15,9 @@ import {
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Reactivity from "effect/reactivity/Reactivity";
 import * as SqlClient from "effect/sql/SqlClient";
+import { HeldRecords, dataVersion } from "./store-writes";
 import { nowIso } from "./time";
+import { ProjectDescription, SharedBranch } from "./project-model";
 export const PROJECTS = "collie/projects";
 // WARNING: a Task's membership is qualified, because two installations' Project ids may collide.
 export const ProjectRef = Schema.Struct({
@@ -33,6 +35,13 @@ export const LinearLink = Schema.Struct({
   url: Schema.String,
 });
 export type LinearLink = typeof LinearLink.Type;
+export const ProjectOrigin = Schema.Struct({
+  suggestion: Schema.String,
+  by: Schema.String,
+  auto: Schema.Boolean,
+  moved: Schema.Array(Schema.String),
+});
+export type ProjectOrigin = typeof ProjectOrigin.Type;
 export const ProjectSchema = Schema.Struct({
   id: Schema.String,
   name: Schema.String,
@@ -40,6 +49,11 @@ export const ProjectSchema = Schema.Struct({
   starred_at: Schema.optionalKey(Schema.String),
   archived_at: Schema.optionalKey(Schema.String),
   linear: Schema.optionalKey(LinearLink),
+  repository: Schema.optionalKey(Schema.String),
+  forge: Schema.optionalKey(Schema.Literals(["github", "gitlab"])),
+  origin: Schema.optionalKey(ProjectOrigin),
+  description: Schema.optionalKey(ProjectDescription),
+  shared_branches: Schema.optionalKey(Schema.Array(SharedBranch)),
 });
 export type ProjectRecord = Schema.Schema.Type<typeof ProjectSchema>;
 const ProjectJson = Schema.fromJsonString(ProjectSchema);
@@ -51,35 +65,98 @@ export interface ProjectsApi {
   readonly put: (project: ProjectRecord) => Effect.Effect<ProjectRecord>;
   // WARNING: held from reading a Project to writing it back, so a star and an archive cannot lose each other.
   readonly locked: <A, E, R>(id: string, effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>;
+  readonly dismissed: (keys: ReadonlyArray<string>) => Effect.Effect<ReadonlyArray<string>>;
+  readonly dismiss: (key: string, by: string, at: string) => Effect.Effect<void>;
 }
 export class Projects extends Context.Service<Projects, ProjectsApi>()("collie/Projects") {}
+// WARNING: a confirm holds its Project from the base check to the write, through an executor that locks it too.
+const HeldProjects = Context.Reference<ReadonlySet<string>>("collie/HeldProjects", {
+  defaultValue: () => new Set(),
+});
 const decoded = (rows: ReadonlyArray<{ readonly record: string }>) =>
   Arr.flatMap(rows, (row) => Option.toArray(decodeProjectOption(row.record)));
 export const projectsLayer = Layer.effect(Projects)(
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     const reactivity = yield* Reactivity.Reactivity;
+    const held = Option.getOrUndefined(yield* Effect.serviceOption(HeldRecords));
     const locks = new Map<string, Semaphore.Semaphore>();
     const lockOf = (id: string) => {
       const lock = locks.get(id) ?? Semaphore.makeUnsafe(1);
       locks.set(id, lock);
       return lock;
     };
+    // WARNING: a record carries its description, up to 32 KB, so every board pass decoding the list is kept to passes where a Project changed; data_version misses this connection's own writes, which localWrites counts.
+    let localWrites = 0;
+    let listCache:
+      | {
+          readonly version: number;
+          readonly writes: number;
+          readonly projects: ReadonlyArray<ProjectRecord>;
+        }
+      | undefined;
+    const versionNow =
+      held?.versionOf !== undefined
+        ? held.versionOf(sql)
+        : dataVersion(sql, held?.published).pipe(Effect.orDie);
+    const readList = sql<{ readonly record: string }>`
+      SELECT record FROM collie_projects ORDER BY created_at DESC
+    `.pipe(Effect.map(decoded), Effect.orDie);
+    const list = Effect.gen(function* () {
+      const version = yield* versionNow;
+      if (
+        listCache !== undefined &&
+        listCache.version === version &&
+        listCache.writes === localWrites
+      ) {
+        return listCache.projects;
+      }
+      const writesAt = localWrites;
+      const projects = yield* readList;
+      if (localWrites === writesAt) {
+        listCache = { version, writes: writesAt, projects };
+      }
+      return projects;
+    });
     return {
       get: (id) =>
         sql<{ readonly record: string }>`SELECT record FROM collie_projects WHERE id = ${id}`.pipe(
           Effect.map((rows) => decoded(rows)[0] ?? null),
           Effect.orDie,
         ),
-      list: sql<{ readonly record: string }>`
-        SELECT record FROM collie_projects ORDER BY created_at DESC
-      `.pipe(Effect.map(decoded), Effect.orDie),
+      list,
       put: (project) =>
         sql`
           INSERT INTO collie_projects (id, record) VALUES (${project.id}, ${encodeProject(project)})
           ON CONFLICT (id) DO UPDATE SET record = excluded.record
-        `.pipe(Effect.andThen(reactivity.invalidate([PROJECTS])), Effect.as(project), Effect.orDie),
-      locked: (id, effect) => Effect.suspend(() => lockOf(id).withPermits(1)(effect)),
+        `.pipe(
+          Effect.ensuring(
+            Effect.sync(() => {
+              localWrites += 1;
+            }),
+          ),
+          Effect.andThen(reactivity.invalidate([PROJECTS])),
+          Effect.as(project),
+          Effect.orDie,
+        ),
+      locked: (id, effect) =>
+        Effect.flatMap(HeldProjects, (held) =>
+          held.has(id)
+            ? effect
+            : lockOf(id).withPermits(1)(
+                Effect.provideService(effect, HeldProjects, new Set([...held, id])),
+              ),
+        ),
+      dismissed: (keys) =>
+        keys.length === 0
+          ? Effect.succeed([])
+          : sql<{ readonly key: string }>`
+              SELECT key FROM collie_suggestion_dismissals WHERE key IN ${sql.in(keys)}
+            `.pipe(Effect.map(Arr.map((row) => row.key)), Effect.orDie),
+      dismiss: (key, by, at) =>
+        sql`
+          INSERT OR IGNORE INTO collie_suggestion_dismissals (key, by, at) VALUES (${key}, ${by}, ${at})
+        `.pipe(Effect.andThen(reactivity.invalidate([PROJECTS])), Effect.orDie),
     } satisfies ProjectsApi;
   }),
 );
@@ -89,6 +166,10 @@ export const writeProject = (project: ProjectRecord) =>
   Projects.use((projects) => projects.put(project));
 export const withProjectLock = <A, E, R>(id: string, effect: Effect.Effect<A, E, R>) =>
   Projects.use((projects) => projects.locked(id, effect));
+export const dismissedSuggestions = (keys: ReadonlyArray<string>) =>
+  Projects.use((projects) => projects.dismissed(keys));
+export const dismissSuggestion = (key: string, by: string, at: string) =>
+  Projects.use((projects) => projects.dismiss(key, by, at));
 export const isStarred = (project: ProjectRecord) => project.starred_at !== undefined;
 export const isArchived = (project: ProjectRecord) => project.archived_at !== undefined;
 export const newProject = Effect.fn("project.newProject")(function* (opts: {

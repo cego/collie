@@ -35,6 +35,9 @@ export const TaskSchema = Schema.Struct({
   membership_seq: Schema.optionalKey(Schema.Finite),
   followed_at: Schema.optionalKey(Schema.String),
   followed_by: Schema.optionalKey(Schema.String),
+  linear_project: Schema.optionalKey(
+    Schema.Struct({ id: Schema.String, name: Schema.String, url: Schema.String }),
+  ),
   // WARNING: the Linear issue it was taken in for; relinking its Project never touches it.
   linear: Schema.optionalKey(
     Schema.Struct({
@@ -62,9 +65,17 @@ export interface TasksApi {
   readonly ofWorkspace: (workspace: string) => Effect.Effect<TaskRecord | null>;
   readonly put: (task: TaskRecord) => Effect.Effect<TaskRecord>;
   readonly remove: (id: string) => Effect.Effect<void>;
+  readonly unsorted: Effect.Effect<ReadonlyArray<TaskRecord>>;
+  readonly unsortedAmong: (ids: ReadonlyArray<string>) => Effect.Effect<ReadonlyArray<TaskRecord>>;
+  readonly checkouts: (
+    ids: ReadonlyArray<string>,
+  ) => Effect.Effect<
+    ReadonlyArray<{ readonly task: string; readonly run: string; readonly path: string }>
+  >;
   // WARNING: keyset-paged on (archived_at, task), so a Task revived between pages shifts none after it.
   readonly archived: (opts: {
     readonly project?: ProjectRef | undefined;
+    readonly q?: string | undefined;
     readonly after?: { readonly at: number; readonly task: string } | undefined;
     readonly limit: number;
   }) => Effect.Effect<ReadonlyArray<ArchivedRow>>;
@@ -87,7 +98,13 @@ export interface ArchivedRow {
   readonly run: string | null;
   readonly workflow: string | null;
   readonly runs: number;
+  readonly ending: string | null;
+  readonly mr: string | null;
+  readonly archived_by: string | null;
 }
+
+const likeOf = (q: string) =>
+  `%${pipe_(q, Str.replaceAll("\\", String.raw`\\`), Str.replaceAll("%", String.raw`\%`), Str.replaceAll("_", String.raw`\_`))}%`;
 
 interface TaskRow {
   readonly record: string;
@@ -223,9 +240,46 @@ export const tasksLayer = Layer.effect(Tasks)(
             ),
           )
           .pipe(Effect.andThen(changed(id)), Effect.orDie),
-      archived: ({ project, after, limit }) =>
+      unsorted: sql<TaskRow>`
+        SELECT record, collie_archive.archived_at FROM collie_tasks LEFT JOIN collie_archive ON task = id
+        WHERE collie_tasks.archived_at IS NULL AND project_id IS NULL
+        ORDER BY created_at DESC
+      `.pipe(Effect.map(decoded), Effect.orDie),
+      unsortedAmong: (ids) =>
+        ids.length === 0
+          ? Effect.succeed([])
+          : sql<TaskRow>`
+              SELECT record, collie_archive.archived_at FROM collie_tasks LEFT JOIN collie_archive ON task = id
+              WHERE id IN ${sql.in(ids)} AND collie_tasks.archived_at IS NULL AND project_id IS NULL
+              ORDER BY created_at DESC
+            `.pipe(Effect.map(decoded), Effect.orDie),
+      checkouts: (ids) =>
+        ids.length === 0
+          ? Effect.succeed([])
+          : sql<{
+              readonly task: string;
+              readonly run: string;
+              readonly cwd: string | null;
+              readonly worktree: string | null;
+            }>`
+              SELECT task, run, json_extract(checkout, '$.cwd') AS cwd,
+                json_extract(checkout, '$.worktree.path') AS worktree
+              FROM collie_runs WHERE task IN ${sql.in(ids)} AND json_valid(checkout)
+            `.pipe(
+              Effect.map(
+                Arr.flatMap(({ task, run, cwd, worktree }) =>
+                  Arr.map(
+                    Arr.dedupe(Arr.filter([cwd, worktree], (path) => path !== null)),
+                    (path) => ({ task, run, path }),
+                  ),
+                ),
+              ),
+              Effect.orDie,
+            ),
+      archived: ({ project, q, after, limit }) =>
         sql<ArchivedRow>`
           SELECT archive.task, tasks.record, archive.archived_at, newest.run, newest.workflow,
+            archive.ending, archive.mr, archive.archived_by,
             (SELECT count(*) FROM collie_runs WHERE task = archive.task) AS runs
           FROM collie_archive archive
           JOIN collie_tasks tasks ON tasks.id = archive.task
@@ -242,6 +296,12 @@ export const tasksLayer = Layer.effect(Tasks)(
               ? sql`1`
               : sql`tasks.project_installation = ${project.installation}
                   AND tasks.project_id = ${project.id}`,
+            q === undefined
+              ? sql`1`
+              : // oxlint-disable-next-line collie/no-json-extract-in-where -- typed search over a page of archived Tasks; a leading % needs a scan anyway.
+                sql`(json_extract(tasks.record, '$.label') LIKE ${likeOf(q)} ESCAPE '\\'
+                  OR archive.mr LIKE ${likeOf(q)} ESCAPE '\\'
+                  OR archive.ending LIKE ${likeOf(q)} ESCAPE '\\')`,
           ])}
           ORDER BY archive.archived_at DESC, archive.task DESC LIMIT ${limit}
         `.pipe(Effect.orDie),
@@ -255,6 +315,12 @@ export const tasksLayer = Layer.effect(Tasks)(
 export const readTask = (id: string) => Tasks.use((tasks) => tasks.get(id));
 
 export const listTasks = Tasks.use((tasks) => tasks.list);
+
+export const unsortedTasks = (among?: ReadonlyArray<string>) =>
+  Tasks.use((tasks) => (among === undefined ? tasks.unsorted : tasks.unsortedAmong(among)));
+
+export const checkoutsOfTasks = (ids: ReadonlyArray<string>) =>
+  Tasks.use((tasks) => tasks.checkouts(ids));
 
 export const listLiveTasks = Tasks.use((tasks) => tasks.listLive);
 

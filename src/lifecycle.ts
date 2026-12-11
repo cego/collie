@@ -452,6 +452,23 @@ export const hostProjects: (
 ) => Effect.Effect<ReadonlyArray<ProjectRecord>, HostUnread, Client> = (env) =>
   hostRead(env, (client) => client.projects());
 
+export const hostProjectRepositories = (env: PluginEnv) =>
+  hostRead(env, (client) => client.projectRepositories());
+
+export const hostSharedBranches = (env: PluginEnv, project: string) =>
+  hostRead(env, (client) => client.sharedBranches({ project }));
+
+export const hostProjectSuggestions = (env: PluginEnv) =>
+  hostRead(env, (client) => client.projectSuggestions());
+
+export const hostProjectBacklog = (env: PluginEnv, project: string, after?: string) =>
+  hostRead(env, (client) =>
+    client.projectBacklog(after === undefined ? { project } : { project, after }),
+  );
+
+export const hostProjectAbout = (env: PluginEnv, project: string) =>
+  hostRead(env, (client) => client.projectAbout({ project }));
+
 export const hostRegistered: (
   env: PluginEnv,
 ) => Effect.Effect<ReadonlyArray<AgentEntry>, HostUnread, Client> = (env) =>
@@ -936,6 +953,33 @@ export const asksArtefactRun = <A>(
     ),
   );
 
+export const asksArtefactOwner = <A>(
+  env: PluginEnv,
+  named: { readonly run?: string; readonly project?: string },
+  question: (
+    client: HostClient,
+    owner: { readonly runId?: string; readonly project?: string },
+  ) => Effect.Effect<A, HostFailure>,
+  door?: Door,
+) => {
+  if (named.project === undefined) {
+    return asksArtefactRun(
+      env,
+      named.run ?? "",
+      (client, runId) => question(client, { runId }),
+      door,
+    );
+  }
+  const [first, ...rest] = Str.split(named.project, ":");
+  const machine = rest.length === 0 ? undefined : first;
+  const project = rest.length === 0 ? first : Arr.join(rest, ":");
+  return asks(
+    { ...env, machine: machine === machineName() ? undefined : machine },
+    (client) => question(client, { project }),
+    door,
+  );
+};
+
 // WARNING: The first state is the current one, not a replay of what changed.
 export const watchRun: <R>(
   env: PluginEnv,
@@ -1368,6 +1412,7 @@ export const steerRun: (
     readonly agent?: string;
     readonly mode?: "boundary" | "now" | "interrupt";
     readonly attachments?: ReadonlyArray<string> | undefined;
+    readonly plan?: boolean | undefined;
     readonly door: Door;
   },
 ) => Effect.Effect<OpResult, never, Client> = (env, options) =>
@@ -1386,6 +1431,7 @@ export const steerRun: (
           agent: options.agent,
           mode: options.mode,
           attachments: options.attachments,
+          plan: options.plan,
         });
         // WARNING: Only a gone agent is carried on elsewhere: a refused send to a live one may still be working the text.
         const route =
