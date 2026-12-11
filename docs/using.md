@@ -1361,11 +1361,22 @@ or chat carrying your words. An agent's yes is refused, since it waits for the o
 yes each issue is read again: one Linear already completed or canceled, or that someone moved
 out of the state it was suggested from, is skipped and named; the rest are moved and read back.
 When the finished set changes, the host records a new suggestion and declines the old one
-itself; an issue the forge could not be read for this time does not change it. After a yes,
-an issue whose move failed or was skipped is suggested again on the next read. Declining it yourself is Not now: the backlog answers it with `putOff`, and nothing is
-suggested again until another issue is finished. Moving needs the Machine's Linear key to have
+itself; an issue the forge could not be read for this time does not change it. You may leave issues out of the yes (`--skip` on
+`collie confirm`, an unticked issue in Desktop): those stay as they are, and are suggested
+again only when another issue is finished. After a yes, an issue whose move failed, or that
+was skipped because it had moved, is suggested again on the next read. Declining it yourself
+is Not now: the backlog answers it with `putOff`, and nothing is suggested again until another
+issue is finished. Moving needs the Machine's Linear key to have
 write access; a key without it fails the move with Linear's message and "give this Machine's
 Linear key write access".
+
+A move can be undone. The backlog answer's `moved` names the issues of the newest yes, and
+Undo (`linear_move_back` with the issue, from Desktop, `collie act` at a terminal, or chat
+carrying your words) moves each back to the state it was suggested from. It is refused, and
+Linear is not written, when the issue is no longer in the state Collie set, since someone has
+changed it since, and the refusal names the state it is in now. An issue is moved back once:
+after that `moved` says it can no longer be. Like the yes, only a human may undo: an agent's
+`linear_move_back` is refused with the reason.
 
 `collie task intake-issue --issue '#12' --project <id>`, or `issue_intake` in chat, takes a
 repository's issue in as a Task of the Project, as `linear_intake` does for Linear. The same

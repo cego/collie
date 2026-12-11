@@ -1,7 +1,7 @@
 import * as Arr from "effect/Array";
 import * as Option from "effect/Option";
 import * as Order from "effect/Order";
-import { afterAll, afterEach, beforeEach, expect, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { Config, Effect, FileSystem, Schema } from "effect";
 import * as TestClock from "effect/testing/TestClock";
 import { http, passthrough } from "msw";
@@ -1079,3 +1079,247 @@ test("two backlog reads at once record one suggestion", () =>
       expect((yield* backlogOf(door, payments)).suggestion?.id).toBe(one.suggestion?.id ?? "");
     }),
   ));
+
+const operatorOf = (host: Host) =>
+  declared(host, { frontDoor: "desktop", from: { client: "mk-pc" } });
+const movedBack = (door: Door, issue: string, request: string) =>
+  door.act({ actions: [{ kind: "linear_move_back", issue }], request }).pipe(
+    Effect.map(([one]) => one),
+    Effect.orDie,
+  );
+
+test("the operator's yes with the second issue left out moves only the first, and the backlog's moved lists only it", () =>
+  hosting(bothMerged(), "github", (host) =>
+    Effect.gen(function* () {
+      const { door, payments, proposal, hash } = yield* finishedIssues(host, true);
+      const operator = yield* operatorOf(host);
+      const carried = yield* operator.confirm({ proposal, hash, request: "move-1", skip: [1] });
+      expect(carried.results).toMatchObject([
+        { kind: "linear_complete", state: "applied" },
+        { kind: "linear_complete", state: "skipped", note: "left as it is" },
+      ]);
+      expect(Arr.map(moves(), (one) => one.variables.id)).toEqual([issueId(1)]);
+      expect(linearState(2)?.name).toBe("Todo");
+      const read = yield* backlogOf(door, payments);
+      expect(read.moved).toEqual({
+        at: expect.any(String),
+        state: "Released",
+        issues: [{ id: issueId(1), ref: "PAY-1", canMoveBack: true }],
+      });
+      expect(read.suggestion).toBeUndefined();
+    }),
+  ));
+
+test("leaving an action out of a guidance proposal is refused as invalid input and nothing of it is carried out", () =>
+  hosting(mergedPull(), "github", (host) =>
+    Effect.gen(function* () {
+      const door = yield* host.door;
+      const payments = yield* created(door, { kind: "project_create", name: "Payments" });
+      const chat = yield* declared(host, { frontDoor: "chat" });
+      const { proposal } = yield* decodeProposed(
+        (yield* chat.propose({
+          herd: null,
+          interpretation: "a rule for Payments",
+          actions: [{ kind: "guidance", project: payments, text: "Keep refunds small" }],
+          request: "g-1",
+        })).data,
+      );
+      const operator = yield* operatorOf(host);
+      const refused = yield* operator
+        .confirm({ proposal: proposal.id, hash: proposal.hash, request: "yes-1", skip: [0] })
+        .pipe(Effect.flip);
+      expect(refused).toMatchObject({ _tag: "ProposalRefused", refused: "invalid_input" });
+      expect(yield* operator.guidance({ project: payments })).toMatchObject([
+        { id: proposal.id, state: "pending" },
+      ]);
+    }),
+  ));
+
+test("the operator's move back returns the issue to its earlier state, and the backlog's moved then says it cannot be moved back again", () =>
+  hosting(mergedPull({ environments: production(MERGED) }), "github", (host) =>
+    Effect.gen(function* () {
+      const { door, payments, proposal, hash } = yield* finishedIssues(host, false);
+      const operator = yield* operatorOf(host);
+      yield* operator.confirm({ proposal, hash, request: "move-1" });
+      const back = yield* movedBack(operator, "PAY-1", "back-1");
+      expect(back).toMatchObject({ kind: "linear_move_back", state: "applied" });
+      expect(Arr.map(moves(), (one) => [one.variables.id, one.variables.stateId])).toEqual([
+        [issueId(1), "state-released"],
+        [issueId(1), "state-unstarted"],
+      ]);
+      expect(linearState(1)?.name).toBe("Todo");
+      expect((yield* backlogOf(door, payments)).moved?.issues).toEqual([
+        { id: issueId(1), ref: "PAY-1", canMoveBack: false },
+      ]);
+    }),
+  ));
+
+test("moving back an issue someone moved in Linear since is refused naming its state now, and Linear is not written", () =>
+  hosting(mergedPull({ environments: production(MERGED) }), "github", (host) =>
+    Effect.gen(function* () {
+      const { proposal, hash } = yield* finishedIssues(host, false);
+      const operator = yield* operatorOf(host);
+      yield* operator.confirm({ proposal, hash, request: "move-1" });
+      setLinearState(1, { id: "state-started", name: "In Progress", type: "started" });
+      const back = yield* movedBack(operator, issueId(1), "back-1");
+      expect(back).toMatchObject({
+        kind: "linear_move_back",
+        state: "failed",
+        note: expect.stringContaining("In Progress"),
+      });
+      expect(moves()).toHaveLength(1);
+      expect(linearState(1)?.name).toBe("In Progress");
+    }),
+  ));
+
+test("an agent's move back is refused with the reason, and chat carrying the human's words moves it back", () =>
+  hosting(mergedPull({ environments: production(MERGED) }), "github", (host) =>
+    Effect.gen(function* () {
+      yield* registerAgent(
+        { session: null, workspaceId: null, cwd: rig.projectDir },
+        {
+          role: "implementer",
+          agent: "build-1",
+          paneId: "p-1",
+          workspaceId: null,
+          runId: "run-1",
+          workflow: "implement",
+          at: "2026-11-04T09:00:00.000Z",
+        },
+      );
+      const { proposal, hash } = yield* finishedIssues(host, false);
+      yield* (yield* operatorOf(host)).confirm({ proposal, hash, request: "move-1" });
+      const agent = yield* declared(host, { frontDoor: "agent", from: { agent: "build-1" } });
+      expect(yield* movedBack(agent, "PAY-1", "agent-back")).toMatchObject({
+        state: "failed",
+        note: expect.stringContaining("only the human"),
+      });
+      expect(moves()).toHaveLength(1);
+
+      const chat = yield* declared(host, {
+        frontDoor: "chat",
+        conversation: "flock@mk-pc",
+        said: "undo that",
+      });
+      expect(yield* movedBack(chat, "PAY-1", "chat-back")).toMatchObject({ state: "applied" });
+      expect(linearState(1)?.name).toBe("Todo");
+    }),
+  ));
+
+test("the host says it can move finished issues", () =>
+  hosting(mergedPull(), "github", (host) =>
+    Effect.gen(function* () {
+      const door = yield* host.door;
+      expect(yield* door.capabilities()).toMatchObject({ finishedIssues: true });
+    }),
+  ));
+
+describe("collie confirm --skip at a terminal", () => {
+  const served = standIn();
+  let suggested: ProjectBacklog["suggestion"];
+  let confirmed: unknown;
+
+  beforeAll(
+    () =>
+      proves(
+        "collie-backlog-skip-",
+        (world) =>
+          Effect.gen(function* () {
+            const server = yield* Effect.acquireRelease(
+              Effect.sync(() => Bun.serve({ port: 0, fetch: answerLinear(served) })),
+              (one) => Effect.promise(() => one.stop(true)),
+            );
+            const fs = yield* FileSystem.FileSystem;
+            yield* fs.makeDirectory(`${world.home}/.config/linear`, { recursive: true });
+            yield* fs.writeFileString(
+              `${world.home}/.config/linear/env`,
+              `LINEAR_API_KEY=${served.key}\nLINEAR_API_URL=http://127.0.0.1:${server.port}/graphql\n`,
+            );
+            const bin = yield* Effect.acquireRelease(FakeBin.make(`${world.home}/bin`), (made) =>
+              made.restore(),
+            );
+            const api = yield* serveForges(yield* forgeOnPath(bin, "github", bothMerged()));
+            yield* bin.restore();
+            const env = { PATH: `${bin.dir}:${Bun.env.PATH}`, COLLIE_FORGE_API: api };
+            const decoded = <S extends Schema.Top>(schema: S, args: ReadonlyArray<string>) =>
+              Effect.flatMap(collie(world, args, env), (said) =>
+                Schema.decodeUnknownEffect(schema)(said.envelope.data).pipe(Effect.orDie),
+              );
+            const { project: payments } = yield* decoded(
+              Schema.Struct({ project: Schema.String }),
+              [
+                "project",
+                "create",
+                "--name",
+                "Payments",
+                "--linear",
+                PAYMENTS_LINEAR,
+                "--repository",
+                PAYMENTS_REPO,
+              ],
+            );
+            for (const [issue, pull] of [
+              ["PAY-1", PULL],
+              ["PAY-2", PULL_8],
+            ] as const) {
+              const { task } = yield* decoded(Schema.Struct({ task: Schema.String }), [
+                "task",
+                "intake",
+                "--issue",
+                issue,
+                "--project",
+                payments,
+              ]);
+              const { runId } = yield* decoded(Schema.Struct({ runId: Schema.String }), [
+                "run",
+                "start",
+                "owns-mr",
+                "--input",
+                `mr=${pull}`,
+                "--task",
+                task,
+              ]);
+              yield* collie(world, ["run", "wait", runId], env);
+            }
+            const { suggestion } = yield* decoded(ProjectBacklog, [
+              "project",
+              "backlog",
+              "--project",
+              payments,
+            ]);
+            suggested = suggestion;
+            const answered = yield* collieAtTerminal(world, [
+              "--json",
+              "confirm",
+              suggestion?.id ?? "",
+              "--hash",
+              suggestion?.hash ?? "",
+              "--skip",
+              "1",
+            ]);
+            confirmed = yield* Schema.decodeEffect(Schema.fromJsonString(Schema.Unknown))(
+              answered.output,
+            );
+          }),
+        ["owns-mr.workflow.ts"],
+      ),
+    // WARNING: a host the CLI starts and two Runs on a loaded machine are readiness, not the confirm under test.
+    120_000,
+  );
+
+  test("leaves the named actions out as the confirm RPC does", () => {
+    expect(suggested?.issues).toEqual(["PAY-1", "PAY-2"]);
+    expect(confirmed).toMatchObject({
+      ok: true,
+      data: {
+        results: [
+          { kind: "linear_complete", state: "applied" },
+          { kind: "linear_complete", state: "skipped", note: "left as it is" },
+        ],
+      },
+    });
+    expect(
+      Arr.flatMap(served.seen, (one) => (one.operation === "MoveIssue" ? [one.variables.id] : [])),
+    ).toEqual([issueId(1)]);
+  });
+});

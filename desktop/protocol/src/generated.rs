@@ -3013,6 +3013,8 @@ pub struct Capabilities {
     pub project_description: Option<bool>,
     #[serde(rename = "projectArtefacts", default, skip_serializing_if = "Option::is_none")]
     pub project_artefacts: Option<bool>,
+    #[serde(rename = "finishedIssues", default, skip_serializing_if = "Option::is_none")]
+    pub finished_issues: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

@@ -18,7 +18,9 @@ import {
   append,
   atomically,
   doorIn,
+  finishedMoves,
   isFinishedSuggestion,
+  LEFT_AS_IT_IS,
   proposalLine,
   read as readJournal,
 } from "./proposals";
@@ -39,12 +41,13 @@ export interface Finishing {
   readonly issue: LinearIssue;
   readonly why: string;
 }
+type Suggested = Pick<ProjectBacklog, "suggestion" | "moved">;
 export type Suggest = (
   project: string,
   link: LinearLink,
   finishing: ReadonlyArray<Finishing>,
   unjudged: ReadonlyArray<string>,
-) => Effect.Effect<Suggestion | undefined>;
+) => Effect.Effect<Suggested>;
 
 class NoProject extends Data.TaggedError("NoProject")<{ readonly message: string }> {}
 
@@ -351,8 +354,11 @@ const linearSource = Effect.fn("Backlog.linear")(function* (
     const item = Arr.findFirst(read, (one) => one.ref === issue.identifier);
     return Option.isSome(item) && item.value.finished?.verdict === "unjudged" ? [issue.id] : [];
   });
-  const suggestion = yield* suggest(project, link, finishing, unjudged);
-  return suggestion === undefined ? returned : { ...returned, suggestion };
+  const suggested: ProjectBacklog = {
+    ...returned,
+    ...(yield* suggest(project, link, finishing, unjudged)),
+  };
+  return suggested;
 });
 
 const HOST = "host:backlog";
@@ -453,33 +459,80 @@ const decide = (
       ? record(finished)
       : answer(finished.length === 0 ? undefined : suggestionOf(latest, true));
   }
-  const tried = new Set(
-    Arr.flatMap(lines, (line) =>
-      line.kind === "step" &&
-      line.proposal === latest.id &&
-      (line.state === "failed" || line.state === "skipped" || line.state === "unknown")
-        ? [held[line.index] ?? ""]
-        : [],
-    ),
+  const steps = Arr.filter(
+    lines,
+    (line): line is Extract<ProposalLine, { kind: "step" }> =>
+      line.kind === "step" && line.proposal === latest.id,
   );
-  return record(Arr.filter(finished, (id) => !held.includes(id) || tried.has(id)));
+  const issuesOf = (settled: (step: (typeof steps)[number]) => boolean) =>
+    new Set(Arr.map(Arr.filter(steps, settled), (step) => held[step.index] ?? ""));
+  const left = issuesOf((step) => step.state === "skipped" && step.note === LEFT_AS_IT_IS);
+  const tried = issuesOf(
+    (step) =>
+      step.state === "failed" ||
+      step.state === "unknown" ||
+      (step.state === "skipped" && step.note !== LEFT_AS_IT_IS),
+  );
+  return record(
+    Arr.filter(finished, (id) => !held.includes(id) || tried.has(id) || (grows && left.has(id))),
+  );
 };
 
 const sameIds = (one: ReadonlyArray<string>, other: ReadonlyArray<string>) =>
   one.length === other.length && Arr.every(one, (id) => other.includes(id));
 
+const movedOf = (lines: ReadonlyArray<ProposalLine>) => {
+  const moves = finishedMoves(lines);
+  const last = Arr.last(moves);
+  if (Option.isNone(last)) {
+    return undefined;
+  }
+  const { proposal, at, action } = last.value;
+  const returned: NonNullable<ProjectBacklog["moved"]> = {
+    at,
+    state: action.state.name,
+    issues: Arr.flatMap(moves, (move) =>
+      move.proposal === proposal
+        ? [{ id: move.action.issue, ref: move.action.identifier, canMoveBack: !move.back }]
+        : [],
+    ),
+  };
+  return returned;
+};
+
+export const suggestFinished = Effect.fn("Backlog.suggestFinished")(function* (
+  env: PluginEnv,
+  project: string,
+  link: LinearLink,
+  finishing: ReadonlyArray<Finishing>,
+  unjudged: ReadonlyArray<string>,
+) {
+  const lines = yield* readJournal(`project:${project}`);
+  const suggestion = yield* suggestFrom(env, project, link, finishing, unjudged, lines);
+  const moved = movedOf(lines);
+  let returned: Suggested = {};
+  if (suggestion !== undefined) {
+    returned = { ...returned, suggestion };
+  }
+  if (moved !== undefined) {
+    returned = { ...returned, moved };
+  }
+  return returned;
+});
+
 // WARNING: Linear is read before the Proposals lock; under it the journal is decided again, so two reads record one.
-export const suggestFinished = Effect.fn("Backlog.suggestFinished")(
+const suggestFrom = Effect.fn("Backlog.suggestFrom")(
   function* (
     env: PluginEnv,
     project: string,
     link: LinearLink,
     finishing: ReadonlyArray<Finishing>,
     unjudged: ReadonlyArray<string>,
+    lines: ReadonlyArray<ProposalLine>,
   ) {
     const journal = `project:${project}`;
     const finished = Arr.map(finishing, (one) => one.issue.id);
-    const first = decide(yield* readJournal(journal), finished, unjudged);
+    const first = decide(lines, finished, unjudged);
     if (first.kind === "answer") {
       return first.suggestion;
     }

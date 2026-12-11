@@ -208,6 +208,12 @@ export const ActionSchema = Schema.Union([
     from: Schema.Struct({ id: Schema.String, name: Schema.String }),
   }),
   Schema.Struct({
+    kind: Schema.Literal("linear_move_back"),
+    issue: Schema.String.annotate({
+      description: "The moved issue's id or identifier, from the Project backlog's moved",
+    }),
+  }),
+  Schema.Struct({
     kind: Schema.Literal("task_file"),
     filings: Schema.Array(
       Schema.Struct({

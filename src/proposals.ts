@@ -345,6 +345,45 @@ export const isDescription = (line: ProposalRecord) =>
 
 const takesWording = (line: ProposalRecord) => isGuidance(line) || isDescription(line);
 
+export const LEFT_AS_IT_IS = "left as it is";
+
+type Completed = Extract<Action, { readonly kind: "linear_complete" }>;
+export interface FinishedMove {
+  readonly proposal: string;
+  readonly at: string;
+  readonly action: Completed;
+  back: boolean;
+}
+
+// WARNING: a move back is matched by issue to every applied move before it, so a later move of the issue can be undone again.
+export const finishedMoves = (lines: ReadonlyArray<ProposalLine>) => {
+  const proposals = new Map<string, ProposalRecord>();
+  const confirmedAt = new Map<string, string>();
+  const moves: Array<FinishedMove> = [];
+  for (const line of lines) {
+    if (line.kind === "proposal") {
+      proposals.set(line.id, line);
+    } else if (line.kind === "confirmed") {
+      confirmedAt.set(line.id, line.at);
+    } else if (line.kind === "step" && line.state === "applied") {
+      const action = proposals.get(line.proposal)?.actions[line.index];
+      if (action?.kind === "linear_complete") {
+        moves.push({
+          proposal: line.proposal,
+          at: confirmedAt.get(line.proposal) ?? line.at,
+          action,
+          back: false,
+        });
+      } else if (action?.kind === "linear_move_back") {
+        for (const move of moves) {
+          move.back ||= move.action.issue === action.issue;
+        }
+      }
+    }
+  }
+  return moves;
+};
+
 export const isFinishedSuggestion = (line: ProposalRecord) =>
   line.actions.length > 0 && Arr.every(line.actions, (action) => action.kind === "linear_complete");
 
@@ -856,6 +895,7 @@ const NOT_ABOUT_A_RUN: ReadonlySet<ActionKind> = new Set([
   "linear_publish",
   "linear_progress",
   "linear_complete",
+  "linear_move_back",
   "task_file",
   "task_follow",
   "task_unfollow",

@@ -134,7 +134,14 @@ import {
   answeredBy,
   confirm as confirmProposal,
   decline as declineProposal,
+  append as appendProposal,
+  atomically,
+  everyProposal,
+  finishedMoves,
+  isFinishedSuggestion,
+  proposalLine,
   journalOf,
+  LEFT_AS_IT_IS,
   read as readProposals,
   stepResults,
   stepSettled,
@@ -2309,6 +2316,76 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
       ),
     ),
   );
+  // WARNING: only while the issue is in the state Collie set, so a newer change in Linear is never overwritten.
+  registerExecutor("linear_move_back", (action, by, env) =>
+    Effect.gen(function* () {
+      if (!speaksForHuman(by)) {
+        return failed(
+          `only the human moves an issue back in Linear, since Collie writes it there as them, and ${actorName(by)} does not speak for them; nothing was written`,
+        );
+      }
+      const move = Option.getOrUndefined(
+        Arr.findLast(
+          finishedMoves(yield* everyProposal),
+          (one) => one.action.issue === action.issue || one.action.identifier === action.issue,
+        ),
+      );
+      if (move === undefined) {
+        return failed(
+          `Collie moved no issue ${action.issue} in Linear, so there is nothing to move back`,
+        );
+      }
+      const { project, issue, identifier, state, from } = move.action;
+      if (move.back) {
+        return failed(`${identifier} was moved back to ${from.name} already; nothing was written`);
+      }
+      const link = (yield* readProject(project))?.linear;
+      if (link === undefined) {
+        return failed(`Project ${project} is linked to no Linear project any more`);
+      }
+      const creds = yield* linearCredentials(env);
+      const now = yield* linearIssueState(creds, link, issue);
+      if (now.state.id !== state.id) {
+        return failed(
+          `${identifier} is in ${now.state.name} now, not ${state.name} as Collie set it, so it was left as it is`,
+        );
+      }
+      const back = yield* moveLinearIssue(creds, link, issue, from.id);
+      const note = `moved ${identifier} back from ${state.name} to ${back.name} in Linear`;
+      const made = yield* proposalLine({
+        interpretation: `Move ${identifier} back to ${from.name}`,
+        targets: [],
+        actions: [{ kind: "linear_move_back", issue }],
+        allowedNow: [],
+        intentVersions: {},
+        by: actorName(by),
+      });
+      const at = yield* nowIso;
+      const journal = `project:${project}`;
+      yield* atomically(
+        Effect.forEach(
+          [
+            made,
+            { kind: "confirmed" as const, id: made.id, at, by: actorName(by), ...voiceOf(by) },
+            {
+              kind: "step" as const,
+              proposal: made.id,
+              index: 0,
+              state: "applied" as const,
+              at,
+              note,
+            },
+          ],
+          (line) => appendProposal(journal, line),
+        ),
+      );
+      return { state: "applied" as const, note };
+    }).pipe(
+      Effect.catchTag("LinearError", (cause) =>
+        Effect.succeed(failed(`${cause.message}. Fix: ${cause.fix}`)),
+      ),
+    ),
+  );
   // WARNING: the operator's confirmed answer is the guidance, so nothing else is written.
   registerExecutor("guidance", (action) =>
     Effect.succeed({ state: "applied" as const, note: `guidance for Project ${action.project}` }),
@@ -2756,9 +2833,10 @@ export const carryOut = (
   actor: Actor,
   ownRequest = false,
   edited?: string,
+  skip: ReadonlyArray<number> = [],
 ) =>
   Effect.flatMap(describedIn(proposalId), (project) => {
-    const carried = carryOutHeld(env, proposalId, hash, actor, ownRequest, edited);
+    const carried = carryOutHeld(env, proposalId, hash, actor, ownRequest, edited, skip);
     return project === null ? carried : withProjectLock(project, carried);
   });
 
@@ -2769,6 +2847,7 @@ const carryOutHeld = Effect.fn("runActions.carryOut")(function* (
   actor: Actor,
   ownRequest = false,
   edited?: string,
+  skip: ReadonlyArray<number> = [],
 ) {
   // WARNING: without registration every action is refused as executor_missing, which would misstate this build.
   yield* registerRunExecutors();
@@ -2795,6 +2874,19 @@ const carryOutHeld = Effect.fn("runActions.carryOut")(function* (
     }
   }
 
+  if (skip.length > 0) {
+    const actions = proposal?.actions ?? [];
+    const outside = Arr.filter(skip, (index) => index < 0 || index >= actions.length);
+    if (proposal === undefined || !isFinishedSuggestion(proposal) || outside.length > 0) {
+      return yield* new ProposalRefused({
+        refused: "invalid_input",
+        detail:
+          outside.length > 0
+            ? `"${proposalId}" has ${actions.length} actions, so ${Arr.join(Arr.map(outside, String), ", ")} names none; nothing was carried out`
+            : `only a suggestion to move finished Linear issues leaves actions out, since its moves do not depend on each other; nothing of "${proposalId}" was carried out`,
+      });
+    }
+  }
   const asked = proposal?.actions.length === 1 ? proposal.actions[0] : undefined;
   if (asked?.kind === "project_description") {
     if (!speaksForHuman(actor)) {
@@ -2850,6 +2942,10 @@ const carryOutHeld = Effect.fn("runActions.carryOut")(function* (
     });
   });
   for (const [index, proposed] of judged.actions.entries()) {
+    if (skip.includes(index)) {
+      yield* settle(index, "skipped", LEFT_AS_IT_IS);
+      continue;
+    }
     if ("run" in proposed && failedRuns.has(proposed.run)) {
       yield* settle(index, "skipped", "after_failure");
       continue;

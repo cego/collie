@@ -1687,6 +1687,7 @@ const ACTED_KINDS = new Set<string>([
   "issue_intake",
   "linear_publish",
   "linear_progress",
+  "linear_move_back",
   "task_file",
   "task_follow",
   "task_unfollow",
@@ -4281,7 +4282,7 @@ export const frontDoorHandlers = (
               editString({ path, oldString, newString, replaceAll }, env.stateDir),
             ),
           ),
-        confirm: ({ proposal, hash, request, text }, { client }) =>
+        confirm: ({ proposal, hash, request, text, skip }, { client }) =>
           answeredOnce(proposal, hash, request, "confirmed", (file, lines) =>
             lines === null
               ? Effect.uninterruptible(
@@ -4300,6 +4301,7 @@ export const frontDoorHandlers = (
                         { ...whoOf(client), requestId: request },
                         false,
                         text,
+                        skip,
                       ),
                     );
                     carrying.delete(carryingKey(proposal, request));

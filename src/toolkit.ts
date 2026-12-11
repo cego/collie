@@ -168,6 +168,12 @@ const SettleSchema = Schema.Union([
           "Guidance or a Project description only: the operator's own wording, accepted instead of the proposed one",
       }),
     ),
+    skip: Schema.optionalKey(
+      Schema.Array(Schema.Int).annotate({
+        description:
+          "A suggestion to move finished Linear issues only: the indices of its actions to leave as they are",
+      }),
+    ),
   }),
   Schema.Struct({ kind: Schema.Literal("decline"), proposal: Schema.String, hash: Schema.String }),
   Schema.Struct({

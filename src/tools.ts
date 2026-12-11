@@ -648,6 +648,7 @@ const carryOut = Effect.fn("Tools.carryOut")(function* (env: PluginEnv, input: J
     "issue_intake",
     "linear_publish",
     "linear_progress",
+    "linear_move_back",
     "task_file",
     "task_follow",
     "task_unfollow",
@@ -783,6 +784,7 @@ const settle = Effect.fn("Tools.settle")(function* (
           hash: action.hash,
           request,
           text: action.text,
+          skip: action.skip,
         })
       : yield* declineProposed(env, {
           door,

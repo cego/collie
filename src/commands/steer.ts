@@ -79,6 +79,9 @@ const hashOf = Effect.fn("Steer.hashOf")(function* (env: PluginEnv, id: string) 
   return (found.ok ? found.value?.content_hash : undefined) ?? "";
 });
 
+const indicesOf = (given: string) =>
+  Arr.map(pipe_(given, Str.split(",")), (one) => (Str.trim(one) === "" ? Number.NaN : Number(one)));
+
 // WARNING: each action is admitted again before it runs; the first failure stops the rest.
 export const confirm = Command.make(
   "confirm",
@@ -91,24 +94,43 @@ export const confirm = Command.make(
       ),
       Flag.optional,
     ),
+    skip: Flag.String("skip").pipe(
+      Flag.withDescription(
+        "A suggestion to move finished Linear issues only: the indices of its actions to leave as they are, as 1,3",
+      ),
+      Flag.optional,
+    ),
     requestId: requestIdFlag,
   },
-  ({ proposalId, hash, text, requestId }) =>
+  ({ proposalId, hash, text, skip, requestId }) =>
     mutating(
       {
         operation: "confirm",
         run: null,
-        args: { proposal: proposalId, hash: Option.getOrNull(hash), text: Option.getOrNull(text) },
+        args: {
+          proposal: proposalId,
+          hash: Option.getOrNull(hash),
+          text: Option.getOrNull(text),
+          skip: Option.getOrNull(skip),
+        },
       },
       requestId,
       (env, id) =>
         Effect.gen(function* () {
+          const skipped = Option.match(skip, { onNone: () => [], onSome: indicesOf });
+          if (!Arr.every(skipped, Number.isInteger)) {
+            return err(
+              "invalid_input",
+              `--skip takes the indices of the actions to leave out, as 1,3, not "${Option.getOrElse(skip, () => "")}"`,
+            );
+          }
           return yield* confirmProposed(env, {
             door: yield* cliDoor(env),
             proposal: proposalId,
             hash: Option.isSome(hash) ? hash.value : yield* hashOf(env, proposalId),
             request: id,
             text: Option.getOrUndefined(text),
+            skip: skipped,
           });
         }),
     ),
