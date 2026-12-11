@@ -198,8 +198,8 @@ test("checks a release recorded before it knew of conflicts decode on replay as 
 
 test("a tag or stage Output refuses a clean verdict that names no tag, and takes findings without one", () => {
   for (const contract of [Tagged, Staged]) {
-    const decodes = (value: unknown) =>
-      Schema.decodeUnknownExit(contract)(value)._tag === "Success";
+    const decodes = (value: typeof Tagged.Encoded) =>
+      Schema.decodeExit(contract)(value)._tag === "Success";
     expect([
       decodes({ verdict: "clean", tag: "" }),
       decodes({ verdict: "clean", tag: "  " }),
