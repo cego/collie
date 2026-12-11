@@ -63,6 +63,7 @@ import { HerdrMachine, PeerView as PeerSchema } from "../../../src/peers-model";
 import type { PeerView } from "../../../src/peers-model";
 import { MUX_BOUND, muxArgv, remoteCollie, riderArgv } from "../../../src/ssh-argv";
 import { ActionFailed } from "../shared/flock";
+import type { TaskChatAnswer } from "../shared/flock";
 import type {
   Credential,
   DesktopAction,
@@ -1926,6 +1927,36 @@ export const doorTo: <D>(
     ? Effect.fail(new ActionFailed({ reason: "that Machine is not connected" }))
     : Effect.succeed(door);
 };
+
+const UNKNOWN_TASK_CHAT = 'has kind "task_chat"';
+
+export const taskChatOver =
+  <D extends Reached>(doors: ReadonlyMap<string, D>, uuid: Effect.Effect<string>) =>
+  ({ installation, task }: { readonly installation: string; readonly task: string }) =>
+    Effect.gen(function* () {
+      const door = yield* doorTo(doors, installation);
+      return yield* taskChatOn(door, yield* uuid, task);
+    });
+
+export const taskChatOn = (door: Reached, request: string, task: string) =>
+  over(door, door.desktop.act({ actions: [{ kind: "task_chat", task }], request }), request).pipe(
+    Effect.flatMap(([done]) => {
+      if (done?.state === "applied" && done.chat !== undefined) {
+        const opened: TaskChatAnswer = { _tag: "Opened", chat: done.chat };
+        return Effect.succeed(opened);
+      }
+      return Effect.fail(
+        new ActionFailed({ request, reason: done?.note || "the host said nothing about it" }),
+      );
+    }),
+    Effect.catchIf(
+      (failed) => failed.refused === true && Str.includes(UNKNOWN_TASK_CHAT)(failed.reason),
+      () => {
+        const offered: TaskChatAnswer = { _tag: "NotOffered" };
+        return Effect.succeed(offered);
+      },
+    ),
+  );
 
 export const focusOn = (door: Reached, request: string, runId: string, agent?: string) =>
   over(

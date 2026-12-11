@@ -1047,6 +1047,10 @@ fn a_tasks_overview_opens_its_own_chat_beside_it_and_the_board_brings_its_own_ba
     press(&mut runtime, "card-t1-name");
     let before = harness.fake.asked_of("transcript").len();
     press(&mut runtime, "overview-chat");
+    harness
+        .fake
+        .answer("taskChat", Ok(json!({"_tag": "NotOffered"})));
+    settle(&harness, &mut runtime);
     let refunds = json!({"installation": "inst-pc", "id": "t1", "kind": "task"});
     assert_eq!(
         runtime.state.chat.scope.as_ref().map(|s| json!(s)),
@@ -1063,6 +1067,10 @@ fn a_tasks_overview_opens_its_own_chat_beside_it_and_the_board_brings_its_own_ba
     let read = harness.fake.asked_of("transcript");
     assert_eq!(read[before..], [json!({ "scope": refunds })], "{read:?}");
     press(&mut runtime, "overview-chat");
+    harness
+        .fake
+        .answer("taskChat", Ok(json!({"_tag": "NotOffered"})));
+    settle(&harness, &mut runtime);
     let fresh = json!({ "scope": refunds, "conversation": null });
     assert_eq!(
         harness.fake.asked_of("reopen"),
@@ -1096,6 +1104,10 @@ fn a_task_whose_card_left_the_board_still_opens_its_chat_under_the_name_its_host
     runtime.invalidate();
     runtime.frame(1.0);
     press(&mut runtime, "overview-chat");
+    harness
+        .fake
+        .answer("taskChat", Ok(json!({"_tag": "NotOffered"})));
+    settle(&harness, &mut runtime);
     assert_eq!(
         runtime.state.chat.scope.as_ref().map(|s| json!(s)),
         Some(json!({"installation": "inst-pc", "id": "t2", "kind": "task"}))
@@ -1384,6 +1396,10 @@ fn a_cards_menu_opens_its_tasks_own_chat_beside_the_task_as_a_fresh_agent() {
         .and_then(|n| n["key"].as_str().map(String::from))
         .unwrap_or_else(|| panic!("no Chat about this Task in the menu: {tree:#}"));
     press(&mut runtime, &item);
+    harness
+        .fake
+        .answer("taskChat", Ok(json!({"_tag": "NotOffered"})));
+    settle(&harness, &mut runtime);
     let refunds = json!({"installation": "inst-pc", "id": "t1", "kind": "task"});
     assert_eq!(
         runtime.state.chat.scope.as_ref().map(|s| json!(s)),
@@ -1400,6 +1416,227 @@ fn a_cards_menu_opens_its_tasks_own_chat_beside_the_task_as_a_fresh_agent() {
         [json!({ "scope": refunds, "conversation": null })],
         "a fresh agent"
     );
+}
+
+const CHAT: &str = "t1-chat";
+
+/// The refunds Task open on its Overview, its board entry carrying `chat` where given, and
+/// each pane the record asks for kept.
+fn refunds_open(
+    harness: &Harness<App>,
+    chat: Option<Value>,
+) -> (Runtime<App>, Arc<Mutex<Vec<TerminalPayload>>>) {
+    let (mut task, _) = refunds();
+    if let Some(chat) = chat {
+        task["chat"] = chat;
+    }
+    task_open(harness, vec![task], "card-t1-name")
+}
+
+/// The board holding `tasks`, with `card` pressed and each pane the record asks for kept.
+fn task_open(
+    harness: &Harness<App>,
+    tasks: Vec<Value>,
+    card: &str,
+) -> (Runtime<App>, Arc<Mutex<Vec<TerminalPayload>>>) {
+    let mut runtime = runtime_of(harness, vec![snapshot(tasks)]);
+    let asked: Arc<Mutex<Vec<TerminalPayload>>> = Arc::default();
+    let said = asked.clone();
+    runtime.state.go_to = Some(Box::new(move |payload: TerminalPayload, machine, _| {
+        said.lock().unwrap().push(payload);
+        Tab::new(None, machine, 100, 30)
+    }));
+    press(&mut runtime, card);
+    (runtime, asked)
+}
+
+fn opened(terminal: &str) -> Value {
+    json!({"_tag": "Opened", "chat": {"terminal": terminal, "harness": "claude",
+        "model": "opus", "attach": format!("hc attach {terminal}")}})
+}
+
+fn strip_names(runtime: &Runtime<App>) -> Vec<String> {
+    node(runtime, "agent-tabs")
+        .map(|strip| {
+            within(&strip)
+                .into_iter()
+                .filter(|n| n["role"] == "tab")
+                .filter_map(|n| n["name"].as_str().map(String::from))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+#[test]
+fn a_queued_task_with_no_run_opens_its_hosts_task_chat_in_the_terminal_tab() {
+    let harness = Harness::new();
+    let queued = task(
+        "t-queued",
+        "Make refunds say twice",
+        "quiet",
+        json!({"queued": true, "run": "", "runs": []}),
+    );
+    let (mut runtime, asked) = task_open(&harness, vec![queued], "card-t-queued-name");
+    press(&mut runtime, "overview-chat");
+    assert_eq!(
+        harness.fake.asked_of("taskChat"),
+        [json!({"installation": "inst-pc", "task": "t-queued"})]
+    );
+    harness.fake.answer("taskChat", Ok(opened("t-queued-chat")));
+    settle(&harness, &mut runtime);
+    assert_eq!(runtime.state.record_tab(), "terminal");
+    let asked = asked.lock().unwrap();
+    let shown = asked.last().expect("a pane asked for");
+    assert_eq!(
+        (shown.terminal.as_deref(), shown.run_id.as_deref()),
+        (Some("t-queued-chat"), None)
+    );
+}
+
+#[test]
+fn a_task_whose_only_live_terminal_is_its_chat_attaches_it_and_lists_its_tab() {
+    let harness = Harness::new();
+    let (mut task, _) = refunds();
+    task["agents"] = json!([]);
+    task["chat"] = json!({"terminal": CHAT, "harness": "claude", "model": "opus",
+        "status": "working"});
+    let (mut runtime, asked) = task_open(&harness, vec![task], "card-t1-name");
+    runtime.update(|app, _| app.show_tab("terminal"));
+    runtime.frame(1.0);
+    let asked = asked.lock().unwrap();
+    let shown = asked.last().expect("a pane asked for");
+    assert_eq!(
+        (shown.terminal.as_deref(), shown.run_id.as_deref()),
+        (Some(CHAT), None)
+    );
+    assert_eq!(strip_names(&runtime), ["Task chat, working"]);
+}
+
+#[test]
+fn a_task_chat_the_board_stops_carrying_is_no_longer_offered() {
+    let harness = Harness::new();
+    let (mut runtime, _) = refunds_open(&harness, None);
+    press(&mut runtime, "overview-chat");
+    harness.fake.answer("taskChat", Ok(opened(CHAT)));
+    settle(&harness, &mut runtime);
+    assert_eq!(strip_names(&runtime)[0], "Task chat, idle");
+    let (mut task, _) = refunds();
+    task["chat"] = json!({"terminal": CHAT, "harness": "claude", "model": "opus",
+        "status": "working"});
+    for (seq, task) in [(2, task.clone()), (3, refunds().0)] {
+        runtime.state.apply(
+            serde_json::from_value(json!({"machine": pc(), "message": {
+                "_tag": "Upsert", "seq": seq, "task": task}}))
+            .unwrap(),
+        );
+    }
+    runtime.update(|app, _| app.back());
+    press(&mut runtime, "card-t1-name");
+    runtime.update(|app, _| app.show_tab("terminal"));
+    runtime.frame(1.0);
+    assert_eq!(
+        strip_names(&runtime),
+        ["build, waiting", "reviewer, working"]
+    );
+}
+
+#[test]
+fn a_refusal_that_arrives_after_leaving_its_task_draws_no_chat() {
+    let harness = Harness::new();
+    let (task, _) = refunds();
+    let (mut runtime, _) = task_open(&harness, vec![task, traced()], "card-t1-name");
+    press(&mut runtime, "overview-chat");
+    runtime.update(|app, _| app.back());
+    press(&mut runtime, "card-t2-name");
+    let open_before = runtime.state.nav.chat.is_open();
+    harness
+        .fake
+        .answer("taskChat", Ok(json!({"_tag": "NotOffered"})));
+    settle(&harness, &mut runtime);
+    assert_eq!(runtime.state.chat.scope, None);
+    assert_eq!(runtime.state.nav.chat.is_open(), open_before);
+    assert!(harness.fake.asked_of("reopen").is_empty());
+}
+
+#[test]
+fn chat_about_this_task_opens_the_hosts_task_chat_as_the_first_terminal_tab_in_its_frame() {
+    let harness = Harness::new();
+    let served = json!({"terminal": CHAT, "harness": "claude", "model": "opus",
+        "status": "blocked"});
+    let (mut runtime, asked) = refunds_open(&harness, Some(served));
+    press(&mut runtime, "overview-chat");
+    assert_eq!(
+        harness.fake.asked_of("taskChat"),
+        [json!({"installation": "inst-pc", "task": "t1"})]
+    );
+    harness.fake.answer(
+        "taskChat",
+        Ok(
+            json!({"_tag": "Opened", "chat": {"terminal": CHAT, "harness": "claude",
+            "model": "opus", "attach": "hc attach t1-chat"}}),
+        ),
+    );
+    settle(&harness, &mut runtime);
+    assert_eq!(runtime.state.record_tab(), "terminal");
+    let tabs: Vec<String> = within(&node(&runtime, "agent-tabs").expect("the strip"))
+        .into_iter()
+        .filter(|n| n["role"] == "tab")
+        .filter_map(|n| n["name"].as_str().map(String::from))
+        .collect();
+    assert_eq!(
+        tabs,
+        ["Task chat, blocked", "build, waiting", "reviewer, working"]
+    );
+    let asked = asked.lock().unwrap();
+    let shown = asked.last().expect("a pane asked for");
+    assert_eq!(
+        (shown.terminal.as_deref(), shown.run_id.as_deref()),
+        (Some(CHAT), None)
+    );
+    assert_eq!(name(&runtime, "pane-shown"), "Task chat terminal");
+    assert_eq!(
+        name(&runtime, "pane-shown/pane-status"),
+        "Status: Waiting on you"
+    );
+    assert_eq!(
+        name(&runtime, "pane-shown/pane-harness"),
+        "Harness and model: claude · opus"
+    );
+    assert_eq!(name(&runtime, "pane-shown/pane-machine"), "Machine: mk-pc");
+    assert!(harness.fake.asked_of("reopen").is_empty(), "no drawn chat");
+}
+
+#[test]
+fn a_host_that_does_not_offer_the_task_chat_opens_todays_drawn_task_chat_and_says_no_error() {
+    let harness = Harness::new();
+    let (mut runtime, asked) = refunds_open(&harness, None);
+    press(&mut runtime, "overview-chat");
+    assert_eq!(
+        harness.fake.asked_of("taskChat"),
+        [json!({"installation": "inst-pc", "task": "t1"})],
+        "the host is asked before any chat is drawn"
+    );
+    assert_eq!(
+        runtime.state.chat.scope, None,
+        "drawn before the host answered"
+    );
+    harness
+        .fake
+        .answer("taskChat", Ok(json!({"_tag": "NotOffered"})));
+    settle(&harness, &mut runtime);
+    let refunds = json!({"installation": "inst-pc", "id": "t1", "kind": "task"});
+    assert_eq!(
+        runtime.state.chat.scope.as_ref().map(|s| json!(s)),
+        Some(refunds.clone())
+    );
+    assert!(runtime.state.nav.chat.is_open(), "the drawn chat is shown");
+    assert_eq!(
+        harness.fake.asked_of("reopen"),
+        [json!({ "scope": refunds, "conversation": null })]
+    );
+    assert_eq!(runtime.state.record_tab(), "overview");
+    assert!(asked.lock().unwrap().is_empty(), "no pane was asked for");
+    assert!(runtime.state.board.notices.is_empty(), "an error was said");
 }
 
 /// 05e: at 320 points of record content nothing on the Overview reaches past it, and each

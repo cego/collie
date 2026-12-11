@@ -55,6 +55,7 @@ import {
   RunRevision,
   Startable,
   sortBoard,
+  TaskChatOpened,
   TaskView,
 } from "../../../src/board-model";
 import type { ProjectSuggestion, ProjectView } from "../../../src/board-model";
@@ -492,6 +493,13 @@ export const KeptRecord = Schema.Struct({
 });
 export type KeptRecord = typeof KeptRecord.Type;
 
+// WARNING: a host older than task_chat refuses it as an unknown kind, and Desktop then draws the Task chat itself.
+export const TaskChatAnswer = Schema.Union([
+  Schema.TaggedStruct("Opened", { chat: TaskChatOpened }),
+  Schema.TaggedStruct("NotOffered", {}),
+]);
+export type TaskChatAnswer = typeof TaskChatAnswer.Type;
+
 export const DesktopRpcs = RpcGroup.make(
   Rpc.make("flock", { success: FlockItem, stream: true }),
   Rpc.make("act", {
@@ -512,6 +520,11 @@ export const DesktopRpcs = RpcGroup.make(
   Rpc.make("cardDetail", {
     payload: { installation: Schema.String, task: Schema.String },
     success: Schema.NullOr(CardDetail),
+    error: ActionFailed,
+  }),
+  Rpc.make("taskChat", {
+    payload: { installation: Schema.String, task: Schema.String },
+    success: TaskChatAnswer,
     error: ActionFailed,
   }),
   Rpc.make("goToPane", {
