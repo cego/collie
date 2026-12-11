@@ -232,7 +232,7 @@ import { withoutOwnMarks } from "./agent-leftovers";
 import { currentEnv, leaveLauncher, withoutHerdrOne, withoutLauncher } from "./env";
 import { installation as installedRelease, RELEASE_TAG } from "./release";
 import { Herdr, isSettled } from "./herdr";
-import type { AgentInfo } from "./herdr";
+import type { AgentInfo, TaskChatTerminal } from "./herdr";
 import { taskOffers } from "./offers";
 import type { Offer } from "./offers";
 import { buildBoard, earliestDue, ownedMrs, taskFlowOf } from "./board";
@@ -285,6 +285,7 @@ import type {
   OfferView,
   ProjectView,
   ProjectSuggestion,
+  TaskChat,
   TaskView,
   Where,
 } from "./board-model";
@@ -1691,6 +1692,7 @@ const ACTED_KINDS = new Set<string>([
   "task_unfollow",
   "task_archive",
   "task_restore",
+  "task_chat",
   "task_edit_spec",
   "task_adopt_plan",
   "criterion_tick",
@@ -1799,6 +1801,24 @@ const hostBoard = (dir: string) =>
           ? Effect.void
           : CardRows.use((rows) => rows.agentTurned).pipe(Effect.provideContext(bun));
       });
+    let chatsRead: ReadonlyMap<string, TaskChat> = new Map();
+    const chatsTold = (chats: ReadonlyArray<TaskChatTerminal>) =>
+      Effect.sync(() => {
+        chatsRead = new Map(
+          Arr.map(chats, ({ task, terminal, harness, model, status }) => [
+            task,
+            { terminal, harness, model, status },
+          ]),
+        );
+      });
+    // WARNING: laid over the built views, never kept in a card: a chat comes and goes without its Task moving.
+    const withChats = (views: ReadonlyArray<TaskView>) =>
+      chatsRead.size === 0
+        ? views
+        : Arr.map(views, (view) => {
+            const chat = chatsRead.get(view.id);
+            return chat === undefined ? view : { ...view, chat };
+          });
     // WARNING: core's event stream keeps the roster; it is listed only once, for a board built before the stream's first snapshot.
     const agentsNow = Effect.suspend(() =>
       agentsRead === undefined
@@ -2086,7 +2106,7 @@ const hostBoard = (dir: string) =>
       ).pipe(Effect.provideContext(bun));
       const built = yield* listingOf(agentsNow);
       if (model === undefined) {
-        return built;
+        return { ...built, views: withChats(built.views) };
       }
       const views = model.stamp(built.views);
       yield* project(views, moved, turns);
@@ -2105,7 +2125,7 @@ const hostBoard = (dir: string) =>
           `the Run model holds ${built.runs().length} Runs, filled in ${took} ms; ${confirmed} of ${rows.length} cards the last host left were confirmed unchanged`,
         );
       }
-      return { ...built, views };
+      return { ...built, views: withChats(views) };
     });
     const aliveOf = (agents: typeof agentsNow) =>
       Effect.map(agents, ({ alive }) => alive).pipe(Effect.provideContext(bun));
@@ -2255,6 +2275,7 @@ const hostBoard = (dir: string) =>
       offered,
       unlisted,
       rosterTold,
+      chatsTold,
       due: Effect.sync(() => (cards === undefined ? soonest : earliestDue(cards))),
       agentsSeen,
       alive: aliveOf(agentsNow),
@@ -2285,7 +2306,10 @@ const hostBoard = (dir: string) =>
 
 class SharedBoard extends Context.Service<
   SharedBoard,
-  Omit<Effect.Success<ReturnType<typeof hostBoard>>, "listing" | "rosterTold" | "due"> & {
+  Omit<
+    Effect.Success<ReturnType<typeof hostBoard>>,
+    "listing" | "rosterTold" | "chatsTold" | "due"
+  > & {
     readonly changed: Stream.Stream<void>;
     readonly writes: Stream.Stream<void>;
     readonly roster: Stream.Stream<void>;
@@ -2339,7 +2363,10 @@ export const sharedBoardLayer = (dir: string) =>
       const reactivity = yield* Reactivity.Reactivity;
       const model = Option.getOrUndefined(yield* Effect.serviceOption(RunModel));
       const facts = Option.getOrUndefined(yield* Effect.serviceOption(MovedFacts));
-      const { listing, rosterTold, due, ...board } = yield* hostBoard(dir);
+      const { listing, rosterTold, chatsTold, due, ...board } = yield* hostBoard(dir);
+      const chats = board.herdr
+        .taskChats()
+        .pipe(Stream.provideContext(board.bun), Stream.mapEffect(chatsTold));
       const roster = yield* board.herdr
         .agentRoster((agent, resynced) => {
           if (!resynced) {
@@ -2360,6 +2387,7 @@ export const sharedBoardLayer = (dir: string) =>
             Stream.map(() => undefined),
           ),
           roster,
+          chats,
           store.watching(Effect.void),
           boardTableWrites.pipe(Stream.provideService(Reactivity.Reactivity, reactivity)),
         ],
@@ -4420,18 +4448,30 @@ export const frontDoorHandlers = (
                     ),
                     Effect.tap((decoded) =>
                       Effect.forEach(decoded, (action) =>
-                        action.kind === "task_archive" || action.kind === "project_archive"
-                          ? archiveRefusal(
-                              whoOf(client),
-                              action.kind === "task_archive" ? action.task : undefined,
-                            ).pipe(
-                              Effect.flatMap((refused) =>
-                                refused === null
-                                  ? Effect.void
-                                  : Effect.fail(new HostRefused({ reason: refused })),
+                        action.kind === "task_chat"
+                          ? readTask(action.task).pipe(
+                              Effect.flatMap((found) =>
+                                found === null
+                                  ? Effect.fail(
+                                      new HostRefused({
+                                        reason: `${REFUSED_INPUT}: No Task "${action.task}" here; \`collie task list\` names them.`,
+                                      }),
+                                    )
+                                  : Effect.void,
                               ),
                             )
-                          : Effect.void,
+                          : action.kind === "task_archive" || action.kind === "project_archive"
+                            ? archiveRefusal(
+                                whoOf(client),
+                                action.kind === "task_archive" ? action.task : undefined,
+                              ).pipe(
+                                Effect.flatMap((refused) =>
+                                  refused === null
+                                    ? Effect.void
+                                    : Effect.fail(new HostRefused({ reason: refused })),
+                                ),
+                              )
+                            : Effect.void,
                       ),
                     ),
                     Effect.flatMap((decoded) => {

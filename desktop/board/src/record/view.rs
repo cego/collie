@@ -13,15 +13,19 @@ use super::{Form, Item, Record};
 use crate::board::cards::{self, CardAction};
 use crate::flow::actions::{ActionView, Tone, lane_actions, next_move, step_actions};
 use crate::flow::inspector::{self, Part};
+use crate::shell::panes::{Held, Side};
 use crate::{App, flow, icons};
 use collie_desktop_protocol::generated::{
     Agent, Category, DetailMr, EvidenceItem, Finding, GlyphState, Lane, Node, NodeRun, Review,
     Side as FindingSide, TaskChangesSuccess, VerificationResult,
 };
-use collie_desktop_terminal::view::{Link, rgb_of, terminal};
+use collie_desktop_terminal::view::{Link, Tab as Pane, rgb_of, terminal};
 use rune::{El, Key, KeyEvent, ScrollSpec, SurfaceFit, Transition, Tx, col, row, text};
 use rune_kit::markdown::Markdown;
-use rune_kit::{Badge, Button, ButtonVariant, ControlSize, IconButton, Kit, TextArea, TextInput};
+use rune_kit::{
+    Badge, Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit, Menu, MenuItem,
+    TextArea, TextInput,
+};
 use std::collections::HashMap;
 
 fn scrolled(key: &str, content: El) -> El {
@@ -405,7 +409,7 @@ fn draft_editor(record: &Record, id: &str, k: &Kit) -> El {
 }
 
 /// The open record, or none while no Run is open.
-pub fn view(app: &App, k: &Kit) -> Option<El> {
+pub fn view(app: &App, k: &Kit, layer: &mut Vec<El>) -> Option<El> {
     let record = app.record.open.as_ref()?;
     let tabs = app.record_tabs();
     let shown = tabs::tab_shown(&tabs, record.chosen.as_deref());
@@ -463,7 +467,7 @@ pub fn view(app: &App, k: &Kit) -> Option<El> {
         "evidence" => scrolled("evidence-scroll", evidence_tab(record, k)),
         "artefacts" => scrolled("artefacts-scroll", super::artefacts::view(record, k)),
         "log" => log_tab(record, k),
-        "terminal" => terminal_tab(app, record, k),
+        "terminal" => terminal_tab(app, record, k, layer),
         "facts" => scrolled("facts-scroll", facts_tab(app, record, k)),
         mr => scrolled("mr-scroll", mr_tab(record, mr, k)),
     };
@@ -3692,25 +3696,30 @@ fn agent_dot(state: &str, k: &Kit) -> El {
         .a11y_hidden()
 }
 
-/// How far the open pane got; Connecting until one is asked for.
-fn pane_link(app: &App) -> Link {
-    app.terminal
-        .as_ref()
-        .map_or(Link::Connecting, |tab| tab.link())
+/// How far a pane got; Connecting until one is asked for.
+fn pane_link(held: Option<&Held>) -> Link {
+    held.map_or(Link::Connecting, |held| held.link())
 }
 
-/// The bar's pieces after its lead: where the pane is and what became of files given to it,
-/// then how far it got.
-fn pane_facts(app: &App, link: &Link, k: &Kit) -> (Vec<El>, Vec<El>) {
-    let away = (!app.record_live()).then(|| {
-        let machine = app.record.open.as_ref().map_or("", |r| r.machine.as_str());
-        let pane = app
-            .record
-            .terminal_agent
-            .as_ref()
-            .map_or_else(|| "the pane".to_string(), |a| format!("the pane of {a}"));
+fn whose(held: Option<&Held>) -> String {
+    held.and_then(|held| held.agent.as_ref())
+        .map_or_else(|| "the pane".to_string(), |a| format!("the pane of {a}"))
+}
+
+/// A pane's facts after its lead: where it is and what became of files given to it, then
+/// how far it got.
+fn pane_facts(
+    app: &App,
+    (installation, machine): (&str, &str),
+    held: Option<&Held>,
+    link: &Link,
+    k: &Kit,
+    with_place: bool,
+) -> (Vec<El>, Vec<El>) {
+    let away = (!app.installation_live(installation)).then(|| {
+        let pane = whose(held);
         let seen = app
-            .record_seen()
+            .installation_seen(installation)
             .map(|at| format!(", {}", crate::board::as_of_said(at, app.offset())))
             .unwrap_or_default();
         pill(
@@ -3721,18 +3730,18 @@ fn pane_facts(app: &App, link: &Link, k: &Kit) -> (Vec<El>, Vec<El>) {
             k,
         )
     });
-    let (said, tone) = match link {
-        Link::Connecting => ("Connecting…", status_tone("", k)),
-        Link::Live => ("Connected", k.c.success),
-        Link::NoPane => ("No pane", k.c.warning),
-        Link::Failed(_) => ("Not connected", k.c.danger),
-        Link::Ended(_) => ("Disconnected", k.c.danger),
+    let said = match link {
+        Link::Live => None,
+        Link::Connecting => Some(("Connecting…", status_tone("", k))),
+        Link::NoPane => Some(("No pane", k.c.warning)),
+        Link::Failed(_) => Some(("Not connected", k.c.danger)),
+        Link::Ended(_) => Some(("Disconnected", k.c.danger)),
     };
-    let status = pill("terminal-link", said, &format!("Pane: {said}"), tone, k);
-    let place = app
-        .terminal
-        .as_ref()
-        .and_then(|tab| tab.place())
+    let status =
+        said.map(|(said, tone)| pill("terminal-link", said, &format!("Pane: {said}"), tone, k));
+    let place = held
+        .and_then(|held| held.place())
+        .filter(|_| with_place)
         .map(|place| {
             text(place)
                 .key("terminal-where")
@@ -3743,7 +3752,7 @@ fn pane_facts(app: &App, link: &Link, k: &Kit) -> (Vec<El>, Vec<El>) {
                 .min_w(0.0)
         });
     // In the bar: a line of its own would take a row from the pane under its program.
-    let files_said = app.record.terminal_said.clone().map(|said| {
+    let files_said = held.and_then(|held| held.said.clone()).map(|said| {
         text(said.clone())
             .key("terminal-said")
             .role("status")
@@ -3756,18 +3765,15 @@ fn pane_facts(app: &App, link: &Link, k: &Kit) -> (Vec<El>, Vec<El>) {
     });
     (
         place.into_iter().chain(files_said).collect(),
-        away.into_iter().chain([status]).collect(),
+        away.into_iter().chain(status).collect(),
     )
 }
 
 /// Why the pane is not live, naming whose it is, with Reconnect; none while it connects or is
 /// live.
-fn pane_ended(link: &Link, record: &Record, agent: Option<&str>, k: &Kit) -> Option<El> {
-    let plain = |why: &str| crate::shell::panes::plainly(why, &record.machine);
-    let pane = agent.map_or_else(
-        || "the pane".to_string(),
-        |agent| format!("the pane of {agent}"),
-    );
+fn pane_ended(link: &Link, machine: &str, held: Option<&Held>, side: Side, k: &Kit) -> Option<El> {
+    let plain = |why: &str| crate::shell::panes::plainly(why, machine);
+    let pane = whose(held);
     let why = match link {
         Link::Failed(why) => format!("Couldn't connect to {pane}: {}", plain(why)),
         Link::Ended(why) => format!("{} disconnected: {}", capital(&pane), plain(why)),
@@ -3799,15 +3805,31 @@ fn pane_ended(link: &Link, record: &Record, agent: Option<&str>, k: &Kit) -> Opt
             .child(
                 Button::new("Reconnect")
                     .variant(ButtonVariant::Outline)
-                    .on_press(|app: &mut App| app.reconnect())
+                    .on_press(move |app: &mut App| app.reconnect_side(side))
                     .build(k)
                     .key("terminal-reconnect"),
             ),
     )
 }
 
+fn shown_tab(app: &mut App) -> Option<&mut Pane> {
+    app.terminal.as_mut().map(|held| &mut held.tab)
+}
+
+fn beside_tab(app: &mut App) -> Option<&mut Pane> {
+    app.beside.as_mut().map(|held| &mut held.tab)
+}
+
+fn step_tab(app: &mut App) -> Option<&mut Pane> {
+    app.step.as_mut().map(|held| &mut held.tab)
+}
+
+fn popped_tab(app: &mut App, n: usize) -> Option<&mut Pane> {
+    app.popped.get_mut(n)?.as_mut().map(|held| &mut held.tab)
+}
+
 /// The pane's grid, and what is said over it while there is nothing to draw.
-fn pane_grid(app: &App, link: &Link, k: &Kit) -> Vec<El> {
+fn pane_grid(held: Option<&Held>, side: Side, link: &Link, k: &Kit) -> Vec<El> {
     let waiting = |key: &str, said: &str| {
         col()
             .key(key.to_string())
@@ -3832,52 +3854,335 @@ fn pane_grid(app: &App, link: &Link, k: &Kit) -> Vec<El> {
         Link::Failed(_) => Some(waiting("terminal-not-connected", "Not connected")),
         Link::Live | Link::Ended(_) => None,
     };
-    let grid = app.terminal.as_ref().map(|tab| {
-        // The pane sits on the record's own surface: what a program leaves default is the app's.
-        tab.set_surface(rgb_of(k.c.text_base), rgb_of(k.c.bg_base));
-        terminal(tab, |app: &mut App| app.terminal.as_mut())
+    let grid = held.map(|held| {
+        held.set_surface(rgb_of(k.c.text_base), rgb_of(k.c.bg_base));
+        match side {
+            Side::Shown => terminal(&held.tab, shown_tab),
+            Side::Beside => terminal(&held.tab, beside_tab),
+            Side::Step => terminal(&held.tab, step_tab),
+            Side::Popped(n) => terminal(&held.tab, move |app: &mut App| popped_tab(app, n)),
+        }
     });
     grid.into_iter().chain(over).collect()
 }
 
-/// A record narrower than this, padding included, gives the pane's place a line under its bar.
-const NARROW_RECORD: f32 = 520.0;
+/// How an agent's status reads on its pane and its tab, with its glyph.
+pub(crate) fn agent_status(state: &str) -> (GlyphState, &'static str) {
+    match state {
+        "working" => (GlyphState::Running, "Working"),
+        "blocked" => (GlyphState::NeedsYou, "Waiting on you"),
+        _ => (GlyphState::Waiting, "Idle"),
+    }
+}
 
-fn terminal_tab(app: &App, record: &Record, k: &Kit) -> El {
+/// A record narrower than this, padding included, gives the pane's place a line under its bar.
+const NARROW_RECORD: f32 = 400.0;
+const NARROW_SPLIT: f32 = 760.0;
+
+fn icon_action(icon: &'static rune::Icon, label: &str) -> IconButton {
+    IconButton::new(icon)
+        .variant(IconButtonVariant::GhostMuted)
+        .control_size(ControlSize::Small)
+        .label(label.to_string())
+        .help(label.to_string())
+}
+
+/// What a pane's frame names and offers, read from the record it is drawn in, or kept from
+/// the record a popped-out pane left.
+struct Framed {
+    label: String,
+    state: String,
+    runs: Option<String>,
+    installation: String,
+    machine: String,
+    narrow: bool,
+    /// Whether the record is split, where Split is offered.
+    split: Option<bool>,
+    menu_open: bool,
+    /// Whether it offers Pop out: a pane already in its own window does not.
+    pops: bool,
+    /// A Task chat's attach command, which its menu copies.
+    attach: Option<String>,
+}
+
+fn framed_in(app: &App, record: &Record, side: Side, tabs: &[super::agents::AgentTab]) -> Framed {
+    let name = app.pane(side).and_then(|held| held.agent.as_deref());
+    let tab = tabs.iter().find(|tab| Some(tab.name.as_str()) == name);
+    let split = record.split.is_some();
+    Framed {
+        label: tab.map_or_else(|| "Agent".to_string(), |tab| tab.label.clone()),
+        state: tab.map(|tab| tab.state.clone()).unwrap_or_default(),
+        runs: app.runs_of(side),
+        installation: record.installation.clone(),
+        machine: record.machine.clone(),
+        narrow: record.width > 0.0 && record.width < NARROW_RECORD,
+        split: (tabs.len() > 1 || split).then_some(split),
+        menu_open: record.pane_menu == Some(side),
+        pops: true,
+        attach: tab
+            .filter(|tab| tab.chat)
+            .map(|tab| app.chat_attach(&tab.name)),
+    }
+}
+
+/// A popped-out pane: its status still the board's, the rest kept from its record.
+fn framed_out(app: &App, n: usize, out: &crate::shell::panes::Out) -> Framed {
+    let name = app
+        .pane(Side::Popped(n))
+        .and_then(|held| held.agent.as_deref());
+    let state = name
+        .and_then(|name| app.served_state(&out.installation, name))
+        .unwrap_or_else(|| super::agents::ENDED.to_string());
+    Framed {
+        label: out.label.clone(),
+        state,
+        runs: out.runs.clone(),
+        installation: out.installation.clone(),
+        machine: out.machine.clone(),
+        narrow: false,
+        split: None,
+        menu_open: out.menu,
+        pops: false,
+        attach: out.attach.clone(),
+    }
+}
+
+fn pane_frame(app: &App, side: Side, framed: Framed, lead: El, k: &Kit, layer: &mut Vec<El>) -> El {
+    let held = app.pane(side);
+    let (glyph, status) = agent_status(&framed.state);
+    let runs = framed.runs.clone().map(|said| {
+        text(said.clone())
+            .key("pane-harness")
+            .label(format!("Harness and model: {said}"))
+            .help(said)
+            .font(k.ty.text_xsmall)
+            .color(k.c.text_muted)
+    });
+    let link = pane_link(held);
+    // WARNING: a narrow record's header line keeps only the label, status glyph and actions; the status word, harness · model and Machine go on two lines under it.
+    let narrow = framed.narrow;
+    let at = (framed.installation.as_str(), framed.machine.as_str());
+    let (said, state) = pane_facts(app, at, held, &link, k, narrow);
+    let place = held
+        .and_then(|held| held.place())
+        .filter(|_| !narrow)
+        .unwrap_or_else(|| framed.machine.clone());
+    let status_said = text(status)
+        .key("pane-status-said")
+        .help(status)
+        .font(k.ty.text_xsmall)
+        .color(k.c.text_muted)
+        .a11y_hidden();
+    let machine = text(place.clone())
+        .key("pane-machine")
+        .label(format!("Machine: {}", framed.machine))
+        .help(place)
+        .font(k.ty.text_xsmall)
+        .color(k.c.text_muted);
+    let (lead, status_said, runs, machine, inline, state, under) = if narrow {
+        let line = |key: &str| row().key(key).gap(8.0).center_y().w_full();
+        let under = vec![
+            line("terminal-status")
+                .child(status_said)
+                .children(said)
+                .children(state),
+            line("terminal-runs")
+                .children(runs.map(|runs| runs.truncate().shrink().min_w(0.0)))
+                .child(machine),
+        ];
+        let lead = lead.truncate().shrink().min_w(0.0);
+        (lead, None, None, None, Vec::new(), Vec::new(), under)
+    } else {
+        let machine = machine.truncate().shrink().min_w(0.0);
+        (
+            lead,
+            Some(status_said),
+            runs,
+            Some(machine),
+            said,
+            state,
+            Vec::new(),
+        )
+    };
+    let split = framed.split == Some(true);
+    let id = match side {
+        Side::Shown => "pane-shown".to_string(),
+        Side::Beside => "pane-beside".to_string(),
+        Side::Step => "pane-step".to_string(),
+        Side::Popped(n) => format!("pane-popped-{n}"),
+    };
+    let trigger = icon_action(&icons::MORE, "Pane actions")
+        .expanded(framed.menu_open)
+        .on_press(move |app: &mut App| app.toggle_pane_menu(side))
+        .build(k)
+        .key("pane-menu");
+    let menu = Menu::new(format!("{id}-actions"))
+        .trigger(trigger)
+        .open(framed.menu_open)
+        .placement(rune_kit::Placement::BottomEnd)
+        .on_close(|app: &mut App| app.close_pane_menu())
+        .item(MenuItem::new("Reconnect").on_select(move |app: &mut App| {
+            app.close_pane_menu();
+            app.reconnect_side(side);
+        }));
+    let menu = match framed.attach.clone() {
+        Some(attach) => menu.item(MenuItem::new("Copy attach command").on_select_tx(
+            move |app: &mut App, tx: &mut Tx| {
+                app.close_pane_menu();
+                tx.copy(attach.clone());
+            },
+        )),
+        None => menu,
+    }
+    .build(k, layer);
+    let head = row()
+        .key("pane-head")
+        .gap(if narrow { 4.0 } else { 10.0 })
+        .center_y()
+        .w_full()
+        .h(36.0)
+        .pl(6.0)
+        .pr(4.0)
+        .fill(k.c.layer_01)
+        .child(lead)
+        .child(
+            row()
+                .key("pane-status")
+                .role("status")
+                .label(format!("Status: {status}"))
+                .gap(6.0)
+                .center_y()
+                .child(crate::flow::glyph::glyph(&glyph, 12.0, k))
+                .children(status_said),
+        )
+        .children(runs)
+        .children(machine)
+        .children(inline)
+        .child(rune::spacer())
+        .children(state)
+        .children(framed.split.map(|split| {
+            icon_action(
+                &icons::COLUMNS,
+                if split {
+                    "Close the split"
+                } else {
+                    "Split: add a terminal beside this one"
+                },
+            )
+            .on_press(|app: &mut App| app.toggle_split())
+            .build(k)
+            .key("pane-split")
+        }))
+        .children(framed.pops.then(|| {
+            icon_action(&icons::POP_OUT, "Pop out to its own window")
+                .on_press(move |app: &mut App| app.pop_out(side))
+                .build(k)
+                .key("pane-pop-out")
+        }))
+        .child(menu);
+    let place =
+        (!under.is_empty()).then(|| col().key("terminal-place").px(6.0).w_full().children(under));
+    let focused = split && app.focused_side() == side;
+    let frame = col()
+        .key(id)
+        .role("group")
+        .label(format!("{} terminal", framed.label))
+        .grow(1.0)
+        .min_h(0.0)
+        .min_w(0.0)
+        .radius(k.radius.md)
+        .border(
+            1.0,
+            if focused {
+                k.c.border_strong
+            } else {
+                k.c.border_weak
+            },
+        )
+        .clip_rounded(k.radius.md)
+        .on_focus_within_change(move |app: &mut App, within: bool, _: &mut Tx| {
+            if within {
+                app.focus_side(side);
+            }
+        });
+    frame
+        .on_drop_files(
+            move |app: &mut App, files: &[std::path::PathBuf], _: &mut Tx| {
+                app.drop_on(side, files.to_vec())
+            },
+        )
+        .child(head)
+        .children(place)
+        .children(pane_ended(&link, &framed.machine, held, side, k).map(|ended| ended.px(10.0)))
+        .child(
+            col()
+                .key("terminal-body")
+                .grow(1.0)
+                .min_h(0.0)
+                .w_full()
+                .children(pane_grid(held, side, &link, k)),
+        )
+}
+
+fn pane_title(said: String, k: &Kit) -> El {
+    text(said)
+        .key("pane-title")
+        .font(k.ty.text_xsmall_medium)
+        .color(k.c.text_base)
+        .px(6.0)
+}
+
+fn terminal_tab(app: &App, record: &Record, k: &Kit, layer: &mut Vec<El>) -> El {
     let agents = app
         .task_of_record()
         .map(|t| t.agents.clone())
         .unwrap_or_default();
-    let shown = app.record.terminal_agent.clone();
+    let focused = app.focused_side();
+    let shown = app.pane(focused).and_then(|held| held.agent.clone());
+    let chat = app.chat_tab();
     // An agent the board no longer lists stays a tab, ended, beside the ones still there.
-    let gone = shown
-        .as_ref()
-        .filter(|name| !agents.iter().any(|a| &a.name == *name))
+    let gone: Vec<Agent> = [Side::Shown, Side::Beside]
+        .into_iter()
+        .filter_map(|side| app.pane(side).and_then(|held| held.agent.clone()))
+        .filter(|name| !agents.iter().any(|a| &a.name == name))
+        .filter(|name| chat.as_ref().is_none_or(|chat| &chat.name != name))
         .map(|name| Agent {
-            name: name.clone(),
+            name,
             role: None,
             status: super::agents::ENDED.into(),
             now: None,
             run: record.run.clone(),
             fallback: None,
-        });
+        })
+        .collect();
     let shown_agent = agents
         .iter()
-        .find(|a| Some(&a.name) == shown.as_ref())
-        .or(gone.as_ref());
-    let tabs = agent_tabs(&agents, shown_agent);
-    let switcher = (tabs.len() > 1).then(|| {
+        .chain(gone.iter())
+        .find(|a| Some(&a.name) == shown.as_ref());
+    let mut tabs: Vec<_> = chat
+        .into_iter()
+        .chain(agent_tabs(&agents, shown_agent))
+        .collect();
+    for gone in gone.iter().filter(|g| Some(&g.name) != shown.as_ref()) {
+        tabs.extend(agent_tabs(std::slice::from_ref(gone), None));
+    }
+    let strip = (tabs.len() > 1 || tabs.iter().any(|tab| tab.chat)).then(|| {
         segments(k)
             .key("agent-tabs")
             .role("tablist")
             .label("Agents")
             .focus_group()
+            .shrink()
+            .min_w(0.0)
             .children(tabs.iter().map(|tab| {
                 let name = tab.name.clone();
                 let chosen = Some(&tab.name) == shown.as_ref();
+                let (glyph, _) = agent_status(&tab.state);
                 segment(tab.label.clone(), chosen, k)
                     .gap(6.0)
-                    .child(agent_dot(&tab.state, k))
+                    .child(
+                        crate::flow::glyph::glyph(&glyph, 12.0, k).key(format!("glyph-{glyph:?}")),
+                    )
                     .on_press(move |app: &mut App| app.pick_agent(name.clone()))
                     .key(format!("agent-{}", tab.name))
                     .role("tab")
@@ -3887,34 +4192,59 @@ fn terminal_tab(app: &App, record: &Record, k: &Kit) -> El {
                     })
             }))
     });
-    let one = (tabs.len() == 1).then(|| agent_one(&tabs[0], k));
-    let link = pane_link(app);
-    let (said, state) = pane_facts(app, &link, k);
-    // WARNING: a narrow record gives where input goes a line of its own, a row of the pane, so it is never cut away.
-    let narrow = record.width > 0.0 && record.width < NARROW_RECORD;
-    let (inline, under) = if narrow {
-        (Vec::new(), said)
-    } else {
-        (said, Vec::new())
+    let title_of = |side: Side| {
+        let name = app.pane(side).and_then(|held| held.agent.as_deref());
+        let label = tabs
+            .iter()
+            .find(|tab| Some(tab.name.as_str()) == name)
+            .map_or_else(|| "Agent".to_string(), |tab| tab.label.clone());
+        pane_title(label, k)
     };
-    let bar = row()
-        .key("terminal-bar")
-        .gap(12.0)
-        .center_y()
+    let split = record.split.is_some();
+    let stacked = record.width > 0.0 && record.width < NARROW_SPLIT;
+    let (shown_lead, strip_bar) = match (strip, split || stacked) {
+        (Some(strip), false) => (strip, None),
+        (strip, _) => (
+            title_of(Side::Shown),
+            strip.map(|strip| row().key("terminal-bar").w_full().child(strip)),
+        ),
+    };
+    let shown_frame = match app.popped_agent(record, Side::Shown) {
+        Some(n) => elsewhere(n, Some(shown_lead), k),
+        None => pane_frame(
+            app,
+            Side::Shown,
+            framed_in(app, record, Side::Shown, &tabs),
+            shown_lead,
+            k,
+            layer,
+        ),
+    };
+    let frames: Vec<El> = std::iter::once(shown_frame)
+        .chain(split.then(|| {
+            pane_frame(
+                app,
+                Side::Beside,
+                framed_in(app, record, Side::Beside, &tabs),
+                title_of(Side::Beside),
+                k,
+                layer,
+            )
+        }))
+        .collect();
+    let body = if stacked { col() } else { row() }
+        .key("terminal-panes")
+        .gap(10.0)
+        .grow(1.0)
+        .min_h(0.0)
         .w_full()
-        .h(32.0)
-        .children(switcher)
-        .children(one)
-        .children(inline)
-        .child(rune::spacer())
-        .children(state);
-    let place = (!under.is_empty()).then(|| {
-        row()
-            .key("terminal-place")
-            .gap(12.0)
-            .w_full()
-            .children(under)
-    });
+        .children(frames.into_iter().map(|frame| {
+            if stacked || !split {
+                frame.w_full()
+            } else {
+                frame.w(0.0)
+            }
+        }));
     col()
         .key("terminal-tab")
         .grow(1.0)
@@ -3923,22 +4253,8 @@ fn terminal_tab(app: &App, record: &Record, k: &Kit) -> El {
         .gap(8.0)
         .instant_changes()
         .transition(Transition::none())
-        .child(bar)
-        .children(place)
-        .children(pane_ended(
-            &link,
-            record,
-            app.record.terminal_agent.as_deref(),
-            k,
-        ))
-        .child(
-            col()
-                .key("terminal-body")
-                .grow(1.0)
-                .min_h(0.0)
-                .w_full()
-                .children(pane_grid(app, &link, k)),
-        )
+        .children(strip_bar)
+        .child(body)
 }
 
 /// A working Step's own pane, drawn in its Terminal part with a way to the full Terminal tab.
@@ -3947,18 +4263,32 @@ fn step_terminal(app: &App, record: &Record, k: &Kit) -> El {
         .task_of_record()
         .map(|t| t.agents.as_slice())
         .unwrap_or_default();
-    let shown = app.record.terminal_agent.as_deref();
+    let held = app.step.as_ref();
+    let popped = app
+        .step_pane()
+        .filter(|_| held.is_none())
+        .and_then(|agent| app.popped_at(&record.installation, &agent));
+    if let Some(n) = popped {
+        return col()
+            .key("step-terminal")
+            .grow(1.0)
+            .min_h(0.0)
+            .w_full()
+            .child(elsewhere(n, None, k));
+    }
+    let shown = held.and_then(|held| held.agent.as_deref());
     let one = agent_tabs(agents, None)
         .into_iter()
         .find(|tab| Some(tab.name.as_str()) == shown)
         .map(|tab| agent_one(&tab, k));
-    let link = pane_link(app);
+    let link = pane_link(held);
     let open = Button::new("Open in Terminal tab")
         .variant(ButtonVariant::Ghost)
         .on_press(|app: &mut App| app.open_terminal_from("inspector-terminal"))
         .build(k)
         .key("inspector-terminal");
-    let (said, state) = pane_facts(app, &link, k);
+    let at = (record.installation.as_str(), record.machine.as_str());
+    let (said, state) = pane_facts(app, at, held, &link, k, true);
     let bar = row()
         .key("terminal-bar")
         .gap(12.0)
@@ -3979,12 +4309,7 @@ fn step_terminal(app: &App, record: &Record, k: &Kit) -> El {
         .instant_changes()
         .transition(Transition::none())
         .child(bar)
-        .children(pane_ended(
-            &link,
-            record,
-            app.record.terminal_agent.as_deref(),
-            k,
-        ))
+        .children(pane_ended(&link, &record.machine, held, Side::Step, k))
         .child(
             col()
                 .key("terminal-body")
@@ -3994,7 +4319,7 @@ fn step_terminal(app: &App, record: &Record, k: &Kit) -> El {
                 .radius(k.radius.md)
                 .border(1.0, k.c.border_weak)
                 .clip_rounded(k.radius.md)
-                .children(pane_grid(app, &link, k)),
+                .children(pane_grid(held, Side::Step, &link, k)),
         )
 }
 
@@ -4322,4 +4647,87 @@ fn mr_panel(mr: &collie_desktop_protocol::generated::Details, k: &Kit) -> El {
                 ),
         )
         .child(col().gap(4.0).children(rows))
+}
+
+/// Where a pane is while it is drawn in the `n`th pop-out window, under `lead` where it has one.
+fn elsewhere(n: usize, lead: Option<El>, k: &Kit) -> El {
+    let head = lead.map(|lead| {
+        row()
+            .key("pane-head")
+            .center_y()
+            .w_full()
+            .h(36.0)
+            .pl(6.0)
+            .fill(k.c.layer_01)
+            .child(lead)
+    });
+    let said = col()
+        .role("status")
+        .grow(1.0)
+        .min_h(0.0)
+        .w_full()
+        .center()
+        .gap(8.0)
+        .child(rune::icon(&icons::POP_OUT, 20.0).color(k.c.icon_faint))
+        .child(
+            text("This terminal is in its own window")
+                .font(k.ty.small)
+                .color(k.c.text_muted),
+        )
+        .child(
+            Button::new("Show its window")
+                .variant(ButtonVariant::Outline)
+                .on_press(move |app: &mut App| app.show_pop_out(n))
+                .build(k)
+                .key("pane-show-window"),
+        );
+    col()
+        .key("pane-elsewhere")
+        .grow(1.0)
+        .min_h(0.0)
+        .w_full()
+        .radius(k.radius.md)
+        .border(1.0, k.c.border_weak)
+        .clip_rounded(k.radius.md)
+        .children(head)
+        .child(said)
+}
+
+/// A pop-out window, the slot its key names: its pane in the same frame as on the record.
+pub fn popped(app: &App, cx: &mut rune::Cx<App>) -> El {
+    let k = collie_desktop_theme::kit(cx.system_dark());
+    let mut layer = Vec::new();
+    let Some(n) = crate::shell::panes::popped_slot(cx.window_key()) else {
+        return rune::el();
+    };
+    let body = match (app.pane(Side::Popped(n)), app.pop_outs.get(n)) {
+        (Some(held), Some(Some(out))) => {
+            held.set_scale(cx.env().scale);
+            pane_frame(
+                app,
+                Side::Popped(n),
+                framed_out(app, n, out),
+                pane_title(out.label.clone(), k),
+                k,
+                &mut layer,
+            )
+        }
+        _ => rune::el().grow(1.0),
+    };
+    let root = rune_kit::root(
+        col()
+            .key("pop-out")
+            .w_full()
+            .h_full()
+            .px(8.0)
+            .py(8.0)
+            .fill(k.c.bg_base)
+            .child(body),
+        layer,
+    );
+    root.on_paste_content(
+        move |app: &mut App, pasted: &rune::ClipboardContent, _: &mut Tx| {
+            app.paste_into(Side::Popped(n), pasted)
+        },
+    )
 }

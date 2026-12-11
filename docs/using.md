@@ -1827,8 +1827,40 @@ terminal. Leaving the tab or closing the record releases the attachment. A slow 
 is repainted from the current screen instead of replaying a backlog. A terminal that
 ends says why, including its program's exit code where core supplied one.
 
-Where a Task has several live agents, the switcher lists them by role and status.
-Picking another releases the shown terminal and attaches to the chosen agent. The tab
+Where a Task has several live agents, the tab strip lists them by role and status glyph.
+Picking another releases the shown terminal and attaches to the chosen agent; a tab not
+drawn keeps the status the board serves. Each terminal has a one-line header: the agent's
+role, Working, Waiting on you or Idle, its harness and model ("default" when the harness's
+own), its Machine, **Split**, **Pop out** and a menu with **Reconnect**. **Split** draws the
+next agent's terminal beside the shown one, both live. Keys go to the terminal last clicked,
+and closing the split keeps that one; a dropped file goes to the terminal it is dropped on. Each terminal ends on its
+own, with its reason and **Reconnect**, while the other keeps drawing. **Pop out** moves a
+terminal, still live, into a window of its own with the same header. It stays open while you go to
+the board, a Project or another Task, and closing it releases the terminal. The record draws
+the next agent in its place. Choosing a popped-out agent's tab brings its window forward
+instead of opening it twice. Desktop holds up to sixteen pop-out windows at once; a seventeenth Pop out is refused and says why. A pop-out
+takes dropped and pasted files, placed on its own Machine, and its header keeps following the
+agent's harness and model after the record closes.
+
+A Task whose card carries its live Task chat lists it first in the strip, as "Task chat",
+before its agents; a Task without one lists none. A Task with no Run yet, or no live agent, opens on its
+Task chat; once its harness exits and the card stops carrying it, the tab is gone. **Chat about this Task** asks the Task's
+host for its Task chat and opens it there, attached to its core terminal by name, with the
+same header: the status core reports, the chat's harness and model, and its Machine. Its
+menu adds **Copy attach command**, which copies the command the host answered (`hc attach
+<task>-chat`), so the same session can be opened from a shell. A host too old to start a
+Task chat opens the chat Desktop draws itself beside the Task, as before, with no error.
+
+**Send to…**, on a card's menu and on a Task's Overview, types the Task's reference, such as
+`vm-mk:task-fc021352`, into a terminal: one paste with a trailing space and no Enter, so you
+finish the sentence yourself. It lists the panes drawn now (a record's shown, split and Flow
+Step panes, and every pop-out window), then each live Task chat that is not drawn, each with its
+status. Choosing a pane types into it and focuses it, bringing a pop-out window forward;
+choosing a Task chat opens its Task's record on it, as **Chat about this Task** does, and types
+once its terminal draws. Leaving that record or its Terminal tab before then types nothing, nor
+does a host that does not open the chat. Dragging a card onto a pane is not offered yet.
+
+The tab
 does not switch by itself when agents start or stop work. **Reconnect** looks up the
 agent the tab showed again, so a recovered agent's new terminal is found, and never moves
 to another agent at work: only picking one does. An agent whose pane ended stays in the
@@ -1945,12 +1977,27 @@ listings. The button stays disabled until then.
 
 The page opens with one line saying whether the whole Flock is **In sync** with Desktop
 ("Every Machine is in sync with Desktop 0.35.0"), or naming each Machine that isn't and what
-it lags on. Each Machine's row shows the Collie it runs — "Collie 0.35.0", "development build
-0.35.0+abc1234", or "Build not known yet" for one never seen live — and one state: **In
-sync**, **Behind**, **Connecting**, or why it isn't live (**Out of reach**, **Waiting for
-SSO**, **Needs an SSH login**, **Collie isn't installed**, **Update Desktop**) with what it said, and **Check for
-updates** where it needs a newer Desktop. A live Machine is behind on its
-version when it runs a release older than Desktop's, which the row says with both versions;
+it lags on. Beside it are **Check for updates**, **Clean up…** and **Add Machine**; when a
+Machine needs fixing, the page's main button is that fix: **Check for updates** where a
+Machine needs a newer Desktop, otherwise **Sync <name> now** or **Onboard <name>** for the
+first Machine that one press fixes. A Machine out of reach gets none, since no one press fixes it.
+
+Each Machine's card heads with its state: **In sync**, **Behind**, **Connecting**, or why it
+isn't live (**Out of reach**, **Waiting for SSO**, **Needs an SSH login**, **Collie isn't
+installed**, **Update Desktop**). Under it, each thing wrong is one row in plain words, such
+as "Out of reach. Desktop shows what it last had and keeps trying." A direct link that fell
+back to SSH is one of them: it works, but is slower. What is fine is one grey line, "All
+fine: reached, Collie 0.35.0, direct link, …", which also names what the Machine did not
+report, such as "Projects root not reported". While a Machine isn't live, everything but its
+reach is unknown.
+
+**All checks and sync, onboard, remove** opens every check with the reason its Machine
+reported, and the Machine's actions: **Sync now**, **Onboard again** and **Remove** (this
+computer cannot be removed). The checks are the Collie it runs — "Collie 0.35.0",
+"development build 0.35.0+abc1234", or "Build not known yet" for one never seen live — its
+link, its settings, definitions, credentials, harnesses and projects root, and onboarding.
+A live Machine is behind on its
+version when it runs a release older than Desktop's, which the check says with both versions;
 never on a development checkout, and never while Desktop itself isn't a release. It is
 behind on settings when its last settings sync failed, with the host's reason; behind on
 definitions when its last sync of the user Layer's shared definitions failed, with the host's
@@ -1959,10 +2006,10 @@ development checkout, which nothing upgrades, says it is updated by hand; behind
 credentials for each credential Desktop holds that it lacks, with why the last give failed
 where one did, though never on one its onboarding skipped, which Desktop gives only when the
 token is saved or renewed; and behind on onboarding when `collie doctor` doesn't find it onboarded, and
-the row lists the missing steps with their fixes. A part not known yet, such as a first sync
+the card lists the missing steps with their fixes. A part not known yet, such as a first sync
 not finished or doctor not having answered, is not counted, and a credential Desktop holds
 none of is no Machine's to lack: the summary says "Desktop has no GitLab token to give"
-instead. **Sync now** on a Machine behind on its version, settings, definitions or credentials does what
+instead. **Sync now**, there for a Machine behind on its version, settings, definitions or credentials, does what
 connecting would: behind on its version, it reopens the Machine's connection, which asks the
 upgrade again and then syncs and gives on the new one; otherwise it syncs its settings and
 its definitions, gives it what it lacks, and renews all three channels even at the same version.
@@ -1987,11 +2034,19 @@ and every seat in it shares it. The provider counts usage per account, so the en
 the newest of its Machines' readings. The **Usage** page lists each Subscription account
 once across the live Machines, matched the same way: its plan and account, each window of
 its newest reading as a meter with its percent and when it resets, as a clock time and
-"in 2h 10m", how fresh the numbers are, which Machine read them and where they came from
-("as of 3 minutes ago · read on vm-mk · Claude's usage endpoint"), and the Machines logged
-in to it ("Logged in on mk-laptop, vm-mk"), each with its own reading's problem beside its
-name, such as an expired login. An account read only with problems is listed with them and
-no meters. Under **Not read** are a reading no account can be matched to, such as Codex not
+"in 2h 10m", and how fresh the numbers are ("as of 3 minutes ago"). A session or weekly
+window also carries a marker for now, the share of the window that has passed (a session is
+5 hours, a week 7 days), and says "ahead of pace" when its use is more than 15 points past
+the marker, so it runs out before it resets, "nearly used up" from 85%, and "under pace"
+otherwise; a window of another kind, or with no reset, has neither. Its bar is amber from
+70% or ahead of pace, and red from 85%. One grey line names the Machines logged in to it
+("Logged in on mk-laptop, vm-mk · read on vm-mk · Claude's usage endpoint"), each with its
+own reading's problem beside its name, such as an expired login. An account read only with
+problems is listed with them and no meters. **What happens when an allowance runs out** folds
+the Flock's chain, its harness and model then each of `fallbacks`, and each live agent
+whose latest launch fell back, with what it fell back from, even on the chain's last
+fallback; it opens by itself while one is, until it is opened or closed by hand, and
+**Change in Settings** opens Settings. Under **Not read** are a reading no account can be matched to, such as Codex not
 logged in, and a Machine whose host gave no readings; one running a Collie too old to read
 usage says "can't say; upgrade this Machine". The Machines page shows no usage. Desktop
 asks every live Machine when it opens, again each minute while its window is shown, and
@@ -2023,8 +2078,8 @@ that Machine skips it too.
 
 ### Connections
 
-**Settings → Every Machine → Connections** shows GitLab, GitHub, Linear, Helle and Slack.
-Each card names its account and the Machines that can reach it. The index counts cards that need you.
+**Settings → Connections** shows GitLab, GitHub, Linear, Helle and Slack.
+Each card names its account and the Machines that can reach it. The nav counts cards that need you.
 **Details** lists each Machine's reading and fix, plus the workflows that declare the Connection.
 The **With it** and **Without it** text comes from those declarations; a **needs** row says **Does not start**.
 **Refresh** reads the Machines again after a login finishes.
@@ -2173,7 +2228,9 @@ scope's rule once:
   **Board**, **Chat** and **Notifications**. Agents is split into **Who does the work**,
   **What agents may do**, **Context and patience**, and **Advanced**, which is collapsed and
   holds `models.<harness>`, `agent_profile` and `claude_subagents`. Runs keeps **Release
-  approvals** apart, and the ten notification switches sit in a two-column grid. Chat holds
+  approvals** apart. Notifications groups its ten switches by kind, **Needs you**,
+  **Outcomes** and **Collie acted for you**, each group with a switch that turns all of it,
+  above **Post notifications to**. Chat holds
   the Flock chat's **Machine rule** (`machine_rule`) and **Flock chat speaks first**
   (`flock_chat.proactive`) beside each Machine's **Native chat speaks first**
   (`proactive`), so every Desktop routes work the same way.
@@ -2192,15 +2249,31 @@ scope's rule once:
   mid-step is told to carry on. Explicitly ended agents stay ended. `worktrees_directory`
   is each Machine's own too: where new checkouts go, `~/.collie/worktrees` unless set.
 
-  A value never configured says **Not set**. A Machine out of reach keeps its last values
+  A value never configured says **Not set**, and a `projects.root` the Machine does not
+  report says **Not reported**. A Machine out of reach keeps its last values
   and says when they were read, including after Desktop reopens. A host without this read
   says **Not known** and names its Collie version; its paired link and board keep working.
 
-A left index lists the sections by scope, each with how many of its settings are set; a
-search runs over each setting's name, key and description, beside **Only what is set**.
-The header says how the Flock's settings sync: "In sync with all 4 Machines", "In sync with
+A nav at the left shows one section at a time: Agents, Runs, Board, Chat, Notifications and
+Connections, then Each Machine's own and About under **Elsewhere**, each group with how many
+of its settings you set. The nav narrows when the page is under 1000 points wide and moves
+above the settings under 680, as with the Flock chat docked in a small window; a row's control
+then goes under its words. A section's heading says "2 set by you · 18 in all"; with **Only what
+is set** on and none set, it says nothing in it is set. A dot marks a row you set. The search
+at the top of the nav runs over every setting's name, key and description in every section,
+and says "2 settings match “quiet”", or "No setting matches" with **Clear the search**.
+The page's top says how the Flock's settings sync: "In sync with all 4 Machines", "In sync with
 3 of 4 · old-mini out of reach", or "Showing the Flock's settings as last read" while they
-cannot be read.
+cannot be read. In sync, that is one grey line. When something stops the sync, a panel under
+it says what in one sentence. A key in the Flock's settings that Collie has retired
+(`agent_sessions`, `inline_plan`, `slice_path`) makes every Machine refuse the settings, so
+the panel names it and offers **Remove <key>**, then **Undo**, which puts the same entry back.
+A key this Desktop doesn't know but Collie hasn't retired may be a newer Collie's, so the panel
+names it and says to update this Desktop, with nothing to remove. Otherwise it gives the first
+Machine's reason as that Machine sent it. **What the Machines reported** folds away each
+Machine's report and **Try the sync now**, which runs Sync now on every live Machine. The
+Machines page shows the same panel once, under its top line. While the panel is there, the
+cards leave out the settings problem and the page's main button leaves settings to the panel.
 
 Under **Agents › Who does the work**, harness, model, and effort use the Flock chat's
 pickers. Settings merges the catalogues read on your Machines. Each model and effort says
@@ -2222,22 +2295,23 @@ Flock, where Collie reads one. The first entry with usage left runs the step; an
 waits for the reset. These controls write the existing `harness`, `model`, `effort`, and
 `fallbacks` settings.
 
-Each setting has a plain name with its config key in small print, a sentence or two on what
-it changes (what 0 or unset means where that matters), a control that fits it, its default, and
-the same refusals as the CLI. A choice of six options or fewer is a row of radio buttons, so
+Each setting has a plain name, a sentence or two on what it changes (what 0 or unset means
+where that matters), a control that fits it, and the same refusals as the CLI. Its config key,
+its default and its last edit wait behind its **Details**. A choice of six options or fewer is a row of radio buttons, so
 every option shows; a boolean is a switch; a number carries its unit in its field; JSON, the
 Machine rule and the Standing direction are typed over several lines. Durations — `quiet_ms`, `idle_close_ms`,
 `handoff_timeout_ms` and `board_quiet_ms` — are shown and typed in minutes, decimals where a
 value is not a whole number of them, and still stored in milliseconds, so `config.json` and
 `collie settings` are unchanged. A choice or a switch is saved when it changes; text is saved
-on **Set**, Enter, or Ctrl+Enter over several lines, and Esc puts it back. **Reset to
-default**, shown while a setting is set, unsets it. A refusal is said on the row itself,
+on **Set**, Enter, or Ctrl+Enter over several lines, and Esc puts it back. **Reset**,
+shown only while a setting is set, unsets it. A refusal is said on the row itself,
 never in a toast, and the field is marked invalid. What a value brings about is stated
 there and never asked to be confirmed: bypassing tool permissions, compaction or the quiet
 nudge at 0, a Pi model not written provider/model, and another GitLab host, which forgets
 the token.
 
-A set row says whose edit it is: "Last edit: vm-build · 28 Oct, 09:05". After a save it says
+A set row's Details say whose edit it is: "Last edit: vm-build · 28 Oct, 09:05", and an
+unset row's say "Not set: uses the default". After a save it says
 how far the edit reached, after a fresh exchange with connected Machines: "Given to all 4 Machines", or
 "Given to 3 of 4 · old-mini gets it when it connects". While the Flock's settings cannot be
 read, an edit to them is not sent, and the row says "Not set: the Flock's settings could not
@@ -2261,7 +2335,7 @@ with Desktop closed. Desktop also takes edits when it sees a Machine or Settings
 Each key is decided by whichever edit was made last, wherever it was made
 ([ADR-0043](adr/0043-a-shared-setting-is-its-latest-edit.md)); on the first sync a key set
 on one Machine only is taken from it, and a key set differently on several takes the latest,
-with the row saying "Taken from vm-gpu over a different value at the first sync" until the
+with the row's Details saying "Taken from vm-gpu over a different value at the first sync" until the
 key is next edited. A Machine on a Collie from before a key was added refuses the Flock's
 settings until it is upgraded, and Machines says it is behind on settings. A value a Machine holds that
 its setting refuses, written into its file by hand, is not taken. What stays each Machine's own
@@ -3132,6 +3206,17 @@ again, on a new conversation rather than the last one, which would carry that wh
 into every turn, and with the harness `chat_harness` names then. Claude's runs on the latest Opus at
 medium effort, with the auto-compact window a Run's agents get (see
 [Compaction between pieces of work](#compaction-between-pieces-of-work)).
+
+**A Task's chat can run in core too.** `collie task chat <task>`, an agent's or chat's
+`task_chat` action asks the Task's host for it, and the host keeps at most one
+live per Task. It is a Claude Code session in a core terminal on the Task's Machine, named
+`<task>-chat`, that `hc attach <task>-chat` opens. It runs in the Task's checkout while
+one is on disk, and otherwise in the Task's own folder, `task-chats/<task>` in the
+host's state directory. It gets the Task context, Collie tools and the hook that keeps each
+message you send on the Task as a note, as `collie chat --task` does. It keeps running
+when you detach or Desktop closes, and asking for it again reattaches to the same session;
+when its harness exits it is gone, and the next ask starts a fresh one. While it is live,
+the Task's card carries its terminal, harness, model and the status core reports.
 
 **Chat chooses a workflow by its description**, which `collie_workspaces` lists beside each
 one; an ad-hoc request that is none of the others is `general`, in either chat.

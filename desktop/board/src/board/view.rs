@@ -981,6 +981,9 @@ fn card(
             })
         });
     }
+    let send = key.clone();
+    menu = menu
+        .item(MenuItem::new("Send to…").on_select(move |app: &mut App| app.send_card_to(&send)));
     // Picking a card asks no host, so it is offered on a saved board too.
     let picked = app.picked_for_filing(&key);
     let pick = key.clone();
