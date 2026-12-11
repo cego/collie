@@ -10855,6 +10855,8 @@ const makeRegistry: (
         return store.live;
       case "task":
         return store.inTask(asked.task);
+      case "tasks":
+        return store.inTasks(asked.tasks);
       case "children":
         return store.children(asked.parent);
       case "descendants":

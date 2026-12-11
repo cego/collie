@@ -2722,8 +2722,8 @@ export const frontDoorHandlers = (
         nudges,
         ...shared
       } = yield* SharedBoard;
-      const taskRuns: TaskRuns = (task) =>
-        registry.scoped({ _tag: "task", task }).pipe(Effect.map(Arr.map(shared.factsOf)));
+      const taskRuns: TaskRuns = (tasks) =>
+        registry.scoped({ _tag: "tasks", tasks }).pipe(Effect.map(Arr.map(shared.factsOf)));
       const collecting = yield* Collecting;
       const forgeHttp = yield* ForgeHttp;
       const failedSuggestions = new Map<string, string>();

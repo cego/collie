@@ -283,6 +283,7 @@ export interface StoreApi {
     also: ReadonlyArray<string>,
   ) => Effect.Effect<ReadonlyArray<RunRow>>;
   readonly inTask: (task: string) => Effect.Effect<ReadonlyArray<RunRow>>;
+  readonly inTasks: (tasks: ReadonlyArray<string>) => Effect.Effect<ReadonlyArray<RunRow>>;
   readonly children: (parent: string) => Effect.Effect<ReadonlyArray<RunRow>>;
   readonly descendants: (run: string) => Effect.Effect<ReadonlyArray<RunRow>>;
   readonly ofRuns: (runs: ReadonlyArray<string>) => Effect.Effect<ReadonlyArray<RunRow>>;
@@ -2536,6 +2537,12 @@ function makeStore(stateDir: string | undefined) {
         selected(
           sql`SELECT ${columns} FROM collie_runs WHERE task = ${task} ORDER BY admitted, run`,
         ),
+      inTasks: (tasks) =>
+        tasks.length === 0
+          ? Effect.succeed([])
+          : selected(
+              sql`SELECT ${columns} FROM collie_runs WHERE task IN ${sql.in(tasks)} ORDER BY admitted, run`,
+            ),
       children: (parent) =>
         selected(
           sql`SELECT ${columns} FROM collie_runs WHERE parent = ${parent} ORDER BY admitted, run`,

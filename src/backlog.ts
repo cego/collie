@@ -1,7 +1,7 @@
 import * as Arr from "effect/Array";
 import * as Str from "effect/String";
 import { Data, Effect, Option, Result } from "effect";
-import { taskMrs } from "./board";
+import { tasksMrs } from "./board";
 import { mrRefOf } from "./board-model";
 import type { MrState, ProjectBacklog } from "./board-model";
 import { gitlabHostOf } from "./config";
@@ -22,7 +22,7 @@ import { readTask } from "./task";
 type Item = ProjectBacklog["items"][number];
 type Finished = NonNullable<Item["finished"]>;
 type FinishedMr = Finished["mrs"][number];
-export type TaskRuns = (task: string) => Effect.Effect<ReadonlyArray<RunFacts>>;
+export type TaskRuns = (tasks: ReadonlyArray<string>) => Effect.Effect<ReadonlyArray<RunFacts>>;
 
 class NoProject extends Data.TaggedError("NoProject")<{ readonly message: string }> {}
 
@@ -216,18 +216,19 @@ const judged = Effect.fn("Backlog.judged")(function* (
 ) {
   const here = yield* hostInstallation(env.stateDir);
   const peers = yield* peersOf(env.stateDir);
-  const local = yield* Effect.forEach(
-    Arr.filter(items, (item) => item.task?.installation === here),
-    (item) =>
-      Effect.flatMap(taskRuns(item.task?.id ?? ""), (runs) =>
-        Effect.map(taskMrs(runs), ({ entries }) => ({
-          task: item.task?.id ?? "",
-          going: Arr.some(runs, going),
-          entries,
-        })),
-      ),
-    { concurrency: 4 },
+  const tasks = Arr.dedupe(
+    Arr.flatMap(items, (item) =>
+      item.task !== undefined && item.task.installation === here ? [item.task.id] : [],
+    ),
   );
+  const runs = tasks.length === 0 ? [] : yield* taskRuns(tasks);
+  const runsOf = Arr.map(tasks, (task) => Arr.filter(runs, (run) => run.task === task));
+  const mrs = yield* tasksMrs(runsOf);
+  const local = Arr.map(tasks, (task, at) => ({
+    task,
+    going: Arr.some(runsOf[at] ?? [], going),
+    entries: mrs[at]?.entries ?? [],
+  }));
   const recorded = yield* MergeRequests.use((requests) =>
     requests.entriesOf(Arr.flatMap(local, (one) => Arr.map(one.entries, (entry) => entry.id))),
   );

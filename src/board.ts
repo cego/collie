@@ -1093,10 +1093,8 @@ const revivedOf = Effect.fn("Board.revivedOf")(function* (
 });
 
 // WARNING: the board's cards resolve with these same reads, so a Task's index and its card agree.
-export const taskMrs = Effect.fn("Board.taskMrs")(function* (runs: ReadonlyArray<RunFacts>) {
-  const carried = Arr.flatten(
-    yield* Effect.forEach(newestFirst(runs), carriedOf).pipe(withSyncedBranches),
-  );
+const mrsCarried = Effect.fnUntraced(function* (runs: ReadonlyArray<RunFacts>) {
+  const carried = Arr.flatten(yield* Effect.forEach(newestFirst(runs), carriedOf));
   const entries = mrsOf(
     Arr.flatMap(carried, ({ run, id, mr }) =>
       id === null || mr === null ? [] : [{ run, id, mr }],
@@ -1115,6 +1113,16 @@ export const taskMrs = Effect.fn("Board.taskMrs")(function* (runs: ReadonlyArray
       id === null && mr !== null ? [{ run, mr }] : [],
     ),
   };
+});
+
+export const taskMrs = Effect.fn("Board.taskMrs")(function* (runs: ReadonlyArray<RunFacts>) {
+  return yield* withSyncedBranches(mrsCarried(runs));
+});
+
+export const tasksMrs = Effect.fn("Board.tasksMrs")(function* (
+  tasks: ReadonlyArray<ReadonlyArray<RunFacts>>,
+) {
+  return yield* withSyncedBranches(Effect.forEach(tasks, mrsCarried));
 });
 
 export const ownedMrs = Effect.fn("Board.ownedMrs")(function* (runs: ReadonlyArray<RunFacts>) {
