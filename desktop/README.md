@@ -220,6 +220,9 @@ Machine, Split, Pop out and a menu holding Reconnect. Split (`toggle_split`) dra
 next agent beside the shown one, both attached (`App::terminal` and `App::beside`, each a
 `Held` in `shell/panes.rs`); keys go to the pane last clicked, and closing the split keeps
 that one; a dropped file goes to the pane under it (`drop_on`). Choosing an agent already drawn focuses its pane and opens nothing.
+"Send to…" (`shell/send.rs`) lists the drawn panes, then each live Task chat (`TaskView.chat`)
+not drawn, and pastes `<machine>:<task id> ` into the one chosen; a Task chat is opened through
+`chat_about_task` first and typed into on its pane's first frame (`App::sending`).
 Pop out (`App::pop_out`) moves a pane, still attached, into a slot of `App::popped`, which grows
 as panes pop out up to `POP_OUTS` (16); a seventeenth is refused, saying so in its pane's bar. Each slot is its own Rune shared window over `App`, keyed `pane-<slot>`
 (`shell::panes::window`, opened by `pop_window` in `main.rs`). Its view (`record::view::popped`),

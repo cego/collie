@@ -1734,6 +1734,14 @@ menu adds **Copy attach command**, which copies the command the host answered (`
 <task>-chat`), so the same session can be opened from a shell. A host too old to start a
 Task chat opens the chat Desktop draws itself beside the Task, as before, with no error.
 
+**Send to…**, on a card's menu and on a Task's Overview, types the Task's reference, such as
+`vm-mk:task-fc021352`, into a terminal: one paste with a trailing space and no Enter, so you
+finish the sentence yourself. It lists the panes drawn now (a record's shown, split and Flow
+Step panes, and every pop-out window), then each live Task chat that is not drawn, each with its
+status. Choosing a pane types into it and focuses it, bringing a pop-out window forward;
+choosing a Task chat opens its Task's record on it, as **Chat about this Task** does, and types
+once its terminal draws. Dragging a card onto a pane is not offered yet.
+
 The tab
 does not switch by itself when agents start or stop work. **Reconnect** looks up the
 agent the tab showed again, so a recovered agent's new terminal is found, and never moves

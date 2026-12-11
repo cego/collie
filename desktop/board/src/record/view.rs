@@ -3585,7 +3585,7 @@ fn pane_grid(held: Option<&Held>, side: Side, link: &Link, k: &Kit) -> Vec<El> {
 }
 
 /// How an agent's status reads on its pane and its tab, with its glyph.
-fn agent_status(state: &str) -> (GlyphState, &'static str) {
+pub(crate) fn agent_status(state: &str) -> (GlyphState, &'static str) {
     match state {
         "working" => (GlyphState::Running, "Working"),
         "blocked" => (GlyphState::NeedsYou, "Waiting on you"),
@@ -3648,23 +3648,8 @@ fn framed_out(app: &App, n: usize, out: &crate::shell::panes::Out) -> Framed {
     let name = app
         .pane(Side::Popped(n))
         .and_then(|held| held.agent.as_deref());
-    let state = app
-        .machines
-        .iter()
-        .filter(|m| m.machine.installation == out.installation)
-        .flat_map(|m| &m.cards)
-        .find_map(|task| {
-            let chat = task
-                .chat
-                .as_ref()
-                .filter(|chat| Some(chat.terminal.as_str()) == name);
-            let agent = task
-                .agents
-                .iter()
-                .find(|agent| Some(agent.name.as_str()) == name);
-            chat.map(|chat| chat.status.clone())
-                .or_else(|| agent.map(|agent| agent.status.clone()))
-        })
+    let state = name
+        .and_then(|name| app.served_state(&out.installation, name))
         .unwrap_or_else(|| super::agents::ENDED.to_string());
     Framed {
         label: out.label.clone(),

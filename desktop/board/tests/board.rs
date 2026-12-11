@@ -1,18 +1,22 @@
 //! The board as the human meets it: built from Flock items, drawn by Rune without a window,
 //! pressed, and its calls read off a fake core. Nothing here reaches a real host.
 
+mod support;
+
 use collie_desktop_board::board::offer_form::OfferEntry;
 use collie_desktop_board::board::{Dialog, model};
-use collie_desktop_board::calls::CallError;
 use collie_desktop_board::calls::testing::Harness;
+use collie_desktop_board::calls::{CallError, Post};
 use collie_desktop_board::shell::Page;
+use collie_desktop_board::shell::panes::{self, Side, Window};
 use collie_desktop_board::status::{self, Status};
 use collie_desktop_board::{App, view};
 use collie_desktop_protocol::generated::{ActPayload, GlyphState, Task, TerminalPayload};
-use collie_desktop_terminal::view::Tab;
+use collie_desktop_terminal::view::{Link, Tab};
 use rune::{Env, Key, KeyEvent, Mods, Runtime, TextEdit, row};
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
+use support::pane::{Panes, Queued, pane_core_logged, typed_settled, until as drawn_until};
 
 /// 2026-11-11T12:00:00Z.
 const NOW: f64 = 1_794_398_400_000.0;
@@ -3795,5 +3799,188 @@ fn a_stopped_step_and_one_never_run_have_shapes_of_their_own_in_the_card_strip()
         differ * 20 > stopped.len(),
         "stopped and not-run differ in {differ} of {} pixels in greyscale",
         stopped.len()
+    );
+}
+
+/// What the app asked of each pop-out window.
+type Windows = Arc<Mutex<Vec<(usize, Window)>>>;
+
+/// A board on `vm-mk` whose Refunds Task has a builder and `chat` where given, beside Docs,
+/// over a core that keeps what each pane is asked and sent; `popped` pops the builder out.
+fn send_board(
+    harness: &Harness<App>,
+    chat: Option<Value>,
+    popped: bool,
+) -> (Runtime<App>, Queued, Panes, Windows) {
+    let mut refunds = task(
+        "t1",
+        "Handle duplicate refunds",
+        "active",
+        json!({"agents": [{"name": "build", "status": "working", "now": null, "run": "r-t1"}]}),
+    );
+    if let Some(chat) = chat {
+        refunds["chat"] = chat;
+    }
+    let docs = task("t2", "Write the docs", "active", json!({}));
+    let (client, _, _, log) = pane_core_logged();
+    let queued: Queued = Arc::default();
+    let into = queued.clone();
+    let post: Post<App> = Arc::new(move |change| into.lock().unwrap().push(change));
+    let mut app = app(harness, vec![snapshot(&vm(), vec![refunds, docs])]);
+    app.go_to = Some(panes::opener(client, post));
+    let windows: Windows = Arc::default();
+    let asked = windows.clone();
+    app.pop_window = Some(Box::new(move |n, window, _: &str| {
+        asked.lock().unwrap().push((n, window))
+    }));
+    let mut runtime = runtime(app);
+    runtime.on_key = Some(collie_desktop_board::shell::on_key);
+    if popped {
+        runtime
+            .state
+            .go_to_pane("inst-vm".into(), "r-t1".into(), "vm-mk".into());
+        drawn_until(&mut runtime, &queued, |app| {
+            app.pane(Side::Shown)
+                .is_some_and(|held| held.link() == Link::Live)
+        });
+        runtime.update(|app, _| app.pop_out(Side::Shown));
+        runtime.update(|app, _| app.back());
+        redraw(&mut runtime);
+        windows.lock().unwrap().clear();
+    }
+    (runtime, queued, log, windows)
+}
+
+/// The "Send to…" list's entries, as the accessibility tree reads them.
+fn send_targets(runtime: &Runtime<App>) -> Vec<String> {
+    let list = node(runtime, "send-to-list").expect("the Send to… list");
+    assert_eq!(list["role"], "list");
+    within(&list)
+        .into_iter()
+        .filter(|n| n["role"] == "button")
+        .filter_map(|n| n["name"].as_str().map(String::from))
+        .collect()
+}
+
+const PASTED: &str = "\x1b[200~vm-mk:t2 \x1b[201~";
+
+#[test]
+fn send_to_on_a_cards_menu_types_its_reference_into_a_drawn_pane_once_and_focuses_it() {
+    let harness = Harness::new();
+    let (mut runtime, _, log, windows) = send_board(&harness, None, true);
+    let popped = runtime.state.pane(Side::Popped(0)).expect("popped").id;
+    press(&mut runtime, "card-t2-menu");
+    choose(&mut runtime, "Send to…");
+    assert_eq!(send_targets(&runtime), ["build on vm-mk, Working"]);
+    press_named(&mut runtime, "button", "build on vm-mk, Working");
+    let typed = typed_settled(&mut runtime, &log);
+    assert_eq!(typed, [(popped.to_string(), PASTED.to_string())]);
+    assert!(!typed[0].1.contains('\r'), "no Enter");
+    assert_eq!(
+        *windows.lock().unwrap(),
+        [(0, Window::Focus)],
+        "its window is brought forward"
+    );
+    assert!(node(&runtime, "send-to-list").is_none(), "the list closes");
+}
+
+#[test]
+fn send_to_a_live_task_chat_not_drawn_opens_it_through_task_chat_and_types_once_it_opens() {
+    let harness = Harness::new();
+    let chat = json!({"terminal": "t1-chat", "harness": "claude", "model": "opus",
+        "status": "blocked"});
+    let (mut runtime, queued, log, _) = send_board(&harness, Some(chat), false);
+    press(&mut runtime, "card-t2-menu");
+    choose(&mut runtime, "Send to…");
+    press_named(
+        &mut runtime,
+        "button",
+        "Task chat of Handle duplicate refunds on vm-mk, Waiting on you",
+    );
+    assert_eq!(
+        harness.fake.asked_of("taskChat"),
+        [json!({"installation": "inst-vm", "task": "t1"})]
+    );
+    assert!(
+        log.lock().unwrap().typed.is_empty(),
+        "nothing typed before it opens"
+    );
+    harness.fake.answer(
+        "taskChat",
+        Ok(
+            json!({"_tag": "Opened", "chat": {"terminal": "t1-chat", "harness": "claude",
+            "model": "opus", "attach": "hc attach t1-chat"}}),
+        ),
+    );
+    settle(&harness, &mut runtime);
+    drawn_until(&mut runtime, &queued, |app| {
+        app.pane(Side::Shown)
+            .is_some_and(|held| held.link() == Link::Live)
+    });
+    assert_eq!(runtime.state.record_tab(), "terminal");
+    let shown = runtime
+        .state
+        .pane(Side::Shown)
+        .expect("the Task chat drawn");
+    assert_eq!(shown.agent.as_deref(), Some("t1-chat"));
+    let pane = shown.id.to_string();
+    assert_eq!(
+        typed_settled(&mut runtime, &log),
+        [(pane, PASTED.to_string())]
+    );
+}
+
+#[test]
+fn send_to_lists_drawn_panes_then_live_task_chats_with_status_and_is_reached_by_keyboard() {
+    let harness = Harness::new();
+    let chat = json!({"terminal": "t1-chat", "harness": "claude", "model": "opus",
+        "status": "blocked"});
+    let (mut runtime, _, log, _) = send_board(&harness, Some(chat), true);
+    let popped = runtime.state.pane(Side::Popped(0)).expect("popped").id;
+    let key = |runtime: &mut Runtime<App>, key: Key| {
+        runtime.key(KeyEvent {
+            key,
+            mods: Mods::default(),
+        });
+        runtime.frame(1.0);
+    };
+    let mut tabs = 0;
+    while focused(&runtime).as_deref() != Some("card-t2-menu") {
+        tabs += 1;
+        assert!(tabs < 60, "Tab never reaches the card's menu");
+        key(&mut runtime, Key::Tab);
+    }
+    key(&mut runtime, Key::Text(" ".into()));
+    let mut downs = 0;
+    while !node(&runtime, "send-to-list").is_some() {
+        let on = within(&runtime.accessibility_json())
+            .into_iter()
+            .find(|n| n["role"] == "menu-item" && has_state(n, "focused"))
+            .and_then(|n| n["name"].as_str().map(String::from));
+        if on.as_deref() == Some("Send to…") {
+            key(&mut runtime, Key::Enter);
+            continue;
+        }
+        downs += 1;
+        assert!(downs < 30, "the arrows never reach Send to…");
+        key(&mut runtime, Key::Down);
+    }
+    assert_eq!(
+        send_targets(&runtime),
+        [
+            "build on vm-mk, Working",
+            "Task chat of Handle duplicate refunds on vm-mk, Waiting on you",
+        ]
+    );
+    let mut tabs = 0;
+    while !focused(&runtime).is_some_and(|f| f.starts_with("send-to-pane")) {
+        tabs += 1;
+        assert!(tabs < 10, "Tab never reaches the drawn pane's entry");
+        key(&mut runtime, Key::Tab);
+    }
+    key(&mut runtime, Key::Text(" ".into()));
+    assert_eq!(
+        typed_settled(&mut runtime, &log),
+        [(popped.to_string(), PASTED.to_string())]
     );
 }

@@ -113,6 +113,20 @@ pub fn plainly(reason: &str, machine: &str) -> String {
 }
 
 impl App {
+    /// The board's status of `name`, a Task chat's terminal or a Run's agent on `installation`.
+    pub(crate) fn served_state(&self, installation: &str, name: &str) -> Option<String> {
+        self.machines
+            .iter()
+            .filter(|m| m.machine.installation == installation)
+            .flat_map(|m| &m.cards)
+            .find_map(|task| {
+                let chat = task.chat.as_ref().filter(|chat| chat.terminal == name);
+                let agent = task.agents.iter().find(|agent| agent.name == name);
+                chat.map(|chat| chat.status.clone())
+                    .or_else(|| agent.map(|agent| agent.status.clone()))
+            })
+    }
+
     pub fn pane(&self, side: Side) -> Option<&Held> {
         match side {
             Side::Shown => self.terminal.as_ref(),
@@ -146,21 +160,34 @@ impl App {
 
     /// What the `opened`th terminal's stream said; a terminal since replaced hears nothing.
     pub fn pane_heard(&mut self, opened: u64, heard: Heard) {
+        let mut sending = self.sending.take();
+        let installation = self.record.open.as_ref().map(|r| r.installation.clone());
         let Some(held) = self.held_mut(opened) else {
+            self.sending = sending;
             return;
         };
         match heard {
             Heard::Event(event) => {
+                let drawn = matches!(event, TerminalEvent::Frame(_));
                 if let TerminalEvent::Opened(open) = &event
                     && let Some(agent) = &open.at.agent
                 {
                     held.agent = Some(agent.clone());
                 }
                 held.tab.shown(event);
+                let due = sending.as_ref().is_some_and(|s| {
+                    drawn
+                        && held.agent.as_deref() == Some(s.terminal.as_str())
+                        && installation.as_deref() == Some(s.installation.as_str())
+                });
+                if due && let Some(s) = sending.take() {
+                    held.paste(&s.text);
+                }
             }
             Heard::Failed(why) => held.tab.failed_with(why),
             Heard::Closed => held.tab.closed(),
         }
+        self.sending = sending;
     }
 }
 

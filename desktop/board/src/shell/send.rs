@@ -1,0 +1,180 @@
+//! "Send to…": a Task's reference, `<machine>:<task id>`, typed into a drawn pane or a live
+//! Task chat as one paste with a trailing space and no Enter.
+
+use crate::App;
+use crate::board::model::card_key;
+use crate::shell::panes::Side;
+use rune::{El, col};
+use rune_kit::{Button, ButtonVariant, Dialog as Modal, Kit};
+
+/// Where a reference can be sent.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum To {
+    Pane(Side),
+    /// The live Task chat of the Task `task`, which is opened first.
+    Chat {
+        installation: String,
+        task: String,
+    },
+}
+
+/// A reference waiting for the Task chat it was sent to to open.
+pub struct Sending {
+    pub installation: String,
+    pub terminal: String,
+    pub text: String,
+}
+
+impl App {
+    /// Offers the card `key`'s reference to the terminals there are.
+    pub fn send_card_to(&mut self, key: &str) {
+        self.board.menu = None;
+        if let Some(card) = self.placed_by(key) {
+            self.send_to = Some(format!("{}:{}", card.machine, card.task.id));
+        }
+    }
+
+    /// Offers the open record's Task reference to the terminals there are.
+    pub fn send_record_to(&mut self) {
+        let reference = self
+            .record
+            .open
+            .as_ref()
+            .and_then(|record| Some(format!("{}:{}", record.machine, record.task.as_deref()?)));
+        if reference.is_some() {
+            self.send_to = reference;
+        }
+    }
+
+    /// Each place the reference can go, as the list names it: the drawn panes, then each live
+    /// Task chat not drawn.
+    pub fn send_targets(&self) -> Vec<(To, String)> {
+        let record = self.record.open.as_ref();
+        let tabs = self.terminal_tabs();
+        let record_sides = [Side::Shown, Side::Beside, Side::Step]
+            .into_iter()
+            .filter_map(|side| {
+                let record = record?;
+                let name = self.pane(side)?.agent.clone()?;
+                let label = tabs
+                    .iter()
+                    .find(|tab| tab.name == name)
+                    .map_or_else(|| "Agent".to_string(), |tab| tab.label.clone());
+                Some((
+                    side,
+                    record.installation.as_str(),
+                    name,
+                    label,
+                    record.machine.as_str(),
+                ))
+            });
+        let popped = (0..self.pop_outs.len()).filter_map(|n| {
+            let out = self.pop_outs[n].as_ref()?;
+            let name = self.pane(Side::Popped(n))?.agent.clone()?;
+            Some((
+                Side::Popped(n),
+                out.installation.as_str(),
+                name,
+                out.label.clone(),
+                out.machine.as_str(),
+            ))
+        });
+        let mut drawn: Vec<(String, String)> = Vec::new();
+        let mut targets = Vec::new();
+        for (side, installation, name, label, machine) in record_sides.chain(popped) {
+            let state = self.served_state(installation, &name).unwrap_or_default();
+            let status = crate::record::view::agent_status(&state).1;
+            targets.push((To::Pane(side), format!("{label} on {machine}, {status}")));
+            drawn.push((installation.to_string(), name));
+        }
+        for shown in &self.machines {
+            let installation = &shown.machine.installation;
+            for task in &shown.cards {
+                let Some(chat) = &task.chat else { continue };
+                if drawn.contains(&(installation.clone(), chat.terminal.clone())) {
+                    continue;
+                }
+                let status = crate::record::view::agent_status(&chat.status).1;
+                targets.push((
+                    To::Chat {
+                        installation: installation.clone(),
+                        task: task.id.clone(),
+                    },
+                    format!(
+                        "Task chat of {} on {}, {status}",
+                        task.name, shown.machine.name
+                    ),
+                ));
+            }
+        }
+        targets
+    }
+
+    /// Types the reference into the chosen terminal and shows it.
+    pub fn send_reference(&mut self, to: To) {
+        let Some(text) = self.send_to.take().map(|reference| format!("{reference} ")) else {
+            return;
+        };
+        match to {
+            To::Pane(side) => {
+                if let Some(held) = self.pane_mut(side) {
+                    held.paste(&text);
+                }
+                match side {
+                    Side::Shown | Side::Beside => self.focus_side(side),
+                    Side::Popped(n) => self.show_pop_out(n),
+                    Side::Step => {}
+                }
+            }
+            To::Chat { installation, task } => {
+                let terminal = self
+                    .machines
+                    .iter()
+                    .filter(|m| m.machine.installation == installation)
+                    .flat_map(|m| &m.cards)
+                    .find(|card| card.id == task)
+                    .and_then(|card| card.chat.as_ref())
+                    .map(|chat| chat.terminal.clone());
+                let Some(terminal) = terminal else { return };
+                self.sending = Some(Sending {
+                    installation: installation.clone(),
+                    terminal,
+                    text,
+                });
+                self.open_card(&card_key(&installation, &task));
+                self.chat_about_task();
+            }
+        }
+    }
+}
+
+pub fn dialog(app: &App, k: &Kit, layer: &mut Vec<El>) {
+    if app.send_to.is_none() {
+        return;
+    }
+    let list = col()
+        .key("send-to-list")
+        .role("list")
+        .label("Terminals")
+        .gap(4.0)
+        .padding(16.0)
+        .pt(0.0)
+        .children(app.send_targets().into_iter().map(|(to, label)| {
+            let key = match &to {
+                To::Pane(side) => format!("send-to-pane-{side:?}"),
+                To::Chat { installation, task } => format!("send-to-chat-{installation}-{task}"),
+            };
+            Button::new(label)
+                .variant(ButtonVariant::Ghost)
+                .expanded(true)
+                .on_press(move |app: &mut App| app.send_reference(to.clone()))
+                .build(k)
+                .key(key)
+        }));
+    Modal::new("send-to", "Send to…".to_string())
+        .open(true)
+        .fit()
+        .child(list)
+        .on_close(|app: &mut App| app.send_to = None)
+        .build(collie_desktop_theme::dialog(k.dark), layer);
+}

@@ -3,6 +3,7 @@
 
 mod files;
 pub mod panes;
+pub mod send;
 mod usage;
 
 pub use files::shell_quoted;
@@ -764,6 +765,7 @@ pub fn view(app: &App, cx: &mut Cx<App>) -> El {
         .reduced_motion(cx.is_reduced_motion())
         .build(k);
     crate::standing::view(app, k, &mut layer);
+    send::dialog(app, k, &mut layer);
     rune_kit::root(split, layer)
         .on_layout_tx(|app: &mut App, [_, _, width, _], _| app.fit_chat(width))
         .on_window_focus(|app: &mut App, focused: bool, _: &mut Tx| {
@@ -796,6 +798,7 @@ pub fn on_key(app: &mut App, key: &rune::KeyEvent, tx: &mut Tx) -> bool {
     let over = app.board.dialog.is_some()
         || app.board.menu.is_some()
         || app.standing.open
+        || app.send_to.is_some()
         || app.pages.machines.job.is_some();
     key.key != rune::Key::Tab && !over && app.type_into_pane(key, tx)
 }

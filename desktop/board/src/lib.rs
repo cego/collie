@@ -49,6 +49,9 @@ pub struct App {
     pub go_to: Option<GoTo>,
     /// The Task chats each host answered `task_chat` with, by installation and Task.
     pub task_chats: std::collections::HashMap<(String, String), TaskChatSuccessOpenedChat>,
+    /// The reference "Send to…" offers, while its list is open.
+    pub send_to: Option<String>,
+    pub sending: Option<shell::send::Sending>,
     pub chat: Chat,
     pub nav: shell::Nav,
     pub pages: pages::Pages,

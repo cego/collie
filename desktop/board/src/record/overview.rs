@@ -523,7 +523,10 @@ impl App {
                     app.draw_task_chat(installation, id, name)
                 }
                 Ok(TaskChatSuccess::NotOffered(_)) => {}
-                Err(why) => app.warn(format!("The Task chat did not open: {why}")),
+                Err(why) => {
+                    app.sending = None;
+                    app.warn(format!("The Task chat did not open: {why}"))
+                }
             },
         );
     }
@@ -814,6 +817,17 @@ pub(super) fn overview_tab(app: &App, record: &Record, k: &Kit) -> El {
             .build(k)
             .key("overview-chat"),
     );
+    if record.task.is_some() {
+        sections.push(
+            Button::new("Send to…")
+                .variant(ButtonVariant::Outline)
+                .control_size(ControlSize::Small)
+                .help("Type this Task's reference into a terminal")
+                .on_press(App::send_record_to)
+                .build(k)
+                .key("overview-send-to"),
+        );
+    }
     if task.is_some_and(|task| task.project_id.clone().flatten().is_some()) {
         sections.push(
             Button::new("Project guidance")
