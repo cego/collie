@@ -369,14 +369,13 @@ const withSent = Effect.fn("Views.withSent")(function* (
   plan: PlanPanel | null,
   pages: number,
 ) {
-  const owner = (yield* planOwnerOf(run)) ?? run.id;
-  const planned =
-    owner === run.id
-      ? run
-      : (Arr.findFirst(runs, (one) => one.id === owner).pipe(Option.getOrUndefined) ??
-        (yield* findRun(env, owner)) ??
-        run);
-  const sent = yield* planSentOf(planned, pages);
+  const owner = yield* planOwnerOf(run, (id) =>
+    Option.match(
+      Arr.findFirst(runs, (one) => one.id === id),
+      { onSome: Effect.succeed, onNone: () => findRun(env, id) },
+    ),
+  );
+  const sent = yield* planSentOf(owner, pages);
   if (sent === undefined) {
     return plan;
   }

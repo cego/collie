@@ -1609,10 +1609,15 @@ const handlers = (
                           if (view === null) {
                             return yield* steered;
                           }
-                          const owner = (yield* planOwnerOf(factsOfView(dir, view))) ?? view.runId;
-                          const planned = owner === view.runId ? view : yield* registry.view(owner);
+                          const owner = yield* planOwnerOf(factsOfView(dir, view), (id) =>
+                            registry
+                              .view(id)
+                              .pipe(
+                                Effect.map((one) => (one === null ? null : factsOfView(dir, one))),
+                              ),
+                          );
                           return yield* planSent(
-                            factsOfView(dir, planned ?? view),
+                            owner,
                             {
                               name: whoActed(actorOf(actor, request)),
                               origin: actor.origin,

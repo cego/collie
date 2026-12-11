@@ -50,6 +50,25 @@ const planned = (world: World, name: string) =>
     return { runId, plan };
   }).pipe(Effect.orDie);
 
+const builds = (world: World, work: string) =>
+  Effect.gen(function* () {
+    const gates = `${world.home}/gates-builder`;
+    yield* (yield* FileSystem.FileSystem).makeDirectory(gates, { recursive: true });
+    const { envelope } = yield* collie(world, [
+      "run",
+      "start",
+      "builds-from-plan",
+      "--input",
+      `gates=${gates}`,
+      "--input",
+      `work=${work}`,
+    ]);
+    const { runId } = yield* Schema.decodeUnknownEffect(Schema.Struct({ runId: Schema.String }))(
+      envelope.data,
+    );
+    return runId;
+  }).pipe(Effect.orDie);
+
 const sent = (door: Door, runId: string, request: string, plan?: true) => {
   const text = "1. issues/01-a.md\n> The first criterion.\n\nSay what proves it.";
   const asked = { kind: "deliver", run: runId, step: "wrap", text } as const;
@@ -458,20 +477,7 @@ test("a Run built from another Run's plan records its marked send on that Run an
     (world) =>
       Effect.gen(function* () {
         const owner = yield* planned(world, "owner");
-        const gates = `${world.home}/gates-builder`;
-        yield* (yield* FileSystem.FileSystem).makeDirectory(gates, { recursive: true });
-        const { envelope } = yield* collie(world, [
-          "run",
-          "start",
-          "builds-from-plan",
-          "--input",
-          `gates=${gates}`,
-          "--input",
-          `work=${owner.plan}`,
-        ]);
-        const { runId } = yield* Schema.decodeUnknownEffect(
-          Schema.Struct({ runId: Schema.String }),
-        )(envelope.data);
+        const runId = yield* builds(world, owner.plan);
         const door = yield* desktop(world);
         yield* sent(door, runId, "send-from-builder", true);
         yield* revised(world, owner.plan);
@@ -481,6 +487,34 @@ test("a Run built from another Run's plan records its marked send on that Run an
         ]);
         expect(own?.sent?.added).toEqual(["issues/03-c.md"]);
         expect(built?.sent).toEqual(own?.sent);
+        yield* (yield* FileSystem.FileSystem).remove(owner.plan, { recursive: true });
+        yield* tellHost(world.state, [owner.plan]);
+        const [gone, builtGone] = yield* Effect.all([
+          planPanel(door, owner.runId),
+          planPanel(door, runId),
+        ]);
+        expect(gone?.sent?.removed).toContain("issues/01-a.md");
+        expect(builtGone?.sent).toEqual(gone?.sent);
+        yield* stopHost(world.state);
+      }).pipe(Effect.orDie),
+    ["stepped.workflow.ts", "builds-from-plan.workflow.ts"],
+  ));
+
+test("a plan outside this host's Runs is no Run's plan, whatever Run its path names", () =>
+  proves(
+    "collie-plan-sent-",
+    (world) =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const owner = yield* planned(world, "owner");
+        const borrowed = `${world.home}/borrowed/runs/${owner.runId}/plan`;
+        yield* fs.makeDirectory(`${borrowed}/issues`, { recursive: true });
+        yield* fs.writeFileString(`${borrowed}/SPEC.md`, SPEC);
+        yield* fs.writeFileString(`${borrowed}/issues/01-a.md`, TICKET_A);
+        const runId = yield* builds(world, borrowed);
+        const door = yield* desktop(world);
+        yield* sent(door, runId, "send-borrowed", true);
+        expect((yield* planPanel(door, owner.runId))?.sent).toBeUndefined();
         yield* stopHost(world.state);
       }).pipe(Effect.orDie),
     ["stepped.workflow.ts", "builds-from-plan.workflow.ts"],

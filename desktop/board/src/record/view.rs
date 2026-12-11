@@ -2766,6 +2766,10 @@ impl App {
 
     pub fn show_plan_file(&mut self, file: String) {
         if let Some(record) = &mut self.record.open {
+            // A file with no stamp cannot tell a copy read earlier is stale.
+            if !super::plan_stamps(record.detail()).contains_key(&file) {
+                record.items.remove(&format!("plan:{file}"));
+            }
             record.plan_file = Some(file);
             record.anchor = None;
         }
@@ -3157,7 +3161,18 @@ fn plan_tab(app: &App, record: &Record, k: &Kit) -> El {
                 .map(|path| entry(path.clone(), path, None)),
         )
         .children(removed);
+    let image = match record.items.get(&format!("plan:{file}")) {
+        Some(Item::Image(image)) => Some(image),
+        _ => None,
+    };
     let shown = match plan_text(record, &file) {
+        None if let Some(image) = image => rune::el()
+            .key("plan-image")
+            .role("img")
+            .label(file.clone())
+            .pixels_fit(image.pixels(), SurfaceFit::Fit)
+            .w_full()
+            .h(420.0),
         None => quiet("Reading…", k),
         Some(Err(why)) => quiet(format!("{file} could not be read: {why}"), k),
         Some(Ok(source)) if record.raw => text(source)

@@ -2512,3 +2512,136 @@ fn raw_stays_chosen_on_another_run_of_the_task_and_back_again() {
     assert!(keys(&runtime).iter().any(|k| k == "plan-text"));
     assert!(!keys(&runtime).iter().any(|k| k == "plan-raw"));
 }
+
+fn ticket_revised(stamp: &str, added: &str) -> Value {
+    detail(json!({
+        "plan": {
+            "spec": {"_tag": "Text", "text": PLAN_SPEC, "truncated": false},
+            "tickets": [{"file": "01-ask.md", "title": "Ask first", "done": false, "stamp": stamp}],
+            "sent": {"at": "2026-11-10T09:21:00Z", "by": {"name": "mk", "origin": "human"},
+                "added": [], "removed": [],
+                "revised": [{"file": "issues/01-ask.md", "sections": [
+                    {"heading": "(intro)", "added": [added], "removed": ["# Ask"]}
+                ]}]}
+        },
+        "agents": [{"operation": "plan", "agent": "planner-1", "harness": "claude"}]
+    }))
+}
+
+#[test]
+fn a_ticket_whose_changes_move_under_the_same_stamp_is_read_again() {
+    let harness = Harness::<App>::new();
+    let mut runtime = plan_open(&harness, Value::Null);
+    harness
+        .fake
+        .push("runDetail", Ok(ticket_revised("12:1", "# Ask first")));
+    settle(&mut runtime, &harness, 150.0);
+    tap(&mut runtime, "plan-shown/segment1", 200.0);
+    tap(&mut runtime, "plan-file-issues-01-ask-md", 300.0);
+    harness.fake.answer(
+        "runFile",
+        Ok(json!({"ref": "plan:issues/01-ask.md", "encoding": "utf8", "content": "# Ask first\n", "size": 12})),
+    );
+    settle(&mut runtime, &harness, 400.0);
+
+    harness
+        .fake
+        .push("runDetail", Ok(ticket_revised("12:1", "# Ask again")));
+    settle(&mut runtime, &harness, 500.0);
+    let asked = harness.fake.asked_of("runFile");
+    assert_eq!(asked.len(), 2, "{asked:?}");
+    harness.fake.answer(
+        "runFile",
+        Ok(json!({"ref": "plan:issues/01-ask.md", "encoding": "utf8", "content": "# Ask again\n", "size": 12})),
+    );
+    settle(&mut runtime, &harness, 600.0);
+    assert_eq!(said(&runtime, "plan-raw"), "# Ask again\n");
+}
+
+#[test]
+fn a_file_with_no_stamp_is_read_again_each_time_it_is_chosen() {
+    let harness = Harness::<App>::new();
+    let mut runtime = plan_open(
+        &harness,
+        json!({"at": "2026-11-10T09:21:00Z", "by": {"name": "mk", "origin": "human"},
+            "added": ["NOTES.md"], "revised": [], "removed": []}),
+    );
+    tap(&mut runtime, "plan-shown/segment1", 200.0);
+    tap(&mut runtime, "plan-file-notes-md", 300.0);
+    harness.fake.answer(
+        "runFile",
+        Ok(json!({"ref": "plan:NOTES.md", "encoding": "utf8", "content": "one", "size": 3})),
+    );
+    settle(&mut runtime, &harness, 400.0);
+    assert_eq!(said(&runtime, "plan-raw"), "one");
+
+    tap(&mut runtime, "plan-file-spec-md", 500.0);
+    tap(&mut runtime, "plan-file-notes-md", 600.0);
+    harness.fake.answer(
+        "runFile",
+        Ok(json!({"ref": "plan:NOTES.md", "encoding": "utf8", "content": "two", "size": 3})),
+    );
+    settle(&mut runtime, &harness, 700.0);
+    assert_eq!(said(&runtime, "plan-raw"), "two");
+}
+
+#[test]
+fn an_image_among_the_changed_files_is_shown() {
+    use base64::Engine;
+    const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR4nGNgAAIAAAUAAXpeqz8AAAAASUVORK5CYII=";
+    let harness = Harness::<App>::new();
+    let mut runtime = plan_open(
+        &harness,
+        json!({"at": "2026-11-10T09:21:00Z", "by": {"name": "mk", "origin": "human"},
+            "added": ["diagram.png"], "revised": [], "removed": []}),
+    );
+    tap(&mut runtime, "plan-file-diagram-png", 300.0);
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(PNG)
+        .unwrap();
+    harness.fake.answer(
+        "runFile",
+        Ok(json!({"ref": "plan:diagram.png", "encoding": "base64", "content": PNG, "size": bytes.len()})),
+    );
+    settle(&mut runtime, &harness, 400.0);
+    assert!(
+        keys(&runtime).iter().any(|k| k == "plan-image"),
+        "{:?}",
+        keys(&runtime)
+    );
+}
+
+#[test]
+fn back_from_another_tasks_record_keeps_the_raw_choice_of_the_record_left() {
+    let harness = Harness::<App>::new();
+    let mut runtime = opened(&harness);
+    let planned = || {
+        detail(json!({"plan": {
+            "spec": {"_tag": "Text", "text": PLAN_SPEC, "truncated": false},
+            "tickets": []
+        }}))
+    };
+    runtime.update(|app, _| app.open_card("inst-build:b1"));
+    runtime.frame_at(100.0);
+    harness.fake.push("runDetail", Ok(planned()));
+    settle(&mut runtime, &harness, 200.0);
+    runtime.update(|app, _| app.show_tab("plan"));
+    settle(&mut runtime, &harness, 300.0);
+    tap(&mut runtime, "plan-shown/segment1", 400.0);
+    let task = runtime.state.record.open.as_ref().unwrap().task.clone();
+
+    runtime.update(|app, _| app.follow_hand_over("r-elsewhere".into(), None));
+    harness.fake.push("runDetail", Ok(planned()));
+    settle(&mut runtime, &harness, 500.0);
+    let other = runtime.state.record.open.as_ref().unwrap();
+    assert_eq!(other.run, "r-elsewhere");
+    assert_ne!(other.task, task);
+    assert!(!other.raw);
+
+    runtime.update(|app, tx| app.go_back(tx));
+    harness.fake.push("runDetail", Ok(planned()));
+    settle(&mut runtime, &harness, 600.0);
+    runtime.update(|app, _| app.show_tab("plan"));
+    settle(&mut runtime, &harness, 700.0);
+    assert_eq!(said(&runtime, "plan-raw"), PLAN_SPEC);
+}

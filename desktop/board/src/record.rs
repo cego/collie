@@ -619,7 +619,12 @@ impl App {
             }
             return;
         };
-        let raw = self.record.open.as_ref().map_or(left.kept.raw, |r| r.raw);
+        let raw = self
+            .record
+            .open
+            .as_ref()
+            .filter(|r| r.task.as_ref() == Some(&left.task))
+            .map_or(left.kept.raw, |r| r.raw);
         self.open_record_in(
             left.installation,
             left.run,
@@ -2007,12 +2012,13 @@ impl App {
 }
 
 /// Each plan file's stamp as a record gives it, past which a copy of the file read is stale.
-fn plan_stamps(detail: Option<&Detail>) -> HashMap<String, String> {
+pub(crate) fn plan_stamps(detail: Option<&Detail>) -> HashMap<String, String> {
     let Some(plan) = detail.and_then(|d| d.plan.as_ref()) else {
         return HashMap::new();
     };
     let revised = plan.sent.iter().flat_map(|s| &s.revised);
     let tickets = plan.tickets.iter();
+    let mut stamps = HashMap::<String, String>::new();
     revised
         .map(|c| (c.file.clone(), format!("{:?}", c.sections)))
         .chain(std::iter::once((
@@ -2020,7 +2026,8 @@ fn plan_stamps(detail: Option<&Detail>) -> HashMap<String, String> {
             format!("{:?}", plan.spec_stamp),
         )))
         .chain(tickets.map(|t| (format!("issues/{}", t.file), format!("{:?}", t.stamp))))
-        .collect()
+        .for_each(|(file, stamp)| stamps.entry(file).or_default().push_str(&stamp));
+    stamps
 }
 
 /// What the parts read so far come to: the whole item or why not, or its bytes to read on from.
