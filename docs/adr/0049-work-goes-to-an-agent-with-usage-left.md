@@ -149,7 +149,13 @@ happens.
 
 ## Amended 2026-10-09: the Flock chat falls back too
 
-**Status: accepted, to be built.**
+**Status: withdrawn.** `chatFallbacks` was never built, and it will not be. The Flock chat
+became an overseer that answers and delegates rather than works
+([ADR-0011](0011-the-conversation-is-a-native-harness.md), amended 2026-12-09), so a
+Subscription running out costs it little, and its picker still switches it to Pi or
+another model by hand. The work that runs long now falls back on its own: the Runs, and
+the Project Manager ("Amended: the Project Manager falls back too"). What follows is kept
+as it was decided.
 
 The Flock chat runs on the harness and model Desktop's Settings name
 ([ADR-0011](0011-the-conversation-is-a-native-harness.md), "Amended 2026-10-09"). A
@@ -181,6 +187,28 @@ another. It now moves as work does, on the same judgement.
   before opens with a line of Desktop's own: from what, to what and why. Where nothing has
   room, the turn runs on the conversation's own choice, and the line says so (D4). A move
   never refuses or holds a message.
+
+## Amended: the Project Manager falls back too
+
+**Status: accepted, to be built.**
+
+A Project's host-run Manager
+([ADR-draft-a-project-manager-is-a-long-lived-agent-of-its-project](draft-a-project-manager-is-a-long-lived-agent-of-its-project.md))
+draws on a Subscription as a Run's agent does, and moves on the same judgement.
+
+- **Its chain.** The candidates are the Project's override of `manager.agent`, or else
+  `manager.agent`, then `manager.fallbacks` in order. Each entry is checked as a
+  `fallbacks` entry is. The Runs' `fallbacks` is not read for it.
+- **Judged before each wake** with `resolveWithRoom`, by the rules of D4–D7: the first
+  candidate with room is picked, and where none has room the Manager stays on its first
+  choice.
+- **A move is a rotation.** A pick other than the running candidate ends the Manager's
+  session at its turn's end and starts a fresh one on the pick, seeded from the Project
+  handover, recorded with the cause `fallback`. A pick higher in the chain than the
+  running one is `usage-returned`: the Manager moves back as soon as its first choice has
+  room again. A conversation still never changes harness (ADR-0030).
+- **It never refuses or holds a wake** (D4): a Manager whose chain has no room is woken on
+  its first choice.
 
 ## Amended 2026-11-20: D8's hand-over is a record the host builds
 

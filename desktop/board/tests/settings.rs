@@ -879,7 +879,7 @@ fn opening_settings_asks_the_core_for_everything_it_shows_and_draws_it() {
     );
     assert_eq!(
         said(&runtime, "settings-Agents-count").as_deref(),
-        Some("2 set by you · 18 in all")
+        Some("2 set by you · 21 in all")
     );
     tap(&mut runtime, "settings-nav-About", 800.0);
     assert_eq!(

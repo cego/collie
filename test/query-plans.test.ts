@@ -448,6 +448,16 @@ test("hot host queries use indexes without unindexed scans or TEMP B-TREE sorts"
         expect(pushers.statements).toBe(1);
         expect(yield* issued(pushedBy([]))).toMatchObject({ statements: 0 });
 
+        const raisedByManagersPlan = yield* explain(
+          sql,
+          `SELECT line FROM collie_proposals WHERE proposal IN (
+             SELECT proposal FROM collie_proposals WHERE manager IS NOT NULL
+           )`,
+        );
+        assertIndexed("Proposals.ofManagers", raisedByManagersPlan, {
+          requireSubstrings: ["collie_proposals_manager", "collie_proposals_proposal"],
+        });
+
         const usageEventsPlan = yield* explain(
           sql,
           `SELECT data FROM collie_run_usage_events WHERE run = ? ORDER BY id`,

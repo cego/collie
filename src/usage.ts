@@ -525,7 +525,12 @@ export const liveSources = (env: PluginEnv) =>
     return returned;
   });
 
-export const usageLayer = Layer.effect(
-  Usage,
-  currentEnv.pipe(Effect.orDie, Effect.flatMap(liveSources), Effect.flatMap(makeUsage)),
-);
+export const usageLayer = (stateDir: string) =>
+  Layer.effect(
+    Usage,
+    currentEnv.pipe(
+      Effect.orDie,
+      Effect.flatMap((env) => liveSources({ ...env, stateDir })),
+      Effect.flatMap(makeUsage),
+    ),
+  );

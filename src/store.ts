@@ -883,6 +883,19 @@ export const migrations = (imports: {
       WHERE json_valid(data)
     `;
   }),
+  "58_proposal_manager": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const cols = yield* sql<{ readonly name: string }>`PRAGMA table_xinfo(collie_proposals)`;
+    if (!Arr.some(cols, (col) => col.name === "manager")) {
+      yield* sql`
+        ALTER TABLE collie_proposals ADD COLUMN manager TEXT AS (json_extract(line, '$.manager'))
+      `;
+    }
+    yield* sql`
+      CREATE INDEX IF NOT EXISTS collie_proposals_manager ON collie_proposals (manager)
+      WHERE manager IS NOT NULL
+    `;
+  }),
   // WARNING: a rollback keeps these rows for the next upgrade, which runs this again over them.
   "32_task_context": Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;

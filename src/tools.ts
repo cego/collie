@@ -19,7 +19,9 @@ import { hostDatabase, recordsReadLayer } from "./records";
 import { backlogText as linearText, linearBacklog, linearCredentials } from "./linear";
 import { backlogText, projectBacklog } from "./backlog";
 import { hostInstallation, readProject } from "./project";
+import { managerDoor } from "./manager";
 import { commitmentsOf, handoverText } from "./commitments";
+import type { HandoverAsked } from "./commitments";
 import { TaskContext } from "./task-context";
 import { taskChangesText } from "./task-changes";
 import { changeDiffText } from "./change-diff";
@@ -121,6 +123,49 @@ import {
 } from "./toolkit";
 import type { Settle, ToolName } from "./toolkit";
 
+export const projectHandover = (
+  env: PluginEnv,
+  project: string,
+  asked: Omit<HandoverAsked, "now" | "posts" | "elsewhere"> = {},
+) =>
+  Effect.gen(function* () {
+    const now = yield* Clock.currentTimeMillis;
+    // WARNING: no host database yet is no commitment yet; opening one read-only would fail.
+    if (!(yield* (yield* FileSystem.FileSystem).exists(`${env.stateDir}/host.db`))) {
+      return handoverText([], { ...asked, now });
+    }
+    const read = Effect.gen(function* () {
+      const all = yield* commitmentsOf(project);
+      const tasks = new Set(
+        Arr.flatMap(all, (one) => (one.closed === null && one.task !== null ? [one.task] : [])),
+      );
+      const here = {
+        installation: (yield* hostInstallation(env.stateDir)) ?? "",
+        id: project,
+      };
+      // WARNING: a Task filed in another Project is read there, so this scope never shows its records.
+      const elsewhere = new Map(
+        Arr.flatMap(yield* Effect.forEach([...tasks], readTask), (kept) =>
+          kept === null ||
+          kept.project === undefined ||
+          kept.project === null ||
+          sameProject(kept.project, here)
+            ? []
+            : [[kept.id, kept.project.id] as const],
+        ),
+      );
+      const posts = yield* Effect.forEach(
+        Arr.filter([...tasks], (task) => !elsewhere.has(task)),
+        (task) => TaskContext.use((context) => context.posts(task, 50, null)),
+      );
+      return { all, posts: Arr.flatten(posts), elsewhere };
+    });
+    const { all, posts, elsewhere } = yield* read.pipe(
+      Effect.provide(recordsReadLayer(env.stateDir)),
+    );
+    return handoverText(all, { ...asked, now, posts, elsewhere });
+  });
+
 // WARNING: a tool call cannot fail into the conversation: an unreadable record is an answer the model can act on.
 type ToolAnswer = Effect.Effect<
   string,
@@ -145,6 +190,10 @@ const said = <E, R>(effect: Effect.Effect<string, E, R>) =>
 const toolDoor = Effect.fn("Tools.door")(function* (env: PluginEnv) {
   if (env.asker !== undefined) {
     return env.asker;
+  }
+  const manager = yield* managerDoor(env);
+  if (manager !== null) {
+    return manager;
   }
   const run = env.raw.COLLIE_RUN;
   const agent = env.raw.COLLIE_AGENT;
@@ -352,47 +401,7 @@ const handlersFor = Effect.fn("Tools.handlers")(function* (
           ? Effect.succeed(
               refused("collie_handover", "it needs the Project", TAKES.collie_handover),
             )
-          : said(
-              Effect.gen(function* () {
-                const now = yield* Clock.currentTimeMillis;
-                // WARNING: no host database yet is no commitment yet; opening one read-only would fail.
-                if (!(yield* (yield* FileSystem.FileSystem).exists(`${env.stateDir}/host.db`))) {
-                  return handoverText([], { ...asked, now });
-                }
-                const read = Effect.gen(function* () {
-                  const all = yield* commitmentsOf(project);
-                  const tasks = new Set(
-                    Arr.flatMap(all, (one) =>
-                      one.closed === null && one.task !== null ? [one.task] : [],
-                    ),
-                  );
-                  const here = {
-                    installation: (yield* hostInstallation(env.stateDir)) ?? "",
-                    id: project,
-                  };
-                  // WARNING: a Task filed in another Project is read there, so this scope never shows its records.
-                  const elsewhere = new Map(
-                    Arr.flatMap(yield* Effect.forEach([...tasks], readTask), (kept) =>
-                      kept === null ||
-                      kept.project === undefined ||
-                      kept.project === null ||
-                      sameProject(kept.project, here)
-                        ? []
-                        : [[kept.id, kept.project.id] as const],
-                    ),
-                  );
-                  const posts = yield* Effect.forEach(
-                    Arr.filter([...tasks], (task) => !elsewhere.has(task)),
-                    (task) => TaskContext.use((context) => context.posts(task, 50, null)),
-                  );
-                  return { all, posts: Arr.flatten(posts), elsewhere };
-                });
-                const { all, posts, elsewhere } = yield* read.pipe(
-                  Effect.provide(recordsReadLayer(env.stateDir)),
-                );
-                return handoverText(all, { ...asked, now, posts, elsewhere });
-              }),
-            ),
+          : said(projectHandover(env, project, asked)),
       ),
     collie_linear: ({ project, after }) =>
       answer(
@@ -649,6 +658,10 @@ const carryOut = Effect.fn("Tools.carryOut")(function* (env: PluginEnv, input: J
     "task_archive",
     "task_restore",
     "task_chat",
+    "manager_open",
+    "manager_set",
+    "manager_tell",
+    "manager_reply",
     "task_edit_spec",
     "task_adopt_plan",
     "criterion_tick",

@@ -4,7 +4,7 @@ import * as Arr from "effect/Array";
 import * as Str from "effect/String";
 import { pipe as pipe_ } from "effect/Function";
 import { withNotice } from "./redact";
-import { Clock, Effect, Option, Result, Schema, Semaphore } from "effect";
+import { Clock, Effect, Option, Result, Schema, Semaphore, Struct } from "effect";
 import { CardRows } from "./card-rows";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import {
@@ -97,7 +97,17 @@ import {
   dismissSuggestion,
   listProjects,
 } from "./project";
-import type { ProjectRecord, ProjectRef } from "./project";
+import type { ManagerOverride, ProjectRecord, ProjectRef, WakePolicy } from "./project";
+import { endManager, openManager } from "./manager";
+import {
+  checkInName,
+  checkInStart,
+  managerReply,
+  rotateManager,
+  wakeManager,
+} from "./manager-wake";
+import { fallbackProblem } from "./settings";
+import { stringifyJson } from "./json";
 import { machineName, peersOf } from "./peers";
 import { connectPeer } from "./host";
 import { clearOverride, collieOwnRefusal, err, workspaceNamed } from "./operations";
@@ -143,9 +153,15 @@ import {
   stepStarted,
   voiceOf,
 } from "./proposals";
-import type { Actor, ProposalRecord } from "./proposals";
+import type { Actor, Asker, ProposalRecord } from "./proposals";
 import type { Action } from "./actions";
-import { ProposalRefused, RequestConflict, stillOwes, TaskChatOpened } from "./board-model";
+import {
+  ManagerOpened,
+  ProposalRefused,
+  RequestConflict,
+  stillOwes,
+  TaskChatOpened,
+} from "./board-model";
 import { DESCRIPTION_LIMIT } from "./project-model";
 import type { ProjectDescription } from "./project-model";
 import { Store } from "./store";
@@ -855,9 +871,9 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
   const projectChange = (
     kind: "project_star" | "project_unstar" | "project_archive" | "project_restore",
   ) =>
-    registerExecutor(kind, (action, by) =>
+    registerExecutor(kind, (action, by, env) =>
       Effect.gen(function* () {
-        const refused = kind === "project_archive" ? yield* archiveRefusal(by) : null;
+        const refused = kind === "project_archive" ? yield* projectArchiveRefusal(by) : null;
         if (refused !== null) {
           return failed(refused);
         }
@@ -890,6 +906,20 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
         );
         if (done === null) {
           return failed(`no Project ${action.project} here`);
+        }
+        if (kind === "project_archive" && (done.wake?.checkIn ?? "off") !== "off") {
+          yield* scheduleChange(
+            env,
+            { ...by, requestId: `${by.requestId}:check-in-off` },
+            { change: "remove", name: checkInName(done.id) },
+          );
+        }
+        if (kind === "project_archive") {
+          yield* endManager(env, done.id).pipe(
+            Effect.catchCause((cause) =>
+              Effect.logWarning(`${done.name}'s Manager was not ended`, cause),
+            ),
+          );
         }
         const said = {
           project_star: "starred",
@@ -1871,6 +1901,181 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
         task: action.task,
         chat: opened,
       };
+    }).pipe(Effect.catch((cause) => Effect.succeed(failed(reason(cause))))),
+  );
+  registerExecutor("manager_open", (action, by, env) =>
+    Effect.gen(function* () {
+      const project = yield* readProject(action.project);
+      if (project === null) {
+        return failed(`no Project ${action.project} here`);
+      }
+      if (isArchived(project)) {
+        return failed(`${project.name} is archived, so it has no Manager; restore it first`);
+      }
+      const opened = yield* once(
+        env.stateDir,
+        {
+          operation: "manager_open",
+          request: by.requestId,
+          ...by,
+          asked: { project: action.project },
+          result: ManagerOpened,
+        },
+        openManager(env, project),
+      );
+      return {
+        state: "applied" as const,
+        note: `${opened.terminal}; attach with ${opened.attach}`,
+        project: action.project,
+        manager: opened,
+      };
+    }).pipe(Effect.catch((cause) => Effect.succeed(failed(reason(cause))))),
+  );
+  registerExecutor("manager_set", (action, by, env) =>
+    Effect.gen(function* () {
+      const problems = Arr.filter(
+        [
+          ...(action.agent === undefined ? [] : [fallbackProblem(action.agent)]),
+          ...Arr.map(action.fallbacks ?? [], fallbackProblem),
+        ],
+        (one) => one !== null,
+      );
+      if (problems.length > 0) {
+        return failed(`${Arr.join(problems, "; ")}; the Manager's agent was not changed`);
+      }
+      const changed = yield* withProjectLock(
+        action.project,
+        Effect.gen(function* () {
+          const project = yield* readProject(action.project);
+          if (project === null) {
+            return null;
+          }
+          const { manager: was, wake: woke, ...rest } = project;
+          const policy = wakePolicyOf(woke ?? {}, action);
+          const kept: ProjectRecord =
+            Struct.keys(policy).length === 0 ? rest : { ...rest, wake: policy };
+          let asked: ManagerOverride = action.default === true ? {} : (was ?? {});
+          if (action.agent !== undefined) {
+            asked = { ...asked, agent: action.agent };
+          }
+          if (action.effort !== undefined) {
+            asked = { ...asked, effort: action.effort };
+          }
+          if (action.fallbacks !== undefined) {
+            asked = { ...asked, fallbacks: action.fallbacks };
+          }
+          const written = yield* writeProject(
+            Struct.keys(asked).length === 0 ? kept : { ...kept, manager: asked },
+          );
+          return { written, was: woke ?? {}, override: was };
+        }),
+      );
+      if (changed === null) {
+        return failed(`no Project ${action.project} here`);
+      }
+      const done = changed.written;
+      const checkIn = done.wake?.checkIn ?? "off";
+      if ((changed.was.checkIn ?? "off") !== checkIn) {
+        const moved = yield* checkInMoved(env, by, done.id, changed.was.checkIn, checkIn);
+        if (moved !== null) {
+          return failed(moved);
+        }
+      }
+      if (changed.was.paused === true && done.wake?.paused !== true) {
+        yield* wakeManager(env, done.id, "resume");
+      }
+      if (stringifyJson(changed.override ?? {}) !== stringifyJson(done.manager ?? {})) {
+        yield* rotateManager(env, done.id, "setting");
+      }
+      return {
+        state: "applied" as const,
+        note:
+          (done.manager === undefined
+            ? `${done.name}'s Manager runs on the manager settings`
+            : `${done.name}'s Manager is overridden: ${stringifyJson(done.manager)}`) +
+          `; it wakes by ${stringifyJson(done.wake ?? {})}`,
+        project: done.id,
+      };
+    }),
+  );
+  const checkInMoved = (
+    env: PluginEnv,
+    by: Actor,
+    project: string,
+    was: WakePolicy["checkIn"],
+    now: NonNullable<WakePolicy["checkIn"]>,
+  ) =>
+    Effect.gen(function* () {
+      if (was !== undefined && was !== "off") {
+        const removed = yield* scheduleChange(
+          env,
+          { ...by, requestId: `${by.requestId}:check-in-off` },
+          { change: "remove", name: checkInName(project) },
+        );
+        if (removed.state === "failed") {
+          return removed.note ?? "the check-in was not removed";
+        }
+      }
+      if (now === "off") {
+        return null;
+      }
+      const added = yield* scheduleChange(
+        env,
+        { ...by, requestId: `${by.requestId}:check-in` },
+        yield* checkInStart(env, project, now),
+      );
+      return added.state === "failed" ? (added.note ?? "the check-in was not added") : null;
+    });
+  registerExecutor("manager_tell", (action, _by, env) =>
+    Effect.gen(function* () {
+      const project = yield* readProject(action.project);
+      if (project === null) {
+        return failed(`no Project ${action.project} here`);
+      }
+      const outcome = yield* wakeManager(env, project.id, "tell", action.words);
+      if (outcome === "woke") {
+        return {
+          state: "applied" as const,
+          note: `${project.name}'s Manager was told`,
+          project: project.id,
+        };
+      }
+      return failed(
+        outcome === "paused"
+          ? `${project.name}'s Manager is paused; resume it to tell it`
+          : `${project.name}'s Manager was not told`,
+      );
+    }),
+  );
+  registerExecutor("manager_rotate", (action, _by, env) =>
+    Effect.gen(function* () {
+      const project = yield* readProject(action.project);
+      if (project === null) {
+        return failed(`no Project ${action.project} here`);
+      }
+      if (isArchived(project)) {
+        return failed(`${project.name} is archived, so it has no Manager; restore it first`);
+      }
+      const outcome = yield* rotateManager(env, project.id, "asked");
+      return {
+        state: "applied" as const,
+        note:
+          outcome === "woke"
+            ? `${project.name}'s Manager started a fresh session`
+            : `${project.name}'s Manager starts a fresh session when its turn ends`,
+        project: project.id,
+      };
+    }),
+  );
+  registerExecutor("manager_reply", (action, by, env) =>
+    Effect.gen(function* () {
+      yield* managerReply(env, {
+        to: action.to,
+        words: action.words,
+        from: by.project?.id,
+        key: by.requestId,
+      });
+      return { state: "applied" as const, note: `replied to ${action.to} in the Flock's News` };
     }).pipe(Effect.catch((cause) => Effect.succeed(failed(reason(cause))))),
   );
   // WARNING: an amendment reaches agents already at work only at their next boundary; none is interrupted.
@@ -2977,6 +3182,37 @@ const undrawn = (task: string, view: TaskView) =>
     });
   });
 
+const wakePolicyOf = (
+  was: WakePolicy,
+  asked: {
+    readonly wake?: Omit<WakePolicy, "quiet" | "paused"> & {
+      readonly quiet?: WakePolicy["quiet"] | null;
+    };
+    readonly paused?: boolean;
+  },
+) => {
+  const { quiet, ...rest } = asked.wake ?? {};
+  const { quiet: wasQuiet, ...kept } = was;
+  const nextQuiet = quiet === undefined ? wasQuiet : (quiet ?? undefined);
+  const policy: WakePolicy = {
+    ...kept,
+    ...rest,
+    ...(nextQuiet !== undefined && { quiet: nextQuiet }),
+    ...(asked.paused !== undefined && { paused: asked.paused }),
+  };
+  return policy;
+};
+
+const PROJECT_ARCHIVE_HARM =
+  "an agent cannot archive a Project unless it carries the human's words: archiving it would end its Manager and send its News to the Flock chat, so an agent could remove the oversight over its own work. Ask the human to archive it. Nothing was archived.";
+
+export const projectArchiveRefusal = (by: Asker) =>
+  Effect.succeed(
+    !speaksForHuman(by) && (by.origin === "agent" || by.origin === "chat")
+      ? PROJECT_ARCHIVE_HARM
+      : null,
+  );
+
 export const archiveRefusal = (by: Pick<Actor, "origin">, task?: string) =>
   Effect.gen(function* () {
     if (by.origin === "agent") {
@@ -3154,6 +3390,7 @@ export const carryOutAsked = Effect.fn("runActions.carryOutAsked")(function* (
     project?: string;
     filed?: ReadonlyArray<Filing>;
     chat?: TaskChatOpened;
+    manager?: ManagerOpened;
   }> = [];
   for (const [index, action] of actions.entries()) {
     const executor = executorFor(action.kind);

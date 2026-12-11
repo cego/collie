@@ -34,9 +34,9 @@
 
 **Exhausted** — A Subscription with a window that applies to the Model and is used up: fully used, or reported by its source as reached (Codex's `rateLimitReachedType`, or its saying ordinary included usage is not allowed; a spend limit on credits beyond included usage is not used up). Its reset must still be ahead. A Subscription with no reading is never Exhausted. Being Exhausted never refuses or delays work. It only decides which agent does the work.
 
-**Fallback chain** — The human's `fallbacks` setting: an ordered list of `harness` or `harness/model` entries, shared across the Flock. It is tried after whatever the work itself prefers, including a Workflow's own `otherwise`. It is empty by default. The **Flock chat** has a chain of its own, `chatFallbacks` in Desktop's Settings, for this computer only. It is tried after the chat's own harness and model, judged by the same rules.
+**Fallback chain** — The human's `fallbacks` setting: an ordered list of `harness` or `harness/model` entries, shared across the Flock. It is tried after whatever the work itself prefers, including a Workflow's own `otherwise`. It is empty by default. A **Project Manager** has a chain of its own: its agent (the Project's override, or else `manager.agent`), then `manager.fallbacks`, judged by the same rules before each wake; a move along it is a **Rotation**. The **Flock chat** has none.
 
-**Fallback** — Work moved to the next agent with room because its agent's Subscription is Exhausted. If that is known before the agent starts, the recorded choice is simply another agent. Mid-work, Collie stops the agent and, once it is **Quiet**, starts a new one on the same operation, with the same prompt and a **Hand-over**; one that is not Quiet parks the Run on `predecessor-not-quiet` until it is. The new agent also takes the old one's place for later work. A Fallback is recorded with what it fell back from and why. In the **Flock chat** a Fallback keeps the conversation on another model of the same harness. On another harness it starts a new conversation, and Desktop's hand-over says where it came from and where the earlier transcript is.
+**Fallback** — Work moved to the next agent with room because its agent's Subscription is Exhausted. If that is known before the agent starts, the recorded choice is simply another agent. Mid-work, Collie stops the agent and, once it is **Quiet**, starts a new one on the same operation, with the same prompt and a **Hand-over**; one that is not Quiet parks the Run on `predecessor-not-quiet` until it is. The new agent also takes the old one's place for later work. A Fallback is recorded with what it fell back from and why. A **Project Manager**'s Fallback is a **Rotation**.
 
 **Hand-over** — What an agent taking over another's work reads first: one record the host builds, kept in the Run's records under a revision number, with every earlier revision kept too. The host fills in the Run, step and ticket; the outgoing agent and its **Incarnation**; the **Intent**'s goal and constraints; the plan revision, a digest of the plan directory; the branch, base and head, and whose any uncommitted work is; the ticket's criteria, each claimed met where the work's last Output answered it as met, beside the ids of the passing records at the head that answer names, or "claimed, unproved" where it names none; the Checks still owed; open findings by ledger id, and in a fix's hand-over the head they were reviewed at, so `git diff` from it shows what was done since; pending questions with their choice ids; and where the outgoing transcript and the Run's reports are. The outgoing agent adds only what its last Output said: its decisions, the approaches it rejected and its next action, absent where it wrote none, such as a Fallback mid-turn. When it goes out, its head, plan revision and whether there is uncommitted work are checked against the checkout: if any changed it is rebuilt once, and if it still does not match the Run parks on `hand-over-stale` and no agent starts. It goes out once per new agent, in that agent's first delivery, and it never repeats the progress the prompt carries. It is never proof: the gate reads the journal. A quota **Fallback** uses it. It also carries the **Task notes**: the comments and decisions humans posted on the Task after the Run's pin. A **Slice**'s agent gets it trimmed: the ticket, one line per accepted Slice, the Checks, the branch and head, and the Task notes, with no transcript, findings, questions or reports.
 
@@ -275,14 +275,44 @@ and spans later Runs and agents working in parallel.
 **Project chat** — The **Flock chat** focused on one **Project**, with its own history and
 each turn starting with that Project's **Tasks**. It is not an overseer: it keeps this
 computer's write, edit and shell tools and each Machine's `collie_write` and `collie_edit`.
-It hears its Project's **News** and speaks first about it, even when nobody has opened it
-since Desktop started: Desktop keeps one for every unarchived Project, and its harness
-starts on its first turn. Opening that Project brings its conversation back beside its
-board.
+It stands in for the **Project Manager** only where the Project's host serves none, or
+the Manager is paused; for a Project whose host runs a listening Manager, Desktop keeps no
+Project chat. Where it stands in, it hears its Project's **News** and speaks first about
+it, even when nobody has opened it since Desktop started: Desktop keeps one for every such
+unarchived Project, and its harness starts on its first turn. Opening that Project brings
+its conversation back beside its board.
 
-**Project Manager** — An agent responsible for the long-term health of a **Project** and
-its **Tasks**. Operators and agents can consult it about a Task in the context of that
-Project.
+**Project Manager** — The long-lived agent of one unarchived **Project**: a harness's own
+TUI in a core terminal `collie-manager-<project id>` on the host that keeps the Project, in
+the Project's folder under that host's state directory, reaching Collie through **Collie
+tools**. That host starts it on its first wake or open, wakes it on its Project's **News**
+by its **Wake policy**, and ends it when the Project is archived; nothing keeps it alive in
+between. Its calls are an agent's carrying its Project, so its Project's Tasks bound it. It
+starts work, follows up, heals and answers Run questions on its own; it never archives a
+Project, merges into the default branch, releases or stages, and its description edits and
+hand-overs wait for a human's yes. Its agent is `manager.agent`, `manager.effort` and
+`manager.fallbacks`, overridable per Project. Its state is **Asleep**, **Woken** (with
+what woke it), **Working** or **Waiting on you**, derived on the host. It never compacts; it
+has a **Rotation** instead. Operators and agents consult it about a Task in the context of
+that Project. Where its host serves none, the **Project chat** stands in for it
+([ADR-draft-a-project-manager-is-a-long-lived-agent-of-its-project](docs/adr/draft-a-project-manager-is-a-long-lived-agent-of-its-project.md)).
+_Avoid_: the Project chat as the Manager where a host serves one.
+
+**Wake policy** — How a **Project Manager**'s host decides to wake it, kept on the Project
+record: `routine` `warm` (the default) or `next`, optional quiet hours, and a check-in
+`off`, `30m` or `2h`. Urgent **News** (a decision or consequential item, a Run ending
+included) wakes it at once, or when its turn ends; routine News only when `warm`, outside
+quiet hours, while it is idle and its last turn ended under 5 minutes ago. Anything else is
+held, and every wake carries everything held. Decided only when the host learns something,
+never polled. Pause stops its wakes and sends its Project's News to the **Flock chat**
+([ADR-draft-news-wakes-the-project-that-owns-it](docs/adr/draft-news-wakes-the-project-that-owns-it.md)).
+
+**Rotation** — A **Project Manager**'s fresh harness session in place of compaction: at
+its turn's end the host ends its terminal and starts a new one, seeded from the **Project
+handover** and everything held, recorded with its cause — `size` (context past
+`compact_at_tokens`), `fallback`, `usage-returned`, `setting`, `asked` or `started`.
+Never on a clock ([ADR-draft-a-project-manager-is-a-long-lived-agent-of-its-project](docs/adr/draft-a-project-manager-is-a-long-lived-agent-of-its-project.md)).
+_Avoid_: compaction, for a Manager.
 
 **Project handover** — A Project's current record of what its **Project Manager** owes,
 what it is waiting for and where to follow up. It survives changes of chat session,
@@ -291,7 +321,8 @@ each with its Task, its source, the response still outstanding and when it was l
 A stale one is rechecked at its source, never closed for its age; a closed one is recorded
 on its Task, through the Machine that keeps that Task. What reaches a commitment's Task after
 its last check shows as a follow-up until it is recorded on the commitment, once.
-Each Project chat turn carries the most relevant open ones.
+Each Project chat turn carries the most relevant open ones, and a **Rotation** seeds the
+Manager's new harness session from it.
 
 **Chat harness** — Which native chat Collie opens with, `claude` (the default, on an
 existing installation as much as a new one) or `pi`, from `chat_harness` in `config.json`.
@@ -324,6 +355,11 @@ consequential item starts a turn at once, and a routine or try-it one only while
 conversation's last turn ended less than 5 minutes ago; otherwise an item goes with the
 conversation's next turn
 ([ADR-draft-news-wakes-the-project-that-owns-it](docs/adr/draft-news-wakes-the-project-that-owns-it.md)).
+Where the Project's host runs a listening **Project Manager**, it hears its Project's items
+instead of a Project chat, on its **Wake policy**: an item it has not been woken with is
+held, and its receipts are the conversation `manager:<project>`'s, settled `read` when
+the Dispatcher confirms the wake's turn started. An item from a Run on another Machine is
+offered to the host that keeps its Project over the paired link.
 
 **Collie tools** — What a chat may reach, over Collie's own shared operations. Most read — `collie_herd`, `collie_run`, `collie_workspaces`,
 `collie_receipts`, `collie_definitions`, `collie_installation`, `collie_report`, `collie_news` — Herd-wide,
@@ -1184,6 +1220,8 @@ one, started late. An occurrence that falls due while the Run the Schedule last 
 not settled waits for it, so a Schedule has one Run going at a time. Pausing stops it
 without catching up. A Run it starts is any Run, placed as a fresh start, and its record
 says which Schedule started it ([ADR-0052](docs/adr/0052-a-schedule-is-a-saved-start-its-host-fires.md)).
+A **Project Manager**'s check-in is a Schedule whose occurrence wakes that Manager and
+starts no Run, and does nothing in its quiet hours ([ADR-draft-news-wakes-the-project-that-owns-it](docs/adr/draft-news-wakes-the-project-that-owns-it.md)).
 
 **Self-improve Run** — One execution of the shipped `self-improve` Workflow, in a project's checkout: one day of Runs, that project's (`runs=checkout`) or its whole Machine's (`runs=machine`, which alone files Collie's own `defect`s), read with the installed `retro` skill, what they show is wrong filed or commented on that checkout's forge, and up to `improvements` **Improvements** started and waited on ([ADR-0053](docs/adr/0053-collie-files-and-fixes-what-its-own-runs-show.md)).
 

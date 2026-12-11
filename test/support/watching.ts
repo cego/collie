@@ -300,7 +300,7 @@ export const watching = (
         ).pipe(
           Layer.provideMerge(
             Layer.mergeAll(
-              usageLayer,
+              usageLayer(dir()),
               catalogueLayer(rig.projectDir),
               collectingLayer,
               foregroundLayer,

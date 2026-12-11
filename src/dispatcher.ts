@@ -641,6 +641,13 @@ export function marked(text: string, id: string) {
   return Arr.join([command, token, ...rest], "\n");
 }
 
+export const promptManager = (
+  herdr: Pick<Herdr, "agentPrompt">,
+  terminal: string,
+  text: string,
+  id: string,
+) => herdr.agentPrompt(terminal, marked(text, id));
+
 export function carriedDelivery(prompt: string) {
   return new RegExp(`${DELIVERY_TOKEN}(\\S+)`).exec(prompt)?.[1] ?? null;
 }

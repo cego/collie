@@ -114,6 +114,8 @@ pub struct Project {
     pub origin: Option<Origin>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub described_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub manager: Option<ProjectManager>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -136,6 +138,88 @@ pub struct Origin {
     pub by: String,
     pub auto: bool,
     pub moved: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProjectManager {
+    pub terminal: String,
+    pub harness: String,
+    pub model: String,
+    pub effort: String,
+    pub state: ManagerState,
+    pub overridden: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub woke: Option<ManagerWoke>,
+    pub held: f64,
+    #[serde(rename = "lastTurnEnded", default, skip_serializing_if = "Option::is_none")]
+    pub last_turn_ended: Option<String>,
+    pub paused: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fallback: Option<ManagerFallback>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rotated: Option<ManagerRotated>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum ManagerState {
+    #[serde(rename = "asleep")]
+    Asleep,
+    #[serde(rename = "woken")]
+    Woken,
+    #[serde(rename = "working")]
+    Working,
+    #[serde(rename = "waiting")]
+    Waiting,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ManagerWoke {
+    pub at: String,
+    pub by: ManagerWokenBy,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum ManagerWokenBy {
+    #[serde(rename = "news")]
+    News,
+    #[serde(rename = "turn")]
+    Turn,
+    #[serde(rename = "tell")]
+    Tell,
+    #[serde(rename = "check-in")]
+    CheckIn,
+    #[serde(rename = "resume")]
+    Resume,
+    #[serde(rename = "rotate")]
+    Rotate,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ManagerFallback {
+    pub from: String,
+    pub why: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ManagerRotated {
+    pub at: String,
+    pub cause: ManagerRotation,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum ManagerRotation {
+    #[serde(rename = "started")]
+    Started,
+    #[serde(rename = "size")]
+    Size,
+    #[serde(rename = "fallback")]
+    Fallback,
+    #[serde(rename = "usage-returned")]
+    UsageReturned,
+    #[serde(rename = "setting")]
+    Setting,
+    #[serde(rename = "asked")]
+    Asked,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

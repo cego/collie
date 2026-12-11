@@ -232,7 +232,10 @@ import { withoutOwnMarks } from "./agent-leftovers";
 import { currentEnv, leaveLauncher, withoutHerdrOne, withoutLauncher } from "./env";
 import { installation as installedRelease, RELEASE_TAG } from "./release";
 import { Herdr, isSettled } from "./herdr";
-import type { AgentInfo, TaskChatTerminal } from "./herdr";
+import type { AgentInfo, ManagerTerminal, TaskChatTerminal } from "./herdr";
+import { managerFace } from "./manager";
+import { managerMemo, managerReport, managersMoved, wakeManager } from "./manager-wake";
+import { takeForwarded } from "./manager-forward";
 import { taskOffers } from "./offers";
 import type { Offer } from "./offers";
 import { buildBoard, earliestDue, ownedMrs, taskFlowOf } from "./board";
@@ -305,6 +308,7 @@ import { markSeenSince, readSeen, recordSeen } from "./seen";
 import { readReplies } from "./replies";
 import {
   NEWS_TRAIL,
+  NewsItem,
   newsPath,
   newsTrail,
   pending as pendingNews,
@@ -335,7 +339,9 @@ import {
   journalOf,
   LineSchema as ProposalLineSchema,
   PROPOSALS,
+  Proposals,
   proposalsOf,
+  raisedByManagers,
   read as readProposals,
   RecordSchema,
   reconcileStep,
@@ -345,6 +351,7 @@ import {
 import type { ProposalLine, ProposalRecord, Asker, Voice } from "./proposals";
 import {
   archiveRefusal,
+  projectArchiveRefusal,
   carryOut,
   carryOutAsked,
   createSuggested,
@@ -582,6 +589,12 @@ export const HostRpcs = RpcGroup.make(
     payload: { notice: RunLinkNotice, request: Schema.String },
     success: Schema.Boolean,
     error: Schema.Union([HostRefused, RequestConflict]),
+  }),
+  // WARNING: a peer's News for a Project kept here; answers how many items were new.
+  Rpc.make("managerNews", {
+    payload: { project: Schema.String, items: Schema.Array(NewsItem) },
+    success: Schema.Finite,
+    error: HostRefused,
   }),
   Rpc.make("load", {
     payload: { entry: Schema.String },
@@ -1189,6 +1202,29 @@ const handlers = (
               ),
             );
           }).pipe(Effect.provideContext(bun)),
+        managerNews: ({ project, items }, { client }) =>
+          Effect.gen(function* () {
+            const sender = stampIn(declared, client).from?.machine;
+            const paired =
+              sender !== undefined &&
+              Arr.some(yield* peersOf(dir), (one) => one.installation === sender.installation);
+            if (!paired) {
+              return yield* new HostRefused({
+                reason: "only a paired Machine can send a Project's News",
+              });
+            }
+            const record = yield* readProject(project);
+            if (record === null || isArchived(record)) {
+              return 0;
+            }
+            const added = yield* takeForwarded(dir, sender.installation, project, items).pipe(
+              Effect.mapError((cause) => new HostRefused({ reason: reason(cause) })),
+            );
+            if (added > 0) {
+              yield* Effect.forkDetach(wakeManager({ ...env, stateDir: dir }, project, "news"));
+            }
+            return added;
+          }).pipe(Effect.provideContext(bun)),
         identity: () =>
           Effect.succeed({
             build: BUILD,
@@ -1693,6 +1729,11 @@ const ACTED_KINDS = new Set<string>([
   "task_archive",
   "task_restore",
   "task_chat",
+  "manager_open",
+  "manager_set",
+  "manager_tell",
+  "manager_rotate",
+  "manager_reply",
   "task_edit_spec",
   "task_adopt_plan",
   "criterion_tick",
@@ -1811,6 +1852,11 @@ const hostBoard = (dir: string) =>
           ]),
         );
       });
+    let managersRead: ReadonlyMap<string, ManagerTerminal> = new Map();
+    const managersTold = (managers: ReadonlyArray<ManagerTerminal>) =>
+      Effect.sync(() => {
+        managersRead = new Map(Arr.map(managers, (one) => [one.project, one]));
+      });
     // WARNING: laid over the built views, never kept in a card: a chat comes and goes without its Task moving.
     const withChats = (views: ReadonlyArray<TaskView>) =>
       chatsRead.size === 0
@@ -1884,6 +1930,13 @@ const hostBoard = (dir: string) =>
           return [];
         }
         const projects = yield* listProjects;
+        const raised =
+          managersRead.size === 0
+            ? new Set<string>()
+            : raisedByManagers(
+                yield* Proposals.use((proposals) => proposals.ofManagers),
+                yield* Clock.currentTimeMillis,
+              );
         return projectViews({
           installation,
           projects: Arr.map(projects, (one) => ({
@@ -1897,6 +1950,12 @@ const hostBoard = (dir: string) =>
             forge: one.forge,
             origin: one.origin,
             described_at: one.description?.at,
+            manager: managerFace(
+              managersRead.get(one.id),
+              one,
+              managerMemo(one.id),
+              raised.has(one.id),
+            ),
           })),
           views,
         });
@@ -2276,6 +2335,7 @@ const hostBoard = (dir: string) =>
       unlisted,
       rosterTold,
       chatsTold,
+      managersTold,
       due: Effect.sync(() => (cards === undefined ? soonest : earliestDue(cards))),
       agentsSeen,
       alive: aliveOf(agentsNow),
@@ -2308,7 +2368,7 @@ class SharedBoard extends Context.Service<
   SharedBoard,
   Omit<
     Effect.Success<ReturnType<typeof hostBoard>>,
-    "listing" | "rosterTold" | "chatsTold" | "due"
+    "listing" | "rosterTold" | "chatsTold" | "managersTold" | "due"
   > & {
     readonly changed: Stream.Stream<void>;
     readonly writes: Stream.Stream<void>;
@@ -2363,10 +2423,13 @@ export const sharedBoardLayer = (dir: string) =>
       const reactivity = yield* Reactivity.Reactivity;
       const model = Option.getOrUndefined(yield* Effect.serviceOption(RunModel));
       const facts = Option.getOrUndefined(yield* Effect.serviceOption(MovedFacts));
-      const { listing, rosterTold, chatsTold, due, ...board } = yield* hostBoard(dir);
+      const { listing, rosterTold, chatsTold, managersTold, due, ...board } = yield* hostBoard(dir);
       const chats = board.herdr
         .taskChats()
         .pipe(Stream.provideContext(board.bun), Stream.mapEffect(chatsTold));
+      const managers = board.herdr
+        .managers()
+        .pipe(Stream.provideContext(board.bun), Stream.mapEffect(managersTold));
       const roster = yield* board.herdr
         .agentRoster((agent, resynced) => {
           if (!resynced) {
@@ -2388,6 +2451,8 @@ export const sharedBoardLayer = (dir: string) =>
           ),
           roster,
           chats,
+          managers,
+          managersMoved,
           store.watching(Effect.void),
           boardTableWrites.pipe(Stream.provideService(Reactivity.Reactivity, reactivity)),
         ],
@@ -2605,7 +2670,7 @@ const sideJobsLayer = (
       });
       yield* Effect.forkScoped(
         sideJobs({
-          env,
+          env: { ...env, hostStamp: stamp },
           herdr,
           board: Effect.map(board, (built) => ({ views: built.views, runs: built.runs() })),
           boards: Stream.map(boards, (built) => ({
@@ -3506,7 +3571,10 @@ export const frontDoorHandlers = (
           }
           return Effect.gen(function* () {
             let where = from;
-            if (frontDoor === "agent" && from?.machine === undefined) {
+            const spoken = voiceOf(voice);
+            const manager =
+              frontDoor === "agent" && from === undefined && spoken.project !== undefined;
+            if (frontDoor === "agent" && from?.machine === undefined && !manager) {
               const entry =
                 from?.agent === undefined
                   ? undefined
@@ -3523,12 +3591,11 @@ export const frontDoorHandlers = (
                 machine: { installation, name: machineName() },
               };
             }
-            const spoken = voiceOf(voice);
             const voices = new Map(already?.voices);
             if (spoken.conversation !== undefined) {
               voices.set(spoken.conversation, spoken);
             }
-            const voiced = frontDoor === "chat" ? { voice: spoken, voices } : {};
+            const voiced = frontDoor === "chat" || manager ? { voice: spoken, voices } : {};
             if (already !== undefined) {
               declared.set(client.id, { ...already, ...voiced });
               return;
@@ -4461,9 +4528,9 @@ export const frontDoorHandlers = (
                               ),
                             )
                           : action.kind === "task_archive" || action.kind === "project_archive"
-                            ? archiveRefusal(
-                                whoOf(client),
-                                action.kind === "task_archive" ? action.task : undefined,
+                            ? (action.kind === "task_archive"
+                                ? archiveRefusal(whoOf(client), action.task)
+                                : projectArchiveRefusal(whoOf(client))
                               ).pipe(
                                 Effect.flatMap((refused) =>
                                   refused === null
@@ -5136,6 +5203,7 @@ export const frontDoorHandlers = (
               }),
             ),
           ),
+        manager: ({ project }) => plainly(managerReport(env, project)),
         news: ({ herd, conversation, as, request, keys }, { client }) =>
           plainly(
             Effect.gen(function* () {
@@ -6317,7 +6385,7 @@ const own = (
         return yield* Effect.never;
       }),
     );
-  }).pipe(Effect.provide([usageLayer, catalogueLayer(dir)]), Effect.orDie);
+  }).pipe(Effect.provide([usageLayer(dir), catalogueLayer(dir)]), Effect.orDie);
 
 // WARNING: A newer host is reported, not replaced: the client is what is stale.
 export const connect: (
