@@ -1516,6 +1516,7 @@ const collieAction = (
     | Extract<DesktopAction, { _tag: "TaskFile" }>
     | Extract<DesktopAction, { _tag: "Start" }>
     | Extract<DesktopAction, { _tag: "TaskFollow" }>
+    | Extract<DesktopAction, { _tag: "CriterionTick" }>
     | Extract<DesktopAction, { _tag: "TaskUnfollow" }>
     | Extract<DesktopAction, { _tag: "TaskArchive" }>
     | Extract<DesktopAction, { _tag: "TaskRestore" }>,
@@ -1554,6 +1555,14 @@ const collieAction = (
         return { kind: "task_follow", task: action.task };
       case "TaskUnfollow":
         return { kind: "task_unfollow", task: action.task };
+      case "CriterionTick":
+        return {
+          kind: "criterion_tick",
+          task: action.task,
+          ticket: action.ticket,
+          criterion: action.criterion,
+          ticked: action.ticked,
+        };
       case "TaskArchive":
         return { kind: "task_archive", task: action.task };
       case "TaskRestore":
@@ -1612,6 +1621,8 @@ const aboutOf = (action: DesktopAction) => {
       return { about: action.task, what: `${Str.toLowerCase(action._tag)} ${action.task}` };
     case "TaskPost":
       return { about: action.task, what: `a post to ${action.task}` };
+    case "CriterionTick":
+      return { about: action.task, what: `a criterion tick on ${action.task}` };
     default:
       return {
         about: action.runId,
@@ -1802,6 +1813,7 @@ export const act = (
       case "ProjectDescribe":
       case "TaskFollow":
       case "TaskUnfollow":
+      case "CriterionTick":
       case "TaskArchive":
       case "TaskRestore":
         return door.act({ actions: [collieAction(action)], request }).pipe(

@@ -116,6 +116,7 @@ import { Store } from "../../src/store";
 import { readStageProof } from "../../src/shipping";
 import type { ShippingGo } from "../../src/shipping";
 import { hostDatabase, recordsAt } from "../../src/records";
+import { Artefacts } from "../../src/artefacts";
 import type { Records } from "../../src/records";
 import { registerAgent, scopeFor } from "../../src/registry";
 import type { Registered } from "../../src/registry";
@@ -17958,6 +17959,110 @@ for (const name of ["gitlab", "github"] as const) {
           );
           expect(yield* asked(runId, "stage-2")).toContain(later);
           expect(claimed).toEqual([`claim ${runId}`, `release ${runId}`]);
+        }),
+      ),
+  );
+
+  const stageLinks = (runId: string) =>
+    Effect.map(
+      Artefacts.use((artefacts) => artefacts.list(runId)),
+      (items) =>
+        Arr.map(
+          Arr.filter(items, (one) => one.role === "stage"),
+          (one) => ({ kind: one.kind, title: one.title, url: one.url ?? null }),
+        ),
+    );
+  const addressed = (model: ForgeModel, address?: string) => ({
+    ...model,
+    environments: Arr.map(model.environments ?? [], (env) =>
+      env.tier === "staging" && address !== undefined ? { ...env, url: address } : env,
+    ),
+  });
+
+  scenario(
+    `stage on ${name}: each environment stage carries is left as a stage link at the forge's address, kept after the rollback`,
+    () =>
+      runEffect(
+        Effect.gen(function* () {
+          const { bin, forge, onStage, unstaging } = yield* stageOn();
+          const runId = `r-stage-link-${name}`;
+          const address = "https://app.stage.example.com/";
+          yield* rig.queueOutputs([
+            MR_STAGED,
+            { writes: [forge.holding(addressed(onStage(), address))], output: STAGED_MR },
+            unstaging(),
+          ]);
+          const links = yield* driven(options(runId), (run) =>
+            Effect.gen(function* () {
+              yield* goAsked(run.asked, "staged-1");
+              yield* run.answer("staged-1", "Done");
+              yield* ended(run.status);
+              return yield* stageLinks(runId);
+            }),
+          );
+          yield* bin.restore();
+          expect(links).toEqual([{ kind: "link", title: "stage", url: address }]);
+        }),
+      ),
+  );
+
+  scenario(
+    `stage on ${name}: staging again at an address seen before moves the one link back to it`,
+    () =>
+      runEffect(
+        Effect.gen(function* () {
+          const { bin, forge, onStage, unstaging } = yield* stageOn();
+          const runId = `r-stage-readdressed-${name}`;
+          const first = "https://a.stage.example.com/";
+          const at = (address: string) => ({
+            writes: [forge.holding(addressed(onStage(), address))],
+            output: STAGED_MR,
+          });
+          yield* rig.queueOutputs([
+            MR_STAGED,
+            at(first),
+            at("https://b.stage.example.com/"),
+            at(first),
+            unstaging(),
+          ]);
+          const links = yield* driven(options(runId), (run) =>
+            Effect.gen(function* () {
+              yield* goAsked(run.asked, "staged-1");
+              yield* run.answer("staged-1", "Stage again");
+              yield* goAsked(run.asked, "staged-2");
+              yield* run.answer("staged-2", "Stage again");
+              yield* goAsked(run.asked, "staged-3");
+              yield* run.answer("staged-3", "Done");
+              yield* ended(run.status);
+              return yield* stageLinks(runId);
+            }),
+          );
+          yield* bin.restore();
+          expect(links).toEqual([{ kind: "link", title: "stage", url: first }]);
+        }),
+      ),
+  );
+
+  scenario(
+    `stage on ${name}: an environment with no address is linked without one, and staging it again keeps one link`,
+    () =>
+      runEffect(
+        Effect.gen(function* () {
+          const { bin, staging, unstaging } = yield* stageOn();
+          const runId = `r-stage-unaddressed-${name}`;
+          yield* rig.queueOutputs([MR_STAGED, staging(), staging(), unstaging()]);
+          const links = yield* driven(options(runId), (run) =>
+            Effect.gen(function* () {
+              yield* goAsked(run.asked, "staged-1");
+              yield* run.answer("staged-1", "Stage again");
+              yield* goAsked(run.asked, "staged-2");
+              yield* run.answer("staged-2", "Done");
+              yield* ended(run.status);
+              return yield* stageLinks(runId);
+            }),
+          );
+          yield* bin.restore();
+          expect(links).toEqual([{ kind: "link", title: "stage", url: null }]);
         }),
       ),
   );

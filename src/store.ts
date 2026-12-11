@@ -1696,6 +1696,28 @@ export const migrations = (imports: {
       lastId = rows.at(-1)!.id;
     }
   }),
+  "55_criterion_ticks": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`
+      CREATE TABLE IF NOT EXISTS collie_criterion_ticks (
+        seq INTEGER PRIMARY KEY,
+        task TEXT NOT NULL,
+        request TEXT NOT NULL,
+        ticket TEXT NOT NULL,
+        criterion TEXT NOT NULL,
+        key TEXT NOT NULL,
+        ticked INTEGER NOT NULL,
+        name TEXT NOT NULL,
+        origin TEXT NOT NULL,
+        at TEXT NOT NULL,
+        UNIQUE (task, request)
+      )
+    `;
+    yield* sql`
+      CREATE INDEX IF NOT EXISTS collie_criterion_ticks_latest
+      ON collie_criterion_ticks (task, ticket, key, seq)
+    `;
+  }),
   [PUSHES_MIGRATION]: Effect.void,
 });
 
