@@ -373,6 +373,26 @@ export const MachineGuidance = Schema.Struct({
 });
 export type MachineGuidance = typeof MachineGuidance.Type;
 
+export const FellBack = Schema.Struct({
+  run: Schema.String,
+  agent: Schema.String,
+  on: Schema.String,
+  from: Schema.String,
+});
+
+export const LiveAgents = Schema.Struct({
+  installation: Schema.String,
+  run: Schema.String,
+  agents: Schema.Array(Schema.String),
+});
+
+export const MachineFallbacks = Schema.Struct({
+  profile: Schema.String,
+  name: Schema.String,
+  fallbacks: Schema.Array(FellBack),
+  problem: Schema.NullOr(Schema.String),
+});
+
 export class ActionFailed extends Schema.TaggedError<
   ActionFailed,
   { readonly brand: unique symbol }
@@ -616,6 +636,10 @@ export const DesktopRpcs = RpcGroup.make(
     error: ActionFailed,
   }),
   Rpc.make("usage", { success: Schema.Array(MachineUsage) }),
+  Rpc.make("fallbacks", {
+    payload: { live: Schema.Array(LiveAgents) },
+    success: Schema.Array(MachineFallbacks),
+  }),
   Rpc.make("catalogues", { success: Schema.Array(MachineCatalogue) }),
   Rpc.make("connectionReadings", { success: Schema.Array(MachineConnections) }),
   Rpc.make("reuseConnection", {

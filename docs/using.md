@@ -1994,11 +1994,19 @@ and every seat in it shares it. The provider counts usage per account, so the en
 the newest of its Machines' readings. The **Usage** page lists each Subscription account
 once across the live Machines, matched the same way: its plan and account, each window of
 its newest reading as a meter with its percent and when it resets, as a clock time and
-"in 2h 10m", how fresh the numbers are, which Machine read them and where they came from
-("as of 3 minutes ago · read on vm-mk · Claude's usage endpoint"), and the Machines logged
-in to it ("Logged in on mk-laptop, vm-mk"), each with its own reading's problem beside its
-name, such as an expired login. An account read only with problems is listed with them and
-no meters. Under **Not read** are a reading no account can be matched to, such as Codex not
+"in 2h 10m", and how fresh the numbers are ("as of 3 minutes ago"). A session or weekly
+window also carries a marker for now, the share of the window that has passed (a session is
+5 hours, a week 7 days), and says "ahead of pace" when its use is more than 15 points past
+the marker, so it runs out before it resets, "nearly used up" from 85%, and "under pace"
+otherwise; a window of another kind, or with no reset, has neither. Its bar is amber from
+70% or ahead of pace, and red from 85%. One grey line names the Machines logged in to it
+("Logged in on mk-laptop, vm-mk · read on vm-mk · Claude's usage endpoint"), each with its
+own reading's problem beside its name, such as an expired login. An account read only with
+problems is listed with them and no meters. **What happens when an allowance runs out** folds
+the Flock's chain, its harness and model then each of `fallbacks`, and each live agent
+whose latest launch fell back, with what it fell back from, even on the chain's last
+fallback; it opens by itself while one is, until it is opened or closed by hand, and
+**Change in Settings** opens Settings. Under **Not read** are a reading no account can be matched to, such as Codex not
 logged in, and a Machine whose host gave no readings; one running a Collie too old to read
 usage says "can't say; upgrade this Machine". The Machines page shows no usage. Desktop
 asks every live Machine when it opens, again each minute while its window is shown, and

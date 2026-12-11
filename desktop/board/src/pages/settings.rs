@@ -196,7 +196,7 @@ impl Settings {
         refresh_slack(app);
     }
 
-    fn flock_read(&mut self, read: Result<FlockSettingsSuccess, CallError>) {
+    pub(crate) fn flock_read(&mut self, read: Result<FlockSettingsSuccess, CallError>) {
         match read {
             Ok(flock) => {
                 self.kept(&flock);
