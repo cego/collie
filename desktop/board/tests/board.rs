@@ -4861,3 +4861,98 @@ fn the_facts_line_says_collie_created_it_from_its_repository_or_who_did_from_a_s
         ]
     );
 }
+
+#[test]
+fn only_the_interactive_cli_is_credited_to_you() {
+    let harness = Harness::new();
+    let mut board = created_by_collie();
+    for (id, door) in [("project-tty", "cli-tty"), ("project-script", "cli")] {
+        let mut made = project(id, id, false, false);
+        made["origin"] = json!({"suggestion": format!("repo:github.com/cego/{id}"),
+            "by": door, "auto": false, "moved": []});
+        board["message"]["projects"]
+            .as_array_mut()
+            .unwrap()
+            .push(made);
+    }
+    let mut runtime = runtime_of(&harness, vec![board]);
+    let mut facts = Vec::new();
+    for id in ["project-tty", "project-script"] {
+        press(&mut runtime, &format!("project-inst-pc-{id}"));
+        facts.push(named(&runtime, "project-facts"));
+    }
+    assert_eq!(
+        facts,
+        [
+            "No repository, no backlog, runs on mk-pc. Created by you in the CLI from a suggestion",
+            "No repository, no backlog, runs on mk-pc. Created by a script or agent through the CLI from a suggestion",
+        ]
+    );
+}
+
+/// `created_by_collie` with `more` further Projects Collie created, none with Tasks moved in.
+fn created_by_collie_and(more: usize) -> Value {
+    let mut board = created_by_collie();
+    for n in 2..2 + more {
+        let mut made = project(&format!("project-c{n}"), &format!("Repo {n}"), false, false);
+        made["repository"] = json!(format!("github.com/cego/repo-{n}"));
+        made["origin"] = json!({"suggestion": format!("repo:github.com/cego/repo-{n}"),
+            "by": "collie", "auto": true, "moved": []});
+        board["message"]["projects"]
+            .as_array_mut()
+            .unwrap()
+            .push(made);
+    }
+    board
+}
+
+fn receipts_drawn(runtime: &Runtime<App>) -> usize {
+    runtime
+        .accessibility_json()
+        .to_string()
+        .matches("your setting says to create these")
+        .count()
+}
+
+#[test]
+fn receipts_past_three_wait_and_are_saved_as_said_only_once_drawn() {
+    let harness = Harness::new();
+    let mut runtime = runtime_of(&harness, vec![created_by_collie_and(3)]);
+    local_settings(&harness, &mut runtime, json!({}));
+    assert_eq!(receipts_drawn(&runtime), 3);
+    let first = harness.fake.asked_of("setSettings");
+    assert_eq!(first.len(), 1);
+    assert_eq!(first[0]["projectsShown"].as_array().unwrap().len(), 3);
+
+    press_named(&mut runtime, "button", "Undo");
+    settle(&harness, &mut runtime);
+    assert_eq!(
+        receipts_drawn(&runtime),
+        3,
+        "the fourth takes the freed place"
+    );
+    let saved = harness.fake.asked_of("setSettings");
+    assert_eq!(
+        saved.last().unwrap()["projectsShown"],
+        json!([
+            "inst-pc/project-c1",
+            "inst-pc/project-c2",
+            "inst-pc/project-c3",
+            "inst-pc/project-c4"
+        ])
+    );
+}
+
+#[test]
+fn undo_on_one_receipt_leaves_the_other_and_its_undo() {
+    let harness = Harness::new();
+    harness.fake.will_answer("act", Ok(json!("1 filed")));
+    harness.fake.will_answer("act", Ok(json!("Archived")));
+    let mut runtime = runtime_of(&harness, vec![created_by_collie_and(1)]);
+    local_settings(&harness, &mut runtime, json!({}));
+    assert_eq!(receipts_drawn(&runtime), 2);
+    press_named(&mut runtime, "button", "Undo");
+    settle(&harness, &mut runtime);
+    assert_eq!(receipts_drawn(&runtime), 1, "the other receipt stays");
+    assert!(says(&runtime, &["Undo"]), "with its Undo");
+}

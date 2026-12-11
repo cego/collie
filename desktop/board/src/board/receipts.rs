@@ -28,20 +28,46 @@ impl App {
             self.read_receipts_shown();
             return;
         };
-        let fresh: Vec<Project> = created
-            .into_iter()
-            .filter(|p| !shown.contains(&shown_key(p)))
+        let fresh: Vec<String> = created
+            .iter()
+            .map(shown_key)
+            .filter(|key| !shown.contains(key) && !self.board.receipts_waiting.contains(key))
             .collect();
-        if fresh.is_empty() {
+        self.board.receipts_waiting.extend(fresh);
+        self.draw_receipts();
+    }
+
+    /// Draws waiting receipts while fewer than three are up; one counts as said once drawn.
+    pub(crate) fn draw_receipts(&mut self) {
+        let mut drawn = self.board.notices.iter().filter(|n| n.receipt).count();
+        let mut said = false;
+        while drawn < 3 {
+            let Some(key) = self.board.receipts_waiting.pop_front() else {
+                break;
+            };
+            let Some(project) = self
+                .machines
+                .iter()
+                .flat_map(|shown| &shown.projects)
+                .find(|p| !p.archived && shown_key(p) == key)
+                .cloned()
+            else {
+                continue;
+            };
+            let undo = self.undo_of(&project);
+            let (title, detail) = receipt_of(&project);
+            self.push_notice(title, Some(detail), true, None, undo, true);
+            self.board
+                .receipts_shown
+                .get_or_insert_default()
+                .insert(key);
+            drawn += 1;
+            said = true;
+        }
+        if !said {
             return;
         }
-        for project in &fresh {
-            let undo = self.undo_of(project);
-            let (title, detail) = receipt_of(project);
-            self.push_notice(title, Some(detail), true, None, undo);
-        }
         let shown = self.board.receipts_shown.get_or_insert_default();
-        shown.extend(fresh.iter().map(shown_key));
         let mut kept: Vec<&String> = shown.iter().collect();
         kept.sort();
         if let Some(core) = &self.core {

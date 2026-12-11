@@ -61,10 +61,15 @@ pub fn facts(project: &Project, machine: &str) -> String {
 fn creator(door: &str) -> &str {
     match door {
         "desktop" | "board" => "you in Desktop",
-        "cli" | "cli-tty" => "you in the CLI",
+        "cli-tty" => "you in the CLI",
+        "cli" => "a script or agent through the CLI",
         "chat" => "the Flock chat",
         "agent" => "an agent",
+        "driver" => "a Run's driver",
+        "evaluator" => "an evaluator",
         "schedule" => "a schedule",
+        "host" => "another Machine",
+        "collie" => "Collie",
         other => other,
     }
 }

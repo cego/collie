@@ -59,6 +59,7 @@ pub struct Notice {
     again: Option<Again>,
     /// What Undo sends: the inverse of the action it said went well.
     undo: Vec<Again>,
+    receipt: bool,
     pub shown: crate::toasts::Shown,
 }
 
@@ -247,6 +248,7 @@ pub struct Board {
     pub notices: Vec<Notice>,
     /// The Projects Collie created whose receipt this Desktop has said, as its settings keep them.
     receipts_shown: Option<HashSet<String>>,
+    receipts_waiting: std::collections::VecDeque<String>,
     receipts_read: Option<Stop>,
     /// `kssh login` is running from a Machine's callout.
     pub logging_in: bool,
@@ -937,8 +939,8 @@ impl App {
 
     fn notify(&mut self, title: String, ok: bool, again: Option<Again>) -> u64 {
         // What went well is said once; the next news takes its place.
-        self.board.notices.retain(|n| !n.ok);
-        self.push_notice(title, None, ok, again, Vec::new())
+        self.board.notices.retain(|n| !n.ok || n.receipt);
+        self.push_notice(title, None, ok, again, Vec::new(), false)
     }
 
     fn push_notice(
@@ -948,6 +950,7 @@ impl App {
         ok: bool,
         again: Option<Again>,
         undo: Vec<Again>,
+        receipt: bool,
     ) -> u64 {
         let id = self.board.notices.iter().map(|n| n.id).max().unwrap_or(0) + 1;
         self.board.notices.push(Notice {
@@ -957,12 +960,13 @@ impl App {
             ok,
             again,
             undo,
+            receipt,
             shown: Default::default(),
         });
         // WARNING: a notice with something to try again is kept until it is tried or dismissed.
         let mut excess = self.board.notices.len().saturating_sub(3);
         self.board.notices.retain(|n| {
-            if excess > 0 && n.again.is_none() {
+            if excess > 0 && n.again.is_none() && !n.receipt {
                 excess -= 1;
                 false
             } else {
@@ -974,6 +978,7 @@ impl App {
 
     pub fn dismiss(&mut self, id: u64) {
         self.board.notices.retain(|n| n.id != id);
+        self.draw_receipts();
     }
 
     pub fn try_again(&mut self, id: u64) {
@@ -993,6 +998,7 @@ impl App {
         for undo in self.board.notices.remove(at).undo {
             self.send(undo);
         }
+        self.draw_receipts();
     }
 
     /// Opens a queued Task's own view, and reads the Workflows its Machine can start.

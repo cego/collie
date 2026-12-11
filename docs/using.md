@@ -1371,8 +1371,8 @@ another repository. The setting is shared by every paired Machine; the latest ch
 On Desktop the setting is a two-choice control, **ask me** or **create them**. When a Machine
 brings a Project Collie created, Desktop says so once in a toast: "Project "Content" created.
 Suggested from its repo, and your setting says to create these. 2 Tasks moved in." with
-**Undo**. Desktop keeps which ones it has said in its own settings file, so a restart does not
-say one again. Undo moves back to Unsorted only the Tasks Collie moved in that are still in the
+**Undo**. At most three are up at once; the rest follow as those go. Desktop keeps which ones
+it has drawn in its own settings file, so a restart does not say one again. Undo moves back to Unsorted only the Tasks Collie moved in that are still in the
 Project, then archives it; a Task moved since stays where it is. The Project's page says
 "Created by Collie from" its repository; one made from a suggestion by you or an agent names
 who made it instead.

@@ -50,6 +50,9 @@ impl App {
         let notices = self.board.notices.len();
         self.board.notices.retain_mut(|n| !n.shown.over(now));
         let gone = notices != self.board.notices.len();
+        if gone {
+            self.draw_receipts();
+        }
         let pages = [
             &mut self.pages.machines.told,
             &mut self.pages.schedules.told,
