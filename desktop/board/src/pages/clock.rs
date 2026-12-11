@@ -143,6 +143,19 @@ impl Zone {
             .unwrap_or_default()
     }
 
+    /// The zone the system's zone files call `name`, such as `Europe/Copenhagen`.
+    pub fn named(name: &str) -> Option<Zone> {
+        let safe = !name.is_empty()
+            && !name.contains("..")
+            && name
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || "/_+-".contains(c));
+        if !safe {
+            return None;
+        }
+        Zone::from_tzif(&std::fs::read(format!("/usr/share/zoneinfo/{name}")).ok()?)
+    }
+
     /// Reads a TZif file's first (32-bit) data block.
     pub fn from_tzif(b: &[u8]) -> Option<Zone> {
         if b.get(0..4)? != b"TZif" {
@@ -251,7 +264,11 @@ pub fn human_bytes(bytes: f64) -> String {
 
 /// How long until a reset: `in 2d 3h`, `in 2h 3m`, `in 4m`.
 pub fn reset_in(resets_at: &str, now: f64) -> String {
-    let at = epoch_ms(resets_at).unwrap_or(now);
+    until(epoch_ms(resets_at).unwrap_or(now), now)
+}
+
+/// How long until epoch millisecond `at`, as `reset_in` says it.
+pub fn until(at: f64, now: f64) -> String {
     let minutes = ((at - now) / 60_000.0).ceil().max(0.0) as i64;
     let (days, hours) = (minutes / 1440, minutes % 1440 / 60);
     if days > 0 {

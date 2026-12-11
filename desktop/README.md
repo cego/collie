@@ -553,7 +553,8 @@ host read, filtered by name, each name wrapped rather than cut; a definition rea
 Input a typed row, its JSON Schema and metadata folded, its Offers and, beside them where they fit, the Connections it uses,
 and Start a Run…, which opens the start dialog and leaves Task placement to the host), Schedules (each
 Machine's in its own section, next and last on this computer's clock, each row's own actions,
-Move to…; read again whenever the live Machines change, through an `on_layout` marker keyed by
+Move to…, and New Schedule, the first prefilled form: one line, a quieter line saying where its values came from, one confirm, and `common::prefilled`'s
+"Change…" over the fields; read again whenever the live Machines change, through an `on_layout` marker keyed by
 them), Archived (`archived.rs`: archived Tasks and Projects, above), and Usage (one section per Subscription account, ADR-0049; a thread asks again every
 minute while the app holds the page, as `useUsage` does). Settings draws each Machine's own as
 a table from `flock`'s `OwnRead`s, its controls in one 260 pt column, and Help me write it on

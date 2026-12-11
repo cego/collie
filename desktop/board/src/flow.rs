@@ -7,10 +7,11 @@ pub mod actions;
 pub mod glyph;
 pub mod inspector;
 
-use collie_desktop_protocol::generated::{DetailFlow, DetailFlowCurrent, GlyphState, Node};
+use collie_desktop_protocol::generated::{DetailFlow, DetailFlowCurrent, GlyphState, Lane, Node};
 use rune::{El, Key, KeyEvent, LineCap, LiveRegion, Mods, Path, Shape, canvas, col, row, text};
 use rune_kit::Kit;
 use serde::Serialize;
+use std::collections::HashMap;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Spot {
@@ -437,12 +438,28 @@ fn step<S: 'static>(
     }
 }
 
-/// One lane: its title, its Machine and how it runs, then its Steps, line after line.
+/// The Step of the `open` Run that started `run`'s lane, where the map has that Step.
+fn started_under(lanes: &[Lane], run: &str, open: Option<&str>) -> Option<(String, String)> {
+    let by = lanes.iter().find(|l| l.run == run)?.started_by.as_ref()?;
+    let step = by.step.as_ref()?;
+    let parent = lanes
+        .iter()
+        .find(|l| Some(l.run.as_str()) == open && l.run == by.run && l.run != run)?;
+    parent
+        .nodes
+        .iter()
+        .any(|n| &n.id == step)
+        .then(|| (by.run.clone(), step.clone()))
+}
+
+/// One lane: its title, its Machine and how it runs, then its Steps, line after line, each
+/// with the lanes it started beneath it.
 fn lane<S: 'static>(
     map: &FlowMap,
     lens: Lens<S>,
     lane: Row<'_>,
     current: Option<&Spot>,
+    under: &mut HashMap<(String, String), Vec<El>>,
     k: &Kit,
 ) -> El {
     let (cols, each) = columns(map.width, lane.nodes.len());
@@ -458,6 +475,21 @@ fn lane<S: 'static>(
             line = line.child(step(map, lens, lane.run, node, each, here, k));
         }
         lines = lines.child(line);
+        for node in chunk.iter() {
+            if let Some(started) = under.remove(&(lane.run.to_string(), node.id.clone())) {
+                lines = lines.child(
+                    col()
+                        .key(format!("flow-under-{}-{}", lane.run, node.id))
+                        .role("group")
+                        .label(format!("Started by {}", node.title))
+                        .gap(12.0)
+                        .pl(24.0)
+                        .py(8.0)
+                        .w_full()
+                        .children(started),
+                );
+            }
+        }
         if let Some(next) = chunks.get(at + 1).and_then(|c| c.first()) {
             lines = lines.child(turn(cols, each, next, k));
         }
@@ -490,18 +522,36 @@ fn lane<S: 'static>(
 }
 
 /// The Flow as a map: each lane's Steps as cards joined by arrows, wrapping line after line.
-/// `chosen` runs once another Step is chosen.
+/// `chosen` runs once another Step is chosen; `labels` names each lane's merge request by its
+/// Run; the lanes Steps of the `open` Run started are drawn under those Steps.
 pub fn flow_map<S: 'static>(
     map: &FlowMap,
     lens: fn(&mut S) -> &mut FlowMap,
     chosen: fn(&mut S),
+    labels: &HashMap<String, String>,
+    open: Option<&str>,
     k: &Kit,
 ) -> El {
     let lens = Lens { map: lens, chosen };
     let current = spot_of(&map.flow.current);
-    let lanes: Vec<El> = rows(&map.flow)
+    let mut under: HashMap<(String, String), Vec<El>> = HashMap::new();
+    let mut top = Vec::new();
+    for mut row in rows(&map.flow) {
+        if let Some(label) = labels.get(row.run) {
+            row.name = format!("{}, {label}", row.name);
+            row.meta = format!("{} · {label}", row.meta);
+        }
+        match started_under(&map.flow.lanes, row.run, open) {
+            Some(at) => {
+                let drawn = lane(map, lens, row, current.as_ref(), &mut HashMap::new(), k);
+                under.entry(at).or_default().push(drawn);
+            }
+            None => top.push(row),
+        }
+    }
+    let lanes: Vec<El> = top
         .into_iter()
-        .map(|row| lane(map, lens, row, current.as_ref(), k))
+        .map(|row| lane(map, lens, row, current.as_ref(), &mut under, k))
         .collect();
     // Rune's own roving is linear; this runs first and moves the map's stop, which focus follows.
     let keys = move |s: &mut S, ev: &KeyEvent, _: &mut rune::Tx| {

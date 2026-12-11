@@ -9,6 +9,7 @@ pub mod evidence;
 mod overview;
 pub mod reports;
 pub mod review;
+pub mod runs;
 pub mod tabs;
 mod view;
 pub mod when;
@@ -91,6 +92,23 @@ pub enum Form {
         fields: Vec<crate::board::offer_form::OfferEntry>,
         /// The change it is taken on, at the head its tab showed, for an offer that ships it.
         change: Option<review::Change>,
+    },
+    /// "Mark superseded by…": the Task's later Runs, one picked.
+    Supersede {
+        installation: String,
+        run: String,
+        n: usize,
+        state: String,
+        later: Vec<runs::Later>,
+        picked: usize,
+    },
+    /// "Take over in a new Run…": the offer started once confirmed.
+    TakeOver {
+        installation: String,
+        run: String,
+        n: usize,
+        state: String,
+        offer: collie_desktop_protocol::generated::Offer,
     },
     /// A proposal waiting for a yes or a no.
     Proposal {
@@ -909,6 +927,10 @@ impl App {
         match self.record_tab().as_str() {
             "overview" => {
                 self.read_task_context();
+                self.read_task_runs();
+                self.read_task_changes();
+            }
+            "flow" => {
                 self.read_task_runs();
                 self.read_task_changes();
             }
