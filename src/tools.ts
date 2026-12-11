@@ -18,6 +18,7 @@ import { choiceLines, newRequestId, runFacts } from "./operations";
 import { hostDatabase, recordsReadLayer } from "./records";
 import { backlogText as linearText, linearBacklog, linearCredentials } from "./linear";
 import { backlogText, projectBacklog } from "./backlog";
+import type { TaskRuns } from "./backlog";
 import { hostInstallation, readProject } from "./project";
 import { commitmentsOf, handoverText } from "./commitments";
 import { TaskContext } from "./task-context";
@@ -50,6 +51,7 @@ import {
   catalogueReadings,
   connectionReadings,
   hostRunProposals,
+  hostProjectBacklog,
   hostTasks,
   hostTaskChanges,
   hostChangeDiff,
@@ -157,6 +159,7 @@ const handlersFor = Effect.fn("Tools.handlers")(function* (
   env: PluginEnv,
   selected: boolean,
   reads?: RunAnswerReads,
+  taskRuns?: TaskRuns,
 ) {
   const services = yield* Effect.context<
     PlatformServices | ChildProcessSpawner.ChildProcessSpawner
@@ -404,7 +407,7 @@ const handlersFor = Effect.fn("Tools.handlers")(function* (
       answer(
         project === undefined
           ? Effect.succeed(refused("collie_backlog", "it needs the Project", TAKES.collie_backlog))
-          : said(backlogFacts(env, project, after)),
+          : said(backlogFacts(env, project, after, taskRuns)),
       ),
     collie_guidance: ({ project }) =>
       answer(
@@ -517,9 +520,10 @@ const answered = Effect.fn("Tools.answered")(
     input: JsonObject,
     selected: boolean,
     reads?: RunAnswerReads,
+    taskRuns?: TaskRuns,
   ) {
     const toolkit = yield* CollieTools.pipe(
-      Effect.provide(CollieTools.toLayer(handlersFor(env, selected, reads))),
+      Effect.provide(CollieTools.toLayer(handlersFor(env, selected, reads, taskRuns))),
     );
     return yield* answerWith(toolkit, name, input);
   },
@@ -577,7 +581,8 @@ export const answerRead = (
   name: (typeof FLOCK_READS)[number],
   input: JsonObject,
   reads?: RunAnswerReads,
-) => answered(env, name, input, false, reads);
+  taskRuns?: TaskRuns,
+) => answered(env, name, input, false, reads, taskRuns);
 
 const once = (draw: () => JsonObject) => {
   let drawn: JsonObject | undefined;
@@ -1026,12 +1031,13 @@ const backlogFacts = Effect.fn("Tools.backlog")(function* (
   env: PluginEnv,
   id: string,
   after: string | undefined,
+  taskRuns: TaskRuns | undefined,
 ) {
-  // WARNING: no host database yet is no Project yet; opening one read-only would fail.
-  if (!(yield* (yield* FileSystem.FileSystem).exists(`${env.stateDir}/host.db`))) {
-    return `No Project ${id} on this Machine.`;
+  if (taskRuns === undefined) {
+    const asked = yield* Effect.result(hostProjectBacklog(env, id, after));
+    return Result.isSuccess(asked) ? backlogText(id, asked.success) : `${asked.failure.message}.`;
   }
-  const read = yield* projectBacklog(env, id, after).pipe(
+  const read = yield* projectBacklog(env, id, after, taskRuns).pipe(
     Effect.provide(recordsReadLayer(env.stateDir)),
     Effect.result,
   );

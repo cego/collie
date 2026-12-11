@@ -1,18 +1,28 @@
 import * as Arr from "effect/Array";
 import * as Str from "effect/String";
 import { Data, Effect, Option, Result } from "effect";
-import type { ProjectBacklog } from "./board-model";
+import { taskMrs } from "./board";
+import { mrRefOf } from "./board-model";
+import type { MrState, ProjectBacklog } from "./board-model";
 import { gitlabHostOf } from "./config";
 import type { PluginEnv } from "./env";
+import { forgeOf } from "./forge/forge";
 import { forgeHttpLayer } from "./forge/http";
 import { LinearIndex } from "./linear-index";
 import { linearBacklog, linearCredentials } from "./linear";
 import { forgeOfProject, projectFromRemote, shell } from "./mr";
 import { readProject } from "./project";
 import type { ProjectRecord } from "./project";
+import { MergeRequests } from "./merge-requests";
+import { peersOf } from "./peers";
+import { hostInstallation } from "./project";
+import type { RunFacts } from "./runs";
 import { readTask } from "./task";
 
 type Item = ProjectBacklog["items"][number];
+type Finished = NonNullable<Item["finished"]>;
+type FinishedMr = Finished["mrs"][number];
+export type TaskRuns = (task: string) => Effect.Effect<ReadonlyArray<RunFacts>>;
 
 class NoProject extends Data.TaggedError("NoProject")<{ readonly message: string }> {}
 
@@ -98,10 +108,179 @@ const linked = Effect.fn("Backlog.linked")(function* (
   );
 });
 
+const FORGE_NAME = { github: "GitHub", gitlab: "GitLab" } as const;
+
+interface Judged {
+  readonly mr: FinishedMr;
+  readonly unread?: string;
+  readonly listed?: boolean;
+  readonly untagged?: boolean;
+}
+
+const judgedMr = Effect.fn("Backlog.judgedMr")(function* (
+  env: PluginEnv,
+  entry: { readonly id: string; readonly url: string | null; readonly label: string },
+  recorded: MrState | undefined,
+) {
+  const mr = (state: FinishedMr["state"]) => ({
+    id: entry.id,
+    url: entry.url ?? entry.label,
+    state,
+  });
+  const ref = mrRefOf(`mr:${entry.id}`);
+  if (recorded === "closed" || ref === null) {
+    return null;
+  }
+  if (recorded === "in-prod" || recorded === "open") {
+    const returned: Judged = { mr: mr(recorded) };
+    return returned;
+  }
+  const forge = forgeOf(ref);
+  const unread = (reason: string) => {
+    const returned: Judged = {
+      mr: mr("merged"),
+      unread: `${FORGE_NAME[forge.name]} could not be read: ${reason}`,
+    };
+    return returned;
+  };
+  const panel = yield* forge.details(ref, env.home, shell);
+  if (panel._tag === "Unavailable") {
+    return unread(panel.reason);
+  }
+  const state = Str.toLowerCase(panel.state);
+  if (state === "closed") {
+    return null;
+  }
+  if (state !== "merged") {
+    const returned: Judged = { mr: mr("open") };
+    return returned;
+  }
+  const wait = yield* forge.productionWait(ref, panel.mergedSha, env.home, shell);
+  if (wait === "carries") {
+    const returned: Judged = { mr: mr("in-prod") };
+    return returned;
+  }
+  if (wait === "listed") {
+    const returned: Judged = { mr: mr("merged"), listed: true };
+    return returned;
+  }
+  if (wait === "unread") {
+    const said = yield* forge.deployed(ref, "production", env.home, shell);
+    return unread(said.ok ? "its production deployments could not be read" : said.reason);
+  }
+  const released = yield* forge.releasedIn(ref, panel.mergedSha, env.home, shell);
+  if (!released.ok) {
+    return unread(released.reason);
+  }
+  const returned: Judged =
+    released.tag === null
+      ? { mr: mr("merged"), untagged: true }
+      : { mr: { ...mr("tagged"), tag: released.tag } };
+  return returned;
+});
+
+const verdictOf = (judged: ReadonlyArray<Judged>, going: boolean) => {
+  const verdict = (said: Finished["verdict"], why: string) => ({ verdict: said, why });
+  const unread = Arr.findFirst(judged, (one) => one.unread !== undefined);
+  if (Option.isSome(unread)) {
+    return verdict("unjudged", unread.value.unread ?? "");
+  }
+  if (judged.length === 0) {
+    return verdict("waits", "No merge request yet");
+  }
+  if (Arr.some(judged, (one) => one.mr.state === "open")) {
+    return verdict("waits", "Merge request still open");
+  }
+  if (Arr.some(judged, (one) => one.listed === true)) {
+    return verdict("waits", "Merged, waits for production");
+  }
+  if (Arr.some(judged, (one) => one.untagged === true)) {
+    return verdict("unjudged", "No production environment and no release tag");
+  }
+  if (going) {
+    return verdict("waits", "A Run is still going");
+  }
+  const tags = Arr.flatMap(judged, (one) => (one.mr.tag === undefined ? [] : [one.mr.tag]));
+  return verdict(
+    "finished",
+    tags.length === 0 ? "In production" : `Released in ${Arr.join(tags, ", ")}`,
+  );
+};
+
+const going = (run: RunFacts) => run.state === "running" || run.state === "waiting";
+
+const judged = Effect.fn("Backlog.judged")(function* (
+  env: PluginEnv,
+  items: ReadonlyArray<Item>,
+  taskRuns: TaskRuns,
+) {
+  const here = yield* hostInstallation(env.stateDir);
+  const peers = yield* peersOf(env.stateDir);
+  const local = yield* Effect.forEach(
+    Arr.filter(items, (item) => item.task?.installation === here),
+    (item) =>
+      Effect.flatMap(taskRuns(item.task?.id ?? ""), (runs) =>
+        Effect.map(taskMrs(runs), ({ entries }) => ({
+          task: item.task?.id ?? "",
+          going: Arr.some(runs, going),
+          entries,
+        })),
+      ),
+    { concurrency: 4 },
+  );
+  const recorded = yield* MergeRequests.use((requests) =>
+    requests.entriesOf(Arr.flatMap(local, (one) => Arr.map(one.entries, (entry) => entry.id))),
+  );
+  const finished = new Map(
+    yield* Effect.forEach(
+      local,
+      (one) =>
+        Effect.map(
+          Effect.forEach(one.entries, (entry) =>
+            judgedMr(env, entry, recorded.get(entry.id)?.state),
+          ),
+          (read) => {
+            const mrs = Arr.filter(read, (mr): mr is Judged => mr !== null);
+            const returned: Finished = {
+              mrs: Arr.map(mrs, (mr) => mr.mr),
+              going: one.going,
+              ...verdictOf(mrs, one.going),
+            };
+            return [one.task, returned] as const;
+          },
+        ),
+      { concurrency: 4 },
+    ).pipe(Effect.provide(forgeHttpLayer)),
+  );
+  return Arr.map(items, (item) => {
+    if (item.task === undefined) {
+      return item;
+    }
+    const kept = finished.get(item.task.id);
+    if (item.task.installation === here && kept !== undefined) {
+      return { ...item, finished: kept };
+    }
+    const machine = Option.getOrUndefined(
+      Arr.findFirst(peers, (peer) => peer.installation === item.task?.installation),
+    );
+    const returned: Item = {
+      ...item,
+      finished: {
+        mrs: [],
+        going: false,
+        verdict: "unjudged",
+        why: `Its Task is on ${machine?.name ?? item.task.installation}`,
+      },
+    };
+    return returned;
+  });
+});
+
 const linearSource = Effect.fn("Backlog.linear")(function* (
   env: PluginEnv,
   link: NonNullable<ProjectRecord["linear"]>,
   after: string | undefined,
+  taskRuns: TaskRuns | undefined,
 ) {
   const source = { kind: "linear" as const, name: link.name, url: link.url };
   const page = yield* linearCredentials(env).pipe(
@@ -131,7 +310,11 @@ const linearSource = Effect.fn("Backlog.linear")(function* (
       return one.assignee === null ? item : { ...item, assignee: one.assignee.name };
     }),
   );
-  const returned: ProjectBacklog = { source, items, next: page.success.next };
+  const returned: ProjectBacklog = {
+    source,
+    items: taskRuns === undefined ? items : yield* judged(env, items, taskRuns),
+    next: page.success.next,
+  };
   return returned;
 });
 
@@ -173,13 +356,14 @@ export const projectBacklog = Effect.fn("Backlog.project")(function* (
   env: PluginEnv,
   id: string,
   after?: string,
+  taskRuns?: TaskRuns,
 ) {
   const project = yield* readProject(id);
   if (project === null) {
     return yield* new NoProject({ message: `No Project ${id} on this Machine` });
   }
   if (project.linear !== undefined) {
-    return yield* linearSource(env, project.linear, after);
+    return yield* linearSource(env, project.linear, after, taskRuns);
   }
   if (project.repository !== undefined) {
     return yield* issuesSource(env, project.repository, project.forge ?? "github");
@@ -195,6 +379,25 @@ export const projectBacklog = Effect.fn("Backlog.project")(function* (
   };
   return returned;
 });
+
+const MR_WORDS = {
+  open: "open",
+  merged: "merged",
+  "in-prod": "in production",
+  tagged: "released",
+} as const;
+const finishedText = (finished: Finished) =>
+  `\n  ${finished.verdict}: ${finished.why}${
+    finished.mrs.length === 0
+      ? ""
+      : ` (${Arr.join(
+          Arr.map(
+            finished.mrs,
+            (mr) => `${mr.url} ${mr.tag === undefined ? MR_WORDS[mr.state] : `in ${mr.tag}`}`,
+          ),
+          ", ",
+        )})`
+  }`;
 
 export const backlogText = (project: string, read: ProjectBacklog) =>
   Arr.join(
@@ -214,7 +417,7 @@ export const backlogText = (project: string, read: ProjectBacklog) =>
         (one) =>
           `- ${one.ref} ${one.title} [${one.state}]${one.assignee === undefined ? "" : ` · ${one.assignee}`} · ${one.url}${
             one.task === undefined ? "" : ` · Task ${one.task.id} on ${one.task.installation}`
-          }`,
+          }${one.finished === undefined ? "" : finishedText(one.finished)}`,
       ),
       ...(read.next === null
         ? []

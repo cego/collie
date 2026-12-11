@@ -353,6 +353,7 @@ import {
 import { projectRepositories, projectsRoot } from "./projects";
 import { CREATE_SUGGESTED, projectSuggestions } from "./suggestions";
 import { projectBacklog } from "./backlog";
+import type { TaskRuns } from "./backlog";
 import { retitleGenericTasks } from "./tasknames";
 import { VerifySpecSchema } from "./verify-spec";
 import {
@@ -2721,6 +2722,8 @@ export const frontDoorHandlers = (
         nudges,
         ...shared
       } = yield* SharedBoard;
+      const taskRuns: TaskRuns = (task) =>
+        registry.scoped({ _tag: "task", task }).pipe(Effect.map(Arr.map(shared.factsOf)));
       const collecting = yield* Collecting;
       const forgeHttp = yield* ForgeHttp;
       const failedSuggestions = new Map<string, string>();
@@ -3830,7 +3833,7 @@ export const frontDoorHandlers = (
             Effect.provideContext(bun),
           ),
         projectBacklog: ({ project, after }) =>
-          projectBacklog(env, project, after).pipe(
+          projectBacklog(env, project, after, taskRuns).pipe(
             Effect.mapError((cause) => new HostRefused({ reason: reason(cause) })),
             Effect.provideContext(bun),
           ),
@@ -5284,7 +5287,7 @@ export const frontDoorHandlers = (
             Effect.flatMap(({ answerRead }) =>
               Effect.gen(function* () {
                 if (tool !== "collie_run") {
-                  return yield* answerRead(askerEnv(client), tool, input);
+                  return yield* answerRead(askerEnv(client), tool, input, undefined, taskRuns);
                 }
                 const { describeOffers, refusal } = yield* Effect.promise(
                   () => import("./lifecycle"),

@@ -632,6 +632,21 @@ export const ProjectBacklog = Schema.Struct({
       task: Schema.optionalKey(
         Schema.Struct({ installation: Schema.String, id: Schema.String, name: Schema.String }),
       ),
+      finished: Schema.optionalKey(
+        Schema.Struct({
+          mrs: Schema.Array(
+            Schema.Struct({
+              id: Schema.String,
+              url: Schema.String,
+              state: Schema.Literals(["open", "merged", "in-prod", "tagged"]),
+              tag: Schema.optionalKey(Schema.String),
+            }),
+          ),
+          going: Schema.Boolean,
+          verdict: Schema.Literals(["finished", "waits", "unjudged"]),
+          why: Schema.String,
+        }),
+      ),
     }),
   ),
   next: Schema.NullOr(Schema.String),

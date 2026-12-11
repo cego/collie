@@ -25,6 +25,7 @@ import { epochMs } from "../time";
 import type {
   DeployTier,
   ProductionWaitRead,
+  ReleasedRead,
   DeployedRead,
   StagingEnvironment,
   StagingRead,
@@ -1585,6 +1586,33 @@ function productionWait(ref: MrRef, mergedSha: string, cwd: string) {
   return returned;
 }
 
+const LatestRelease = Schema.Struct({ tag_name: Schema.String });
+
+function releasedIn(ref: MrRef, mergedSha: string, cwd: string) {
+  const returned: Effect.Effect<ReleasedRead, never, ForgeHttp> = Effect.gen(function* () {
+    if (mergedSha === "" || ref.project === null) {
+      return { ok: false, reason: "no merged commit to look for" };
+    }
+    const repo = `repos/${mrPath(ref)}`;
+    const latest = yield* rest(LatestRelease, cwd, `${repo}/releases/latest`);
+    if (!latest.ok) {
+      return latest.status === 404 ? { ok: true, tag: null } : latest;
+    }
+    const tag = latest.value.tag_name;
+    const compared = yield* rest(
+      Compare,
+      cwd,
+      `${repo}/compare/${mergedSha}...${encodeURIComponent(tag)}`,
+    );
+    if (!compared.ok) {
+      return compared;
+    }
+    const carries = compared.value.status === "identical" || compared.value.status === "ahead";
+    return { ok: true, tag: carries ? tag : null };
+  });
+  return returned;
+}
+
 const isStaging = (name: string) => /^(?:.+[-_/ ])?(?:stage|staging)(?:[-_/ ].+)?$/i.test(name);
 
 function stagingEnvironments<R>(
@@ -2180,6 +2208,7 @@ export const github: Forge = {
     ),
   liveTier,
   productionWait,
+  releasedIn,
   deployed,
   stagingEnvironments,
   runStatus,

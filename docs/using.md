@@ -1336,6 +1336,19 @@ GitLab, else nothing, with what to link. Desktop's Backlog tab, `collie project 
 takes nothing in. Linear is read with the Machine's own key (below), and a repository with the
 Machine's `gh` or `glab` sign-in; a missing key or a forge that refuses says why and what to do.
 
+Each Linear issue whose Task this Machine holds also says whether its work is finished, and
+why not. It is finished when the Task has at least one merge request that is not closed
+unmerged, every such merge request is in production, and none of the Task's Runs is going.
+Production is asked of the forge each time the backlog is read, never on a clock: a merge
+request already recorded in production counts as it is, and a merged one is in production
+once the forge's production environment carries its merged commit. A repository with no
+production environment counts a release tag that contains the merge instead: GitHub's latest
+published release, or on GitLab any tag on the commit. A production environment that does not
+carry the merge always waits, whatever the tags say. With neither an environment nor a tag the
+issue is left unjudged ("No production environment and no release tag"). A forge that cannot
+be read leaves it unjudged with the forge's reason, and an issue whose Task another Machine
+holds is not judged here ("Its Task is on <Machine>"). Nothing is moved in Linear by reading.
+
 `collie task intake-issue --issue '#12' --project <id>`, or `issue_intake` in chat, takes a
 repository's issue in as a Task of the Project, as `linear_intake` does for Linear. The same
 issue again opens its Task on this Machine unless `--distinct`; unlike Linear, Machines do not

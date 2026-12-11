@@ -36,6 +36,7 @@ import type { Runner } from "../mr";
 import type {
   DeployTier,
   ProductionWaitRead,
+  ReleasedRead,
   DeployedRead,
   StagingEnvironment,
   StagingRead,
@@ -478,6 +479,33 @@ function productionWait(ref: MrRef, mergedSha: string, cwd: string) {
       return "carries";
     }
     return listed === null ? "unread" : "listed";
+  });
+  return returned;
+}
+
+const TagRefs = Schema.Array(Schema.Struct({ name: Schema.String }));
+
+function releasedIn(ref: MrRef, mergedSha: string, cwd: string) {
+  const returned: Effect.Effect<ReleasedRead, never, ForgeHttp> = Effect.gen(function* () {
+    const reached = projectRest(ref, cwd);
+    if (!reached.ok) {
+      return reached;
+    }
+    if (mergedSha === "") {
+      return { ok: false, reason: "no merged commit to look for" };
+    }
+    const refs = yield* reached.rest(
+      TagRefs,
+      `repository/commits/${mergedSha}/refs?type=tag&per_page=100`,
+    );
+    if (!refs.ok) {
+      return refs;
+    }
+    const names = Arr.sort(
+      Arr.map(refs.value, (one) => one.name),
+      Order.make<string>((a, b) => Str.localeCompare(b, undefined, { numeric: true })(a)),
+    );
+    return { ok: true, tag: names.at(-1) ?? null };
   });
   return returned;
 }
@@ -2001,6 +2029,7 @@ export const gitlab: Forge = {
     ),
   liveTier,
   productionWait,
+  releasedIn,
   deployed,
   stagingEnvironments,
   readReview,
