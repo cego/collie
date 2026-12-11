@@ -17,6 +17,8 @@ here are in [`src/README.md`](src/README.md).
 - **Go to pane** → [ADR-0044](docs/adr/0044-go-to-pane-opens-the-pane-in-desktop.md),
   several panes and the Task chat in core: [ADR-draft-desktop-holds-several-terminals](docs/adr/draft-desktop-holds-several-terminals.md),
   `desktop/src/bun/terminal.ts`, `test/desktop-terminal.test.ts`, `desktop/src/shared/test/terminal-input.test.ts`.
+- **Planning a Task**, its Task spec and Hand to Collie → [ADR-draft-a-task-is-planned-in-its-own-chat](docs/adr/draft-a-task-is-planned-in-its-own-chat.md),
+  `src/task-spec.ts`, `src/task-context.ts`, `src/handoff.ts`.
 - **Placement** of a start → [ADR-0033](docs/adr/0033-a-run-started-from-the-home-is-placed-not-asked.md),
   joining a Task: [ADR-draft-a-tasks-work-is-what-its-runs-worked-on](docs/adr/draft-a-tasks-work-is-what-its-runs-worked-on.md),
   `taskWorking` in `src/engine.ts`, `test/placement.test.ts`, `src/route.ts`, `src/projects.ts`, `src/agent-start.ts`.
