@@ -2245,8 +2245,9 @@ export const github: Forge = {
             },
     ),
   defaultBranch: (ref, cwd) =>
-    Effect.map(rest(DefaultBranch, cwd, `repos/${mrPath({ project: ref.project, iid: "" })}`), (read) =>
-      read.ok ? { ok: true, value: read.value.default_branch } : read,
+    Effect.map(
+      rest(DefaultBranch, cwd, `repos/${mrPath({ project: ref.project, iid: "" })}`),
+      (read) => (read.ok ? { ok: true, value: read.value.default_branch } : read),
     ),
   reviewRequests: (_host, login, cwd) => reviewRequests(login, cwd),
   mine: (project, cwd) =>

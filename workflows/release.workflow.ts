@@ -400,11 +400,14 @@ const releaseRuns = step({
 });
 
 type SetEnd =
-  | { readonly _tag: "Released" | "LeftOpen" | "Failed"; readonly said: string }
+  | { readonly _tag: "Released" | "LeftOpen" | "Failed" | "LeftOut"; readonly said: string }
   | { readonly _tag: "NotStarted"; readonly on: SetMember; readonly blocker: SetEnd };
 
 const SetEndSchema: Schema.Codec<SetEnd> = Schema.Union([
-  Schema.Struct({ _tag: Schema.Literals(["Released", "LeftOpen", "Failed"]), said: text }),
+  Schema.Struct({
+    _tag: Schema.Literals(["Released", "LeftOpen", "Failed", "LeftOut"]),
+    said: text,
+  }),
   Schema.TaggedStruct("NotStarted", {
     on: Schema.Struct({ id: text, target: text, url: text, checkout: Schema.optionalKey(text) }),
     blocker: Schema.suspend(() => SetEndSchema),
@@ -419,13 +422,17 @@ const endLine = (member: SetMember, end: SetEnd) => {
       return `${member.url} left open: ${end.said}`;
     case "Failed":
       return `${member.url} failed: ${end.said}`;
+    case "LeftOut":
+      return `${member.url} left out: ${end.said}`;
     case "NotStarted":
       return `${member.url} was not started: it waits on ${end.on.url}, ${
         end.blocker._tag === "Failed"
           ? "whose release failed"
           : end.blocker._tag === "LeftOpen"
             ? "which was left open"
-            : "which was not started"
+            : end.blocker._tag === "LeftOut"
+              ? "which was left out"
+              : "which was not started"
       }`;
   }
 };
@@ -443,7 +450,7 @@ const releaseEach = (members: ReadonlyArray<SetMember>) =>
         success: MergeRequestReadSchema,
         execute: host.readMergeRequest({ cwd, mr: member.target, checkout: true }),
       });
-    const branches = [];
+    const branches: Array<Parameters<typeof stackOrder>[0][number]> = [];
     const byId = new Map<string, SetMember>();
     for (const member of members) {
       const now = yield* read(`read-${invocationFor("release", member)}`, member);
@@ -465,6 +472,70 @@ const releaseEach = (members: ReadonlyArray<SetMember>) =>
         )} each wait on another, so nothing was released`,
       );
     }
+    const projectOf = (id: string) => readMrRef(byId.get(id)!.target)!.project!;
+    const defaults = new Map<string, string>();
+    for (const [project, inRepository] of Rec.toEntries(
+      Arr.groupBy(branches, (one) => projectOf(one.id)),
+    )) {
+      const first = byId.get(inRepository[0].id)!;
+      const branch = yield* Activity.make({
+        name: `${invocationFor("release", first)}.default-branch`,
+        success: text,
+        error: WorkflowError,
+        execute: host.readDefaultBranch({ cwd, mr: first.target }),
+      }).pipe(Effect.mapError((error) => fail(`${error.reason}, so nothing was released`)));
+      defaults.set(project, branch);
+    }
+    const landsOn = (one: (typeof branches)[number]): string =>
+      Option.match(
+        Arr.findFirst(
+          branches,
+          (other) =>
+            other.id !== one.id &&
+            other.source === one.target &&
+            projectOf(other.id) === projectOf(one.id),
+        ),
+        { onNone: () => one.target, onSome: landsOn },
+      );
+    const leftOut = new Map(
+      Arr.flatMap(branches, (one) => {
+        const onto = defaults.get(projectOf(one.id))!;
+        const lands = landsOn(one);
+        return lands === onto
+          ? []
+          : [[one.id, `it lands on ${lands}, and the set tags ${onto}`] as const];
+      }),
+    );
+    const targetOf = new Map(Arr.map(branches, (one) => [one.id, one.target] as const));
+    const retargetOnto = (member: SetMember) =>
+      Effect.gen(function* () {
+        const from = targetOf.get(member.id)!;
+        const onto = defaults.get(projectOf(member.id))!;
+        if (from === onto) {
+          return null;
+        }
+        const named = invocationFor("release", member);
+        const now = yield* read(`${named}.before-retarget`, member);
+        if (now._tag === "Unreadable") {
+          return `it could not be read: ${now.why}, and the set tags ${onto}`;
+        }
+        if (now.target === onto) {
+          return null;
+        }
+        if (now.target !== from) {
+          return `it now targets ${now.target}, and the set tags ${onto}`;
+        }
+        const moved = yield* Activity.make({
+          name: `${named}.retarget`,
+          success: Schema.Struct({ ok: Schema.Boolean, message: text }),
+          execute: host.retargetMergeRequest({ cwd, mr: member.target, onto }),
+        });
+        if (!moved.ok) {
+          return `${moved.message}, and the set tags ${onto}`;
+        }
+        yield* host.record(runId, `retargeted ${member.url} from ${from} to ${onto}`);
+        return null;
+      });
     yield* forecast([releaseRuns]);
     const items = Arr.map(stacked.order, (one) => invocationFor("release", byId.get(one.id)!));
     const ends = new Map(
@@ -504,6 +575,12 @@ const releaseEach = (members: ReadonlyArray<SetMember>) =>
               const member = byId.get(one.id)!;
               const end = yield* DurableDeferred.into(
                 Effect.gen(function* () {
+                  const left = leftOut.get(one.id);
+                  if (left !== undefined) {
+                    const end: SetEnd = { _tag: "LeftOut", said: left };
+                    yield* host.record(runId, endLine(member, end));
+                    return end;
+                  }
                   const before = yield* Effect.forEach(one.waitsOn, (id) =>
                     Effect.map(DurableDeferred.await(ends.get(id)!), (end) => ({
                       on: byId.get(id)!,
@@ -511,12 +588,15 @@ const releaseEach = (members: ReadonlyArray<SetMember>) =>
                     })),
                   );
                   const blocked = Arr.findFirst(before, ({ end }) => end._tag !== "Released");
+                  const refused = Option.isSome(blocked) ? null : yield* retargetOnto(member);
                   const end: SetEnd = Option.isSome(blocked)
                     ? { _tag: "NotStarted", on: blocked.value.on, blocker: blocked.value.end }
-                    : yield* releaseRuns(releaseOne(member), {
-                        item: invocationFor("release", member),
-                        items,
-                      });
+                    : refused !== null
+                      ? { _tag: "LeftOut", said: refused }
+                      : yield* releaseRuns(releaseOne(member), {
+                          item: invocationFor("release", member),
+                          items,
+                        });
                   yield* host.record(runId, endLine(member, end));
                   return end;
                 }),
@@ -570,9 +650,10 @@ const releaseEach = (members: ReadonlyArray<SetMember>) =>
     );
     const count = (tag: SetEnd["_tag"]) => Arr.filter(ended, ({ end }) => end._tag === tag).length;
     const open = count("LeftOpen");
+    const out = count("LeftOut");
     const said = `${count("Released")} released, ${count("Failed")} failed, ${count("NotStarted")} not started${
       open > 0 ? `, ${open} left open` : ""
-    }: ${Arr.join(
+    }${out > 0 ? `, ${out} left out` : ""}: ${Arr.join(
       Arr.map(ended, ({ member, end }) => endLine(member, end)),
       "; ",
     )}${
@@ -583,7 +664,7 @@ const releaseEach = (members: ReadonlyArray<SetMember>) =>
             "; ",
           )}`
     }`;
-    if (count("Failed") > 0 || Arr.some(tags, (one) => one !== null && !one.ok)) {
+    if (count("Failed") > 0 || out > 0 || Arr.some(tags, (one) => one !== null && !one.ok)) {
       return yield* fail(said);
     }
     return said;

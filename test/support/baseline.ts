@@ -11065,7 +11065,7 @@ const setOnForge = (mrs: ReadonlyArray<Member>) =>
           ),
         });
       });
-    return { bin, merged };
+    return { bin, forge, merged };
   });
 
 const startedChild = (one: Member, workflow: "release" | "stage") => {
@@ -11558,6 +11558,208 @@ scenario(
         expect(outcomeText(status)).toBe(
           "add-picker is not a merge request this Run can find, so nothing was released",
         );
+      }),
+    ),
+);
+
+const stackedSet = (retargetsOnMerge: boolean) =>
+  Effect.gen(function* () {
+    const made = yield* releasableSet();
+    const model = yield* made.forge.model();
+    yield* made.forge.set({
+      ...model,
+      retargetsOnMerge,
+      mrs: [model.mrs[0]!, { ...model.mrs[1]!, targetBranch: made.first.source }],
+    });
+    return made;
+  });
+
+const releasedStack = (runId: string, retargetsOnMerge: boolean) =>
+  Effect.gen(function* () {
+    const { bin, forge, first, second, lastMerge } = yield* stackedSet(retargetsOnMerge);
+    const status = yield* driven(
+      {
+        entry: shipped("release"),
+        runId,
+        input: { mr: `${first.ref} ${second.ref}` },
+        host: releaseHost(),
+        runsChildren: true,
+      },
+      (run) =>
+        Effect.gen(function* () {
+          const a = yield* childDriven(first.invocation("release"));
+          const goA = yield* goAsked(a.asked, "go-1");
+          yield* a.answer("go-1", optionsOf([goA], "go-1")[0]!);
+          yield* ended(a.status);
+          yield* Deferred.await(startSignal(second.invocation("release")));
+          const atStart = Arr.findFirst(
+            (yield* forge.model()).mrs,
+            (one) => one.iid === second.iid,
+          );
+          expect(Option.map(atStart, (one) => one.targetBranch)).toEqual(Option.some("main"));
+          const b = yield* childDriven(second.invocation("release"));
+          const goB = yield* goAsked(b.asked, "go-1");
+          yield* b.answer("go-1", optionsOf([goB], "go-1")[0]!);
+          return yield* ended(run.status);
+        }),
+    );
+    const model = yield* forge.model();
+    yield* bin.restore();
+    expect(status).toMatchObject({ status: "complete" });
+    expect(model.tags).toEqual([
+      {
+        project: first.project,
+        run: `${runId}-${second.invocation("tag")}`,
+        sha: lastMerge,
+        merged: [`${first.project}!1`, `${second.project}!2`],
+      },
+    ]);
+    expect(Arr.map(model.merges ?? [], (one) => one.key)).toEqual([
+      `${first.project}!1`,
+      `${second.project}!2`,
+    ]);
+    const fs = yield* FileSystem.FileSystem;
+    return { model, second, log: yield* fs.readFileString(`${runDir(dir, runId)}/log.txt`) };
+  });
+
+scenario(
+  "release of a set retargets a stacked merge request onto the default branch before its Release Run starts, where the forge has not",
+  () =>
+    runEffect(
+      Effect.gen(function* () {
+        const { model, second, log } = yield* releasedStack("r-set-retarget", false);
+        expect(model.retargets).toEqual([{ key: `${second.project}!2`, onto: "main" }]);
+        expect(log).toContain(`retargeted ${second.url} from feature to main`);
+      }),
+    ),
+);
+
+scenario("release of a set leaves a stacked merge request the forge retargeted as it is", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const { model, log } = yield* releasedStack("r-set-forge-retargeted", true);
+      expect(model.retargets ?? []).toEqual([]);
+      expect(log).not.toContain("retargeted");
+    }),
+  ),
+);
+
+const tagsOnlySet = (members: ReadonlyArray<Member>, merged: ReadonlyArray<Member>) =>
+  Effect.gen(function* () {
+    const set = yield* setOnForge(members);
+    for (const one of merged) {
+      yield* set.merged(one);
+    }
+    return set;
+  });
+
+scenario(
+  "release of a set leaves out a merge request whose stack lands on a branch no member merges, and still releases and tags the rest",
+  () =>
+    runEffect(
+      Effect.gen(function* () {
+        const c = member("app", "3", "app-picker", "elsewhere");
+        const d = member("app", "4", "app-schema");
+        const { bin } = yield* tagsOnlySet([c, d], [d]);
+        const status = yield* driven(
+          {
+            entry: shipped("release"),
+            runId: "r-set-left-out",
+            input: { mr: `${c.ref} ${d.ref}` },
+          },
+          (run) => ended(run.status),
+        );
+        yield* bin.restore();
+        expect(new Set(started)).toEqual(new Set([startedChild(d, "release"), startedTag(d)]));
+        expect(status.status).toBe("failed");
+        expect(outcomeText(status)).toContain(
+          `1 released, 0 failed, 0 not started, 1 left out: ${c.url} left out: it lands on elsewhere, and the set tags main`,
+        );
+      }),
+    ),
+);
+
+scenario(
+  "release of a set leaves out a stacked merge request whose retarget the forge refuses, naming the forge's reason",
+  () =>
+    runEffect(
+      Effect.gen(function* () {
+        const a = member("app", "5", "app-schema");
+        const b = member("app", "6", "app-picker", "app-schema");
+        const { bin, forge } = yield* tagsOnlySet([a, b], [a]);
+        yield* forge.set({ ...(yield* forge.model()), refusesRetarget: "403 Forbidden" });
+        const status = yield* driven(
+          { entry: shipped("release"), runId: "r-set-refused", input: { mr: `${a.ref} ${b.ref}` } },
+          (run) => ended(run.status),
+        );
+        yield* bin.restore();
+        expect(new Set(started)).toEqual(new Set([startedChild(a, "release"), startedTag(a)]));
+        expect(status.status).toBe("failed");
+        expect(outcomeText(status)).toContain(`${b.url} left out: could not retarget`);
+        expect(outcomeText(status)).toContain("403 Forbidden");
+      }),
+    ),
+);
+
+scenario(
+  "release of a set leaves out a stacked merge request someone retargeted elsewhere while it waited, and retargets nothing",
+  () =>
+    runEffect(
+      Effect.gen(function* () {
+        const a = member("app", "7", "app-schema");
+        const b = member("app", "8", "app-picker", "app-schema");
+        const { bin, forge } = yield* tagsOnlySet([a, b], [a]);
+        const waiting = Deferred.makeUnsafe<void>();
+        childWaits.set(a.invocation("release"), waiting);
+        const status = yield* driven(
+          { entry: shipped("release"), runId: "r-set-moved", input: { mr: `${a.ref} ${b.ref}` } },
+          (run) =>
+            Effect.gen(function* () {
+              yield* Deferred.await(startSignal(a.invocation("release")));
+              const now = yield* forge.model();
+              yield* forge.set({
+                ...now,
+                mrs: Arr.map(now.mrs, (one) =>
+                  one.iid === b.iid ? { ...one, targetBranch: "release-2" } : one,
+                ),
+              });
+              yield* Deferred.succeed(waiting, undefined);
+              return yield* ended(run.status);
+            }),
+        );
+        const model = yield* forge.model();
+        yield* bin.restore();
+        expect(new Set(started)).toEqual(new Set([startedChild(a, "release"), startedTag(a)]));
+        expect(model.retargets ?? []).toEqual([]);
+        expect(status.status).toBe("failed");
+        expect(outcomeText(status)).toContain(
+          `${b.url} left out: it now targets release-2, and the set tags main`,
+        );
+      }),
+    ),
+);
+
+scenario(
+  "release of a set whose repository's default branch cannot be read starts no Release Run, naming the repository",
+  () =>
+    runEffect(
+      Effect.gen(function* () {
+        const a = member("app", "9", "app-schema");
+        const b = member("app", "10", "app-picker");
+        const { bin, forge } = yield* tagsOnlySet([a, b], []);
+        yield* forge.set({ ...(yield* forge.model()), protectionDown: true });
+        const status = yield* driven(
+          {
+            entry: shipped("release"),
+            runId: "r-set-no-default",
+            input: { mr: `${a.ref} ${b.ref}` },
+          },
+          (run) => ended(run.status),
+        );
+        yield* bin.restore();
+        expect(started).toEqual([]);
+        expect(status.status).toBe("failed");
+        expect(outcomeText(status)).toContain(`${a.project}'s default branch could not be read`);
       }),
     ),
 );

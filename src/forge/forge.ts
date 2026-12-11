@@ -362,7 +362,10 @@ export interface Forge {
     onto: string,
     cwd: string,
   ) => Effect.Effect<Posted, never, ForgeHttp>;
-  readonly defaultBranch: (ref: MrRef, cwd: string) => Effect.Effect<Answered<string>, never, ForgeHttp>;
+  readonly defaultBranch: (
+    ref: MrRef,
+    cwd: string,
+  ) => Effect.Effect<Answered<string>, never, ForgeHttp>;
   // WARNING: a retry reconciles an uncertain write with the forge before approving again.
   readonly approve: <R>(
     ref: MrRef,

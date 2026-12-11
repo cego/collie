@@ -169,7 +169,10 @@ for (const name of ["gitlab", "github"] as const) {
           ]);
           expect(fake.model().mrs[0]!.targetBranch).toBe("main");
           expect(fake.model().retargets).toEqual([
-            { key: name === "gitlab" ? `${PROJECT[name]}!30` : `${PROJECT[name]}#30`, onto: "main" },
+            {
+              key: name === "gitlab" ? `${PROJECT[name]}!30` : `${PROJECT[name]}#30`,
+              onto: "main",
+            },
           ]);
         }).pipe(Effect.provide(fake.layer)),
       );

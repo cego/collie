@@ -436,7 +436,9 @@ own repository is **stacked** on it: its branch is cut from the blocker's pushed
 its merge request is opened against that branch, so it shows only its own work. When the
 blocker merges and its branch is deleted, the forge retargets the stacked merge request to
 the default branch where the project allows it; Collie reads that and never retargets it
-itself. A Change blocked only by other repositories' Changes is cut from the default branch.
+itself, except in a release set, which retargets it onto the default branch once the set
+has merged its blocker
+([ADR-draft-a-release-set-tags-once](adr/draft-a-release-set-tags-once.md)). A Change blocked only by other repositories' Changes is cut from the default branch.
 The
 `implement` that fanned out is their parent until the last one ends, so stopping it stops
 them, resuming it goes on with the ones it already has rather than starting them again, and
@@ -694,6 +696,19 @@ branch is another's source branch waits on it, and so does one a fan-out's Chang
 on each of the set's merge requests whose Change is in an earlier wave of the same plan. A
 waiting one is started only once those Release Runs have merged theirs, costing nothing
 meanwhile. Merge requests that wait on each other are refused.
+The set lands only on each repository's default branch, read from the forge before any
+child starts; where it cannot be read, the set fails naming the repository and starts
+nothing. Following each merge request's target through the set's source branches in its
+repository, one whose stack reaches a shared branch, or a branch no merge request of the
+set merges, is **left out** before anything merges, with every one stacked on it: tagging
+the default branch could never carry its work. Once the merge requests a stacked one waits
+on have merged, the set reads it again. If the forge has retargeted it to the default
+branch, it starts; if it still targets its blocker's branch, the set retargets it there and
+logs `retargeted <mr> from <branch> to <default>` before its Release Run starts, so its
+review, Checks and Go are on what lands. One someone retargeted elsewhere meanwhile, or
+whose retarget the forge refuses, is left out with that branch or the forge's answer.
+After a squash merge the retargeted merge request may show its blocker's commits again and
+conflict; its Release Run repairs that and asks for a fresh Go.
 For merge requests in another repository, the set uses that repository's checkout under
 the Projects root for its merge children and tag Run.
 Each child keeps its own review, Checks, Go at its own head and Helle claims. Its Go is
@@ -705,8 +720,9 @@ application, stages the tag and asks for production once. A repository with noth
 gets no tag. A pending Merge Go or Production Go in one repository does not delay another
 repository's tag Run. Failed or open children do not hold back a tag over the others' merges. One
 waiting on a release that failed, or on a merge request left open, is not started. The Run
-ends saying how many released, failed and were not started, and how many were left open,
-naming each, and fails where one failed. A failed child offers **Release again** with its
+ends saying how many released, failed and were not started, and how many were left open
+or left out, naming each, and fails where one failed or was left out, once the rest are
+released and tagged. A failed child offers **Release again** with its
 one merge request; the set's Run never offers the whole set again. Picking several Gos in
 one question is not yet offered: each child asks its own.
 

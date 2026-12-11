@@ -279,7 +279,9 @@ export const ForgeModel = Schema.Struct({
   refusesApproval: Schema.optionalKey(Schema.Union([Schema.Boolean, Schema.String])),
   refusesMerge: Schema.optionalKey(Schema.Boolean),
   refusesRetarget: Schema.optionalKey(Schema.String),
-  retargets: Schema.optionalKey(Schema.Array(Schema.Struct({ key: Schema.String, onto: Schema.String }))),
+  retargets: Schema.optionalKey(
+    Schema.Array(Schema.Struct({ key: Schema.String, onto: Schema.String })),
+  ),
   retargetsOnMerge: Schema.optionalKey(Schema.Boolean),
   // WARNING: one failure per merge, in order; an `applied` one merges anyway.
   mergeFailures: Schema.optionalKey(
