@@ -27,6 +27,7 @@ import { DEFAULT_MODEL, resolveWithRoom, said as saidChoice } from "./harness-ch
 import type { AgentChoice, Chosen, Room } from "./harness-choice";
 import { appendJournal, readJournal } from "./journal";
 import { endManager, managerAgent, managerTerminal, openManager } from "./manager";
+import { managerInbox } from "./manager-forward";
 import { append as appendNews, asText, newsPath, read as readNews, settle } from "./news";
 import { pending, uncertain } from "./news";
 import type { Item } from "./news";
@@ -195,24 +196,27 @@ const ownerOf = (run: string) => projectOfRun.get(run) ?? null;
 
 export const heldFor = Effect.fn("ManagerWake.held")(function* (env: PluginEnv, project: string) {
   const herd = yield* machineHerd(env).pipe(Effect.orElseSucceed(() => null));
-  if (herd === null) {
-    const none: ReadonlyArray<Item> = [];
-    return { file: null, items: none };
-  }
-  const file = yield* newsPath(env.stateDir, herd);
-  const lines = yield* readNews(file);
+  const own = herd === null ? null : yield* newsPath(env.stateDir, herd);
+  const inbox = yield* managerInbox(env.stateDir, project);
   const conversation = conversationOf(project);
-  const doubted = new Set(uncertain(lines, conversation));
   const items: Array<Item> = [];
-  for (const item of pending(lines, conversation, Number.POSITIVE_INFINITY).items) {
-    if (doubted.has(item.key)) {
-      continue;
-    }
-    if (ownerOf(item.run) === project) {
+  const files = new Map<string, string>();
+  for (const file of own === null ? [inbox] : [own, inbox]) {
+    const lines = yield* readNews(file);
+    const doubted = new Set(uncertain(lines, conversation));
+    for (const item of pending(lines, conversation, Number.POSITIVE_INFINITY).items) {
+      if (doubted.has(item.key) || (file === own && ownerOf(item.run) !== project)) {
+        continue;
+      }
       items.push(item);
+      files.set(item.key, file);
     }
   }
-  return { file, items };
+  const oldestFirst = Arr.sort(
+    items,
+    Order.mapInput(Order.String, (item: Item) => item.at),
+  );
+  return { files, items: oldestFirst };
 });
 
 const warmFor = Config.Duration("COLLIE_MANAGER_WARM").pipe(
@@ -452,7 +456,7 @@ const deliver = Effect.fn("ManagerWake.deliver")(function* (
   env: PluginEnv,
   record: ProjectRecord,
   by: ManagerWokenBy,
-  held: { readonly file: string | null; readonly items: ReadonlyArray<Item> },
+  held: { readonly files: ReadonlyMap<string, string>; readonly items: ReadonlyArray<Item> },
   live: ManagerTerminal | undefined,
   words: string | undefined,
   rotation: ManagerRotation | undefined,
@@ -477,9 +481,10 @@ const deliver = Effect.fn("ManagerWake.deliver")(function* (
     `manager-${record.id}-${epochMs(at)}`,
   );
   const delivery = sent === "observed" ? "read" : "uncertain";
-  if (held.file !== null) {
-    for (const item of kept) {
-      yield* settle(held.file, item.key, delivery, conversationOf(record.id));
+  for (const item of kept) {
+    const file = held.files.get(item.key);
+    if (file !== undefined) {
+      yield* settle(file, item.key, delivery, conversationOf(record.id));
     }
   }
   const wake: typeof ManagerWake.Type = {

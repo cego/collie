@@ -25,6 +25,9 @@ import { shell } from "./mr";
 import { append as appendNews, newsPath, read as readNews, retired, supersede } from "./news";
 import { disputesIn, eventsIn, holding, idleAgain, readSaid, remember } from "./proactive";
 import { managerTurns, managersHear } from "./manager-wake";
+import { forwardHeard } from "./manager-forward";
+import { hostInstallation } from "./project";
+import type { ProjectRef } from "./project";
 import { latest, readDispositions } from "./disposition";
 import { readSeen } from "./seen";
 import { settled } from "./runs";
@@ -139,7 +142,8 @@ const news = Effect.fn("SideJobs.news")(function* (
   // WARNING: unread Tasks would put every Run in the host's own Herd and retire the rest's News.
   const tasks = yield* listLiveTasks;
   const herdOfTask = new Map(Arr.map(tasks, (task) => [task.id, task.herd ?? null]));
-  const projectOfTask = new Map(Arr.map(tasks, (task) => [task.id, task.project?.id ?? null]));
+  const here = yield* hostInstallation(env.stateDir);
+  const projectOfTask = new Map(Arr.map(tasks, (task) => [task.id, task.project ?? null]));
   const own = yield* machineHerd(env).pipe(Effect.orElseSucceed(() => null));
   for (const { herd } of sessions) {
     if (herd === null) {
@@ -149,14 +153,19 @@ const news = Effect.fn("SideJobs.news")(function* (
       runs,
       (run) => ((run.task === null ? null : herdOfTask.get(run.task)) ?? own) === herd,
     );
-    yield* managersHear(
-      env,
-      Arr.map(mine, (run) => ({
-        id: run.id,
-        project: run.task === null ? null : (projectOfTask.get(run.task) ?? null),
-      })),
-      yield* sayWhatHappened(env.stateDir, herd, mine, views, done),
-    );
+    const elsewhere = new Map<string, ProjectRef>();
+    const owners = Arr.map(mine, (run) => {
+      const ref = run.task === null ? null : (projectOfTask.get(run.task) ?? null);
+      if (ref !== null && here !== null && ref.installation !== here) {
+        elsewhere.set(run.id, ref);
+      }
+      return { id: run.id, project: ref === null || elsewhere.has(run.id) ? null : ref.id };
+    });
+    const heard = yield* sayWhatHappened(env.stateDir, herd, mine, views, done);
+    yield* managersHear(env, owners, heard);
+    if (here !== null && elsewhere.size > 0) {
+      yield* forwardHeard(env, here, yield* newsPath(env.stateDir, herd), elsewhere, heard);
+    }
   }
 });
 

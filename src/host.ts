@@ -234,7 +234,8 @@ import { installation as installedRelease, RELEASE_TAG } from "./release";
 import { Herdr, isSettled } from "./herdr";
 import type { AgentInfo, ManagerTerminal, TaskChatTerminal } from "./herdr";
 import { managerFace } from "./manager";
-import { managerMemo, managerReport, managersMoved } from "./manager-wake";
+import { managerMemo, managerReport, managersMoved, wakeManager } from "./manager-wake";
+import { takeForwarded } from "./manager-forward";
 import { taskOffers } from "./offers";
 import type { Offer } from "./offers";
 import { buildBoard, earliestDue, ownedMrs, taskFlowOf } from "./board";
@@ -307,6 +308,7 @@ import { markSeenSince, readSeen, recordSeen } from "./seen";
 import { readReplies } from "./replies";
 import {
   NEWS_TRAIL,
+  NewsItem,
   newsPath,
   newsTrail,
   pending as pendingNews,
@@ -587,6 +589,12 @@ export const HostRpcs = RpcGroup.make(
     payload: { notice: RunLinkNotice, request: Schema.String },
     success: Schema.Boolean,
     error: Schema.Union([HostRefused, RequestConflict]),
+  }),
+  // WARNING: a peer's News for a Project kept here; answers how many items were new.
+  Rpc.make("managerNews", {
+    payload: { project: Schema.String, items: Schema.Array(NewsItem) },
+    success: Schema.Finite,
+    error: HostRefused,
   }),
   Rpc.make("load", {
     payload: { entry: Schema.String },
@@ -1193,6 +1201,29 @@ const handlers = (
                 }),
               ),
             );
+          }).pipe(Effect.provideContext(bun)),
+        managerNews: ({ project, items }, { client }) =>
+          Effect.gen(function* () {
+            const sender = stampIn(declared, client).from?.machine;
+            const paired =
+              sender !== undefined &&
+              Arr.some(yield* peersOf(dir), (one) => one.installation === sender.installation);
+            if (!paired) {
+              return yield* new HostRefused({
+                reason: "only a paired Machine can send a Project's News",
+              });
+            }
+            const record = yield* readProject(project);
+            if (record === null || isArchived(record)) {
+              return 0;
+            }
+            const added = yield* takeForwarded(dir, sender.installation, project, items).pipe(
+              Effect.mapError((cause) => new HostRefused({ reason: reason(cause) })),
+            );
+            if (added > 0) {
+              yield* Effect.forkDetach(wakeManager({ ...env, stateDir: dir }, project, "news"));
+            }
+            return added;
           }).pipe(Effect.provideContext(bun)),
         identity: () =>
           Effect.succeed({
@@ -2639,7 +2670,7 @@ const sideJobsLayer = (
       });
       yield* Effect.forkScoped(
         sideJobs({
-          env,
+          env: { ...env, hostStamp: stamp },
           herdr,
           board: Effect.map(board, (built) => ({ views: built.views, runs: built.runs() })),
           boards: Stream.map(boards, (built) => ({
