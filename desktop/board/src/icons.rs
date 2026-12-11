@@ -142,4 +142,4 @@ icon!(
     "collie-archive",
     r#"<rect x="2.5" y="3" width="11" height="2.5" rx="0.75" stroke="currentColor" stroke-width="1.2" fill="none"/><path d="M3.5 5.5V12.25C3.5 12.8 3.95 13.25 4.5 13.25H11.5C12.05 13.25 12.5 12.8 12.5 12.25V5.5" stroke="currentColor" stroke-width="1.2" fill="none"/><path d="M6.25 8H9.75" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/>"#
 );
-pub use collie_desktop_chat::icons::GUIDANCE;
+pub use collie_desktop_chat::icons::{GUIDANCE, INFO};

@@ -28,6 +28,7 @@ import type { RegisteredApi } from "../src/registry";
 import { LAST_KNOWN_MIGRATION_ID, rollbackAt } from "../src/records-import";
 import { Store } from "../src/store";
 import { listLiveTasks, writeTask } from "../src/task";
+import { listProjects, writeProject } from "../src/project";
 import { CardRows } from "../src/card-rows";
 import { encodeStepLine, STEPS_FILE } from "../src/steps";
 
@@ -1242,6 +1243,57 @@ test("listLiveTasks excludes archived tasks, serves warm hits with 0 SQL, and in
         const afterArchive = yield* issued(listLiveTasks);
         expect(afterArchive.statements).toBe(1);
         expect(Arr.map(afterArchive.value, (t) => t.id)).toEqual(["t-live"]);
+      }).pipe(Effect.provideContext(built));
+    }).pipe(Effect.scoped),
+  ));
+
+test("listProjects serves a second board pass from memory without re-decoding, and reads again after a write", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const model = yield* held(["run-a"]);
+      const built = yield* Layer.build(recordsAt(stateDir)).pipe(
+        Effect.provideService(StoreWrites, model.wrote),
+        Effect.provideService(HeldRecords, model.heldRecords),
+      );
+      yield* Effect.gen(function* () {
+        const description = {
+          text: Str.repeat("A long Project description. ", 1000),
+          revision: 1,
+          at: "2026-10-30T09:30:00Z",
+          by: "operator",
+        };
+        yield* writeProject({
+          id: "project-described",
+          name: "Described",
+          created_at: "2026-10-30T09:00:00Z",
+          description,
+        });
+        yield* writeProject({
+          id: "project-plain",
+          name: "Plain",
+          created_at: "2026-10-30T08:00:00Z",
+        });
+        const first = yield* issued(listProjects);
+        expect(Arr.map(first.value, (one) => one.id)).toEqual([
+          "project-described",
+          "project-plain",
+        ]);
+        expect(first.value[0]?.description?.at).toBe("2026-10-30T09:30:00Z");
+        expect(first.statements).toBe(1);
+
+        const warm = yield* issued(listProjects);
+        expect(warm.statements).toBe(0);
+        expect(warm.value).toBe(first.value);
+
+        yield* writeProject({
+          id: "project-plain",
+          name: "Plain",
+          created_at: "2026-10-30T08:00:00Z",
+          starred_at: "2026-10-30T10:00:00Z",
+        });
+        const afterWrite = yield* issued(listProjects);
+        expect(afterWrite.statements).toBe(1);
+        expect(afterWrite.value[1]?.starred_at).toBe("2026-10-30T10:00:00Z");
       }).pipe(Effect.provideContext(built));
     }).pipe(Effect.scoped),
   ));

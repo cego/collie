@@ -56,6 +56,21 @@ export const TaskContextRead = Schema.Struct({
   current: Schema.NullOr(SpecView),
   spec: Schema.NullOr(SpecView),
   revisions: Schema.Array(SpecView),
+  criteria: Schema.optionalKey(
+    Schema.Array(
+      Schema.Struct({
+        ticket: Schema.String,
+        criterion: Schema.String,
+        tick: Schema.optionalKey(
+          Schema.Struct({
+            ticked: Schema.Boolean,
+            by: Schema.Struct({ name: Schema.String, origin: Schema.String }),
+            at: Schema.String,
+          }),
+        ),
+      }),
+    ),
+  ),
   // WARNING: present only where two revisions were named: the Plan view compares them and no other.
   comparison: Schema.NullOr(
     Schema.Struct({

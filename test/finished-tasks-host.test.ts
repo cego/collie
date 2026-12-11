@@ -1,7 +1,8 @@
 import * as Arr from "effect/Array";
 import * as Option from "effect/Option";
+import * as Rec from "effect/Record";
 import { expect, test } from "bun:test";
-import { Clock, Effect, Record, Schema } from "effect";
+import { Clock, Effect, Schema } from "effect";
 import * as SqliteClient from "@effect/sql-sqlite-bun/SqliteClient";
 import * as SqliteMigrator from "@effect/sql-sqlite-bun/SqliteMigrator";
 import * as Migrator from "effect/sql/Migrator";
@@ -90,7 +91,7 @@ test("a Task archived before its Ending was recorded opens on the migrated datab
     (world) =>
       Effect.gen(function* () {
         yield* Effect.gen(function* () {
-          const before = Record.filter(
+          const before = Rec.filter(
             migrations({
               ledgers: Effect.void,
               tasks: Effect.void,
