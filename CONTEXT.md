@@ -1107,7 +1107,7 @@ failed attempts that named each, so a test that keeps flaking can be found.
 
 **Change run** — One child Run of a fan-out, owning one Change's branch and merge request and building only that Change's tickets.
 
-**Stacked** — A Change blocked by another Change in the same repository. Its branch is cut from the blocker's, and its merge request targets the blocker's branch. When the blocker merges, Collie reads the retarget from the forge and never makes it itself.
+**Stacked** — A Change blocked by another Change in the same repository. Its branch is cut from the blocker's, and its merge request targets the blocker's branch. When the blocker merges, Collie reads the retarget from the forge and never makes it itself, except in a release set, whose Run retargets the merge request onto the default branch after merging its blocker, where the forge has not ([ADR-draft-a-release-set-tags-once](docs/adr/draft-a-release-set-tags-once.md)).
 
 **Wave** — The Change runs a fan-out starts together: those whose tickets are blocked by no ticket of a Change run still going. Ticket order inside a Change is its Change run's; order between Changes, in one repository or several, is the wave's. A plan whose Changes block each other in a cycle has no wave order and is refused, as is one whose "Blocked by" line names something that is not a ticket of the plan, or which numbers two tickets the same so that such a line cannot say which it means.
 

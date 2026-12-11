@@ -2233,6 +2233,22 @@ export const github: Forge = {
               message: `could not replace the description of ${mrWords(ref).label}: ${replaced.reason}`,
             },
     ),
+  retarget: (ref, onto, cwd) =>
+    Effect.map(
+      request(LOGIN, cwd, "PATCH", `repos/${mrPath(ref)}/pulls/${ref.iid}`, { base: onto }),
+      (retargeted) =>
+        retargeted.ok
+          ? { ok: true, message: `retargeted ${mrWords(ref).label} to ${onto}` }
+          : {
+              ok: false,
+              message: `could not retarget ${mrWords(ref).label} to ${onto}: ${retargeted.reason}`,
+            },
+    ),
+  defaultBranch: (ref, cwd) =>
+    Effect.map(
+      rest(DefaultBranch, cwd, `repos/${mrPath({ project: ref.project, iid: "" })}`),
+      (read) => (read.ok ? { ok: true, value: read.value.default_branch } : read),
+    ),
   reviewRequests: (_host, login, cwd) => reviewRequests(login, cwd),
   mine: (project, cwd) =>
     project === null ? Effect.succeed([]) : myMergeRequests(LOGIN, project, cwd),

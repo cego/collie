@@ -278,6 +278,11 @@ export const ForgeModel = Schema.Struct({
   approved: Schema.optionalKey(Schema.Array(Schema.String)),
   refusesApproval: Schema.optionalKey(Schema.Union([Schema.Boolean, Schema.String])),
   refusesMerge: Schema.optionalKey(Schema.Boolean),
+  refusesRetarget: Schema.optionalKey(Schema.String),
+  retargets: Schema.optionalKey(
+    Schema.Array(Schema.Struct({ key: Schema.String, onto: Schema.String })),
+  ),
+  retargetsOnMerge: Schema.optionalKey(Schema.Boolean),
   // WARNING: one failure per merge, in order; an `applied` one merges anyway.
   mergeFailures: Schema.optionalKey(
     Schema.Array(
@@ -373,6 +378,7 @@ interface Answer {
     readonly body: string;
   };
   readonly described?: { readonly mr: FakeMr; readonly body: string };
+  readonly retargeted?: { readonly mr: FakeMr; readonly onto: string };
   readonly enqueued?: { readonly mr: FakeMr; readonly head: string };
   readonly dequeued?: FakeMr;
   readonly failedMerge?: FakeMr;
@@ -1514,6 +1520,14 @@ function glabOnMr(model: ForgeModel, mr: FakeMr, rest: string, args: ReadonlyArr
         : json(glabMrJson(mr));
     return returned;
   }
+  const onto = field(args, "target_branch");
+  if (rest === "" && method === "PUT" && onto !== undefined) {
+    const returned: Answer =
+      model.refusesRetarget === undefined
+        ? { ...json(glabMrJson({ ...mr, targetBranch: onto })), retargeted: { mr, onto } }
+        : refused(model.refusesRetarget);
+    return returned;
+  }
   if (rest === "" && method === "PUT") {
     const body = field(args, "description") ?? "";
     const returned: Answer = { ...json(glabMrJson({ ...mr, body })), described: { mr, body } };
@@ -2046,6 +2060,17 @@ function ghApi(model: ForgeModel, route: string, args: ReadonlyArray<string>) {
         (one) => one.project === `github.com/${pullOnly[1]}` && one.iid === pullOnly[2],
       ),
     );
+    const onto = field(args, "base");
+    if (pull !== undefined && flag(args, "-X") === "PATCH" && onto !== undefined) {
+      const returned: Answer =
+        model.refusesRetarget === undefined
+          ? {
+              ...json({ number: Number(pull.iid), base: { ref: onto } }),
+              retargeted: { mr: pull, onto },
+            }
+          : refused(model.refusesRetarget);
+      return returned;
+    }
     if (pull !== undefined && flag(args, "-X") === "PATCH") {
       const body = field(args, "body") ?? "";
       const returned: Answer = {
@@ -2730,6 +2755,14 @@ export function answer(
     const { mr, body } = said.described;
     after = { ...after, mrs: Arr.map(after.mrs, (one) => (one === mr ? { ...one, body } : one)) };
   }
+  if (said.retargeted !== undefined) {
+    const { mr, onto } = said.retargeted;
+    after = {
+      ...after,
+      retargets: [...(after.retargets ?? []), { key: keyOf(forge, mr), onto }],
+      mrs: Arr.map(after.mrs, (one) => (one === mr ? { ...one, targetBranch: onto } : one)),
+    };
+  }
   if (said.enqueued !== undefined) {
     const { mr, head } = said.enqueued;
     after = {
@@ -2779,7 +2812,12 @@ export function answer(
       mrs: Arr.map(after.mrs, (one) =>
         one === mr
           ? { ...one, state: "merged", mergedSha: mergeCommitOf(one), mergedBy: by, mergedAt: at }
-          : one,
+          : after.retargetsOnMerge === true &&
+              one.project === mr.project &&
+              one.state === "open" &&
+              one.targetBranch === mr.sourceBranch
+            ? { ...one, targetBranch: mr.targetBranch ?? "main" }
+            : one,
       ),
     };
   }

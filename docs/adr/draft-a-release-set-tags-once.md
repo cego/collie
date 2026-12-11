@@ -24,12 +24,29 @@ names it.
 **D3. Every set works this way; there is no input to choose.** A Release of one merge
 request is unchanged.
 
+**D4. A set lands every merge request on the branch it tags.** A repository's merges are
+tagged together only if they reach one branch, its default branch, the only branch Release
+lands on. A merge request whose stack in the set lands elsewhere is left out before
+anything merges: a shared branch, or a branch no merge request of the set merges. The Run
+names it with that branch and fails once the rest are tagged. A stacked one waits for its
+blocker's merge, as before. Then, if the forge has not retargeted it, the set's Run
+retargets it to the default branch and logs it before its Release Run starts, so its
+review, Checks and Go are on what lands. For a release set only, this amends D7 of
+ADR-draft-tasks-merge-into-a-shared-branch and D2 of
+ADR-draft-a-tasks-merge-requests-are-its-waves-changes. Elsewhere Collie still reads the
+retarget and never makes it.
+
 ## Rejected
 
 - **An input to opt in.** A set exists to release things together. A choice on every start
   would keep the back-to-back versions as the default for no stated need.
 - **The last child to merge tags.** Gos come in any order, so no child knows ahead of time
   that it is last.
+- **Leaving out every stacked member the forge has not retargeted.** A squash merge that
+  keeps its branch never retargets, so a stack released together would never land without
+  a human step per member.
+- **Merging into the blocker's branch as the forge targets it.** After a squash merge that
+  branch is dead, and the work never reaches the default branch.
 
 ## Consequences
 
