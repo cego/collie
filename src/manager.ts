@@ -9,12 +9,16 @@ import type { YamlMap, YamlValue } from "./yaml";
 import { selfCommand } from "./env";
 import { DEFAULT_MODEL } from "./harness-choice";
 import {
+  autoCompactWindowFor,
   HARNESSES,
+  installedHelp,
   isPermissionMode,
   opencodeReporter,
+  opencodeUsage,
   permissionsAsWritten,
   startArgs,
 } from "./harness";
+import { OPENCODE_USAGE } from "./compactors";
 import { stringifyJson } from "./json";
 import { Herdr, MANAGER_LABEL } from "./herdr";
 import type { ManagerTerminal } from "./herdr";
@@ -36,6 +40,7 @@ import shipped from "../prompts/manager.md" with { type: "text" };
 
 const OperatorsSettings = Schema.fromJsonString(Schema.JsonObject);
 const isJsonArray = Schema.is(Schema.Array(Schema.Json));
+const isEntries = Schema.is(Schema.Array(Schema.String));
 
 export const managerTerminal = (project: string) => `collie-manager-${project}`;
 
@@ -65,9 +70,11 @@ export const managerAgent = Effect.fn("Manager.agent")(function* (
     project.manager?.agent ?? textOf(configValue(raw, "manager.agent")) ?? MANAGER_AGENT;
   const effort =
     project.manager?.effort ?? textOf(configValue(raw, "manager.effort")) ?? MANAGER_EFFORT;
+  const listed = project.manager?.fallbacks ?? configValue(raw, "manager.fallbacks");
+  const fallbacks = isEntries(listed) ? listed : [];
   const [harness, ...rest] = Str.split(agent, "/");
   const model = rest.length === 0 ? DEFAULT_MODEL : Arr.join(rest, "/");
-  return { harness, model, effort, raw };
+  return { harness, model, effort, fallbacks, raw };
 });
 
 type Face = NonNullable<ProjectView["manager"]>;
@@ -75,7 +82,11 @@ type Face = NonNullable<ProjectView["manager"]>;
 export const managerFace = (
   running: ManagerTerminal | undefined,
   project: Pick<ProjectRecord, "manager" | "wake">,
-  told: Pick<Face, "woke" | "lastTurnEnded" | "held"> | undefined,
+  told:
+    | (Pick<Face, "woke" | "lastTurnEnded" | "held" | "rotated"> & {
+        readonly fallback?: Face["fallback"] | undefined;
+      })
+    | undefined,
   raised: boolean,
 ) => {
   if (running === undefined) {
@@ -83,6 +94,8 @@ export const managerFace = (
   }
   const woke = told?.woke;
   const ended = told?.lastTurnEnded;
+  const fallback = told?.fallback;
+  const rotated = told?.rotated;
   const face: Face = {
     terminal: running.terminal,
     harness: running.harness,
@@ -101,6 +114,8 @@ export const managerFace = (
     paused: project.wake?.paused === true,
     ...(woke !== undefined && { woke }),
     ...(ended !== undefined && { lastTurnEnded: ended }),
+    ...(fallback !== undefined && { fallback }),
+    ...(rotated !== undefined && { rotated }),
   };
   return face;
 };
@@ -119,7 +134,11 @@ const answer = (running: Pick<ManagerTerminal, "terminal" | "harness" | "model" 
 const opening = Semaphore.makeUnsafe(1);
 
 // WARNING: at most one Manager per Project: core's roster is asked under the lock before a launch.
-export const openManager = (env: PluginEnv, project: ProjectRecord) =>
+export const openManager = (
+  env: PluginEnv,
+  project: ProjectRecord,
+  chosen?: { readonly harness: string; readonly model: string; readonly effort: string },
+) =>
   opening.withPermits(1)(
     Effect.gen(function* () {
       const herdr = new Herdr(env);
@@ -129,7 +148,9 @@ export const openManager = (env: PluginEnv, project: ProjectRecord) =>
       }
       const fs = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
-      const { harness, model, effort, raw } = yield* managerAgent(env, project);
+      const agent = yield* managerAgent(env, project);
+      const { harness, model, effort } = chosen ?? agent;
+      const raw = agent.raw;
       const adapter = HARNESSES[harness];
       if (adapter === undefined) {
         return yield* Effect.fail(`no harness ${harness} carries a Project Manager`);
@@ -204,8 +225,10 @@ export const openManager = (env: PluginEnv, project: ProjectRecord) =>
           reporter,
           opencodeReporter({ sessionFile: path.join(own, "session"), tty: "/dev/tty" }),
         );
+        const usage = path.join(own, "usage.js");
+        yield* fs.writeFileString(usage, opencodeUsage(path.join(own, OPENCODE_USAGE)));
         const plugins = isJsonArray(settings.plugin) ? settings.plugin : [];
-        reported = { ...settings, plugin: [...plugins, `file://${reporter}`] };
+        reported = { ...settings, plugin: [...plugins, `file://${reporter}`, `file://${usage}`] };
       }
       const mcp = adapter.mcp({
         command: self,
@@ -224,6 +247,8 @@ export const openManager = (env: PluginEnv, project: ProjectRecord) =>
           Effect.ignore,
         );
       }
+      const compacts = yield* autoCompactWindowFor(adapter, "auto", installedHelp);
+      const autoCompact = "passed" in compacts ? (compacts.passed ?? undefined) : undefined;
       const terminal = managerTerminal(project.id);
       const homeOf: Record<string, string> = {};
       if (adapter.id === "claude") {
@@ -233,7 +258,7 @@ export const openManager = (env: PluginEnv, project: ProjectRecord) =>
         name: terminal,
         argv: [
           adapter.kind,
-          ...startArgs(adapter, model_, prompt, effort, permissions),
+          ...startArgs(adapter, model_, prompt, effort, permissions, autoCompact),
           ...settingsArgs,
           ...mcp.args,
         ],

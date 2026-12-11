@@ -1701,6 +1701,7 @@ const ACTED_KINDS = new Set<string>([
   "manager_open",
   "manager_set",
   "manager_tell",
+  "manager_rotate",
   "manager_reply",
   "task_edit_spec",
   "task_adopt_plan",
@@ -6353,7 +6354,7 @@ const own = (
         return yield* Effect.never;
       }),
     );
-  }).pipe(Effect.provide([usageLayer, catalogueLayer(dir)]), Effect.orDie);
+  }).pipe(Effect.provide([usageLayer(dir), catalogueLayer(dir)]), Effect.orDie);
 
 // WARNING: A newer host is reported, not replaced: the client is what is stale.
 export const connect: (

@@ -154,6 +154,10 @@ pub struct ProjectManager {
     #[serde(rename = "lastTurnEnded", default, skip_serializing_if = "Option::is_none")]
     pub last_turn_ended: Option<String>,
     pub paused: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fallback: Option<ManagerFallback>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rotated: Option<ManagerRotated>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -186,6 +190,36 @@ pub enum By {
     CheckIn,
     #[serde(rename = "resume")]
     Resume,
+    #[serde(rename = "rotate")]
+    Rotate,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ManagerFallback {
+    pub from: String,
+    pub why: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ManagerRotated {
+    pub at: String,
+    pub cause: Cause,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum Cause {
+    #[serde(rename = "started")]
+    Started,
+    #[serde(rename = "size")]
+    Size,
+    #[serde(rename = "fallback")]
+    Fallback,
+    #[serde(rename = "usage-returned")]
+    UsageReturned,
+    #[serde(rename = "setting")]
+    Setting,
+    #[serde(rename = "asked")]
+    Asked,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -423,7 +457,7 @@ pub struct SaidItem {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Park {
-    pub cause: Cause,
+    pub cause: ParkCause,
     pub kind: Kind,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
@@ -436,7 +470,7 @@ pub struct Park {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub enum Cause {
+pub enum ParkCause {
     #[serde(rename = "output-absent")]
     OutputAbsent,
     #[serde(rename = "idle-budget")]

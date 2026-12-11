@@ -113,7 +113,7 @@ test("manager_open twice launches one Manager on core, in the Project's folder, 
     [],
   ));
 
-test("the Manager's agent is manager.agent, a Project's override wins over it, and default gives it back", () =>
+test("the Manager's agent is manager.agent, a Project's override moves a live Manager onto it, and default moves it back", () =>
   proves(
     "collie-manager-agent-",
     (world, core) =>
@@ -143,7 +143,7 @@ test("the Manager's agent is manager.agent, a Project's override wins over it, a
           "set-1",
         );
         expect(set?.state).toBe("applied");
-        const overridden = yield* reopen(3);
+        const overridden = yield* lastLaunch(core, project, 3);
         expect(overridden.argv).toContain("codex");
         expect(flagOf(overridden.argv ?? [], "-m")).toBe("gpt-5.5");
         expect(overridden.argv).toContain('model_reasoning_effort="low"');
@@ -151,7 +151,8 @@ test("the Manager's agent is manager.agent, a Project's override wins over it, a
         expect(
           (yield* act(world, { kind: "manager_set", project, default: true }, "set-2"))?.state,
         ).toBe("applied");
-        const restored = yield* reopen(4);
+        yield* core.report(terminal, "idle");
+        const restored = yield* lastLaunch(core, project, 4);
         expect(restored.argv).toContain("pi");
         expect(flagOf(restored.argv ?? [], "--model")).toBe("kimi-k2");
         expect(flagOf(restored.argv ?? [], "--thinking")).toBe("high");

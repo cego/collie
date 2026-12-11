@@ -506,14 +506,24 @@ const manager = Command.make(
       Flag.withDescription("Wake it again, with what was held while paused"),
       Flag.withDefault(false),
     ),
+    rotate: Flag.Boolean("rotate").pipe(
+      Flag.withDescription(
+        "Start it a fresh session seeded from the Project's handover, once its turn ends",
+      ),
+      Flag.withDefault(false),
+    ),
     requestId: requestIdFlag,
   },
-  ({ project, set, pause, resume, requestId }) =>
+  ({ project, set, pause, resume, rotate, requestId }) =>
     mutating(
       {
-        operation: set.length === 0 && !pause && !resume ? "manager_open" : "manager_set",
+        operation: rotate
+          ? "manager_rotate"
+          : set.length === 0 && !pause && !resume
+            ? "manager_open"
+            : "manager_set",
         run: null,
-        args: { project, set: [...set], pause, resume },
+        args: { project, set: [...set], pause, resume, rotate },
       },
       requestId,
       (env, id) =>
@@ -525,9 +535,16 @@ const manager = Command.make(
           if (pause && resume) {
             return err("invalid_input", "--pause and --resume ask opposite things; give one.");
           }
+          if (rotate && (set.length > 0 || pause || resume)) {
+            return err(
+              "invalid_input",
+              "--rotate goes alone; give --set, --pause or --resume apart.",
+            );
+          }
           const paused = pause ? { paused: true } : resume ? { paused: false } : {};
-          const action =
-            set.length === 0 && !pause && !resume
+          const action = rotate
+            ? { kind: "manager_rotate" as const, project }
+            : set.length === 0 && !pause && !resume
               ? { kind: "manager_open" as const, project }
               : { kind: "manager_set" as const, project, ...asked, ...paused };
           const answered = yield* asks(
@@ -554,7 +571,7 @@ const manager = Command.make(
     ),
 ).pipe(
   Command.withDescription(
-    "Open a Project's Manager on its host, or find the one already live, and say how to attach; --set edits which agent it runs on and when it wakes, --pause and --resume stop and restart its wakes",
+    "Open a Project's Manager on its host, or find the one already live, and say how to attach; --set edits which agent it runs on and when it wakes, --pause and --resume stop and restart its wakes, --rotate starts it a fresh session",
   ),
 );
 const tell = Command.make(

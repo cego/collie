@@ -579,7 +579,20 @@ export const sentenceAt = (view: TaskView, now: number) =>
 export const ageAt = (view: TaskView, now: number) =>
   view.started === undefined ? view.age : agoShort(view.started, now);
 export const RepositoryForge = Schema.Literals(["github", "gitlab"]);
-export const MANAGER_WOKEN_BY = ["news", "turn", "tell", "check-in", "resume"] as const;
+export const MANAGER_WOKEN_BY = ["news", "turn", "tell", "check-in", "resume", "rotate"] as const;
+export const MANAGER_ROTATIONS = [
+  "started",
+  "size",
+  "fallback",
+  "usage-returned",
+  "setting",
+  "asked",
+] as const;
+export type ManagerRotation = (typeof MANAGER_ROTATIONS)[number];
+const ManagerRotated = Schema.Struct({
+  at: Schema.String,
+  cause: Schema.Literals(MANAGER_ROTATIONS),
+}).annotate({ identifier: "ManagerRotated" });
 export type ManagerWokenBy = (typeof MANAGER_WOKEN_BY)[number];
 export const ProjectView = Schema.Struct({
   installation: Schema.String,
@@ -618,6 +631,12 @@ export const ProjectView = Schema.Struct({
       held: Schema.Finite,
       lastTurnEnded: Schema.optionalKey(Schema.String),
       paused: Schema.Boolean,
+      fallback: Schema.optionalKey(
+        Schema.Struct({ from: Schema.String, why: Schema.String }).annotate({
+          identifier: "ManagerFallback",
+        }),
+      ),
+      rotated: Schema.optionalKey(ManagerRotated),
     }).annotate({ identifier: "ProjectManager" }),
   ),
 });
@@ -1678,11 +1697,34 @@ export const ManagerWake = Schema.Struct({
   omitted: Schema.Int,
   words: Schema.optionalKey(Schema.String),
   delivery: Schema.Literals(["read", "uncertain"]),
-  rotation: Schema.optionalKey(Schema.Literal("started")),
+  rotation: Schema.optionalKey(Schema.Literals(MANAGER_ROTATIONS)),
 });
 
 export const ManagerReport = Schema.Struct({
   wakes: Schema.Array(ManagerWake),
+  rotations: Schema.Array(
+    Schema.Struct({
+      ...ManagerRotated.fields,
+      harness: Schema.String,
+      model: Schema.String,
+      effort: Schema.String,
+    }).annotate({ identifier: "ManagerRotation" }),
+  ),
+  agent: Schema.Array(
+    Schema.Struct({
+      harness: Schema.String,
+      model: Schema.String,
+      effort: Schema.NullOr(Schema.String),
+      running: Schema.Boolean,
+      why: Schema.optionalKey(Schema.String),
+    }).annotate({ identifier: "ManagerChainEntry" }),
+  ),
+  usage: Schema.Struct({
+    turns: Schema.Int,
+    tokens: Schema.Finite,
+    context: Schema.NullOr(Schema.Finite),
+    perTurn: Schema.NullOr(Schema.Finite),
+  }).annotate({ identifier: "ManagerUsage" }),
   held: ManagerWake.fields.items,
   policy: Schema.Struct({
     routine: Schema.optionalKey(Schema.Literals(["warm", "next"])),

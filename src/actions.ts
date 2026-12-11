@@ -264,6 +264,10 @@ export const ActionSchema = Schema.Union([
     ),
   }),
   Schema.Struct({
+    kind: Schema.Literal("manager_rotate"),
+    project: Schema.String.annotate({ description: "The Project's id" }),
+  }),
+  Schema.Struct({
     kind: Schema.Literal("manager_reply"),
     to: Schema.String.annotate({ description: "Who or what this answers" }),
     words: Schema.String,

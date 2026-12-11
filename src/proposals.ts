@@ -867,6 +867,7 @@ const NOT_ABOUT_A_RUN: ReadonlySet<ActionKind> = new Set([
   "manager_open",
   "manager_set",
   "manager_tell",
+  "manager_rotate",
   "manager_reply",
   "task_edit_spec",
   "task_adopt_plan",

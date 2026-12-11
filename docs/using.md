@@ -3458,7 +3458,7 @@ archive one.
 It runs on `manager.agent` at `manager.effort`, `claude/opus` at `high` unless you change
 them in Settings under Agents, with `manager.fallbacks` behind it. `collie project manager
 <project> --set agent=…` (or `effort=…`, `fallbacks=…`) overrides them for one Project, and
-`--set default` drops the override; the next start uses it. While it is live, the Project
+`--set default` drops the override; a live Manager moves onto it as a rotation, below. While it is live, the Project
 on the board carries its terminal, harness, model, effort, whether it is overridden, and its
 state: `woken` while the turn a wake started runs, `working`, `waiting` when it is blocked
 on you or idle with a proposal or escalation it raised still unanswered, or `asleep` when it
@@ -3483,6 +3483,30 @@ the host's time zone (`quiet=none` clears it; urgent items still wake it), and
 `check-in=off|30m|2h`. `--pause` stops its wakes and check-in until `--resume`, which wakes it
 with what was held. `collie project tell <project> "<words>"` wakes it now with your words and
 whatever is held; with no words it wakes on what is held.
+
+**A Manager rotates instead of filling up.** A rotation waits for the turn in progress to end,
+ends the terminal and starts a fresh session, whose first message says why and carries the
+Project's handover (what `collie_handover` reports) and everything held. Each rotation is
+journaled with when and its cause, and the Project on the board carries the last one:
+
+- `size`: a turn ended with the context the session's own files show past
+  `compact_at_tokens` (150,000 unless you change it). Where the harness allows it, its own
+  auto-compaction is set above that point, so the rotation comes first.
+- `fallback`: before each wake, the host judges `[override or manager.agent,
+  …manager.fallbacks]` against this Machine's [usage](#usage), as a Run's agent is judged,
+  and moves the Manager onto the first entry with room. While it runs on a fallback the
+  Project carries what it fell back from and why.
+- `usage-returned`: an earlier entry has room again, so it moves back.
+- `setting`: `--set` changed the agent it should run on.
+- `asked`: `collie project manager <project> --rotate`, or `manager_rotate {project}`;
+  at once if the Manager is idle.
+- `started`: no terminal was live, so a wake started one.
+
+**Each Manager's usage** is read from its harness's own session files (Claude Code, Codex, pi
+and OpenCode, with the readers a Run's token ledger uses) each time a turn ends. The host's
+`manager` front-door call answers with the agent chain, each entry with whether it runs and
+why it has no room, the last 20 rotations, and today's turns, tokens (input, cache and output),
+the current context and News items per wake.
 
 **A check-in** is a Schedule named `check-in-<project>`, kept by the policy and listed on the
 Schedules page. It wakes the Manager with what is held, or asks it to look at its live Tasks,
@@ -5080,7 +5104,8 @@ the Control Plane's header names each Subscription's busiest window, Desktop's U
 it across the Flock, one entry per account ([Collie Desktop](#collie-desktop)), and chat runs the command
 when you ask how much is left. `collie usage` also names, for each unfinished Run's agent,
 where a Fallback would move its work, as each card does
-([`fallbacks`](#settings)).
+([`fallbacks`](#settings)). A Project's Manager is judged the same way before each wake, along
+`manager.agent` and `manager.fallbacks` ([Project Managers](#project-managers)).
 
 The numbers come from where the harnesses' own `/usage` and `/status` get them:
 

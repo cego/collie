@@ -99,7 +99,13 @@ import {
 } from "./project";
 import type { ManagerOverride, ProjectRecord, ProjectRef, WakePolicy } from "./project";
 import { endManager, openManager } from "./manager";
-import { checkInName, checkInStart, managerReply, wakeManager } from "./manager-wake";
+import {
+  checkInName,
+  checkInStart,
+  managerReply,
+  rotateManager,
+  wakeManager,
+} from "./manager-wake";
 import { fallbackProblem } from "./settings";
 import { stringifyJson } from "./json";
 import { machineName, peersOf } from "./peers";
@@ -1961,7 +1967,7 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
           const written = yield* writeProject(
             Struct.keys(asked).length === 0 ? kept : { ...kept, manager: asked },
           );
-          return { written, was: woke ?? {} };
+          return { written, was: woke ?? {}, override: was };
         }),
       );
       if (changed === null) {
@@ -1977,6 +1983,9 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
       }
       if (changed.was.paused === true && done.wake?.paused !== true) {
         yield* wakeManager(env, done.id, "resume");
+      }
+      if (stringifyJson(changed.override ?? {}) !== stringifyJson(done.manager ?? {})) {
+        yield* rotateManager(env, done.id, "setting");
       }
       return {
         state: "applied" as const,
@@ -2036,6 +2045,26 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
           ? `${project.name}'s Manager is paused; resume it to tell it`
           : `${project.name}'s Manager was not told`,
       );
+    }),
+  );
+  registerExecutor("manager_rotate", (action, _by, env) =>
+    Effect.gen(function* () {
+      const project = yield* readProject(action.project);
+      if (project === null) {
+        return failed(`no Project ${action.project} here`);
+      }
+      if (isArchived(project)) {
+        return failed(`${project.name} is archived, so it has no Manager; restore it first`);
+      }
+      const outcome = yield* rotateManager(env, project.id, "asked");
+      return {
+        state: "applied" as const,
+        note:
+          outcome === "woke"
+            ? `${project.name}'s Manager started a fresh session`
+            : `${project.name}'s Manager starts a fresh session when its turn ends`,
+        project: project.id,
+      };
     }),
   );
   registerExecutor("manager_reply", (action, by, env) =>
