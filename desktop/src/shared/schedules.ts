@@ -3,6 +3,7 @@ import { pipe } from "effect/Function";
 import * as Arr from "effect/Array";
 import { Schema } from "effect";
 import { lastLine, ScheduleEntry } from "../../../src/schedule-model";
+import type { SavedStart, ScheduleChange } from "../../../src/schedule-model";
 
 export const MachineSchedules = Schema.Struct({
   installation: Schema.String,
@@ -34,6 +35,25 @@ export const scheduleAsk = (installation: string, name: string, action: Schedule
   action === "move"
     ? { kind: "move", from: installation, name }
     : { kind: "change", payload: { installation, name, change: action } };
+
+export const scheduleChangeOf = (asked: {
+  readonly change: ScheduleChange["change"];
+  readonly name: string;
+  readonly cron?: string | undefined;
+  readonly tz?: string | undefined;
+  readonly start?: SavedStart | undefined;
+}) => {
+  const { change, name, cron, tz, start } = asked;
+  const said: ScheduleChange | undefined =
+    change !== "add"
+      ? { change, name }
+      : cron === undefined || start === undefined
+        ? undefined
+        : tz === undefined
+          ? { change, name, cron, paused: false, start }
+          : { change, name, cron, tz, paused: false, start };
+  return said;
+};
 
 export interface ScheduleRowView {
   readonly name: string;

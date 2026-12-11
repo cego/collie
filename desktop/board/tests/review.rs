@@ -2,9 +2,10 @@
 //! selection.
 
 use collie_desktop_board::record::review::{
-    Anchor, Change, Draft, add_draft, clear_sent, compose, diff_anchor, edit_draft, in_hunks,
-    lines_at, plan_anchor, remove_draft,
+    Anchor, Change, Draft, Kind, add_draft, clear_sent, compose, diff_anchor, edit_draft, in_hunks,
+    lines_at, plan_anchor, remove_draft, send_back_note, unticked,
 };
+use collie_desktop_protocol::generated::CriteriaItem;
 use rune_kit::diff::{DiffState, LineRange, LineRef, Side, parse};
 
 fn plan(id: &str, file: &str, quote: &str, text: &str) -> Draft {
@@ -15,6 +16,7 @@ fn plan(id: &str, file: &str, quote: &str, text: &str) -> Draft {
             quote: quote.into(),
             run: None,
         },
+        kind: Kind::Comment,
         text: text.into(),
     }
 }
@@ -63,15 +65,18 @@ fn a_send_clears_only_the_drafts_it_carried_as_they_were_sent() {
 fn the_message_numbers_each_comment_in_the_order_written_with_its_place_quote_and_words() {
     let words = "Drop this.\n\n  Keep *that*, exactly as I typed it  ";
     assert_eq!(
-        compose(&[
-            plan(
-                "a",
-                "SPEC.md",
-                "The tab reads\nthe files again",
-                "Is this true?"
-            ),
-            plan("b", "issues/02-plan.md", "stamp", words),
-        ]),
+        compose(
+            &[
+                plan(
+                    "a",
+                    "SPEC.md",
+                    "The tab reads\nthe files again",
+                    "Is this true?"
+                ),
+                plan("b", "issues/02-plan.md", "stamp", words),
+            ],
+            false
+        ),
         [
             HEAD,
             "",
@@ -96,7 +101,7 @@ fn the_message_numbers_each_comment_in_the_order_written_with_its_place_quote_an
 fn a_plan_revision_instruction_preserves_exact_comments_and_does_not_select_an_implementation_choice()
  {
     let words = "  Start with DEV only.\nDo not lose this whitespace.  ";
-    let message = compose(&[plan("p", "SPEC.md", "STAGE", words)]);
+    let message = compose(&[plan("p", "SPEC.md", "STAGE", words)], false);
     assert!(message.contains(words));
     assert!(message.contains("Revise the plan and tickets"));
     assert!(message.contains("Leave its next-choice menu unanswered."));
@@ -113,6 +118,7 @@ fn a_source_runs_ticket_and_a_changes_lines_go_as_one_message_naming_each_and_on
             Some("run-plan-1"),
         )
         .unwrap(),
+        kind: Kind::Comment,
         text: "Is this still the contract?".into(),
     };
     let line = Draft {
@@ -129,10 +135,11 @@ fn a_source_runs_ticket_and_a_changes_lines_go_as_one_message_naming_each_and_on
                 head: "abc1234".into(),
             }),
         },
+        kind: Kind::Comment,
         text: "  This should be the 404 the ticket asks for.  ".into(),
     };
     assert_eq!(
-        compose(&[ticket, line]),
+        compose(&[ticket, line], false),
         [
             HEAD,
             "",
@@ -154,7 +161,9 @@ fn a_source_runs_ticket_and_a_changes_lines_go_as_one_message_naming_each_and_on
 #[test]
 fn one_comment_is_said_as_one() {
     assert_eq!(
-        compose(&[plan("a", "SPEC.md", "q", "c")]).lines().next(),
+        compose(&[plan("a", "SPEC.md", "q", "c")], false)
+            .lines()
+            .next(),
         Some(
             "1 review comment from the human in Desktop. Each names where it is, quotes what it is about, then says what they want."
         )
@@ -164,13 +173,13 @@ fn one_comment_is_said_as_one() {
 #[test]
 fn a_long_quote_keeps_its_start_and_end_300_characters_in_all() {
     let quote = format!("{}{}", "a".repeat(200), "b".repeat(200));
-    let said = compose(&[plan("a", "SPEC.md", &quote, "c")]);
+    let said = compose(&[plan("a", "SPEC.md", &quote, "c")], false);
     assert_eq!(
         said.lines().nth(3),
         Some(format!("> {}…{}", "a".repeat(150), "b".repeat(149)).as_str())
     );
     let short = "c".repeat(300);
-    let said = compose(&[plan("a", "SPEC.md", &short, "c")]);
+    let said = compose(&[plan("a", "SPEC.md", &short, "c")], false);
     assert_eq!(said.lines().nth(3), Some(format!("> {short}").as_str()));
 }
 
@@ -275,14 +284,18 @@ fn a_diff_draft_is_located_by_its_path_and_lines_and_by_the_side_as_it_was_for_r
     let diff = |id: &str, start: (Side, u32), end: (Side, u32)| Draft {
         id: id.into(),
         anchor: selected(start, end),
+        kind: Kind::Comment,
         text: id.into(),
     };
-    let said = compose(&[
-        diff("one", (New, 21), (New, 21)),
-        diff("many", (New, 20), (New, 22)),
-        diff("was", (Old, 1), (Old, 2)),
-        diff("was-one", (Old, 2), (Old, 2)),
-    ]);
+    let said = compose(
+        &[
+            diff("one", (New, 21), (New, 21)),
+            diff("many", (New, 20), (New, 22)),
+            diff("was", (Old, 1), (Old, 2)),
+            diff("was-one", (Old, 2), (Old, 2)),
+        ],
+        false,
+    );
     let places: Vec<&str> = said
         .lines()
         .filter(|line| {
@@ -336,4 +349,109 @@ fn a_point_on_a_drawn_line_is_that_line_on_each_side_and_in_split_on_its_half() 
     assert_eq!(at("df0.c4/notes/a.writing/diff-composer"), None);
     assert_eq!(at("df0"), None);
     assert_eq!(at("df0.g1/expand"), None);
+}
+
+const FIXTURE: &str = include_str!("../../fixtures/review-drafts.json");
+
+fn fixture_draft(draft: &serde_json::Value) -> Draft {
+    let s = |key: &str| {
+        draft["anchor"][key]
+            .as_str()
+            .unwrap_or_default()
+            .to_string()
+    };
+    let n = |key: &str| draft["anchor"][key].as_u64().unwrap() as u32;
+    let anchor = match draft["anchor"]["_tag"].as_str() {
+        Some("Plan") => Anchor::Plan {
+            file: s("file"),
+            quote: s("quote"),
+            run: None,
+        },
+        _ => Anchor::Diff {
+            path: s("path"),
+            side: match draft["anchor"]["side"].as_str() {
+                Some("deletions") => Side::Old,
+                _ => Side::New,
+            },
+            first: n("first"),
+            last: n("last"),
+            lines: serde_json::from_value(draft["anchor"]["lines"].clone()).unwrap(),
+            of: draft["anchor"].get("of").map(|of| Change {
+                mr: of["mr"].as_str().unwrap().into(),
+                label: of["label"].as_str().unwrap().into(),
+                head: of["head"].as_str().unwrap().into(),
+            }),
+        },
+    };
+    Draft {
+        id: draft["id"].as_str().unwrap().into(),
+        anchor,
+        kind: match draft["kind"].as_str() {
+            Some("replace") => Kind::Replace,
+            Some("delete") => Kind::Delete,
+            _ => Kind::Comment,
+        },
+        text: draft["text"].as_str().unwrap().into(),
+    }
+}
+
+#[test]
+fn the_shared_fixtures_drafts_compose_to_exactly_its_text() {
+    let cases: Vec<serde_json::Value> = serde_json::from_str(FIXTURE).unwrap();
+    assert_eq!(cases.len(), 3);
+    for case in cases {
+        let drafts: Vec<Draft> = case["drafts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(fixture_draft)
+            .collect();
+        let composed: Vec<String> = serde_json::from_value(case["composed"].clone()).unwrap();
+        assert_eq!(
+            compose(&drafts, case["many"].as_bool().unwrap()),
+            composed.join("\n"),
+            "{}",
+            case["name"]
+        );
+    }
+}
+
+#[test]
+fn only_a_humans_tick_takes_a_criterion_off_send_backs_note() {
+    let item = |criterion: &str, tick: serde_json::Value| -> CriteriaItem {
+        let mut item = serde_json::json!({"ticket": "01", "criterion": criterion});
+        if !tick.is_null() {
+            item["tick"] = tick;
+        }
+        serde_json::from_value(item).unwrap()
+    };
+    let by = |origin: &str, ticked: bool| serde_json::json!({"ticked": ticked, "by": {"name": "x", "origin": origin}, "at": "2026-12-01T10:00:00Z"});
+    let open = unticked(&[
+        item("Nobody looked", serde_json::Value::Null),
+        item("The human ticked it", by("desktop", true)),
+        item("An agent says met", by("agent", true)),
+        item("The human unticked it", by("desktop", false)),
+    ]);
+    assert_eq!(
+        open,
+        [
+            "Nobody looked",
+            "An agent says met",
+            "The human unticked it"
+        ]
+    );
+    let replace = Draft {
+        kind: Kind::Replace,
+        ..plan("r", "SPEC.md", "q", "Build it\n  once")
+    };
+    assert_eq!(
+        send_back_note(&[], &[replace], &open[..1], false),
+        [
+            "the plan's `SPEC.md`: replace it with “Build it once”",
+            "",
+            "These acceptance criteria are not ticked yet. Prove them, or say which need me to look:",
+            "- Nobody looked",
+        ]
+        .join("\n")
+    );
 }

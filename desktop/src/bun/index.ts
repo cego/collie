@@ -50,7 +50,6 @@ import type {
   MachineOwnRead,
   OnboardRun,
   OnboardStep,
-  TerminalCommand,
 } from "../shared/flock";
 import { RELEASE_PUBLIC_KEY } from "../../../src/signing";
 import { pruneDesktop, sweepSshControls } from "../../../src/desktop";
@@ -101,6 +100,7 @@ import {
 import type { FlockSettings } from "../shared/flock-settings";
 import { nowIso } from "../../../src/time";
 import { changedLine } from "../../../src/schedule-model";
+import { scheduleChangeOf } from "../shared/schedules";
 import { SettingValue, settingText } from "../../../src/settings";
 import { isString } from "../../../src/schema";
 import { keepOwn } from "../shared/machine-own";
@@ -109,9 +109,12 @@ import {
   DoorMap,
   doorTo,
   focusOn,
+  taskChatOver,
   offersOn,
   cardDetailOn,
   usageOn,
+  fallbacksOn,
+  launchesOn,
   cataloguesOn,
   machineOwnOn,
   schedulesOn,
@@ -161,14 +164,16 @@ import { slackUserSession } from "./slack-user";
 import { connectionsOn, githubLogin, readBack, reuseGitlab } from "./connection-reuse";
 import { ksshLogin } from "./kssh";
 import { flockInSyncSaid, inSync } from "../shared/in-sync";
-import { inTerminal, launched, openTerminal } from "./terminal";
+import { inTerminal, launched, terminalRpcs } from "./terminal";
 import {
+  addedOnceTested,
   addToCore,
   doctorOn,
   NOT_STARTED,
   onboardThrough,
   onboardingSkips,
   RELEASES,
+  sshHosts,
 } from "./onboarding";
 import {
   claudeLoginThrough,
@@ -526,6 +531,7 @@ const main = Effect.gen(function* () {
       return yield* settingsSync.edit(changes, yield* nowIso);
     });
   const editFlock = (key: string, typed: string) => editFlockSettings([{ key, value: typed }]);
+  const readableFlock = Effect.suspend(() => (flockReadable ? Effect.void : unreadableFlock));
   const boards = `${Utils.paths.userData}/machines`;
   const ownDirectory = `${Utils.paths.userData}/machine-own`;
   const ownReadings = new Map(
@@ -749,13 +755,13 @@ const main = Effect.gen(function* () {
       Effect.tap(recorded(job, machine.profile)),
     );
   };
-  const addToCoreAs = (job: string, target: string, label: string) =>
+  const addToCoreAs = (job: string, target: string, label: string, tested: OnboardRun) =>
     Effect.gen(function* () {
       // WARNING: adding a Machine removed earlier in this run is asking for it back.
       dropped.delete(label);
       const route = yield* open({ id: label, label, target, session: "default", enabled: true });
       yield* PubSub.publish(news, { _tag: "Routed", machine: route.machine });
-      yield* Fiber.join(yield* onboardAs(job, route, NOT_STARTED, [], undefined, target));
+      yield* Fiber.join(yield* onboardAs(job, route, tested, [], undefined, target));
     });
 
   const everyRoute = () => Arr.map([...routes.values()], ({ route }) => route);
@@ -1068,12 +1074,11 @@ const main = Effect.gen(function* () {
     Stream.runForEach(() => offer.directionChanged),
     Effect.forkIn(scope),
   );
-  let shownTerminal:
-    | {
-        readonly send: (command: TerminalCommand) => Effect.Effect<void>;
-        readonly ended: Deferred.Deferred<void>;
-      }
-    | undefined;
+  const terminals = terminalRpcs(
+    (installation) => doorTo(doors, installation),
+    (profile) => routes.get(profile)?.route,
+    uuid,
+  );
   let popped:
     | { readonly window: BrowserWindow; readonly closed: Deferred.Deferred<void> }
     | undefined;
@@ -1223,13 +1228,24 @@ const main = Effect.gen(function* () {
         if (Arr.some([target, label], (one) => Str.trim(one) === "")) {
           return yield* new ActionFailed({ reason: "a Machine needs an SSH target and a label" });
         }
+        const [to, as] = [Str.trim(target), Str.trim(label)];
         const job = yield* uuid;
-        yield* addToCoreAs(job, Str.trim(target), Str.trim(label)).pipe(
-          Effect.provide(BunServices.layer),
-          Effect.forkIn(scope),
-        );
+        const machine: KnownMachine = { profile: as, name: as, target: to, route: "ssh" };
+        yield* addedOnceTested({ collie, label: as, target: to }, tell(job, machine), (tested) =>
+          addToCoreAs(job, to, as, tested),
+        ).pipe(Effect.provide(BunServices.layer), Effect.forkIn(scope));
         return job;
       }),
+    sshHosts: () =>
+      sshHosts(
+        homedir(),
+        Arr.flatMap([...routes.values()], ({ route: { machine } }) => [
+          machine.name,
+          ...(machine.target === undefined
+            ? []
+            : [machine.target, Str.split(machine.target, "@").at(-1)!]),
+        ]),
+      ).pipe(Effect.provide(BunServices.layer)),
     credentials: () => SubscriptionRef.changes(credentials),
     flockSettings: () =>
       !flockReadable
@@ -1256,6 +1272,12 @@ const main = Effect.gen(function* () {
           );
           return `${key} is ${now === "" ? "unset" : `now ${now}`}; connected Machines are given it now, the rest when they connect`;
         }),
+      ),
+    removeFlockSetting: ({ key }) => readableFlock.pipe(Effect.andThen(settingsSync.remove(key))),
+    restoreFlockSetting: ({ key, setting }) =>
+      readableFlock.pipe(
+        Effect.andThen(settingsSync.restore(key, setting)),
+        Effect.as(`${key} is back in the Flock's settings`),
       ),
     setFlockSettings: ({ changes }) =>
       editFlockSettings(changes).pipe(
@@ -1414,6 +1436,7 @@ const main = Effect.gen(function* () {
         const request = again ?? (yield* uuid);
         return yield* actOn(doors, installation, request, action, logged, unsent);
       }),
+    taskChat: taskChatOver(doors, uuid),
     goToPane: ({ installation, runId }) =>
       Effect.gen(function* () {
         const door = yield* doorTo(doors, installation);
@@ -1430,37 +1453,7 @@ const main = Effect.gen(function* () {
         const opened = terminal !== null && (yield* launched(terminal));
         return { at, command: Result.getOrThrow(CommandLine.join(attach)), opened };
       }),
-    terminal: ({ installation, runId, agent, cols, rows }) =>
-      Stream.unwrap(
-        Effect.gen(function* () {
-          const door = yield* doorTo(doors, installation);
-          const route = routes.get(door.machine.profile)?.route;
-          if (route === undefined) {
-            return yield* new ActionFailed({ reason: "that Machine is not connected" });
-          }
-          const request = yield* uuid;
-          const opened = yield* openTerminal(
-            focusOn(door, request, runId, agent),
-            route,
-            cols,
-            rows,
-          );
-          // WARNING: one terminal at a time: a newer one ends this one.
-          if (shownTerminal !== undefined) {
-            Deferred.doneUnsafe(shownTerminal.ended, Effect.void);
-          }
-          const mine = { send: opened.send, ended: Deferred.makeUnsafe<void>() };
-          shownTerminal = mine;
-          yield* Effect.addFinalizer(() =>
-            Effect.sync(() => shownTerminal === mine && (shownTerminal = undefined)),
-          );
-          return opened.events.pipe(Stream.interruptWhen(Deferred.await(mine.ended)));
-        }),
-      ),
-    terminalSend: ({ command }) =>
-      shownTerminal === undefined
-        ? Effect.fail(new ActionFailed({ reason: "no terminal is open" }))
-        : shownTerminal.send(command),
+    ...terminals,
     openLink: ({ url }) =>
       appWindowFor(url).pipe(
         Effect.flatMap(Effect.fromNullishOr),
@@ -1511,6 +1504,17 @@ const main = Effect.gen(function* () {
       Effect.forEach(doors.values(), (door) => usageOn(door.machine, door.desktop), {
         concurrency: "unbounded",
       }),
+    fallbacks: ({ live }) =>
+      Effect.forEach(
+        doors.entries(),
+        ([installation, door]) =>
+          fallbacksOn(
+            door.machine,
+            launchesOn(door.record),
+            Arr.filter(live, (one) => one.installation === installation),
+          ),
+        { concurrency: "unbounded" },
+      ),
     schedules: () =>
       Effect.forEach(
         doors.entries(),
@@ -1638,11 +1642,18 @@ const main = Effect.gen(function* () {
     cleanup: ({ profile }) => cleanupOn(doors, profile),
     sweep: ({ installation, machine, request }) =>
       sweepOn(doors, { installation, machine }, request, logged),
-    changeSchedule: ({ installation, change, name, request: again }) =>
+    changeSchedule: ({ installation, request: again, ...asked }) =>
       Effect.gen(function* () {
         const request = again ?? (yield* uuid);
+        const change = scheduleChangeOf(asked);
+        if (change === undefined) {
+          return yield* new ActionFailed({
+            request,
+            reason: "A new Schedule needs its cron and what it starts.",
+          });
+        }
         const door = yield* doorTo(doors, installation);
-        const changed = yield* changeScheduleOn(door, { change, name }, request);
+        const changed = yield* changeScheduleOn(door, change, request);
         return changedLine(changed);
       }),
     moveSchedule: ({ from, to, name, checkout, request: again }) =>
@@ -1682,10 +1693,10 @@ const main = Effect.gen(function* () {
       doorTo(doors, installation).pipe(
         Effect.flatMap((door) => changeThreadWriteOn(door, runId, mr, write)),
       ),
-    artefacts: ({ installation, runId, refresh }) =>
+    artefacts: ({ installation, refresh, ...owner }) =>
       doorTo(doors, installation).pipe(
         Effect.flatMap((door) =>
-          artefactsOn(door, shown.machines.get(installation)?.artefacts === true, runId, refresh),
+          artefactsOn(door, shown.machines.get(installation)?.artefacts === true, owner, refresh),
         ),
       ),
     artefactSearch: (asked) =>
@@ -1694,19 +1705,19 @@ const main = Effect.gen(function* () {
         Arr.map(everyRoute(), (route) => route.machine),
         asked,
       ),
-    artefactRead: ({ installation, runId, id, revision, offset }) =>
+    artefactRead: ({ installation, runId, project, id, revision, offset }) =>
       doorTo(doors, installation).pipe(
-        Effect.flatMap((door) => artefactReadOn(door, runId, id, revision, offset)),
+        Effect.flatMap((door) => artefactReadOn(door, { runId, project }, id, revision, offset)),
       ),
     artefactRegister: ({ installation, ...asked }) =>
       doorTo(doors, installation).pipe(Effect.flatMap((door) => artefactRegisterOn(door, asked))),
-    artefactImport: ({ installation, runId, path, request }) =>
+    artefactImport: ({ installation, runId, project, path, request }) =>
       doorTo(doors, installation).pipe(
-        Effect.flatMap((door) => artefactImportOn(door, runId, path, request)),
+        Effect.flatMap((door) => artefactImportOn(door, { runId, project }, path, request)),
       ),
-    artefactSeen: ({ installation, runId, id, revision, request }) =>
+    artefactSeen: ({ installation, runId, project, id, revision, request }) =>
       doorTo(doors, installation).pipe(
-        Effect.flatMap((door) => artefactSeenOn(door, runId, id, revision, request)),
+        Effect.flatMap((door) => artefactSeenOn(door, { runId, project }, id, revision, request)),
       ),
     stage: (part) =>
       stageAttachment(own, part).pipe(

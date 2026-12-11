@@ -81,7 +81,8 @@ fn detail(head: &str, branch: &[&str]) -> Value {
             "slices": {"done": 0, "total": 0}, "rework": 0, "halts": [], "obstacles": []}},
         "finishedAt": 0, "findings": [], "verifications": [], "steering": [], "evidence": [],
         "diff": {"base": "abc", "live": true, "files": files},
-        "mr": merge_request(head)
+        "mr": merge_request(head),
+        "agents": [{"operation": "build", "agent": "build-1", "harness": "claude"}]
     }, "asOf": null, "bytes": 100})
 }
 
@@ -289,7 +290,7 @@ fn the_branch_patch_and_each_head_of_the_change_keep_their_own_viewed_files_and_
     assert!(
         matches!(&on_change[1].anchor, Anchor::Diff { of: Some(c), .. } if c.head == HEAD && c.mr == URL)
     );
-    assert!(compose(&on_change).contains(&format!("`src/a.rs:2` in {URL} at {HEAD}")));
+    assert!(compose(&on_change, false).contains(&format!("`src/a.rs:2` in {URL} at {HEAD}")));
 
     runtime.update(|app, _| app.show_diff_source(false));
     runtime.frame_at(600.0);
@@ -1410,7 +1411,8 @@ fn a_source_runs_plan_draft_and_a_changes_draft_go_as_one_private_delivery_kept_
         .fake
         .answer("changeThreads", Ok(threads(true, vec![])));
     settle(&mut runtime, &harness, 300.0);
-    runtime.update(|app, _| app.record.open.as_mut().unwrap().task = Some("t1".into()));
+    runtime.update(|app, _| app.record.open.as_mut().unwrap().task = Some("b1".into()));
+    builder_live(&mut runtime);
     comment(&mut runtime, "This should be the 404 the ticket asks for.");
 
     runtime.update(|app, _| app.open_in_task("r2".into(), "plan"));
@@ -1433,7 +1435,7 @@ fn a_source_runs_plan_draft_and_a_changes_draft_go_as_one_private_delivery_kept_
     assert!(label_of(&runtime, "send-review").contains("Send 2 comments"));
     assert_eq!(
         label_of(&runtime, "review-goes"),
-        "They go privately, as one message, to the agent at work on Run r1."
+        "They go privately, as one message, to implementer on Run r1."
     );
 
     let kept_by = |runtime: &Runtime<App>, run: &str| {
@@ -1454,6 +1456,10 @@ fn a_source_runs_plan_draft_and_a_changes_draft_go_as_one_private_delivery_kept_
     let sent = harness.fake.asked_of("act")[0]["action"].clone();
     assert_eq!(sent["_tag"], "Deliver");
     assert_eq!(sent["runId"], "r1");
+    assert!(
+        sent.get("plan").is_none(),
+        "another Run's plan is not r1's: {sent}"
+    );
     let text = sent["text"].as_str().unwrap();
     assert!(
         text.contains("`issues/03-api.md` in the plan of Run r2")
@@ -1483,4 +1489,78 @@ fn a_source_runs_plan_draft_and_a_changes_draft_go_as_one_private_delivery_kept_
         (0, 0),
         "applied, both Runs' drafts go"
     );
+}
+
+/// Gives the open record's Task the merge requests `labels` name.
+/// The builder live on Run r1's cards on Build box, to take review comments.
+fn builder_live(runtime: &mut Runtime<App>) {
+    runtime.update(|app, _| {
+        for card in app
+            .machines
+            .iter_mut()
+            .filter(|m| m.machine.installation == "inst-build")
+            .flat_map(|m| m.cards.iter_mut())
+            .filter(|card| card.run == "r1")
+        {
+            card.agents = serde_json::from_value(json!([{"name": "build-1", "role": "implementer",
+                "status": "working", "now": null, "run": "r1"}]))
+            .unwrap();
+        }
+    });
+}
+
+fn task_with_mrs(runtime: &mut Runtime<App>, labels: &'static [&'static str]) {
+    runtime.update(move |app, _| {
+        let installation = app.record.open.as_ref().unwrap().installation.clone();
+        let card = app
+            .machines
+            .iter_mut()
+            .filter(|m| m.machine.installation == installation)
+            .flat_map(|m| m.cards.iter_mut())
+            .next()
+            .expect("a Task on the record's machine");
+        card.mrs = Some(
+            labels
+                .iter()
+                .map(|label| {
+                    serde_json::from_value(json!({
+                        "id": label, "mr": label, "label": label, "short": label, "url": null,
+                        "run": "r1", "state": "open", "checks": null, "head": null, "ready": false,
+                        "disposition": null, "waitsOn": []
+                    }))
+                    .unwrap()
+                })
+                .collect(),
+        );
+        let task = card.id.clone();
+        app.record.open.as_mut().unwrap().task = Some(task);
+    });
+}
+
+#[test]
+fn a_changes_draft_says_which_merge_request_only_where_the_task_has_several() {
+    for (labels, on) in [(&["!7", "!8"][..], true), (&["!7"][..], false)] {
+        let harness = Harness::<App>::new();
+        let mut runtime = change_open(&harness);
+        harness
+            .fake
+            .answer("changeThreads", Ok(threads(true, vec![])));
+        settle(&mut runtime, &harness, 300.0);
+        task_with_mrs(&mut runtime, labels);
+        builder_live(&mut runtime);
+        comment(&mut runtime, "Name this better.");
+        runtime.frame_at(450.0);
+        assert_eq!(said(&runtime, ", on !7"), on, "the tray, with {labels:?}");
+        // The Task's gate stacks above the diff here, so the tray is scrolled to.
+        runtime.update(|_, tx| tx.scroll_to_instant("review-scroll", 0.0, 10_000.0));
+        press(&mut runtime, "send-review", 500.0);
+        let sent = harness.fake.asked_of("act");
+        let text = sent[0]["action"]["text"].as_str().unwrap();
+        assert_eq!(
+            text.contains(&format!("`src/a.rs:2` on !7 in {URL}")),
+            on,
+            "{text}"
+        );
+        assert_eq!(text.contains("on !"), on, "{text}");
+    }
 }

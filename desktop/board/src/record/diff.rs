@@ -2,7 +2,7 @@
 //! from `runFile`, viewed ticks, big files closed, and selected lines made review comments. Its
 //! logic is a copy of `diff-view.ts`, which stays its owner.
 
-use super::review::{Anchor, Change, Draft, Recorded, diff_anchor, lines_at};
+use super::review::{Anchor, Change, Draft, Kind, Recorded, diff_anchor, kept, lines_at};
 use crate::App;
 use collie_desktop_protocol::generated::{ActPayloadAction, TaskPost, TaskPostTag};
 use collie_desktop_protocol::generated::{
@@ -914,6 +914,9 @@ impl App {
         tab.writing = None;
         tab.comment = TextEdit::default();
         tab.state.set_selection(None);
+        if let Some(record) = &mut self.record.open {
+            record.kind = Kind::Comment;
+        }
         self.diff_drafts_changed();
     }
 
@@ -1023,19 +1026,20 @@ impl App {
         let (Some(record), Some(tab)) = (&self.record.open, &mut self.diff) else {
             return;
         };
-        let said = tab.comment.text.trim().to_string();
-        let Some(anchor) = tab
-            .writing
-            .clone()
-            .or_else(|| tab.anchor())
-            .filter(|_| !said.is_empty())
-        else {
-            return;
-        };
         let to = if offered.contains(&tab.to) {
             tab.to
         } else {
             To::Private
+        };
+        let kind = match to {
+            To::Private => record.kind,
+            _ => Kind::Comment,
+        };
+        let (Some(anchor), Some(said)) = (
+            tab.writing.clone().or_else(|| tab.anchor()),
+            kept(kind, &tab.comment.text),
+        ) else {
+            return;
         };
         let run = record.key();
         let task = record.task.clone();
@@ -1074,10 +1078,15 @@ impl App {
                 let draft = Draft {
                     id: format!("d{}", self.record.made),
                     anchor,
+                    kind,
                     text: said,
                 };
                 self.record.keep_draft(run, task, draft);
+                self.ask_follow_up();
             }
+        }
+        if let Some(record) = &mut self.record.open {
+            record.kind = Kind::Comment;
         }
         self.diff_drafts_changed();
     }
@@ -1337,7 +1346,7 @@ impl App {
         let quote: Vec<String> = lines.iter().map(|line| format!("> {line}")).collect();
         let text = format!(
             "{}\n\n{}\n\n{said}",
-            super::view::anchor_said(anchor),
+            super::view::anchor_said(anchor, self.many_mrs()),
             quote.join("\n")
         );
         let action = ActPayloadAction::TaskPost(TaskPost {
@@ -2003,16 +2012,20 @@ pub fn view(app: &App, k: &Kit) -> El {
         .filter(|_| tab.built && !tab.base.is_empty() && app.record_archived().is_none())
         .into_iter()
         .flat_map(|change| {
-            record.ships.iter().map(move |offer| {
-                let id = offer.id.clone();
-                Button::new(offer.title.clone())
-                    .variant(ButtonVariant::Outline)
-                    .disabled(offer.unavailable.is_some())
-                    .on_press(move |app: &mut App| app.ship_change(id.clone()))
-                    .build(k)
-                    .key(format!("diff-ship-{}", offer.id))
-                    .label(format!("{} {}", offer.title, change.said()))
-            })
+            record
+                .offers
+                .iter()
+                .filter(|offer| offer.ships.is_some())
+                .map(move |offer| {
+                    let id = offer.id.clone();
+                    Button::new(offer.title.clone())
+                        .variant(ButtonVariant::Outline)
+                        .disabled(offer.unavailable.is_some())
+                        .on_press(move |app: &mut App| app.ship_change(id.clone()))
+                        .build(k)
+                        .key(format!("diff-ship-{}", offer.id))
+                        .label(format!("{} {}", offer.title, change.said()))
+                })
         });
     let form = match &record.form {
         Some(super::Form::Offer {
@@ -2543,13 +2556,19 @@ fn composer(app: &App, k: &Kit) -> El {
     let Some(anchor) = &tab.writing else {
         return row();
     };
-    let ready = !tab.comment.text.trim().is_empty();
     let offered = app.comment_destinations();
     let to = if offered.contains(&tab.to) {
         tab.to
     } else {
         To::Private
     };
+    let kind = match (to, &app.record.open) {
+        (To::Private, Some(record)) => record.kind,
+        _ => Kind::Comment,
+    };
+    let ready = kept(kind, &tab.comment.text).is_some();
+    let (placeholder, field, save) = super::view::kind_words(kind);
+    let many_mrs = app.many_mrs();
     let label = tab
         .source
         .as_ref()
@@ -2557,7 +2576,7 @@ fn composer(app: &App, k: &Kit) -> El {
     let (goes, send) = match to {
         To::Private => (
             "kept as a private draft for the agent you send your review to".to_string(),
-            "Comment",
+            save,
         ),
         To::Thread => (
             format!("posted as a thread on {label} as your forge login"),
@@ -2592,7 +2611,7 @@ fn composer(app: &App, k: &Kit) -> El {
         .role("group")
         .label(format!(
             "{}, {goes}",
-            super::view::anchor_said(anchor).replacen("On ", "Comment on ", 1)
+            super::view::anchor_said(anchor, many_mrs).replacen("On ", "Comment on ", 1)
         ))
         .gap(8.0)
         .padding(10.0)
@@ -2601,11 +2620,12 @@ fn composer(app: &App, k: &Kit) -> El {
         .border(1.0, k.c.border_base)
         .on_press(|_: &mut App| {})
         .child(
-            text(super::view::anchor_said(anchor).replacen("On ", "Comment on ", 1))
+            text(super::view::anchor_said(anchor, many_mrs).replacen("On ", "Comment on ", 1))
                 .font(k.ty.small)
                 .color(k.c.text_muted),
         )
         .children(picker)
+        .children((to == To::Private).then(|| super::view::kind_picker(kind, k)))
         .child(
             text(format!("It is {goes}."))
                 .key("comment-goes")
@@ -2623,8 +2643,11 @@ fn composer(app: &App, k: &Kit) -> El {
         .child(
             TextInput::new(&tab.comment)
                 .width(None)
-                .placeholder("Say what should change")
-                .label("Comment on the selected lines")
+                .placeholder(placeholder)
+                .label(match kind {
+                    Kind::Comment => "Comment on the selected lines",
+                    _ => field,
+                })
                 .on_edit(|app: &mut App| &mut diff_tab_of(app).comment)
                 .on_submit(|app: &mut App, _| app.add_diff_comment())
                 .on_key(|app: &mut App, ev: &rune::KeyEvent, tx: &mut Tx| app.comment_key(ev, tx))

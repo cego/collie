@@ -93,6 +93,19 @@ test("review comments to a role, or to the agent at work, name only who they are
     }),
   ));
 
+test("plan comments carry the plan mark to the host, so it records what was sent", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const { decoded } = yield* sent(
+        { _tag: "Deliver", runId: "r-1", agent: "plan-2", text: "Why?", plan: true },
+        applied,
+      );
+      expect(decoded).toEqual([
+        { kind: "deliver", run: "r-1", agent: "plan-2", text: "Why?", mode: "now", plan: true },
+      ]);
+    }),
+  ));
+
 test("a note on a step still names its step", () =>
   Effect.runPromise(
     Effect.gen(function* () {
@@ -188,6 +201,26 @@ test("an About save reaches its host as the edited description on the revision i
         { kind: "project_describe", state: "applied", note: "revision 3" },
       );
       expect(decoded).toEqual([{ kind: "project_describe", project: "pay", text, base: 2 }]);
+    }),
+  ));
+
+test("About's Remove and its Undo reach the host as the Project artefact's removal and restore", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const removed = yield* sent(
+        { _tag: "ProjectArtefactRemove", project: "pay", id: "a1" },
+        { kind: "project_artefact_remove", state: "applied", note: "removed" },
+      );
+      expect(removed.decoded).toEqual([
+        { kind: "project_artefact_remove", project: "pay", id: "a1" },
+      ]);
+      const restored = yield* sent(
+        { _tag: "ProjectArtefactRestore", project: "pay", id: "a1" },
+        { kind: "project_artefact_restore", state: "applied", note: "restored" },
+      );
+      expect(restored.decoded).toEqual([
+        { kind: "project_artefact_restore", project: "pay", id: "a1" },
+      ]);
     }),
   ));
 

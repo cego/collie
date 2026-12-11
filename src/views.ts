@@ -51,7 +51,7 @@ import type { MachineOwn, ReviewFinding } from "./board-model";
 import { isReachKey } from "./reach";
 import type { Mutable } from "effect/Types";
 import { stringifyJson } from "./json";
-import { planSentOf } from "./plan-sent";
+import { planOwnerOf, planSentOf } from "./plan-sent";
 
 export function truncated(panel: Panel | null | undefined) {
   return panel?._tag === "Text" && panel.truncated;
@@ -363,11 +363,19 @@ const evidenceIn = Effect.fn("Views.evidenceIn")(function* (dir: string) {
 });
 
 const withSent = Effect.fn("Views.withSent")(function* (
+  env: PluginEnv,
   run: RunFacts,
+  runs: ReadonlyArray<RunFacts>,
   plan: PlanPanel | null,
   pages: number,
 ) {
-  const sent = yield* planSentOf(run, pages);
+  const owner = yield* planOwnerOf(run, (id) =>
+    Option.match(
+      Arr.findFirst(runs, (one) => one.id === id),
+      { onSome: Effect.succeed, onNone: () => findRun(env, id) },
+    ),
+  );
+  const sent = yield* planSentOf(owner, pages);
   if (sent === undefined) {
     return plan;
   }
@@ -395,7 +403,9 @@ export const textsOf = Effect.fn("Views.textsOf")(function* (opts: {
       (yield* capped(path.join(opts.run.dir, REVIEW_FILE), cap)) ??
       ({ _tag: "None", reason: `this run wrote no ${REVIEW_FILE}` } satisfies Panel),
     plan: yield* withSent(
+      opts.env,
       opts.run,
+      opts.runs,
       yield* plannedFor(opts.run, cap, opts.plans, opts.runs),
       Math.max(1, opts.pages ?? 1),
     ),

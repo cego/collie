@@ -20,14 +20,19 @@ export interface DiffAnchor {
   readonly first: number;
   readonly last: number;
   readonly lines: ReadonlyArray<string>;
-  readonly of?: { readonly mr: string; readonly head: string };
+  readonly of?: { readonly mr: string; readonly head: string; readonly label?: string };
 }
 
 export type Anchor = PlanAnchor | DiffAnchor;
 
+// WARNING: a draft with no kind, as one kept from before kinds, is a comment.
+export type Kind = "comment" | "replace" | "delete";
+
 export interface Draft {
   readonly id: string;
   readonly anchor: Anchor;
+  readonly kind?: Kind;
+  // WARNING: the replacement for a replace, the reason (possibly empty) for a delete.
   readonly text: string;
 }
 
@@ -116,26 +121,38 @@ const quoted = (quote: string) => {
 export const quoteOf = (anchor: Anchor) =>
   anchor._tag === "Plan" ? anchor.quote : Arr.join(anchor.lines, "\n");
 
-export const locationOf = (anchor: Anchor) => {
+export const locationOf = (anchor: Anchor, manyMrs = false) => {
   if (anchor._tag === "Plan") {
     return anchor.run === undefined
       ? `the plan's \`${anchor.file}\``
       : `\`${anchor.file}\` in the plan of Run ${anchor.run}`;
   }
   const lines = anchor.first === anchor.last ? `${anchor.first}` : `${anchor.first}-${anchor.last}`;
-  const change = anchor.of === undefined ? "" : ` in ${anchor.of.mr} at ${anchor.of.head}`;
+  const on = manyMrs && anchor.of?.label !== undefined ? ` on ${anchor.of.label}` : "";
+  const change = anchor.of === undefined ? "" : `${on} in ${anchor.of.mr} at ${anchor.of.head}`;
   return `\`${anchor.path}:${lines}\`${anchor.side === "deletions" ? " (as it was)" : ""}${change}`;
 };
 
 export const counted = (drafts: ReadonlyArray<Draft>) =>
   `${drafts.length} review comment${drafts.length === 1 ? "" : "s"}`;
 
-export const compose = (drafts: ReadonlyArray<Draft>) => {
+const wanted = (draft: Draft) => {
+  switch (draft.kind) {
+    case "replace":
+      return `Replace it with:\n${draft.text}`;
+    case "delete":
+      return draft.text === "" ? "Delete this." : `Delete this. ${draft.text}`;
+    default:
+      return draft.text;
+  }
+};
+
+export const compose = (drafts: ReadonlyArray<Draft>, manyMrs = false) => {
   const count = counted(drafts);
   const items = Arr.map(
     drafts,
     (draft, at) =>
-      `${at + 1}. ${locationOf(draft.anchor)}\n${quoted(quoteOf(draft.anchor))}\n\n${draft.text}`,
+      `${at + 1}. ${locationOf(draft.anchor, manyMrs)}\n${quoted(quoteOf(draft.anchor))}\n\n${wanted(draft)}`,
   );
   const message = [
     `${count} from the human in Desktop. Each names where it is, quotes what it is about, then says what they want.`,

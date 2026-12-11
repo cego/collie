@@ -6,6 +6,7 @@
 pub mod answers;
 pub mod cards;
 pub mod clicks;
+mod details;
 mod dialogs;
 pub mod model;
 pub mod offer_form;
@@ -21,11 +22,11 @@ pub use view::{view, view_in};
 use crate::App;
 use crate::calls::{CallError, Failure, Stop};
 use answers::{Answering, Sitting, answer_key, open_questions};
-use cards::CardAction;
+use cards::{CardAction, Disposition};
 use clicks::{BoardState, Gesture, Landed};
 use collie_desktop_protocol::generated::{
-    CardDetailSuccess, CardDetailSuccessCheck, CredentialsSuccess, FlockItem, OffersSuccessItem,
-    Proposal, Question, WorkflowsSuccessItem,
+    CardDetailSuccess, CardDetailSuccessCheck, CredentialsSuccess, FlockItem, KeptRecord,
+    OffersSuccessItem, Proposal, Question, TaskRunsSuccess, WorkflowsSuccessItem,
 };
 use questionnaire::{Does, Event, Questionnaire};
 use rune::TextEdit;
@@ -178,6 +179,19 @@ pub enum Dialog {
         /// The Workflow chosen again whenever this checkout's Workflows are read.
         preset: Option<String>,
     },
+    /// A Task's raw facts, and its record's where it was opened from one (`run`).
+    Details {
+        card: Option<String>,
+        installation: String,
+        machine: String,
+        task: String,
+        run: Option<String>,
+        runs: Option<Result<Option<TaskRunsSuccess>, String>>,
+        /// Its Run's record, read for the drawer where no open record is that Run's.
+        facts: Option<Box<crate::record::Record>>,
+        /// Which opening of the drawer this is; a reply to an earlier one is dropped.
+        read: u64,
+    },
     Proposal {
         card: String,
         installation: String,
@@ -221,6 +235,8 @@ pub struct Board {
     lookups: u64,
     /// Each read of a card's Check detail, so a late one lands only in the dialog that asked.
     check_reads: u64,
+    details_reads: u64,
+    details_stop: Option<Stop>,
     pub dialog: Option<Dialog>,
     /// The card whose actions menu is open, by key.
     pub menu: Option<String>,
@@ -232,12 +248,14 @@ pub struct Board {
     /// Why the last `kssh login` failed.
     pub login_refused: Option<String>,
     told: usize,
-    pub finished_open: bool,
-    pub older_open: bool,
+    /// Needs you only: every card that does not need the human is dimmed.
+    pub needs_only: bool,
     /// The board's width, for its columns.
     pub width: f32,
-    /// The columns last drawn, so a change of them lands at once rather than springing.
-    pub columns: std::cell::Cell<usize>,
+    /// The column width last drawn, so a change of it lands at once rather than springing.
+    pub lane: std::cell::Cell<f32>,
+    /// How far the columns are scrolled sideways, as their viewport last said.
+    pub lanes_x: std::rc::Rc<std::cell::Cell<f32>>,
     /// The control the keyboard last had, and the card and place it was in, as a frame drew it.
     pub focus_seen: std::cell::RefCell<Option<view::FocusSeen>>,
     /// A control to put focus back on once the card it is in shows again.
@@ -405,6 +423,7 @@ impl App {
             self.route_returned();
         }
         self.keep_focus(seen);
+        self.settle_task_chats();
         self.settle_answers();
         self.read_credentials();
         let notices = self.board.flock.notices.len();
@@ -684,6 +703,142 @@ impl App {
         } else {
             Gesture::Click(landed)
         });
+    }
+
+    /// Opens the Details drawer on the card `key`.
+    pub fn open_details(&mut self, key: &str) {
+        let Some(p) = self.placed_by(key) else {
+            return;
+        };
+        let (installation, machine, task) = (
+            p.installation.to_string(),
+            p.machine.clone(),
+            p.task.id.clone(),
+        );
+        let run = Some(p.task.run.clone()).filter(|run| !run.is_empty());
+        self.board.menu = None;
+        self.show_details(Some(key.to_string()), installation, machine, task, run);
+    }
+
+    pub(crate) fn show_details(
+        &mut self,
+        card: Option<String>,
+        installation: String,
+        machine: String,
+        task: String,
+        run: Option<String>,
+    ) {
+        self.stop_details();
+        self.board.details_reads += 1;
+        let asked = self.board.details_reads;
+        let unread = run.clone().filter(|run| {
+            self.record
+                .open
+                .as_ref()
+                .is_none_or(|open| open.run != *run)
+        });
+        self.board.dialog = Some(Dialog::Details {
+            card,
+            installation: installation.clone(),
+            machine: machine.clone(),
+            task: task.clone(),
+            run,
+            runs: None,
+            facts: unread.clone().map(|run| {
+                Box::new(crate::record::Record::new(
+                    installation.clone(),
+                    run,
+                    machine,
+                    0,
+                ))
+            }),
+            read: asked,
+        });
+        if let (Some(core), Some(run)) = (self.core.clone(), unread) {
+            let payload = json!({"installation": installation, "runId": run});
+            self.board.details_stop = Some(core.stream(
+                "runDetail",
+                payload,
+                move |app: &mut App, heard: Result<KeptRecord, CallError>| {
+                    if let (
+                        Some(Dialog::Details {
+                            facts: Some(record),
+                            read,
+                            ..
+                        }),
+                        Ok(kept),
+                    ) = (&mut app.board.dialog, heard)
+                        && *read == asked
+                    {
+                        record.kept = Some(kept);
+                    }
+                },
+            ));
+        }
+        if !task.is_empty() {
+            self.read_details_runs(installation, task, None, asked);
+        }
+    }
+
+    /// Ends the drawer's read of its Run's record.
+    pub(crate) fn stop_details(&mut self) {
+        if let Some(stop) = self.board.details_stop.take() {
+            stop();
+        }
+    }
+
+    /// Reads the Task's Runs a page at a time, newest first, until none older is left.
+    fn read_details_runs(
+        &mut self,
+        installation: String,
+        task: String,
+        before: Option<String>,
+        asked: u64,
+    ) {
+        let Some(core) = self.core.clone() else {
+            return;
+        };
+        let mut payload = json!({"installation": installation, "task": task});
+        if let Some(before) = before {
+            payload["before"] = json!(before);
+        }
+        core.request(
+            "taskRuns",
+            payload,
+            move |app: &mut App, read: Result<Option<TaskRunsSuccess>, CallError>| {
+                let Some(Dialog::Details {
+                    runs, read: open, ..
+                }) = &mut app.board.dialog
+                else {
+                    return;
+                };
+                if *open != asked {
+                    return;
+                }
+                let more = match (runs.as_mut(), read) {
+                    (Some(Ok(Some(had))), Ok(Some(page))) => {
+                        let more = !page.runs.is_empty();
+                        had.runs.extend(page.runs);
+                        had.older = page.older;
+                        had.unreadable = page.unreadable.or(had.unreadable.take());
+                        more
+                    }
+                    (_, read) => {
+                        *runs = Some(read.map_err(|failed| failed.0));
+                        true
+                    }
+                };
+                let next = match runs {
+                    Some(Ok(Some(had))) if more && had.older > 0.0 => {
+                        had.runs.last().map(|last| last.run.clone())
+                    }
+                    _ => None,
+                };
+                if let Some(before) = next {
+                    app.read_details_runs(installation, task, Some(before), asked);
+                }
+            },
+        );
     }
 
     pub fn open_card(&mut self, key: &str) {
@@ -1156,11 +1311,12 @@ impl App {
             return;
         };
         let installation = card.installation.to_string();
-        let (run, name, as_of, unseen) = (
+        let (run, name, as_of, unseen, task) = (
             card.task.run.clone(),
             card.task.name.clone(),
             card.as_of,
             card.task.unseen == Some(true),
+            card.task.id.clone(),
         );
         match action {
             CardAction::OpenTask => self.open_card(key),
@@ -1240,6 +1396,13 @@ impl App {
                 );
             }
             CardAction::Dispose {
+                disposition: Disposition::Superseded,
+                r#ref,
+                ..
+            } if task != run => {
+                self.supersede_from_card(key, installation, task, run, r#ref.clone())
+            }
+            CardAction::Dispose {
                 disposition, r#ref, ..
             } => {
                 self.act(
@@ -1264,6 +1427,43 @@ impl App {
                 }
             }
         }
+    }
+
+    /// A card's Superseded opens the Task's Flow with "Mark superseded by…" for its Run where
+    /// the Task has a later one, and otherwise records it naming `fallback`, as it always has.
+    fn supersede_from_card(
+        &mut self,
+        key: &str,
+        installation: String,
+        task: String,
+        run: String,
+        fallback: String,
+    ) {
+        let Some(core) = self.core.clone() else {
+            return;
+        };
+        let key = key.to_string();
+        core.request(
+            "taskRuns",
+            json!({"installation": installation, "task": task}),
+            move |app: &mut App, read: Result<Option<TaskRunsSuccess>, CallError>| match read {
+                Ok(Some(read)) if !crate::record::runs::later_runs(&read, &run).is_empty() => {
+                    app.open_card(&key);
+                    app.show_tab("flow");
+                    if let Some(record) = app.record.open.as_mut().filter(|r| r.run == run) {
+                        record.runs = Some(Ok(Some(read)));
+                    }
+                    app.mark_superseded(run);
+                }
+                _ => {
+                    app.act(
+                        &installation,
+                        json!({"_tag": "Dispose", "runId": run, "kind": "superseded", "ref": fallback}),
+                        None,
+                    );
+                }
+            },
+        );
     }
 
     /// Attaching is the chat's: the card becomes its chip and the chat opens, for the files

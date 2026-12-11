@@ -1,6 +1,9 @@
 //! A Run's review comment drafts, what each is about, and the one message they are sent as
 //! (ADR-0051): `review-comments.ts`, with diff anchors taken from rune-kit's Diff selection.
 
+use collie_desktop_protocol::generated::{
+    Artefact, CriteriaItem, Expect, TaskRun, Verification, VerificationResult,
+};
 use rune_kit::diff::{DiffState, FileDiff, Line, LineKind, Side};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -70,10 +73,31 @@ impl Recorded {
     }
 }
 
+/// What a draft asks for: Desktop never applies a replacement or a deletion itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Kind {
+    #[default]
+    Comment,
+    Replace,
+    Delete,
+}
+
+impl Kind {
+    pub fn said(self) -> &'static str {
+        match self {
+            Kind::Comment => "Comment",
+            Kind::Replace => "Suggested replacement",
+            Kind::Delete => "Delete",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Draft {
     pub id: String,
     pub anchor: Anchor,
+    pub kind: Kind,
+    /// The words of a comment, the replacement, or a deletion's reason, which may be empty.
     pub text: String,
 }
 
@@ -283,7 +307,7 @@ fn quote_of(anchor: &Anchor) -> String {
     }
 }
 
-fn location_of(anchor: &Anchor) -> String {
+fn location_of(anchor: &Anchor, many_mrs: bool) -> String {
     match anchor {
         Anchor::Plan {
             file, run: None, ..
@@ -312,7 +336,14 @@ fn location_of(anchor: &Anchor) -> String {
             };
             let change = of
                 .as_ref()
-                .map(|c| format!(" in {} at {}", c.mr, c.head))
+                .map(|c| {
+                    let on = if many_mrs {
+                        format!(" on {}", c.label)
+                    } else {
+                        String::new()
+                    };
+                    format!("{on} in {} at {}", c.mr, c.head)
+                })
                 .unwrap_or_default();
             format!("`{path}:{lines}`{was}{change}")
         }
@@ -324,8 +355,28 @@ fn counted(drafts: &[Draft]) -> String {
     format!("{} review comment{s}", drafts.len())
 }
 
-/// The one message the drafts are sent as.
-pub fn compose(drafts: &[Draft]) -> String {
+/// What a draft of `kind` keeps of the words typed; none where it would say nothing. A
+/// replacement keeps its indentation.
+pub fn kept(kind: Kind, typed: &str) -> Option<String> {
+    match kind {
+        Kind::Comment => Some(typed.trim().to_string()).filter(|said| !said.is_empty()),
+        Kind::Replace => (!typed.trim().is_empty()).then(|| typed.trim_end().to_string()),
+        Kind::Delete => Some(typed.trim().to_string()),
+    }
+}
+
+fn wanted(draft: &Draft) -> String {
+    match (draft.kind, draft.text.is_empty()) {
+        (Kind::Comment, _) => draft.text.clone(),
+        (Kind::Replace, _) => format!("Replace it with:\n{}", draft.text),
+        (Kind::Delete, true) => "Delete this.".into(),
+        (Kind::Delete, false) => format!("Delete this. {}", draft.text),
+    }
+}
+
+/// The one message the drafts are sent as; a diff draft names its merge request where the
+/// Task has more than one.
+pub fn compose(drafts: &[Draft], many_mrs: bool) -> String {
     let mut message = vec![format!(
         "{} from the human in Desktop. Each names where it is, quotes what it is about, then says what they want.",
         counted(drafts)
@@ -334,9 +385,9 @@ pub fn compose(drafts: &[Draft]) -> String {
         format!(
             "{}. {}\n{}\n\n{}",
             at + 1,
-            location_of(&draft.anchor),
+            location_of(&draft.anchor, many_mrs),
             quoted(&quote_of(&draft.anchor)),
-            draft.text
+            wanted(draft)
         )
     }));
     if drafts
@@ -346,4 +397,131 @@ pub fn compose(drafts: &[Draft]) -> String {
         message.push("Revise the plan and tickets where these comments call for changes. Preserve the Run's scope and constraints. Leave its next-choice menu unanswered.".into());
     }
     message.join("\n\n")
+}
+
+/// The Checks whose newest attempt is not what was expected, by name, in the order first run.
+pub fn unproved(checks: &[Verification]) -> Vec<String> {
+    let mut names: Vec<&str> = Vec::new();
+    for check in checks {
+        if !names.contains(&check.name.as_str()) {
+            names.push(&check.name);
+        }
+    }
+    names
+        .into_iter()
+        .filter(|name| {
+            let newest = checks
+                .iter()
+                .filter(|c| c.name == *name)
+                .max_by(|a, b| a.at.cmp(&b.at));
+            !newest.is_some_and(|c| {
+                matches!(
+                    (&c.result, &c.expect),
+                    (VerificationResult::Pass, Expect::Pass)
+                        | (VerificationResult::Fail, Expect::Fail)
+                )
+            })
+        })
+        .map(String::from)
+        .collect()
+}
+
+/// Front doors a human acts through (`isHuman` in `src/proposals.ts`).
+const HUMAN_DOORS: [&str; 3] = ["cli-tty", "board", "desktop"];
+
+/// Whether a human's newest tick says the criterion is met.
+pub fn human_ticked(criterion: &CriteriaItem) -> bool {
+    criterion
+        .tick
+        .as_ref()
+        .is_some_and(|t| t.ticked && HUMAN_DOORS.contains(&t.by.origin.as_str()))
+}
+
+/// The criteria no human has ticked: an agent's tick is its say, not the human's.
+pub fn unticked(criteria: &[CriteriaItem]) -> Vec<String> {
+    criteria
+        .iter()
+        .filter(|c| !human_ticked(c))
+        .map(|c| c.criterion.clone())
+        .collect()
+}
+
+/// Who last ticked or unticked a criterion, and when: an agent's tick is its say.
+pub fn tick_said(criterion: &CriteriaItem, when: impl Fn(&str) -> String) -> Option<String> {
+    let tick = criterion.tick.as_ref()?;
+    let at = when(&tick.at);
+    let human = HUMAN_DOORS.contains(&tick.by.origin.as_str());
+    Some(match (human, tick.ticked) {
+        (true, true) => format!("Ticked by {} · {at}", tick.by.name),
+        (true, false) => format!("Unticked by {} · {at}", tick.by.name),
+        (false, true) => format!("{} says met · {at}", tick.by.name),
+        (false, false) => format!("{} says not met · {at}", tick.by.name),
+    })
+}
+
+/// The newest `stage` link among the Task's Runs' evidence, with the Run that registered it.
+pub fn newest_stage(runs: &[TaskRun]) -> Option<(&TaskRun, &Artefact)> {
+    runs.iter()
+        .flat_map(|run| run.evidence.iter().map(move |link| (run, link)))
+        .filter(|(_, link)| link.role == "stage" && link.removed.is_none())
+        .max_by(|a, b| a.1.observed_at.cmp(&b.1.observed_at))
+}
+
+/// What Release's confirmation warns of: it is a warning, not a gate.
+pub fn release_warning(unticked: &[String], unproved: &[String]) -> Option<String> {
+    let list = |all: &[String]| all.join("; ");
+    let parts: Vec<String> = [
+        (!unticked.is_empty()).then(|| format!("No human has ticked: {}.", list(unticked))),
+        (!unproved.is_empty()).then(|| format!("Not proved: {}.", list(unproved))),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    (!parts.is_empty()).then(|| {
+        format!(
+            "{} You can still release: this is a warning, not a gate.",
+            parts.join(" ")
+        )
+    })
+}
+
+fn one_line(draft: &Draft) -> String {
+    let words = match (draft.kind, draft.text.is_empty()) {
+        (Kind::Comment, _) => draft.text.clone(),
+        (Kind::Replace, _) => format!("replace it with “{}”", draft.text),
+        (Kind::Delete, true) => "delete this.".into(),
+        (Kind::Delete, false) => format!("delete this. {}", draft.text),
+    };
+    words.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// The note Send back starts from: the Checks not proved, each draft as one line, and the
+/// criteria nobody ticked.
+pub fn send_back_note(
+    unproved: &[String],
+    drafts: &[Draft],
+    unticked: &[String],
+    many_mrs: bool,
+) -> String {
+    let checks = unproved.iter().map(|name| {
+        format!("The {name} check is not proved: its newest attempt is not what it should be. Make it pass, then run it again.")
+    });
+    let lines = (!drafts.is_empty()).then(|| {
+        drafts
+            .iter()
+            .map(|d| format!("{}: {}", location_of(&d.anchor, many_mrs), one_line(d)))
+            .collect::<Vec<_>>()
+            .join("\n")
+    });
+    let criteria = (!unticked.is_empty()).then(|| {
+        std::iter::once("These acceptance criteria are not ticked yet. Prove them, or say which need me to look:".to_string())
+            .chain(unticked.iter().map(|c| format!("- {c}")))
+            .collect::<Vec<_>>()
+            .join("\n")
+    });
+    checks
+        .chain(lines)
+        .chain(criteria)
+        .collect::<Vec<_>>()
+        .join("\n\n")
 }

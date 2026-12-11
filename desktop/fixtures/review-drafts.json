@@ -1,0 +1,160 @@
+[
+  {
+    "name": "a comment, a replacement and a deletion with and without a reason, on plan and diff anchors",
+    "many": false,
+    "drafts": [
+      {
+        "id": "a",
+        "text": "Is this true?",
+        "anchor": {
+          "_tag": "Plan",
+          "file": "SPEC.md",
+          "quote": "The tab reads"
+        }
+      },
+      {
+        "id": "b",
+        "kind": "replace",
+        "text": "The tab reads the record once.",
+        "anchor": {
+          "_tag": "Plan",
+          "file": "issues/02-plan.md",
+          "quote": "The tab reads the files again"
+        }
+      },
+      {
+        "id": "c",
+        "kind": "delete",
+        "text": "",
+        "anchor": {
+          "_tag": "Plan",
+          "file": "SPEC.md",
+          "quote": "Out of scope"
+        }
+      },
+      {
+        "id": "d",
+        "kind": "replace",
+        "text": "  return 404",
+        "anchor": {
+          "_tag": "Diff",
+          "path": "src/api.ts",
+          "side": "deletions",
+          "first": 12,
+          "last": 13,
+          "lines": ["if (!post)", "  return 500"]
+        }
+      },
+      {
+        "id": "e",
+        "kind": "delete",
+        "text": "Nothing calls it.",
+        "anchor": {
+          "_tag": "Diff",
+          "path": "src/old.ts",
+          "side": "additions",
+          "first": 4,
+          "last": 4,
+          "lines": ["export const unused = 1;"]
+        }
+      }
+    ],
+    "composed": [
+      "5 review comments from the human in Desktop. Each names where it is, quotes what it is about, then says what they want.",
+      "",
+      "1. the plan's `SPEC.md`",
+      "> The tab reads",
+      "",
+      "Is this true?",
+      "",
+      "2. the plan's `issues/02-plan.md`",
+      "> The tab reads the files again",
+      "",
+      "Replace it with:",
+      "The tab reads the record once.",
+      "",
+      "3. the plan's `SPEC.md`",
+      "> Out of scope",
+      "",
+      "Delete this.",
+      "",
+      "4. `src/api.ts:12-13` (as it was)",
+      "> if (!post)",
+      ">   return 500",
+      "",
+      "Replace it with:",
+      "  return 404",
+      "",
+      "5. `src/old.ts:4`",
+      "> export const unused = 1;",
+      "",
+      "Delete this. Nothing calls it.",
+      "",
+      "Revise the plan and tickets where these comments call for changes. Preserve the Run's scope and constraints. Leave its next-choice menu unanswered."
+    ]
+  },
+  {
+    "name": "a diff draft on !609 of a Task with two merge requests says which",
+    "many": true,
+    "drafts": [
+      {
+        "id": "f",
+        "kind": "comment",
+        "text": "Name this better.",
+        "anchor": {
+          "_tag": "Diff",
+          "path": "src/a.rs",
+          "side": "additions",
+          "first": 2,
+          "last": 2,
+          "lines": ["new"],
+          "of": {
+            "mr": "https://gitlab.example.com/g/p/-/merge_requests/609",
+            "label": "!609",
+            "head": "abc1234"
+          }
+        }
+      }
+    ],
+    "composed": [
+      "1 review comment from the human in Desktop. Each names where it is, quotes what it is about, then says what they want.",
+      "",
+      "1. `src/a.rs:2` on !609 in https://gitlab.example.com/g/p/-/merge_requests/609 at abc1234",
+      "> new",
+      "",
+      "Name this better."
+    ]
+  },
+  {
+    "name": "the same draft of a Task with one merge request names none",
+    "many": false,
+    "drafts": [
+      {
+        "id": "f",
+        "kind": "comment",
+        "text": "Name this better.",
+        "anchor": {
+          "_tag": "Diff",
+          "path": "src/a.rs",
+          "side": "additions",
+          "first": 2,
+          "last": 2,
+          "lines": ["new"],
+          "of": {
+            "mr": "https://gitlab.example.com/g/p/-/merge_requests/609",
+            "label": "!609",
+            "head": "abc1234"
+          }
+        }
+      }
+    ],
+    "composed": [
+      "1 review comment from the human in Desktop. Each names where it is, quotes what it is about, then says what they want.",
+      "",
+      "1. `src/a.rs:2` in https://gitlab.example.com/g/p/-/merge_requests/609 at abc1234",
+      "> new",
+      "",
+      "Name this better."
+    ]
+  }
+]

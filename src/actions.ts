@@ -217,6 +217,7 @@ export const ActionSchema = Schema.Union([
   ),
   Schema.Struct({ kind: Schema.Literal("task_archive"), task: Schema.String }),
   Schema.Struct({ kind: Schema.Literal("task_restore"), task: Schema.String }),
+  Schema.Struct({ kind: Schema.Literal("task_chat"), task: Schema.String }),
   Schema.Struct({
     kind: Schema.Literal("task_edit_spec"),
     task: Schema.String,
@@ -324,6 +325,16 @@ export const ActionSchema = Schema.Union([
         description: "The prefill it came from, as readme:<repo> or linear:<project>",
       }),
     ),
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("project_artefact_remove"),
+    project: Schema.String,
+    id: Schema.String.annotate({ description: "The Project artefact's id" }),
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("project_artefact_restore"),
+    project: Schema.String,
+    id: Schema.String.annotate({ description: "The removed Project artefact's id" }),
   }),
   // WARNING: proposed only, never acted: it becomes the description through the operator's yes alone.
   Schema.Struct({

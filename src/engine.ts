@@ -2,6 +2,7 @@ import { syncerClock } from "./costs";
 import type { ForgeHere } from "./mr";
 import { ShippingGo, writeStageProof } from "./shipping";
 import { Artefacts } from "./artefacts";
+import { hostInstallation } from "./project";
 import { NarrativeReport } from "./narrative-model";
 import * as Struct from "effect/Struct";
 import * as Rec from "effect/Record";
@@ -368,7 +369,6 @@ import {
   writeTask,
 } from "./task";
 import { appendEvent, pinRun } from "./task-context";
-import { hostInstallation } from "./project";
 import { peersOf } from "./peers";
 import { nowIso, epochMs, isoAt } from "./time";
 import { recordWatchEvent } from "./watch-journal";
@@ -9851,7 +9851,10 @@ const makeRegistry: (
           yield* pinRun({
             task,
             run: row.run,
-            here: installation === null ? undefined : { installation, machines },
+            here:
+              installation === null
+                ? undefined
+                : { installation, machines, stateDir: placing.env.stateDir },
           }).pipe(Effect.orElseSucceed(() => null));
           yield* appendEvent({
             task,

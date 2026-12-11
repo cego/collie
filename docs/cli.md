@@ -869,9 +869,23 @@ A `project_create` may carry the Project's first `description`, and the `source`
 from, under the same rule: a door that speaks for the human writes it as revision 1, and an
 agent is refused with nothing created and told to create the Project without one and propose it.
 
+A Project keeps **artefacts** of its own, given to every Run in it: files and links that
+belong to the work rather than to one Run. Anyone attaches one, human or agent, through
+`collie_do`'s `artefact_register`, `artefact_seen` and `artefact_unseen` with `project`
+in place of `run`, or Desktop's `artefactRegister` with `project`; it is kept as a
+snapshot on the Machine that keeps the Project, registering the same path again with
+changed bytes is its next revision, and a Run's cleanup never removes it. `collie_artefacts`
+with `project` lists them and reads a revision by id, and `project show` and
+`collie_project` name them. `artefacts` search leaves them out unless it names the
+Project, or asks for every Project's with `projects`. Only the human removes one, with
+`collie_do`'s `project_artefact_remove` `{project, id}` from Desktop or chat carrying what
+the human said; an agent is refused with nothing changed. A removed artefact
+leaves the Project's list, search and the next Run's briefing, while its revisions still read
+by id, and anyone brings it back with `project_artefact_restore`.
+
 An agent reaches all of this through `collie_do`'s `project_create`, `project_set_repository`, `project_star`,
 `project_unstar`, `project_archive`, `project_restore`, `task_file`, `task_follow`,
-`task_unfollow`, `task_archive` and `task_restore`, which take the same ids and are carried out by the Machine that owns them. Labels come from the work and existing Task
+`task_unfollow`, `task_archive`, `task_restore` and `task_chat`, which take the same ids and are carried out by the Machine that owns them. Labels come from the work and existing Task
 labels, and do not decide membership. A label you change is left alone.
 
 An agent's commands retain their Run's Task scope, with related Runs reachable through
@@ -1596,6 +1610,23 @@ Hand-over reads it, and the agent is given the Task context again with it (the
 `chat task-turn` hook). It runs in the Task's own checkout when one of its Runs has a
 worktree on this Machine, and otherwise in a folder of its own; a Project is never a
 directory.
+
+`collie task chat <id>` asks the Task's host for the Task's chat in a core terminal
+instead of this one. The host keeps at most one live per Task: it answers with the one
+core already runs, or launches one, and either way prints the terminal's name, its harness
+and model, and how to attach (`hc attach <id>-chat`). The launch is the one `collie chat --task`
+makes, Claude Code with Collie tools, the Task context and the `chat task-turn` hook, in the
+Task's checkout while one is on disk and otherwise in `task-chats/<id>` in the host's
+state directory. Unlike `collie chat --task`, it outlives this terminal, and opening it
+again reattaches to the same conversation. A Task this host does not have is refused
+`invalid_input` and nothing is launched. Chat and agents (`collie_do`) take the
+same `task_chat` action, and the host's audit records who asked. While the terminal is
+live, the Task's board entry carries `chat`: its terminal, harness, model and the status
+core reports for it (`working`, `blocked`, `idle`…); it is gone once the terminal ends.
+
+```sh
+collie --json task chat task-1a2b3c4d
+```
 
 `tools` is the same contract native chat is given, and it is the whole of what chat can
 reach. Claude gets it over a local MCP server (`collie mcp`, which you never type) and Pi

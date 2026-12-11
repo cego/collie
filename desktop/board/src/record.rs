@@ -9,20 +9,27 @@ pub mod evidence;
 mod overview;
 pub mod reports;
 pub mod review;
+pub mod runs;
 pub mod tabs;
-mod view;
+pub(crate) mod view;
 pub mod when;
 
+use crate::board::model::is_settled;
 use crate::calls::{CallError, Stop};
 use crate::flow::inspector::{self, PartTab, StepLog};
+use crate::shell::panes::{Held, Out, POP_OUTS, Side, Window};
+
+fn pops_full() -> String {
+    format!("Desktop holds {POP_OUTS} pop-out windows at once: close one to pop out another")
+}
 use crate::{App, flow};
 use act::Notice;
 use base64::Engine;
 use collie_desktop_protocol::client::Client;
 use collie_desktop_protocol::generated::{
-    Activity, CardDetailSuccess, Detail, DetailFlow, Encoding, KeptRecord, Lane, Node, NodeRun,
-    Review, RunDetailPayload, RunFile, RunFilePayload, Task, TaskChangesSuccess,
-    TaskContextSuccess, TaskRunsSuccess, TerminalPayload, Verification,
+    Activity, CardDetailSuccess, Detail, DetailAgent, DetailFlow, Encoding, KeptRecord, Lane, Node,
+    NodeRun, Review, RunDetailPayload, RunFile, RunFilePayload, Task, TaskChangesSuccess,
+    TaskChatSuccessOpenedChat, TaskContextSuccess, TaskRunsSuccess, TerminalPayload, Verification,
 };
 use collie_desktop_terminal::view::Tab;
 use review::{Anchor, Draft};
@@ -33,6 +40,7 @@ use tabs::{Landing, TabFacts};
 
 pub use diff::DiffTab;
 pub use view::view;
+pub(crate) use view::{fact, facts_tab};
 
 /// Opens a pane's terminal on the core, named for its Machine, as the `opened`th.
 pub type GoTo = Box<dyn Fn(TerminalPayload, String, u64) -> Tab>;
@@ -92,11 +100,34 @@ pub enum Form {
         /// The change it is taken on, at the head its tab showed, for an offer that ships it.
         change: Option<review::Change>,
     },
+    /// "Mark superseded by…": the Task's later Runs, one picked.
+    Supersede {
+        installation: String,
+        run: String,
+        n: usize,
+        state: String,
+        later: Vec<runs::Later>,
+        picked: usize,
+    },
+    /// "Take over in a new Run…": the offer started once confirmed.
+    TakeOver {
+        installation: String,
+        run: String,
+        n: usize,
+        state: String,
+        offer: collie_desktop_protocol::generated::Offer,
+    },
     /// A proposal waiting for a yes or a no.
     Proposal {
         installation: String,
         proposal: collie_desktop_protocol::generated::Proposal,
     },
+}
+
+/// The note a follow-up Run starts with, the drafts composed after it, and why the host refused it.
+pub struct SendBack {
+    pub note: TextEdit,
+    pub refused: Option<String>,
 }
 
 /// One question of an answer form, and what was sent for it once it was.
@@ -128,10 +159,19 @@ pub struct Record {
     pub items: HashMap<String, Item>,
     /// The plan file shown on Plan.
     pub plan_file: Option<String>,
+    /// Whether Plan shows its files' markdown source rather than rendered.
+    pub raw: bool,
     /// A followed location the diff does not show, read-only.
     pub source: Option<Landing>,
     /// The agent picked on Terminal.
     pub picked: Option<String>,
+    /// The agent drawn beside it while Terminal is split.
+    pub split: Option<String>,
+    /// The side of a split that takes the keys: the one last clicked or chosen.
+    pub focus: Side,
+    pub pane_menu: Option<Side>,
+    /// How each agent of a Run other than this one was launched, by Run, once read.
+    pub launches: HashMap<String, Vec<DetailAgent>>,
     /// The tab and control that opened Terminal, which Back returns to and focuses.
     pub launched: Option<(String, String)>,
     /// The card's control that opened the record from the board, which Back to the board focuses.
@@ -141,11 +181,18 @@ pub struct Record {
     /// The span selected in a plan file, which the composer comments on.
     pub anchor: Option<Anchor>,
     pub comment: TextEdit,
+    /// What the open comment box makes its draft.
+    pub kind: review::Kind,
     /// The draft whose words the composer is editing.
     pub editing: Option<String>,
     /// The delivery choice picked for review comments.
     pub to: Option<String>,
     pub form: Option<Form>,
+    /// The Send back form, open while the drafts are to start a follow-up Run.
+    pub send_back: Option<SendBack>,
+    /// Whether the host offers a follow-up of the Run, and the status it was last asked at.
+    pub follows_up: bool,
+    pub offers_at: Option<String>,
     /// Whether the log was read whole, past what the record carries.
     pub whole_log: bool,
     /// Items to open aside once read.
@@ -155,11 +202,14 @@ pub struct Record {
     /// The record's drawn width, which decides whether the drafts sit beside a tab or under it.
     pub width: f32,
     pub flow_height: f32,
+    /// The height Review & test's stacked parts scroll in, which a diff below its rail fills.
+    pub review_height: f32,
     /// Whether the Run's active Step is chosen on Flow once its Flow is read.
     pub at_active: bool,
     /// The evidence items opened under their rows: a check's output, a kept log, a note.
     pub expanded: Vec<String>,
-    pub park_recorded: bool,
+    /// The folds open on the Task's page, kept across its tabs.
+    pub folds: Vec<String>,
     /// The detail a card's face leaves out: its reports and Check tail.
     pub card: Option<CardDetailSuccess>,
     pub card_asked: bool,
@@ -178,8 +228,8 @@ pub struct Record {
     pub changes: Option<Result<Option<TaskChangesSuccess>, String>>,
     /// The Review tab's finding the Diff tab was opened at, which Back returns to.
     pub from_finding: Option<usize>,
-    /// What the Run offers that ships its change, read with the change's diff.
-    pub ships: Vec<collie_desktop_protocol::generated::OffersSuccessItem>,
+    /// What the Run offers now, read with a change's diff and on Review & test.
+    pub offers: Vec<collie_desktop_protocol::generated::OffersSuccessItem>,
     /// The Task as the Archived page listed it, when it was opened from there.
     pub archived: Option<collie_desktop_protocol::generated::FinishedTask>,
 }
@@ -191,7 +241,7 @@ impl Record {
         }
     }
 
-    fn new(installation: String, run: String, machine: String, serial: u64) -> Record {
+    pub(crate) fn new(installation: String, run: String, machine: String, serial: u64) -> Record {
         Record {
             artefacts: artefacts::Collection::default(),
             installation,
@@ -203,24 +253,34 @@ impl Record {
             chosen: None,
             items: HashMap::new(),
             plan_file: None,
+            raw: false,
             source: None,
             picked: None,
+            split: None,
+            focus: Side::Shown,
+            pane_menu: None,
+            launches: HashMap::new(),
             launched: None,
             from_board: None,
             part: None,
             anchor: None,
             comment: TextEdit::default(),
+            kind: review::Kind::Comment,
             editing: None,
             to: None,
             form: None,
+            send_back: None,
+            follows_up: false,
+            offers_at: None,
             whole_log: false,
             opening: Vec::new(),
             entry: None,
             width: 0.0,
             flow_height: 0.0,
+            review_height: 0.0,
             at_active: false,
             expanded: Vec::new(),
-            park_recorded: false,
+            folds: Vec::new(),
             card: None,
             card_asked: false,
             task: None,
@@ -231,7 +291,7 @@ impl Record {
             live: overview::Live::default(),
             changes: None,
             from_finding: None,
-            ships: Vec::new(),
+            offers: Vec::new(),
             archived: None,
         }
     }
@@ -263,12 +323,8 @@ pub struct Records {
     pub sending: bool,
     /// The records of the Task opened before this one, which Back returns to, newest last.
     pub trail: Vec<Trail>,
-    /// The agent the open terminal shows: the one asked for, then the one the core focused.
-    pub terminal_agent: Option<String>,
     /// The cols and rows the last terminal was laid out at, which the next one opens at.
     pub terminal_size: Option<(u16, u16)>,
-    /// What became of the files last given to the pane.
-    pub terminal_said: Option<String>,
     /// The tab the record a card opens now opens on; its first tab when none.
     open_on: Option<&'static str>,
     images: Option<rune::ImageCache>,
@@ -339,6 +395,7 @@ impl Records {
                 Some(Draft {
                     id: format!("post:{}", post.key),
                     anchor: post.anchor.clone()?,
+                    kind: review::Kind::Comment,
                     text: post.body().into(),
                 })
             });
@@ -372,6 +429,9 @@ pub struct Kept {
     pub selected: Option<(String, i64)>,
     pub report_only: bool,
     pub archived: Option<collie_desktop_protocol::generated::FinishedTask>,
+    pub folds: Vec<String>,
+    /// Whether the plan's files are shown as their markdown source.
+    pub raw: bool,
 }
 
 /// What the Flow's inspector shows: the Step chosen, else the Run's current one; the run or
@@ -390,15 +450,34 @@ pub struct StepWork<'a> {
 }
 
 /// What decides a record's tabs; its Flow is the last one sent, as a later record may leave it out.
-fn facts_of(record: &Record, live: bool, flow: bool, mr: Option<String>) -> TabFacts {
+/// An ended Task's Agents is offered only while one of its agents lives or its pane is shown.
+fn planning(task: &Task) -> bool {
+    crate::board::model::column_of(task) == crate::board::model::Column::Planning
+}
+
+/// The Task's evidence read from `taskRuns` lists an item of this Run.
+fn task_evidence(record: &Record) -> bool {
+    matches!(&record.runs, Some(Ok(Some(read))) if read.runs.iter().any(|one| one.run == record.run && !one.evidence.is_empty()))
+}
+
+fn facts_of(record: &Record, live: bool, flow: bool, task: Option<&Task>) -> TabFacts {
+    let chosen = record.chosen.as_deref();
+    let working = task.is_none_or(|task| {
+        (!is_settled(&task.state) && !planning(task))
+            || task.agents.iter().any(|a| a.status != agents::ENDED)
+    });
+    let terminal = tabs::offers_terminal(live, chosen) && (working || chosen == Some("terminal"));
     let Some(detail) = record.detail() else {
         return TabFacts {
-            terminal: tabs::offers_terminal(live, record.chosen.as_deref()),
+            task: record.task.is_some(),
+            planning: task.is_some_and(planning),
+            terminal,
             ..TabFacts::default()
         };
     };
-    let mrs = tabs::mr_tabs_of(detail.mrs.as_ref());
     TabFacts {
+        task: record.task.is_some(),
+        planning: task.is_some_and(planning),
         flow,
         loaded: true,
         plan: detail.plan.is_some(),
@@ -406,9 +485,24 @@ fn facts_of(record: &Record, live: bool, flow: bool, mr: Option<String>) -> TabF
         findings: !detail.findings.is_empty(),
         target: matches!(&record.source, Some(Landing::Source { tab: "review", .. })),
         diff: detail.diff.as_ref().is_some_and(|d| !d.files.is_empty()),
-        terminal: tabs::offers_terminal(live, record.chosen.as_deref()),
-        mr: detail.mr.as_ref().map(|_| tabs::mr_tab(mr.as_deref())),
-        mrs,
+        checks: !detail.verifications.is_empty(),
+        evidence: chosen == Some("evidence")
+            || !detail.verifications.is_empty()
+            || !detail.evidence.is_empty()
+            || detail
+                .handoff_files
+                .clone()
+                .flatten()
+                .is_some_and(|f| !f.is_empty())
+            || matches!(detail.tail, Some(Review::Text(_)))
+            || record.artefacts.selected.is_some()
+            || record
+                .artefacts
+                .items
+                .as_ref()
+                .is_some_and(|i| !i.is_empty())
+            || task_evidence(record),
+        terminal,
         pending: detail.pending.clone().unwrap_or_default(),
     }
 }
@@ -469,6 +563,8 @@ impl App {
                 selected: record.artefacts.selected.clone(),
                 report_only: record.artefacts.report_only,
                 archived: record.archived.clone(),
+                folds: record.folds.clone(),
+                raw: record.raw,
             },
         };
         let said = (
@@ -526,13 +622,19 @@ impl App {
             }
             return;
         };
+        let raw = self
+            .record
+            .open
+            .as_ref()
+            .filter(|r| r.task.as_ref() == Some(&left.task))
+            .map_or(left.kept.raw, |r| r.raw);
         self.open_record_in(
             left.installation,
             left.run,
             left.machine,
             Some(left.task),
             Some(&left.tab),
-            left.kept,
+            Kept { raw, ..left.kept },
         );
         if let Some(key) = left.focus {
             tx.focus_when_shown(key, true);
@@ -609,11 +711,21 @@ impl App {
         tab: Option<&str>,
         kept: Kept,
     ) {
+        let opening = tab.map(tabs::opening_of);
+        let details = opening.as_ref().is_some_and(|o| o.details);
         self.close_record();
         self.opened += 1;
         self.open_run = Some((installation.clone(), run.clone()));
         let mut record = Record::new(installation.clone(), run.clone(), machine, self.opened);
-        record.chosen = tab.map(String::from);
+        record.chosen = opening.as_ref().map(|o| o.view.clone());
+        record.folds = kept.folds;
+        record.raw = kept.raw;
+        if let Some(fold) = opening
+            .and_then(|o| o.fold)
+            .filter(|f| !record.folds.contains(f))
+        {
+            record.folds.push(fold);
+        }
         record.task = task;
         record.context = kept.context;
         record.runs = kept.runs;
@@ -645,6 +757,29 @@ impl App {
             self.read_card_detail();
         }
         self.tab_opened();
+        if details {
+            self.open_record_details();
+        }
+    }
+
+    /// Opens the Details drawer on the open record's Task and Run.
+    pub fn open_record_details(&mut self) {
+        let Some(record) = &self.record.open else {
+            return;
+        };
+        let (installation, machine, run) = (
+            record.installation.clone(),
+            record.machine.clone(),
+            record.run.clone(),
+        );
+        let task = self
+            .task_of_record()
+            .map(|task| task.id.clone())
+            .or_else(|| record.task.clone())
+            .unwrap_or_default();
+        let card = self.placed_at(&machine, &task).map(|p| p.key);
+        self.read_card_detail();
+        self.show_details(card, installation, machine, task, Some(run));
     }
 
     fn read_card_detail(&mut self) {
@@ -678,13 +813,17 @@ impl App {
 
     /// Closes the open record and leaves its terminal.
     fn close_record(&mut self) {
-        self.leave_terminal();
+        self.sending = None;
+        self.give_back(Side::Beside);
+        self.give_back(Side::Shown);
+        self.give_back(Side::Step);
         if let Some(stop) = self.stop_record.take() {
             stop();
         }
         if let Some(mut record) = self.record.open.take() {
             record.stop_evidence();
         }
+        self.read_launches();
         self.open_run = None;
         self.diff = None;
         self.kept_diff = None;
@@ -711,6 +850,14 @@ impl App {
         };
         match heard {
             Ok(kept) => {
+                let (was, now) = (
+                    plan_stamps(record.detail()),
+                    plan_stamps(kept.detail.as_ref()),
+                );
+                record.items.retain(|item, _| {
+                    item.strip_prefix("plan:")
+                        .is_none_or(|file| was.get(file) == now.get(file))
+                });
                 record.artefacts.dirty = true;
                 let flow = kept.detail.as_ref().and_then(|d| d.flow.clone().flatten());
                 record.kept = Some(kept);
@@ -719,8 +866,20 @@ impl App {
                 }
                 self.diff_files_changed();
                 self.tab_opened();
+                self.ask_follow_up();
+                self.read_catalogue_once();
             }
             Err(why) => record.ended = Some(why),
+        }
+    }
+
+    /// Evidence's presence depends on the catalogue, so it is read before its fold opens.
+    fn read_catalogue_once(&mut self) {
+        let unread = self.record.open.as_ref().is_some_and(|r| {
+            r.artefacts.items.is_none() && !r.artefacts.loading && r.artefacts.failed.is_none()
+        });
+        if unread {
+            self.read_artefacts(false);
         }
     }
 
@@ -749,6 +908,13 @@ impl App {
             .open
             .as_ref()
             .is_some_and(|r| r.serial == opened || opened == self.opened)
+    }
+
+    /// Whether the open record's Task has more than one merge request, so a diff draft names its own.
+    pub fn many_mrs(&self) -> bool {
+        self.task_of_record()
+            .and_then(|task| task.mrs.as_ref())
+            .is_some_and(|mrs| mrs.len() > 1)
     }
 
     /// The board's card for the open record's Run, where its Machine lists it.
@@ -786,35 +952,45 @@ impl App {
     /// Whether the open record's Machine is reached; one the board does not list is taken as
     /// reached, so the host says why where it is not.
     pub fn record_live(&self) -> bool {
-        let Some(record) = &self.record.open else {
-            return false;
-        };
+        self.record
+            .open
+            .as_ref()
+            .is_some_and(|record| self.installation_live(&record.installation))
+    }
+
+    /// Whether `installation`'s Machine is reached; one the board does not list is taken as reached.
+    pub fn installation_live(&self, installation: &str) -> bool {
         self.machines
             .iter()
-            .find(|m| m.machine.installation == record.installation)
+            .find(|m| m.machine.installation == installation)
             .is_none_or(|m| self.is_live(m))
     }
 
     /// When the open record's Machine was last seen, while it is out of reach.
     pub fn record_seen(&self) -> Option<f64> {
-        let record = self.record.open.as_ref()?;
+        self.installation_seen(&self.record.open.as_ref()?.installation)
+    }
+
+    pub fn installation_seen(&self, installation: &str) -> Option<f64> {
         self.machines
             .iter()
-            .find(|m| m.machine.installation == record.installation)?
+            .find(|m| m.machine.installation == installation)?
             .as_of
     }
 
     /// The open record's Machine is back: a pane its loss ended reattaches the same agent.
     pub fn route_returned(&mut self) {
-        let lost = self.terminal.as_ref().is_some_and(|tab| {
-            matches!(
-                tab.link(),
-                collie_desktop_terminal::view::Link::Failed(_)
-                    | collie_desktop_terminal::view::Link::Ended(_)
-            )
-        });
-        if lost {
-            self.reconnect();
+        for side in [Side::Shown, Side::Beside, Side::Step] {
+            let lost = self.pane(side).is_some_and(|held| {
+                matches!(
+                    held.link(),
+                    collie_desktop_terminal::view::Link::Failed(_)
+                        | collie_desktop_terminal::view::Link::Ended(_)
+                )
+            });
+            if lost {
+                self.reconnect_side(side);
+            }
         }
     }
 
@@ -823,50 +999,80 @@ impl App {
         (!self.record_live()).then(|| "its Machine is out of reach".to_string())
     }
 
+    fn tab_facts(&self) -> Option<TabFacts> {
+        let record = self.record.open.as_ref()?;
+        let mut facts = facts_of(
+            record,
+            self.record_live(),
+            self.flow.is_some(),
+            self.task_of_record(),
+        );
+        // A diff read whole, as `diff_read` hands one, is shown before the record says it has one.
+        facts.diff |= self.diff.is_some();
+        facts.terminal |= self.chat_tab().is_some();
+        Some(facts)
+    }
+
     pub fn record_tabs(&self) -> Vec<tabs::Tab> {
         let Some(record) = &self.record.open else {
             return Vec::new();
         };
-        let overview = record.task.is_some().then(|| tabs::Tab {
-            label: "Overview".into(),
-            value: "overview".into(),
-            loading: false,
-        });
         if record.run.is_empty() {
-            return overview.into_iter().collect();
+            let queued = TabFacts {
+                task: record.task.is_some(),
+                planning: self.task_of_record().is_some_and(planning),
+                terminal: self.chat_tab().is_some(),
+                ..TabFacts::default()
+            };
+            return tabs::record_tabs(&queued)
+                .into_iter()
+                .filter(|tab| tab.value != "evidence")
+                .collect();
         }
-        let mr = self.task_of_record().and_then(|task| task.mr.clone());
-        let mut tabs = tabs::record_tabs(&facts_of(
-            record,
-            self.record_live(),
-            self.flow.is_some(),
-            mr,
-        ));
-        // A diff read whole, as `diff_read` hands one, is shown before the record says it has one.
-        if self.diff.is_some() && !tabs.iter().any(|t| t.value == "diff") {
-            let at = tabs.iter().position(|t| t.value == "log").unwrap_or(0);
-            tabs.insert(
-                at,
-                tabs::Tab {
-                    label: "Diff".into(),
-                    value: "diff".into(),
-                    loading: false,
-                },
-            );
-        }
-        tabs.splice(0..0, overview);
-        tabs
+        self.tab_facts()
+            .map(|facts| tabs::record_tabs(&facts))
+            .unwrap_or_default()
     }
 
-    /// The tab shown on the open record.
+    /// The view shown on the open record: a tab's own, or within Review & test the diff, and
+    /// within Agents the terminal. A Run opened outside its Task opens on its Flow.
     pub fn record_tab(&self) -> String {
-        let chosen = self.record.open.as_ref().and_then(|r| r.chosen.as_deref());
-        tabs::tab_shown(&self.record_tabs(), chosen)
+        let Some(record) = self.record.open.as_ref() else {
+            return "log".into();
+        };
+        let chosen = record
+            .chosen
+            .as_deref()
+            .or(record.task.is_none().then_some("flow"));
+        match tabs::tab_shown(&self.record_tabs(), chosen.map(tabs::tab_of)).as_str() {
+            "agents" => "terminal".into(),
+            "review" if chosen == Some("diff") => "diff".into(),
+            shown => self.record_view_of(shown),
+        }
     }
 
-    /// Shows `tab`; a comment box or a draft's edit open on the tab left closes, saving nothing.
+    /// Review & test shows its diff while it has no review text to read; its Checks are beside it.
+    fn record_view_of(&self, asked: &str) -> String {
+        let texts = self
+            .tab_facts()
+            .is_some_and(|f| f.review_text || f.findings || f.target || (f.checks && !f.diff));
+        if asked == "review" && !texts {
+            "diff"
+        } else {
+            asked
+        }
+        .into()
+    }
+
+    /// Shows `tab`, or where a tab of an earlier name went; a comment box or a draft's edit open
+    /// on the tab left closes, saving nothing.
     pub fn show_tab(&mut self, tab: &str) {
-        if self.record_tab() != tab {
+        let opening = tabs::opening_of(tab);
+        if opening.details {
+            self.open_record_details();
+        }
+        let tab = opening.view.as_str();
+        if self.record_tab() != self.record_view_of(tab) {
             self.hide_artefact();
             self.close_comment();
             self.close_diff_comment();
@@ -875,9 +1081,42 @@ impl App {
             record.chosen = Some(tab.into());
             if tab != "terminal" {
                 record.launched = None;
+                self.sending = None;
+            }
+            if let Some(fold) = opening.fold.filter(|f| !record.folds.contains(f)) {
+                record.folds.push(fold);
             }
         }
         self.tab_opened();
+    }
+
+    /// Opens or closes one of the page's folds; it stays as left while the Task is open.
+    pub fn toggle_fold(&mut self, fold: &str) {
+        let Some(record) = &mut self.record.open else {
+            return;
+        };
+        match record.folds.iter().position(|one| one == fold) {
+            Some(at) => {
+                record.folds.remove(at);
+                if fold == "artefacts" {
+                    self.hide_artefact();
+                }
+            }
+            None => record.folds.push(fold.into()),
+        }
+        self.tab_opened();
+    }
+
+    pub fn fold_open(&self, fold: &str) -> bool {
+        self.record
+            .open
+            .as_ref()
+            .is_some_and(|r| r.folds.iter().any(|one| one == fold))
+    }
+
+    /// Whether the record's Artefacts are on screen: Evidence, its Artefacts fold open.
+    pub fn artefacts_shown(&self) -> bool {
+        self.record_tab() == "evidence" && self.fold_open("artefacts")
     }
 
     /// Shows Terminal from `control` on the tab shown; Back returns there and focuses it.
@@ -894,11 +1133,12 @@ impl App {
     /// Shows `tab`; back on Diff, the file read last is scrolled to again.
     pub fn show_tab_tx(&mut self, tab: &str, tx: &mut rune::Tx) {
         let was = self.record_tab();
-        if was == "diff" && tab != "diff" {
+        let to = self.record_view_of(&tabs::opening_of(tab).view);
+        if was == "diff" && to != "diff" {
             self.diff_left();
         }
         self.show_tab(tab);
-        if tab == "diff" && was != "diff" {
+        if to == "diff" && was != "diff" {
             self.diff_returned(tx);
         }
     }
@@ -912,11 +1152,31 @@ impl App {
                 self.read_task_runs();
                 self.read_task_changes();
             }
-            "diff" => self.read_diff(),
+            "flow" => {
+                self.read_task_runs();
+                self.read_task_changes();
+            }
+            tab @ ("review" | "diff") => {
+                if tab == "diff" {
+                    self.read_diff();
+                }
+                self.read_task_context();
+                self.read_task_runs();
+                self.read_task_changes();
+                self.ask_follow_up();
+            }
             "plan" => self.read_plan_file(),
-            "evidence" => self.read_shots(),
-            "artefacts" => self.read_artefacts(false),
-            "facts" => self.read_card_detail(),
+            "evidence" => {
+                self.read_shots();
+                let loaded = self
+                    .record
+                    .open
+                    .as_ref()
+                    .is_some_and(|r| r.detail().is_some());
+                if loaded && self.fold_open("artefacts") {
+                    self.read_artefacts(false);
+                }
+            }
             _ => {}
         }
     }
@@ -998,24 +1258,46 @@ impl App {
             && (self.record_tab() == "terminal" || self.step_pane().is_some())
     }
 
-    /// Holds a pane exactly while one is shown, on the agent it shows; gives it back otherwise.
+    /// Holds each pane exactly while it is drawn, on the agent it shows; gives it back otherwise.
+    /// A Step's pane opened in the Terminal tab stays the same pane there.
     pub fn sync_pane(&mut self) {
-        if self.record.open.is_some() && self.record_tab() == "terminal" {
+        self.hold_drawn();
+        self.read_launches();
+    }
+
+    fn hold_drawn(&mut self) {
+        if let Some(record) = &self.record.open
+            && self.record_tab() == "terminal"
+        {
+            let from_step = record
+                .launched
+                .as_ref()
+                .is_some_and(|(_, control)| control == "inspector-terminal");
+            if from_step
+                && self.terminal.is_none()
+                && let Some(step) = self.step.take()
+            {
+                if let Some(record) = &mut self.record.open {
+                    record.picked = step.agent.clone();
+                }
+                self.terminal = Some(step);
+            }
+            self.give_back(Side::Step);
             self.open_terminal();
             return;
         }
+        self.give_back(Side::Beside);
+        self.give_back(Side::Shown);
         let Some(agent) = self.step_pane() else {
-            self.leave_terminal();
-            self.record.terminal_agent = None;
+            self.give_back(Side::Step);
             return;
         };
-        let same = self.terminal.is_some()
-            && self.record.terminal_agent.as_deref() == Some(agent.as_str());
-        if let Some(record) = &mut self.record.open {
-            record.picked = Some(agent);
-        }
+        let same = self
+            .step
+            .as_ref()
+            .is_some_and(|held| held.agent.as_deref() == Some(agent.as_str()));
         if !same {
-            self.attach_terminal();
+            self.attach_pane(Side::Step);
         }
     }
 
@@ -1043,79 +1325,592 @@ impl App {
         self.sync_pane();
     }
 
-    /// Opens the shown record's terminal, unless one is open: an agent that starts or stops
-    /// work leaves the pane shown where it is, as Desktop does.
+    /// Opens the shown record's terminal, and the one beside it while split, unless open: an
+    /// agent that starts or stops work leaves the pane shown where it is, as Desktop does.
     pub fn open_terminal(&mut self) {
         if self.terminal.is_none() {
-            self.attach_terminal();
+            self.attach_pane(Side::Shown);
+        }
+        let split = self.record.open.as_ref().is_some_and(|r| r.split.is_some());
+        if split && self.beside.is_none() {
+            self.attach_pane(Side::Beside);
         }
     }
 
     /// Opens the shown record's terminal again, on the agent picked, else the one it showed.
     pub fn reconnect(&mut self) {
         // WARNING: never the agent at work now, which would take input meant for the one that ended.
-        let shown = self.record.terminal_agent.clone();
+        let shown = self.terminal.as_ref().and_then(|held| held.agent.clone());
         if let Some(record) = &mut self.record.open
             && record.picked.is_none()
         {
             record.picked = shown;
         }
-        self.attach_terminal();
+        self.attach_pane(Side::Shown);
     }
 
-    /// Gives the open terminal's pane back, keeping its size for the next.
-    fn leave_terminal(&mut self) {
-        if let Some(open) = self.terminal.take() {
-            self.record.terminal_size = Some(open.size());
-            open.leave();
+    pub fn reconnect_side(&mut self, side: Side) {
+        match side {
+            Side::Shown => self.reconnect(),
+            Side::Beside | Side::Step | Side::Popped(_) => self.attach_pane(side),
+        }
+    }
+
+    /// Gives the pane on `side` back, keeping its size for the next.
+    fn give_back(&mut self, side: Side) {
+        if let Some(held) = self.slot(side).take() {
+            self.record.terminal_size = Some(held.size());
+            held.tab.leave();
         }
     }
 
     /// Asks for the agent's own Run's pane, as `askedFor` does: an agent of a Run under the
     /// card's is found only under its own. Only while a pane is shown, so none is attached unseen.
-    fn attach_terminal(&mut self) {
-        if !self.pane_shown() {
+    fn attach_pane(&mut self, side: Side) {
+        if let Side::Popped(n) = side {
+            return self.attach_popped(n);
+        }
+        if !self.pane_shown() || self.go_to.is_none() {
             return;
         }
+        let step = self.step_pane();
         let Some(record) = &self.record.open else {
             return;
         };
-        if self.go_to.is_none() {
+        let picked = match side {
+            Side::Shown => record.picked.as_deref(),
+            Side::Beside => match record.split.as_deref() {
+                Some(agent) => Some(agent),
+                None => return,
+            },
+            Side::Step => match step.as_deref() {
+                Some(agent) => Some(agent),
+                None => return,
+            },
+            Side::Popped(_) => return,
+        };
+        let tabs = self.terminal_tabs();
+        let popped = |name: &str| self.popped_at(&record.installation, name).is_some();
+        // WARNING: the host's default agent may be one already popped out, so it is named here.
+        let asked = self
+            .chat_tab()
+            .filter(|chat| Some(chat.name.as_str()) == picked)
+            .or_else(|| {
+                self.task_of_record()
+                    .and_then(|task| agents::asked_for(&task.agents, &record.run, picked))
+            })
+            .or_else(|| {
+                let own = tabs.iter().filter(|tab| tab.run == record.run);
+                let free = own.clone().rev().find(|tab| !popped(&tab.name));
+                free.or_else(|| own.clone().find(|tab| popped(&tab.name)))
+                    .cloned()
+            })
+            .or_else(|| self.chat_tab().filter(|_| side == Side::Shown));
+        // WARNING: a pane is drawn in one place at a time; one popped out stays in its window.
+        if let Some(name) = asked
+            .as_ref()
+            .map(|tab| tab.name.clone())
+            .filter(|name| popped(name))
+        {
+            if let Some(record) = &mut self.record.open
+                && side == Side::Shown
+            {
+                record.picked.get_or_insert(name);
+            }
             return;
         }
-        let asked = self.task_of_record().and_then(|task| {
-            agents::asked_for(&task.agents, &record.run, record.picked.as_deref())
-        });
         let (cols, rows) = self
-            .terminal
-            .as_ref()
-            .map(Tab::size)
+            .pane(side)
+            .map(|held| held.size())
             .or(self.record.terminal_size)
             .map_or(OPEN_AT, |(cols, rows)| (cols.into(), rows.into()));
+        let opened = self.opened + 1;
+        let chat = asked
+            .as_ref()
+            .filter(|tab| tab.chat)
+            .map(|tab| tab.name.clone());
         let payload = TerminalPayload {
             installation: record.installation.clone(),
-            run_id: asked
+            pane: opened.to_string(),
+            run_id: chat.is_none().then(|| {
+                asked
+                    .as_ref()
+                    .map_or_else(|| record.run.clone(), |tab| tab.run.clone())
+            }),
+            agent: asked
                 .as_ref()
-                .map_or_else(|| record.run.clone(), |tab| tab.run.clone()),
-            agent: asked.as_ref().map(|tab| tab.name.clone()),
+                .filter(|_| chat.is_none())
+                .map(|tab| tab.name.clone()),
+            terminal: chat,
             cols,
             rows,
         };
         let machine = record.machine.clone();
-        self.leave_terminal();
-        self.opened += 1;
+        let run = payload.run_id.clone();
+        self.give_back(side);
+        self.opened = opened;
         let Some(go_to) = &self.go_to else { return };
-        self.terminal = Some(go_to(payload, machine, self.opened));
-        self.record.terminal_agent = asked.map(|tab| tab.name);
-        self.record.terminal_said = None;
+        let tab = go_to(payload, machine, opened);
+        *self.slot(side) = Some(Held {
+            id: opened,
+            agent: asked.map(|tab| tab.name),
+            run: run.clone(),
+            said: None,
+            tab,
+        });
+        self.read_launches();
     }
 
-    /// Switches the terminal to another of the Task's agents.
-    pub fn pick_agent(&mut self, agent: String) {
-        if let Some(record) = &mut self.record.open {
-            record.picked = Some(agent);
+    /// Follows how the agents of each drawn pane's Run were launched, where it is not the open
+    /// record's own Run, whose record already says; stops following a Run no pane draws.
+    fn read_launches(&mut self) {
+        let mut wanted: Vec<(String, String)> = match &self.record.open {
+            Some(record) => [&self.terminal, &self.beside, &self.step]
+                .into_iter()
+                .filter_map(|held| held.as_ref().and_then(|held| held.run.clone()))
+                .filter(|run| *run != record.run)
+                .map(|run| (run, record.installation.clone()))
+                .collect(),
+            None => Vec::new(),
+        };
+        // A popped-out pane outlives its record, so its own Run is followed for it.
+        wanted.extend(
+            self.popped
+                .iter()
+                .zip(&self.pop_outs)
+                .filter_map(|pair| match pair {
+                    (Some(held), Some(out)) => Some((held.run.clone()?, out.installation.clone())),
+                    _ => None,
+                }),
+        );
+        let unwanted: Vec<String> = self
+            .launch_reads
+            .keys()
+            .filter(|run| !wanted.iter().any(|(wanted, _)| wanted == *run))
+            .cloned()
+            .collect();
+        for run in unwanted {
+            if let Some((_, stop)) = self.launch_reads.remove(&run) {
+                stop();
+            }
         }
-        self.reconnect();
+        let Some(core) = self.core.clone() else {
+            return;
+        };
+        for (run, installation) in wanted {
+            if self.launch_reads.contains_key(&run) {
+                continue;
+            }
+            self.launch_read_serial += 1;
+            let read = self.launch_read_serial;
+            let payload = RunDetailPayload {
+                installation,
+                run_id: run.clone(),
+            };
+            let (heard_run, ended_run) = (run.clone(), run.clone());
+            let stop = core.stream_until(
+                "runDetail",
+                payload,
+                move |app: &mut App, heard: Result<KeptRecord, _>| match heard {
+                    Ok(kept) => app.launches_heard(read, &heard_run, kept),
+                    Err(_) => app.launch_read_ended(&heard_run, read),
+                },
+                move |app: &mut App| app.launch_read_ended(&ended_run, read),
+            );
+            self.launch_reads.insert(run, (read, stop));
+        }
+    }
+
+    /// Stops and forgets the read of `run` that ended or failed, so the next pane drawn on it
+    /// reads it again.
+    fn launch_read_ended(&mut self, run: &str, read: u64) {
+        if self
+            .launch_reads
+            .get(run)
+            .is_some_and(|(at, _)| *at == read)
+            && let Some((_, stop)) = self.launch_reads.remove(run)
+        {
+            stop();
+        }
+    }
+
+    /// Takes `kept` only from the read of `run` still current, never from one stopped with
+    /// records it had already queued.
+    fn launches_heard(&mut self, read: u64, run: &str, kept: KeptRecord) {
+        if !self
+            .launch_reads
+            .get(run)
+            .is_some_and(|(at, _)| *at == read)
+        {
+            return;
+        }
+        let Some(detail) = kept.detail.filter(|detail| detail.id == run) else {
+            return;
+        };
+        let agents = detail.agents.flatten().unwrap_or_default();
+        for (held, out) in self.popped.iter().zip(self.pop_outs.iter_mut()) {
+            if let (Some(held), Some(out)) = (held, out)
+                && held.run.as_deref() == Some(run)
+                && let Some(said) = runs_said(&agents, held.agent.as_deref())
+            {
+                out.runs = Some(said);
+            }
+        }
+        if let Some(record) = self.record.open.as_mut() {
+            record.launches.insert(run.to_string(), agents);
+        }
+    }
+
+    pub fn focused_side(&self) -> Side {
+        match &self.record.open {
+            Some(record) if record.split.is_some() && self.beside.is_some() => record.focus,
+            _ => Side::Shown,
+        }
+    }
+
+    pub fn focus_side(&mut self, side: Side) {
+        let other = match side {
+            Side::Shown => Side::Beside,
+            Side::Beside => Side::Shown,
+            Side::Step | Side::Popped(_) => return,
+        };
+        if let Some(record) = &mut self.record.open {
+            record.focus = side;
+        }
+        if let Some(held) = self.pane_mut(other) {
+            held.focus(false);
+        }
+    }
+
+    /// Switches the focused pane to another of the Task's agents; an agent already drawn is
+    /// focused where it is, keeping its pane.
+    pub fn pick_agent(&mut self, agent: String) {
+        let popped = self
+            .record
+            .open
+            .as_ref()
+            .and_then(|record| self.popped_at(&record.installation, &agent));
+        if let Some(n) = popped {
+            return self.show_pop_out(n);
+        }
+        let drawn = [Side::Shown, Side::Beside].into_iter().find(|side| {
+            self.pane(*side)
+                .is_some_and(|h| h.agent.as_deref() == Some(&agent))
+        });
+        if let Some(drawn) = drawn {
+            return self.focus_side(drawn);
+        }
+        let side = self.focused_side();
+        let Some(record) = &mut self.record.open else {
+            return;
+        };
+        match side {
+            Side::Beside => record.split = Some(agent),
+            Side::Shown | Side::Step | Side::Popped(_) => record.picked = Some(agent),
+        }
+        self.attach_pane(side);
+    }
+
+    pub fn toggle_pane_menu(&mut self, side: Side) {
+        if let Side::Popped(n) = side {
+            if let Some(out) = &mut self.pop_outs[n] {
+                out.menu = !out.menu;
+            }
+        } else if let Some(record) = &mut self.record.open {
+            record.pane_menu = (record.pane_menu != Some(side)).then_some(side);
+        }
+    }
+
+    pub fn close_pane_menu(&mut self) {
+        if let Some(record) = &mut self.record.open {
+            record.pane_menu = None;
+        }
+        for out in self.pop_outs.iter_mut().flatten() {
+            out.menu = false;
+        }
+    }
+
+    /// The pop-out window drawing `agent` of `installation`, if one does.
+    pub fn popped_at(&self, installation: &str, agent: &str) -> Option<usize> {
+        (0..self.pop_outs.len()).find(|n| {
+            self.pop_outs[*n]
+                .as_ref()
+                .is_some_and(|out| out.installation == installation)
+                && self.popped[*n]
+                    .as_ref()
+                    .is_some_and(|held| held.agent.as_deref() == Some(agent))
+        })
+    }
+
+    /// The pop-out window drawing the agent `side` of `record` would show while it draws none.
+    pub(crate) fn popped_agent(&self, record: &Record, side: Side) -> Option<usize> {
+        let picked = match side {
+            Side::Shown => record.picked.as_deref(),
+            Side::Beside => record.split.as_deref(),
+            Side::Step | Side::Popped(_) => None,
+        };
+        self.pane(side)
+            .is_none()
+            .then(|| self.popped_at(&record.installation, picked?))
+            .flatten()
+    }
+
+    /// What ran the agent of the pane on `side`, as its Run's record says: "harness · model".
+    pub(crate) fn runs_of(&self, side: Side) -> Option<String> {
+        let record = self.record.open.as_ref()?;
+        let held = self.pane(side);
+        let name = held.and_then(|held| held.agent.as_deref());
+        if let Some(chat) = self
+            .chat_tab()
+            .filter(|chat| Some(chat.name.as_str()) == name)
+        {
+            return self.chat_runs(&chat.name);
+        }
+        let launches = match held.and_then(|held| held.run.as_deref()) {
+            Some(run) if run != record.run => record.launches.get(run).cloned(),
+            _ => record.detail().and_then(|d| d.agents.clone().flatten()),
+        };
+        runs_said(&launches?, name)
+    }
+
+    /// Moves the pane on `side` into a window of its own, still attached, keeping what its
+    /// frame names; the record draws the next of the Task's agents in its place, or says where
+    /// it went.
+    pub fn pop_out(&mut self, side: Side) {
+        let (Some(record), Some(held)) = (&self.record.open, self.pane(side)) else {
+            return;
+        };
+        let n = self
+            .popped
+            .iter()
+            .position(Option::is_none)
+            .unwrap_or(self.popped.len());
+        if n == POP_OUTS {
+            if let Some(held) = self.slot(side).as_mut() {
+                held.said = Some(pops_full());
+            }
+            return;
+        }
+        let agent = held.agent.clone();
+        let tab = self
+            .terminal_tabs()
+            .into_iter()
+            .find(|tab| Some(&tab.name) == agent.as_ref());
+        let attach = tab
+            .as_ref()
+            .filter(|tab| tab.chat)
+            .map(|tab| self.chat_attach(&tab.name));
+        let label = tab.map_or_else(|| "Agent".to_string(), |tab| tab.label);
+        let out = Out {
+            label: label.clone(),
+            installation: record.installation.clone(),
+            machine: record.machine.clone(),
+            runs: self.runs_of(side),
+            menu: false,
+            attach,
+        };
+        let title = format!("{label} · {}", record.machine);
+        if n == self.popped.len() {
+            self.popped.push(None);
+            self.pop_outs.push(None);
+        }
+        self.popped[n] = self.slot(side).take();
+        self.pop_outs[n] = Some(out);
+        let next = self.next_agent();
+        if let Some(record) = &mut self.record.open {
+            record.pane_menu = None;
+            record.focus = Side::Shown;
+            if record.split.take().is_some() {
+                if side == Side::Shown {
+                    self.terminal = self.beside.take();
+                    record.picked = self.terminal.as_ref().and_then(|held| held.agent.clone());
+                }
+            } else if side == Side::Shown {
+                record.picked = next.or(agent);
+            }
+        }
+        if let Some(window) = &self.pop_window {
+            window(n, Window::Open, &title);
+        }
+        self.sync_pane();
+        self.read_launches();
+    }
+
+    /// Brings the `n`th pop-out window forward.
+    pub fn show_pop_out(&mut self, n: usize) {
+        if let Some(window) = &self.pop_window {
+            window(n, Window::Focus, "");
+        }
+    }
+
+    /// The `n`th pop-out window was closed: its pane is given back, and a record that was
+    /// waiting on it draws it again.
+    pub fn pop_closed(&mut self, n: usize) {
+        self.give_back(Side::Popped(n));
+        for held in [&mut self.terminal, &mut self.beside, &mut self.step]
+            .into_iter()
+            .chain(self.popped.iter_mut())
+            .flatten()
+            .filter(|held| held.said == Some(pops_full()))
+        {
+            held.said = None;
+        }
+        self.pop_outs[n] = None;
+        self.sync_pane();
+        self.read_launches();
+    }
+
+    /// Opens the `n`th pop-out's pane again on the agent it showed, as Reconnect asks.
+    fn attach_popped(&mut self, n: usize) {
+        let (Some(out), Some(go_to)) = (&self.pop_outs[n], &self.go_to) else {
+            return;
+        };
+        let held = self.popped[n].as_ref();
+        let (agent, run) = (
+            held.and_then(|held| held.agent.clone()),
+            held.and_then(|held| held.run.clone()),
+        );
+        let (cols, rows) = held
+            .map(|held| held.size())
+            .map_or(OPEN_AT, |(cols, rows)| (cols.into(), rows.into()));
+        let opened = self.opened + 1;
+        let terminal = run.is_none().then(|| agent.clone()).flatten();
+        let payload = TerminalPayload {
+            installation: out.installation.clone(),
+            pane: opened.to_string(),
+            run_id: run.clone(),
+            agent: agent.clone().filter(|_| terminal.is_none()),
+            terminal,
+            cols,
+            rows,
+        };
+        let tab = go_to(payload, out.machine.clone(), opened);
+        if let Some(old) = self.popped[n].take() {
+            old.tab.leave();
+        }
+        self.opened = opened;
+        self.popped[n] = Some(Held {
+            id: opened,
+            agent,
+            run,
+            said: None,
+            tab,
+        });
+    }
+
+    /// Splits the Terminal tab, drawing the next of the Task's agents beside the one shown; or
+    /// closes the split, keeping the focused side's pane.
+    pub fn toggle_split(&mut self) {
+        let side = self.focused_side();
+        let Some(record) = &mut self.record.open else {
+            return;
+        };
+        if record.split.take().is_some() {
+            record.focus = Side::Shown;
+            if side == Side::Beside {
+                let kept = self.beside.take();
+                record.picked = kept.as_ref().and_then(|held| held.agent.clone());
+                self.give_back(Side::Shown);
+                self.terminal = kept;
+            } else {
+                self.give_back(Side::Beside);
+            }
+            self.read_launches();
+            return;
+        }
+        let Some(next) = self.next_agent() else {
+            return;
+        };
+        if let Some(record) = &mut self.record.open {
+            record.split = Some(next);
+        }
+        self.attach_pane(Side::Beside);
+    }
+
+    /// The open record's Task chat as a tab: the board's `chat` while it serves one, else the
+    /// one its host answered `task_chat` with.
+    pub(crate) fn chat_tab(&self) -> Option<agents::AgentTab> {
+        let record = self.record.open.as_ref()?;
+        let served = self.task_of_record().and_then(|task| task.chat.as_ref());
+        let opened = self.chat_opened(record);
+        let terminal = served
+            .map(|chat| chat.terminal.clone())
+            .or_else(|| opened.map(|chat| chat.terminal.clone()))?;
+        Some(agents::AgentTab {
+            name: terminal,
+            run: String::new(),
+            label: "Task chat".into(),
+            state: served.map_or_else(|| "idle".into(), |chat| chat.status.clone()),
+            now: None,
+            shown: false,
+            chat: true,
+        })
+    }
+
+    fn chat_opened(&self, record: &Record) -> Option<&TaskChatSuccessOpenedChat> {
+        let task = record.task.clone()?;
+        self.task_chats.get(&(record.installation.clone(), task))
+    }
+
+    /// The Terminal tab's strip: the Task chat first, then the Task's live agents.
+    pub(crate) fn terminal_tabs(&self) -> Vec<agents::AgentTab> {
+        let agents = self
+            .task_of_record()
+            .map(|task| agents::agent_tabs(&task.agents, None))
+            .unwrap_or_default();
+        self.chat_tab().into_iter().chain(agents).collect()
+    }
+
+    /// "harness · model" of the open record's Task chat `terminal`.
+    fn chat_runs(&self, terminal: &str) -> Option<String> {
+        let record = self.record.open.as_ref()?;
+        let served = self
+            .task_of_record()
+            .and_then(|task| task.chat.as_ref())
+            .filter(|chat| chat.terminal == terminal)
+            .map(|chat| (chat.harness.clone(), chat.model.clone()));
+        let opened = self
+            .chat_opened(record)
+            .filter(|chat| chat.terminal == terminal)
+            .map(|chat| (chat.harness.clone(), chat.model.clone()));
+        served
+            .or(opened)
+            .map(|(harness, model)| format!("{harness} · {model}"))
+    }
+
+    /// How a terminal attaches to the open record's Task chat `terminal`: as its host answered,
+    /// else core's own `hc attach`.
+    pub(crate) fn chat_attach(&self, terminal: &str) -> String {
+        self.record
+            .open
+            .as_ref()
+            .and_then(|record| self.chat_opened(record))
+            .filter(|chat| chat.terminal == terminal)
+            .map_or_else(
+                || format!("hc attach {terminal}"),
+                |chat| chat.attach.clone(),
+            )
+    }
+
+    /// The agent after the one shown in the Terminal tab's strip, which a split draws beside it.
+    pub fn next_agent(&self) -> Option<String> {
+        let shown = self
+            .terminal
+            .as_ref()
+            .and_then(|held| held.agent.as_deref());
+        let installation = &self.record.open.as_ref()?.installation;
+        let tabs = self.terminal_tabs();
+        let at = tabs.iter().position(|tab| Some(tab.name.as_str()) == shown);
+        let after = at.map_or(0, |at| at + 1);
+        tabs.iter()
+            .cycle()
+            .skip(after)
+            .take(tabs.len())
+            .find(|tab| {
+                Some(tab.name.as_str()) != shown
+                    && self.popped_at(installation, &tab.name).is_none()
+            })
+            .map(|tab| tab.name.clone())
     }
 
     /// Reads `item` of the open record once, in parts from offset 0, as `run_file` does.
@@ -1133,12 +1928,6 @@ impl App {
             record.serial,
         );
         self.read_part(installation, run, serial, item.to_string(), Vec::new());
-    }
-
-    pub fn toggle_park_recorded(&mut self) {
-        if let Some(record) = &mut self.record.open {
-            record.park_recorded = !record.park_recorded;
-        }
     }
 
     /// Opens `item` under its Evidence row, read the first time, or closes it.
@@ -1233,6 +2022,25 @@ impl App {
     }
 }
 
+/// Each plan file's stamp as a record gives it, past which a copy of the file read is stale.
+pub(crate) fn plan_stamps(detail: Option<&Detail>) -> HashMap<String, String> {
+    let Some(plan) = detail.and_then(|d| d.plan.as_ref()) else {
+        return HashMap::new();
+    };
+    let revised = plan.sent.iter().flat_map(|s| &s.revised);
+    let tickets = plan.tickets.iter();
+    let mut stamps = HashMap::<String, String>::new();
+    revised
+        .map(|c| (c.file.clone(), format!("{:?}", c.sections)))
+        .chain(std::iter::once((
+            "SPEC.md".into(),
+            format!("{:?}", plan.spec_stamp),
+        )))
+        .chain(tickets.map(|t| (format!("issues/{}", t.file), format!("{:?}", t.stamp))))
+        .for_each(|(file, stamp)| stamps.entry(file).or_default().push_str(&stamp));
+    stamps
+}
+
 /// What the parts read so far come to: the whole item or why not, or its bytes to read on from.
 enum Part {
     Whole(Result<Vec<u8>, String>),
@@ -1307,4 +2115,17 @@ pub fn run_diff(client: &Client, installation: &str, run: &str) -> Result<String
 
 pub(crate) fn flow_of(board: &mut App) -> &mut flow::FlowMap {
     board.flow.as_mut().expect("a Flow map")
+}
+
+/// What ran `agent`, as its Run's record says: "harness · model", "default" for the harness's own.
+fn runs_said(launches: &[DetailAgent], agent: Option<&str>) -> Option<String> {
+    let ran = launches
+        .iter()
+        .rev()
+        .find(|a| Some(a.agent.as_str()) == agent)?;
+    Some(format!(
+        "{} · {}",
+        ran.harness,
+        ran.model.as_deref().unwrap_or("default")
+    ))
 }

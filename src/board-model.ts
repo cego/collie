@@ -4,6 +4,7 @@ import {
   Artefact,
   ArtefactCollection,
   ArtefactMatches,
+  ArtefactOwner,
   ArtefactRegistered,
   ArtefactSearch,
   RegisterArtefact,
@@ -483,6 +484,14 @@ export type ReportFace = typeof ReportFace.Type;
 export const Phase = Schema.Literals(["planning", "building", "review", "done"]);
 export type Phase = typeof Phase.Type;
 
+export const TaskChat = Schema.Struct({
+  terminal: Schema.String,
+  harness: Schema.String,
+  model: Schema.String,
+  status: Schema.String,
+});
+export type TaskChat = typeof TaskChat.Type;
+
 export const TaskView = Schema.Struct({
   id: Schema.String,
   name: Schema.String,
@@ -547,6 +556,8 @@ export const TaskView = Schema.Struct({
   // WARNING: absent from an older host; Desktop then draws the Task in Building with no badge.
   phase: Schema.optionalKey(Phase),
   needs: Schema.optionalKey(Schema.Boolean),
+  // WARNING: present only while the Task's chat terminal is live on core.
+  chat: Schema.optionalKey(TaskChat),
 });
 export type TaskView = typeof TaskView.Type;
 
@@ -1506,6 +1517,14 @@ export const ASKED_KINDS = [
   "start",
 ] as const;
 
+export const TaskChatOpened = Schema.Struct({
+  terminal: Schema.String,
+  harness: Schema.String,
+  model: Schema.String,
+  attach: Schema.String,
+});
+export type TaskChatOpened = typeof TaskChatOpened.Type;
+
 export const ActionResult = Schema.Struct({
   kind: Schema.String,
   state: Schema.String,
@@ -1520,6 +1539,7 @@ export const ActionResult = Schema.Struct({
   outcome: Schema.optionalKey(Schema.String),
   // WARNING: the owner-qualified Task a Linear issue opens, which may be on another Machine.
   receipt: Schema.optionalKey(Schema.Struct({ installation: Schema.String, task: Schema.String })),
+  chat: Schema.optionalKey(TaskChatOpened),
 });
 export type ActionResult = typeof ActionResult.Type;
 
@@ -1721,6 +1741,7 @@ export const Capabilities = Schema.Struct({
   projectSuggestions: Schema.optionalKey(Schema.Boolean),
   projectBacklog: Schema.optionalKey(Schema.Boolean),
   projectDescription: Schema.optionalKey(Schema.Boolean),
+  projectArtefacts: Schema.optionalKey(Schema.Boolean),
 });
 export type Capabilities = typeof Capabilities.Type;
 export const OFFERED: Capabilities = {
@@ -1730,6 +1751,7 @@ export const OFFERED: Capabilities = {
   projectSuggestions: true,
   projectBacklog: true,
   projectDescription: true,
+  projectArtefacts: true,
 };
 export const CapabilitiesRpc = Rpc.make("capabilities", { success: Capabilities });
 
@@ -1859,7 +1881,7 @@ export const FrontDoorRpcs = RpcGroup.make(
   }),
   RunDetailRpc,
   Rpc.make("artefacts", {
-    payload: { runId: Schema.String, refresh: Schema.optional(Schema.Boolean) },
+    payload: { ...ArtefactOwner, refresh: Schema.optional(Schema.Boolean) },
     success: ArtefactCollection,
     error: HostRefused,
   }),
@@ -1869,7 +1891,7 @@ export const FrontDoorRpcs = RpcGroup.make(
     error: HostRefused,
   }),
   Rpc.make("artefactRead", {
-    payload: { runId: Schema.String, id: Schema.String, revision: Schema.Int, offset: Schema.Int },
+    payload: { ...ArtefactOwner, id: Schema.String, revision: Schema.Int, offset: Schema.Int },
     success: RunFile,
     error: HostRefused,
   }),
@@ -1879,13 +1901,13 @@ export const FrontDoorRpcs = RpcGroup.make(
     error: HostRefused,
   }),
   Rpc.make("artefactRegister", {
-    payload: { runId: Schema.String, request: Schema.String, ...RegisterArtefact.fields },
+    payload: { ...ArtefactOwner, request: Schema.String, ...RegisterArtefact.fields },
     success: ArtefactRegistered,
     error: Schema.Union([HostRefused, RequestConflict]),
   }),
   Rpc.make("artefactSeen", {
     payload: {
-      runId: Schema.String,
+      ...ArtefactOwner,
       id: Schema.String,
       revision: Schema.NullOr(Schema.Int),
       request: Schema.String,
