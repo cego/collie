@@ -754,6 +754,26 @@ repository's open issues, else `null`. Each of its `items` has `ref` (`PAY-12` o
 and a repository's open issues come in one page. When the source cannot be read, or there is
 none, `unreadable` carries the `reason` and the `fix`, and `items` is empty. `capabilities`
 reports `projectBacklog: true`, and chat reads the same answer with `collie_backlog`.
+A Linear item whose Task was taken in also carries `finished`: `mrs`, each merge request of
+the Task that is not closed unmerged with its `id`, `url` and `state` (`open`, `merged`,
+`in-prod`, or `tagged` with its `tag`); `going`, whether a Run of the Task is still going;
+`verdict`, `finished`, `waits` or `unjudged`; and `why`, the first of "Its Task is on
+<Machine>", "<Forge> could not be read: <reason>", "No merge request yet", "Merge request still
+open", "Merged, waits for production", "No production environment and no release tag" and "A Run
+is still going" that holds, or for a finished one "In production" or "Released in <tag>". The
+text output prints each row's verdict and `why` under it (see
+[A Project's backlog](using.md#a-projects-backlog) for when an issue counts as finished).
+The answer's `suggestion` is the pending Proposal to move the finished issues, and `moved` is
+the newest one confirmed: its `at`, the `state` name, and each `issues` entry Collie moved,
+with its `id`, `ref` and `canMoveBack`, false once it has been moved back. `collie confirm
+<id> --hash <hash> --skip 1,3` moves all but the actions at those indices (from 0, in the
+order of `suggestion.issues`), which are settled `skipped` with "left as it is"; `skip` is
+refused as invalid input on any other Proposal, and the hash still binds the whole of it.
+`collie act '{"kind":"linear_move_back","issue":"PAY-12"}'`, at a terminal or from chat carrying
+your words, moves an issue back to the state it had before Collie moved it, by its `id` or
+`ref`; it is refused, naming the state, once the issue is no longer in the state Collie set,
+and an agent's is refused. `capabilities` reports `finishedIssues: true` on a host that does
+all of this.
 `task intake-issue` takes a GitHub or GitLab issue in, as `task intake` does a Linear one: by
 its URL, `host/path#n`, or `#n` against `--project`'s repository. It reads the issue, queues a
 Task with no Run whose instruction is its reference, title and URL, files it in `--project`,

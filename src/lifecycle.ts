@@ -89,7 +89,7 @@ import type { OfferView, Declaration, StaleAct } from "./board-model";
 import { err, ExpectedError, HostUnread, newRequestId, taskFor } from "./operations";
 import type { Failure, OpResult } from "./operations";
 import { nowIso } from "./time";
-import { voiceOf } from "./proposals";
+import { LEFT_AS_IT_IS, voiceOf } from "./proposals";
 import type { Asker, ProposalLine } from "./proposals";
 import type { TaskChoice, TaskRecord } from "./task";
 import type { ProjectRecord } from "./project";
@@ -1527,7 +1527,12 @@ export const carriedResult: ({ proposal, results }: ProposalCarried) => OpResult
     Arr.map(results, (r) => `${r.index} ${r.kind}: ${r.state}${r.note ? ` — ${r.note}` : ""}`),
     "\n",
   );
-  if (Arr.some(results, (r) => r.state !== "applied")) {
+  if (
+    Arr.some(
+      results,
+      (r) => r.state !== "applied" && !(r.state === "skipped" && r.note === LEFT_AS_IT_IS),
+    )
+  ) {
     const changed = Arr.some(results, (r) => r.state === "applied" && r.kind !== "none");
     // WARNING: needs_input is retryable without a receipt only when nothing has happened yet.
     const code =
@@ -1696,21 +1701,25 @@ export const confirmProposed: (
     readonly hash: string;
     readonly request: string;
     readonly text?: string | undefined;
+    readonly skip?: ReadonlyArray<number> | undefined;
   },
 ) => Effect.Effect<OpResult, never, Client> = (env, options) =>
   asks(
     env,
-    (client) =>
-      client.confirm(
-        options.text === undefined
-          ? { proposal: options.proposal, hash: options.hash, request: options.request }
-          : {
-              proposal: options.proposal,
-              hash: options.hash,
-              request: options.request,
-              text: options.text,
-            },
-      ),
+    (client) => {
+      let asked: Parameters<HostClient["confirm"]>[0] = {
+        proposal: options.proposal,
+        hash: options.hash,
+        request: options.request,
+      };
+      if (options.text !== undefined) {
+        asked = { ...asked, text: options.text };
+      }
+      if (options.skip !== undefined && options.skip.length > 0) {
+        asked = { ...asked, skip: options.skip };
+      }
+      return client.confirm(asked);
+    },
     options.door,
   ).pipe(Effect.map((answered) => (answered.ok ? carriedResult(answered.value) : answered)));
 

@@ -12,7 +12,9 @@ import * as SqliteClient from "@effect/sql-sqlite-bun/SqliteClient";
 import { HeldRecords, StoreWrites, withHeldBatch } from "../src/store-writes";
 import { makeRunModel } from "../src/run-model";
 import { PUSHES_MIGRATION_ID, RunRecords, runRecordsLayer } from "../src/run-records";
-import { storeLayer } from "../src/store";
+import { Store, storeLayer } from "../src/store";
+import { branchesLayer } from "../src/branches";
+import { tasksMrs } from "../src/board";
 import { runEffect } from "./support/effect";
 import { isVersionProbe, issued } from "./support/records";
 import { pushedBy } from "../src/pushes";
@@ -622,6 +624,35 @@ test("withHeldBatch caps PRAGMA data_version probes at <= 2 across many warm hel
         ).pipe(Effect.provideService(Statement.CurrentTransformer, counting));
         expect(probes).toBeGreaterThanOrEqual(1);
         expect(probes).toBeLessThanOrEqual(2);
+      }).pipe(Effect.provide(layer));
+    }).pipe(Effect.scoped),
+  ));
+
+test("a backlog read takes the Runs and the branch rows of all its Tasks in one statement each", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const dir = yield* fs.makeTempDirectoryScoped({ prefix: "collie-backlog-reads-" });
+      const layer = branchesLayer.pipe(
+        Layer.provideMerge(storeLayer(dir)),
+        Layer.provideMerge(SqliteClient.layer({ filename: `${dir}/host.db` })),
+        Layer.provideMerge(Reactivity.layer),
+      );
+      yield* Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const store = yield* Store;
+        assertIndexed(
+          "Store.inTasks",
+          yield* explain(
+            sql,
+            `SELECT run FROM collie_runs WHERE task IN (?, ?, ?) ORDER BY admitted, run`,
+            ["task-1", "task-2", "task-3"],
+          ),
+          { allowTempOrder: true, requireSubstrings: ["collie_runs_task"] },
+        );
+        expect((yield* issued(store.inTasks(["task-1", "task-2", "task-3"]))).statements).toBe(1);
+        expect(yield* issued(store.inTasks([]))).toMatchObject({ statements: 0 });
+        expect((yield* issued(tasksMrs([[], [], []]))).statements).toBe(1);
       }).pipe(Effect.provide(layer));
     }).pipe(Effect.scoped),
   ));

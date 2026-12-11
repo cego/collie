@@ -1,7 +1,7 @@
 import * as Arr from "effect/Array";
 import * as Str from "effect/String";
 import { pipe } from "effect/Function";
-import { Data, Effect, FileSystem, Option, Schema } from "effect";
+import { Data, Effect, FileSystem, Option, Order, Schema } from "effect";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
@@ -70,6 +70,7 @@ const ask = Effect.fn("Linear.ask")(function* <S extends Schema.Top>(
   query: string,
   variables: Readonly<Record<string, string | number | null>>,
   schema: S,
+  writes = false,
 ) {
   const hidden = (text: string) => redact(pipe(text, Str.replaceAll(creds.key, "<linear key>")));
   const failed = (message: string, fix: string, refused = false) =>
@@ -111,6 +112,13 @@ const ask = Effect.fn("Linear.ask")(function* <S extends Schema.Top>(
     return yield* failed(
       `Linear did not accept the API key in ${creds.file}`,
       `replace LINEAR_API_KEY in ${creds.file} with a current personal API key`,
+      true,
+    );
+  }
+  if (writes && (response.status === 403 || codes.has("FORBIDDEN"))) {
+    return yield* failed(
+      `Linear refused ${operation}: ${said}`,
+      "give this Machine's Linear key write access",
       true,
     );
   }
@@ -555,6 +563,83 @@ export const linearBacklog = Effect.fn("Linear.backlog")(function* (
     issues: issues.nodes,
     next: issues.pageInfo.hasNextPage ? issues.pageInfo.endCursor : null,
   };
+});
+
+const ISSUE_STATE = `query IssueState($id: String!) {
+  organization { id name }
+  issue(id: $id) {
+    id identifier state { id name type }
+    team { states(filter: { type: { eq: "completed" } }) { nodes { id name position } } }
+  }
+}`;
+
+const StateRef = Schema.Struct({ id: Schema.String, name: Schema.String });
+const IssueState = Schema.Struct({
+  organization: Schema.Struct({ id: Schema.String, name: Schema.String }),
+  issue: Schema.NullOr(
+    Schema.Struct({
+      id: Schema.String,
+      identifier: Schema.String,
+      state: Schema.Struct({ ...StateRef.fields, type: Schema.String }),
+      team: Schema.Struct({
+        states: Schema.Struct({
+          nodes: Schema.Array(Schema.Struct({ ...StateRef.fields, position: Schema.Finite })),
+        }),
+      }),
+    }),
+  ),
+});
+
+// WARNING: the target is the team's completed state of lowest position, never one assumed to be "Done".
+export const linearIssueState = Effect.fn("Linear.issueState")(function* (
+  creds: LinearCredentials,
+  link: LinearLink,
+  id: string,
+) {
+  const read = yield* ask(creds, "IssueState", ISSUE_STATE, { id }, IssueState);
+  yield* readable(link, read.organization, true);
+  const issue = read.issue;
+  if (issue === null) {
+    return yield* new LinearError({
+      message: `Linear has no issue ${id} for this key any more`,
+      fix: "check the issue in Linear",
+    });
+  }
+  const [completed] = Arr.sortWith(issue.team.states.nodes, (one) => one.position, Order.Number);
+  return {
+    identifier: issue.identifier,
+    state: issue.state,
+    completed: completed === undefined ? null : { id: completed.id, name: completed.name },
+  };
+});
+
+const MOVE_ISSUE = `mutation MoveIssue($id: String!, $stateId: String!) {
+  issueUpdate(id: $id, input: { stateId: $stateId }) { success }
+}`;
+
+// WARNING: the move is read back by the issue's id, so a success Linear does not show is no move.
+export const moveLinearIssue = Effect.fn("Linear.moveIssue")(function* (
+  creds: LinearCredentials,
+  link: LinearLink,
+  id: string,
+  stateId: string,
+) {
+  yield* ask(
+    creds,
+    "MoveIssue",
+    MOVE_ISSUE,
+    { id, stateId },
+    Schema.Struct({ issueUpdate: Schema.Struct({ success: Schema.Boolean }) }),
+    true,
+  );
+  const now = yield* linearIssueState(creds, link, id);
+  if (now.state.id !== stateId) {
+    return yield* new LinearError({
+      message: `Linear shows ${now.identifier} in ${now.state.name} after the move`,
+      fix: "check the issue in Linear, and ask again",
+    });
+  }
+  return now.state;
 });
 
 const PROJECT_OVERVIEW = `query ProjectOverview($id: String!) {

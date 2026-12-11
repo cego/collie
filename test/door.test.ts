@@ -163,6 +163,7 @@ test("the door says what this host offers while the engine answers nothing", () 
         projectSuggestions: true,
         projectBacklog: true,
         projectDescription: true,
+        finishedIssues: true,
       });
       expect(Arr.filter(heard, (one) => one._tag === "Request")).toEqual([]);
     }).pipe(Effect.scoped),

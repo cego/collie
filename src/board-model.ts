@@ -633,10 +633,43 @@ export const ProjectBacklog = Schema.Struct({
       task: Schema.optionalKey(
         Schema.Struct({ installation: Schema.String, id: Schema.String, name: Schema.String }),
       ),
+      finished: Schema.optionalKey(
+        Schema.Struct({
+          mrs: Schema.Array(
+            Schema.Struct({
+              id: Schema.String,
+              url: Schema.String,
+              state: Schema.Literals(["open", "merged", "in-prod", "tagged"]),
+              tag: Schema.optionalKey(Schema.String),
+            }),
+          ),
+          going: Schema.Boolean,
+          verdict: Schema.Literals(["finished", "waits", "unjudged"]),
+          why: Schema.String,
+        }),
+      ),
     }),
   ),
   next: Schema.NullOr(Schema.String),
   unreadable: Schema.optionalKey(Schema.Struct({ reason: Schema.String, fix: Schema.String })),
+  suggestion: Schema.optionalKey(
+    Schema.Struct({
+      id: Schema.String,
+      hash: Schema.String,
+      state: Schema.String,
+      issues: Schema.Array(Schema.String),
+      putOff: Schema.optionalKey(Schema.Literal(true)),
+    }),
+  ),
+  moved: Schema.optionalKey(
+    Schema.Struct({
+      at: Schema.String,
+      state: Schema.String,
+      issues: Schema.Array(
+        Schema.Struct({ id: Schema.String, ref: Schema.String, canMoveBack: Schema.Boolean }),
+      ),
+    }),
+  ),
 });
 export type ProjectBacklog = typeof ProjectBacklog.Type;
 
@@ -1723,6 +1756,7 @@ export const Capabilities = Schema.Struct({
   projectBacklog: Schema.optionalKey(Schema.Boolean),
   projectDescription: Schema.optionalKey(Schema.Boolean),
   projectArtefacts: Schema.optionalKey(Schema.Boolean),
+  finishedIssues: Schema.optionalKey(Schema.Boolean),
 });
 export type Capabilities = typeof Capabilities.Type;
 export const OFFERED: Capabilities = {
@@ -1733,6 +1767,7 @@ export const OFFERED: Capabilities = {
   projectBacklog: true,
   projectDescription: true,
   projectArtefacts: true,
+  finishedIssues: true,
 };
 export const CapabilitiesRpc = Rpc.make("capabilities", { success: Capabilities });
 
@@ -1927,6 +1962,7 @@ export const FrontDoorRpcs = RpcGroup.make(
       hash: Schema.String,
       request: Schema.String,
       text: Schema.optionalKey(Schema.String),
+      skip: Schema.optionalKey(Schema.Array(Schema.Int)),
     },
     success: ProposalCarried,
     error: Schema.Union([HostRefused, ProposalRefused, RequestConflict]),
