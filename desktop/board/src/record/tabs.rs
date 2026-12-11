@@ -39,6 +39,8 @@ pub struct TabFacts {
     /// A followed location, which Review shows read-only where there is no diff.
     pub target: bool,
     pub diff: bool,
+    /// The Run recorded checks, which Review & test lists while any is not proved.
+    pub checks: bool,
     /// Checks, files, artefacts or a log for Evidence to show.
     pub evidence: bool,
     /// A live agent or a pane to show: Agents is offered.
@@ -60,7 +62,9 @@ pub fn record_tabs(facts: &TabFacts) -> Vec<Tab> {
         ),
         (loaded && facts.flow, Tab::new("Flow", "flow"), &[]),
         (
-            facts.diff || (loaded && (facts.review_text || facts.findings || facts.target)),
+            facts.diff
+                || (loaded
+                    && (facts.review_text || facts.findings || facts.target || facts.checks)),
             Tab::new("Review & test", "review"),
             &[PendingItem::Texts, PendingItem::Diff],
         ),

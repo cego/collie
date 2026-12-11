@@ -2,7 +2,7 @@
 //! to, its tabs, and the tab shown.
 
 use super::agents::{agent_tabs, capital, mr_words, ran_on, read_mr_ref};
-use super::evidence::{plan_progress, sort_evidence};
+use super::evidence::{check_groups, plan_progress, proved, sort_evidence};
 use super::review::{
     Anchor, Change, Draft, Recorded, add_draft, edit_draft, plan_anchor, remove_draft,
 };
@@ -17,7 +17,7 @@ use crate::shell::panes::{Held, Side};
 use crate::{App, flow, icons};
 use collie_desktop_protocol::generated::{
     Agent, Category, DetailMr, EvidenceItem, Finding, GlyphState, Lane, Node, NodeRun, Review,
-    Side as FindingSide, Task, TaskChangesSuccess, VerificationResult,
+    Side as FindingSide, Task, TaskChangesSuccess, Verification, VerificationResult,
 };
 use collie_desktop_terminal::view::{Link, Tab as Pane, rgb_of, terminal};
 use rune::{El, Key, KeyEvent, ScrollSpec, SurfaceFit, Transition, Tx, col, row, text};
@@ -595,7 +595,7 @@ fn plan_and_chat(app: &App, record: &Record, k: &Kit) -> El {
 
 fn review_and_test(app: &App, record: &Record, shown: &str, k: &Kit) -> El {
     let facts = app.tab_facts().unwrap_or_default();
-    let both = (facts.review_text || facts.findings || facts.target) && facts.diff;
+    let both = (facts.review_text || facts.findings || facts.target || facts.checks) && facts.diff;
     let part = |said: &'static str, view: &'static str| {
         segment(said.into(), shown == view, k)
             .on_press_tx(move |app: &mut App, tx| app.show_tab_tx(view, tx))
@@ -631,7 +631,7 @@ fn evidence_page(app: &App, record: &Record, k: &Kit) -> El {
         .key("evidence-page")
         .gap(16.0)
         .w_full()
-        .child(evidence_tab(record, k))
+        .child(evidence_tab(app, record, k))
         .child(fold(
             app,
             k,
@@ -3423,7 +3423,32 @@ fn review_tab(app: &App, record: &Record, k: &Kit) -> El {
         Some(Landing::Source { file, line, .. }) => Some(source_file(record, file, *line, k)),
         _ => None,
     };
-    let _ = app;
+    let groups = check_groups(&detail.verifications);
+    let checks = (!groups.is_empty()).then(|| {
+        let open: Vec<Vec<&Verification>> =
+            groups.iter().filter(|g| !proved(g[0])).cloned().collect();
+        let unproved = if open.is_empty() {
+            quiet("Every check is proved.", k)
+        } else {
+            checks_table(app, record, &open, k)
+        };
+        section(
+            "unproved-checks",
+            &checks_said(&groups),
+            k,
+            [
+                unproved,
+                fold(
+                    app,
+                    k,
+                    "fold-all-checks",
+                    "all-checks",
+                    "All checks".into(),
+                    || checks_table(app, record, &groups, k),
+                ),
+            ],
+        )
+    });
     col()
         .key("review")
         .gap(16.0)
@@ -3431,6 +3456,58 @@ fn review_tab(app: &App, record: &Record, k: &Kit) -> El {
         .children(source)
         .children(review)
         .children(findings)
+        .children(checks)
+}
+
+fn checks_said(groups: &[Vec<&Verification>]) -> String {
+    let proved = groups.iter().filter(|g| proved(g[0])).count();
+    format!("Checks · {proved} of {} proved", groups.len())
+}
+
+/// Each check by its name, its newest attempt leading and the earlier ones folded under it.
+fn checks_table(app: &App, record: &Record, groups: &[Vec<&Verification>], k: &Kit) -> El {
+    col()
+        .gap(6.0)
+        .w_full()
+        .children(groups.iter().map(|attempts| {
+            let newest = attempts[0];
+            let name = &newest.name;
+            let n = attempts.len();
+            let said = format!(
+                "{name}: {}, {n} attempt{}",
+                if proved(newest) {
+                    "proved"
+                } else {
+                    "not proved"
+                },
+                if n == 1 { "" } else { "s" }
+            );
+            let earlier = (n > 1).then(|| {
+                let folded = match n - 1 {
+                    1 => "1 earlier attempt".to_string(),
+                    m => format!("{m} earlier attempts"),
+                };
+                fold(
+                    app,
+                    k,
+                    &format!("fold-check-{}", slug(name)),
+                    &format!("check:{name}"),
+                    folded,
+                    || {
+                        col()
+                            .w_full()
+                            .children(attempts[1..].iter().map(|v| verification_row(v, record, k)))
+                    },
+                )
+            });
+            col()
+                .key(format!("checks-{}", slug(name)))
+                .role("group")
+                .label(said)
+                .w_full()
+                .child(verification_row(newest, record, k))
+                .children(earlier)
+        }))
 }
 
 /// A file as it is now, read-only, its line numbered and the one followed marked.
@@ -3476,11 +3553,10 @@ fn verification_row(
     k: &Kit,
 ) -> El {
     use collie_desktop_protocol::generated::GlyphState;
-    let passed = v.result == VerificationResult::Pass;
     let expected = crate::flow::written(&v.expect);
-    let state = match (&v.result, expected.as_str()) {
-        (VerificationResult::Pass, "pass") | (VerificationResult::Fail, "fail") => GlyphState::Done,
-        (VerificationResult::Unstable, _) => GlyphState::NeedsYou,
+    let state = match &v.result {
+        _ if proved(v) => GlyphState::Done,
+        VerificationResult::Unstable => GlyphState::NeedsYou,
         _ => GlyphState::Failed,
     };
     let result = crate::flow::written(&v.result);
@@ -3491,18 +3567,16 @@ fn verification_row(
         .truncate()
         .grow(1.0)
         .min_w(0.0);
-    let verdict = text(format!(
-        "{result}{}",
-        if passed || expected != "pass" {
-            format!(", expected {expected}")
-        } else {
-            String::new()
-        }
-    ))
-    .font(k.ty.text_xsmall)
-    .color(k.c.text_muted);
+    let verdict = text(format!("{result}, expected {expected}"))
+        .font(k.ty.text_xsmall)
+        .color(k.c.text_muted);
+    let step = v
+        .step
+        .clone()
+        .flatten()
+        .map_or_else(String::new, |step| format!(" · {step}"));
     let ran = text(format!(
-        "exit {} · {by} · {}",
+        "exit {} · {by} · {}{step}",
         v.exit,
         when_of(&v.at, now())
     ))
@@ -3514,7 +3588,7 @@ fn verification_row(
         EvidenceRow {
             key: format!("check-{}", v.id),
             item: format!("verification:{}", v.id),
-            label: format!("{}: {result}, expected {expected}", v.name),
+            label: format!("{}: {result}, expected {expected}, exit {}", v.name, v.exit),
             parts: vec![
                 crate::flow::glyph::glyph(&state, 14.0, k),
                 title,
@@ -3677,23 +3751,18 @@ impl App {
     }
 }
 
-fn evidence_tab(record: &Record, k: &Kit) -> El {
+fn evidence_tab(app: &App, record: &Record, k: &Kit) -> El {
     let Some(detail) = record.detail() else {
         return unread(record, "Reading the evidence…", k);
     };
     let sorted = sort_evidence(&detail.evidence);
-    let checks = (!detail.verifications.is_empty()).then(|| {
-        let n = detail.verifications.len();
+    let groups = check_groups(&detail.verifications);
+    let checks = (!groups.is_empty()).then(|| {
         section(
             "checks",
-            &format!("Checks · {n}"),
+            &checks_said(&groups),
             k,
-            [col().gap(0.0).w_full().children(
-                detail
-                    .verifications
-                    .iter()
-                    .map(|v| verification_row(v, record, k)),
-            )],
+            [checks_table(app, record, &groups, k)],
         )
     });
     let gallery = (!sorted.gallery.is_empty()).then(|| {

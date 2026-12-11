@@ -459,6 +459,7 @@ fn facts_of(record: &Record, live: bool, flow: bool, task: Option<&Task>) -> Tab
         findings: !detail.findings.is_empty(),
         target: matches!(&record.source, Some(Landing::Source { tab: "review", .. })),
         diff: detail.diff.as_ref().is_some_and(|d| !d.files.is_empty()),
+        checks: !detail.verifications.is_empty(),
         evidence: chosen == Some("evidence")
             || !detail.verifications.is_empty()
             || !detail.evidence.is_empty()
@@ -1004,7 +1005,7 @@ impl App {
     fn record_view_of(&self, asked: &str) -> String {
         let texts = self
             .tab_facts()
-            .is_some_and(|f| f.review_text || f.findings || f.target);
+            .is_some_and(|f| f.review_text || f.findings || f.target || f.checks);
         if asked == "review" && !texts {
             "diff"
         } else {

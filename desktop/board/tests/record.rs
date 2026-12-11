@@ -37,6 +37,7 @@ fn everything() -> TabFacts {
         findings: true,
         target: false,
         diff: true,
+        checks: true,
         evidence: true,
         terminal: true,
         pending: Vec::new(),
@@ -82,15 +83,24 @@ fn review_and_test_is_kept_for_a_followed_target_alone() {
         review_text: false,
         findings: false,
         diff: false,
+        checks: false,
         ..everything()
     };
     assert!(!values(bare.clone()).contains(&"review".to_string()));
     assert!(
         values(TabFacts {
             target: true,
-            ..bare
+            ..bare.clone()
         })
         .contains(&"review".to_string())
+    );
+    assert!(
+        values(TabFacts {
+            checks: true,
+            ..bare
+        })
+        .contains(&"review".to_string()),
+        "a Run's checks alone keep Review & test"
     );
 }
 
@@ -102,6 +112,7 @@ fn a_part_still_coming_is_a_loading_tab_and_goes_once_it_came_empty() {
         review_text: false,
         findings: false,
         diff: false,
+        checks: false,
         ..everything()
     };
     let loading = record_tabs(&TabFacts {
@@ -162,6 +173,7 @@ fn without_the_runs_details_a_task_shows_overview_plan_evidence_and_agents() {
         review_text: false,
         findings: false,
         diff: false,
+        checks: false,
         ..everything()
     };
     assert_eq!(
@@ -190,6 +202,7 @@ fn the_tab_shown_is_the_chosen_one_while_present_else_the_first() {
                 review_text: false,
                 findings: false,
                 diff: false,
+                checks: false,
                 ..everything()
             }),
             Some("review")
@@ -202,6 +215,7 @@ fn the_tab_shown_is_the_chosen_one_while_present_else_the_first() {
                 task: false,
                 loaded: false,
                 diff: false,
+                checks: false,
                 ..everything()
             }),
             Some("plan")

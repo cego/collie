@@ -15,10 +15,10 @@ use crate::board::model::Scope;
 use crate::calls::CallError;
 use collie_desktop_protocol::generated::{
     ActPayloadAction, Activity, Agent, Artefact, ArtefactCollection, ArtefactsPayload, ChangeDid,
-    ChangeRun, DetailMr, Expect, LinearProgressItemState, Post, Relation, Scope as ChatScope,
-    ScopeKind, Task, TaskChangesSuccess, TaskChatSuccess, TaskChatSuccessOpenedChat,
-    TaskContextSuccess, TaskPost, TaskPostTag, TaskReview, TaskRun, TaskRunEvidence,
-    TaskRunEvidencePayload, TaskRunsSuccess, Verification, VerificationResult,
+    ChangeRun, DetailMr, LinearProgressItemState, Post, Relation, Scope as ChatScope, ScopeKind,
+    Task, TaskChangesSuccess, TaskChatSuccess, TaskChatSuccessOpenedChat, TaskContextSuccess,
+    TaskPost, TaskPostTag, TaskReview, TaskRun, TaskRunEvidence, TaskRunEvidencePayload,
+    TaskRunsSuccess, Verification,
 };
 use rune::edit::TextEdit;
 use rune::{El, Key, KeyEvent, Tx, col, row, text};
@@ -931,23 +931,14 @@ fn standing(record: &Record, task: &Task, k: &Kit) -> El {
 
 /// The Run's checks in one line: how many proved, by each check's latest attempt.
 fn checks_line(record: &Record, k: &Kit) -> Option<El> {
-    let mut latest: Vec<&Verification> = Vec::new();
-    for one in &record.detail()?.verifications {
-        latest.retain(|kept| kept.name != one.name);
-        latest.push(one);
-    }
+    let groups = super::evidence::check_groups(&record.detail()?.verifications);
+    let latest: Vec<&Verification> = groups.iter().map(|group| group[0]).collect();
     if latest.is_empty() {
         return None;
     }
-    let proved = |one: &&Verification| {
-        matches!(
-            (&one.result, &one.expect),
-            (VerificationResult::Pass, Expect::Pass) | (VerificationResult::Fail, Expect::Fail)
-        )
-    };
     let open: Vec<&str> = latest
         .iter()
-        .filter(|one| !proved(one))
+        .filter(|one| !super::evidence::proved(one))
         .map(|one| one.name.as_str())
         .collect();
     let mut said = format!(

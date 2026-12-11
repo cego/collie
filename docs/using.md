@@ -2524,7 +2524,7 @@ banner. A card's record is its Task's page, which opens on **Overview** unless t
 tab or a jump chose one, or the Task is in Planning: then **Plan & chat** leads the tabs, Overview
 second, and the page opens on it; a Run's record opened outside a Task opens on **Flow** where the host
 supplies one. The page has six tabs, in order: **Overview**; **Plan & chat**, the plan with a
-button that opens the Task's chat; **Flow**; **Review & test**, the review and the diff, with a
+button that opens the Task's chat; **Flow**; **Review & test**, the review, the checks not yet proved and the diff, with a
 switch between them where the Run has both; **Evidence**, with **Artefacts** and **Log** folded
 under it; and **Agents**, the live pane. A tab with nothing to show is left out: a queued Task
 has only Overview and Plan & chat, an ended Task with no live agent has no Agents, and a Run with no checks, files, artefacts
@@ -2629,8 +2629,16 @@ checkbox: ticking it collapses the file, unticking leaves it as it is, and the t
 tick on its row and "N of M viewed" beside the file count. A file the Run changes again — its
 added or removed lines, its status, or the base the diff is against — loses its tick, and
 stays as it was rather than opening by itself. **Evidence** shows the Run's
-verifications as a checklist, every one collapsed, those that did not do what they were
-expected to first; opening one reads its output in its terminal colours; then every web
+checks as a table, under "Checks · N of M proved": one group per check name, in the order the
+checks first ran, its newest attempt leading and the earlier ones folded under "N earlier
+attempts". Each attempt's row gives its result (pass, fail or unstable), what it was expected to
+do (pass or fail), its exit code, who ran it (an agent or Collie), when, and its Step. A check is
+**proved** when its newest attempt did what it was expected to: passed where it was expected to
+pass, or failed where it was expected to fail; an unstable attempt never proves it, and an
+earlier attempt counts for nothing. Opening a row reads that attempt's output in its terminal
+colours. **Review & test** lists only the checks that are not proved, in the same rows, or says
+"Every check is proved.", and folds every check behind **All checks**, the same table as
+Evidence; a Run with checks has Review & test even with no review or diff. Then every web
 link the Run's Outputs, handoffs, review and findings name, as a card: a Claude artifact
 by the title its link was given, the merge request with its state, its pipelines with the head pipeline's
 status, and any other pipeline with the status GitLab gives it where `glab` is signed in to
