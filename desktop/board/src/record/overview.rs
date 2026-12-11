@@ -394,7 +394,8 @@ impl App {
             "artefacts",
             ArtefactsPayload {
                 installation,
-                run_id: run,
+                run_id: Some(Some(run)),
+                project: None,
                 refresh: Some(Some(true)),
             },
             move |app: &mut App, read: Result<ArtefactCollection, CallError>| {
@@ -611,9 +612,11 @@ fn runs_read(record: &Record) -> Vec<String> {
 /// no longer lists the Task.
 pub(super) fn breadcrumb(app: &App, k: &Kit) -> Option<El> {
     let task = app.task_of_record();
-    let name = match task {
-        Some(task) => task.name.clone(),
-        None => label_read(app.record.open.as_ref()?)?,
+    let archived = app.record_archived();
+    let name = match (task, archived) {
+        (Some(task), _) => task.name.clone(),
+        (None, Some(archived)) => archived.label.clone(),
+        (None, None) => label_read(app.record.open.as_ref()?)?,
     };
     let (said, scope) = match task.and_then(|task| project_of(app, task)) {
         Some((name, scope)) => (name, Some(scope)),
@@ -630,14 +633,18 @@ pub(super) fn breadcrumb(app: &App, k: &Kit) -> Option<El> {
         row()
             .key("record-breadcrumb")
             .role("navigation")
-            .label(format!("{said} › {name}"))
+            .label(match archived {
+                Some(_) => format!("Archived › {name}"),
+                None => format!("{said} › {name}"),
+            })
             .gap(2.0)
             .center_y()
             .min_w(0.0)
-            .child(
-                crumb(said, "crumb-project")
+            .child(match archived {
+                Some(_) => crumb("Archived".into(), "crumb-project").on_press(App::back),
+                None => crumb(said, "crumb-project")
                     .on_press_tx(move |app: &mut App, tx| app.open_crumb(scope.clone(), tx)),
-            )
+            })
             .child(
                 text("›")
                     .font(k.ty.text_xsmall)
@@ -769,7 +776,7 @@ pub(super) fn overview_tab(app: &App, record: &Record, k: &Kit) -> El {
     sections.extend(changes(app, record, k));
     sections.extend(reviews(app, record, k));
     sections.extend(evidence(app, record, k));
-    sections.extend(activity(record, task, k));
+    sections.extend(activity(record, task, app.record_archived().is_some(), k));
     super::view::ruled(
         col().key("overview").w_full().max_w(super::view::READING_W),
         sections,
@@ -854,6 +861,7 @@ fn linear(record: &Record, task: Option<&Task>, k: &Kit) -> Option<El> {
 /// Each open decision, with where it comes from and its own questionnaire; one another actor
 /// settled stays, saying what was settled.
 fn decisions(app: &App, record: &Record, k: &Kit) -> Option<El> {
+    app.record_archived().is_none().then_some(())?;
     let sitting = record.sitting.as_ref().filter(|s| !s.entries.is_empty())?;
     let each = sitting.entries.iter().map(|entry| {
         let question = &entry.question;
@@ -882,6 +890,7 @@ fn decisions(app: &App, record: &Record, k: &Kit) -> Option<El> {
                 &record.installation,
                 &record.machine,
                 question,
+                false,
             ))
     });
     Some(section("overview-decisions", "Open decisions", k, each))
@@ -1383,7 +1392,7 @@ fn posts_of(record: &Record) -> Vec<&Post> {
 }
 
 /// The Task's Activity in order, each entry opening the Run it came from, then the composer.
-fn activity(record: &Record, task: Option<&Task>, k: &Kit) -> Option<El> {
+fn activity(record: &Record, task: Option<&Task>, read_only: bool, k: &Kit) -> Option<El> {
     record.task.as_ref()?;
     let posts = posts_of(record);
     let older = match &record.live.earlier {
@@ -1437,7 +1446,11 @@ fn activity(record: &Record, task: Option<&Task>, k: &Kit) -> Option<El> {
         k,
         [
             col().gap(6.0).w_full().children(earlier).children(rows),
-            composer(record, task, k),
+            if read_only {
+                col()
+            } else {
+                composer(record, task, k)
+            },
         ],
     ))
 }

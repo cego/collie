@@ -146,6 +146,11 @@ test("an issue resolves by identifier, URL or id in the key's own workspace, and
         identifier: "PAY-7",
         title: "Payments work 7",
         url: "https://linear.app/cego/issue/PAY-7",
+        project: {
+          id: "7d1c0e52-0000-4000-8000-000000000001",
+          name: "Payments v2",
+          url: "https://linear.app/cego/project/payments-v2-3f2a1b9c8d7e",
+        },
       };
       expect(yield* resolveLinearIssue(creds, "pay-7")).toEqual(seven);
       expect(

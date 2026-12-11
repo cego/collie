@@ -141,6 +141,16 @@ export const startedOf = Effect.fn("Processes.startedOf")(function* (pid: number
   return Str.trim(yield* ps(["-o", "lstart=", "-p", String(pid)])) || null;
 });
 
+export const exited = Effect.fn("Processes.exited")(function* (pid: number) {
+  if (yield* readsSessions) {
+    return yield* statFields(pid).pipe(
+      Effect.map((fields) => fields[0] === "Z"),
+      Effect.orElseSucceed(() => false),
+    );
+  }
+  return Str.startsWith("Z")(Str.trim(yield* ps(["-o", "stat=", "-p", String(pid)])));
+});
+
 // WARNING: where the platform cannot read a session, descendants must be taken before the root exits.
 export const sessionOf = Effect.fn("Processes.sessionOf")(function* (root: number) {
   if (yield* readsSessions) {

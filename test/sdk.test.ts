@@ -150,6 +150,17 @@ test("only one input may claim each strategy inference reads", () => {
   ).toEqual([]);
 });
 
+test("only one input may name the target branch, though it is never the launch Input", () => {
+  expect(
+    checkEntry(
+      entry({
+        input: { text: Schema.String, z: Schema.String, a: Schema.String },
+        metadata: { hints: { text: "goal", z: "target-branch", a: "target-branch" } },
+      }),
+    ),
+  ).toEqual(['"a" and "z" both claim target-branch']);
+});
+
 test("a module with inputs names exactly one launch Input, and one with none names none", () => {
   expect(checkEntry(entry({ input: { text: Schema.String }, metadata: { hints: {} } }))).toEqual([
     'no input is the launch Input: hint one of "text" as goal, work-source, diff-target or repository',

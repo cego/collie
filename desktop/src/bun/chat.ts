@@ -63,7 +63,7 @@ import {
   projectFocus,
   worthSpeaking,
 } from "./flock-tools";
-import type { FlockBatch, FlockChat } from "./flock-tools";
+import type { DescriptionTold, FlockBatch, FlockChat } from "./flock-tools";
 import { actionsLog } from "./sent";
 
 const SessionFile = Schema.fromJsonString(
@@ -278,6 +278,7 @@ export const openFlockChat = Effect.fn("FlockChat.open")(function* (opts: {
   // WARNING: absent is a Project's focus; a Task's chat reads its Task context through Desktop.
   readonly focus?: (
     flock: FlockChat,
+    told: DescriptionTold,
   ) => Effect.Effect<
     string | undefined,
     never,
@@ -310,6 +311,7 @@ export const openFlockChat = Effect.fn("FlockChat.open")(function* (opts: {
   let carried: ReadonlyArray<Staged> | undefined;
   let noticed: FlockBatch | undefined;
   let focus: string | undefined;
+  let told: DescriptionTold & { readonly session: string } = { session: "", last: undefined };
   const asking = new Map<string, Deferred.Deferred<Answers>>();
   const questions = new Set<string>();
   const clicked = new Map<string, Answers>();
@@ -560,7 +562,10 @@ export const openFlockChat = Effect.fn("FlockChat.open")(function* (opts: {
     said = voice.said;
     carried = voice.files;
     noticed = voice.said === undefined ? undefined : voice.news;
-    focus = yield* (opts.focus ?? projectFocus)(flock).pipe(Effect.provideContext(services));
+    if (told.session !== id) {
+      told = { session: id, last: undefined };
+    }
+    focus = yield* (opts.focus ?? projectFocus)(flock, told).pipe(Effect.provideContext(services));
     turning = running;
     yield* tell;
     yield* running.session.offer(content);

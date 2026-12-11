@@ -12,7 +12,7 @@ import {
   flow,
   Result,
 } from "effect";
-import { startedOf } from "./processes";
+import { exited, startedOf } from "./processes";
 import { retryOnProcesses } from "./syncers/processes";
 
 const LOCK_CLAIM_RETRIES = 40;
@@ -261,7 +261,7 @@ export const lockWriteIsFresh = Effect.fn("lockWriteIsFresh")(function* (lock: s
 });
 
 export const holderLives = Effect.fn("holderLives")(function* (holder: LockHolder) {
-  if (!(yield* signalProcess(holder.pid))) {
+  if (!(yield* signalProcess(holder.pid)) || (yield* exited(holder.pid))) {
     return false;
   }
   if (holder.start === null) {

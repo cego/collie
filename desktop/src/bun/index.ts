@@ -139,6 +139,9 @@ import {
   taskRunEvidenceIn,
   taskChangesOn,
   finishedTasksOn,
+  projectAboutOn,
+  projectSourcesOn,
+  capabilitiesOn,
   endChildren,
   flockStream,
   forgetMachine,
@@ -1500,9 +1503,15 @@ const main = Effect.gen(function* () {
     taskRunEvidence: ({ installation, runs }) => taskRunEvidenceIn(doors, installation, runs),
     taskChanges: ({ installation, task }) =>
       doorTo(doors, installation).pipe(Effect.flatMap((door) => taskChangesOn(door, task))),
-    finishedTasks: ({ installation, project, before }) =>
+    projectAbout: ({ installation, project }) =>
+      doorTo(doors, installation).pipe(Effect.flatMap((door) => projectAboutOn(door, project))),
+    projectDescriptionSources: ({ installation, project }) =>
+      doorTo(doors, installation).pipe(Effect.flatMap((door) => projectSourcesOn(door, project))),
+    capabilities: ({ installation }) =>
+      doorTo(doors, installation).pipe(Effect.flatMap(capabilitiesOn)),
+    finishedTasks: ({ installation, project, q, before }) =>
       doorTo(doors, installation).pipe(
-        Effect.flatMap((door) => finishedTasksOn(door, project, before)),
+        Effect.flatMap((door) => finishedTasksOn(door, project, q, before)),
       ),
     updates: () => Stream.map(updates.news, (news) => ({ version: manifest.version, news })),
     checkForUpdates: () => updates.check,
@@ -1694,10 +1703,10 @@ const main = Effect.gen(function* () {
       doorTo(doors, installation).pipe(
         Effect.flatMap((door) => changeThreadWriteOn(door, runId, mr, write)),
       ),
-    artefacts: ({ installation, runId, refresh }) =>
+    artefacts: ({ installation, refresh, ...owner }) =>
       doorTo(doors, installation).pipe(
         Effect.flatMap((door) =>
-          artefactsOn(door, shown.machines.get(installation)?.artefacts === true, runId, refresh),
+          artefactsOn(door, shown.machines.get(installation)?.artefacts === true, owner, refresh),
         ),
       ),
     artefactSearch: (asked) =>
@@ -1706,19 +1715,19 @@ const main = Effect.gen(function* () {
         Arr.map(everyRoute(), (route) => route.machine),
         asked,
       ),
-    artefactRead: ({ installation, runId, id, revision, offset }) =>
+    artefactRead: ({ installation, runId, project, id, revision, offset }) =>
       doorTo(doors, installation).pipe(
-        Effect.flatMap((door) => artefactReadOn(door, runId, id, revision, offset)),
+        Effect.flatMap((door) => artefactReadOn(door, { runId, project }, id, revision, offset)),
       ),
     artefactRegister: ({ installation, ...asked }) =>
       doorTo(doors, installation).pipe(Effect.flatMap((door) => artefactRegisterOn(door, asked))),
-    artefactImport: ({ installation, runId, path, request }) =>
+    artefactImport: ({ installation, runId, project, path, request }) =>
       doorTo(doors, installation).pipe(
-        Effect.flatMap((door) => artefactImportOn(door, runId, path, request)),
+        Effect.flatMap((door) => artefactImportOn(door, { runId, project }, path, request)),
       ),
-    artefactSeen: ({ installation, runId, id, revision, request }) =>
+    artefactSeen: ({ installation, runId, project, id, revision, request }) =>
       doorTo(doors, installation).pipe(
-        Effect.flatMap((door) => artefactSeenOn(door, runId, id, revision, request)),
+        Effect.flatMap((door) => artefactSeenOn(door, { runId, project }, id, revision, request)),
       ),
     stage: (part) =>
       stageAttachment(own, part).pipe(

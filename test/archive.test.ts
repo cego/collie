@@ -7,6 +7,7 @@ import * as Reactivity from "effect/reactivity/Reactivity";
 import * as SqlClient from "effect/sql/SqlClient";
 import { buildBoard } from "../src/board";
 import type { KeptCards } from "../src/board";
+import * as Scheduler from "effect/Scheduler";
 import { CardRows, cardWrites } from "../src/card-rows";
 import type { Written } from "../src/card-rows";
 import { readEnv } from "../src/env";
@@ -17,7 +18,10 @@ import type { Records } from "../src/records";
 import type { PlatformServices } from "../src/platform";
 import type { RunFacts } from "../src/runs";
 import { markSeenSince } from "../src/seen";
+import { executorFor } from "../src/executors";
+import { registerRunExecutors } from "../src/run-actions";
 import { appendLine } from "../src/steering";
+import { writeTask } from "../src/task";
 import { Store, migrate, storeLayer } from "../src/store";
 import { StoreWrites } from "../src/store-writes";
 import type { Admission } from "../src/store";
@@ -75,7 +79,7 @@ const projector = (env: ReturnType<typeof readEnv>) => {
         });
         yield* between;
         const writes = cardWrites(cards, written, views, now, moved);
-        yield* CardRows.use((rows) => rows.write(writes.put, writes.drop, writes.archive));
+        yield* CardRows.use((rows) => rows.write(writes.put, writes.drop, writes.archive, moved));
         return views;
       }),
   };
@@ -104,6 +108,38 @@ test("a Task Finished for a day and seen is archived once: its card row goes and
       expect(yield* board.pass([run], A_DAY_LATER + HOUR_MS)).toEqual([]);
       expect(board.cards.kept.has("task-1")).toBe(false);
       expect((yield* archivedNow).get("task-1")?.archived).toBe(A_DAY_LATER);
+    }),
+  ));
+
+test("under board.done_days 3 a seen Finished Task stays at one and two days and is archived at three", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const { dir, env } = yield* scratch();
+      const run = yield* finishedRun(dir);
+      const board = projector(env);
+      const finished = epochMs(FINISHED);
+
+      for (const days of [1, 2]) {
+        const views = yield* board.pass([run], finished + days * 24 * HOUR_MS + HOUR_MS, {
+          doneDays: 3,
+        });
+        expect(Arr.map(views, (view) => view.id)).toEqual(["task-1"]);
+      }
+      const archivedAt = epochMs("2026-09-17T11:00:00Z");
+      expect(yield* board.pass([run], archivedAt, { doneDays: 3 })).toEqual([]);
+      expect((yield* archivedNow).get("task-1")?.archived).toBe(archivedAt);
+    }),
+  ));
+
+test("a Finished card under board.done_days 3 is due three days after its last activity", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const { dir, env } = yield* scratch();
+      const run = yield* finishedRun(dir);
+      const board = projector(env);
+
+      yield* board.pass([run], epochMs(FINISHED) + HOUR_MS, { doneDays: 3 });
+      expect(board.cards.kept.get("task-1")?.due).toBe(epochMs("2026-09-17T10:00:00.001Z"));
     }),
   ));
 
@@ -241,6 +277,143 @@ test("a steer delivered to an archived Task's agent makes it Live, and its card 
         const views = yield* board.pass([run], later);
         expect(Arr.map(views, (view) => view.id)).toEqual(["task-1"]);
         expect(yield* rowsNow).toEqual(["task-1"]);
+      }),
+    ),
+  ));
+
+test("a Finished Task whose Run a steer reopened since the board drew it is archived by hand only once the board draws it again", () =>
+  runEffect(
+    inStore(
+      Effect.gen(function* () {
+        const { dir, env } = yield* scratch();
+        yield* (yield* Store).admit(admission({}));
+        yield* writeTask({
+          id: "task-1",
+          workspace: null,
+          label: "Handle duplicate refunds",
+          cwd: "/project",
+          herd: null,
+          created_at: "2026-09-14T08:00:00Z",
+          project: null,
+        });
+        const run = yield* finishedRun(dir);
+        const board = projector(env);
+        yield* board.pass([run], epochMs(FINISHED) + HOUR_MS);
+        yield* appendLine({
+          id: "d-1",
+          at: "2026-09-14T11:30:00.000Z",
+          run: "r1",
+          incarnation: "term-1",
+          agent: "builder",
+          causal_key: "k-r1",
+          request_id: "q",
+          cause: { kind: "steer" as const, ref: "s" },
+          mode: "boundary" as const,
+          text_hash: "h",
+          intent_version: 1,
+          attempt: 1,
+          state: "acknowledged",
+        });
+        yield* registerRunExecutors();
+        const archive = executorFor("task_archive")!(
+          { kind: "task_archive", task: "task-1" },
+          { origin: "cli", requestId: "q-archive" },
+          env,
+        );
+
+        expect(yield* archive).toMatchObject({ state: "failed" });
+        expect((yield* archivedNow).get("task-1")?.archived ?? null).toBeNull();
+
+        yield* board.pass([run], epochMs(FINISHED) + 2 * HOUR_MS);
+        expect(yield* archive).toMatchObject({ state: "applied" });
+        expect((yield* archivedNow).get("task-1")?.archived).not.toBeNull();
+      }),
+    ),
+  ));
+
+test("a Finished Task whose agent turned since the board drew it is archived by hand only once the board draws it again", () =>
+  runEffect(
+    inStore(
+      Effect.gen(function* () {
+        const { dir, env } = yield* scratch();
+        yield* (yield* Store).admit(admission({}));
+        yield* writeTask({
+          id: "task-1",
+          workspace: null,
+          label: "Handle duplicate refunds",
+          cwd: "/project",
+          herd: null,
+          created_at: "2026-09-14T08:00:00Z",
+          project: null,
+        });
+        const run = yield* finishedRun(dir);
+        const board = projector(env);
+        yield* board.pass([run], epochMs(FINISHED) + HOUR_MS);
+        yield* CardRows.use((rows) => rows.agentTurned);
+        yield* registerRunExecutors();
+        const archive = executorFor("task_archive")!(
+          { kind: "task_archive", task: "task-1" },
+          { origin: "cli", requestId: "q-archive" },
+          env,
+        );
+
+        expect(yield* archive).toMatchObject({
+          state: "failed",
+          note: expect.stringContaining("an agent on this Machine changed state"),
+        });
+        expect((yield* archivedNow).get("task-1")?.archived ?? null).toBeNull();
+
+        yield* board.pass([run], epochMs(FINISHED) + 2 * HOUR_MS);
+        expect(yield* archive).toMatchObject({ state: "applied" });
+      }),
+    ),
+  ));
+
+test("an archive written with what the board drew loses to an agent turning after it was read", () =>
+  runEffect(
+    inStore(
+      Effect.gen(function* () {
+        const { dir, env } = yield* scratch();
+        yield* (yield* Store).admit(admission({}));
+        const run = yield* finishedRun(dir);
+        const board = projector(env);
+        yield* board.pass([run], epochMs(FINISHED) + HOUR_MS);
+        const rows = yield* CardRows;
+        const drawn = (yield* rows.drawn)!;
+        yield* rows.agentTurned;
+        yield* rows.write([], [], [{ task: "task-1", at: 1, ...drawn }]);
+
+        expect((yield* archivedNow).get("task-1")?.archived ?? null).toBeNull();
+      }),
+    ),
+  ));
+
+test("an agent turning once a card write has begun waits for it to commit, never landing between its check and its archive", () =>
+  runEffect(
+    inStore(
+      Effect.gen(function* () {
+        const rows = yield* CardRows;
+        const archivedOf = (task: string) =>
+          Effect.map(rows.archiveOf([task]), (read) => read.get(task)?.archived ?? null);
+        for (let delay = 1; delay <= 20; delay++) {
+          const task = `task-${delay}`;
+          const turns = yield* rows.agentTurns;
+          const [, seenByTurn] = yield* Effect.all(
+            [
+              rows.write([], [], [{ task, at: 1, turns }]),
+              Effect.gen(function* () {
+                for (let step = 0; step < delay; step++) {
+                  yield* Effect.yieldNow;
+                }
+                yield* rows.agentTurned;
+                return yield* archivedOf(task);
+              }),
+            ],
+            { concurrency: "unbounded" },
+          ).pipe(Effect.provideService(Scheduler.MaxOpsBeforeYield, 1));
+
+          expect({ delay, seenByTurn }).toEqual({ delay, seenByTurn: 1 });
+        }
       }),
     ),
   ));
@@ -454,6 +627,16 @@ test("the first start of this version archives every folded card at its last Run
           expect((yield* store.run(run))?.run).toBe(run);
         }
       }).pipe(Effect.provide(records));
+    }),
+  ));
+
+test("a Task archived by hand and then by its age keeps the first archive's time", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const moved = yield* CardRows.use((rows) => rows.moved);
+      yield* CardRows.use((rows) => rows.write([], [], [{ task: "task-1", at: 1000 }]));
+      yield* CardRows.use((rows) => rows.write([], [], [{ task: "task-1", at: 2000, moved }]));
+      expect((yield* archivedNow).get("task-1")?.archived).toBe(1000);
     }),
   ));
 

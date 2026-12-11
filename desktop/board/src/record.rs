@@ -159,6 +159,7 @@ pub struct Record {
     pub at_active: bool,
     /// The evidence items opened under their rows: a check's output, a kept log, a note.
     pub expanded: Vec<String>,
+    pub park_recorded: bool,
     /// The detail a card's face leaves out: its reports and Check tail.
     pub card: Option<CardDetailSuccess>,
     pub card_asked: bool,
@@ -179,6 +180,8 @@ pub struct Record {
     pub from_finding: Option<usize>,
     /// What the Run offers that ships its change, read with the change's diff.
     pub ships: Vec<collie_desktop_protocol::generated::OffersSuccessItem>,
+    /// The Task as the Archived page listed it, when it was opened from there.
+    pub archived: Option<collie_desktop_protocol::generated::FinishedTask>,
 }
 
 impl Record {
@@ -217,6 +220,7 @@ impl Record {
             flow_height: 0.0,
             at_active: false,
             expanded: Vec::new(),
+            park_recorded: false,
             card: None,
             card_asked: false,
             task: None,
@@ -228,6 +232,7 @@ impl Record {
             changes: None,
             from_finding: None,
             ships: Vec::new(),
+            archived: None,
         }
     }
 
@@ -366,6 +371,7 @@ pub struct Kept {
     /// The artefact chosen, by id and revision.
     pub selected: Option<(String, i64)>,
     pub report_only: bool,
+    pub archived: Option<collie_desktop_protocol::generated::FinishedTask>,
 }
 
 /// What the Flow's inspector shows: the Step chosen, else the Run's current one; the run or
@@ -462,6 +468,7 @@ impl App {
                 changes: record.changes.clone(),
                 selected: record.artefacts.selected.clone(),
                 report_only: record.artefacts.report_only,
+                archived: record.archived.clone(),
             },
         };
         let said = (
@@ -615,6 +622,7 @@ impl App {
         record.changes = kept.changes;
         record.artefacts.selected = kept.selected;
         record.artefacts.report_only = kept.report_only;
+        record.archived = kept.archived;
         self.record.open = Some(record);
         self.record.notice = None;
         self.overview_opened();
@@ -762,6 +770,17 @@ impl App {
                     .iter()
                     .any(|child| child.run.as_deref() == Some(record.run.as_str()))
         })
+    }
+
+    /// The open record's Task while it is archived: back on the board, as a restore or a steer
+    /// from elsewhere puts it, it is no longer read-only.
+    pub fn record_archived(&self) -> Option<&collie_desktop_protocol::generated::FinishedTask> {
+        self.record
+            .open
+            .as_ref()?
+            .archived
+            .as_ref()
+            .filter(|_| self.task_of_record().is_none())
     }
 
     /// Whether the open record's Machine is reached; one the board does not list is taken as
@@ -1114,6 +1133,12 @@ impl App {
             record.serial,
         );
         self.read_part(installation, run, serial, item.to_string(), Vec::new());
+    }
+
+    pub fn toggle_park_recorded(&mut self) {
+        if let Some(record) = &mut self.record.open {
+            record.park_recorded = !record.park_recorded;
+        }
     }
 
     /// Opens `item` under its Evidence row, read the first time, or closes it.
