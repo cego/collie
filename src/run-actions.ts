@@ -5,8 +5,7 @@ import * as Str from "effect/String";
 import { pipe as pipe_ } from "effect/Function";
 import { withNotice } from "./redact";
 import { Clock, Data, Effect, FileSystem, Option, Path, Result, Schema, Semaphore } from "effect";
-import { TERMINAL_STARTING, deliveryText } from "./dispatcher";
-import { retryingPane } from "./syncers/panes";
+import { promptTaskChat } from "./dispatcher";
 import { CardRows } from "./card-rows";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import {
@@ -2014,23 +2013,7 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
           Effect.tap((chat) =>
             action.text === undefined
               ? Effect.void
-              : Effect.flatMap(Clock.currentTimeMillis, (at) =>
-                  new Herdr(env)
-                    .agentPrompt(
-                      chat.terminal,
-                      deliveryText(
-                        action.text ?? "",
-                        by.origin === "agent" || by.origin === "host" ? by : undefined,
-                        at,
-                      ),
-                    )
-                    .pipe((sending) =>
-                      retryingPane(sending, "500 millis", {
-                        times: 120,
-                        while: (cause) => cause.code === TERMINAL_STARTING,
-                      }),
-                    ),
-                ),
+              : promptTaskChat(new Herdr(env), chat.terminal, action.text, by),
           ),
         ),
       );
