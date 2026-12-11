@@ -733,6 +733,8 @@ export const managersHear = Effect.fn("ManagerWake.hear")(function* (
   }
 });
 
+export const MANAGER_REPLY = "manager-reply:";
+
 export const managerReply = Effect.fn("ManagerWake.reply")(function* (
   env: PluginEnv,
   o: { readonly to: string; readonly words: string; readonly from?: string; readonly key: string },
@@ -740,7 +742,7 @@ export const managerReply = Effect.fn("ManagerWake.reply")(function* (
   const herd = yield* machineHerd(env);
   const from = o.from === undefined ? null : yield* readProject(o.from);
   return yield* appendNews(yield* newsPath(env.stateDir, herd), {
-    key: `manager-reply:${o.key}`,
+    key: `${MANAGER_REPLY}${o.key}`,
     run: "",
     text: `${from === null ? "A Manager" : `${from.name}'s Manager`}, to ${o.to}: ${o.words}`,
     significance: "consequential",

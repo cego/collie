@@ -24,7 +24,7 @@ import type { WatchRow } from "./store";
 import { shell } from "./mr";
 import { append as appendNews, newsPath, read as readNews, retired, supersede } from "./news";
 import { disputesIn, eventsIn, holding, idleAgain, readSaid, remember } from "./proactive";
-import { managerTurns, managersHear } from "./manager-wake";
+import { MANAGER_REPLY, managerTurns, managersHear } from "./manager-wake";
 import { forwardHeard } from "./manager-forward";
 import { hostInstallation } from "./project";
 import type { ProjectRef } from "./project";
@@ -109,7 +109,10 @@ const sayWhatHappened = Effect.fn("SideJobs.sayWhatHappened")(function* (
   }
   yield* supersede(
     file,
-    (item) => Str.startsWith("recovery-failing:")(item.key) || held.has(item.key),
+    (item) =>
+      Str.startsWith("recovery-failing:")(item.key) ||
+      Str.startsWith(MANAGER_REPLY)(item.key) ||
+      held.has(item.key),
   );
   return heard;
 });
