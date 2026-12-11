@@ -1358,7 +1358,8 @@ or chat carrying your words. An agent's yes is refused, since it waits for the o
 yes each issue is read again: one Linear already completed or canceled, or that someone moved
 out of the state it was suggested from, is skipped and named; the rest are moved and read back.
 When the finished set changes, the host records a new suggestion and declines the old one
-itself. Declining it yourself is Not now: the backlog answers it with `putOff`, and nothing is
+itself; an issue the forge could not be read for this time does not change it. After a yes,
+an issue whose move failed or was skipped is suggested again on the next read. Declining it yourself is Not now: the backlog answers it with `putOff`, and nothing is
 suggested again until another issue is finished. Moving needs the Machine's Linear key to have
 write access; a key without it fails the move with Linear's message and "give this Machine's
 Linear key write access".

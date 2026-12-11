@@ -14,8 +14,15 @@ import type { LinearIssue } from "./linear";
 import { forgeOfProject, projectFromRemote, shell } from "./mr";
 import { readProject } from "./project";
 import type { LinearLink, ProjectRecord } from "./project";
-import { append, atomically, doorIn, proposalLine, read as readJournal } from "./proposals";
-import type { ProposalRecord } from "./proposals";
+import {
+  append,
+  atomically,
+  doorIn,
+  isFinishedSuggestion,
+  proposalLine,
+  read as readJournal,
+} from "./proposals";
+import type { ProposalLine, ProposalRecord } from "./proposals";
 import { MergeRequests } from "./merge-requests";
 import { peersOf } from "./peers";
 import { hostInstallation } from "./project";
@@ -36,6 +43,7 @@ export type Suggest = (
   project: string,
   link: LinearLink,
   finishing: ReadonlyArray<Finishing>,
+  unjudged: ReadonlyArray<string>,
 ) => Effect.Effect<Suggestion | undefined>;
 
 class NoProject extends Data.TaggedError("NoProject")<{ readonly message: string }> {}
@@ -339,7 +347,11 @@ const linearSource = Effect.fn("Backlog.linear")(function* (
       ? [{ issue, why: item.value.finished.why }]
       : [];
   });
-  const suggestion = yield* suggest(project, link, finishing);
+  const unjudged = Arr.flatMap(page.success.issues, (issue) => {
+    const item = Arr.findFirst(read, (one) => one.ref === issue.identifier);
+    return Option.isSome(item) && item.value.finished?.verdict === "unjudged" ? [issue.id] : [];
+  });
+  const suggestion = yield* suggest(project, link, finishing, unjudged);
   return suggestion === undefined ? returned : { ...returned, suggestion };
 });
 
@@ -389,71 +401,124 @@ const proposedMoves = Effect.fn("Backlog.proposedMoves")(function* (
   ).pipe(Effect.map(Arr.flatten));
 });
 
-// WARNING: one pending suggestion per Project, recorded under the Proposals lock so two reads record one.
-export const suggestFinished = Effect.fn("Backlog.suggestFinished")(function* (
-  env: PluginEnv,
-  project: string,
-  link: LinearLink,
-  finishing: ReadonlyArray<Finishing>,
-) {
-  const journal = `project:${project}`;
-  return yield* atomically(
-    Effect.gen(function* () {
-      const lines = yield* readJournal(journal);
-      const latest = Option.getOrUndefined(
-        Arr.findLast(lines, (line): line is ProposalRecord => line.kind === "proposal"),
-      );
-      const answer =
-        latest === undefined
-          ? undefined
-          : Option.getOrUndefined(
-              Arr.findFirst(
-                lines,
-                (line) =>
-                  (line.kind === "confirmed" || line.kind === "declined") && line.id === latest.id,
-              ),
-            );
-      const ids = Arr.map(finishing, (one) => one.issue.id);
-      const held = latest === undefined ? [] : heldBy(latest);
-      const grows = Arr.some(ids, (id) => !held.includes(id));
-      if (latest !== undefined && answer === undefined && !grows && ids.length === held.length) {
-        return suggestionOf(latest, false);
-      }
-      if (
-        latest !== undefined &&
-        answer !== undefined &&
-        answer.kind !== "step" &&
-        doorIn(answer.by) !== "host" &&
-        !grows
-      ) {
-        return answer.kind === "declined" && ids.length > 0
-          ? suggestionOf(latest, true)
-          : undefined;
-      }
-      const actions = ids.length === 0 ? [] : yield* proposedMoves(env, project, link, finishing);
-      const at = yield* nowIso;
-      if (latest !== undefined && answer === undefined) {
-        yield* append(journal, { kind: "declined", id: latest.id, at, by: HOST });
-      }
-      if (actions.length === 0) {
-        return undefined;
-      }
-      const made = yield* proposalLine({
-        interpretation: Arr.join(
-          Arr.map(finishing, (one) => `${one.issue.identifier} ${one.issue.title}: ${one.why}`),
-          "\n",
-        ),
-        targets: [],
-        actions,
-        allowedNow: [],
-        intentVersions: {},
-        by: HOST,
-      });
-      yield* append(journal, made);
-      return suggestionOf(made, false);
-    }),
-  ).pipe(Effect.catchTag("LinearError", () => Effect.undefined));
-});
+type Decision =
+  | { readonly kind: "answer"; readonly suggestion: Suggestion | undefined }
+  | {
+      readonly kind: "record";
+      readonly ids: ReadonlyArray<string>;
+      readonly declining: string | undefined;
+    };
+
+const decide = (
+  lines: ReadonlyArray<ProposalLine>,
+  finished: ReadonlyArray<string>,
+  unjudged: ReadonlyArray<string>,
+) => {
+  const answer: (suggestion: Suggestion | undefined) => Decision = (suggestion) => ({
+    kind: "answer",
+    suggestion,
+  });
+  const record: (ids: ReadonlyArray<string>, declining?: string) => Decision = (ids, declining) =>
+    ids.length === 0 && declining === undefined
+      ? answer(undefined)
+      : { kind: "record", ids, declining };
+  const latest = Option.getOrUndefined(
+    Arr.findLast(
+      lines,
+      (line): line is ProposalRecord => line.kind === "proposal" && isFinishedSuggestion(line),
+    ),
+  );
+  if (latest === undefined) {
+    return record(finished);
+  }
+  const held = heldBy(latest);
+  const grows = Arr.some(finished, (id) => !held.includes(id));
+  const settled = Option.getOrUndefined(
+    Arr.findFirst(
+      lines,
+      (line): line is Extract<ProposalLine, { kind: "confirmed" | "declined" }> =>
+        (line.kind === "confirmed" || line.kind === "declined") && line.id === latest.id,
+    ),
+  );
+  if (settled === undefined) {
+    const kept =
+      Arr.some(held, (id) => unjudged.includes(id)) || (!grows && finished.length === held.length);
+    return kept ? answer(suggestionOf(latest, false)) : record(finished, latest.id);
+  }
+  if (doorIn(settled.by) === "host") {
+    return record(finished);
+  }
+  if (settled.kind === "declined") {
+    return grows
+      ? record(finished)
+      : answer(finished.length === 0 ? undefined : suggestionOf(latest, true));
+  }
+  const tried = new Set(
+    Arr.flatMap(lines, (line) =>
+      line.kind === "step" &&
+      line.proposal === latest.id &&
+      (line.state === "failed" || line.state === "skipped" || line.state === "unknown")
+        ? [held[line.index] ?? ""]
+        : [],
+    ),
+  );
+  return record(Arr.filter(finished, (id) => !held.includes(id) || tried.has(id)));
+};
+
+const sameIds = (one: ReadonlyArray<string>, other: ReadonlyArray<string>) =>
+  one.length === other.length && Arr.every(one, (id) => other.includes(id));
+
+// WARNING: Linear is read before the Proposals lock; under it the journal is decided again, so two reads record one.
+export const suggestFinished = Effect.fn("Backlog.suggestFinished")(
+  function* (
+    env: PluginEnv,
+    project: string,
+    link: LinearLink,
+    finishing: ReadonlyArray<Finishing>,
+    unjudged: ReadonlyArray<string>,
+  ) {
+    const journal = `project:${project}`;
+    const finished = Arr.map(finishing, (one) => one.issue.id);
+    const first = decide(yield* readJournal(journal), finished, unjudged);
+    if (first.kind === "answer") {
+      return first.suggestion;
+    }
+    const recorded = Arr.filter(finishing, (one) => first.ids.includes(one.issue.id));
+    const actions = yield* proposedMoves(env, project, link, recorded);
+    return yield* atomically(
+      Effect.gen(function* () {
+        const now = decide(yield* readJournal(journal), finished, unjudged);
+        if (now.kind === "answer") {
+          return now.suggestion;
+        }
+        if (!sameIds(now.ids, first.ids) || now.declining !== first.declining) {
+          return undefined;
+        }
+        const at = yield* nowIso;
+        if (now.declining !== undefined) {
+          yield* append(journal, { kind: "declined", id: now.declining, at, by: HOST });
+        }
+        if (actions.length === 0) {
+          return undefined;
+        }
+        const made = yield* proposalLine({
+          interpretation: Arr.join(
+            Arr.map(recorded, (one) => `${one.issue.identifier} ${one.issue.title}: ${one.why}`),
+            "\n",
+          ),
+          targets: [],
+          actions,
+          allowedNow: [],
+          intentVersions: {},
+          by: HOST,
+        });
+        yield* append(journal, made);
+        return suggestionOf(made, false);
+      }),
+    );
+  },
+  Effect.catchTag("LinearError", () => Effect.undefined),
+);
 
 const issuesSource = Effect.fn("Backlog.issues")(function* (
   env: PluginEnv,

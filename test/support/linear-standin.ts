@@ -61,6 +61,7 @@ export interface LinearStandIn {
   readonly issues: Array<StandInIssue>;
   readonly comments: Array<StandInComment>;
   readonly faults: Array<StandInFault>;
+  beforeStates?: () => Promise<void>;
   readonly seen: Array<{
     readonly operation: string;
     readonly authorization: string | null;
@@ -162,7 +163,11 @@ export const answerLinear = (linear: LinearStandIn) => (request: Request) =>
   request
     .json()
     .then(decodeAsked)
-    .then((body) => answer(linear, request, body));
+    .then((body) =>
+      body.operationName === "IssueState" && linear.beforeStates !== undefined
+        ? linear.beforeStates().then(() => answer(linear, request, body))
+        : answer(linear, request, body),
+    );
 
 const answer = (linear: LinearStandIn, request: Request, body: typeof Asked.Type) => {
   const operation = body.operationName;

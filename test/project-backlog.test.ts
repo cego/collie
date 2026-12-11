@@ -920,7 +920,7 @@ test("an issue Linear completed, or that was moved, since the suggestion is skip
 test("a Linear key without write access fails the move with Linear's message and the fix", () =>
   hosting(mergedPull({ environments: production(MERGED) }), "github", (host) =>
     Effect.gen(function* () {
-      const { proposal, hash } = yield* finishedIssues(host, false);
+      const { door, payments, proposal, hash } = yield* finishedIssues(host, false);
       linear.faults.push("scope");
       const operator = yield* declared(host, { frontDoor: "desktop", from: { client: "mk-pc" } });
       const carried = yield* operator.confirm({ proposal, hash, request: "move-1" });
@@ -929,6 +929,66 @@ test("a Linear key without write access fails the move with Linear's message and
       expect(step?.note).toContain("Invalid scope: `write` required");
       expect(step?.note).toContain("give this Machine's Linear key write access");
       expect(linearState(1)?.name).toBe("Todo");
+
+      const again = (yield* backlogOf(door, payments)).suggestion;
+      expect(again).toMatchObject({ issues: ["PAY-1"], state: "Released" });
+      expect(again?.id).not.toBe(proposal);
+      const moved = yield* operator.confirm({
+        proposal: again?.id ?? "",
+        hash: again?.hash ?? "",
+        request: "move-2",
+      });
+      expect(moved.results).toMatchObject([{ kind: "linear_complete", state: "applied" }]);
+      expect(linearState(1)?.name).toBe("Released");
+    }),
+  ));
+
+test("a forge read that fails keeps the pending suggestion the human may still confirm", () =>
+  hosting(mergedPull({ environments: production(MERGED) }), "github", (host, faked) =>
+    Effect.gen(function* () {
+      const { door, payments, proposal, hash } = yield* finishedIssues(host, false);
+      yield* faked.set(mergedPull({ deploysDown: true }));
+      expect(rowOf(yield* backlogOf(door, payments), "PAY-1")?.finished?.verdict).toBe("unjudged");
+      expect((yield* backlogOf(door, payments)).suggestion).toMatchObject({ id: proposal, hash });
+      const operator = yield* declared(host, { frontDoor: "desktop", from: { client: "mk-pc" } });
+      const carried = yield* operator.confirm({ proposal, hash, request: "move-1" });
+      expect(carried.results).toMatchObject([{ kind: "linear_complete", state: "applied" }]);
+    }),
+  ));
+
+const decodeProposed = Schema.decodeUnknownEffect(
+  Schema.Struct({ proposal: Schema.Struct({ id: Schema.String, hash: Schema.String }) }),
+);
+
+test("another proposal is answered while a suggestion's Linear read is still out", () =>
+  hosting(mergedPull({ environments: production(MERGED) }), "github", (host) =>
+    Effect.gen(function* () {
+      const door = yield* host.door;
+      const { payments, task } = yield* linkedIssue(door);
+      withReleased(linear);
+      yield* worked(host, task, "owns-mr", PULL);
+      const chat = yield* declared(host, { frontDoor: "chat" });
+      const proposed = yield* chat.propose({
+        herd: null,
+        interpretation: "a rule for Payments",
+        actions: [{ kind: "guidance", project: payments, text: "Keep refunds small" }],
+        request: "g-1",
+      });
+      const { proposal: guidance } = yield* decodeProposed(proposed.data);
+      const operator = yield* declared(host, { frontDoor: "desktop", from: { client: "mk-pc" } });
+      const declining = operator.decline({
+        proposal: guidance.id,
+        hash: guidance.hash,
+        request: "no-1",
+      });
+      const answered: Array<string> = [];
+      const context = yield* Effect.context<never>();
+      linear.beforeStates = () =>
+        Effect.runPromiseWith(context)(declining).then(() => {
+          answered.push("declined");
+        });
+      expect((yield* backlogOf(door, payments)).suggestion?.issues).toEqual(["PAY-1"]);
+      expect(answered).toEqual(["declined"]);
     }),
   ));
 
