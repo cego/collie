@@ -1,4 +1,4 @@
-//! The board and an open record from the test Flock on a fake core, for headless snapshots that
+//! The board, an open record, the Machines page and Settings from the test Flock on a fake core, for headless snapshots that
 //! change nothing live: `cargo run -p collie-desktop-board --example scenes -- --scene record
 //! --snap record.png --theme light`.
 
@@ -92,6 +92,296 @@ fn step(app: &mut App) {
     harness.fake.push("runDetail", Ok(detail(&flow)));
     harness.settle(app);
     app.nav.chat.set_open(true);
+}
+
+/// One card in each state the card anatomy draws: working, question, parked, proposal, planning,
+/// Ready to ship.
+fn cards(app: &mut App) {
+    const NOW: f64 = 1_789_560_000_000.0;
+    let card = |id: &str, name: &str, state: &str, phase: &str, more: Value| {
+        let mut one = json!({"id": id, "name": name, "project": "collie", "state": state, "steps": [],
+            "sentence": "", "age": "1h", "drift": null, "held": null, "heldBy": null, "decision": null,
+            "agents": [], "children": [], "mr": null, "branch": null, "disposition": null,
+            "landed": false, "ended": null, "mrState": null, "planReady": false, "offer": null,
+            "run": format!("r-{id}"), "runs": [format!("r-{id}")], "at": NOW - 35.0 * 60_000.0,
+            "phase": phase, "projectId": {"installation": "inst-local", "id": "collie"},
+            "flow": {"glyphs": [{"title": "Plan", "state": "done"}, {"title": "Build", "state": "done"},
+                {"title": "Review", "state": "running"}, {"title": "Checks", "state": "expected"}],
+                "release": 0.0, "current": null}});
+        for (key, value) in more.as_object().into_iter().flatten() {
+            one[key] = value.clone();
+        }
+        one
+    };
+    let mr = |iid: u32, run: &str| {
+        json!({"id": format!("github.com/cego/collie#{iid}"),
+            "mr": format!("https://github.com/cego/collie/pull/{iid}"),
+            "label": format!("cego/collie#{iid}"), "short": format!("collie#{iid}"),
+            "url": format!("https://github.com/cego/collie/pull/{iid}"), "run": run,
+            "state": "open", "checks": null, "head": null, "ready": true, "disposition": null,
+            "waitsOn": []})
+    };
+    let question = json!({"kind": "question", "run": "r-ask", "id": "c1", "step": "plan",
+        "topic": "the redirect", "text": "Keep the old login path working while the new one ships?",
+        "options": [
+            {"id": "keep", "title": "Keep it", "subtitle": "Both paths for a release",
+                "detail": "Two callers still use the old path.", "recommended": true},
+            {"id": "drop", "title": "Drop it", "subtitle": null}]});
+    let proposal = json!({"kind": "proposal", "id": "p1", "hash": "h1",
+        "text": "Merge the release and tag it.",
+        "actions": [{"text": "Merge cego/collie#412", "allowed": true},
+            {"text": "Tag v0.119.0", "allowed": false}]});
+    let tasks = vec![
+        card(
+            "work",
+            "Fold repeated Steps in the Flow strip",
+            "active",
+            "building",
+            json!({"sentence": "Fixing the review findings, round 2.", "branch": "mk/fold-steps",
+                "agents": [{"name": "builder", "status": "working", "now": null, "run": "r-work"}]}),
+        ),
+        card(
+            "ask",
+            "Fix the login redirect",
+            "blocked",
+            "building",
+            json!({"needs": true, "decision": question, "at": NOW - 18.0 * 60_000.0}),
+        ),
+        card(
+            "park",
+            "Recover the nightly build",
+            "blocked",
+            "building",
+            json!({"needs": true, "park": {"cause": "ci-job-absent", "kind": "rechecks"},
+                "sentence": "Parked: the CI job it waits on is gone."}),
+        ),
+        card(
+            "propose",
+            "Release 0.119",
+            "blocked",
+            "review",
+            json!({"needs": true, "decision": proposal, "branch": "release/0.119"}),
+        ),
+        card(
+            "plan",
+            "Retry refunds the gateway dropped",
+            "quiet",
+            "planning",
+            json!({"planReady": true, "sentence": "The plan is ready for you to read."}),
+        ),
+        card(
+            "ship",
+            "Desktop opens a pasted file on its Machine",
+            "done",
+            "review",
+            json!({"shipping": "merge", "branch": "mk/paste", "mr": "https://github.com/cego/collie/pull/412",
+                "mrState": "open", "sentence": "cego/collie#412 is approved and its checks passed.",
+                "offer": {"id": "release", "title": "Release", "run": "r-ship"},
+                "mrs": [mr(398, "r-a"), mr(405, "r-b"), mr(412, "r-ship")]}),
+        ),
+    ];
+    app.board.clock = Some(NOW);
+    for item in [
+        json!({"_tag": "Routed", "machine": {"profile": "local", "name": "Local"}}),
+        json!({"machine": {"installation": "inst-local", "profile": "local", "name": "Local"},
+            "message": {"_tag": "Snapshot", "installation": "inst-local", "build": "0.118.0",
+                "protocol": 7, "files": true, "herds": [{"id": "h1"}], "tasks": tasks, "seq": 1,
+                "projects": [{"installation": "inst-local", "id": "collie", "name": "Collie",
+                    "starred": false, "archived": false, "tasks": 6.0, "needs": 3.0}]}}),
+    ] {
+        app.apply(serde_json::from_value(item).unwrap());
+    }
+}
+
+/// A planning Task's page, opened on Plan & chat with its Overview beside it.
+fn planning(app: &mut App) {
+    cards(app);
+    let harness = Harness::<App>::new();
+    app.core = Some(harness.core.clone());
+    app.open_card("inst-local:plan");
+    let mut shown = detail(&json!(null));
+    shown["detail"]["plan"] = json!({"spec": {"_tag": "Text", "truncated": false,
+        "text": "# Retry refunds the gateway dropped\n\nRetry each dropped refund once, then ask.\n"},
+        "tickets": []});
+    harness.fake.push("runDetail", Ok(shown));
+    harness.settle(app);
+}
+
+fn usage(app: &mut App) {
+    board(app);
+    let harness = Harness::<App>::new();
+    app.core = Some(harness.core.clone());
+    app.board.clock = Some(1_791_446_400_000.0);
+    app.nav.usage_asked = app.board.clock;
+    app.open_page(collie_desktop_board::shell::Page::Usage);
+    let window = |kind: &str, label: &str, used: u32, resets: &str| {
+        json!({"kind": kind, "label": label, "model": null, "usedPercent": used,
+            "resetsAt": resets, "reached": false})
+    };
+    let reading = |subscription: &str, plan: &str, source: &str, windows: Vec<Value>| {
+        json!({"subscription": subscription, "account": format!("{subscription}:acct"),
+            "accountLabel": "mk@example.com", "plan": plan, "windows": windows,
+            "at": "2026-10-08T07:57:00Z", "source": source, "problem": null})
+    };
+    let claude = reading(
+        "claude",
+        "max",
+        "claude-usage",
+        vec![
+            window("session", "Session", 60, "2026-10-08T12:00:00Z"),
+            window("weekly", "Weekly", 31, "2026-10-12T08:00:00Z"),
+            window("weekly-model", "Weekly Opus", 88, "2026-10-09T08:00:00Z"),
+        ],
+    );
+    let chatgpt = reading(
+        "chatgpt",
+        "team",
+        "codex-app-server",
+        vec![
+            window("session", "Session", 10, "2026-10-08T09:00:00Z"),
+            window("weekly", "Weekly", 2, "2026-10-14T08:00:00Z"),
+        ],
+    );
+    harness.fake.answer(
+        "usage",
+        Ok(json!([
+            {"profile": "local", "name": "Local", "readings": [claude, chatgpt], "problem": null},
+            {"profile": "build", "name": "Build box", "readings": [claude], "problem": null},
+        ])),
+    );
+    let setting = |value: Value| {
+        json!({"value": value, "at": "2026-10-08T07:00:00.000Z",
+        "from": "Local", "differed": false})
+    };
+    harness.fake.push(
+        "flockSettings",
+        Ok(json!({"settings": {
+            "harness": setting(json!("claude")), "model": setting(json!("opus")),
+            "fallbacks": setting(json!("codex/gpt-6.2, claude")),
+        }})),
+    );
+    harness.fake.answer("fallbacks", Ok(json!([{"profile": "local", "name": "Local", "problem": null,
+        "fallbacks": [{"run": "r1", "agent": "builder", "on": "codex/gpt-6.2", "from": "claude/opus"}]}])));
+    harness.settle(app);
+}
+
+fn machines(app: &mut App) {
+    let pc = json!({ "profile": "local", "name": "mk-pc" });
+    let vm = json!({ "profile": "p-vm", "name": "vm-mk", "target": "mk@vm-mk" });
+    let snapshot = |installation: &str, machine: &Value| {
+        json!({
+        "machine": { "installation": installation, "profile": machine["profile"], "name": machine["name"] },
+        "message": { "_tag": "Snapshot", "installation": installation, "build": "1.32.0",
+            "protocol": 5, "herds": [], "tasks": [], "seq": 0 } })
+    };
+    let own = |machine: &Value, values: Value| {
+        json!({ "_tag": "OwnRead", "machine": machine,
+        "reading": { "values": values, "at": 1.0, "problem": null, "unsupported": false } })
+    };
+    let link = json!({ "installation": "i-vm", "name": "vm-mk", "dials": "out", "url": null,
+        "state": "live", "since": null, "failure": null, "transport": "ssh",
+        "direct": "wss://vm-mk:4100 refused the connection" });
+    for item in [
+        json!({ "_tag": "Routed", "machine": pc }),
+        json!({ "_tag": "Routed", "machine": vm }),
+        snapshot("i-pc", &pc),
+        snapshot("i-vm", &vm),
+        json!({ "_tag": "Synced", "part": "settings", "machine": pc, "failed": null }),
+        json!({ "_tag": "Synced", "part": "settings", "machine": vm, "failed": null }),
+        json!({ "_tag": "Doctored", "machine": pc, "run": { "steps": [], "ready": true, "reason": null, "at": 1 } }),
+        json!({ "_tag": "Doctored", "machine": vm, "run": { "steps": [], "ready": true, "reason": null, "at": 1 } }),
+        json!({ "_tag": "Linked", "machine": vm, "link": link }),
+        own(
+            &pc,
+            json!({ "projectsRoot": "/home/mk/work", "harnesses": ["claude", "codex"], "remembered": [] }),
+        ),
+        own(&vm, json!({ "harnesses": ["claude"], "remembered": [] })),
+    ] {
+        let item: collie_desktop_protocol::generated::FlockItem =
+            serde_json::from_value(item).unwrap();
+        app.apply(item.clone());
+        app.pages.machines.heard(&item);
+    }
+    let harness = Harness::<App>::new();
+    app.core = Some(harness.core.clone());
+    app.open_page(collie_desktop_board::shell::Page::Machines);
+    harness.fake.push(
+        "updates",
+        Ok(json!({ "version": "1.32.0", "news": { "_tag": "Checking" } })),
+    );
+    harness.fake.push(
+        "credentials",
+        Ok(json!({ "gitlab": null, "helle": false, "linear": false,
+        "host": "gitlab.example.com", "tokenPage": "https://gitlab.example.com/new" })),
+    );
+    harness.settle(app);
+}
+
+fn machines_checks(app: &mut App) {
+    machines(app);
+    app.pages.machines.checks.insert("p-vm".into());
+}
+
+fn settings(app: &mut App) {
+    board(app);
+    let harness = Harness::<App>::new();
+    app.core = Some(harness.core.clone());
+    harness.fake.will_answer("catalogues", Ok(json!([])));
+    harness
+        .fake
+        .will_answer("connectionReadings", Ok(json!([])));
+    harness.fake.will_answer("slackUserChannels", Ok(json!([])));
+    app.open_page(collie_desktop_board::shell::Page::Settings);
+    let edit = |value: Value| json!({ "value": value, "at": "2026-12-09T09:30:00.000Z", "from": "vm-mk", "differed": false });
+    harness.fake.push(
+        "flockSettings",
+        Ok(json!({ "settings": {
+            "trust": edit(json!("never")),
+            "quiet_ms": edit(json!(900000)),
+            "notifications.run-done": edit(json!(false)),
+        }, "synced": [] })),
+    );
+    harness.fake.push("settings", Ok(json!({})));
+    harness.fake.push(
+        "credentials",
+        Ok(json!({ "gitlab": null, "helle": false, "linear": false,
+        "host": "gitlab.example.com", "tokenPage": "https://gitlab.example.com/new" })),
+    );
+    harness.fake.push(
+        "updates",
+        Ok(json!({ "version": "1.32.0", "news": { "_tag": "UpToDate", "version": "1.32.0" } })),
+    );
+    harness.fake.push(
+        "slackUser",
+        Ok(json!({ "signedIn": null, "trouble": null })),
+    );
+    harness.settle(app);
+}
+
+fn schedules(app: &mut App) {
+    board(app);
+    let harness = Harness::<App>::new();
+    app.core = Some(harness.core.clone());
+    let entry = |name: &str, cron: &str, paused: bool| {
+        json!({
+            "machine": {"installation": "inst-build", "hostname": "build"}, "name": name,
+            "workflow": "self-improve", "checkout": "/src/collie", "cron": cron, "tz": "Europe/Copenhagen",
+            "paused": paused, "start": {"workflow": "self-improve", "inputs": {}, "workspace": "/src/collie", "verify": []},
+            "next": if paused { Value::Null } else { json!("2026-12-11T05:00:00.000Z") },
+            "last": {"occurrence": "2026-12-04T05:00:00.000Z", "outcome": {"kind": "run", "run": "run-1", "status": "complete"}},
+        })
+    };
+    app.open_page(collie_desktop_board::shell::Page::Schedules);
+    harness.fake.answer("schedules", Ok(json!([
+        {"installation": "inst-build", "profile": "build", "name": "Build box", "problem": null, "unreachable": false,
+            "schedules": [entry("self-improve", "0 6 * * 5", false), entry("renovate", "0 7 1 * *", true)]},
+        {"installation": "inst-local", "profile": "local", "name": "Local", "problem": null, "unreachable": false, "schedules": []},
+    ])));
+    harness.settle(app);
+    app.open_new_schedule();
+    if let Some(new) = app.pages.schedules.adding.as_mut() {
+        new.changing = std::env::var_os("SCENE_CHANGING").is_some();
+    }
 }
 
 fn parked(app: &mut App) {
@@ -251,7 +541,6 @@ fn finished_menu(app: &mut App) {
         .find(|card| collie_desktop_board::board::cards::archivable(card.task))
         .expect("the test Flock has a landed Finished Task")
         .key;
-    app.board.finished_open = true;
     app.board.menu = Some(key);
     app.watch_done_days();
     done_days(&harness, 7.0);
@@ -485,6 +774,84 @@ fn guidance_write(app: &mut App) {
     }
 }
 
+/// The test Flock with two Projects on its first Machine, the Unsorted page open.
+fn unsorted_empty(app: &mut App) {
+    board(app);
+    let installation = app.machines[0].machine.installation.clone();
+    for (id, name) in [("content", "Content"), ("payments", "Payments")] {
+        app.machines[0].projects.push(
+            serde_json::from_value(json!({"installation": installation, "id": id, "name": name,
+                "starred": false, "archived": false, "tasks": 3.0, "needs": 0.0,
+                "repository": format!("github.com/cego/{id}")}))
+            .unwrap(),
+        );
+    }
+    app.open_page(collie_desktop_board::shell::Page::Unsorted);
+}
+
+/// The Unsorted page with every Task of the test Flock in no Project.
+fn unsorted(app: &mut App) {
+    unsorted_empty(app);
+    for shown in &mut app.machines {
+        for card in &mut shown.cards {
+            card.project_id = Some(None);
+        }
+    }
+}
+
+/// Unsorted with the first Machine suggesting Content for its first unsorted Task.
+fn unsorted_suggested(app: &mut App) {
+    unsorted(app);
+    app.machines[0]
+        .projects
+        .retain(|project| project.id != "content");
+    let first = app.machines[0].cards[0].id.clone();
+    app.machines[0].suggestions.push(
+        serde_json::from_value(
+            json!({"key": "repo:gitlab.com/spilnu/content", "name": "Content",
+            "repository": "gitlab.com/spilnu/content", "forge": "gitlab", "tasks": [first]}),
+        )
+        .unwrap(),
+    );
+}
+
+/// The Content suggestion's own page.
+fn suggested(app: &mut App) {
+    unsorted_suggested(app);
+    app.nav.suggested = Some((
+        app.machines[0].machine.installation.clone(),
+        "repo:gitlab.com/spilnu/content".into(),
+    ));
+    app.nav.page = collie_desktop_board::shell::Page::Suggested;
+}
+
+/// Move to Project opened from the first unsorted card's menu.
+fn move_to_project(app: &mut App) {
+    unsorted(app);
+    for card in &mut app.machines[0].cards {
+        card.mrs = Some(vec![
+            serde_json::from_value(json!({"id": "github.com/cego/payments#12",
+                "mr": "https://github.com/cego/payments/pull/12", "label": "cego/payments#12",
+                "short": "payments#12", "url": "https://github.com/cego/payments/pull/12",
+                "run": card.run, "state": "open", "checks": null, "head": null, "ready": false,
+                "disposition": null, "waitsOn": []}))
+            .unwrap(),
+        ]);
+    }
+    let key = app.placed()[0].key.clone();
+    app.move_card(&key);
+}
+
+fn settings_chat_closed(app: &mut App) {
+    settings(app);
+    app.nav.chat.set_open(false);
+}
+
+fn settings_notifications(app: &mut App) {
+    settings(app);
+    app.pages.settings.section = "Notifications".into();
+}
+
 type Scene = (&'static str, fn(&mut App));
 
 const SCENES: &[Scene] = &[
@@ -492,6 +859,15 @@ const SCENES: &[Scene] = &[
     ("record", record),
     ("asking", asking),
     ("step", step),
+    ("cards", cards),
+    ("planning", planning),
+    ("usage", usage),
+    ("machines", machines),
+    ("machines-checks", machines_checks),
+    ("settings", settings),
+    ("settings-chat-closed", settings_chat_closed),
+    ("settings-notifications", settings_notifications),
+    ("schedules", schedules),
     ("parked", parked),
     ("guidance", guidance),
     ("guidance-empty", guidance_empty),
@@ -501,7 +877,301 @@ const SCENES: &[Scene] = &[
     ("archived-task", archived_task),
     ("workflows", workflows),
     ("artefacts", artefacts),
+    ("unsorted", unsorted),
+    ("unsorted-empty", unsorted_empty),
+    ("unsorted-suggested", unsorted_suggested),
+    ("suggested", suggested),
+    ("move-to-project", move_to_project),
+    ("project", project),
+    ("project-about", project_about),
+    ("project-guidance", project_guidance),
+    ("project-backlog", project_backlog),
+    ("project-backlog-linear", project_backlog_linear),
+    ("project-backlog-unreadable", project_backlog_unreadable),
+    ("settings-board", settings_board),
+    ("receipt", receipt),
+    ("new-project", new_project),
+    ("new-project-changed", new_project_changed),
 ];
+
+fn readme_of(repository: &str, text: &str) -> Value {
+    json!({"sources": [{"kind": "readme", "name": "README.md",
+        "source": format!("readme:{repository}"), "text": text}]})
+}
+
+/// New Project on this computer, prefilled from the Content suggestion and its README.
+fn new_project_on(app: &mut App) -> Harness<App> {
+    unsorted_suggested(app);
+    let harness = Harness::<App>::new();
+    app.core = Some(harness.core.clone());
+    app.new_project();
+    harness.fake.answer(
+        "projectDescriptionSources",
+        Ok(readme_of(
+            "gitlab.com/spilnu/content",
+            "# Content\n\nSpilnu's articles, landing pages and the CMS that publishes them.",
+        )),
+    );
+    harness.settle(app);
+    harness
+}
+
+fn new_project(app: &mut App) {
+    new_project_on(app);
+}
+
+/// New Project after "Change, or make a different Project…", another checkout chosen.
+fn new_project_changed(app: &mut App) {
+    let harness = new_project_on(app);
+    app.toggle_new_project();
+    harness.fake.answer(
+        "projectRepositories",
+        Ok(json!([
+            {"path": "/home/mk/projects/content", "repository": "gitlab.com/spilnu/content",
+                "forge": "gitlab"},
+            {"path": "/home/mk/projects/ledger", "repository": "github.com/cego/ledger",
+                "forge": "github"},
+        ])),
+    );
+    harness.settle(app);
+    app.choose_new_project_repository(Some("github.com/cego/ledger".into()));
+    harness.fake.answer(
+        "projectDescriptionSources",
+        Ok(readme_of(
+            "github.com/cego/ledger",
+            "# Ledger\n\nBooks every payment and settles it against the bank each night.",
+        )),
+    );
+    harness.settle(app);
+}
+
+fn settings_board(app: &mut App) {
+    settings(app);
+    app.pages.settings.section = "Board".into();
+}
+
+/// The board as the first Machine says Collie created Content and moved two Tasks in.
+fn receipt(app: &mut App) {
+    board(app);
+    let harness = Harness::<App>::new();
+    app.core = Some(harness.core.clone());
+    let shown = &mut app.machines[0];
+    let installation = shown.machine.installation.clone();
+    let scope = json!({"installation": installation, "id": "content"});
+    let moved: Vec<String> = shown
+        .cards
+        .iter()
+        .take(2)
+        .map(|card| card.id.clone())
+        .collect();
+    for card in shown.cards.iter_mut().take(2) {
+        card.project_id = Some(Some(serde_json::from_value(scope.clone()).unwrap()));
+    }
+    let snapshot: Value = serde_json::from_str(
+        FLOCK
+            .lines()
+            .find(|line| line.contains("\"Snapshot\"") && line.contains(&installation))
+            .unwrap(),
+    )
+    .unwrap();
+    let machine = snapshot["machine"].clone();
+    app.apply(
+        serde_json::from_value(json!({"machine": machine, "message": {"_tag": "Projects",
+            "seq": 2, "projects": [{"installation": installation, "id": "content",
+                "name": "Content", "starred": false, "archived": false, "tasks": 2.0,
+                "needs": 0.0, "repository": "gitlab.com/spilnu/content", "forge": "gitlab",
+                "origin": {"suggestion": "repo:gitlab.com/spilnu/content", "by": "collie",
+                    "auto": true, "moved": moved}}]}}))
+        .unwrap(),
+    );
+    harness.fake.push("settings", Ok(json!({})));
+    harness.settle(app);
+}
+
+/// The Collie Project's page on its Board tab, its Tasks filed into it and one proposal waiting.
+fn project(app: &mut App) {
+    board(app);
+    let harness = Harness::<App>::new();
+    app.core = Some(harness.core.clone());
+    let installation = app.machines[0].machine.installation.clone();
+    app.machines[0].projects.push(
+        serde_json::from_value(json!({"installation": installation, "id": "collie",
+            "name": "Collie", "starred": true, "archived": false, "tasks": 3.0, "needs": 1.0,
+            "guidanceWaiting": 1.0,
+            "repository": "github.com/cego/collie", "forge": "github",
+            "linear": {"name": "Collie", "url": "https://linear.app/cego/project/collie"}}))
+        .unwrap(),
+    );
+    let scope = json!({"installation": installation, "id": "collie"});
+    for card in &mut app.machines[0].cards {
+        card.project_id = Some(Some(serde_json::from_value(scope.clone()).unwrap()));
+    }
+    app.nav.scope = Some(collie_desktop_board::board::model::Scope {
+        installation: installation.clone(),
+        id: "collie".into(),
+    });
+    app.read_guidance();
+    harness.fake.answer(
+        "guidance",
+        Ok(
+            json!([{"installation": installation, "profile": "local", "name": "Local",
+            "guidance": [
+                proposal("g1", "pending",
+                    "Run the Strapi seeder against prod only from a tagged release.",
+                    json!({"project": "collie", "project_name": "Collie"})),
+                proposal("g2", "accepted", "Seed prod only from a tagged release.",
+                    json!({"project": "collie", "project_name": "Collie", "approver": "mk",
+                        "answered_at": "2026-12-08T10:40:00.000Z"})),
+            ],
+            "problem": null, "unreachable": false}]),
+        ),
+    );
+    harness.settle(app);
+}
+
+fn project_about(app: &mut App) {
+    project(app);
+    let harness = Harness::<App>::new();
+    app.core = Some(harness.core.clone());
+    app.open_page(collie_desktop_board::shell::Page::About);
+    harness.fake.answer(
+        "capabilities",
+        Ok(json!({"files": true, "artefacts": true, "faces": true, "projectDescription": true})),
+    );
+    harness.settle(app);
+    harness.fake.answer(
+        "projectAbout",
+        Ok(json!({"project": "collie", "name": "Collie", "archived": false,
+            "description": {"text": "# Collie\n\nCollie codifies agent workflows as TypeScript modules run by one Effect program. The CLI, Desktop and Collie's tools reach the same services.\n\n## Goals\n\n- The human should not have to manage each agent.\n- Anything a human can do, an agent can do.\n\n## Links\n\n- [PRODUCT.md](https://github.com/cego/collie/blob/master/PRODUCT.md)",
+                "revision": 3, "at": "2026-12-08T10:40:00.000Z", "by": "mk"},
+            "proposals": []})),
+    );
+    harness.settle(app);
+}
+
+/// The Project's Backlog tab, its host answering `items` from `source`; each `Some(i)` links
+/// the board's i-th card.
+fn backlog_scene(
+    app: &mut App,
+    source: Value,
+    items: &[(&str, &str, &str, Option<usize>)],
+    unreadable: Option<Value>,
+) {
+    let harness = Harness::<App>::new();
+    app.core = Some(harness.core.clone());
+    app.open_page(collie_desktop_board::shell::Page::Backlog);
+    harness.fake.answer(
+        "capabilities",
+        Ok(json!({"files": true, "artefacts": true, "faces": true, "projectBacklog": true})),
+    );
+    harness.settle(app);
+    let shown = &app.machines[0];
+    let items: Vec<Value> = items
+        .iter()
+        .map(|(r#ref, title, state, card)| {
+            let mut item = json!({"ref": r#ref, "title": title, "state": state,
+                "url": format!("https://example.test/{ref}")});
+            if let Some(card) = card.and_then(|i| shown.cards.get(i)) {
+                item["task"] = json!({"installation": shown.machine.installation,
+                    "id": card.id, "name": card.name});
+            }
+            item
+        })
+        .collect();
+    let mut read = json!({"source": source, "items": items, "next": null});
+    if let Some(unreadable) = unreadable {
+        read["unreadable"] = unreadable;
+    }
+    harness.fake.answer("projectBacklog", Ok(read));
+    harness.settle(app);
+}
+
+/// Collie's backlog from its repository's GitHub issues, with no Linear project linked.
+fn project_backlog(app: &mut App) {
+    project(app);
+    if let Some(collie) = app.machines[0]
+        .projects
+        .iter_mut()
+        .find(|p| p.id == "collie")
+    {
+        collie.linear = None;
+    }
+    backlog_scene(
+        app,
+        json!({"kind": "issues", "repository": "github.com/cego/collie", "forge": "github",
+            "url": "https://github.com/cego/collie/issues"}),
+        &[
+            (
+                "#740",
+                "Prove the revised benchmark on identical trees",
+                "Open",
+                Some(0),
+            ),
+            (
+                "#743",
+                "Restart test polls for eight seconds",
+                "Open",
+                Some(1),
+            ),
+            (
+                "#746",
+                "Host restart keeps the caller's environment; long profiles finish",
+                "Open",
+                None,
+            ),
+            (
+                "#751",
+                "Say which Machine a backlog row was taken in on",
+                "Open",
+                None,
+            ),
+        ],
+        None,
+    );
+}
+
+/// A backlog from a linked Linear project.
+fn project_backlog_linear(app: &mut App) {
+    project(app);
+    backlog_scene(
+        app,
+        json!({"kind": "linear", "name": "Collie",
+            "url": "https://linear.app/cego/project/collie"}),
+        &[
+            (
+                "PRO-87",
+                "Preview a signup promotion's terms on the UK sites",
+                "In Review",
+                Some(0),
+            ),
+            (
+                "FRO-1047",
+                "Remove the bottom text on Spilnu /bingo",
+                "Todo",
+                None,
+            ),
+            (
+                "FRO-990",
+                "Load chat emoji data on picker open and apply the blocked list",
+                "Backlog",
+                None,
+            ),
+            (
+                "FRO-1042",
+                "Pin the Spilnu landing heading to A, include crawlers in DK A/B tests",
+                "In Progress",
+                Some(2),
+            ),
+        ],
+        None,
+    );
+}
+
+fn project_guidance(app: &mut App) {
+    project(app);
+    app.nav.page = collie_desktop_board::shell::Page::Guidance;
+    app.pages.guidance.project = app.nav.scope.clone();
+}
 
 fn main() {
     rune::App::new(AppSpec {
@@ -511,4 +1181,19 @@ fn main() {
         ..AppSpec::new("Collie", (1280.0, 860.0), App::default, view)
     })
     .run();
+}
+
+/// Collie's Linear backlog on a Machine that has no Linear key.
+fn project_backlog_unreadable(app: &mut App) {
+    project(app);
+    backlog_scene(
+        app,
+        json!({"kind": "linear", "name": "Collie",
+            "url": "https://linear.app/cego/project/collie"}),
+        &[],
+        Some(
+            json!({"reason": "no LINEAR_API_KEY in ~/.config/collie/linear.env",
+            "fix": "sign in to Linear in Settings, or set LINEAR_API_KEY in ~/.config/collie/linear.env"}),
+        ),
+    );
 }

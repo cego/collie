@@ -5,7 +5,7 @@ import { expect, test } from "bun:test";
 import { Effect, Schema } from "effect";
 import * as RpcGroup from "effect/rpc/RpcGroup";
 import * as RpcTest from "effect/rpc/RpcTest";
-import { act, capabilitiesOn } from "../desktop/src/bun/machine";
+import { act, capabilitiesOn, projectSourcesOn } from "../desktop/src/bun/machine";
 import type { Door } from "../desktop/src/bun/machine";
 import { RpcClientDefect, RpcClientError } from "effect/rpc/RpcClientError";
 import { ActionFailed } from "../desktop/src/shared/flock";
@@ -188,6 +188,157 @@ test("an About save reaches its host as the edited description on the revision i
         { kind: "project_describe", state: "applied", note: "revision 3" },
       );
       expect(decoded).toEqual([{ kind: "project_describe", project: "pay", text, base: 2 }]);
+    }),
+  ));
+
+test("About's Remove and its Undo reach the host as the Project artefact's removal and restore", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const removed = yield* sent(
+        { _tag: "ProjectArtefactRemove", project: "pay", id: "a1" },
+        { kind: "project_artefact_remove", state: "applied", note: "removed" },
+      );
+      expect(removed.decoded).toEqual([
+        { kind: "project_artefact_remove", project: "pay", id: "a1" },
+      ]);
+      const restored = yield* sent(
+        { _tag: "ProjectArtefactRestore", project: "pay", id: "a1" },
+        { kind: "project_artefact_restore", state: "applied", note: "restored" },
+      );
+      expect(restored.decoded).toEqual([
+        { kind: "project_artefact_restore", project: "pay", id: "a1" },
+      ]);
+    }),
+  ));
+
+test("Repository… and Link Linear reach the host as the Project's repository, cleared with null, and its Linear link", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const set = yield* sent(
+        { _tag: "ProjectSetRepository", project: "pay", repository: "github.com/cego/payments" },
+        { kind: "project_set_repository", state: "applied", note: "set" },
+      );
+      expect(set.decoded).toEqual([
+        { kind: "project_set_repository", project: "pay", repository: "github.com/cego/payments" },
+      ]);
+      const cleared = yield* sent(
+        { _tag: "ProjectSetRepository", project: "pay", repository: null },
+        { kind: "project_set_repository", state: "applied", note: "cleared" },
+      );
+      expect(cleared.decoded).toEqual([
+        { kind: "project_set_repository", project: "pay", repository: null },
+      ]);
+      const linked = yield* sent(
+        {
+          _tag: "ProjectLinkLinear",
+          project: "pay",
+          linear: "https://linear.app/cego/project/pay-1a2b",
+        },
+        { kind: "project_link_linear", state: "applied", note: "linked" },
+      );
+      expect(linked.decoded).toEqual([
+        {
+          kind: "project_link_linear",
+          project: "pay",
+          linear: "https://linear.app/cego/project/pay-1a2b",
+        },
+      ]);
+    }),
+  ));
+
+test("Create and move and Not now reach the host as project_create with the suggestion's key and its dismissal", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const created = yield* sent(
+        { _tag: "ProjectCreate", name: "Content", suggestion: "repo:gitlab.com/spilnu/content" },
+        { kind: "project_create", state: "applied", note: 'project-c1 "Content"' },
+      );
+      expect(created.decoded).toEqual([
+        { kind: "project_create", name: "Content", suggestion: "repo:gitlab.com/spilnu/content" },
+      ]);
+      const dismissed = yield* sent(
+        { _tag: "ProjectSuggestionDismiss", key: "repo:gitlab.com/spilnu/content" },
+        { kind: "project_suggestion_dismiss", state: "applied", note: "no longer suggested" },
+      );
+      expect(dismissed.decoded).toEqual([
+        { kind: "project_suggestion_dismiss", key: "repo:gitlab.com/spilnu/content" },
+      ]);
+    }),
+  ));
+
+test("New Project's Create reaches the host as one project_create with its fields and the README source", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const fields = {
+        name: "Ledger",
+        repository: "github.com/cego/ledger",
+        linear: "https://linear.app/cego/project/ledger-1a2b",
+        description: "# Ledger\n\nBooks every payment.",
+        source: "readme:github.com/cego/ledger",
+      };
+      const created = yield* sent(
+        { _tag: "ProjectCreate", ...fields },
+        { kind: "project_create", state: "applied", note: 'project-l1 "Ledger"' },
+      );
+      expect(created.decoded).toEqual([{ kind: "project_create", ...fields }]);
+      const suggested = yield* sent(
+        {
+          _tag: "ProjectCreate",
+          name: "Content",
+          suggestion: "repo:gitlab.com/spilnu/content",
+          description: "Edited by hand",
+        },
+        { kind: "project_create", state: "applied", note: 'project-c1 "Content"' },
+      );
+      expect(suggested.decoded).toEqual([
+        {
+          kind: "project_create",
+          name: "Content",
+          suggestion: "repo:gitlab.com/spilnu/content",
+          description: "Edited by hand",
+        },
+      ]);
+    }),
+  ));
+
+test("New Project reads the README of the repository chosen, with no Project yet", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const asked: Array<Parameters<Door["projectDescriptionSources"]>[0]> = [];
+      const fake: Partial<Door> = {
+        // WARNING: a README read never asks to discard the reply.
+        projectDescriptionSources: ((payload: Parameters<Door["projectDescriptionSources"]>[0]) =>
+          Effect.sync(() => {
+            asked.push(payload);
+            return { sources: [] };
+          })) as Door["projectDescriptionSources"],
+      };
+      // WARNING: a README read calls only `projectDescriptionSources`.
+      const desktop = fake as Door;
+      yield* projectSourcesOn({ machine, desktop }, { repository: "github.com/cego/ledger" });
+      yield* projectSourcesOn({ machine, desktop }, { project: "project-pay" });
+      expect(asked).toEqual([{ repository: "github.com/cego/ledger" }, { project: "project-pay" }]);
+    }),
+  ));
+
+test("New Task on a backlog row reaches the host as the intake of its issue into the Project", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const linear = yield* sent(
+        { _tag: "LinearIntake", issue: "PAY-12", project: "project-pay" },
+        { kind: "linear_intake", state: "applied", note: "PAY-12 is taken in as Task t-9" },
+      );
+      expect(linear.decoded).toEqual([
+        { kind: "linear_intake", issue: "PAY-12", project: "project-pay" },
+      ]);
+      expect(linear.said).toBe("PAY-12 is taken in as Task t-9");
+      const issue = yield* sent(
+        { _tag: "IssueIntake", issue: "#12", project: "project-pay" },
+        { kind: "issue_intake", state: "applied", note: "#12 is taken in as Task t-10" },
+      );
+      expect(issue.decoded).toEqual([
+        { kind: "issue_intake", issue: "#12", project: "project-pay" },
+      ]);
     }),
   ));
 

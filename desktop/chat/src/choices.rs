@@ -373,6 +373,7 @@ pub fn empty_change() -> SetSettingsPayload {
         record_timing: None,
         setup_not_now: None,
         setup_never: None,
+        projects_shown: None,
     }
 }
 

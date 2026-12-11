@@ -145,7 +145,6 @@ test("guidance is exactly the wording the operator accepts, once, and an archive
         yield* stopHost(world.state);
         const reconnected = yield* connect(world.state);
         yield* reconnected.declare({ frontDoor: "desktop", from: { client: "mk-pc" } });
-
         const mine = yield* reconnected.guidance({ project: payments });
         expect(Arr.map(mine, (one) => [one.id, one.state])).toEqual([
           [second.id, "accepted"],
@@ -240,3 +239,62 @@ test("only a guidance proposal takes the operator's own wording, and it never ex
     refused: "not_editable",
   });
 });
+
+test("each Project's waiting guidance proposals are counted on the board, and an answer takes one off", () =>
+  proves(
+    "collie-guidance-waiting-",
+    (world) =>
+      Effect.gen(function* () {
+        const operator = yield* connect(world.state);
+        yield* operator.declare({ frontDoor: "desktop", from: { client: "mk-pc" } });
+        const manager = yield* connect(world.state);
+        yield* manager.declare({ frontDoor: "chat" });
+        const made = yield* operator.act({
+          actions: [
+            { kind: "project_create" as const, name: "Payments" },
+            { kind: "project_create" as const, name: "Ledger" },
+          ],
+          request: "projects-1",
+        });
+        const propose = (request: string, project: string, text: string) =>
+          manager
+            .propose({
+              herd: null,
+              interpretation: `Why ${request}`,
+              actions: [{ kind: "guidance", project, text }],
+              request,
+            })
+            .pipe(
+              Effect.flatMap((said) => Schema.decodeUnknownEffect(Proposed)(said.data)),
+              Effect.map((said) => said.proposal),
+            );
+        const payments = made[0]?.project ?? "";
+        const first = yield* propose("g-1", payments, "Refunds need a second approver");
+        const second = yield* propose("g-2", payments, "Never retry a failed settlement");
+        yield* propose("g-3", made[1]?.project ?? "", "Close the books on Fridays");
+        const waiting = Effect.gen(function* () {
+          const board = yield* (yield* frontDoor(socketOf(world.state))).boardFresh();
+          return board._tag === "Snapshot"
+            ? Arr.map(board.projects ?? [], (one) => [one.name, one.guidanceWaiting ?? 0] as const)
+            : [];
+        });
+        expect(yield* waiting).toEqual(
+          expect.arrayContaining([
+            ["Payments", 2],
+            ["Ledger", 1],
+          ]),
+        );
+        yield* operator.confirm({ proposal: first.id, hash: first.hash, request: "yes-1" });
+        yield* operator.decline({ proposal: second.id, hash: second.hash, request: "no-1" });
+        yield* stopHost(world.state);
+        yield* connect(world.state);
+        expect(yield* waiting).toEqual(
+          expect.arrayContaining([
+            ["Payments", 0],
+            ["Ledger", 1],
+          ]),
+        );
+        yield* stopHost(world.state);
+      }).pipe(Effect.orDie),
+    [],
+  ));

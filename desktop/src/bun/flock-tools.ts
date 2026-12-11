@@ -798,15 +798,20 @@ const guidance = Effect.fn("FlockTools.guidance")(function* (
 
 // WARNING: one per conversation: what it last carried is what its model has already read.
 export interface DescriptionTold {
-  last: number | undefined;
+  last: string | undefined;
 }
 
 const describedFor = (about: ProjectAbout, told: DescriptionTold | undefined) => {
   const description = about.description;
   const revision = description?.revision ?? 0;
-  if (told === undefined || told.last !== revision) {
+  const artefacts = about.artefacts ?? [];
+  const carried = Arr.join(
+    [String(revision), ...Arr.map(artefacts, (item) => `${item.id}@${item.revision}`)],
+    " ",
+  );
+  if (told === undefined || told.last !== carried) {
     if (told !== undefined) {
-      told.last = revision;
+      told.last = carried;
     }
     return describedText(about);
   }
@@ -814,7 +819,7 @@ const describedFor = (about: ProjectAbout, told: DescriptionTold | undefined) =>
     description === undefined
       ? "it has no description"
       : `revision ${revision}, ${writtenBy(description)}`
-  }.`;
+  }, and ${artefacts.length} artefacts.`;
 };
 
 const describedOn = (flock: FlockChat, project: string, told: DescriptionTold | undefined) => {
@@ -1380,7 +1385,9 @@ const placeOne = Effect.fnUntraced(function* (action: JsonObject, known: Boards,
     pipe(kind, Str.startsWith("commitment_")) ||
     kind === "guidance" ||
     kind === "project_describe" ||
-    kind === "project_description"
+    kind === "project_description" ||
+    kind === "project_artefact_remove" ||
+    kind === "project_artefact_restore"
   ) {
     return Result.map(projectOwner(flock, textAt(action, "project") || undefined), (owner) => ({
       machine: owner.machine,

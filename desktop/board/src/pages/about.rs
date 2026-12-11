@@ -1,11 +1,13 @@
 //! A Project's About page: its description, drawn as the Flock chat draws markdown, folded
 //! when long and edited in place, with the Project chat's proposed changes to it above.
 
-use super::common::{Told, Tone, muted, panel, request_id, toasts, toned};
+use super::common::{Told, Tone, muted, panel, request_id, toasts_with, toned};
+use super::project_artefacts::{Attach, attached_only};
 use crate::App;
 use crate::board::model::Scope;
 use crate::calls::CallError;
 use crate::pages::clock::{Zone, epoch_ms, when_of};
+use crate::record::artefacts::Collection;
 use crate::shell::Page;
 use collie_desktop_protocol::generated::{
     ActPayload, ActPayloadAction, Capabilities, Confirm, ConfirmTag, Decline, DeclineTag,
@@ -188,6 +190,15 @@ pub struct About {
     /// What could prefill the description, once its host said.
     pub sources: Option<Vec<DescriptionSource>>,
     sources_asked: bool,
+    /// Whether its host keeps a Project's artefacts.
+    pub listed: bool,
+    pub artefacts: Collection,
+    /// The artefact whose menu is open.
+    pub menu: Option<String>,
+    pub attach: Option<Attach>,
+    pub link: TextEdit,
+    /// The artefact to open once the list is read.
+    pub wanted: Option<String>,
 }
 
 impl About {
@@ -217,9 +228,11 @@ impl About {
                 match read {
                     Ok(capabilities) => {
                         state.capable = Some(described(&capabilities));
+                        state.listed = capabilities.project_artefacts == Some(true);
                         if described(&capabilities) {
                             app.read_about();
                         }
+                        app.read_project_artefacts();
                     }
                     Err(why) => state.failed = Some(why.0),
                 }
@@ -270,6 +283,10 @@ impl About {
             .collect();
         self.archived = about.archived;
         self.read = Some(about);
+    }
+
+    pub(crate) fn opening(&self) -> u64 {
+        self.opening
     }
 
     fn zone(&self) -> Zone {
@@ -532,6 +549,26 @@ fn line(k: &Kit, said: String) -> El {
 
 fn markdown(k: &Kit, key: String, md: &str) -> El {
     rune::memo(key, md, || collie_desktop_chat::log::rendered::<App>(k, md))
+}
+
+/// The description, its references to the Project's artefacts drawn as buttons that open them.
+fn referring(k: &Kit, key: String, md: &str, state: &About) -> El {
+    let Some(items) = state.artefacts.items.as_deref().filter(|_| state.listed) else {
+        return markdown(k, key, md);
+    };
+    let shown = attached_only(md, items);
+    rune::memo(key, shown.as_str(), || {
+        collie_desktop_chat::log::rendered_owning::<App>(
+            k,
+            &shown,
+            |url| url.starts_with("artefact:"),
+            |app: &mut App, url| {
+                if let Some(id) = url.strip_prefix("artefact:") {
+                    app.open_project_artefact(id);
+                }
+            },
+        )
+    })
 }
 
 fn proposal(
@@ -828,10 +865,11 @@ fn description(
                     .key("about-edit")
             })),
     )
-    .child(markdown(
+    .child(referring(
         k,
         format!("about-description-{}-{}", description.revision, state.all),
         &shown,
+        state,
     ))
     .children(more.map(|more| {
         small(
@@ -852,12 +890,13 @@ fn description(
 
 pub fn view(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
     let state = &app.pages.about;
-    toasts(
+    toasts_with(
         app,
         &state.told,
         |app: &mut App| &mut app.pages.about.told,
         k,
         layer,
+        Some(|app: &mut App, id: &str| app.restore_project_artefact(id)),
     );
     let name = app
         .scoped_project()
@@ -909,6 +948,9 @@ pub fn view(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
                 );
             }
             children.push(description(state, k, about, archived, &when));
+            if state.listed {
+                children.push(super::project_artefacts::view(app, k, &when));
+            }
         }
     }
     col()

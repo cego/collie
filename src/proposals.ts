@@ -24,6 +24,7 @@ import type { Action, ActionKind } from "./actions";
 import { ActionSchema } from "./actions";
 import { nowIso, epochMs } from "./time";
 import { isArchived, listProjects, readProject } from "./project";
+import { Artefacts } from "./artefacts";
 import type { ProjectRef } from "./project";
 import type { DescriptionProposal, ProjectAbout } from "./project-model";
 
@@ -110,6 +111,7 @@ export interface ProposalsApi {
   readonly lines: (journal: string) => Effect.Effect<ReadonlyArray<ProposalLine>>;
   readonly ofRun: (run: string) => Effect.Effect<ReadonlyArray<ProposalLine>>;
   readonly all: Effect.Effect<ReadonlyArray<ProposalLine>>;
+  readonly guidanceWaiting: Effect.Effect<ReadonlyMap<string, number>>;
   readonly journalOf: (id: string) => Effect.Effect<string | null>;
   readonly append: (journal: string, line: ProposalLine) => Effect.Effect<void>;
   // WARNING: the read and the append are one act, so two confirmations cannot both pass.
@@ -141,6 +143,12 @@ export const proposalsLayer = Layer.effect(Proposals)(
         `.pipe(Effect.map(decoded), Effect.orDie),
       all: sql<{ readonly line: string }>`SELECT line FROM collie_proposals ORDER BY seq`.pipe(
         Effect.map(decoded),
+        Effect.orDie,
+      ),
+      guidanceWaiting: sql<{ readonly project: string; readonly waiting: number }>`
+        SELECT project, count(*) AS waiting FROM collie_guidance_waiting GROUP BY project
+      `.pipe(
+        Effect.map((rows) => new Map(Arr.map(rows, (row) => [row.project, row.waiting] as const))),
         Effect.orDie,
       ),
       journalOf: (id) =>
@@ -177,6 +185,8 @@ export const proposalsLayer = Layer.effect(Proposals)(
 export const proposalsOf = (run: string) => Proposals.use((proposals) => proposals.ofRun(run));
 
 export const everyProposal = Proposals.use((proposals) => proposals.all);
+
+export const guidanceWaiting = Proposals.use((proposals) => proposals.guidanceWaiting);
 
 export const journalOf = (id: string) => Proposals.use((proposals) => proposals.journalOf(id));
 
@@ -655,6 +665,10 @@ export const projectAbout = Effect.fn("Proposals.projectAbout")(function* (id: s
     name: project.name,
     archived: isArchived(project),
     proposals: descriptionProposals(yield* everyProposal, project.id),
+    artefacts: Arr.filter(
+      yield* Artefacts.use((catalogue) => catalogue.list(project.id)),
+      (item) => item.removed === undefined,
+    ),
   };
   return project.description === undefined ? about : { ...about, description: project.description };
 });
@@ -847,8 +861,10 @@ const NOT_ABOUT_A_RUN: ReadonlySet<ActionKind> = new Set([
   "task_unfollow",
   "task_archive",
   "task_restore",
+  "task_chat",
   "task_edit_spec",
   "task_adopt_plan",
+  "criterion_tick",
   "task_post",
   "task_decision",
   "task_challenge",
@@ -859,6 +875,8 @@ const NOT_ABOUT_A_RUN: ReadonlySet<ActionKind> = new Set([
   "guidance",
   "project_describe",
   "project_description",
+  "project_artefact_remove",
+  "project_artefact_restore",
   "update_defaults",
   "fork_definition",
   "home_cleanup",

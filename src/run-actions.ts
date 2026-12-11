@@ -4,7 +4,7 @@ import * as Arr from "effect/Array";
 import * as Str from "effect/String";
 import { pipe as pipe_ } from "effect/Function";
 import { withNotice } from "./redact";
-import { Clock, Effect, Option, Result, Schema } from "effect";
+import { Clock, Effect, Option, Result, Schema, Semaphore } from "effect";
 import { CardRows } from "./card-rows";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import {
@@ -25,7 +25,7 @@ import { latest, readDispositions } from "./disposition";
 import { hostname } from "node:os";
 import type { PlatformError } from "effect/PlatformError";
 import { reason } from "./naming";
-import { once } from "./audit";
+import { actorOf, once, whoActed } from "./audit";
 import type { PlatformServices } from "./platform";
 import type { Records } from "./records";
 import { executorFor, registerExecutor, registeredKinds } from "./executors";
@@ -73,7 +73,17 @@ import {
 import { isString } from "./schema";
 import type { Filing } from "./task";
 import { FilingSchema } from "./task";
-import { adoptPlan, appendEvent, editSpec, postTo, resolvePost, TaskContext } from "./task-context";
+import {
+  adoptPlan,
+  appendEvent,
+  contextOf,
+  editSpec,
+  postTo,
+  resolvePost,
+  TaskContext,
+} from "./task-context";
+import { checklistTickets } from "./task-record";
+import { criterionKey } from "./output";
 import { commitmentsOf, writeCommitment } from "./commitments";
 import type { Commitment } from "./commitments";
 import type { Mutable } from "effect/Types";
@@ -92,8 +102,12 @@ import { machineName, peersOf } from "./peers";
 import { connectPeer } from "./host";
 import { clearOverride, collieOwnRefusal, err, workspaceNamed } from "./operations";
 import type { Failure, OpResult } from "./operations";
-import { Herdr } from "./herdr";
+import { Herdr, TASK_CHAT_LABEL } from "./herdr";
+import { CLAUDE_CHAT_MODEL, taskChatLaunch } from "./chat";
+import { ownCheckout, taskContext } from "./task-chat";
+import { readTaskContext } from "./task-record";
 import { runDir } from "./engine";
+import { Artefacts, projectOwner } from "./artefacts";
 import {
   amend as amendIntent,
   constraintId,
@@ -131,7 +145,7 @@ import {
 } from "./proposals";
 import type { Actor, ProposalRecord } from "./proposals";
 import type { Action } from "./actions";
-import { ProposalRefused, RequestConflict, stillOwes } from "./board-model";
+import { ProposalRefused, RequestConflict, stillOwes, TaskChatOpened } from "./board-model";
 import { DESCRIPTION_LIMIT } from "./project-model";
 import type { ProjectDescription } from "./project-model";
 import { Store } from "./store";
@@ -257,8 +271,8 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
       ),
     ),
   );
-  registerExecutor("deliver", (action, by, env) =>
-    carry(
+  registerExecutor("deliver", (action, by, env) => {
+    const delivered = carry(
       Effect.suspend(() =>
         steerRun(env, {
           runId: action.run,
@@ -269,11 +283,13 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
           mode: action.mode,
           step: action.step,
           attachments: action.attachments,
+          plan: action.plan,
           door: by,
         }),
       ),
-    ),
-  );
+    );
+    return delivered;
+  });
   registerExecutor("withdraw_note", (action, by, env) =>
     carry(
       withdrawNoteRun(env, {
@@ -680,7 +696,8 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
             if (repository !== undefined && "error" in repository) {
               return yield* Effect.fail(`${repository.error}; nothing was created`);
             }
-            const linearAsked = action.linear ?? from?.suggestion.linear?.id;
+            const linearAsked =
+              action.linear === null ? undefined : (action.linear ?? from?.suggestion.linear?.id);
             const link =
               linearAsked === undefined ? undefined : yield* linearProject(env, linearAsked);
             if (link !== undefined && Result.isFailure(link)) {
@@ -1726,6 +1743,61 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
   followChange("task_follow");
   followChange("task_unfollow");
   const taskMissing = (task: string) => `no Task ${task} on this Machine`;
+  registerExecutor("criterion_tick", (action, by, env) =>
+    Effect.gen(function* () {
+      const { task, ticket, criterion, ticked } = action;
+      const key = criterionKey(criterion);
+      if (Str.trim(ticket) === "" || key === "") {
+        return failed("a criterion tick needs a ticket and criterion words");
+      }
+      if ((yield* readTask(task)) === null) {
+        return failed(taskMissing(task));
+      }
+      const applied = yield* once(
+        env.stateDir,
+        {
+          ...by,
+          operation: action.kind,
+          request: by.requestId,
+          asked: { task, ticket, criterion, ticked },
+          result: Schema.Boolean,
+        },
+        Effect.gen(function* () {
+          const { current } = yield* contextOf(task);
+          const tickets = yield* checklistTickets(env.stateDir, task, current);
+          if (
+            tickets === null ||
+            !Arr.some(
+              tickets,
+              (item) =>
+                item.id === ticket &&
+                Arr.some(item.criteria, (words) => criterionKey(words) === key),
+            )
+          ) {
+            return false;
+          }
+          const at = yield* nowIso;
+          yield* TaskContext.use((context) =>
+            context.tick({
+              task,
+              ticket,
+              criterion,
+              key,
+              request: by.requestId,
+              ticked: ticked ? 1 : 0,
+              name: whoActed(actorOf(by, by.requestId)),
+              origin: by.origin,
+              at,
+            }),
+          );
+          return true;
+        }),
+      );
+      return applied
+        ? { state: "applied" as const, task }
+        : failed(`ticket ${ticket} has no current acceptance criterion with those words`);
+    }).pipe(Effect.catch((cause) => Effect.succeed(failed(reason(cause))))),
+  );
   registerExecutor("task_archive", (action, by) =>
     Effect.gen(function* () {
       const rows = yield* CardRows;
@@ -1777,6 +1849,30 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
       yield* rows.revive([task.id]);
       return { state: "applied" as const, note: `${task.label} restored`, task: task.id };
     }),
+  );
+  registerExecutor("task_chat", (action, by, env) =>
+    Effect.gen(function* () {
+      if ((yield* readTask(action.task)) === null) {
+        return failed(taskMissing(action.task));
+      }
+      const opened = yield* once(
+        env.stateDir,
+        {
+          operation: "task_chat",
+          request: by.requestId,
+          ...by,
+          asked: { task: action.task },
+          result: TaskChatOpened,
+        },
+        openTaskChat(env, action.task),
+      );
+      return {
+        state: "applied" as const,
+        note: `${opened.terminal}; attach with ${opened.attach}`,
+        task: action.task,
+        chat: opened,
+      };
+    }).pipe(Effect.catch((cause) => Effect.succeed(failed(reason(cause))))),
   );
   // WARNING: an amendment reaches agents already at work only at their next boundary; none is interrupted.
   const tellWorkingAgents = (env: PluginEnv, by: Actor, task: string, revision: number) =>
@@ -2164,6 +2260,50 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
         ? failed(done.note)
         : { state: "applied" as const, note: done.note, project: action.project };
     }).pipe(Effect.catch((cause) => Effect.succeed(failed(reason(cause)))));
+  const Marked = Schema.Struct({ note: Schema.String, failed: Schema.Boolean });
+  // WARNING: removing takes the human's context from every later Run in the Project, so only a door speaking for them does.
+  const markArtefact =
+    (removing: boolean) =>
+    (action: { readonly project: string; readonly id: string }, by: Actor, env: PluginEnv) =>
+      Effect.gen(function* () {
+        if (removing && !speaksForHuman(by)) {
+          return failed(
+            `only the human removes a Project artefact; ask them. ${action.id} stays in Project ${action.project}`,
+          );
+        }
+        if ((yield* readProject(action.project))?.id !== action.project) {
+          return failed(`No Project "${action.project}" here; nothing was changed`);
+        }
+        const done = yield* once(
+          projectOwner(env.stateDir, action.project).dir,
+          {
+            operation: removing ? "project_artefact_remove" : "project_artefact_restore",
+            request: by.requestId,
+            ...by,
+            asked: { project: action.project, id: action.id },
+            result: Marked,
+          },
+          Effect.gen(function* () {
+            const removed = removing ? { at: yield* nowIso, by: actorName(by) } : undefined;
+            return yield* Artefacts.use((catalogue) =>
+              catalogue.mark(action.project, action.id, removed),
+            ).pipe(
+              Effect.map((item) => ({
+                failed: false,
+                note: `"${item.title}" is ${removing ? "removed from" : "back in"} Project ${action.project}`,
+              })),
+              Effect.catchTag("HostRefused", (refused) =>
+                Effect.succeed({ failed: true, note: refused.reason }),
+              ),
+            );
+          }),
+        );
+        return done.failed
+          ? failed(done.note)
+          : { state: "applied" as const, note: done.note, project: action.project };
+      }).pipe(Effect.catch((cause) => Effect.succeed(failed(reason(cause)))));
+  registerExecutor("project_artefact_remove", markArtefact(true));
+  registerExecutor("project_artefact_restore", markArtefact(false));
   registerExecutor("project_describe", describe);
   registerExecutor("project_description", describe);
   // WARNING: the operator's confirmed answer is the guidance, so nothing else is written.
@@ -2954,6 +3094,52 @@ export const createSuggested = Effect.fn("runActions.createSuggested")(function*
   }
 });
 
+const openingChat = Semaphore.makeUnsafe(1);
+
+// WARNING: at most one live chat per Task: core's roster is asked under the lock before a launch.
+const openTaskChat = (env: PluginEnv, task: string) =>
+  openingChat.withPermits(1)(
+    Effect.gen(function* () {
+      const herdr = new Herdr(env);
+      const answer = (terminal: string) => {
+        const returned: TaskChatOpened = {
+          terminal,
+          harness: "claude",
+          model: CLAUDE_CHAT_MODEL,
+          attach: `hc attach ${terminal}`,
+        };
+        return returned;
+      };
+      const live = yield* herdr.taskChat(task);
+      if (live !== undefined) {
+        return answer(live.terminal);
+      }
+      const runs = yield* listRuns(env, { _tag: "task", task });
+      const launch = yield* taskChatLaunch({
+        env,
+        task,
+        context: taskContext({
+          id: task,
+          machine: undefined,
+          task: yield* CardRows.use((rows) => rows.viewOf(task)),
+          read: yield* readTaskContext({ task, stateDir: env.stateDir }),
+          kept: undefined,
+          now: yield* Clock.currentTimeMillis,
+        }),
+        checkout: yield* ownCheckout(Arr.map(runs, (run) => run.worktree?.path)),
+      });
+      const terminal = `${task}-chat`;
+      yield* herdr.agentLaunch({
+        name: terminal,
+        argv: ["claude", ...launch.args],
+        cwd: launch.cwd,
+        env: launch.serverEnv,
+        labels: { [TASK_CHAT_LABEL]: task, harness: "claude", model: CLAUDE_CHAT_MODEL },
+      });
+      return answer(terminal);
+    }),
+  );
+
 // WARNING: carried out without a proposal, because the human already asked for it.
 export const carryOutAsked = Effect.fn("runActions.carryOutAsked")(function* (
   env: PluginEnv,
@@ -2968,6 +3154,7 @@ export const carryOutAsked = Effect.fn("runActions.carryOutAsked")(function* (
     task?: string;
     project?: string;
     filed?: ReadonlyArray<Filing>;
+    chat?: TaskChatOpened;
   }> = [];
   for (const [index, action] of actions.entries()) {
     const executor = executorFor(action.kind);
