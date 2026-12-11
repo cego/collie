@@ -35,7 +35,12 @@ import type { RecordTopic } from "./store-writes";
 import { SLOTS_PER_MS } from "./artefact-model";
 import { HOLD, STOP } from "./controls";
 import { asJsonText, canonical } from "./canonical";
-import { PUSHES_MIGRATION, RUN_RECORDS_MIGRATION } from "./run-records";
+import {
+  PROJECTIONS_MIGRATION,
+  projectPushesAndDispositions,
+  PUSHES_MIGRATION,
+  RUN_RECORDS_MIGRATION,
+} from "./run-records";
 import { ARCHIVE, archiveMigration, reviveCards, reviveCardsOf, touchCardsOf } from "./archive";
 import { importMrStates } from "./merge-requests";
 import { mrId, mrsNamedIn, RequestConflict, RunReport } from "./board-model";
@@ -865,6 +870,19 @@ export const migrations = (imports: {
         yield* sql.unsafe(`ALTER TABLE collie_archive ADD COLUMN ${column} TEXT`);
       }
     }
+  }),
+  // WARNING: the tombstone filter looks a removed artefact up by its primary key, so it needs no index of its own.
+  "56_artefact_removed_at": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const artCols = yield* sql<{ readonly name: string }>`PRAGMA table_info(collie_artefacts)`;
+    const hasArtCol = (name: string) => Arr.some(artCols, (col) => col.name === name);
+    if (!hasArtCol("removed_at")) {
+      yield* sql`ALTER TABLE collie_artefacts ADD COLUMN removed_at TEXT`;
+    }
+    yield* sql`
+      UPDATE collie_artefacts SET removed_at = json_extract(data, '$.removed.at')
+      WHERE json_valid(data)
+    `;
   }),
   // WARNING: a rollback keeps these rows for the next upgrade, which runs this again over them.
   "32_task_context": Effect.gen(function* () {
@@ -1720,6 +1738,7 @@ export const migrations = (imports: {
     `;
   }),
   [PUSHES_MIGRATION]: Effect.void,
+  [PROJECTIONS_MIGRATION]: projectPushesAndDispositions,
 });
 
 export const migrate = (stateDir: string | undefined) =>
@@ -2482,6 +2501,13 @@ function makeStore(stateDir: string | undefined) {
                 );
                 yield* sql`DELETE FROM collie_run_step_state WHERE run = ${run}`.pipe(Effect.orDie);
                 yield* sql`DELETE FROM collie_run_card_latest WHERE run = ${run}`.pipe(
+                  Effect.orDie,
+                );
+                yield* sql`DELETE FROM collie_run_mr_pushes WHERE run = ${run}`.pipe(Effect.orDie);
+                yield* sql`DELETE FROM collie_run_push_latest WHERE run = ${run}`.pipe(
+                  Effect.orDie,
+                );
+                yield* sql`DELETE FROM collie_run_disposition_latest WHERE run = ${run}`.pipe(
                   Effect.orDie,
                 );
                 yield* sql`DELETE FROM collie_run_recovery_state WHERE run = ${run}`.pipe(

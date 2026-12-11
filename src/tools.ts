@@ -57,7 +57,7 @@ import {
   hostChangeDiff,
   flockArtefacts,
   flockRunPage,
-  asksArtefactRun,
+  asksArtefactOwner,
 } from "./lifecycle";
 import type { Door } from "./lifecycle";
 import { listAsked } from "./run-list";
@@ -186,8 +186,8 @@ const handlersFor = Effect.fn("Tools.handlers")(function* (
                 ? found.failure.message
                 : found.failure.reason;
           }
-          const runId = input.run!;
-          if (input.ref !== undefined) {
+          const runId = input.run ?? "";
+          if (input.ref !== undefined && input.project === undefined) {
             return yield* refLines(env, "collie_artefacts", runId, input.ref, input);
           }
           const door = yield* toolDoor(env);
@@ -200,7 +200,7 @@ const handlersFor = Effect.fn("Tools.handlers")(function* (
               }
               const lines = yield* readArtefactLines(
                 env,
-                runId,
+                input,
                 input.id,
                 input.revision,
                 asked,
@@ -213,15 +213,15 @@ const handlersFor = Effect.fn("Tools.handlers")(function* (
                 return asJson(lines.value);
               }
             }
-            const done = yield* asksArtefactRun(
+            const done = yield* asksArtefactOwner(
               env,
-              runId,
-              (client, runId) =>
+              input,
+              (client, owner) =>
                 withArtefacts(
                   client.capabilities(),
                   client.board(),
                   client.artefactRead({
-                    runId,
+                    ...owner,
                     id: input.id!,
                     revision: input.revision!,
                     offset: input.offset ?? 0,
@@ -231,14 +231,14 @@ const handlersFor = Effect.fn("Tools.handlers")(function* (
             );
             return done.ok ? asJson(done.value) : done.error.message;
           }
-          const done = yield* asksArtefactRun(
+          const done = yield* asksArtefactOwner(
             env,
-            runId,
-            (client, runId) =>
+            input,
+            (client, owner) =>
               withArtefacts(
                 client.capabilities(),
                 client.board(),
-                client.artefacts({ runId, refresh: input.refresh }),
+                client.artefacts({ ...owner, refresh: input.refresh }),
               ),
             door,
           );
@@ -642,6 +642,8 @@ const carryOut = Effect.fn("Tools.carryOut")(function* (env: PluginEnv, input: J
     "project_suggestion_dismiss",
     "project_unlink_linear",
     "project_describe",
+    "project_artefact_remove",
+    "project_artefact_restore",
     "linear_intake",
     "issue_intake",
     "linear_publish",
@@ -695,15 +697,15 @@ const settle = Effect.fn("Tools.settle")(function* (
   request: string,
 ) {
   if (action.kind === "artefact_register") {
-    const { kind, run, artefactKind, ...input } = action;
-    const done = yield* asksArtefactRun(
+    const { kind, run, project, artefactKind, ...input } = action;
+    const done = yield* asksArtefactOwner(
       env,
-      run,
-      (client, run) =>
+      { run, project },
+      (client, owner) =>
         withArtefacts(
           client.capabilities(),
           client.board(),
-          client.artefactRegister({ runId: run, request, ...input, kind: artefactKind }),
+          client.artefactRegister({ ...owner, request, ...input, kind: artefactKind }),
         ),
       door,
     );
@@ -716,15 +718,15 @@ const settle = Effect.fn("Tools.settle")(function* (
       : { kind, state: "failed", note: done.error.message };
   }
   if (action.kind === "artefact_seen" || action.kind === "artefact_unseen") {
-    const done = yield* asksArtefactRun(
+    const done = yield* asksArtefactOwner(
       env,
-      action.run,
-      (client, run) =>
+      action,
+      (client, owner) =>
         withArtefacts(
           client.capabilities(),
           client.board(),
           client.artefactSeen({
-            runId: run,
+            ...owner,
             id: action.id,
             revision: action.kind === "artefact_seen" ? action.revision : null,
             request,
@@ -1056,7 +1058,12 @@ const UNSCOPED_KINDS: ReadonlySet<string> = new Set(["start", "confirm", "declin
 
 const wantsRun = (action: JsonObject) => {
   const kind = action["kind"];
-  return action["run"] === undefined && isString(kind) && !UNSCOPED_KINDS.has(kind);
+  return (
+    action["run"] === undefined &&
+    action["project"] === undefined &&
+    isString(kind) &&
+    !UNSCOPED_KINDS.has(kind)
+  );
 };
 
 const onSelection = Effect.fn("Tools.onSelection")(function* (env: PluginEnv, input: JsonObject) {

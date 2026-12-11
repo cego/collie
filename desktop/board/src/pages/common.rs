@@ -13,6 +13,8 @@ pub struct Said {
     pub text: String,
     pub ok: bool,
     pub shown: crate::toasts::Shown,
+    /// What its Undo takes back, when it offers one.
+    pub undo: Option<String>,
 }
 
 /// What came of each action a page took, the newest last.
@@ -31,11 +33,20 @@ impl Told {
                 text: text.into(),
                 ok,
                 shown: Default::default(),
+                undo: None,
             },
         ));
         // A long session keeps only the latest few.
         if self.said.len() > 4 {
             self.said.remove(0);
+        }
+    }
+
+    /// Says what an action did, with an Undo that hands `undo` back.
+    pub fn say_undoable(&mut self, text: impl Into<String>, undo: String) {
+        self.say(text, true);
+        if let Some((_, said)) = self.said.last_mut() {
+            said.undo = Some(undo);
         }
     }
 
@@ -70,6 +81,18 @@ pub fn toasts<S: 'static>(
     k: &Kit,
     layer: &mut Vec<El>,
 ) {
+    toasts_with(app, told, lens, k, layer, None);
+}
+
+/// [`toasts`], where a toast said with an Undo offers it, which closes it and calls `undo`.
+pub fn toasts_with<S: 'static>(
+    app: &crate::App,
+    told: &Told,
+    lens: fn(&mut S) -> &mut Told,
+    k: &Kit,
+    layer: &mut Vec<El>,
+    undo: Option<fn(&mut S, &str)>,
+) {
     if told.said.is_empty() {
         return;
     }
@@ -83,10 +106,17 @@ pub fn toasts<S: 'static>(
             } else {
                 k.c.danger.icon
             });
+            let mut toast = Toast::new(format!("said-{id}"), said.text.clone())
+                .lead(el().size(16.0, 20.0).center().child(dot))
+                .on_close(move |s: &mut S| lens(s).close(id));
+            if let (Some(undo), Some(token)) = (undo, said.undo.clone()) {
+                toast = toast.action(k, "Undo", true, move |s: &mut S, _| {
+                    lens(s).close(id);
+                    undo(s, &token);
+                });
+            }
             region.toast(
-                Toast::new(format!("said-{id}"), said.text.clone())
-                    .lead(el().size(16.0, 20.0).center().child(dot))
-                    .on_close(move |s: &mut S| lens(s).close(id))
+                toast
                     .build(k)
                     .on_hover_change(move |s: &mut S, inside, _| lens(s).hold(id, inside)),
             )
@@ -276,4 +306,40 @@ pub fn related_tasks(
         );
     }
     Some(panel(k, "related", "Related Tasks").child(list))
+}
+
+/// The prefilled form: one line saying what its confirm does, a quieter one saying where its
+/// values came from, and a labelled "Change…" that opens the fields behind it.
+pub fn prefilled(
+    k: &Kit,
+    key: &str,
+    summary: El,
+    from: &str,
+    open: bool,
+    toggle: impl Fn(&mut App) + 'static,
+    fields: impl FnOnce() -> El,
+) -> El {
+    col()
+        .key(key.to_string())
+        .w_full()
+        .gap(10.0)
+        .child(summary)
+        .child(muted(k, from.to_string()).key(format!("{key}-from")))
+        .child(
+            row().child(
+                rune_kit::Button::new("Change…")
+                    .icon(if open {
+                        &crate::icons::CHEVRON_DOWN
+                    } else {
+                        &crate::icons::CHEVRON_RIGHT
+                    })
+                    .variant(rune_kit::ButtonVariant::Ghost)
+                    .control_size(rune_kit::ControlSize::Small)
+                    .expanded(open)
+                    .on_press(toggle)
+                    .build(k)
+                    .key(format!("{key}-change")),
+            ),
+        )
+        .children(open.then(fields))
 }

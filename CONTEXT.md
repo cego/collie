@@ -236,6 +236,9 @@ Linear project. It may name one repository by its forge identity, as context for
 **Backlog**, **Suggested Projects** and description; it never bounds which Tasks it holds.
 It has a **Backlog** and carries a **Project description**. [ADR-draft-a-projects-board-and-chat-share-a-scope](docs/adr/draft-a-projects-board-and-chat-share-a-scope.md),
 [ADR-draft-a-project-names-its-repository](docs/adr/draft-a-project-names-its-repository.md)
+It keeps its own **Artefacts**, which every **Run** started in it is given by reference in its
+Task briefing. Any Actor attaches one; only a human removes one, and anyone restores it
+([ADR-draft-a-project-keeps-its-own-artefacts](docs/adr/draft-a-project-keeps-its-own-artefacts.md)).
 A Project may name **Shared branches** ([ADR-draft-tasks-merge-into-a-shared-branch](docs/adr/draft-tasks-merge-into-a-shared-branch.md)).
 
 **Backlog** — A **Project**'s open issues: its linked Linear project's, else its repository's
@@ -1026,11 +1029,15 @@ What each is for, what it needs, and how they chain: `docs/workflows.md`.
 
 **Checks** — The commands Collie runs itself to prove one Run. Each is an executable and its arguments, bound argument for argument and run in a tree the Run owns, and nobody approves them. They are the ones given with the start (`run start --verify`, or chat's `start` with `verify`), else the project's `.collie/verify.json` as the Run's base has it, the ref a checkout for it is cut from, whatever the checkout it was started in holds (ADR-draft-a-runs-checks-are-read-where-its-checkout-starts), else the checks remembered for the checkout's remote (`~/.collie/user/verify/<host>/<path>.json`, written by `run intent remember` or chat's `remember_verification`), else `~/.collie/user/verify.json`. The first found is taken whole and kept with the Run: in its Intent's `run_verification`, or in the host's record for a workflow module's Run. Where none of those has any, the Run's own agent names them from what the repository says proves its work, before it builds, and Collie records and runs them without asking. Anyone (a human, chat, or the Run's agent) adds or withdraws a check on a live Run with `run intent verification` (chat's `set_verification`). The gate reads them at every pass. Nobody is asked to approve one, and no start is refused for want of one. A Run whose agent still names none after its gate fixes is held unproved, as a failing check is (ADR-0055). An agent may `collie verify` anything but the Run's own Checks, which only the gate runs: given one, `collie verify` answers with its latest record on the tree, or refuses and names the gate, for a human as for an agent (ADR-draft-a-runs-checks-are-run-by-its-gate). A check may be **left to CI**: its entry names, as `ci`, the merge request pipeline job that proves it. Nobody runs it locally, the gate skips it, and once the merge request is open the Run waits for that job on the merge request's head commit; a failed job is a fix round like a failed check (ADR-draft-a-check-left-to-ci-is-proved-by-its-pipeline-job). Formerly the "approved set"; code still calls them `approved`.
 
-**Artefact** — Material a Run's host retains for inspection, addressed by its owning
-installation, Run, and id. Content revisions are immutable; seen names an exact revision.
+**Artefact** — Material a host retains for inspection, owned by a Run or a **Project** and
+addressed by installation, owner, and id. A Run-owned Artefact reads as before: installation,
+Run, and id. Content revisions are immutable; seen names an exact revision.
 An Attachment remains what the Run was given, an Output remains an agent's structured
 answer, and Evidence remains proof. Listing material changes none of those meanings
-([ADR-draft-a-run-retains-its-material-by-revision](docs/adr/draft-a-run-retains-its-material-by-revision.md)).
+([ADR-draft-a-run-retains-its-material-by-revision](docs/adr/draft-a-run-retains-its-material-by-revision.md),
+[ADR-draft-a-project-keeps-its-own-artefacts](docs/adr/draft-a-project-keeps-its-own-artefacts.md)).
+A Project-owned Artefact is a snapshot taken when it is registered; it is given to the
+Project's Runs, never copied into them, and is not one of their Attachments.
 An external Artefact — a link, Claude artefact, or Site — is identified by its provider
 resource within its namespace, or by its URL; what a caller says of it is
 **caller-reported**, and only a verified provider reader makes it **provider-verified**.

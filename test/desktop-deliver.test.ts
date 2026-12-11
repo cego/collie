@@ -191,6 +191,26 @@ test("an About save reaches its host as the edited description on the revision i
     }),
   ));
 
+test("About's Remove and its Undo reach the host as the Project artefact's removal and restore", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const removed = yield* sent(
+        { _tag: "ProjectArtefactRemove", project: "pay", id: "a1" },
+        { kind: "project_artefact_remove", state: "applied", note: "removed" },
+      );
+      expect(removed.decoded).toEqual([
+        { kind: "project_artefact_remove", project: "pay", id: "a1" },
+      ]);
+      const restored = yield* sent(
+        { _tag: "ProjectArtefactRestore", project: "pay", id: "a1" },
+        { kind: "project_artefact_restore", state: "applied", note: "restored" },
+      );
+      expect(restored.decoded).toEqual([
+        { kind: "project_artefact_restore", project: "pay", id: "a1" },
+      ]);
+    }),
+  ));
+
 const asking = (capabilities: Door["capabilities"]) => {
   // WARNING: a capabilities read calls only `capabilities`.
   const desktop = { capabilities } as Door;

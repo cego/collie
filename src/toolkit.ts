@@ -143,11 +143,19 @@ export const ProposeInput = Schema.Struct({
   ),
 });
 
+const ProjectOwnerField = Schema.optionalKey(
+  Schema.String.annotate({
+    description:
+      "In place of run: the Project the artefact belongs to, as <project id> or <machine>:<project id>",
+  }),
+);
+
 const SettleSchema = Schema.Union([
   Schema.Struct({
     ...RegisterArtefact.fields,
     kind: Schema.Literal("artefact_register"),
-    run: Schema.String,
+    run: Schema.optionalKey(Schema.String),
+    project: ProjectOwnerField,
     artefactKind: RegisterArtefact.fields.kind,
   }),
   Schema.Struct({
@@ -171,11 +179,17 @@ const SettleSchema = Schema.Union([
   Schema.Struct({ kind: Schema.Literal("seen"), run: Schema.String }),
   Schema.Struct({
     kind: Schema.Literal("artefact_seen"),
-    run: Schema.String,
+    run: Schema.optionalKey(Schema.String),
+    project: ProjectOwnerField,
     id: Schema.String,
     revision: Schema.Int,
   }),
-  Schema.Struct({ kind: Schema.Literal("artefact_unseen"), run: Schema.String, id: Schema.String }),
+  Schema.Struct({
+    kind: Schema.Literal("artefact_unseen"),
+    run: Schema.optionalKey(Schema.String),
+    project: ProjectOwnerField,
+    id: Schema.String,
+  }),
 ]);
 export type Settle = Schema.Schema.Type<typeof SettleSchema>;
 export const SETTLE_KINDS = [
@@ -280,6 +294,7 @@ const collieTool = <const Name extends string, P extends Schema.Constraint>(
 
 export const searchesArtefacts = (input: {
   readonly run?: string;
+  readonly project?: string;
   readonly query?: string;
   readonly kind?: string;
   readonly role?: string;
@@ -287,7 +302,7 @@ export const searchesArtefacts = (input: {
   readonly cursor?: string;
   readonly limit?: number;
 }) =>
-  input.run === undefined ||
+  (input.run === undefined && input.project === undefined) ||
   Arr.some(
     [input.query, input.kind, input.role, input.unseen, input.cursor, input.limit],
     (given) => given !== undefined,
@@ -301,6 +316,7 @@ export const CollieTools = Toolkit.make(
       "List a Run's attachments, plan, evidence and handoffs without marking them seen. Without run, or with query, kind, role, unseen, cursor or limit, search retained material across Runs and Machines instead: by words in a title, description, URL or source path (not file contents); run then filters to one Run, as <installation>:<run> or <machine>:<run> where the bare id is on two Machines; a page names each Machine not searched, and next is the cursor for more. Give id to inspect metadata; give id and revision to read that revision: a text one by line (start, count, or search for matching lines with one line either side), anything else, or with offset, an immutable part as base64. Give run and ref to read one of the Run's references (log, review, diff:<path>, evidence:<name>, plan:<file>, verification:<id>) the same way. A read by line states total, from and to, complete, and next: the start that reads on. refresh reconciles source files. Use collie_do artefact_seen with the inspected revision or artefact_unseen to change the receipt. To hand over a file you made, collie_do artefact_register with run and an absolute path: the host keeps a copy and follows later changes; a retry with the same path returns the same artefact.",
     parameters: Schema.Struct({
       run: Schema.optionalKey(Schema.String),
+      project: ProjectOwnerField,
       id: Schema.optionalKey(Schema.String),
       revision: Schema.optionalKey(Schema.Int),
       offset: Schema.optionalKey(Schema.Int),
