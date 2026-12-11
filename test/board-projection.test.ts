@@ -4,6 +4,7 @@ import { expect, test } from "bun:test";
 import { Effect, FileSystem, Option, Stream } from "effect";
 import type { BoardMessage, TaskView } from "../src/board-model";
 import { frontDoor, socketOf } from "../src/host";
+import { CardRows } from "../src/card-rows";
 import { writeTask } from "../src/task";
 import { stopHost, until } from "./support/host";
 import { recordsAt } from "./support/records";
@@ -97,6 +98,69 @@ test("a host started where another left its board tells that board first, unconf
         );
         // WARNING: a seconds-old card's age is due again by then, so it may be derived rather than confirmed.
         expect(log).toMatch(/[01] of 1 cards the last host left were confirmed unchanged/);
+      }),
+    ["plain.workflow.ts"],
+  ));
+
+test("a card the last host left without a phase is derived again, and one with no Task left is deleted", () =>
+  proves(
+    "collie-projection-phase-",
+    (world) =>
+      Effect.gen(function* () {
+        yield* writeTask({
+          id: "task-1",
+          workspace: null,
+          label: "project | Keep the board",
+          cwd: world.project,
+          created_at: "2026-10-01T09:00:00Z",
+        }).pipe(Effect.provide(recordsAt(world.state)), Effect.orDie);
+        const started = yield* collie(world, [
+          "run",
+          "start",
+          "plain",
+          "--task",
+          "task-1",
+          "--input",
+          "note=hi",
+        ]);
+        expect(started.envelope.ok).toBe(true);
+        const first = yield* following(world.state);
+        yield* until(
+          () => Effect.sync(() => cardIn(first, "task-1")),
+          (card) => card !== undefined && card.state === "done",
+        );
+        yield* stopHost(world.state);
+        // WARNING: an older host wrote its cards with no phase, and never due, so only the shape can refuse them.
+        yield* CardRows.use((rows) =>
+          Effect.flatMap(rows.all, (all) =>
+            rows.write(
+              Arr.flatMap(all, (row) => {
+                const { phase: _, needs: __, ...older } = row.view;
+                const kept = { ...row, view: older, due: Infinity };
+                return [kept, { ...kept, task: "task-gone", view: { ...older, id: "task-gone" } }];
+              }),
+              [],
+            ),
+          ),
+        ).pipe(Effect.provide(recordsAt(world.state)));
+
+        expect((yield* collie(world, ["board"])).envelope.ok).toBe(true);
+        const second = yield* following(world.state);
+        const confirmed = yield* until(
+          () => Effect.sync(() => cardIn(second, "task-1")),
+          (card) => card !== undefined && card.confirmed === undefined,
+        );
+
+        expect(confirmed?.phase).toBe("done");
+        const stored = yield* until(
+          () =>
+            CardRows.use((rows) => rows.all).pipe(
+              Effect.map(Arr.map((row) => row.task)),
+              Effect.provide(recordsAt(world.state)),
+            ),
+          (tasks) => !tasks.includes("task-gone"),
+        );
+        expect(stored).toEqual(["task-1"]);
       }),
     ["plain.workflow.ts"],
   ));

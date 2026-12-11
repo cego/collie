@@ -2,7 +2,7 @@ import * as Arr from "effect/Array";
 import { expect, test } from "bun:test";
 import { Result, Schema } from "effect";
 import type { FlockItem } from "../flock";
-import { EMPTY_FLOCK, FlockItem as FlockItemSchema, applyItem } from "../flock";
+import { EMPTY_FLOCK, FlockItem as FlockItemSchema, applyItem, chatBoards } from "../flock";
 const asItem = (value: Schema.Json) =>
   Result.getOrThrow(Schema.decodeUnknownResult(FlockItemSchema)(value));
 const machine: Schema.Json = { installation: "i-pc", profile: "local", name: "mk-pc" };
@@ -61,4 +61,28 @@ test("a Machine's board carries its Projects, and a Projects message replaces th
 });
 test("a board from before Projects keeps its Tasks and says it has none", () => {
   expect(names(snapshot([]))).toEqual([]);
+});
+
+test("the suggestions a Projects message carries reach chat's board, and a message without them clears them", () => {
+  const suggestion = {
+    key: "repo:github.com/cego/alpha",
+    name: "Alpha",
+    repository: "github.com/cego/alpha",
+    forge: "github",
+    tasks: ["task-1"],
+  };
+  const offered = applyItem(
+    applyItem(EMPTY_FLOCK, snapshot([])),
+    asItem({
+      machine,
+      message: { _tag: "Projects", projects: [], suggestions: [suggestion], seq: 2 },
+    }),
+  );
+  expect(chatBoards(offered, new Map())[0]?.board).toMatchObject({
+    _tag: "Live",
+    suggestions: [suggestion],
+  });
+  expect(chatBoards(applyItem(offered, changed([])), new Map())[0]?.board).not.toHaveProperty(
+    "suggestions",
+  );
 });

@@ -32,17 +32,54 @@ fn go_to_panes(handle: &AppHandle<App>, client: &Client) {
         loop {
             std::thread::sleep(Duration::from_millis(40));
             ticks.update_if(|board, _| {
-                if let Some(tab) = &mut board.terminal {
-                    tab.tick();
+                for held in [&mut board.terminal, &mut board.beside, &mut board.step]
+                    .into_iter()
+                    .chain(board.popped.iter_mut())
+                    .flatten()
+                {
+                    held.tick();
                 }
                 board.keep_chat_width();
+                let counted = board.keep_chat_background();
                 board.ask_usage_when_due(epoch_ms());
                 let expired = board.expire_toasts(epoch_ms());
                 let released = board.release_held() | board.rest_closed_chat(epoch_ms());
                 let aged = board.board.ages_moved(epoch_ms());
-                collie_desktop_chat::chat::tick(board, epoch_ms()) || expired || released || aged
+                collie_desktop_chat::chat::tick(board, epoch_ms())
+                    || expired
+                    || released
+                    || aged
+                    || counted
             });
         }
+    });
+}
+
+fn pop_outs(handle: &AppHandle<App>) {
+    let windows = handle.clone();
+    let open: std::cell::RefCell<Vec<Option<rune::WindowHandle>>> = Default::default();
+    handle.update(move |board, _| {
+        board.pop_window = Some(Box::new(move |n, asked, title| {
+            let mut open = open.borrow_mut();
+            match asked {
+                panes::Window::Open => {
+                    if open.len() <= n {
+                        open.resize_with(n + 1, || None);
+                    }
+                    open[n] = Some(windows.open_shared_window(panes::window(n, title)))
+                }
+                panes::Window::Focus => {
+                    if let Some(Some(window)) = open.get(n) {
+                        window.focus();
+                    }
+                }
+                panes::Window::Close => {
+                    if let Some(window) = open.get_mut(n).and_then(Option::take) {
+                        window.close();
+                    }
+                }
+            }
+        }))
     });
 }
 
@@ -166,11 +203,15 @@ fn chat_window(app: &mut rune::App<App>, handle: &AppHandle<App>, client: &Clien
     let shows = alone.clone();
     let front = alone.clone();
     let follows = alone.clone();
+    let counts = alone.clone();
     handle.update(move |board, _| {
         board.chat.follow = Some(Box::new(move |scope, name| {
             follows.update(move |a, _| collie_desktop_chat::chat::scope_to(a, scope, name))
         }));
         board.nav.chat_window = Some(Box::new(move || front.open()));
+        board.chat.tell_background = Some(Box::new(move |counted| {
+            counts.update(move |a, _| a.chat.background = counted)
+        }));
         board.chat.pop = Some(Box::new(move |out| {
             if out {
                 shows.update(|a, _| chat_window::opened(a));
@@ -220,7 +261,12 @@ fn notifications(handle: &AppHandle<App>, client: &Client) {
     let notifier = collie_desktop_board::notify::freedesktop::Freedesktop::start();
     #[cfg(not(target_os = "linux"))]
     let notifier = collie_desktop_board::notify::mac::Mac::start();
-    std::thread::spawn(move || deliver(notices, &notifier, raise));
+    let bell = handle.clone();
+    std::thread::spawn(move || {
+        deliver(notices, &notifier, raise, move |notice| {
+            bell.update(move |app, _| app.notified(notice))
+        })
+    });
 }
 
 /// Hands each frame's marks to the main process's `recordMark`, which logs them while Record
@@ -242,6 +288,7 @@ fn marks(client: &Client) -> impl FnMut(&rune::Runtime<App>) + 'static {
     });
     move |drawn| {
         collie_desktop_board::record::artefacts::frame_drawn(drawn);
+        collie_desktop_board::pages::artefacts::frame_drawn(drawn);
         for mark in frame_drawn(drawn, epoch_ms()) {
             let _ = marked.send(mark);
         }
@@ -378,6 +425,7 @@ fn main() {
         families: rune_theme_opencode::FAMILIES,
         min_size: Some((720.0, 480.0)),
         on_key: Some(collie_desktop_board::shell::on_key),
+        poll: Some(collie_desktop_board::poll),
         setup: Some(start),
         ..AppSpec::new("Collie", (1280.0, 860.0), App::default, view)
     })
@@ -420,6 +468,7 @@ fn main() {
         }
     }));
     go_to_panes(&handle, &client);
+    pop_outs(&handle);
     chat(&handle);
     chat_window(&mut app, &handle, &client);
     files_in(&handle);

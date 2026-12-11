@@ -10,6 +10,7 @@ pub mod quiet;
 pub mod record;
 pub mod shell;
 pub mod standing;
+pub mod status;
 pub mod timing;
 pub mod toasts;
 pub mod updates;
@@ -21,7 +22,6 @@ use collie_desktop_chat::host::{Done, Each, Ended, Stop};
 use collie_desktop_chat::{Chat, Host};
 use collie_desktop_protocol::generated::{About, AguiEvent};
 pub use collie_desktop_protocol::log;
-use collie_desktop_terminal::view::Tab;
 use rune::{El, col};
 use rune_kit::Kit;
 use serde_json::Value;
@@ -34,7 +34,14 @@ pub struct App {
     pub machines: Vec<Shown>,
     /// Why the board stopped hearing from the core, once it has.
     pub ended: Option<String>,
-    pub terminal: Option<Tab>,
+    /// The Terminal tab's shown pane.
+    pub terminal: Option<shell::panes::Held>,
+    pub beside: Option<shell::panes::Held>,
+    /// A working Flow Step's pane, drawn in its Terminal part.
+    pub step: Option<shell::panes::Held>,
+    pub popped: Vec<Option<shell::panes::Held>>,
+    pub pop_outs: Vec<Option<shell::panes::Out>>,
+    pub pop_window: Option<shell::panes::PopWindow>,
     /// Counts the terminals opened, so a closed one's late frames are dropped.
     pub opened: u64,
     /// Counts Open report presses, so only the latest one's read opens its report.
@@ -54,6 +61,9 @@ pub struct App {
     pub kept_diff: Option<DiffTab>,
     pub flow: Option<flow::FlowMap>,
     stop_record: Option<Box<dyn FnOnce()>>,
+    /// The record streams read for each drawn pane's own Run, by Run, each with its own serial.
+    launch_reads: std::collections::HashMap<String, (u64, calls::Stop)>,
+    launch_read_serial: u64,
     /// The open Run's record, and each Run's review comment drafts and viewed files.
     pub record: record::Records,
     pub timing: std::cell::RefCell<timing::Timing>,
@@ -63,6 +73,11 @@ pub struct App {
     pub quiet: quiet::Quiet,
     /// Desktop's own update, heard for the whole app.
     pub updates: updates::Updates,
+}
+
+/// Rune's per-frame poll, on the window's clock in seconds.
+pub fn poll(app: &mut App, clock: f64, tx: &mut rune::Tx) -> bool {
+    app.send_held(clock, tx)
 }
 
 impl App {
@@ -205,7 +220,7 @@ impl Host for App {
 
 /// The Board page's pane: the open Run, else the board.
 pub fn board_pane(board: &App, k: &Kit, layer: &mut Vec<El>) -> El {
-    match record::view(board, k) {
+    match record::view(board, k, layer) {
         Some(record) => {
             // WARNING: a Task's Overview opens the board's dialogs too, such as a queued Task's start.
             board::dialog(board, k, layer);

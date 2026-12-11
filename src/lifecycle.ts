@@ -452,6 +452,20 @@ export const hostProjects: (
 ) => Effect.Effect<ReadonlyArray<ProjectRecord>, HostUnread, Client> = (env) =>
   hostRead(env, (client) => client.projects());
 
+export const hostProjectRepositories = (env: PluginEnv) =>
+  hostRead(env, (client) => client.projectRepositories());
+
+export const hostProjectSuggestions = (env: PluginEnv) =>
+  hostRead(env, (client) => client.projectSuggestions());
+
+export const hostProjectBacklog = (env: PluginEnv, project: string, after?: string) =>
+  hostRead(env, (client) =>
+    client.projectBacklog(after === undefined ? { project } : { project, after }),
+  );
+
+export const hostProjectAbout = (env: PluginEnv, project: string) =>
+  hostRead(env, (client) => client.projectAbout({ project }));
+
 export const hostRegistered: (
   env: PluginEnv,
 ) => Effect.Effect<ReadonlyArray<AgentEntry>, HostUnread, Client> = (env) =>
@@ -936,6 +950,33 @@ export const asksArtefactRun = <A>(
     ),
   );
 
+export const asksArtefactOwner = <A>(
+  env: PluginEnv,
+  named: { readonly run?: string; readonly project?: string },
+  question: (
+    client: HostClient,
+    owner: { readonly runId?: string; readonly project?: string },
+  ) => Effect.Effect<A, HostFailure>,
+  door?: Door,
+) => {
+  if (named.project === undefined) {
+    return asksArtefactRun(
+      env,
+      named.run ?? "",
+      (client, runId) => question(client, { runId }),
+      door,
+    );
+  }
+  const [first, ...rest] = Str.split(named.project, ":");
+  const machine = rest.length === 0 ? undefined : first;
+  const project = rest.length === 0 ? first : Arr.join(rest, ":");
+  return asks(
+    { ...env, machine: machine === machineName() ? undefined : machine },
+    (client) => question(client, { project }),
+    door,
+  );
+};
+
 // WARNING: The first state is the current one, not a replay of what changed.
 export const watchRun: <R>(
   env: PluginEnv,
@@ -1368,6 +1409,7 @@ export const steerRun: (
     readonly agent?: string;
     readonly mode?: "boundary" | "now" | "interrupt";
     readonly attachments?: ReadonlyArray<string> | undefined;
+    readonly plan?: boolean | undefined;
     readonly door: Door;
   },
 ) => Effect.Effect<OpResult, never, Client> = (env, options) =>
@@ -1386,6 +1428,7 @@ export const steerRun: (
           agent: options.agent,
           mode: options.mode,
           attachments: options.attachments,
+          plan: options.plan,
         });
         // WARNING: Only a gone agent is carried on elsewhere: a refused send to a live one may still be working the text.
         const route =
@@ -2110,7 +2153,7 @@ const seconds = (ms: number) => `${(ms / 1000).toFixed(1)} s`;
 const percentOf = (part: number, whole: number) =>
   `${whole === 0 ? 0 : Math.round((part / whole) * 100)}%`;
 
-const profileSaid = ({ path, windowMs, cpu, functions, statements }: HostProfile) =>
+const profileSaid = ({ path, windowMs, cpu, functions, statements, turns }: HostProfile) =>
   Arr.join("\n")([
     `Profiled the host for ${seconds(windowMs)}: the process used ${seconds(cpu.processMs)} of CPU (${percentOf(cpu.processMs, windowMs)} of a core), its main thread ${seconds(cpu.mainThreadMs)} (${percentOf(cpu.mainThreadMs, windowMs)}).`,
     `Kept at ${path}.`,
@@ -2126,6 +2169,16 @@ const profileSaid = ({ path, windowMs, cpu, functions, statements }: HostProfile
       statements,
       (one) =>
         `  ${Str.padStart(9, " ")(one.ms.toFixed(1))} ms  ${Str.padStart(7, " ")(String(one.calls))}  ${Str.padStart(9, " ")(String(one.rows))}  ${one.span}  ${Str.replaceAll(/\s+/g, " ")(one.sql)}`,
+    ),
+    ...(turns.length === 0
+      ? []
+      : [
+          "Main-thread time in scheduler turns, per span of the fiber that ran (ms, share of the main thread, span):",
+        ]),
+    ...Arr.map(
+      turns,
+      (one) =>
+        `  ${Str.padStart(9, " ")(one.ms.toFixed(1))} ms  ${Str.padStart(5, " ")((one.share * 100).toFixed(1))}%  ${one.span}`,
     ),
   ]);
 

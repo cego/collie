@@ -13,8 +13,10 @@ board and resumes its Project chat. Desktop already groups the Runs for a piece 
 on one Task card. Selecting a Project narrows the set of Tasks on the board.
 [Board decision](0013-the-board-is-cards-of-tasks.md)
 
-The selected Project focuses its chat; it does not bound it. A Project chat has the
-Flock chat's tools, files, shell and servers. Each turn starts with the Project's Tasks,
+The selected Project focuses its chat; it does not bound it. A Project chat has
+Collie tools, this computer's file and shell tools, each Machine's `collie_read`,
+`collie_glob`, `collie_grep`, `collie_write` and `collie_edit`, and the human's own MCP
+servers. Each turn starts with the Project's Tasks,
 and a request that names no scope is about them. Asked, it reads and acts anywhere in
 the Flock. A Project is its Tasks, across repositories and Machines, with no folder of
 its own. Every message keeps the scope it was sent in, so a reply that arrives after the

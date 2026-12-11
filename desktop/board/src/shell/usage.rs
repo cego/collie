@@ -8,7 +8,6 @@ use crate::pages::usage::{Level, usage_accounts};
 use collie_desktop_protocol::generated::{Subscription, UsageSuccessItem, Window};
 
 const USAGE_EVERY_MS: f64 = 60_000.0;
-const WARN_PERCENT: f64 = 90.0;
 
 /// One account's busiest window, in a few characters.
 #[derive(Debug, Clone, PartialEq)]
@@ -105,13 +104,7 @@ pub fn usage_entries(
             Some(UsageEntry {
                 key: key.clone(),
                 text: format!("{}{label} {amount}", name_of(&reading.subscription)),
-                level: if full {
-                    Level::Out
-                } else if percent >= WARN_PERCENT {
-                    Level::Warn
-                } else {
-                    Level::Ok
-                },
+                level: Level::of(percent, None, full),
                 title,
             })
         })
@@ -126,7 +119,7 @@ pub fn usage_due(asked_at: Option<f64>, asked_of: &[String], live: &[String], no
 }
 
 /// This computer's zone, read once.
-fn zone() -> &'static Zone {
+pub(crate) fn zone() -> &'static Zone {
     static ZONE: std::sync::OnceLock<Zone> = std::sync::OnceLock::new();
     ZONE.get_or_init(Zone::local)
 }

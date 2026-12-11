@@ -39,17 +39,20 @@ fn stage(install: &Path, tar: &[u8], signature: Option<&[u8]>) {
     }
 }
 
-/// What the installed launcher says when it is run.
-fn launched(install: &Path) -> String {
-    let launcher = install.join(BUNDLE).join("bin/launcher");
-    // Another test's fork can hold the launcher open for writing until it execs.
-    let out = (0..50)
-        .find_map(|_| match Command::new(&launcher).output() {
+fn run(program: &Path) -> std::process::Output {
+    // Another test's fork can hold a fresh executable open for writing until it execs.
+    (0..50)
+        .find_map(|_| match Command::new(program).output() {
             Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy => None,
             out => Some(out),
         })
-        .expect("the launcher stayed busy")
-        .expect("the installed bundle runs");
+        .expect("the executable stayed busy")
+        .expect("the installed bundle runs")
+}
+
+/// What the installed launcher says when it is run.
+fn launched(install: &Path) -> String {
+    let out = run(&install.join(BUNDLE).join("bin/launcher"));
     String::from_utf8(out.stdout).unwrap().trim().to_string()
 }
 
@@ -325,15 +328,12 @@ fn a_launcher_moved_by_another_update_restarts_beside_the_installed_core() {
     assert_eq!(bundle, BUNDLE);
     let launcher = root.join(bundle).join("bin/launcher");
     assert_eq!(
-        String::from_utf8(Command::new(&launcher).output().unwrap().stdout)
-            .unwrap()
-            .trim(),
+        String::from_utf8(run(&launcher).stdout).unwrap().trim(),
         "0.131.0"
     );
     assert!(
-        Command::new(launcher.parent().unwrap().join("collie-core"))
-            .status()
-            .unwrap()
+        run(&launcher.parent().unwrap().join("collie-core"))
+            .status
             .success()
     );
 }
