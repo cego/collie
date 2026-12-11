@@ -528,7 +528,8 @@ fn unsorted_empty(app: &mut App) {
     for (id, name) in [("content", "Content"), ("payments", "Payments")] {
         app.machines[0].projects.push(
             serde_json::from_value(json!({"installation": installation, "id": id, "name": name,
-                "starred": false, "archived": false, "tasks": 0.0, "needs": 0.0}))
+                "starred": false, "archived": false, "tasks": 3.0, "needs": 0.0,
+                "repository": format!("github.com/cego/{id}")}))
             .unwrap(),
         );
     }

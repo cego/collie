@@ -1107,7 +1107,8 @@ fn a_card_dragged_onto_a_project_or_unsorted_is_filed_there_and_nowhere_else() {
         "project-inst-mk-pc-project-payments",
     );
     drag_onto(&mut runtime, "card-t-2", "nav-unsorted");
-    drag_onto(&mut runtime, "card-t-1", "nav-machines");
+    // A Task in a Project, so a row that wrongly took it as Unsorted would send a filing.
+    drag_onto(&mut runtime, "card-t-2", "nav-machines");
     let filings: Vec<Value> = harness
         .fake
         .asked_of("act")

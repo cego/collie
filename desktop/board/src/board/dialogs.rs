@@ -21,6 +21,42 @@ fn returns_to(app: &App, card: &str, body: El) -> El {
     }
 }
 
+/// A choice that names where it leads and says what is there.
+fn choice(
+    k: &Kit,
+    key: String,
+    name: String,
+    said: String,
+    chosen: impl Fn(&mut App) + 'static,
+) -> El {
+    k.interactive(
+        col()
+            .key(key)
+            .role("button")
+            .label(name.clone())
+            .description(said.clone())
+            .focusable(true)
+            .w_full()
+            .px(12.0)
+            .py(8.0)
+            .gap(2.0)
+            .radius(k.radius.md)
+            .on_press(chosen)
+            .child(
+                text(name)
+                    .font(k.ty.ui_medium)
+                    .color(k.c.text_strong)
+                    .a11y_hidden(),
+            )
+            .child(
+                text(said)
+                    .font(k.ty.small)
+                    .color(k.c.text_muted)
+                    .a11y_hidden(),
+            ),
+    )
+}
+
 fn offer_entries(app: &mut App) -> &mut Vec<offer_form::OfferEntry> {
     match &mut app.board.dialog {
         Some(Dialog::Offers { fields, .. }) => fields,
@@ -88,6 +124,7 @@ pub fn dialog(app: &App, k: &Kit, layer: &mut Vec<El>) {
         }
         Dialog::FileTasks { only } => {
             let targets = app.filing_targets();
+            let projects = super::model::project_rows(&app.machines).0;
             let moving = match only {
                 Some(_) => 1,
                 None => app.picking(),
@@ -108,7 +145,7 @@ pub fn dialog(app: &App, k: &Kit, layer: &mut Vec<El>) {
                         .wrap()
                         .w_full()
                 }));
-            for target in targets.iter().cloned() {
+            for (target, project) in targets.iter().cloned().zip(projects) {
                 let key = format!("file-into-{}-{}", target.installation, target.id);
                 // WARNING: a Machine is named only where Projects on several share the name.
                 let shared = targets.iter().filter(|one| one.name == target.name).count() > 1;
@@ -120,25 +157,23 @@ pub fn dialog(app: &App, k: &Kit, layer: &mut Vec<El>) {
                     Some(shown) if shared => format!("{} · {}", target.name, shown.machine.name),
                     _ => target.name.clone(),
                 };
-                body = body.child(
-                    Button::new(name)
-                        .variant(ButtonVariant::Ghost)
-                        .expanded(true)
-                        .on_press(move |app: &mut App| app.file_into(Some(target.clone())))
-                        .build(k)
-                        .key(key),
-                );
+                let tasks = project.project.tasks as usize;
+                let mut said = format!("{tasks} Task{}", if tasks == 1 { "" } else { "s" });
+                if let Some(repository) = &project.project.repository {
+                    said = format!("{said} · {repository}");
+                }
+                body = body.child(choice(k, key, name, said, move |app: &mut App| {
+                    app.file_into(Some(target.clone()))
+                }));
             }
             body = body
-                .child(
-                    Button::new("Unsorted")
-                        .variant(ButtonVariant::Ghost)
-                        .expanded(true)
-                        .help("In no Project")
-                        .on_press(|app: &mut App| app.file_into(None))
-                        .build(k)
-                        .key("file-none"),
-                )
+                .child(choice(
+                    k,
+                    "file-none".into(),
+                    "Unsorted".into(),
+                    "No Project".into(),
+                    |app: &mut App| app.file_into(None),
+                ))
                 .child(
                     row()
                         .w_full()

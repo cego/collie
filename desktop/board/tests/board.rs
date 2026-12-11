@@ -3881,13 +3881,40 @@ fn move_to_project_on_a_cards_menu_files_that_task_and_a_lost_race_names_where_i
                 unsorted(task("t-2", "Payouts", "active", json!({}))),
             ],
             vec![
-                project("project-payments", "Payments", false, false),
-                project("project-refunds", "Refund handling", false, false),
+                {
+                    let mut payments = project("project-payments", "Payments", false, false);
+                    payments["tasks"] = json!(2.0);
+                    payments["repository"] = json!("github.com/cego/payments");
+                    payments
+                },
+                {
+                    let mut refunds = project("project-refunds", "Refund handling", false, false);
+                    refunds["tasks"] = json!(1.0);
+                    refunds
+                },
             ],
         )],
     );
     press(&mut runtime, "card-t-1-menu");
     choose(&mut runtime, "Move to Project…");
+    let lines: Vec<String> = [
+        "file-into-inst-pc-project-payments",
+        "file-into-inst-pc-project-refunds",
+        "file-none",
+    ]
+    .iter()
+    .map(|key| {
+        node(&runtime, key).unwrap()["description"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string()
+    })
+    .collect();
+    assert_eq!(
+        lines,
+        ["2 Tasks · github.com/cego/payments", "1 Task", "No Project"],
+        "each choice says how big the Project is and where its work lives"
+    );
     let offered: Vec<String> = [
         "file-into-inst-pc-project-payments",
         "file-into-inst-pc-project-refunds",
