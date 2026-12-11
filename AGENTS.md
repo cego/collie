@@ -43,10 +43,16 @@ here are in [`src/README.md`](src/README.md).
 - **Board** → [`docs/using.md`](docs/using.md#the-control-plane),
   [ADR-0009](docs/adr/0009-the-collie-tab-is-the-herds.md), [ADR-0013](docs/adr/0013-the-board-is-cards-of-tasks.md)
   (supersedes [ADR-0005](docs/adr/0005-collie-tab-is-an-application.md) on what it draws),
+  its Phase columns: [ADR-draft-the-board-is-the-loop](docs/adr/draft-the-board-is-the-loop.md),
   what the host works on and when: [ADR-draft-the-host-works-only-when-asked-or-told](docs/adr/draft-the-host-works-only-when-asked-or-told.md),
   its History-size bench: `bench/history-size/`, `src/costs.ts`, `test/history-size-bench.test.ts`,
-  `src/board-model.ts`, `src/board.ts`, the Home's board and chat
+  `src/board-model.ts`, `src/board.ts`, what a Run did to each merge request and its Disposition on a Task:
+  [ADR-draft-a-run-records-what-it-did-to-each-merge-request](docs/adr/draft-a-run-records-what-it-did-to-each-merge-request.md),
+  `src/task-changes.ts`, `src/task-context-model.ts`, the Home's board and chat
   terminals: `keepTerminals` in `src/side-jobs.ts`, `test/board-chat-terminals.test.ts`.
+- **Archive, Done-days, Endings** → [ADR-draft-a-done-task-is-archived-by-hand-or-by-its-age](docs/adr/draft-a-done-task-is-archived-by-hand-or-by-its-age.md),
+  `src/board.ts`, `src/task-record.ts`, `test/archive.test.ts`, `test/finished-tasks-host.test.ts`,
+  `desktop/board/src/pages/archived.rs`, `desktop/board/tests/finished.rs`.
 - **Agent to agent, agent reports** → [ADR-0058](docs/adr/0058-an-agent-speaks-to-another-as-itself.md),
   `src/harness.ts`, `src/tools.ts`, `asksRun` in `src/lifecycle.ts`, `src/dispatcher.ts`, `src/handoff.ts`,
   `src/reports.ts`, `requestedBy` in `src/engine.ts`, `src/agent-start.ts`, `workflows/investigate.workflow.ts`,
@@ -70,6 +76,10 @@ here are in [`src/README.md`](src/README.md).
   a file pasted or dropped on a pane: [ADR-0065](docs/adr/0065-a-file-given-to-a-pane-is-placed-on-its-machine.md),
   `placeStaged` in `desktop/src/bun/carried.ts`, `desktop/board/src/shell/files.rs`,
   `test/desktop-place-files.test.ts`, `desktop/board/tests/pane_files.rs`.
+- **Project description** → [`docs/cli.md`](docs/cli.md#projects), `src/project-model.ts`,
+  `describe` in `src/run-actions.ts`, `proposeDescription` in `src/operations.ts`,
+  `projectAbout` in `src/proposals.ts`, `renderBriefing` in `src/task-context.ts`,
+  `projectFocus` in `desktop/src/bun/flock-tools.ts`, `test/project-description.test.ts`.
 - **Usage, fallbacks** → [ADR-0049](docs/adr/0049-work-goes-to-an-agent-with-usage-left.md),
   [`docs/using.md`](docs/using.md#usage), `src/usage-model.ts`, `src/usage.ts`, `src/commands/usage.ts`,
   `resolveWithRoom` in `src/harness.ts`, `choose` in `src/agents.ts`, `test/usage-model.test.ts`,
@@ -186,6 +196,7 @@ here are in [`src/README.md`](src/README.md).
   [`docs/workflows.md`](docs/workflows.md#stage), `workflows/stage.workflow.ts`,
   `workflows/stage.gitlab.md`, `workflows/stage.github.md`, and the claims and staging both
   share, `workflows/staging.ts`; `test/stage-content.test.ts`.
+- **Shared branches, a Run's target branch** → [ADR-draft-tasks-merge-into-a-shared-branch](docs/adr/draft-tasks-merge-into-a-shared-branch.md).
 - **Rallies, checks as proof** → [ADR-0023](docs/adr/0023-a-rally-is-a-loop-and-a-claim-is-not-proof.md),
   [ADR-0055](docs/adr/0055-a-run-never-asks-to-run-its-checks.md),
   [`docs/sdk.md`](docs/sdk.md#reviewing-and-fixing-until-it-converges), `settleRound`, `test/rally.test.ts`.

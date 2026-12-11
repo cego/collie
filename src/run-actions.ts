@@ -4,7 +4,8 @@ import * as Arr from "effect/Array";
 import * as Str from "effect/String";
 import { pipe as pipe_ } from "effect/Function";
 import { withNotice } from "./redact";
-import { Effect, Option, Result, Schema } from "effect";
+import { Clock, Effect, Option, Result, Schema } from "effect";
+import { CardRows } from "./card-rows";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import {
   createLinearComment,
@@ -135,8 +136,11 @@ import {
 } from "./proposals";
 import type { Actor, ProposalRecord } from "./proposals";
 import type { Action } from "./actions";
-import { ProposalRefused } from "./board-model";
-import type { ProposalCarried, StepResult } from "./board-model";
+import { ProposalRefused, stillOwes } from "./board-model";
+import { DESCRIPTION_LIMIT } from "./project-model";
+import type { ProjectDescription } from "./project-model";
+import { Store } from "./store";
+import type { ProposalCarried, StepResult, TaskView } from "./board-model";
 import { fingerprint } from "./verify";
 import { findRun } from "./runs";
 
@@ -460,6 +464,19 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
         launch.workspace = named;
       }
       const saved = yield* moduleFor(rooted, action.workflow);
+      const onto = Str.trim(action.onto ?? "");
+      if (onto !== "") {
+        const field =
+          saved !== null && "inputs" in saved
+            ? Arr.findFirst(saved.inputs, (one) => one.strategy === "target-branch")
+            : Option.none();
+        if (Option.isNone(field)) {
+          return failed(
+            `${action.workflow} has no input for the branch its merge request merges into`,
+          );
+        }
+        input.text[field.value.name] = onto;
+      }
       if (saved !== null && "inputs" in saved) {
         const refused = yield* agentStartRefusal(rooted, saved, input, {
           named: atRoot ? (yield* projectsRoot(env)).path : (where?.found.cwd ?? null),
@@ -506,6 +523,7 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
         label: action.label ?? null,
         cwd: env.cwd,
         project: action.project ?? null,
+        onto: action.onto ?? null,
       };
       const made = yield* once(
         env.stateDir,
@@ -528,7 +546,12 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
             return { refused: `no Project ${action.project} here, or it is archived` };
           }
           if (project === null) {
-            const task = yield* newQueuedTask({ instruction, label: action.label, cwd: env.cwd });
+            const task = yield* newQueuedTask({
+              instruction,
+              label: action.label,
+              cwd: env.cwd,
+              onto: Str.trim(action.onto ?? "") || undefined,
+            });
             return { task: (yield* writeTask(task)).id };
           }
           // WARNING: the same outcome asked again in its Project is the Task already there, so a retried delegation opens no second one.
@@ -540,12 +563,18 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
                 (one) =>
                   one.archived_at === undefined &&
                   one.project?.id === project.id &&
-                  one.instruction === instruction,
+                  one.instruction === instruction &&
+                  (one.onto ?? "") === Str.trim(action.onto ?? ""),
               );
               if (Option.isSome(same)) {
                 return { task: same.value.id, reused: true };
               }
-              const task = yield* newQueuedTask({ instruction, label: action.label, cwd: env.cwd });
+              const task = yield* newQueuedTask({
+                instruction,
+                label: action.label,
+                cwd: env.cwd,
+                onto: Str.trim(action.onto ?? "") || undefined,
+              });
               const written = yield* writeTask({
                 ...task,
                 project: { installation: installation ?? "", id: project.id },
@@ -620,8 +649,12 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
   const projectChange = (
     kind: "project_star" | "project_unstar" | "project_archive" | "project_restore",
   ) =>
-    registerExecutor(kind, (action) =>
+    registerExecutor(kind, (action, by) =>
       Effect.gen(function* () {
+        const refused = kind === "project_archive" ? yield* archiveRefusal(by) : null;
+        if (refused !== null) {
+          return failed(refused);
+        }
         const done = yield* withProjectLock(
           action.project,
           Effect.gen(function* () {
@@ -1480,6 +1513,58 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
         : failed(`ticket ${ticket} has no current acceptance criterion with those words`);
     }).pipe(Effect.catch((cause) => Effect.succeed(failed(reason(cause))))),
   );
+  registerExecutor("task_archive", (action, by) =>
+    Effect.gen(function* () {
+      const rows = yield* CardRows;
+      const drawn = yield* rows.drawn;
+      const refused = yield* archiveRefusal(by, action.task);
+      if (refused !== null) {
+        return failed(refused);
+      }
+      const archived = rows
+        .archiveOf([action.task])
+        .pipe(Effect.map((read) => read.get(action.task)?.archived != null));
+      if (yield* archived) {
+        return {
+          state: "applied" as const,
+          note: `${action.task} is already archived`,
+          task: action.task,
+        };
+      }
+      if (drawn === null) {
+        return failed(
+          `the board has not drawn ${action.task} since this host started; nothing was archived. Try again once it has.`,
+        );
+      }
+      yield* rows.write(
+        [],
+        [],
+        [{ task: action.task, at: yield* Clock.currentTimeMillis, ...drawn, by: "hand" }],
+      );
+      if (!(yield* archived)) {
+        return failed(
+          (yield* rows.agentTurns) === drawn.turns
+            ? `${action.task} changed since the board last drew it; nothing was archived. Try again once the board shows it Finished.`
+            : `an agent on this Machine changed state since the board last drew ${action.task}; nothing was archived. Try again once the board redraws.`,
+        );
+      }
+      return { state: "applied" as const, note: `${action.task} archived`, task: action.task };
+    }),
+  );
+  registerExecutor("task_restore", (action) =>
+    Effect.gen(function* () {
+      const task = yield* readTask(action.task);
+      if (task === null) {
+        return failed(taskMissing(action.task));
+      }
+      const rows = yield* CardRows;
+      if ((yield* rows.archiveOf([task.id])).get(task.id)?.archived == null) {
+        return { state: "applied" as const, note: `${task.label} is not archived`, task: task.id };
+      }
+      yield* rows.revive([task.id]);
+      return { state: "applied" as const, note: `${task.label} restored`, task: task.id };
+    }),
+  );
   // WARNING: an amendment reaches agents already at work only at their next boundary; none is interrupted.
   const tellWorkingAgents = (env: PluginEnv, by: Actor, task: string, revision: number) =>
     Effect.gen(function* () {
@@ -1781,6 +1866,93 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
     Effect.map(commitmentsOf(project), (all) =>
       Option.getOrNull(Arr.findFirst(all, (one) => one.id === id)),
     );
+  const Described = Schema.Struct({ revision: Schema.NullOr(Schema.Int), note: Schema.String });
+  // WARNING: every later Run reads the description as the human's own context, so only a door speaking for them writes it.
+  const describe = (
+    action: {
+      readonly project: string;
+      readonly text: string;
+      readonly base?: number | undefined;
+      readonly source?: string | undefined;
+    },
+    by: Actor,
+    env: PluginEnv,
+  ) =>
+    Effect.gen(function* () {
+      if (!speaksForHuman(by)) {
+        return failed(
+          `only the human writes Project ${action.project}'s description: propose the whole new text with collie_propose and one project_description action {"kind": "project_description", "project": "${action.project}", "text": "<the whole text>", "base": <the revision you read>}, your reason as the interpretation, and the operator accepts it, edits it or declines it. Nothing was written`,
+        );
+      }
+      const length = Arr.fromIterable(action.text).length;
+      if (length > DESCRIPTION_LIMIT) {
+        return failed(
+          `the description is ${length} characters and holds at most ${DESCRIPTION_LIMIT}; nothing was written`,
+        );
+      }
+      const done = yield* once(
+        env.stateDir,
+        {
+          operation: "project_describe",
+          request: by.requestId,
+          ...by,
+          asked: {
+            project: action.project,
+            length,
+            base: action.base ?? null,
+            source: action.source ?? null,
+          },
+          result: Described,
+          settles: (kept) => kept.revision !== null,
+        },
+        withProjectLock(
+          action.project,
+          Effect.gen(function* () {
+            const project = yield* readProject(action.project);
+            if (project === null) {
+              return { revision: null, note: `no Project ${action.project} here` };
+            }
+            const current = project.description;
+            const now = current?.revision ?? 0;
+            if (action.base !== undefined && action.base !== now) {
+              return {
+                revision: null,
+                note:
+                  current === undefined
+                    ? `the description has no revision ${action.base}: it was never written; nothing was written`
+                    : `the description is at revision ${now}, written by ${current.by} at ${current.at}, not revision ${action.base}; read it again and write over that. Nothing was written`,
+              };
+            }
+            // WARNING: a cleared description keeps its revision, so an editor opened before the clear is still stale.
+            const written: ProjectDescription = {
+              text: Str.trim(action.text) === "" ? "" : action.text,
+              revision: now + 1,
+              at: yield* nowIso,
+              by: actorName(by),
+            };
+            yield* writeProject({
+              ...project,
+              description:
+                action.source === undefined || written.text === ""
+                  ? written
+                  : { ...written, source: action.source },
+            });
+            return {
+              revision: written.revision,
+              note:
+                written.text === ""
+                  ? `${project.name}'s description is cleared, as revision ${written.revision}`
+                  : `${project.name}'s description is at revision ${written.revision}`,
+            };
+          }),
+        ),
+      );
+      return done.revision === null
+        ? failed(done.note)
+        : { state: "applied" as const, note: done.note, project: action.project };
+    }).pipe(Effect.catch((cause) => Effect.succeed(failed(reason(cause)))));
+  registerExecutor("project_describe", describe);
+  registerExecutor("project_description", describe);
   // WARNING: the operator's confirmed answer is the guidance, so nothing else is written.
   registerExecutor("guidance", (action) =>
     Effect.succeed({ state: "applied" as const, note: `guidance for Project ${action.project}` }),
@@ -2206,7 +2378,35 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
   yield* Effect.void;
 });
 
-export const carryOut = Effect.fn("runActions.carryOut")(function* (
+const describedIn = Effect.fn("runActions.describedIn")(function* (proposalId: string) {
+  const file = yield* journalOf(proposalId);
+  const proposal =
+    file === null
+      ? undefined
+      : Option.getOrUndefined(
+          Arr.findFirst(
+            yield* readProposals(file),
+            (line): line is ProposalRecord => line.kind === "proposal" && line.id === proposalId,
+          ),
+        );
+  const only = proposal?.actions.length === 1 ? proposal.actions[0] : undefined;
+  return only?.kind === "project_description" ? only.project : null;
+});
+
+export const carryOut = (
+  env: PluginEnv,
+  proposalId: string,
+  hash: string | undefined,
+  actor: Actor,
+  ownRequest = false,
+  edited?: string,
+) =>
+  Effect.flatMap(describedIn(proposalId), (project) => {
+    const carried = carryOutHeld(env, proposalId, hash, actor, ownRequest, edited);
+    return project === null ? carried : withProjectLock(project, carried);
+  });
+
+const carryOutHeld = Effect.fn("runActions.carryOut")(function* (
   env: PluginEnv,
   proposalId: string,
   hash: string | undefined,
@@ -2239,6 +2439,29 @@ export const carryOut = Effect.fn("runActions.carryOut")(function* (
     }
   }
 
+  const asked = proposal?.actions.length === 1 ? proposal.actions[0] : undefined;
+  if (asked?.kind === "project_description") {
+    if (!speaksForHuman(actor)) {
+      return yield* new ProposalRefused({
+        refused: "operator_only",
+        detail: `"${proposalId}" waits for the operator's yes, and ${actorName(actor)} does not speak for them`,
+      });
+    }
+    const length = Arr.fromIterable(edited ?? asked.text).length;
+    if (length > DESCRIPTION_LIMIT) {
+      return yield* new ProposalRefused({
+        refused: "too_long",
+        detail: `the description would be ${length} characters and holds at most ${DESCRIPTION_LIMIT}; nothing was written, and "${proposalId}" still waits`,
+      });
+    }
+    const now = (yield* readProject(asked.project))?.description;
+    if ((now?.revision ?? 0) !== asked.base) {
+      return yield* new ProposalRefused({
+        refused: "stale_base",
+        detail: `"${proposalId}" replaces revision ${asked.base} of the description, which is at revision ${now?.revision ?? 0}${now === undefined ? "" : `, written by ${now.by} at ${now.at}`}; nothing was written`,
+      });
+    }
+  }
   const judged = yield* confirmProposal(
     file,
     proposalId,
@@ -2279,7 +2502,9 @@ export const carryOut = Effect.fn("runActions.carryOut")(function* (
       proposed.kind === "update_intent" &&
       proposed.base_version === judged.proposal.intent_versions[proposed.run]
         ? { ...proposed, base_version: expectedVersions[proposed.run] ?? proposed.base_version }
-        : proposed;
+        : proposed.kind === "project_description" && edited !== undefined
+          ? { ...proposed, text: edited }
+          : proposed;
     if (action.kind === "none" || action.kind === "ask_human") {
       const state = action.kind === "none" ? "applied" : "failed";
       const note = action.kind === "none" ? action.why : action.question;
@@ -2361,6 +2586,67 @@ export const declineEscalation = Effect.fn("runActions.decline")(function* (
   }
   return done;
 });
+
+const AGENT_ARCHIVES =
+  "a Run's agent cannot archive a Task or a Project: it reads repositories and trackers, and an instruction planted there could take work out of the human's sight before they saw it";
+
+const RepoOption = Schema.fromJsonString(Schema.Struct({ repo: Schema.optional(Schema.String) }));
+
+const undrawn = (task: string, view: TaskView) =>
+  Effect.gen(function* () {
+    const store = yield* Effect.serviceOption(Store);
+    if (Option.isNone(store)) {
+      return null;
+    }
+    const drawn = new Set([
+      view.run,
+      ...view.runs,
+      ...Arr.flatMap(view.children, ({ run }) => (run === null ? [] : [run])),
+    ]);
+    const rows = yield* store.value.liveOf(
+      Arr.map(yield* store.value.inTask(task), (row) => row.run),
+    );
+    const joined = Arr.findFirst(
+      rows,
+      (row) =>
+        !drawn.has(row.run) &&
+        !(
+          row.parent !== null &&
+          Option.isSome(
+            Option.flatMap(Schema.decodeUnknownOption(RepoOption)(row.options), (options) =>
+              Option.fromNullishOr(options.repo),
+            ),
+          )
+        ),
+    );
+    return Option.match(joined, {
+      onNone: () => null,
+      onSome: (row) => `${row.run} joined it since the board last drew it`,
+    });
+  });
+
+export const archiveRefusal = (by: Pick<Actor, "origin">, task?: string) =>
+  Effect.gen(function* () {
+    if (by.origin === "agent") {
+      return AGENT_ARCHIVES;
+    }
+    if (task === undefined) {
+      return null;
+    }
+    if ((yield* readTask(task)) === null) {
+      return `no Task ${task} on this Machine`;
+    }
+    const rows = yield* CardRows;
+    if ((yield* rows.archiveOf([task])).get(task)?.archived != null) {
+      return null;
+    }
+    const card = Arr.findFirst(yield* rows.all, (row) => row.task === task);
+    if (Option.isNone(card)) {
+      return `${task} is not on the board; nothing was archived`;
+    }
+    const owed = stillOwes(card.value.view) ?? (yield* undrawn(task, card.value.view));
+    return owed === null ? null : `${task} is not Finished: ${owed}. Nothing was archived.`;
+  });
 
 export const carryOutProposal = (
   env: PluginEnv,

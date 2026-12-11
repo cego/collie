@@ -81,6 +81,7 @@ export const ActionSchema = Schema.Union([
     title: Schema.optionalKey(Schema.String),
     verify: Schema.optionalKey(Schema.Array(VerifySpecSchema)),
     attachments: Schema.optionalKey(Attachments),
+    onto: Schema.optionalKey(Schema.String),
   }),
   Schema.Struct({
     kind: Schema.Literal("create_task"),
@@ -88,6 +89,7 @@ export const ActionSchema = Schema.Union([
     label: Schema.optionalKey(Schema.String),
     // WARNING: a Task filed as it is queued can be opened on its Project straight away.
     project: Schema.optionalKey(Schema.String),
+    onto: Schema.optionalKey(Schema.String),
   }),
   Schema.Struct({ kind: Schema.Literal("project_create"), name: Schema.String }),
   ...Arr.map(
@@ -149,6 +151,8 @@ export const ActionSchema = Schema.Union([
   ...Arr.map(["task_follow", "task_unfollow"] as const, (kind) =>
     Schema.Struct({ kind: Schema.Literal(kind), task: Schema.String }),
   ),
+  Schema.Struct({ kind: Schema.Literal("task_archive"), task: Schema.String }),
+  Schema.Struct({ kind: Schema.Literal("task_restore"), task: Schema.String }),
   Schema.Struct({
     kind: Schema.Literal("task_edit_spec"),
     task: Schema.String,
@@ -241,6 +245,28 @@ export const ActionSchema = Schema.Union([
     task: Schema.optionalKey(
       Schema.String.annotate({ description: "The Task this instruction came out of" }),
     ),
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("project_describe"),
+    project: Schema.String,
+    text: Schema.String.annotate({ description: "The whole markdown text; empty clears it" }),
+    base: Schema.optionalKey(
+      Schema.Int.annotate({
+        description: "The revision this text replaces; a moved one is refused",
+      }),
+    ),
+    source: Schema.optionalKey(
+      Schema.String.annotate({
+        description: "The prefill it came from, as readme:<repo> or linear:<project>",
+      }),
+    ),
+  }),
+  // WARNING: proposed only, never acted: it becomes the description through the operator's yes alone.
+  Schema.Struct({
+    kind: Schema.Literal("project_description"),
+    project: Schema.String,
+    text: Schema.String,
+    base: Schema.Int.annotate({ description: "The description's revision this text replaces" }),
   }),
   Schema.Struct({
     kind: Schema.Literal("commitment_close"),

@@ -477,6 +477,27 @@ export const createLinearComment = Effect.fn("Linear.createComment")(function* (
   return commentOf(made.commentCreate.comment);
 });
 
+const readable = <P>(
+  link: LinearLink,
+  organization: { readonly id: string; readonly name: string },
+  project: P | null,
+) =>
+  organization.id !== link.workspace
+    ? Effect.fail(
+        new LinearError({
+          message: `the API key on this Machine is for Linear workspace "${organization.name}", but this Project is linked to "${link.name}" in "${link.workspace_name}"`,
+          fix: `give this Machine a key for "${link.workspace_name}", or link a project in "${organization.name}"`,
+        }),
+      )
+    : project === null
+      ? Effect.fail(
+          new LinearError({
+            message: `Linear has no project "${link.name}" for this key any more`,
+            fix: "link the Project to the Linear project it now uses",
+          }),
+        )
+      : Effect.succeed(project);
+
 const BACKLOG = `query Backlog($project: String!, $first: Int!, $after: String) {
   organization { id name }
   project(id: $project) {
@@ -524,23 +545,48 @@ export const linearBacklog = Effect.fn("Linear.backlog")(function* (
       ),
     }),
   );
-  if (read.organization.id !== link.workspace) {
-    return yield* new LinearError({
-      message: `the API key on this Machine is for Linear workspace "${read.organization.name}", but this Project is linked to "${link.name}" in "${link.workspace_name}"`,
-      fix: `give this Machine a key for "${link.workspace_name}", or link a project in "${read.organization.name}"`,
-    });
-  }
-  if (read.project === null) {
-    return yield* new LinearError({
-      message: `Linear has no project "${link.name}" for this key any more`,
-      fix: "link the Project to the Linear project it now uses",
-    });
-  }
-  const issues = read.project.issues;
+  const issues = (yield* readable(link, read.organization, read.project)).issues;
   return {
     issues: issues.nodes,
     next: issues.pageInfo.hasNextPage ? issues.pageInfo.endCursor : null,
   };
+});
+
+const PROJECT_OVERVIEW = `query ProjectOverview($id: String!) {
+  organization { id name }
+  project(id: $id) { name content description }
+}`;
+
+export const linearOverview = Effect.fn("Linear.overview")(function* (
+  creds: LinearCredentials,
+  link: LinearLink,
+) {
+  const read = yield* ask(
+    creds,
+    "ProjectOverview",
+    PROJECT_OVERVIEW,
+    { id: link.id },
+    Schema.Struct({
+      organization: Schema.Struct({ id: Schema.String, name: Schema.String }),
+      project: Schema.NullOr(
+        Schema.Struct({
+          name: Schema.String,
+          content: Schema.NullOr(Schema.String),
+          description: Schema.String,
+        }),
+      ),
+    }),
+  );
+  const project = yield* readable(link, read.organization, read.project);
+  const text =
+    Str.trim(project.content ?? "") === "" ? project.description : (project.content ?? "");
+  if (Str.trim(text) === "") {
+    return yield* new LinearError({
+      message: `Linear project "${link.name}" has no description`,
+      fix: "write one in Linear, or write the description here",
+    });
+  }
+  return text;
 });
 
 export const backlogText = (

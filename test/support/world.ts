@@ -62,6 +62,49 @@ export const collieCommand = Config.option(Config.String("COLLIE_TEST_BINARY")).
   ),
 );
 
+const worldEnv = Effect.fn("World.env")(function* (
+  world: World,
+  command: ReadonlyArray<string>,
+  extra: Readonly<Record<string, string>>,
+) {
+  return {
+    PATH: yield* Config.String("PATH").pipe(Config.withDefault("/usr/bin:/bin")),
+    HOME: world.home,
+    COLLIE_ROOT: world.install,
+    COLLIE_STATE_DIR: world.state,
+    COLLIE_USER_DIR: world.config,
+    COLLIE_CWD: world.project,
+    COLLIE_HOST: asCommand(command),
+    ...(yield* suiteEnv),
+    // WARNING: This env is otherwise built from nothing, so the world's own core is passed explicitly.
+    HC_SOCKET: Bun.env.HC_SOCKET,
+    ...extra,
+  };
+});
+
+// WARNING: on a terminal, so the CLI is a person at it rather than a script.
+export const collieAtTerminal = Effect.fn("World.collieAtTerminal")(function* (
+  world: World,
+  args: ReadonlyArray<string>,
+) {
+  const command = yield* collieCommand;
+  let output = "";
+  const decoder = new TextDecoder();
+  const child = Bun.spawn([...command, ...args], {
+    cwd: world.project,
+    env: yield* worldEnv(world, command, {}),
+    terminal: {
+      cols: 200,
+      rows: 50,
+      data: (_terminal, chunk) => {
+        output += decoder.decode(chunk);
+      },
+    },
+  });
+  const exit = yield* Effect.promise(() => child.exited);
+  return { exit, output };
+});
+
 export const collie = Effect.fn("World.collie")(function* (
   world: World,
   args: ReadonlyArray<string>,
@@ -71,22 +114,9 @@ export const collie = Effect.fn("World.collie")(function* (
   stdin?: string,
 ) {
   const command = yield* collieCommand;
-  const suite = yield* suiteEnv;
   const child = Bun.spawn([...command, "--json", ...args], {
     cwd,
-    env: {
-      PATH: yield* Config.String("PATH").pipe(Config.withDefault("/usr/bin:/bin")),
-      HOME: world.home,
-      COLLIE_ROOT: world.install,
-      COLLIE_STATE_DIR: world.state,
-      COLLIE_USER_DIR: world.config,
-      COLLIE_CWD: world.project,
-      COLLIE_HOST: asCommand(command),
-      ...suite,
-      // WARNING: This env is otherwise built from nothing, so the world's own core is passed explicitly.
-      HC_SOCKET: Bun.env.HC_SOCKET,
-      ...extra,
-    },
+    env: yield* worldEnv(world, command, extra),
     stdout: "pipe",
     stderr: "pipe",
     ...(stdin !== undefined && { stdin: new Blob([stdin]) }),

@@ -1,5 +1,16 @@
 import { expect, test } from "bun:test";
-import { Clock, Effect, Fiber, Layer, Logger, Option, PubSub, Schema, Stream } from "effect";
+import {
+  Clock,
+  Effect,
+  Fiber,
+  Layer,
+  Logger,
+  Option,
+  PubSub,
+  Schema,
+  Stream,
+  String as Str,
+} from "effect";
 import { TestClock } from "effect/testing";
 import * as Rpc from "effect/rpc/Rpc";
 import type * as RpcClient from "effect/rpc/RpcClient";
@@ -102,7 +113,7 @@ test("a Desktop's toasts stream waits past the slow mark for its first toast and
       const toast = { runId: "run-late", title: "late", body: "", sound: "done" as const };
       const warned: Array<string> = [];
       const logger = Logger.make(({ logLevel, message }) => {
-        if (logLevel === "Warn") {
+        if (logLevel === "Warn" && Str.includes("toasts")(String(message))) {
           warned.push(String(message));
         }
       });

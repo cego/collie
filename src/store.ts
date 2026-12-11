@@ -35,7 +35,7 @@ import type { RecordTopic } from "./store-writes";
 import { SLOTS_PER_MS } from "./artefact-model";
 import { HOLD, STOP } from "./controls";
 import { asJsonText, canonical } from "./canonical";
-import { RUN_RECORDS_MIGRATION } from "./run-records";
+import { PUSHES_MIGRATION, RUN_RECORDS_MIGRATION } from "./run-records";
 import { ARCHIVE, archiveMigration, reviveCards, reviveCardsOf, touchCardsOf } from "./archive";
 import { importMrStates } from "./merge-requests";
 import { mrId, mrsNamedIn, RequestConflict, RunReport } from "./board-model";
@@ -302,6 +302,7 @@ export interface StoreApi {
     mrs: ReadonlyArray<string>,
   ) => Effect.Effect<void>;
   readonly onBranch: (branches: ReadonlyArray<string>) => Effect.Effect<ReadonlyArray<RunRow>>;
+  // WARNING: a Run that only pushed to the merge request is not on it, so a new Run never joins its Task by a push.
   readonly onMergeRequest: (mr: string) => Effect.Effect<ReadonlyArray<RunRow>>;
   readonly noteMergeRequest: (
     run: string,
@@ -855,6 +856,15 @@ export const migrations = (imports: {
     yield* indexArtefactWords(artefactWordFields);
   }),
   "45_artefact_observed_at": indexArtefactWords(artefactWordFields, true),
+  "53_archive_ending": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const columns = yield* sql<{ readonly name: string }>`PRAGMA table_info(collie_archive)`;
+    for (const column of ["ending", "mr", "archived_by"]) {
+      if (!Arr.some(columns, (one) => one.name === column)) {
+        yield* sql.unsafe(`ALTER TABLE collie_archive ADD COLUMN ${column} TEXT`);
+      }
+    }
+  }),
   // WARNING: a rollback keeps these rows for the next upgrade, which runs this again over them.
   "32_task_context": Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
@@ -1698,6 +1708,7 @@ export const migrations = (imports: {
       ON collie_criterion_ticks (task, ticket, key, seq)
     `;
   }),
+  [PUSHES_MIGRATION]: Effect.void,
 });
 
 export const migrate = (stateDir: string | undefined) =>
@@ -2607,7 +2618,7 @@ function makeStore(stateDir: string | undefined) {
       onMergeRequest: (mr) =>
         selected(sql`
           SELECT ${columns} FROM collie_runs
-          WHERE run IN (SELECT DISTINCT run FROM collie_run_mrs WHERE mr = ${mr} AND source != 'goal') ORDER BY admitted, run
+          WHERE run IN (SELECT DISTINCT run FROM collie_run_mrs WHERE mr = ${mr} AND source NOT IN ('goal', 'push')) ORDER BY admitted, run
         `),
       noteMergeRequest: (run, mr, source = "fact") =>
         sql`INSERT OR IGNORE INTO collie_run_mrs (mr, run, source) VALUES (${mr}, ${run}, ${source})`.pipe(
