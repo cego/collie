@@ -12,6 +12,11 @@ const Attachments = Schema.Array(Schema.String).annotate({
     "Files to give the work, copied into the Run's own directory. In Native chat, paths on this Machine. In Desktop's Flock chat, a path on the computer Desktop runs on or <machine>:<path>; left out, the files of the human's message that asked for it go with it, and [] sends none.",
 });
 
+const Repository = Schema.String.annotate({
+  description:
+    "A remote URL (HTTPS or SSH), host/path, or the absolute path of a checkout whose origin names it",
+});
+
 // WARNING: set_verification.command and start.verify run as Collie's own process at the gate, outside agents' permission rules: a deliberate hole.
 export const ActionSchema = Schema.Union([
   Schema.Struct({
@@ -45,6 +50,7 @@ export const ActionSchema = Schema.Union([
       Schema.withDecodingDefaultKey(Effect.succeed("now" as const)),
     ),
     attachments: Schema.optionalKey(Attachments),
+    plan: Schema.optionalKey(Schema.Boolean),
   }),
   Schema.Struct({
     kind: Schema.Literal("hold"),
@@ -90,7 +96,58 @@ export const ActionSchema = Schema.Union([
     project: Schema.optionalKey(Schema.String),
     onto: Schema.optionalKey(Schema.String),
   }),
-  Schema.Struct({ kind: Schema.Literal("project_create"), name: Schema.String }),
+  Schema.Struct({
+    kind: Schema.Literal("project_create"),
+    name: Schema.optionalKey(
+      Schema.String.annotate({
+        description: "What the sidebar calls it; a suggestion's own name when left out",
+      }),
+    ),
+    suggestion: Schema.optionalKey(
+      Schema.String.annotate({
+        description:
+          "A served suggestion's key (repo:<host/path> or linear:<project id>): the Project takes its name, repository and Linear project, and its Tasks move in",
+      }),
+    ),
+    machine: Schema.optionalKey(
+      Schema.String.annotate({
+        description: "The Machine that will own the Project in Flock chat",
+      }),
+    ),
+    repository: Schema.optionalKey(Repository),
+    linear: Schema.optionalKey(
+      Schema.String.annotate({
+        description: "The Linear project's URL, slug id or id, linked in the same operation",
+      }),
+    ),
+    description: Schema.optionalKey(
+      Schema.String.annotate({
+        description:
+          "Its first description, the whole markdown text; only a door speaking for the human gives one",
+      }),
+    ),
+    source: Schema.optionalKey(
+      Schema.String.annotate({
+        description: "The prefill the description came from, as readme:<repo> or linear:<project>",
+      }),
+    ),
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("project_suggestion_dismiss"),
+    key: Schema.String.annotate({
+      description: "The suggestion's key, repo:<host/path> or linear:<project id>",
+    }),
+    machine: Schema.optionalKey(
+      Schema.String.annotate({ description: "The Machine that suggests it, in Flock chat" }),
+    ),
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("project_set_repository"),
+    project: Schema.String.annotate({
+      description: "The Project's id, or <machine>:<project> in Flock chat",
+    }),
+    repository: Schema.NullOr(Repository),
+  }),
   ...Arr.map(
     ["project_star", "project_unstar", "project_archive", "project_restore"] as const,
     (kind) => Schema.Struct({ kind: Schema.Literal(kind), project: Schema.String }),
@@ -111,6 +168,14 @@ export const ActionSchema = Schema.Union([
     }),
     project: Schema.optionalKey(Schema.String),
     // WARNING: a second Task for an issue already taken in is only ever asked for explicitly.
+    distinct: Schema.optionalKey(Schema.Boolean),
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("issue_intake"),
+    issue: Schema.String.annotate({
+      description: "The forge issue's URL, host/path#n, or #n against the Project's repository",
+    }),
+    project: Schema.optionalKey(Schema.String),
     distinct: Schema.optionalKey(Schema.Boolean),
   }),
   Schema.Struct({
@@ -166,6 +231,13 @@ export const ActionSchema = Schema.Union([
     task: Schema.String,
     run: Schema.String,
     rationale: Schema.optionalKey(Schema.String),
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("criterion_tick"),
+    task: Schema.NonEmptyString,
+    ticket: Schema.NonEmptyString,
+    criterion: Schema.NonEmptyString,
+    ticked: Schema.Boolean,
   }),
   Schema.Struct({
     kind: Schema.Literal("task_post"),
@@ -253,6 +325,16 @@ export const ActionSchema = Schema.Union([
         description: "The prefill it came from, as readme:<repo> or linear:<project>",
       }),
     ),
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("project_artefact_remove"),
+    project: Schema.String,
+    id: Schema.String.annotate({ description: "The Project artefact's id" }),
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("project_artefact_restore"),
+    project: Schema.String,
+    id: Schema.String.annotate({ description: "The removed Project artefact's id" }),
   }),
   // WARNING: proposed only, never acted: it becomes the description through the operator's yes alone.
   Schema.Struct({

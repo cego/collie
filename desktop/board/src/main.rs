@@ -261,7 +261,12 @@ fn notifications(handle: &AppHandle<App>, client: &Client) {
     let notifier = collie_desktop_board::notify::freedesktop::Freedesktop::start();
     #[cfg(not(target_os = "linux"))]
     let notifier = collie_desktop_board::notify::mac::Mac::start();
-    std::thread::spawn(move || deliver(notices, &notifier, raise));
+    let bell = handle.clone();
+    std::thread::spawn(move || {
+        deliver(notices, &notifier, raise, move |notice| {
+            bell.update(move |app, _| app.notified(notice))
+        })
+    });
 }
 
 /// Hands each frame's marks to the main process's `recordMark`, which logs them while Record

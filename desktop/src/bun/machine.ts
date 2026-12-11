@@ -539,7 +539,7 @@ const Connected = Schema.fromJsonString(
   ]),
 );
 
-const machineConnect = Effect.fn("Desktop.machineConnect")(function* (
+export const machineConnect = Effect.fn("Desktop.machineConnect")(function* (
   collie: ReadonlyArray<string>,
   machine: HerdrMachine,
   waitingOnSso: WaitingOnSso,
@@ -1514,9 +1514,12 @@ const collieAction = (
     | Extract<DesktopAction, { _tag: "ProjectArchive" }>
     | Extract<DesktopAction, { _tag: "ProjectRestore" }>
     | Extract<DesktopAction, { _tag: "ProjectDescribe" }>
+    | Extract<DesktopAction, { _tag: "ProjectArtefactRemove" }>
+    | Extract<DesktopAction, { _tag: "ProjectArtefactRestore" }>
     | Extract<DesktopAction, { _tag: "TaskFile" }>
     | Extract<DesktopAction, { _tag: "Start" }>
     | Extract<DesktopAction, { _tag: "TaskFollow" }>
+    | Extract<DesktopAction, { _tag: "CriterionTick" }>
     | Extract<DesktopAction, { _tag: "TaskUnfollow" }>
     | Extract<DesktopAction, { _tag: "TaskArchive" }>
     | Extract<DesktopAction, { _tag: "TaskRestore" }>,
@@ -1545,6 +1548,10 @@ const collieAction = (
         }
         return describe;
       }
+      case "ProjectArtefactRemove":
+        return { kind: "project_artefact_remove", project: action.project, id: action.id };
+      case "ProjectArtefactRestore":
+        return { kind: "project_artefact_restore", project: action.project, id: action.id };
       case "TaskFile":
         return { kind: "task_file", filings: action.filings };
       case "Start":
@@ -1555,6 +1562,14 @@ const collieAction = (
         return { kind: "task_follow", task: action.task };
       case "TaskUnfollow":
         return { kind: "task_unfollow", task: action.task };
+      case "CriterionTick":
+        return {
+          kind: "criterion_tick",
+          task: action.task,
+          ticket: action.ticket,
+          criterion: action.criterion,
+          ticked: action.ticked,
+        };
       case "TaskArchive":
         return { kind: "task_archive", task: action.task };
       case "TaskRestore":
@@ -1594,6 +1609,10 @@ const aboutOf = (action: DesktopAction) => {
       };
     case "ProjectDescribe":
       return { about: action.project, what: `the description of ${action.project}` };
+    case "ProjectArtefactRemove":
+      return { about: action.project, what: `removing ${action.id} from ${action.project}` };
+    case "ProjectArtefactRestore":
+      return { about: action.project, what: `restoring ${action.id} to ${action.project}` };
     case "TaskFile":
       return {
         about: Arr.join(
@@ -1613,6 +1632,8 @@ const aboutOf = (action: DesktopAction) => {
       return { about: action.task, what: `${Str.toLowerCase(action._tag)} ${action.task}` };
     case "TaskPost":
       return { about: action.task, what: `a post to ${action.task}` };
+    case "CriterionTick":
+      return { about: action.task, what: `a criterion tick on ${action.task}` };
     default:
       return {
         about: action.runId,
@@ -1801,8 +1822,11 @@ export const act = (
       case "ProjectArchive":
       case "ProjectRestore":
       case "ProjectDescribe":
+      case "ProjectArtefactRemove":
+      case "ProjectArtefactRestore":
       case "TaskFollow":
       case "TaskUnfollow":
+      case "CriterionTick":
       case "TaskArchive":
       case "TaskRestore":
         return door.act({ actions: [collieAction(action)], request }).pipe(
@@ -2155,9 +2179,19 @@ export const changeThreadsOn = (door: Reached, runId: string, mr: string) =>
 export const changeThreadWriteOn = (door: Reached, runId: string, mr: string, write: ThreadWrite) =>
   over(door, door.desktop.changeThreadWrite({ runId, mr, write }));
 
-export const artefactsOn = (door: Reached, supported: boolean, runId: string, refresh?: boolean) =>
+interface ArtefactOwned {
+  readonly runId?: string;
+  readonly project?: string;
+}
+
+export const artefactsOn = (
+  door: Reached,
+  supported: boolean,
+  owner: ArtefactOwned,
+  refresh?: boolean,
+) =>
   supported
-    ? over(door, door.desktop.artefacts({ runId, refresh }))
+    ? over(door, door.desktop.artefacts({ ...owner, refresh }))
     : Effect.fail(
         new ActionFailed({
           reason:
@@ -2229,7 +2263,7 @@ export const runOwnerOn = (
 ) => runOwner(searchSources(doors, known), named).pipe(Effect.mapError(failedAction));
 export const artefactReadOn = (
   door: Reached,
-  runId: string,
+  owner: ArtefactOwned,
   id: string,
   revision: number,
   offset: number,
@@ -2239,12 +2273,12 @@ export const artefactReadOn = (
     withArtefacts(
       door.desktop.capabilities(),
       door.desktop.board(),
-      door.desktop.artefactRead({ runId, id, revision, offset }),
+      door.desktop.artefactRead({ ...owner, id, revision, offset }),
     ),
   );
 export const artefactRegisterOn = (
   door: Reached,
-  asked: RegisterArtefact & { readonly runId: string; readonly request: string },
+  asked: RegisterArtefact & ArtefactOwned & { readonly request: string },
 ) =>
   over(
     door,
@@ -2255,9 +2289,14 @@ export const artefactRegisterOn = (
     ),
     asked.request,
   );
-export const artefactImportOn = (door: Reached, runId: string, path: string, request: string) =>
+export const artefactImportOn = (
+  door: Reached,
+  owner: ArtefactOwned,
+  path: string,
+  request: string,
+) =>
   door.machine.profile === "local"
-    ? artefactRegisterOn(door, { runId, request, path })
+    ? artefactRegisterOn(door, { ...owner, request, path })
     : over(
         door,
         withArtefacts(
@@ -2265,7 +2304,7 @@ export const artefactImportOn = (door: Reached, runId: string, path: string, req
           door.desktop.board(),
           uploadArtefact(door.desktop, path).pipe(
             Effect.flatMap((uploaded) =>
-              door.desktop.artefactRegister({ runId, request, path: uploaded, snapshot: true }),
+              door.desktop.artefactRegister({ ...owner, request, path: uploaded, snapshot: true }),
             ),
           ),
         ),
@@ -2273,7 +2312,7 @@ export const artefactImportOn = (door: Reached, runId: string, path: string, req
       );
 export const artefactSeenOn = (
   door: Reached,
-  runId: string,
+  owner: ArtefactOwned,
   id: string,
   revision: number | null,
   request: string,
@@ -2283,7 +2322,7 @@ export const artefactSeenOn = (
     withArtefacts(
       door.desktop.capabilities(),
       door.desktop.board(),
-      door.desktop.artefactSeen({ runId, id, revision, request }),
+      door.desktop.artefactSeen({ ...owner, id, revision, request }),
     ),
     request,
   );

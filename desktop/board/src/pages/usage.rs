@@ -443,6 +443,7 @@ fn section(k: &Kit, section: &Section) -> El {
                 .color(k.c.text_faint)
                 .wrap()
                 .w_full()
+                .max_w(super::common::MEASURE)
         }))
         .child(logged);
     super::common::panel(k, format!("usage-{}", section.key), section.title.clone())

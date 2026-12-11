@@ -16,7 +16,8 @@ import type * as Tool from "effect/ai/Tool";
 import type { PluginEnv } from "./env";
 import { choiceLines, newRequestId, runFacts } from "./operations";
 import { hostDatabase, recordsReadLayer } from "./records";
-import { backlogText, linearBacklog, linearCredentials } from "./linear";
+import { backlogText as linearText, linearBacklog, linearCredentials } from "./linear";
+import { backlogText, projectBacklog } from "./backlog";
 import { hostInstallation, readProject } from "./project";
 import { commitmentsOf, handoverText } from "./commitments";
 import { TaskContext } from "./task-context";
@@ -54,7 +55,7 @@ import {
   hostChangeDiff,
   flockArtefacts,
   flockRunPage,
-  asksArtefactRun,
+  asksArtefactOwner,
 } from "./lifecycle";
 import type { Door } from "./lifecycle";
 import { listAsked } from "./run-list";
@@ -112,6 +113,7 @@ import {
   refused,
   refusedActions,
   searchesArtefacts,
+  suggestionLines,
   SETTLE_KINDS,
   SubmitInput,
   SubmitTool,
@@ -181,8 +183,8 @@ const handlersFor = Effect.fn("Tools.handlers")(function* (
                 ? found.failure.message
                 : found.failure.reason;
           }
-          const runId = input.run!;
-          if (input.ref !== undefined) {
+          const runId = input.run ?? "";
+          if (input.ref !== undefined && input.project === undefined) {
             return yield* refLines(env, "collie_artefacts", runId, input.ref, input);
           }
           const door = yield* toolDoor(env);
@@ -195,7 +197,7 @@ const handlersFor = Effect.fn("Tools.handlers")(function* (
               }
               const lines = yield* readArtefactLines(
                 env,
-                runId,
+                input,
                 input.id,
                 input.revision,
                 asked,
@@ -208,15 +210,15 @@ const handlersFor = Effect.fn("Tools.handlers")(function* (
                 return asJson(lines.value);
               }
             }
-            const done = yield* asksArtefactRun(
+            const done = yield* asksArtefactOwner(
               env,
-              runId,
-              (client, runId) =>
+              input,
+              (client, owner) =>
                 withArtefacts(
                   client.capabilities(),
                   client.board(),
                   client.artefactRead({
-                    runId,
+                    ...owner,
                     id: input.id!,
                     revision: input.revision!,
                     offset: input.offset ?? 0,
@@ -226,14 +228,14 @@ const handlersFor = Effect.fn("Tools.handlers")(function* (
             );
             return done.ok ? asJson(done.value) : done.error.message;
           }
-          const done = yield* asksArtefactRun(
+          const done = yield* asksArtefactOwner(
             env,
-            runId,
-            (client, runId) =>
+            input,
+            (client, owner) =>
               withArtefacts(
                 client.capabilities(),
                 client.board(),
-                client.artefacts({ runId, refresh: input.refresh }),
+                client.artefacts({ ...owner, refresh: input.refresh }),
               ),
             door,
           );
@@ -398,6 +400,12 @@ const handlersFor = Effect.fn("Tools.handlers")(function* (
           ? Effect.succeed(refused("collie_linear", "it needs the Project", TAKES.collie_linear))
           : said(linearFacts(env, project, after)),
       ),
+    collie_backlog: ({ project, after }) =>
+      answer(
+        project === undefined
+          ? Effect.succeed(refused("collie_backlog", "it needs the Project", TAKES.collie_backlog))
+          : said(backlogFacts(env, project, after)),
+      ),
     collie_guidance: ({ project }) =>
       answer(
         said(
@@ -453,7 +461,7 @@ const handlersFor = Effect.fn("Tools.handlers")(function* (
                 if (sources !== true) {
                   return describedText(about);
                 }
-                const offered = yield* descriptionSources(env, project).pipe(
+                const offered = yield* descriptionSources(env, { project }).pipe(
                   Effect.provide(
                     Layer.mergeAll(
                       recordsReadLayer(env.stateDir),
@@ -625,9 +633,14 @@ const carryOut = Effect.fn("Tools.carryOut")(function* (env: PluginEnv, input: J
     "project_archive",
     "project_restore",
     "project_link_linear",
+    "project_set_repository",
+    "project_suggestion_dismiss",
     "project_unlink_linear",
     "project_describe",
+    "project_artefact_remove",
+    "project_artefact_restore",
     "linear_intake",
+    "issue_intake",
     "linear_publish",
     "linear_progress",
     "task_file",
@@ -638,6 +651,7 @@ const carryOut = Effect.fn("Tools.carryOut")(function* (env: PluginEnv, input: J
     "task_chat",
     "task_edit_spec",
     "task_adopt_plan",
+    "criterion_tick",
     "task_post",
     "task_decision",
     "task_challenge",
@@ -679,15 +693,15 @@ const settle = Effect.fn("Tools.settle")(function* (
   request: string,
 ) {
   if (action.kind === "artefact_register") {
-    const { kind, run, artefactKind, ...input } = action;
-    const done = yield* asksArtefactRun(
+    const { kind, run, project, artefactKind, ...input } = action;
+    const done = yield* asksArtefactOwner(
       env,
-      run,
-      (client, run) =>
+      { run, project },
+      (client, owner) =>
         withArtefacts(
           client.capabilities(),
           client.board(),
-          client.artefactRegister({ runId: run, request, ...input, kind: artefactKind }),
+          client.artefactRegister({ ...owner, request, ...input, kind: artefactKind }),
         ),
       door,
     );
@@ -700,15 +714,15 @@ const settle = Effect.fn("Tools.settle")(function* (
       : { kind, state: "failed", note: done.error.message };
   }
   if (action.kind === "artefact_seen" || action.kind === "artefact_unseen") {
-    const done = yield* asksArtefactRun(
+    const done = yield* asksArtefactOwner(
       env,
-      action.run,
-      (client, run) =>
+      action,
+      (client, owner) =>
         withArtefacts(
           client.capabilities(),
           client.board(),
           client.artefactSeen({
-            runId: run,
+            ...owner,
             id: action.id,
             revision: action.kind === "artefact_seen" ? action.revision : null,
             request,
@@ -899,7 +913,12 @@ const boardFacts = Effect.fn("Tools.boardFacts")(function* (env: PluginEnv, afte
   }
   const views = read.value.tasks;
   const now = yield* Clock.currentTimeMillis;
-  return herdLines(views, now, skip);
+  const suggested =
+    skip === 0
+      ? suggestionLines(Arr.map(read.value.suggestions ?? [], (suggestion) => ({ suggestion })))
+      : "";
+  const herd = herdLines(views, now, skip);
+  return suggested === "" ? herd : `${herd}\n\n${suggested}`;
 });
 
 const LIST_FILTERS = ["all", "status", "limit", "fields", "after", "since"] as const;
@@ -1003,8 +1022,24 @@ const linearFacts = Effect.fn("Tools.linear")(function* (
     Effect.result,
   );
   return Result.isSuccess(page)
-    ? backlogText(id, link, page.success)
+    ? linearText(id, link, page.success)
     : `Collie could not read "${link.name}" from Linear: ${page.failure.message}. Fix: ${page.failure.fix}`;
+});
+
+const backlogFacts = Effect.fn("Tools.backlog")(function* (
+  env: PluginEnv,
+  id: string,
+  after: string | undefined,
+) {
+  // WARNING: no host database yet is no Project yet; opening one read-only would fail.
+  if (!(yield* (yield* FileSystem.FileSystem).exists(`${env.stateDir}/host.db`))) {
+    return `No Project ${id} on this Machine.`;
+  }
+  const read = yield* projectBacklog(env, id, after).pipe(
+    Effect.provide(recordsReadLayer(env.stateDir)),
+    Effect.result,
+  );
+  return Result.isSuccess(read) ? backlogText(id, read.success) : `${read.failure.message}.`;
 });
 
 const connectionFacts = Effect.fn("Tools.connectionFacts")(function* (env: PluginEnv) {
@@ -1018,7 +1053,12 @@ const UNSCOPED_KINDS: ReadonlySet<string> = new Set(["start", "confirm", "declin
 
 const wantsRun = (action: JsonObject) => {
   const kind = action["kind"];
-  return action["run"] === undefined && isString(kind) && !UNSCOPED_KINDS.has(kind);
+  return (
+    action["run"] === undefined &&
+    action["project"] === undefined &&
+    isString(kind) &&
+    !UNSCOPED_KINDS.has(kind)
+  );
 };
 
 const onSelection = Effect.fn("Tools.onSelection")(function* (env: PluginEnv, input: JsonObject) {

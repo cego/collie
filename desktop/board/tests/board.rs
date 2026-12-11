@@ -1984,6 +1984,7 @@ fn cards_take_the_columns_the_boards_width_fits_at_once_never_springing_into_the
         )],
     );
     beside_the_chat.nav.chat.set_open(true);
+    beside_the_chat.nav.rail = Some(false);
     let mut runtime = runtime(beside_the_chat);
     let (board, _) = runtime.presented("board-body").expect("the board");
     runtime.frame(0.016);

@@ -24,6 +24,7 @@ import type { Action, ActionKind } from "./actions";
 import { ActionSchema } from "./actions";
 import { nowIso, epochMs } from "./time";
 import { isArchived, listProjects, readProject } from "./project";
+import { Artefacts } from "./artefacts";
 import type { ProjectRef } from "./project";
 import type { DescriptionProposal, ProjectAbout } from "./project-model";
 
@@ -655,6 +656,10 @@ export const projectAbout = Effect.fn("Proposals.projectAbout")(function* (id: s
     name: project.name,
     archived: isArchived(project),
     proposals: descriptionProposals(yield* everyProposal, project.id),
+    artefacts: Arr.filter(
+      yield* Artefacts.use((catalogue) => catalogue.list(project.id)),
+      (item) => item.removed === undefined,
+    ),
   };
   return project.description === undefined ? about : { ...about, description: project.description };
 });
@@ -835,8 +840,11 @@ const NOT_ABOUT_A_RUN: ReadonlySet<ActionKind> = new Set([
   "project_archive",
   "project_restore",
   "project_link_linear",
+  "project_set_repository",
+  "project_suggestion_dismiss",
   "project_unlink_linear",
   "linear_intake",
+  "issue_intake",
   "linear_publish",
   "linear_progress",
   "task_file",
@@ -847,6 +855,7 @@ const NOT_ABOUT_A_RUN: ReadonlySet<ActionKind> = new Set([
   "task_chat",
   "task_edit_spec",
   "task_adopt_plan",
+  "criterion_tick",
   "task_post",
   "task_decision",
   "task_challenge",
@@ -857,6 +866,8 @@ const NOT_ABOUT_A_RUN: ReadonlySet<ActionKind> = new Set([
   "guidance",
   "project_describe",
   "project_description",
+  "project_artefact_remove",
+  "project_artefact_restore",
   "update_defaults",
   "fork_definition",
   "home_cleanup",

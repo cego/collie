@@ -306,6 +306,7 @@ fn at_320_points_the_answer_form_keeps_its_controls_inside_the_record_and_on_the
         )],
     );
     runtime.state.nav.chat.set_open(false);
+    runtime.state.nav.rail = Some(false);
     runtime.set_viewport((592.0, 900.0), 1.0);
     runtime.invalidate();
     // The record lays itself out for the width it had the frame before.
