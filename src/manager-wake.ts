@@ -26,7 +26,6 @@ import type { Item } from "./news";
 import { isArchived, readProject } from "./project";
 import type { ProjectRecord, WakePolicy } from "./project";
 import { machineHerd } from "./steering";
-import { readTask } from "./task";
 import { epochMs, nowIso } from "./time";
 
 const URGENT: ReadonlySet<Significance> = new Set(["decision", "consequential"]);
@@ -152,14 +151,10 @@ const recall = Effect.fn("ManagerWake.recall")(function* (stateDir: string, proj
 
 const conversationOf = (project: string) => `manager:${project}`;
 
-// WARNING: filled from every side-jobs round's Runs, so an executor needs no Store to find whose News it is.
-const taskOfRun = new Map<string, string>();
+// WARNING: filled from every side-jobs round's Runs, so finding whose News it is reads nothing.
+const projectOfRun = new Map<string, string | null>();
 
-const ownerOf = Effect.fn("ManagerWake.ownerOf")(function* (run: string) {
-  const id = taskOfRun.get(run);
-  const task = id === undefined ? null : yield* readTask(id);
-  return task?.project?.id ?? null;
-});
+const ownerOf = (run: string) => projectOfRun.get(run) ?? null;
 
 export const heldFor = Effect.fn("ManagerWake.held")(function* (env: PluginEnv, project: string) {
   const herd = yield* machineHerd(env).pipe(Effect.orElseSucceed(() => null));
@@ -171,16 +166,12 @@ export const heldFor = Effect.fn("ManagerWake.held")(function* (env: PluginEnv, 
   const lines = yield* readNews(file);
   const conversation = conversationOf(project);
   const doubted = new Set(uncertain(lines, conversation));
-  const owners = new Map<string, string | null>();
   const items: Array<Item> = [];
   for (const item of pending(lines, conversation, Number.POSITIVE_INFINITY).items) {
     if (doubted.has(item.key)) {
       continue;
     }
-    if (!owners.has(item.run)) {
-      owners.set(item.run, yield* ownerOf(item.run));
-    }
-    if (owners.get(item.run) === project) {
+    if (ownerOf(item.run) === project) {
       items.push(item);
     }
   }
@@ -270,7 +261,7 @@ const decide = Effect.fn("ManagerWake.decide")(function* (
   if (policy.paused === true) {
     return said("paused");
   }
-  if (by === "tell") {
+  if (by === "tell" || by === "resume") {
     return said("woke");
   }
   if (by === "check-in") {
@@ -340,7 +331,9 @@ const deliver = Effect.fn("ManagerWake.deliver")(function* (
   return woke;
 });
 
-// WARNING: a turn is told ended by core's status leaving working, never by a timer.
+// WARNING: a turn is told ended by core's status settling from working or blocked, never by a timer.
+const busy = (status: AgentStatus | undefined) => status === "working" || status === "blocked";
+
 export const managerTurns = (env: PluginEnv, herdr: Herdr) => {
   const was = new Map<string, AgentStatus>();
   return Stream.runForEach(herdr.managers(), (managers) =>
@@ -352,7 +345,7 @@ export const managerTurns = (env: PluginEnv, herdr: Herdr) => {
           was.set(one.project, one.status);
           yield* recall(env.stateDir, one.project);
           yield* remember(one.project, { working: one.status === "working" });
-          if (before !== "working" || one.status === "working") {
+          if (!busy(before) || busy(one.status)) {
             return;
           }
           const at = yield* nowIso;
@@ -370,17 +363,18 @@ export const managerTurns = (env: PluginEnv, herdr: Herdr) => {
 
 export const managersHear = Effect.fn("ManagerWake.hear")(function* (
   env: PluginEnv,
-  runs: ReadonlyArray<{ readonly id: string; readonly task: string | null }>,
+  runs: ReadonlyArray<{ readonly id: string; readonly project: string | null }>,
   heard: ReadonlyArray<string>,
 ) {
-  for (const run of runs) {
-    if (run.task !== null) {
-      taskOfRun.set(run.id, run.task);
-    }
-  }
   const owners = new Set<string>();
-  for (const run of new Set(heard)) {
-    const owner = yield* ownerOf(run);
+  for (const run of runs) {
+    if (run.project !== null && projectOfRun.get(run.id) !== run.project) {
+      owners.add(run.project);
+    }
+    projectOfRun.set(run.id, run.project);
+  }
+  for (const run of heard) {
+    const owner = ownerOf(run);
     if (owner !== null) {
       owners.add(owner);
     }

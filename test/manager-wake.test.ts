@@ -6,7 +6,8 @@ import { Clock, Effect, FileSystem, Schema, Stream, SubscriptionRef } from "effe
 import type { Action } from "../src/actions";
 import type { ProjectView } from "../src/board-model";
 import { connect, frontDoor, socketOf } from "../src/host";
-import { read as readNews } from "../src/news";
+import { append as appendNews, newsPath, read as readNews } from "../src/news";
+import { herdOf } from "../src/steering";
 import type { FakeHc } from "./support/fake-hc";
 import { until } from "./support/host";
 import { collie, proves } from "./support/world";
@@ -97,9 +98,10 @@ const managed = (
   world: World,
   core: FakeHc,
   opened: { readonly open: boolean; readonly status?: string } = { open: true, status: "idle" },
+  env: Record<string, string> = {},
 ) =>
   Effect.gen(function* () {
-    yield* connect(world.state, { hostEnv: hostEnvOf(world, core) });
+    yield* connect(world.state, { hostEnv: { ...hostEnvOf(world, core), ...env } });
     const project =
       (yield* act(world, { kind: "project_create", name: "Payments" }, "p-1"))?.project ?? "";
     const terminal = `collie-manager-${project}`;
@@ -283,4 +285,150 @@ test("a wake with no live Manager starts one first and records it as started", (
         expect(Arr.map(report.wakes[0]!.items, (item) => item.key)).toEqual([key]);
       }),
     ["asks.workflow.ts"],
+  ));
+
+test("a resume with nothing held wakes the Manager at once", () =>
+  proves(
+    "collie-manager-resume-",
+    (world, core) =>
+      Effect.gen(function* () {
+        const { project, terminal } = yield* managed(world, core);
+        yield* act(world, { kind: "manager_set", project, paused: true }, "s-1");
+        yield* act(world, { kind: "manager_set", project, paused: false }, "s-2");
+        yield* until(
+          () => sendsTo(core, terminal),
+          (sent) => sent.length === 1,
+        );
+      }),
+    ["asks.workflow.ts"],
+  ));
+
+test("an urgent item held while the Manager is blocked is delivered once it settles", () =>
+  proves(
+    "collie-manager-blocked-",
+    (world, core) =>
+      Effect.gen(function* () {
+        const { project, terminal, choiceIn, projectWhen } = yield* managed(world, core, {
+          open: true,
+          status: "blocked",
+        });
+        const { run } = yield* choiceIn;
+        yield* projectWhen((one) => one?.manager?.held === 1, project);
+        expect(yield* sendsTo(core, terminal)).toEqual([]);
+        yield* core.report(terminal, "idle");
+        const [woke] = yield* until(
+          () => sendsTo(core, terminal),
+          (sent) => sent.length === 1,
+        );
+        expect(woke).toContain(run);
+      }),
+    ["asks.workflow.ts"],
+  ));
+
+// WARNING: side-jobs supersedes any item its own round does not hold, except under this prefix.
+const KEPT = "recovery-failing:";
+
+const routineHeld = (
+  world: World,
+  core: FakeHc,
+  setup: {
+    readonly env?: Record<string, string>;
+    readonly wake?: Extract<Action, { kind: "manager_set" }>["wake"];
+  },
+) =>
+  Effect.gen(function* () {
+    const managing = yield* managed(world, core, { open: true, status: "working" }, setup.env);
+    const { project, terminal, projectWhen } = managing;
+    if (setup.wake !== undefined) {
+      expect(
+        (yield* act(world, { kind: "manager_set", project, wake: setup.wake }, "s-r"))?.state,
+      ).toBe("applied");
+    }
+    const task =
+      (yield* act(world, { kind: "create_task", instruction: "Nap", project }, "t-nap"))?.task ??
+      "";
+    const started = yield* collie(world, [
+      "run",
+      "start",
+      "naps",
+      "--task",
+      task,
+      "--input",
+      `gate=${world.home}/never`,
+    ]);
+    const { runId } = yield* Schema.decodeUnknownEffect(Started)(started.envelope.data).pipe(
+      Effect.orDie,
+    );
+    const file = yield* newsPath(world.state, yield* herdOf(core.socketPath).pipe(Effect.orDie));
+    const text = `Run ${runId} has a slice you can try.`;
+    yield* appendNews(file, { key: `${KEPT}${runId}`, run: runId, text, significance: "try-it" });
+    const door = yield* frontDoor(socketOf(world.state));
+    yield* until(
+      () => door.manager({ project }),
+      (said) => said.held.length === 1,
+    );
+    yield* projectWhen((one) => one?.manager?.state === "working", project);
+    yield* core.report(terminal, "idle");
+    return { ...managing, text };
+  });
+
+test("a routine item wakes a Manager whose turn has just ended", () =>
+  proves(
+    "collie-manager-routine-warm-",
+    (world, core) =>
+      Effect.gen(function* () {
+        const { terminal, text } = yield* routineHeld(world, core, {});
+        const [woke] = yield* until(
+          () => sendsTo(core, terminal),
+          (sent) => sent.length === 1,
+        );
+        expect(woke).toContain(text);
+      }),
+    ["asks.workflow.ts", "naps.workflow.ts"],
+  ));
+
+const heldUntilUrgent = (world: World, core: FakeHc, setup: Parameters<typeof routineHeld>[2]) =>
+  Effect.gen(function* () {
+    const { project, terminal, text, choiceIn, projectWhen } = yield* routineHeld(
+      world,
+      core,
+      setup,
+    );
+    yield* projectWhen(
+      (one) => one?.manager?.held === 1 && one.manager.lastTurnEnded !== undefined,
+      project,
+    );
+    const { run } = yield* choiceIn;
+    const [woke] = yield* until(
+      () => sendsTo(core, terminal),
+      (sent) => sent.length === 1,
+    );
+    expect(woke).toContain(text);
+    expect(woke).toContain(run);
+    expect(yield* sendsTo(core, terminal)).toHaveLength(1);
+  });
+
+test("a routine item past the warm window is held, counted, and carried by the next urgent wake", () =>
+  proves(
+    "collie-manager-routine-cold-",
+    (world, core) => heldUntilUrgent(world, core, { env: { COLLIE_MANAGER_WARM: "0 millis" } }),
+    ["asks.workflow.ts", "naps.workflow.ts"],
+  ));
+
+test("routine: next holds a routine item while the Manager is warm", () =>
+  proves(
+    "collie-manager-routine-next-",
+    (world, core) => heldUntilUrgent(world, core, { wake: { routine: "next" } }),
+    ["asks.workflow.ts", "naps.workflow.ts"],
+  ));
+
+test("quiet hours hold a routine item while the Manager is warm", () =>
+  proves(
+    "collie-manager-routine-quiet-",
+    (world, core) =>
+      Effect.gen(function* () {
+        const quiet = { from: yield* minutesFromNow(-60), to: yield* minutesFromNow(60) };
+        yield* heldUntilUrgent(world, core, { wake: { quiet } });
+      }),
+    ["asks.workflow.ts", "naps.workflow.ts"],
   ));

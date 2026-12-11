@@ -137,7 +137,9 @@ const news = Effect.fn("SideJobs.news")(function* (
     return;
   }
   // WARNING: unread Tasks would put every Run in the host's own Herd and retire the rest's News.
-  const herdOfTask = new Map(Arr.map(yield* listLiveTasks, (task) => [task.id, task.herd ?? null]));
+  const tasks = yield* listLiveTasks;
+  const herdOfTask = new Map(Arr.map(tasks, (task) => [task.id, task.herd ?? null]));
+  const projectOfTask = new Map(Arr.map(tasks, (task) => [task.id, task.project?.id ?? null]));
   const own = yield* machineHerd(env).pipe(Effect.orElseSucceed(() => null));
   for (const { herd } of sessions) {
     if (herd === null) {
@@ -147,7 +149,14 @@ const news = Effect.fn("SideJobs.news")(function* (
       runs,
       (run) => ((run.task === null ? null : herdOfTask.get(run.task)) ?? own) === herd,
     );
-    yield* managersHear(env, mine, yield* sayWhatHappened(env.stateDir, herd, mine, views, done));
+    yield* managersHear(
+      env,
+      Arr.map(mine, (run) => ({
+        id: run.id,
+        project: run.task === null ? null : (projectOfTask.get(run.task) ?? null),
+      })),
+      yield* sayWhatHappened(env.stateDir, herd, mine, views, done),
+    );
   }
 });
 

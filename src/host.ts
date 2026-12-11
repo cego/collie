@@ -1902,7 +1902,7 @@ const hostBoard = (dir: string) =>
           managersRead.size === 0
             ? new Set<string>()
             : raisedByManagers(
-                yield* Proposals.use((proposals) => proposals.all),
+                yield* Proposals.use((proposals) => proposals.ofManagers),
                 yield* Clock.currentTimeMillis,
               );
         return projectViews({

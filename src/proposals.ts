@@ -113,6 +113,7 @@ export interface ProposalsApi {
   readonly lines: (journal: string) => Effect.Effect<ReadonlyArray<ProposalLine>>;
   readonly ofRun: (run: string) => Effect.Effect<ReadonlyArray<ProposalLine>>;
   readonly all: Effect.Effect<ReadonlyArray<ProposalLine>>;
+  readonly ofManagers: Effect.Effect<ReadonlyArray<ProposalLine>>;
   readonly journalOf: (id: string) => Effect.Effect<string | null>;
   readonly append: (journal: string, line: ProposalLine) => Effect.Effect<void>;
   // WARNING: the read and the append are one act, so two confirmations cannot both pass.
@@ -146,6 +147,11 @@ export const proposalsLayer = Layer.effect(Proposals)(
         Effect.map(decoded),
         Effect.orDie,
       ),
+      ofManagers: sql<{ readonly line: string }>`
+        SELECT line FROM collie_proposals WHERE proposal IN (
+          SELECT proposal FROM collie_proposals WHERE manager IS NOT NULL
+        )
+      `.pipe(Effect.map(decoded), Effect.orDie),
       journalOf: (id) =>
         sql<{ readonly journal: string }>`
           SELECT journal FROM collie_proposals WHERE proposal = ${id} AND kind = 'proposal' LIMIT 1
