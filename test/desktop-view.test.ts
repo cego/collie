@@ -116,6 +116,7 @@ const notAsked = {
   goToPane: () => Effect.die("not asked"),
   taskChat: () => Effect.die("not asked"),
   createTask: () => Effect.die("not asked"),
+  checkouts: () => Effect.die("not asked"),
   openLink: () => Effect.die("not asked"),
   updates: () => Stream.die("not asked"),
   restart: () => Effect.die("not asked"),

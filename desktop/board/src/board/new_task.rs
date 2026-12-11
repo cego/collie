@@ -4,14 +4,23 @@
 use super::{Dialog, PROJECTS_ROOT_OPTION};
 use crate::App;
 use crate::calls::CallError;
-use collie_desktop_protocol::generated::{CreateTaskSuccess, TaskChatSuccess};
+use crate::shell::Page;
+use collie_desktop_protocol::generated::{
+    CheckoutsSuccessItem, CreateTaskSuccess, TaskChatSuccess,
+};
 use rune::{El, TextEdit, col, row, text};
-use rune_kit::{Button, ButtonVariant, ControlSize, Dialog as Modal, Kit, TextArea, TextInput};
+use rune_kit::{Button, ButtonVariant, ControlSize, Dialog as Modal, Kit, TextArea};
 use serde_json::json;
 
 impl App {
     /// Opens New Task on the Machine of the Project in view, or this computer's.
     pub fn open_new_task(&mut self) {
+        if matches!(
+            self.board.dialog,
+            Some(Dialog::NewTask { sending: true, .. })
+        ) {
+            return;
+        }
         let (installation, project) = match self.scoped_project() {
             Some((installation, project)) => (installation.to_string(), Some(project.id.clone())),
             None => match self.local_installation().or_else(|| {
@@ -23,22 +32,65 @@ impl App {
                 None => return self.warn("No Machine of this Flock is reached yet".into()),
             },
         };
-        let mut checkout = TextEdit::new("");
-        checkout.focused = false;
         self.board.dialog = Some(Dialog::NewTask {
             installation,
             project,
             goal: TextEdit::new(""),
             changing: false,
-            checkout,
+            checkouts: None,
+            checkout: None,
             why: None,
             sending: false,
         });
     }
 
     pub fn change_new_task(&mut self) {
-        if let Some(Dialog::NewTask { changing, .. }) = &mut self.board.dialog {
-            *changing = !*changing;
+        let Some(Dialog::NewTask {
+            installation,
+            changing,
+            checkouts,
+            ..
+        }) = &mut self.board.dialog
+        else {
+            return;
+        };
+        *changing = !*changing;
+        if !*changing || checkouts.is_some() {
+            return;
+        }
+        let Some(core) = self.core.clone() else {
+            return;
+        };
+        let asked = installation.clone();
+        core.request(
+            "checkouts",
+            json!({"installation": installation}),
+            move |app: &mut App, answer: Result<Vec<CheckoutsSuccessItem>, CallError>| {
+                if let Some(Dialog::NewTask {
+                    installation,
+                    checkouts,
+                    ..
+                }) = &mut app.board.dialog
+                    && *installation == asked
+                {
+                    *checkouts = Some(answer.map_err(|why| why.to_string()));
+                }
+            },
+        );
+    }
+
+    fn choose_checkout(&mut self, path: Option<String>) {
+        if let Some(Dialog::NewTask { checkout, .. }) = &mut self.board.dialog {
+            *checkout = path;
+        }
+    }
+
+    fn close_new_task(&mut self) {
+        if !matches!(
+            self.board.dialog,
+            Some(Dialog::NewTask { sending: true, .. })
+        ) {
+            self.board.dialog = None;
         }
     }
 
@@ -65,7 +117,9 @@ impl App {
         *sending = true;
         *why = None;
         let installation = installation.clone();
-        let workspace = workspace_of(checkout);
+        let workspace = checkout
+            .clone()
+            .unwrap_or_else(|| PROJECTS_ROOT_OPTION.to_string());
         let mut payload = json!({"installation": installation, "instruction": instruction});
         if let Some(project) = project {
             payload["project"] = json!(project);
@@ -76,6 +130,7 @@ impl App {
             move |app: &mut App, answer: Result<CreateTaskSuccess, CallError>| match answer {
                 Ok(made) => {
                     app.board.dialog = None;
+                    app.nav.page = Page::Board;
                     app.open_new_task_record(&installation, &made.task);
                     app.open_planning_chat(installation, made.task, Some(workspace));
                 }
@@ -105,6 +160,18 @@ impl App {
             Some("plan"),
             Default::default(),
         );
+    }
+
+    pub(crate) fn retry_planning_chat(&mut self) {
+        let Some(record) = self.record.open.as_mut() else {
+            return;
+        };
+        let (Some(task), Some((_, workspace))) = (record.task.clone(), record.chat_refused.take())
+        else {
+            return;
+        };
+        let installation = record.installation.clone();
+        self.open_planning_chat(installation, task, workspace);
     }
 
     /// Asks for the Task chat in `workspace`; a host that does not take it is asked without.
@@ -138,24 +205,35 @@ impl App {
                     app.draw_task_chat(installation, task, None)
                 }
                 Ok(TaskChatSuccess::NotOffered(_)) => {}
-                Err(why) => app.warn(format!("The Task chat did not open: {why}")),
+                Err(why) => {
+                    let said = format!("The Task chat did not open: {why}");
+                    match app.record.open.as_mut() {
+                        Some(record)
+                            if record.installation == installation
+                                && record.task.as_deref() == Some(task.as_str()) =>
+                        {
+                            record.chat_refused = Some((said, workspace));
+                        }
+                        _ => app.warn(said),
+                    }
+                }
             },
         );
     }
 }
 
-fn workspace_of(checkout: &TextEdit) -> String {
-    match checkout.text.trim() {
-        "" => PROJECTS_ROOT_OPTION.to_string(),
-        named => named.to_string(),
-    }
+fn name_of(path: &str) -> &str {
+    path.trim_end_matches('/')
+        .rsplit('/')
+        .next()
+        .unwrap_or(path)
 }
 
-/// "Plans at the Projects root on vm-mk.", or in the checkout named.
-pub fn summary(machine: &str, project: Option<&str>, checkout: &TextEdit) -> String {
-    let at = match workspace_of(checkout).as_str() {
-        PROJECTS_ROOT_OPTION => "at the Projects root".to_string(),
-        named => format!("in {named}"),
+/// "Plans at the Projects root on vm-mk.", or in the checkout chosen.
+pub fn summary(machine: &str, project: Option<&str>, checkout: Option<&str>) -> String {
+    let at = match checkout {
+        None => "at the Projects root".to_string(),
+        Some(path) => format!("in {}", name_of(path)),
     };
     let plans = format!("Plans {at} on {machine}.");
     match project {
@@ -171,11 +249,66 @@ fn goal_edit(app: &mut App) -> &mut TextEdit {
     }
 }
 
-fn checkout_edit(app: &mut App) -> &mut TextEdit {
-    match &mut app.board.dialog {
-        Some(Dialog::NewTask { checkout, .. }) => checkout,
-        _ => unreachable!("New Task is open"),
-    }
+const GOAL_PROMPT: &str = "What do you want done?";
+
+fn checkout_picker(
+    checkouts: Option<&Result<Vec<CheckoutsSuccessItem>, String>>,
+    chosen: Option<&str>,
+    k: &Kit,
+) -> El {
+    let choice = |label: String, path: Option<String>, key: String| {
+        let picked = chosen == path.as_deref();
+        Button::new(label)
+            .variant(if picked {
+                ButtonVariant::Contrast
+            } else {
+                ButtonVariant::Ghost
+            })
+            .on_press(move |app: &mut App| app.choose_checkout(path.clone()))
+            .build(k)
+            .key(key)
+    };
+    let mut list = col()
+        .key("new-task-checkouts")
+        .role("group")
+        .label("Where its Task chat plans")
+        .gap(2.0)
+        .w_full()
+        .max_h(240.0)
+        .scroll(rune::ScrollSpec {
+            stick_bottom: false,
+        })
+        .child(choice(
+            "The Projects root".into(),
+            None,
+            "new-task-checkout-root".into(),
+        ));
+    list = match checkouts {
+        None => list.child(
+            text("Reading this Machine's checkouts…")
+                .key("new-task-checkouts-reading")
+                .role("status")
+                .font(k.ty.small)
+                .color(k.c.text_muted),
+        ),
+        Some(Err(why)) => list.child(
+            text(format!("Its checkouts could not be read: {why}"))
+                .key("new-task-checkouts-why")
+                .role("alert")
+                .font(k.ty.small)
+                .color(k.c.danger.fg)
+                .wrap()
+                .w_full(),
+        ),
+        Some(Ok(found)) => list.children(found.iter().map(|one| {
+            choice(
+                format!("{} · {}", name_of(&one.path), one.repository),
+                Some(one.path.clone()),
+                format!("new-task-checkout:{}", one.path),
+            )
+        })),
+    };
+    list
 }
 
 pub fn form(app: &App, k: &Kit, layer: &mut Vec<El>) {
@@ -184,6 +317,7 @@ pub fn form(app: &App, k: &Kit, layer: &mut Vec<El>) {
         project,
         goal,
         changing,
+        checkouts,
         checkout,
         why,
         sending,
@@ -201,7 +335,7 @@ pub fn form(app: &App, k: &Kit, layer: &mut Vec<El>) {
             .filter(|(_, p)| &p.id == id)
             .map(|(_, p)| p.name.clone())
     });
-    let said = summary(machine, project_name.as_deref(), checkout);
+    let said = summary(machine, project_name.as_deref(), checkout.as_deref());
     let mut body = col()
         .gap(12.0)
         .padding(16.0)
@@ -215,12 +349,26 @@ pub fn form(app: &App, k: &Kit, layer: &mut Vec<El>) {
                 .w_full(),
         )
         .child(
-            TextArea::new(goal)
-                .rows(4)
-                .label("What do you want done?")
-                .on_edit(goal_edit)
-                .build(k)
-                .key("new-task-goal"),
+            col()
+                .gap(6.0)
+                .w_full()
+                .child(
+                    text(GOAL_PROMPT)
+                        .key("new-task-goal-prompt")
+                        .font(k.ty.small_medium)
+                        .color(k.c.text_base),
+                )
+                .child(
+                    TextArea::new(goal)
+                        .rows(4)
+                        .label(GOAL_PROMPT)
+                        .placeholder(
+                            "A goal, an issue link or a few words. The Task chat asks what it needs.",
+                        )
+                        .on_edit(goal_edit)
+                        .build(k)
+                        .key("new-task-goal"),
+                ),
         )
         .child(
             row()
@@ -248,16 +396,7 @@ pub fn form(app: &App, k: &Kit, layer: &mut Vec<El>) {
                 ),
         );
     if *changing {
-        body = body.child(
-            TextInput::new(checkout)
-                .label("Checkout")
-                .placeholder("A directory under the Projects root, or projects-root")
-                .width(None)
-                .on_edit(checkout_edit)
-                .on_submit(|app: &mut App, _: &mut rune::Tx| app.create_task())
-                .build(k)
-                .key("new-task-checkout"),
-        );
+        body = body.child(checkout_picker(checkouts.as_ref(), checkout.as_deref(), k));
     }
     body = body.children(why.clone().map(|why| {
         text(why.clone())
@@ -284,6 +423,6 @@ pub fn form(app: &App, k: &Kit, layer: &mut Vec<El>) {
         .width(560.0)
         .fit()
         .child(body)
-        .on_close(|app: &mut App| app.board.dialog = None)
+        .on_close(App::close_new_task)
         .build(collie_desktop_theme::dialog(k.dark), layer);
 }

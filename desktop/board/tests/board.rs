@@ -5359,6 +5359,10 @@ fn new_task_from_the_title_bar_creates_the_task_then_opens_its_chat_at_the_proje
         node(&runtime, "new-task-summary").expect("the summary")["name"],
         "Plans at the Projects root on mk-pc."
     );
+    assert_eq!(
+        node(&runtime, "new-task-goal-prompt").expect("the goal's question drawn")["name"],
+        "What do you want done?"
+    );
     let goal = "Make the refunds page say a duplicate arrives twice";
     type_key(&mut runtime, "new-task-goal", goal);
     press(&mut runtime, "new-task-create");
@@ -5392,22 +5396,35 @@ fn new_task_from_the_title_bar_creates_the_task_then_opens_its_chat_at_the_proje
 }
 
 #[test]
-fn new_task_from_the_planning_column_plans_in_the_checkout_named_under_change() {
+fn new_task_from_the_planning_column_plans_in_the_checkout_chosen_under_change() {
     let harness = Harness::new();
     let mut app = app(&harness, vec![snapshot(&pc(), vec![])]);
     let asked = record_terminals(&mut app);
     let mut runtime = runtime(app);
     press(&mut runtime, "planning-new-task");
     assert!(
-        node(&runtime, "new-task-checkout").is_none(),
+        node(&runtime, "new-task-checkouts").is_none(),
         "collapsed until Change…"
     );
+    assert!(harness.fake.asked_of("checkouts").is_empty());
     press(&mut runtime, "new-task-change");
-    type_key(&mut runtime, "new-task-checkout", "collie");
-    redraw(&mut runtime);
+    assert_eq!(
+        harness.fake.asked_of("checkouts"),
+        [json!({"installation": "inst-pc"})]
+    );
+    assert!(node(&runtime, "new-task-checkouts-reading").is_some());
+    harness.fake.answer(
+        "checkouts",
+        Ok(json!([
+            {"path": "/home/mk/work/cego/collie", "repository": "cego/collie", "forge": "github"},
+            {"path": "/home/mk/work/cego/refunds", "repository": "cego/refunds", "forge": "gitlab"},
+        ])),
+    );
+    settle(&harness, &mut runtime);
+    press(&mut runtime, "new-task-checkout:/home/mk/work/cego/refunds");
     assert_eq!(
         node(&runtime, "new-task-summary").expect("the summary")["name"],
-        "Plans in collie on mk-pc."
+        "Plans in refunds on mk-pc."
     );
     type_key(&mut runtime, "new-task-goal", "Plan the refunds rework");
     press(&mut runtime, "new-task-create");
@@ -5417,13 +5434,113 @@ fn new_task_from_the_planning_column_plans_in_the_checkout_named_under_change() 
     settle(&harness, &mut runtime);
     assert_eq!(
         harness.fake.asked_of("taskChat"),
-        [json!({"installation": "inst-pc", "task": "t-new", "workspace": "collie"})]
+        [
+            json!({"installation": "inst-pc", "task": "t-new", "workspace": "/home/mk/work/cego/refunds"})
+        ]
     );
     harness
         .fake
         .answer("taskChat", Ok(opened_chat("t-new-chat")));
     settle(&harness, &mut runtime);
     lands_on_plan_with_its_chat(&mut runtime, &asked);
+}
+
+#[test]
+fn new_task_from_the_title_bar_on_settings_opens_its_form_and_lands_on_the_task() {
+    let harness = Harness::new();
+    let mut app = app(&harness, vec![snapshot(&pc(), vec![])]);
+    let asked = record_terminals(&mut app);
+    let mut runtime = runtime(app);
+    press(&mut runtime, "nav-settings");
+    press(&mut runtime, "new-task");
+    type_key(&mut runtime, "new-task-goal", "Plan the refunds rework");
+    press(&mut runtime, "new-task-create");
+    harness
+        .fake
+        .answer("createTask", Ok(json!({"task": "t-new"})));
+    settle(&harness, &mut runtime);
+    harness
+        .fake
+        .answer("taskChat", Ok(opened_chat("t-new-chat")));
+    settle(&harness, &mut runtime);
+    lands_on_plan_with_its_chat(&mut runtime, &asked);
+}
+
+#[test]
+fn new_task_whose_chat_is_refused_says_why_on_the_task_and_tries_again_without_a_second_task() {
+    let harness = Harness::new();
+    let mut app = app(&harness, vec![snapshot(&pc(), vec![])]);
+    let asked = record_terminals(&mut app);
+    let mut runtime = runtime(app);
+    press(&mut runtime, "new-task");
+    type_key(&mut runtime, "new-task-goal", "Plan the refunds rework");
+    press(&mut runtime, "new-task-create");
+    harness
+        .fake
+        .answer("createTask", Ok(json!({"task": "t-new"})));
+    settle(&harness, &mut runtime);
+    harness.fake.answer(
+        "taskChat",
+        Err(CallError("core is not running on mk-pc".into())),
+    );
+    settle(&harness, &mut runtime);
+    redraw(&mut runtime);
+    assert_eq!(runtime.state.record_tab(), "plan");
+    assert_eq!(
+        node(&runtime, "plan-chat-refused").expect("the refusal on the Task")["name"],
+        "The Task chat did not open: core is not running on mk-pc"
+    );
+    press(&mut runtime, "plan-chat-again");
+    let at_root = json!({"installation": "inst-pc", "task": "t-new", "workspace": "projects-root"});
+    assert_eq!(
+        harness.fake.asked_of("taskChat"),
+        [at_root.clone(), at_root]
+    );
+    harness
+        .fake
+        .answer("taskChat", Ok(opened_chat("t-new-chat")));
+    settle(&harness, &mut runtime);
+    lands_on_plan_with_its_chat(&mut runtime, &asked);
+    assert!(node(&runtime, "plan-chat-refused").is_none());
+    assert_eq!(harness.fake.asked_of("createTask").len(), 1);
+}
+
+#[test]
+fn new_task_stays_open_while_its_task_is_being_created() {
+    let harness = Harness::new();
+    let mut runtime = runtime_of(&harness, vec![snapshot(&pc(), vec![])]);
+    press(&mut runtime, "new-task");
+    type_key(&mut runtime, "new-task-goal", "Plan the refunds rework");
+    press(&mut runtime, "new-task-create");
+    runtime.key(KeyEvent {
+        key: Key::Escape,
+        mods: Mods::default(),
+    });
+    runtime.frame(1.0);
+    assert!(
+        node(&runtime, "new-task-create").is_some(),
+        "closing while it sends would let its answer land on another draft"
+    );
+    harness.fake.answer(
+        "createTask",
+        Err(CallError(
+            "mk-pc's connection was renewed before this finished".into(),
+        )),
+    );
+    settle(&harness, &mut runtime);
+    assert_eq!(
+        node(&runtime, "new-task-why").expect("why")["name"],
+        "mk-pc's connection was renewed before this finished"
+    );
+    runtime.key(KeyEvent {
+        key: Key::Escape,
+        mods: Mods::default(),
+    });
+    runtime.frame(1.0);
+    assert!(
+        node(&runtime, "new-task-create").is_none(),
+        "settled, it closes"
+    );
 }
 
 #[test]

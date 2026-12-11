@@ -9,12 +9,12 @@ pub mod clicks;
 mod details;
 mod dialogs;
 pub mod model;
-mod new_task;
+pub(crate) mod new_task;
 pub mod offer_form;
 pub mod questionnaire;
 pub mod view;
 
-use collie_desktop_protocol::generated::{About, LostState};
+use collie_desktop_protocol::generated::{About, CheckoutsSuccessItem, LostState};
 pub use dialogs::dialog;
 pub(crate) use dialogs::form as question_form;
 pub use model::{Flock, Placed, Shown};
@@ -166,7 +166,10 @@ pub enum Dialog {
         project: Option<String>,
         goal: TextEdit,
         changing: bool,
-        checkout: TextEdit,
+        /// The Machine's checkouts under its Projects root, once read.
+        checkouts: Option<Result<Vec<CheckoutsSuccessItem>, String>>,
+        /// The chosen checkout's path; none plans at the Projects root.
+        checkout: Option<String>,
         why: Option<String>,
         sending: bool,
     },

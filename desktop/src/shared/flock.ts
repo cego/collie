@@ -50,6 +50,7 @@ import {
   Herd,
   OfferView,
   PaneAt,
+  ProjectRepository,
   RunDetail,
   RunFile,
   RunRevision,
@@ -698,6 +699,11 @@ export const DesktopRpcs = RpcGroup.make(
   Rpc.make("capabilities", {
     payload: { installation: Schema.String },
     success: Capabilities,
+    error: ActionFailed,
+  }),
+  Rpc.make("checkouts", {
+    payload: { installation: Schema.String },
+    success: Schema.Array(ProjectRepository),
     error: ActionFailed,
   }),
   Rpc.make("projectAbout", {

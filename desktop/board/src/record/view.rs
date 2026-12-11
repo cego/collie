@@ -585,11 +585,39 @@ fn plan_and_chat(app: &App, record: &Record, k: &Kit) -> El {
         quiet("No plan has been written for this Task yet.", k).key("plan-none")
     };
     if app.step_pane().is_none() {
+        let refused = record.chat_refused.as_ref().map(|(why, _)| {
+            row()
+                .key("plan-chat-refused")
+                .role("alert")
+                .label(why.clone())
+                .gap(8.0)
+                .center_y()
+                .padding(8.0)
+                .w_full()
+                .radius(k.radius.sm)
+                .fill(k.c.layer_02)
+                .child(
+                    text(why.clone())
+                        .font(k.ty.small)
+                        .color(k.c.danger.icon)
+                        .wrap()
+                        .grow(1.0)
+                        .min_w(0.0),
+                )
+                .child(
+                    Button::new("Try again")
+                        .variant(ButtonVariant::Outline)
+                        .on_press(App::retry_planning_chat)
+                        .build(k)
+                        .key("plan-chat-again"),
+                )
+        });
         return col()
             .gap(12.0)
             .grow(1.0)
             .min_h(0.0)
             .w_full()
+            .children(refused)
             .child(row().w_full().child(chat))
             .child(plan);
     }

@@ -140,6 +140,8 @@ pub struct Asked {
 }
 
 pub struct Record {
+    /// Why a New Task's chat did not open, and the workspace Try again asks for.
+    pub chat_refused: Option<(String, Option<String>)>,
     pub artefacts: artefacts::Collection,
     pub installation: String,
     pub run: String,
@@ -260,6 +262,7 @@ impl Record {
             folds: Vec::new(),
             card: None,
             card_asked: false,
+            chat_refused: None,
             task: None,
             context: None,
             sitting: None,

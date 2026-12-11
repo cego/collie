@@ -775,6 +775,9 @@ fn signature(app: &App, k: &Kit, rail: bool) -> El {
 }
 
 fn page_pane(app: &App, k: &Kit, layer: &mut Vec<El>, cx: &Cx<App>) -> El {
+    if app.nav.page != Page::Board {
+        crate::board::new_task::form(app, k, layer);
+    }
     match app.nav.page {
         Page::Board => board_pane(app, k, layer),
         Page::Workflows => pages::workflows::view(app, k, layer, cx.window_size().0),

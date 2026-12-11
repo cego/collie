@@ -2051,6 +2051,8 @@ export const taskRunsOn = (door: Reached, task: string, before: string | undefin
 export const taskChangesOn = (door: Reached, task: string) =>
   over(door, door.desktop.taskChanges({ task }));
 
+export const checkoutsOn = (door: Reached) => over(door, door.desktop.projectRepositories());
+
 export const projectAboutOn = (door: Reached, project: string) =>
   over(door, door.desktop.projectAbout({ project }));
 export const projectSourcesOn = (door: Reached, project: string) =>

@@ -143,6 +143,7 @@ import {
   taskChangesOn,
   finishedTasksOn,
   projectAboutOn,
+  checkoutsOn,
   projectSourcesOn,
   capabilitiesOn,
   endChildren,
@@ -1484,6 +1485,7 @@ const main = Effect.gen(function* () {
     taskRunEvidence: ({ installation, runs }) => taskRunEvidenceIn(doors, installation, runs),
     taskChanges: ({ installation, task }) =>
       doorTo(doors, installation).pipe(Effect.flatMap((door) => taskChangesOn(door, task))),
+    checkouts: ({ installation }) => doorTo(doors, installation).pipe(Effect.flatMap(checkoutsOn)),
     projectAbout: ({ installation, project }) =>
       doorTo(doors, installation).pipe(Effect.flatMap((door) => projectAboutOn(door, project))),
     projectDescriptionSources: ({ installation, project }) =>
