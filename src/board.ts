@@ -97,6 +97,7 @@ import {
   ENDED_AGENT,
   LANDED_STATES,
   said,
+  phased,
   saidAt,
   sortBoard,
 } from "./board-model";
@@ -792,7 +793,7 @@ const queuedView = (
   const followed: TaskView = isFollowing(task) ? { ...dated, following: true } : dated;
   const marked: TaskView = context > 0 ? { ...followed, contextSeq: context } : followed;
   const herded: TaskView = task.herd ? { ...marked, herd: task.herd } : marked;
-  return linearOf(herded, task);
+  return phased(linearOf(herded, task), "");
 };
 
 const BUILDER_ROLE = "implementer";
@@ -977,7 +978,7 @@ const dispositionOf = Effect.fn("Board.dispositionOf")(function* (runs: Readonly
   return newest;
 });
 
-const FINISHED_FOR_MS = 24 * 60 * 60 * 1000;
+const DAY_MS = 24 * 60 * 60 * 1000;
 
 const mrIdOf = (run: RunFacts) => {
   const mr = mrOf(run);
@@ -1578,6 +1579,7 @@ interface BoardOptions {
   proposals?: ReadonlyArray<ProposalLine>;
   now?: number;
   quietMs?: number;
+  doneDays?: number;
   mrStates?: ReadonlyMap<string, MrState>;
   forge?: ReadonlyMap<string, ForgeFacts>;
   offers?: (runId: string) => Effect.Effect<ReadonlyArray<OfferView>>;
@@ -1601,6 +1603,7 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
   const wall = yield* Clock.currentTimeMillis;
   const now = opts.now ?? wall;
   const quietMs = opts.quietMs ?? DEFAULT_QUIET_MS;
+  const finishedForMs = (opts.doneDays ?? 1) * DAY_MS;
   const machine = opts.env.machine ?? machineName();
   const lookup = opts.only === undefined ? opts.cards?.runs : undefined;
   const listing = () => opts.runs ?? lookup?.live() ?? [];
@@ -1649,7 +1652,7 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
     markers,
     checked,
     watching,
-    steady: cardKey([since, [...paired], quietMs]),
+    steady: cardKey([since, [...paired], quietMs, finishedForMs]),
   });
   const offersOfRun =
     opts.offers ??
@@ -1814,6 +1817,7 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
                 since,
                 [...paired],
                 quietMs,
+                finishedForMs,
                 [...missingCheckouts],
                 modules,
                 Arr.map(everyRun, (run) => cards.connections?.get(run.cwd) ?? ""),
@@ -2032,7 +2036,7 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
           !opts.includeHistory &&
           checking.length === 0 &&
           Arr.every(runs, (run) => over(run, runs)) &&
-          last < now - FINISHED_FOR_MS &&
+          last < now - finishedForMs &&
           pending.length === 0 &&
           ((yield* nothingToFile(everyRun)) ||
             standingOf({
@@ -2624,7 +2628,7 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
           task !== null && isFollowing(task) ? { ...withStart, following: true } : withStart;
         const withContext: TaskView = context > 0 ? { ...followed, contextSeq: context } : followed;
         const linked = task === null ? withContext : linearOf(withContext, task);
-        const view: TaskView = mrs.length === 0 ? linked : { ...linked, mrs, offers };
+        const view = phased(mrs.length === 0 ? linked : { ...linked, mrs, offers }, leader.outcome);
         opts.flows?.set(
           id,
           flowActions(
@@ -2661,7 +2665,7 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
           check === null || check.elapsedMs === null || check.usualMs === null
             ? 0
             : now - check.elapsedMs + check.usualMs + 1,
-          quiet ? last + FINISHED_FOR_MS + 1 : 0,
+          quiet ? last + finishedForMs + 1 : 0,
           ...turnsLong(flow),
         ];
         return keep(shown, Math.min(...Arr.filter(changes, (change) => change > now)));

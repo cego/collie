@@ -8,11 +8,13 @@ import type { ChildProcessSpawner } from "effect/process";
 import { isSettled } from "./herdr";
 import type { Herdr, AgentInfo } from "./herdr";
 import type { CheckoutKind } from "./definitions";
-import { diffTargetOf, planRunOf, repositoryOf, workSourceOf } from "./strategies";
+import { diffTargetOf, ontoOf, planRunOf, repositoryOf, workSourceOf } from "./strategies";
 import { runningChecks } from "./check-processes";
 import { defaultBase, linearIssueOf } from "./inputs";
 import {
   branchTargetHead,
+  fetchedBranchRef,
+  fetchStartBranch,
   projectFromRemote,
   forgeHere,
   projectHere,
@@ -70,6 +72,8 @@ export interface BranchAsk {
   taskBranch?: string | null | undefined;
   change?: string | undefined;
   stackedOn?: string | undefined;
+  // WARNING: the target a merge request the Run was given merges into, where the Run names no onto.
+  target?: string | null | undefined;
   login?: string | null | undefined;
   githubLogin?: string | null | undefined;
   gitlabHost?: string | undefined;
@@ -169,7 +173,11 @@ export const branchFor = Effect.fn("worktree.branchFor")(function* (opts: Branch
   const fetches = opts.fetches !== false;
   const base =
     opts.stackedOn === undefined
-      ? yield* baseFor(branch, opts.cwd, run, { reviewed: asked.reviewed, fetches })
+      ? yield* baseFor(branch, opts.cwd, run, {
+          reviewed: asked.reviewed,
+          fetches,
+          onto: ontoOf(opts) ?? opts.target ?? null,
+        })
       : yield* stackedBase(branch, changeBranch(plan, opts.stackedOn), opts.cwd, run, fetches);
   if (base.refused !== undefined) {
     return refuse(base.refused);
@@ -325,7 +333,7 @@ const baseFor = Effect.fn("worktree.baseFor")(function* (
   branch: string,
   cwd: string,
   run: Runner<ChildProcessSpawner.ChildProcessSpawner>,
-  opts: { reviewed: boolean; fetches: boolean },
+  opts: { reviewed: boolean; fetches: boolean; onto: string | null },
 ) {
   const exists = (ref: string) => run("git", ["rev-parse", "--verify", ref], cwd);
   if ((yield* exists(`origin/${branch}`)).code === 0) {
@@ -343,7 +351,13 @@ const baseFor = Effect.fn("worktree.baseFor")(function* (
     }
     return { refused: `${branch} is not on the remote, so there is no reviewed work to fix` };
   }
-  return { base: yield* defaultStart(cwd, run) };
+  if (opts.onto !== null && opts.fetches) {
+    const fetched = yield* fetchStartBranch(run, cwd, opts.onto);
+    return fetched.code === 0
+      ? { base: fetched.ref }
+      : { refused: `could not fetch ${opts.onto} from origin: ${whatItSaid(fetched)}` };
+  }
+  return { base: yield* defaultStart(cwd, run, opts.onto) };
 });
 
 const stackedBase = Effect.fn("worktree.stackedBase")(function* (
@@ -372,9 +386,23 @@ const stackedBase = Effect.fn("worktree.stackedBase")(function* (
 export const defaultStart = Effect.fn("worktree.defaultStart")(function* (
   cwd: string,
   run: Runner<ChildProcessSpawner.ChildProcessSpawner>,
+  onto: string | null = null,
 ) {
-  const head = (yield* defaultBase(run, cwd)) ?? "master";
+  const head = onto ?? (yield* defaultBase(run, cwd)) ?? "master";
   const tracked = (yield* run("git", ["rev-parse", "--verify", `origin/${head}`], cwd)).code === 0;
+  if (onto !== null) {
+    const fetched = fetchedBranchRef(onto);
+    const newer =
+      (yield* run("git", ["rev-parse", "--verify", fetched], cwd)).code === 0 &&
+      !(
+        tracked &&
+        (yield* run("git", ["merge-base", "--is-ancestor", fetched, `origin/${head}`], cwd))
+          .code === 0
+      );
+    if (newer) {
+      return fetched;
+    }
+  }
   return tracked ? `origin/${head}` : head;
 });
 

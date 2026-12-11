@@ -463,6 +463,7 @@ export default defineWorkflow({
         runId,
         cwd,
         jobs,
+        links: true,
         stage: (name, head, only) =>
           agentWork({
             ...as(name),

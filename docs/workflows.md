@@ -33,6 +33,9 @@ issue id or URL goes in the goal, alone or with your words around it: the planne
 it first. The goal is the only launch question, and the end menu is asked when the plan is
 written rather than before it exists.
 
+`onto`, optional, is the branch its build merges into in place of the default branch. The
+`implement` it chains or offers as **Implement now** is given the same `onto`.
+
 `then` is `implement` or empty, and is plan's [Reach](../CONTEXT.md): the board's start row
 offers **Ask when the plan is written** (empty) and **Build it** (`implement`), the one the
 last launch of `plan` in that project chose first. An agent's start gives it, `--input then=`
@@ -98,7 +101,11 @@ Module: [`workflows/plan.workflow.ts`](../workflows/plan.workflow.ts), with its 
 reviewed, and ending at a merge request with a green pipeline
 ([ADR-draft-an-implement-slice-is-built-by-its-own-agent-and-handed-back-never-failed](adr/draft-an-implement-slice-is-built-by-its-own-agent-and-handed-back-never-failed.md)).
 
-**Inputs:** `plan`, a work source, and `repo` and `then`, optional. It does not need a plan run: inference gathers the three
+**Inputs:** `plan`, a work source, and `repo`, `then` and `onto`, optional. `onto` is the
+branch the work merges into in place of the default branch: the branch is cut from its
+head, Integration merges it, the review and nothing to land read against it, the merge
+request targets it, and a ticket's **Needs merged:** Change has landed once it is on it.
+The Run's Keep going, a recovery and its Slices keep it. It does not need a plan run: inference gathers the three
 newest finished `plan` runs for this repo and a Linear issue id in the branch name. One
 candidate is taken as the answer; none or several bring up a menu of them plus **Type it…**,
 which accepts a Linear id or URL, a path to a plan directory, or a plain description of the
@@ -1059,6 +1066,13 @@ applications the Run already holds.
 If Helle refuses a give-back, the Run parks with the names of the claims still held.
 Resuming retries the give-back before the Run can end.
 
+**The stage link:** each environment Collie reads carrying the head is kept on the Run as a
+link Artefact with the role `stage`, titled with the environment's name, at the address the
+forge gives it: a GitLab environment's external URL, or the `environment_url` of a GitHub
+deployment's newest status. An environment with neither is linked with no address. Staging
+it again updates that link rather than adding one, even back to an address it had before.
+The link stays on the Run after a rollback. A Release Run leaves none.
+
 **Ends:** with `<mr> was staged at <head> for testing; stage is rolled back`, or `stage
 carries <mr> at <head>, unmerged`. A stage that fails is rolled back and proved off, its
 claims are given back, and the Run fails with `stage of <mr> at <head> failed: <why>; stage
@@ -1138,10 +1152,19 @@ the Run's `handoffs/<slug>.benchmark.json`, calibrates the base against itself w
 It reports the host's verdicts and Measurement id; see [`collie measure`](cli.md#measure).
 
 **Ends:** when the agent writes its Output. Its `summary` is the run's result and what the
-card says, as `Completed. It reported: “…”` — its status, then its claim, shown as one. A `blocked` reason fails the run with that reason. There
-is no menu, and the agent takes steering after the run has ended.
+card says, as `Completed. It reported: “…”` — its status, then its claim, shown as one. A `failed` reason, for work that went wrong, fails the run with that reason, and wins where
+`blocked` is set too.
 
-Its Flow forecasts one Step, Task, containing the generalist's work.
+A `blocked` reason is a decision, approval or action only a person can give, and the run
+asks it as a Choice, `blocked` and then `blocked-2`, `blocked-3`, … per round, with the
+blocker as its prompt. Tell the generalist your decision through the Steering entry or any
+message to it; the Choice is asked again once it has acted on it. **Resume**, recommended,
+sends the same generalist back as `task-2`, `task-3`, …, told its blocker and that what you
+said since is your decision, and its new Output ends or asks again as above. **Finish** ends
+the run complete, its result the summary followed by `Left undone:` and the blocker. The
+agent takes steering after the run has ended.
+
+Its Flow forecasts one Step, Task, containing every round of the generalist's work.
 
 Module: [`workflows/general.workflow.ts`](../workflows/general.workflow.ts), with its
 prompt in [`workflows/general.md`](../workflows/general.md).

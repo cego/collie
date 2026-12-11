@@ -118,7 +118,7 @@ export {
 export type { WatchChange, WatchCursor, Woke } from "./mr-watch-model";
 import { AuthoredSolution, Mergeability } from "./board-model";
 import type { Solution } from "./board-model";
-/** What merging the default branch into a Run's branch did (`HostApi.integrate`). */
+/** What merging a Run's target branch into its branch did (`HostApi.integrate`). */
 export { IntegrationSchema, type Integration } from "./integrate";
 /** A Measurement as the host recorded it (`HostApi.measure`), an infinite ratio kept as JSON. */
 export {
@@ -927,7 +927,7 @@ export interface HostApi {
     /** What a pass looks like; `fail` is how a reproduction is proved to reproduce. */
     readonly expect?: "pass" | "fail";
     /**
-     * Run it at the merge-base of this checkout and the default branch, in the same
+     * Run it at the merge-base of this checkout and the Run's target branch, in the same
      * checkout, then put it back. Refused on a checkout with changes of its own. This is
      * the `baseline` pass, whatever `pass` says.
      */
@@ -1118,7 +1118,7 @@ export interface HostApi {
   /** The child Run this Run started as `invocation`, or null where it started none. */
   readonly startedChild: (runId: string, invocation: string) => Effect.Effect<string | null>;
   /**
-   * Fetches the default branch and, where it has moved, merges it into the branch checked
+   * Fetches the Run's target branch and, where it has moved, merges it into the branch checked
    * out at `cwd`: a merge commit, never a rebase or a push. A checkout with uncommitted
    * changes is left alone (`waiting`); a conflict leaves the merge in progress, naming its
    * files, for the builder to finish. Each merge is recorded in the Run log as
@@ -1150,7 +1150,7 @@ export interface HostApi {
    */
   readonly defaultHead: (cwd: string) => Effect.Effect<string, WorkflowError>;
   /**
-   * Where the checkout at `cwd` has no commits over its merge-base with the default branch,
+   * Where the checkout at `cwd` has no commits over its merge-base with the Run's target branch,
    * the base a `default-base` verify runs at, and nothing uncommitted: records on this Run's
    * card and in its log that it had nothing to land, and answers why. Otherwise, or where
    * that base cannot be read, null. Take it inside an Activity.
@@ -1297,8 +1297,8 @@ export interface HostApi {
   }) => Effect.Effect<boolean, WorkflowError>;
   /**
    * One read of whether the Changes the ticket at `ticket` names on its `**Needs merged:**`
-   * line have landed: merged, with the merge commit on origin's default branch as fetched in
-   * `cwd`. `Landed` where every one has, or none is named; `Waiting` with the card's line
+   * line have landed: merged, with the merge commit on the Run's target branch as origin has it,
+   * fetched in `cwd`. `Landed` where every one has, or none is named; `Waiting` with the card's line
    * otherwise; `Never` where one never can, saying why. Take it inside an Activity.
    */
   readonly prerequisites: (options: {
@@ -1406,14 +1406,16 @@ export interface HostApi {
    * passed on its head's pipeline, and the newest successful deployment of every stage
    * environment that pipeline deployed to, one at least, carries `head`, with each job's
    * address and those environments; `Moved` where its head is no longer `head`; else `Failed`
-   * with why, and the environments the pipeline reached where they could be read. Take it
-   * inside an Activity.
+   * with why, and the environments the pipeline reached where they could be read. With
+   * `links`, each environment it proves carries `head` is kept on the Run as a `stage` link
+   * Artefact at the forge's address for it, where it has one. Take it inside an Activity.
    */
   readonly readStage: (options: {
     readonly runId: string;
     readonly cwd: string;
     readonly head: string;
     readonly jobs: ReadonlyArray<string>;
+    readonly links?: boolean;
   }) => Effect.Effect<StageRead>;
   /**
    * A merge request as its forge reads it now, from `cwd`: its state and the branches it

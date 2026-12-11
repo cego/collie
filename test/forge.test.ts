@@ -1454,6 +1454,44 @@ for (const name of ["gitlab", "github"] as const) {
         }),
       ));
 
+    if (name === "github") {
+      test("per environment: the address is the live deployment's own, not a newer pending one's", () =>
+        runEffect(
+          Effect.gen(function* () {
+            const pending = {
+              sha: "pending",
+              status: "running" as const,
+              url: "https://pending.example.com/",
+            };
+            expect(
+              yield* read(null, [
+                {
+                  name: "stage-spilnu",
+                  tier: "staging",
+                  deployments: [pending, { ...success("good"), url: "https://live.example.com/" }],
+                },
+                {
+                  name: "stage-happytiger",
+                  tier: "staging",
+                  deployments: [pending, success("good")],
+                },
+              ]),
+            ).toEqual({
+              ok: true,
+              environments: [
+                {
+                  name: "stage-spilnu",
+                  live: "good",
+                  hasCommit: false,
+                  url: "https://live.example.com/",
+                },
+                { name: "stage-happytiger", live: "good", hasCommit: false },
+              ],
+            });
+          }),
+        ));
+    }
+
     test("per environment: the environments with a deployment of a commit, whatever its status, are listed", () =>
       runEffect(
         Effect.gen(function* () {

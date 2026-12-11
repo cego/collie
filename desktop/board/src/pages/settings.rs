@@ -83,6 +83,8 @@ pub struct Settings {
     asked_catalogues: u64,
     asked_slack: u64,
 
+    /// The section to scroll to once it is laid out, by its group.
+    pub reveal: Option<&'static str>,
     pub query: TextEdit,
     /// The section the nav shows, empty for the first.
     pub section: String,
@@ -142,6 +144,7 @@ impl Settings {
     /// The sidebar has opened this page: asks again for what it shows, which syncs every
     /// connected Machine's settings and so shows their edits.
     pub fn opened(app: &mut App) {
+        app.pages.settings.reveal = None;
         let Some(core) = app.core.clone() else {
             return;
         };

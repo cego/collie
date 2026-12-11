@@ -45,6 +45,7 @@ Desktop. `harness.ts` owns how those choices launch and reexports the shared int
 | `run.ts`                | The run directory: audit trail and resume state                                                                                       |
 | `intent.ts`             | What a Run is for, what bounds it, and what Collie may do about it without asking                                                     |
 | `intent-model.ts`       | The Intent's Schemas alone, so a browser bundle of the board can carry a start                                                        |
+| `project-model.ts`      | A Project's description and its About read: Schemas and the limit, shared with Desktop (pure)                                         |
 | `steering.ts`           | The delivery ledgers in `host.db`, one per live agent, and the Herd's model-call budget                                               |
 | `delivery-queue.ts`     | Durable messages awaiting a supported idle submission, and their receipts                                                             |
 | `dispatcher.ts`         | The only sender: one transaction per agent, reserved before the send, ordered                                                         |
@@ -132,6 +133,7 @@ Desktop. `harness.ts` owns how those choices launch and reexports the shared int
 | `live.ts`               | The board's Live region and every row's marks, from one pass. Read-only                                                               |
 | `lines.ts`              | A card, a report, a delivery, a row's marks and an action, as the same words everywhere                                               |
 | `plan.ts`               | A plan directory as repositories and waves, and the refusals that stop a fan-out                                                      |
+| `plan-sent.ts`          | The plan a marked delivery sent, as Artefact revisions, and what changed in it since                                                  |
 | `lock.ts`               | The pid-lock discipline every single-owner file takes, the host's own lock among them                                                 |
 | `script.ts`             | Literal shell arguments and a login under `script`'s pseudo-terminal on Linux or macOS                                                |
 | `task.ts`               | A Task, a row of the host's `collie_tasks`: its work, label, membership and closing time                                              |

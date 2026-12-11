@@ -187,6 +187,294 @@ fn settings(app: &mut App) {
     harness.settle(app);
 }
 
+fn schedules(app: &mut App) {
+    board(app);
+    let harness = Harness::<App>::new();
+    app.core = Some(harness.core.clone());
+    let entry = |name: &str, cron: &str, paused: bool| {
+        json!({
+            "machine": {"installation": "inst-build", "hostname": "build"}, "name": name,
+            "workflow": "self-improve", "checkout": "/src/collie", "cron": cron, "tz": "Europe/Copenhagen",
+            "paused": paused, "start": {"workflow": "self-improve", "inputs": {}, "workspace": "/src/collie", "verify": []},
+            "next": if paused { Value::Null } else { json!("2026-12-11T05:00:00.000Z") },
+            "last": {"occurrence": "2026-12-04T05:00:00.000Z", "outcome": {"kind": "run", "run": "run-1", "status": "complete"}},
+        })
+    };
+    app.open_page(collie_desktop_board::shell::Page::Schedules);
+    harness.fake.answer("schedules", Ok(json!([
+        {"installation": "inst-build", "profile": "build", "name": "Build box", "problem": null, "unreachable": false,
+            "schedules": [entry("self-improve", "0 6 * * 5", false), entry("renovate", "0 7 1 * *", true)]},
+        {"installation": "inst-local", "profile": "local", "name": "Local", "problem": null, "unreachable": false, "schedules": []},
+    ])));
+    harness.settle(app);
+    app.open_new_schedule();
+    if let Some(new) = app.pages.schedules.adding.as_mut() {
+        new.changing = std::env::var_os("SCENE_CHANGING").is_some();
+    }
+}
+
+fn parked(app: &mut App) {
+    let park = json!({"cause": "no-progress", "kind": "needs-you", "since": "2026-12-09T09:40:00Z",
+        "history": ["2026-12-09T10:05:00Z: rechecked failed — the same checks still fail",
+            "2026-12-09T09:50:00Z: resumed resumed — the Slice ran one more round"],
+        "healing": "run-83475d7c-heal-r1"});
+    for line in FLOCK.lines() {
+        let mut item: Value = serde_json::from_str(line).unwrap();
+        if let Some(tasks) = item["message"]["tasks"].as_array_mut() {
+            for task in tasks.iter_mut().filter(|task| task["run"] == "r1") {
+                task["state"] = json!("blocked");
+                task["park"] = park.clone();
+            }
+        }
+        app.apply(serde_json::from_value(item).unwrap());
+    }
+    let harness = Harness::<App>::new();
+    app.core = Some(harness.core.clone());
+    app.open_card("inst-build:b1");
+    let mut shown = detail(&json!(null));
+    shown["detail"]["park"] = park;
+    harness.fake.push("runDetail", Ok(shown));
+    harness.settle(app);
+}
+
+fn proposal(id: &str, state: &str, proposed: &str, more: Value) -> Value {
+    let mut item = json!({
+        "id": id, "hash": format!("h-{id}"), "project": "content", "project_name": "Content",
+        "archived": false, "task": "t1", "proposed": proposed,
+        "rationale": "The seeder ran twice against prod last week and nobody noticed until the counts drifted.",
+        "proposed_by": "the Project Manager", "proposed_at": "2026-12-08T09:12:00.000Z",
+        "state": state, "text": null, "approver": null, "answered_at": null,
+    });
+    for (key, value) in more.as_object().into_iter().flatten() {
+        item[key] = value.clone();
+    }
+    item
+}
+
+fn guidance_with(app: &mut App, guidance: Value) {
+    board(app);
+    let harness = Harness::<App>::new();
+    app.core = Some(harness.core.clone());
+    app.open_page(collie_desktop_board::shell::Page::Guidance);
+    harness.fake.answer(
+        "guidance",
+        Ok(
+            json!([{"installation": "inst-local", "profile": "local", "name": "Local",
+            "guidance": guidance, "problem": null, "unreachable": false}]),
+        ),
+    );
+    harness.settle(app);
+}
+
+/// The Archived page filtered to a Project whose name is long, with Tasks that ended each way.
+fn archived(app: &mut App) {
+    board(app);
+    let harness = Harness::<App>::new();
+    app.core = Some(harness.core.clone());
+    const DAY: f64 = 86_400_000.0;
+    let now = 1_796_904_000_000.0;
+    let installation = app.machines[0].machine.installation.clone();
+    let long = "project-payments-platform";
+    app.machines[0].projects.push(
+        serde_json::from_value(json!({"installation": installation, "id": long,
+            "name": "Payments platform: checkout, refunds and payouts", "starred": false,
+            "archived": true, "tasks": 2.0, "needs": 0.0, "archivedAt": now - 26.0 * DAY}))
+        .unwrap(),
+    );
+    let project = json!({"installation": installation, "id": long});
+    app.open_archived(serde_json::from_value(project.clone()).unwrap());
+    harness.fake.push(
+        "flockSettings",
+        Ok(json!({"settings": {"board.done_days": {"value": 7,
+            "at": "2026-12-01T00:00:00.000Z", "from": "scene", "differed": false}}})),
+    );
+    let task = |id: &str, label: &str, days: f64, ending: Value, mr: Value, by: &str| {
+        json!({"installation": installation, "task": id, "label": label, "projectId": project,
+            "archivedAt": now - days * DAY, "run": "r1", "runs": 2.0, "workflow": "implement",
+            "ending": ending, "mr": mr, "archivedBy": by})
+    };
+    let tasks = json!([
+        task(
+            "t1",
+            "Show why a Run waits in collie status",
+            7.0,
+            json!("released"),
+            json!("!689"),
+            "age"
+        ),
+        task(
+            "t2",
+            "Checkout v2: cart step",
+            8.0,
+            json!("merged"),
+            json!("!695"),
+            "age"
+        ),
+        task(
+            "t3",
+            "Disk admission: one fixed floor for every Machine",
+            9.0,
+            json!("superseded"),
+            json!("!694"),
+            "age"
+        ),
+        task(
+            "t4",
+            "Try one build cache shared between Runs",
+            21.0,
+            json!("stopped"),
+            Value::Null,
+            "hand"
+        ),
+        task(
+            "t5",
+            "Renovate the payment SDKs, week 41",
+            40.0,
+            Value::Null,
+            json!("!598"),
+            "age"
+        ),
+    ]);
+    harness
+        .fake
+        .answer("finishedTasks", Ok(json!({"tasks": tasks, "next": null})));
+    while harness
+        .fake
+        .answer("finishedTasks", Ok(json!({"tasks": [], "next": null})))
+    {}
+    harness.settle(app);
+}
+
+fn done_days(harness: &Harness<App>, days: f64) {
+    harness.fake.push(
+        "flockSettings",
+        Ok(json!({"settings": {"board.done_days": {"value": days,
+            "at": "2026-12-01T00:00:00.000Z", "from": "scene", "differed": false}}})),
+    );
+}
+
+/// A Finished, landed card's menu, offering Archive, on a board of that card alone.
+fn finished_menu(app: &mut App) {
+    for line in FLOCK.lines() {
+        let mut item: Value = serde_json::from_str(line).unwrap();
+        if let Some(tasks) = item["message"]["tasks"].as_array_mut() {
+            tasks.retain(|task| task["landed"] == true);
+        }
+        app.apply(serde_json::from_value(item).unwrap());
+    }
+    let harness = Harness::<App>::new();
+    app.core = Some(harness.core.clone());
+    let key = app
+        .placed()
+        .into_iter()
+        .find(|card| collie_desktop_board::board::cards::archivable(card.task))
+        .expect("the test Flock has a landed Finished Task")
+        .key;
+    app.board.finished_open = true;
+    app.board.menu = Some(key);
+    app.watch_done_days();
+    done_days(&harness, 7.0);
+    harness.settle(app);
+}
+
+/// An archived Task's record, opened from the Archived page: read-only, with Restore to Done.
+fn archived_task(app: &mut App) {
+    board(app);
+    let harness = Harness::<App>::new();
+    app.core = Some(harness.core.clone());
+    let installation = app.machines[0].machine.installation.clone();
+    let task: collie_desktop_protocol::generated::FinishedTask = serde_json::from_value(json!({
+        "installation": installation, "task": "t-archived",
+        "label": "Show why a Run waits in collie status", "projectId": null,
+        "archivedAt": 1_796_904_000_000.0 - 7.0 * 86_400_000.0, "run": "r1", "runs": 1.0,
+        "workflow": "implement", "ending": "released", "mr": "!689", "archivedBy": "age"}))
+    .unwrap();
+    app.watch_done_days();
+    done_days(&harness, 7.0);
+    app.open_archived_task(task, "r1".into());
+    app.show_tab("flow");
+    let flows: Value = serde_json::from_str(FLOWS).unwrap();
+    harness.fake.push("runDetail", Ok(detail(&flows["asking"])));
+    harness.settle(app);
+}
+
+fn workflow(
+    id: &str,
+    title: &str,
+    description: &str,
+    layer: &str,
+    inputs: Value,
+    metadata: Value,
+) -> Value {
+    let drawn = json!({"schema": null, "limits": []});
+    json!({"id": id, "title": title, "description": description, "layer": layer,
+        "path": format!("/home/mk/.collie/{layer}/workflows/{id}.workflow.ts"), "inputs": inputs,
+        "options": [{"name": "workspace", "meaning": "The checkout the Run works in"}],
+        "success": drawn, "error": drawn, "metadata": metadata, "broken": null, "files": []})
+}
+
+fn workflows(app: &mut App) {
+    board(app);
+    let harness = Harness::<App>::new();
+    app.core = Some(harness.core.clone());
+    app.nav.chat.set_open(false);
+    app.open_page(collie_desktop_board::shell::Page::Workflows);
+    let implement = workflow(
+        "implement",
+        "Implement",
+        "Builds a plan's tickets one at a time, reviews each and opens a merge request once every check passes.",
+        "user",
+        json!([
+            {"name": "plan", "required": true, "strategy": null, "limits": [],
+                "schema": {"type": "string", "description": "The plan to build: a run's plan directory or a spec"}},
+            {"name": "recovery", "required": false, "strategy": "previous-run", "limits": [],
+                "schema": {"type": "string", "description": "A parked Run to carry on from"}},
+            {"name": "then", "required": false, "strategy": null, "limits": [],
+                "schema": {"anyOf": [
+                    {"type": "string", "enum": [""], "title": "Ask at the merge request"},
+                    {"type": "string", "enum": ["finish"], "title": "End at the merge request"},
+                    {"type": "string", "enum": ["release"], "title": "Release it"}
+                ], "description": "What happens once the merge request is green"}},
+        ]),
+        json!({
+            "followUps": [{"id": "release", "title": "Release it", "workflow": "release", "when": "succeeded"}],
+            "actions": [{"id": "retro", "title": "Look back on it", "workflow": "self-improve"}],
+            "connections": {
+                "needs": {"gitlab": {"with": "Opens and updates the merge request"}},
+                "uses": {"slack": {"with": "Posts when it needs you", "without": "Toasts only"}},
+            },
+        }),
+    );
+    let others = [
+        ("plan", "Plan", "Turns a goal into a spec and tickets."),
+        (
+            "review",
+            "Review",
+            "Reviews a merge request and reports findings.",
+        ),
+        (
+            "self-improve",
+            "Self-improve: file and fix what Collie's own runs show",
+            "Files what its runs show and fixes it.",
+        ),
+        ("renovate", "Renovate", "Upgrades dependencies."),
+    ]
+    .map(|(id, title, about)| workflow(id, title, about, "shipped", json!([]), json!({})));
+    let mut all = vec![implement];
+    all.extend(others);
+    harness.fake.answer(
+        "definitions",
+        Ok(json!({"connectionUses": [], "workflows": all, "problems": [],
+            "personas": [
+                {"name": "implementer", "description": "Builds a ticket.", "body": "You build.", "layer": "baseline", "path": "/x/personas/implementer.md", "extends": null},
+                {"name": "reviewer", "description": "Reviews a change.", "body": "You review.", "layer": "baseline", "path": "/x/personas/reviewer.md", "extends": null},
+            ],
+            "errors": []})),
+    );
+    harness.settle(app);
+    app.pages.workflows.chosen = Some("workflow:implement".into());
+}
+
 fn artefact(
     run: &str,
     id: &str,
@@ -263,6 +551,59 @@ fn artefacts(app: &mut App) {
     harness.settle(app);
 }
 
+fn guidance(app: &mut App) {
+    let answered = json!({"approver": "mk", "answered_at": "2026-12-08T10:40:00.000Z"});
+    let mut edited = answered.clone();
+    edited["text"] =
+        json!("Seed prod only from a tagged release, and say which tag in the Run's summary.");
+    guidance_with(
+        app,
+        json!([
+            proposal(
+                "g1",
+                "pending",
+                "Run the Strapi seeder against prod only from a tagged release.",
+                json!({})
+            ),
+            proposal(
+                "g2",
+                "accepted",
+                "Seed prod only from a tagged release.",
+                edited
+            ),
+            proposal(
+                "g3",
+                "rejected",
+                "Skip review for seeder-only changes.",
+                answered
+            ),
+        ]),
+    );
+}
+
+fn guidance_empty(app: &mut App) {
+    guidance_with(app, json!([]));
+}
+
+fn guidance_write(app: &mut App) {
+    guidance(app);
+    let mut local: Value = serde_json::from_str(
+        FLOCK
+            .lines()
+            .find(|line| line.contains("\"Snapshot\""))
+            .unwrap(),
+    )
+    .unwrap();
+    local["message"]["projects"] = json!([{"installation": "inst-local", "id": "content",
+        "name": "Content", "starred": false, "archived": false, "tasks": 1.0, "needs": 0.0}]);
+    app.apply(serde_json::from_value(local).unwrap());
+    app.write_guidance();
+    if let Some(writing) = app.pages.guidance.writing.as_mut() {
+        writing.text =
+            rune::TextEdit::new(String::from("Keep each seeder run under its own Task."));
+    }
+}
+
 fn settings_chat_closed(app: &mut App) {
     settings(app);
     app.nav.chat.set_open(false);
@@ -285,6 +626,15 @@ const SCENES: &[Scene] = &[
     ("settings", settings),
     ("settings-chat-closed", settings_chat_closed),
     ("settings-notifications", settings_notifications),
+    ("schedules", schedules),
+    ("parked", parked),
+    ("guidance", guidance),
+    ("guidance-empty", guidance_empty),
+    ("guidance-write", guidance_write),
+    ("archived", archived),
+    ("finished-menu", finished_menu),
+    ("archived-task", archived_task),
+    ("workflows", workflows),
     ("artefacts", artefacts),
 ];
 

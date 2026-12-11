@@ -72,6 +72,7 @@ function slugs(markdown: string) {
 test("every link between the repository's documents resolves, anchors included", () =>
   runEffect(
     Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
       const pages = yield* readAll(Arr.filter(files, Str.endsWith(".md")));
       const headings = new Map(Arr.map(pages, ([file, text]) => [file, slugs(text)] as const));
       expect(headings.has("AGENTS.md")).toBe(true);
@@ -83,15 +84,19 @@ test("every link between the repository's documents resolves, anchors included",
             continue;
           }
           const [path, anchor] = Str.split(link!, "#");
-          if (path !== "" && !pipe(path, Str.endsWith(".md"))) {
+          const target = path === "" ? file : resolve(file, path);
+          if (!pipe(target, Str.endsWith(".md"))) {
+            if (!(yield* fs.exists(`${ROOT}/${target}`))) {
+              broken.push(`${file} -> ${link} (no such file)`);
+            }
             continue;
           }
-          const target = headings.get(path === "" ? file : resolve(file, path));
-          if (target === undefined) {
+          const anchors = headings.get(target);
+          if (anchors === undefined) {
             broken.push(`${file} -> ${link} (no such file)`);
             continue;
           }
-          if (anchor !== undefined && !target.has(anchor)) {
+          if (anchor !== undefined && !anchors.has(anchor)) {
             broken.push(`${file} -> ${link} (no such heading)`);
           }
         }
@@ -118,7 +123,7 @@ test("every plain-text ADR reference names an ADR that exists", () =>
       for (const [file, text] of yield* readAll(checked)) {
         for (const [mention, number, slug] of pipe(
           text,
-          Str.matchAll(/ADR-(?:(\d{4})|draft-([a-z0-9]+(?:-[a-z0-9]+)*))/g),
+          Str.matchAll(/ADR-(?:(\d[\w-]*)|draft-([\w-]+))/g),
         )) {
           const exists = number !== undefined ? numbers.has(number) : drafts.has(slug);
           if (!exists) {
