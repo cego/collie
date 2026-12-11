@@ -1512,7 +1512,34 @@ record: what is done there goes to that Machine's host, never to another. A card
 merge request on one Machine, and every card from a host older than the list, is drawn as
 before.
 
-A record's **Flow** has one row per Run, oldest first, then Release. A row
+A record opened through its Task lists every Run of the Task on **Flow**, newest first and
+numbered from the Task's first. The Run the record has open is expanded with its map; every
+other Run is folded to one line: its number, Workflow, state, when it started, its Machine,
+what it did to each merge request (**opened !609**, **pushed 3 heads to !609**, **no
+change to !609**, or **pushes to !609 not recorded** for a Run from before its host kept the
+push ledger), each naming its merge request,
+and its Disposition. Pressing a folded line opens that Run on Flow and folds the one open
+before, so one Run is expanded at a time; **Older Runs** pages in the rest. A superseded Run
+is greyed but keeps its own status: a failed Run still reads **failed**, followed by
+**superseded by Run 8**, which opens Run 8, or **superseded by Run … on <Machine>** when its
+successor is on another Machine, which opens that Run on its Machine. The successor's line
+reads **takes over from Run 7**, linking back. A link to a Run on a page not yet read pages
+it in and expands it, and one to a Run of another Task opens that Task's Runs. A host older than these facts draws the lines without the merge request words
+or the Disposition, and a record opened outside a Task shows its map alone.
+
+Every Run but the Task's newest offers **Mark superseded by…**: a picker of the Task's Runs
+admitted after it, the newest picked, which records `superseded` naming the Run you pick.
+The Run's own status stays as it is; what it owes moves to the Run picked. The Task's latest
+Run, while it is parked or failed and its host offers the follow-up that takes over its
+directory, also offers **Take over in a new Run…**: one confirmation starts that follow-up and
+then marks the Run superseded by the Run it started. Should the second step fail, the record
+says the new Run started but the old one was not marked, and **Mark superseded by…** is still
+there to do it. A card's **Mark superseded**, for a Task with a Run later than the card's,
+opens the same picker on the Task's Flow; with none, it is recorded as before.
+
+The map has one row per Run, oldest first, then Release. A Change run's row whose
+starting Step is a Step of the open Run is drawn beneath that Step, with its merge request
+named beside its Machine; any other row is drawn as its own. A row
 wraps its Steps to the record's width under a line naming the Run, its Machine and who
 started it; a long Step name is shortened, and its hover and spoken name give it whole.
 Selecting a Step turns the map into a rail: each Run on one line, its Steps
@@ -2370,13 +2397,18 @@ or a jump chose one; a record opened another way opens on **Flow** where the hos
 one. **Overview** gives the goal and **Done when** from the Task's current spec, or the
 instruction the Task was queued with; how the Task stands now; each open decision with the
 Workflow, Run, Machine and agent it comes from, answered in place as the question dialog
-answers it; the agents it can reach, each opening its own pane on **Terminal**; its Runs,
-newest first, each with its Workflow, state and Machine, older ones a press away; its
+answers it; the agents it can reach, each opening its own pane on **Terminal**; its current
+Run with its Workflow, state and Machine, and "N earlier Runs", which opens **Flow**, where every
+Run is listed; its
 **Evidence**, every artefact its Runs hold, each named with its kind, revision, Run and
 Machine and opening on that Run's **Artefacts** with it chosen; its **Changes**, each merge
-request once by its repository and number, with every Run that opened or targeted it, each
-opening on that Run's **MR**, and a bare number whose repository is not recorded left on its
-own Run; its **Reviews**, every reviewer's report and the synthesis apart, each with its
+request once by its repository and number, with every Run that opened it, pushed to it or was
+pointed at it, each choosing that Run: on its **MR** tab where the Run records just one merge
+request, and on its first tab where it records none or several. Where its host keeps the push ledger, each Run says what it did there:
+"opened" or "pushed" with the number of heads it pushed, "no change", or "pushes not recorded"
+for a Run from before the ledger, and a superseded Run is marked "superseded by Run N" beside
+it, the Task's older Runs being read in for that without asking; an older host's Runs say
+"opened" or "targeted", and a bare number whose repository is not recorded left on its own Run; its **Reviews**, every reviewer's report and the synthesis apart, each with its
 verdict, findings, the revision it recorded (never the merge request's current head) and its
 merge request, opening that Run's **Review**. Under a report, each finding its reviewer placed
 on a file and line of a merge request at a recorded head opens straight in that Run's Diff

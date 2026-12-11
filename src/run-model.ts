@@ -859,7 +859,58 @@ export const makeRunModel = Effect.fn("RunModel.make")(function* (
           }
           return Effect.flatMap(versionNow, check);
         });
-      return Object.assign(lookup, { peek, extend });
+      const readMany = (
+        runs: ReadonlyArray<string>,
+        key: string,
+        read: Effect.Effect<ReadonlyMap<string, A>>,
+      ) =>
+        Effect.suspend(() => {
+          const resolvedTopic = resolveTopic(key);
+          const fill = (now: number) => {
+            if (now !== version) {
+              byRun.clear();
+              version = now;
+            }
+            const held = Arr.filter(runs, (run) => heldRecords.keeps(run));
+            const ats = Arr.map(held, (run) => topicAt(run, resolvedTopic));
+            return Effect.scoped(
+              Effect.flatMap(Effect.forEach(held, readingFrom), (sinces) =>
+                Effect.tap(read, (values) =>
+                  Effect.sync(() => {
+                    for (const [i, run] of held.entries()) {
+                      const value = values.get(run);
+                      if (
+                        value !== undefined &&
+                        heldRecords.keeps(run) &&
+                        version === now &&
+                        cleared <= sinces[i]! &&
+                        (fences.get(run) ?? 0) <= sinces[i]! &&
+                        topicAt(run, resolvedTopic) === ats[i]
+                      ) {
+                        byRun.set(
+                          run,
+                          (byRun.get(run) ?? new Map()).set(key, { at: ats[i], value }),
+                        );
+                      }
+                    }
+                  }),
+                ),
+              ),
+            );
+          };
+          if (writerVersion !== undefined) {
+            return fill(writerVersion());
+          }
+          if (sql === undefined) {
+            return fill(0);
+          }
+          const active = batchedVersions.get(sql);
+          if (active !== undefined) {
+            return fill(active.version);
+          }
+          return Effect.flatMap(versionNow, fill);
+        });
+      return Object.assign(lookup, { peek, extend, readMany });
     },
     published: (version) => link?.published?.(version),
     versionOf: (sql) =>
