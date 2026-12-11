@@ -5,7 +5,7 @@ import * as Option from "effect/Option";
 import { expect, test } from "bun:test";
 import { platformLayer } from "../src/platform";
 import { Effect, Fiber, FileSystem, Schema, Stream } from "effect";
-import type { ArtefactSearch } from "../src/artefact-model";
+import type { Artefact, ArtefactSearch } from "../src/artefact-model";
 import { FlockArtefacts } from "../src/artefact-search";
 import type { FlockSearch } from "../src/artefact-search";
 import { runOwnerOn, searchMachines } from "../desktop/src/bun/machine";
@@ -2146,6 +2146,40 @@ const flockOn = (asked: Array<Asked>, machines: ReadonlyArray<ChatMachine>) => (
   machines: () => machines,
 });
 
+test("collie_herd lists each Machine's suggested Projects with the Machine that takes them", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const asked: Array<Asked> = [];
+      const offering: ChatMachine = {
+        ...machine("vm-mk", [], asked),
+        board: {
+          _tag: "Live",
+          herds: [{ id: "h1" }],
+          tasks: [],
+          protocol: PROTOCOL,
+          files: true,
+          suggestions: [
+            {
+              key: "repo:github.com/cego/alpha",
+              name: "Alpha",
+              repository: "github.com/cego/alpha",
+              forge: "github",
+              tasks: ["task-1"],
+            },
+          ],
+        },
+      };
+      const said = yield* callFlockTool(
+        flockOn(asked, [machine("mk-pc", [], asked), offering]),
+        "collie_herd",
+        {},
+      ).pipe(Effect.provide(platformLayer));
+      expect(said).toContain(
+        '- repo:github.com/cego/alpha on vm-mk: "Alpha", repository github.com/cego/alpha, Tasks task-1',
+      );
+    }),
+  ));
+
 test("a bare id no board lists yet is read on the one Machine whose host has it", () =>
   Effect.runPromise(
     Effect.gen(function* () {
@@ -2640,6 +2674,58 @@ test("collie_helle says what Helle answered when it refuses, and how to give Des
 
 const PAYMENTS = { installation: "i-vm-mk", id: "payments" };
 
+test("Flock chat creates a Project on the named Machine and changes a repository on the Project's owner", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const asked: Array<Asked> = [];
+      const pc = machine("mk-pc", [], asked);
+      const vm = machine("vm-mk", [], asked);
+      const payments = {
+        ...PAYMENTS,
+        name: "Payments",
+        archived: false,
+        starred: false,
+        tasks: 0,
+        needs: 0,
+      };
+      const flock = {
+        ...flockOf(asked),
+        machines: () => [pc, { ...vm, board: { ...vm.board, projects: [payments] } }],
+      };
+      const repository = "github.com/cego/payments";
+      const said = yield* callFlockTool(flock, "collie_do", {
+        actions: [
+          {
+            kind: "project_create",
+            name: "Collie",
+            machine: "mk-pc",
+            repository: "github.com/cego/collie",
+          },
+          { kind: "project_set_repository", project: PAYMENTS.id, repository },
+        ],
+      }).pipe(Effect.provide(platformLayer));
+      expect(said).toBe("project_create: applied\nproject_set_repository: applied");
+      const actions = Arr.filter(asked, ({ op }) => op === "act");
+      expect(actions).toMatchObject([
+        {
+          machine: "mk-pc",
+          payload: {
+            actions: [
+              { kind: "project_create", name: "Collie", repository: "github.com/cego/collie" },
+            ],
+          },
+        },
+        {
+          machine: "vm-mk",
+          payload: {
+            actions: [{ kind: "project_set_repository", project: PAYMENTS.id, repository }],
+          },
+        },
+      ]);
+      expect(actions[0]?.payload).not.toHaveProperty("actions.0.machine");
+    }),
+  ));
+
 const projectFlock = (asked: Array<Asked>) => ({
   ...flockOf(asked),
   scope: PAYMENTS,
@@ -2776,6 +2862,22 @@ test("a Project chat reads its Linear backlog on the Machine that keeps the Proj
         "<machine>:<project>",
       );
       expect(asked).toEqual([]);
+    }).pipe(Effect.provide(platformLayer)),
+  ));
+
+test("a Project chat reads its backlog on the Machine that keeps the Project", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const asked: Array<Asked> = [];
+      const said = yield* callFlockTool(projectFlock(asked), "collie_backlog", { after: "c-50" });
+      expect(said).toContain("collie_backlog answered by vm-mk");
+      expect(Arr.filter(asked, (one) => one.op === "read")).toEqual([
+        {
+          machine: "vm-mk",
+          op: "read",
+          payload: { tool: "collie_backlog", input: { after: "c-50", project: "payments" } },
+        },
+      ]);
     }).pipe(Effect.provide(platformLayer)),
   ));
 
@@ -3038,6 +3140,64 @@ test("a Task's chat never reads its Task id as a Project's handover", () =>
       const said = yield* callFlockTool(flock, "collie_handover", {});
       expect(said).toContain("<machine>:<project>");
       expect(Arr.filter(asked, ({ op }) => op === "read")).toEqual([]);
+    }).pipe(Effect.provide(platformLayer)),
+  ));
+
+test("a Project chat's turn names the Project's artefacts when they are new to the conversation", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const asked: Array<Asked> = [];
+      const attached = (id: string, title: string, kind: string) =>
+        ({
+          id,
+          owner: "payments",
+          kind,
+          role: "input",
+          title,
+          ref: `registered:/${id}`,
+          source: `/${id}`,
+          mediaType: "text/markdown",
+          size: 1,
+          revision: 1,
+          digest: "",
+          registeredAt: "2026-12-01T09:00:00.000Z",
+          observedAt: "2026-12-01T09:00:00.000Z",
+          detectedAt: "2026-12-01T09:00:00.000Z",
+          seen: null,
+          sourceAvailability: "available",
+          retainedAvailability: "none",
+          reason: null,
+        }) satisfies Artefact;
+      let about: ProjectAbout = {
+        project: "payments",
+        name: "Payments",
+        archived: false,
+        proposals: [],
+        artefacts: [attached("a-1", "The design", "link")],
+      };
+      const base = projectFlock(asked);
+      const flock = {
+        ...base,
+        machines: () =>
+          Arr.map(base.machines(), (one) =>
+            one.name !== "vm-mk" || one.door === undefined
+              ? one
+              : { ...one, door: { ...one.door, projectAbout: () => Effect.succeed(about) } },
+          ),
+      };
+      const told = { last: undefined };
+      const first = (yield* projectFocus(flock, told)) ?? "";
+      expect(first).toContain('"The design" (link');
+
+      const second = (yield* projectFocus(flock, told)) ?? "";
+      expect(second).not.toContain("The design");
+
+      about = {
+        ...about,
+        artefacts: [...(about.artefacts ?? []), attached("a-2", "brief.md", "file")],
+      };
+      const third = (yield* projectFocus(flock, told)) ?? "";
+      expect(third).toContain('"brief.md" (file');
     }).pipe(Effect.provide(platformLayer)),
   ));
 

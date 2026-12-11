@@ -66,7 +66,7 @@ test("the host discovers only Run collections and retains their selected revisio
         const shown = yield* artefactsOn(
           { machine: { profile: "local", name: "Local" }, desktop: door },
           true,
-          runId,
+          { runId },
         );
         expect(Arr.map(shown.items, (one) => one.ref)).toEqual(
           Arr.map(found.items, (one) => one.ref),

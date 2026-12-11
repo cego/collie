@@ -9,6 +9,7 @@ pub mod evidence;
 mod overview;
 pub mod reports;
 pub mod review;
+pub mod runs;
 pub mod tabs;
 pub(crate) mod view;
 pub mod when;
@@ -96,6 +97,23 @@ pub enum Form {
         fields: Vec<crate::board::offer_form::OfferEntry>,
         /// The change it is taken on, at the head its tab showed, for an offer that ships it.
         change: Option<review::Change>,
+    },
+    /// "Mark superseded by…": the Task's later Runs, one picked.
+    Supersede {
+        installation: String,
+        run: String,
+        n: usize,
+        state: String,
+        later: Vec<runs::Later>,
+        picked: usize,
+    },
+    /// "Take over in a new Run…": the offer started once confirmed.
+    TakeOver {
+        installation: String,
+        run: String,
+        n: usize,
+        state: String,
+        offer: collie_desktop_protocol::generated::Offer,
     },
     /// A proposal waiting for a yes or a no.
     Proposal {
@@ -944,6 +962,10 @@ impl App {
                 self.read_task_runs();
                 self.read_task_changes();
             }
+            "flow" => {
+                self.read_task_runs();
+                self.read_task_changes();
+            }
             "diff" => self.read_diff(),
             "plan" => self.read_plan_file(),
             "evidence" => self.read_shots(),
@@ -1069,7 +1091,7 @@ impl App {
             .as_ref()
             .is_some_and(|held| held.agent.as_deref() == Some(agent.as_str()));
         if !same {
-            self.attach(Side::Step);
+            self.attach_pane(Side::Step);
         }
     }
 
@@ -1101,11 +1123,11 @@ impl App {
     /// agent that starts or stops work leaves the pane shown where it is, as Desktop does.
     pub fn open_terminal(&mut self) {
         if self.terminal.is_none() {
-            self.attach(Side::Shown);
+            self.attach_pane(Side::Shown);
         }
         let split = self.record.open.as_ref().is_some_and(|r| r.split.is_some());
         if split && self.beside.is_none() {
-            self.attach(Side::Beside);
+            self.attach_pane(Side::Beside);
         }
     }
 
@@ -1118,13 +1140,13 @@ impl App {
         {
             record.picked = shown;
         }
-        self.attach(Side::Shown);
+        self.attach_pane(Side::Shown);
     }
 
     pub fn reconnect_side(&mut self, side: Side) {
         match side {
             Side::Shown => self.reconnect(),
-            Side::Beside | Side::Step | Side::Popped(_) => self.attach(side),
+            Side::Beside | Side::Step | Side::Popped(_) => self.attach_pane(side),
         }
     }
 
@@ -1138,7 +1160,7 @@ impl App {
 
     /// Asks for the agent's own Run's pane, as `askedFor` does: an agent of a Run under the
     /// card's is found only under its own. Only while a pane is shown, so none is attached unseen.
-    fn attach(&mut self, side: Side) {
+    fn attach_pane(&mut self, side: Side) {
         if let Side::Popped(n) = side {
             return self.attach_popped(n);
         }
@@ -1380,7 +1402,7 @@ impl App {
             Side::Beside => record.split = Some(agent),
             Side::Shown | Side::Step | Side::Popped(_) => record.picked = Some(agent),
         }
-        self.attach(side);
+        self.attach_pane(side);
     }
 
     pub fn toggle_pane_menu(&mut self, side: Side) {
@@ -1596,7 +1618,7 @@ impl App {
         if let Some(record) = &mut self.record.open {
             record.split = Some(next);
         }
-        self.attach(Side::Beside);
+        self.attach_pane(Side::Beside);
     }
 
     /// The open record's Task chat as a tab: the board's `chat` while it serves one, else the

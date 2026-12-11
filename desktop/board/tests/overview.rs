@@ -274,8 +274,12 @@ fn the_overview_reads_the_goal_and_done_when_from_the_tasks_current_spec_and_lis
             .contains("A refund is paid once however often it is asked for.")
     );
     assert!(said_in(&runtime, "overview-done").contains("A replayed refund request is refused."));
-    assert!(node(&runtime, "overview-runs/overview-run-r-implement").is_some());
     assert!(node(&runtime, "overview-runs/overview-run-r-review").is_some());
+    assert!(node(&runtime, "overview-runs/overview-run-r-implement").is_none());
+    assert_eq!(
+        name(&runtime, "overview-runs/overview-runs-earlier"),
+        "1 earlier Run"
+    );
 }
 
 #[test]
@@ -346,15 +350,15 @@ fn a_run_opened_from_activity_keeps_project_and_task_in_the_breadcrumb_and_back_
         .fake
         .answer("taskContext", Ok(context(json!([post]))));
     settle(&harness, &mut runtime);
-    let crumbs = "Payments › Handle duplicate refunds";
-    assert_eq!(name(&runtime, "record-breadcrumb"), crumbs);
+    let crumbs = "Board › Payments › Handle duplicate refunds";
+    assert_eq!(name(&runtime, "breadcrumb"), crumbs);
     press(&mut runtime, "activity-p1/activity-run");
     let shown = runtime.state.record.open.as_ref().unwrap();
     assert_eq!(shown.run, "r-implement", "the Run the entry came from");
-    assert_eq!(name(&runtime, "record-breadcrumb"), crumbs);
+    assert_eq!(name(&runtime, "breadcrumb"), crumbs);
     press(&mut runtime, "run-selector/run-r-review");
     assert_eq!(runtime.state.record.open.as_ref().unwrap().run, "r-review");
-    assert_eq!(name(&runtime, "record-breadcrumb"), crumbs);
+    assert_eq!(name(&runtime, "breadcrumb"), crumbs);
     press(&mut runtime, "back");
     assert_eq!(
         runtime.state.record.open.as_ref().unwrap().run,
@@ -362,7 +366,7 @@ fn a_run_opened_from_activity_keeps_project_and_task_in_the_breadcrumb_and_back_
     );
     press(&mut runtime, "back");
     assert_eq!(runtime.state.record_tab(), "overview");
-    assert_eq!(name(&runtime, "record-breadcrumb"), crumbs);
+    assert_eq!(name(&runtime, "breadcrumb"), crumbs);
     press(&mut runtime, "back");
     assert!(runtime.state.record.open.is_none(), "then the board");
 }
@@ -545,8 +549,8 @@ fn evidence_of_one_name_from_two_runs_opens_each_in_its_own_run_and_back_returns
     );
     assert_eq!(runtime.state.record_tab(), "artefacts");
     assert_eq!(
-        name(&runtime, "record-breadcrumb"),
-        "Payments › Handle duplicate refunds"
+        name(&runtime, "breadcrumb"),
+        "Board › Payments › Handle duplicate refunds"
     );
     harness.fake.answer(
         "artefacts",
@@ -787,7 +791,7 @@ fn a_task_whose_agents_ended_and_whose_card_left_the_board_still_opens_each_runs
         "the Task's own Runs index still lists its Runs"
     );
     assert_eq!(
-        name(&runtime, "record-breadcrumb"),
+        name(&runtime, "breadcrumb"),
         "Board › Trace payment timeouts"
     );
 
@@ -1644,6 +1648,7 @@ fn at_320_points_the_overview_keeps_every_control_inside_the_record_and_says_whe
     let mut runtime = runtime_of(&harness, vec![snapshot(vec![task])]);
     overview_read(&harness, &mut runtime, refunds_runs());
     runtime.state.nav.chat.set_open(false);
+    runtime.state.nav.rail = Some(false);
     runtime.set_viewport((592.0, 4000.0), 1.0);
     runtime.invalidate();
     runtime.frame(2.0);
@@ -1674,4 +1679,786 @@ fn at_320_points_the_overview_keeps_every_control_inside_the_record_and_says_whe
         name(&runtime, "overview-post-to"),
         "Posts to Handle duplicate refunds"
     );
+}
+
+fn oxlint(part: &str) -> Value {
+    let read: Value = serde_json::from_str(include_str!("../../fixtures/oxlint.json")).unwrap();
+    let mut part = read[part].clone();
+    part["task"] = json!("t9");
+    part
+}
+
+fn flow_node(id: &str, title: &str) -> Value {
+    json!({"id": id, "title": title, "kind": "agent", "description": "", "role": "builder",
+        "declared": true, "state": "done", "said": null, "wait": null, "produces": null,
+        "offPath": false, "place": null, "started": null, "ended": null, "attempts": [],
+        "ranOn": null, "questions": [], "runs": []})
+}
+
+fn flow_lane(run: &str, title: &str, nodes: Value, started_by: Value) -> Value {
+    let mut lane = json!({"run": run, "workflow": "implement", "title": title, "machine": "mk-pc",
+        "requestedBy": null, "execution": "completed", "declared": true, "nodes": nodes});
+    if !started_by.is_null() {
+        lane["startedBy"] = started_by;
+    }
+    lane
+}
+
+fn with_flow(run: &str, lanes: Value) -> Value {
+    let mut read = detail(run);
+    read["detail"]["flow"] = json!({"lanes": lanes, "current": null, "release": null});
+    read
+}
+
+fn own_flow(run: &str) -> Value {
+    with_flow(
+        run,
+        json!([flow_lane(
+            run,
+            "Implement",
+            json!([flow_node("build", "Build")]),
+            Value::Null
+        )]),
+    )
+}
+
+fn keys_starting(runtime: &Runtime<App>, prefix: &str) -> Vec<String> {
+    within(&runtime.accessibility_json())
+        .into_iter()
+        .filter_map(|n| n["key"].as_str())
+        .filter(|k| k.starts_with(prefix))
+        .map(String::from)
+        .collect()
+}
+
+/// oxlint's Task on its Flow, Run `open` shown with `flow`.
+fn oxlint_flow(harness: &Harness<App>, open: &str, flow: Value) -> Runtime<App> {
+    oxlint_flow_with(harness, open, flow, oxlint("runs"), vec![])
+}
+
+/// oxlint's Task on its Flow as `runs` page it, beside the cards of `others`.
+fn oxlint_flow_with(
+    harness: &Harness<App>,
+    open: &str,
+    flow: Value,
+    runs_read: Value,
+    others: Vec<Value>,
+) -> Runtime<App> {
+    oxlint_flow_carded(harness, open, flow, runs_read, others, json!({}))
+}
+
+/// As `oxlint_flow_with`, its card carrying `card` besides.
+fn oxlint_flow_carded(
+    harness: &Harness<App>,
+    open: &str,
+    flow: Value,
+    runs_read: Value,
+    others: Vec<Value>,
+    card: Value,
+) -> Runtime<App> {
+    let runs: Vec<String> = (1..=11).map(|n| format!("r{n}")).collect();
+    let mut more = json!({"run": open, "runs": runs,
+        "projectId": {"installation": "inst-pc", "id": "project-payments"}});
+    for (key, value) in card.as_object().into_iter().flatten() {
+        more[key] = value.clone();
+    }
+    let task = task("t9", "Fix oxlint", "active", more);
+    let mut items = vec![snapshot(vec![task])];
+    items.extend(others);
+    let mut runtime = runtime_of(harness, items);
+    press(&mut runtime, "card-t9-name");
+    let mut read = context(json!([]));
+    read["task"] = json!("t9");
+    harness.fake.answer("taskContext", Ok(read));
+    harness.fake.answer("taskRuns", Ok(runs_read));
+    harness.fake.answer("taskChanges", Ok(oxlint("changes")));
+    harness.fake.push("runDetail", Ok(flow));
+    settle(harness, &mut runtime);
+    press(&mut runtime, "tab-flow");
+    settle(harness, &mut runtime);
+    runtime
+}
+
+#[test]
+fn the_flow_lists_every_run_of_the_task_with_one_expanded_and_its_hand_over_both_ways() {
+    let harness = Harness::new();
+    let runtime = oxlint_flow(&harness, "r11", own_flow("r11"));
+    assert_eq!(keys_starting(&runtime, "flow-open-"), ["flow-open-r11"]);
+    let folded = keys_starting(&runtime, "flow-fold-");
+    assert_eq!(
+        folded,
+        (1..=10)
+            .rev()
+            .map(|n| format!("flow-fold-r{n}"))
+            .collect::<Vec<_>>(),
+        "every other Run folded, newest first"
+    );
+    let seventh = said_in(&runtime, "flow-fold-r7");
+    assert!(seventh.contains("Run 7 · implement · failed"), "{seventh}");
+    assert!(seventh.contains("superseded by Run 8"), "{seventh}");
+    assert!(
+        said_in(&runtime, "flow-fold-r8").contains("takes over from Run 7"),
+        "{}",
+        said_in(&runtime, "flow-fold-r8")
+    );
+    assert!(said_in(&runtime, "flow-fold-r3").contains("pushed 3 heads to !609"));
+    assert!(
+        node(&runtime, "flow-open-r11/flow-row-r11").is_some(),
+        "the open Run's map"
+    );
+}
+
+#[test]
+fn choosing_a_folded_run_expands_it_and_folds_the_one_open_before() {
+    let harness = Harness::new();
+    let mut runtime = oxlint_flow(&harness, "r11", own_flow("r11"));
+    press(&mut runtime, "flow-fold-r5/open");
+    harness.fake.push("runDetail", Ok(own_flow("r5")));
+    settle(&harness, &mut runtime);
+    assert_eq!(runtime.state.record.open.as_ref().unwrap().run, "r5");
+    assert_eq!(runtime.state.record_tab(), "flow");
+    assert_eq!(keys_starting(&runtime, "flow-open-"), ["flow-open-r5"]);
+    assert!(node(&runtime, "flow-fold-r11").is_some());
+    assert_eq!(keys_starting(&runtime, "flow-fold-").len(), 10);
+
+    press(&mut runtime, "flow-fold-r7/mark-r8");
+    harness.fake.push("runDetail", Ok(own_flow("r8")));
+    settle(&harness, &mut runtime);
+    assert_eq!(
+        runtime.state.record.open.as_ref().unwrap().run,
+        "r8",
+        "superseded by Run 8 chooses Run 8"
+    );
+}
+
+#[test]
+fn a_change_run_is_drawn_under_the_step_that_started_it_with_its_merge_request() {
+    let harness = Harness::new();
+    let lanes = json!([
+        flow_lane(
+            "r11",
+            "Implement",
+            json!([
+                flow_node("build", "Build"),
+                flow_node("change-runs", "Change runs")
+            ]),
+            Value::Null
+        ),
+        flow_lane(
+            "c1",
+            "Change run 1",
+            json!([flow_node("build", "Build")]),
+            json!({"run": "r11", "step": "change-runs"})
+        ),
+        flow_lane(
+            "c2",
+            "Review",
+            json!([flow_node("review", "Review")]),
+            Value::Null
+        ),
+    ]);
+    let mut changes = oxlint("changes");
+    changes["changes"].as_array_mut().unwrap().push(
+        json!({"id": "gitlab:cego/oxlint!610", "label": "!610", "url": null, "runs": [
+        {"installation": "inst-pc", "run": "c1", "workflow": "implement", "relation": "opened",
+            "said": "!610", "did": "opened", "heads": []}]}),
+    );
+    let runs: Vec<String> = (1..=11).map(|n| format!("r{n}")).collect();
+    let task = task(
+        "t9",
+        "Fix oxlint",
+        "active",
+        json!({"run": "r11", "runs": runs,
+        "projectId": {"installation": "inst-pc", "id": "project-payments"}}),
+    );
+    let mut runtime = runtime_of(&harness, vec![snapshot(vec![task])]);
+    press(&mut runtime, "card-t9-name");
+    let mut read = context(json!([]));
+    read["task"] = json!("t9");
+    harness.fake.answer("taskContext", Ok(read));
+    harness.fake.answer("taskRuns", Ok(oxlint("runs")));
+    harness.fake.answer("taskChanges", Ok(changes));
+    harness.fake.push("runDetail", Ok(with_flow("r11", lanes)));
+    settle(&harness, &mut runtime);
+    press(&mut runtime, "tab-flow");
+    settle(&harness, &mut runtime);
+
+    let under = node(
+        &runtime,
+        "flow-row-r11/flow-under-r11-change-runs/flow-row-c1",
+    )
+    .expect("Change run 1 under the Step that started it");
+    assert!(
+        under["name"].as_str().unwrap().contains("!610"),
+        "{}",
+        under["name"]
+    );
+    assert!(node(&runtime, "flow/flow-row-c2").is_some());
+    assert!(
+        node(&runtime, "flow-row-r11/flow-row-c2").is_none(),
+        "a lane no Step started is drawn as today"
+    );
+}
+
+#[test]
+fn a_hand_over_to_a_run_on_an_older_page_pages_it_in_and_expands_it() {
+    let harness = Harness::new();
+    let mut first = oxlint("runs");
+    let oldest = first["runs"].as_array_mut().unwrap().pop().unwrap();
+    first["older"] = json!(1.0);
+    first["runs"][0]["takesOverFrom"] = json!(["r1"]);
+    let mut runtime = oxlint_flow_with(&harness, "r11", own_flow("r11"), first.clone(), vec![]);
+    assert_eq!(keys_starting(&runtime, "flow-fold-").len(), 9);
+
+    let mut older = oxlint("runs");
+    older["runs"] = json!([oldest]);
+    harness.fake.will_answer("taskRuns", Ok(first));
+    harness.fake.will_answer("taskRuns", Ok(older));
+    harness
+        .fake
+        .will_answer("taskChanges", Ok(oxlint("changes")));
+    press(&mut runtime, "flow-open-r11/mark-r1");
+    harness.fake.push("runDetail", Ok(own_flow("r1")));
+    settle(&harness, &mut runtime);
+    settle(&harness, &mut runtime);
+
+    assert_eq!(runtime.state.record.open.as_ref().unwrap().run, "r1");
+    assert_eq!(
+        harness.fake.asked_of("taskRuns").last().unwrap()["before"],
+        "r2",
+        "the page holding Run 1 is read"
+    );
+    assert_eq!(keys_starting(&runtime, "flow-open-"), ["flow-open-r1"]);
+    assert_eq!(keys_starting(&runtime, "flow-fold-").len(), 10);
+    assert!(node(&runtime, "flow-open-r1/flow-row-r1").is_some());
+}
+
+#[test]
+fn a_successor_in_another_task_opens_with_that_tasks_own_runs() {
+    let harness = Harness::new();
+    let mut runs = oxlint("runs");
+    runs["runs"][4]["disposition"]["successor"] = json!({"run": "x1"});
+    let other = task(
+        "t8",
+        "Lint the rest",
+        "active",
+        json!({"run": "x1", "runs": ["x1"],
+            "projectId": {"installation": "inst-pc", "id": "project-payments"}}),
+    );
+    let mut runtime = oxlint_flow_with(&harness, "r11", own_flow("r11"), runs, vec![]);
+    runtime
+        .state
+        .apply(serde_json::from_value(snapshot(vec![other])).unwrap());
+    let mut t8 = oxlint("runs");
+    t8["task"] = json!("t8");
+    t8["runs"] = json!([task_run("x1", "implement", "running", json!([]))]);
+    harness.fake.will_answer("taskRuns", Ok(t8));
+    harness.fake.will_answer(
+        "taskChanges",
+        Ok(
+            json!({"task": "t8", "unresolved": [], "reviews": [], "unreadable": null,
+            "changes": []}),
+        ),
+    );
+    press(&mut runtime, "flow-fold-r7/mark-x1");
+    harness.fake.push("runDetail", Ok(own_flow("x1")));
+    settle(&harness, &mut runtime);
+
+    let record = runtime.state.record.open.as_ref().unwrap();
+    assert_eq!(record.run, "x1");
+    assert_eq!(record.task.as_deref(), Some("t8"));
+    assert_eq!(
+        harness.fake.asked_of("taskRuns").last().unwrap()["task"],
+        "t8"
+    );
+    assert_eq!(keys_starting(&runtime, "flow-open-"), ["flow-open-x1"]);
+    assert!(
+        keys_starting(&runtime, "flow-fold-").is_empty(),
+        "no Run of the Task left"
+    );
+}
+
+#[test]
+fn a_successor_on_another_machine_opens_there() {
+    let harness = Harness::new();
+    let mut runs = oxlint("runs");
+    runs["runs"][4]["disposition"]["successor"] = json!({"run": "run-9f", "machine": "gpu-box"});
+    let mut gpu = snapshot(vec![task(
+        "t20",
+        "Fix oxlint on the GPU",
+        "active",
+        json!({"run": "run-9f", "runs": ["run-9f"]}),
+    )]);
+    gpu["machine"] = json!({"installation": "inst-gpu", "profile": "p-gpu", "name": "gpu-box"});
+    gpu["message"]["installation"] = json!("inst-gpu");
+    gpu["message"]["projects"] = json!([]);
+    let mut runtime = oxlint_flow_with(&harness, "r11", own_flow("r11"), runs, vec![gpu]);
+    assert!(said_in(&runtime, "flow-fold-r7").contains("superseded by Run run-9f on gpu-box"));
+    press(&mut runtime, "flow-fold-r7/mark-run-9f");
+    harness.fake.push("runDetail", Ok(own_flow("run-9f")));
+    settle(&harness, &mut runtime);
+
+    let record = runtime.state.record.open.as_ref().unwrap();
+    assert_eq!(record.installation, "inst-gpu");
+    assert_eq!(record.run, "run-9f");
+    assert_eq!(record.task.as_deref(), Some("t20"));
+    assert_eq!(runtime.state.record_tab(), "flow");
+}
+
+#[test]
+fn change_runs_nest_under_the_open_runs_steps_alone_and_follow_the_run_chosen() {
+    let harness = Harness::new();
+    let steps = || {
+        json!([
+            flow_node("build", "Build"),
+            flow_node("change-runs", "Change runs")
+        ])
+    };
+    let lanes = json!([
+        flow_lane(
+            "p0",
+            "Plan",
+            json!([flow_node("fan", "Fan out")]),
+            Value::Null
+        ),
+        flow_lane(
+            "r11",
+            "Implement",
+            steps(),
+            json!({"run": "p0", "step": "fan"})
+        ),
+        flow_lane(
+            "c1",
+            "Change run 1",
+            json!([flow_node("build", "Build")]),
+            json!({"run": "r11", "step": "change-runs"})
+        ),
+        flow_lane("r10", "Implement", steps(), Value::Null),
+        flow_lane(
+            "c2",
+            "Change run 2",
+            json!([flow_node("build", "Build")]),
+            json!({"run": "r10", "step": "change-runs"})
+        ),
+    ]);
+    let mut runtime = oxlint_flow(&harness, "r11", with_flow("r11", lanes.clone()));
+    assert!(
+        node(
+            &runtime,
+            "flow-row-r11/flow-under-r11-change-runs/flow-row-c1"
+        )
+        .is_some()
+    );
+    assert!(
+        node(&runtime, "flow-row-p0/flow-row-r11").is_none(),
+        "the open Run is drawn at the top though a Step started it"
+    );
+    assert!(
+        node(&runtime, "flow-row-r10/flow-row-c2").is_none(),
+        "a folded Run's Change run is not nested"
+    );
+
+    press(&mut runtime, "flow-fold-r10/open");
+    harness.fake.push("runDetail", Ok(with_flow("r10", lanes)));
+    settle(&harness, &mut runtime);
+    assert!(
+        node(
+            &runtime,
+            "flow-row-r10/flow-under-r10-change-runs/flow-row-c2"
+        )
+        .is_some()
+    );
+    assert!(node(&runtime, "flow-row-r11/flow-row-c1").is_none());
+}
+
+/// oxlint's Task on its Overview, with `changes` as its host reads them.
+fn oxlint_overview(harness: &Harness<App>, changes: Value) -> Runtime<App> {
+    oxlint_overview_with(harness, oxlint("runs"), changes)
+}
+
+/// oxlint's Task on its Overview, its first page of Runs `runs_read`.
+fn oxlint_overview_with(harness: &Harness<App>, runs_read: Value, changes: Value) -> Runtime<App> {
+    let runs: Vec<String> = (1..=11).map(|n| format!("r{n}")).collect();
+    let task = task(
+        "t9",
+        "Fix oxlint",
+        "active",
+        json!({"run": "r11", "runs": runs,
+            "projectId": {"installation": "inst-pc", "id": "project-payments"}}),
+    );
+    let mut runtime = runtime_of(harness, vec![snapshot(vec![task])]);
+    press(&mut runtime, "card-t9-name");
+    let mut read = context(json!([]));
+    read["task"] = json!("t9");
+    harness.fake.answer("taskContext", Ok(read));
+    harness.fake.answer("taskRuns", Ok(runs_read));
+    harness.fake.answer("taskChanges", Ok(changes));
+    harness.fake.push("runDetail", Ok(own_flow("r11")));
+    settle(harness, &mut runtime);
+    runtime
+}
+
+const MR609: &str = "change-gitlab:cego~oxlint!609";
+
+fn mr609_run(runtime: &Runtime<App>, run: &str) -> String {
+    name(runtime, &format!("{MR609}/{MR609}-run-{run}"))
+}
+
+/// !609 as Runs 2–11 all pushed to it, Run 1 having opened it.
+fn every_run_pushed_to_609() -> Value {
+    let mut changes = oxlint("changes");
+    let runs = changes["changes"][0]["runs"].as_array_mut().unwrap();
+    runs[1]["did"] = json!("pushed");
+    runs[3]["did"] = json!("pushed");
+    runs[3]["heads"] = json!([{"head": "h40", "at": "2026-11-11T11:00:00Z"}]);
+    runs[7]["heads"] = json!([{"head": "h80", "at": "2026-11-11T11:00:00Z"}]);
+    changes
+}
+
+#[test]
+fn the_merge_request_panel_names_who_opened_and_who_pushed_with_the_superseded_marked() {
+    let harness = Harness::new();
+    let mut runtime = oxlint_overview(&harness, every_run_pushed_to_609());
+    let said: Vec<String> = (1..=11)
+        .map(|n| mr609_run(&runtime, &format!("r{n}")))
+        .collect();
+    assert_eq!(
+        said,
+        [
+            "implement r1 · opened · 1 head · on mk-pc",
+            "implement r2 · pushed · 2 heads · on mk-pc",
+            "implement r3 · pushed · 3 heads · on mk-pc",
+            "implement r4 · pushed · 1 head · on mk-pc",
+            "implement r5 · pushed · 1 head · on mk-pc",
+            "implement r6 · pushed · 2 heads · on mk-pc",
+            "implement r7 · pushed · 3 heads · on mk-pc · superseded by Run 8",
+            "implement r8 · pushed · 1 head · on mk-pc",
+            "implement r9 · pushed · 1 head · on mk-pc",
+            "implement r10 · pushed · 2 heads · on mk-pc",
+            "implement r11 · pushed · 3 heads · on mk-pc",
+        ]
+    );
+
+    press(&mut runtime, &format!("{MR609}/{MR609}-run-r7"));
+    assert_eq!(runtime.state.record.open.as_ref().unwrap().run, "r7");
+}
+
+#[test]
+fn a_run_whose_pushes_were_not_recorded_or_that_changed_nothing_says_so() {
+    let harness = Harness::new();
+    let runtime = oxlint_overview(&harness, oxlint("changes"));
+    assert_eq!(
+        mr609_run(&runtime, "r2"),
+        "implement r2 · pushes not recorded · on mk-pc"
+    );
+    assert_eq!(
+        mr609_run(&runtime, "r4"),
+        "implement r4 · no change · on mk-pc"
+    );
+}
+
+#[test]
+fn a_superseded_contributor_on_an_older_page_is_marked_without_paging_by_hand() {
+    let harness = Harness::new();
+    let mut first = oxlint("runs");
+    let older_runs = first["runs"].as_array_mut().unwrap().split_off(4);
+    first["older"] = json!(7.0);
+    let mut runtime = oxlint_overview_with(&harness, first, every_run_pushed_to_609());
+    assert_eq!(
+        harness.fake.asked_of("taskRuns").last().unwrap()["before"],
+        "r8",
+        "the page past the last Run shown is read"
+    );
+
+    let mut older = oxlint("runs");
+    older["runs"] = json!(older_runs);
+    harness.fake.answer("taskRuns", Ok(older));
+    settle(&harness, &mut runtime);
+    assert_eq!(
+        mr609_run(&runtime, "r7"),
+        "implement r7 · pushed · 3 heads · on mk-pc · superseded by Run 8"
+    );
+}
+
+#[test]
+fn a_run_only_pushing_to_a_merge_request_is_listed_under_it() {
+    let harness = Harness::new();
+    let mut changes = oxlint("changes");
+    changes["changes"][0]["pushers"] = json!([{"installation": "inst-pc", "run": "r12",
+        "workflow": "implement", "did": "pushed", "heads": [{"head": "h120", "at": "2026-11-11T11:00:00Z"}]}]);
+    let runtime = oxlint_overview(&harness, changes);
+    assert_eq!(
+        mr609_run(&runtime, "r12"),
+        "implement r12 · pushed · 1 head · on mk-pc"
+    );
+}
+
+#[test]
+fn an_older_host_without_the_ledger_draws_todays_opened_and_targeted_words() {
+    let harness = Harness::new();
+    let mut changes = oxlint("changes");
+    for one in changes["changes"][0]["runs"].as_array_mut().unwrap() {
+        let one = one.as_object_mut().unwrap();
+        one.remove("did");
+        one.remove("heads");
+    }
+    let runtime = oxlint_overview(&harness, changes);
+    assert_eq!(
+        mr609_run(&runtime, "r1"),
+        "implement r1 · opened · on mk-pc"
+    );
+    assert_eq!(
+        mr609_run(&runtime, "r3"),
+        "implement r3 · targeted · on mk-pc"
+    );
+}
+
+#[test]
+fn the_overview_shows_the_current_run_and_folds_the_earlier_ones_into_the_flow() {
+    let harness = Harness::new();
+    let mut runtime = oxlint_overview(&harness, oxlint("changes"));
+    assert!(node(&runtime, "overview-runs/overview-run-r11").is_some());
+    assert_eq!(
+        keys_starting(&runtime, "overview-run-r"),
+        ["overview-run-r11"],
+        "no earlier Run is listed on the Overview"
+    );
+    assert_eq!(
+        name(&runtime, "overview-runs/overview-runs-earlier"),
+        "10 earlier Runs"
+    );
+
+    press(&mut runtime, "overview-runs-earlier");
+    assert_eq!(runtime.state.record_tab(), "flow");
+    assert_eq!(keys_starting(&runtime, "flow-fold-").len(), 10);
+}
+
+/// oxlint's first eight Runs, Run 8 the newest.
+fn eight_runs() -> Value {
+    let mut read = oxlint("runs");
+    let runs = read["runs"].as_array().unwrap()[3..].to_vec();
+    read["runs"] = json!(runs);
+    read
+}
+
+fn acts(harness: &Harness<App>) -> Vec<Value> {
+    harness
+        .fake
+        .asked_of("act")
+        .into_iter()
+        .map(|asked| asked["action"].clone())
+        .collect()
+}
+
+fn has_state(runtime: &Runtime<App>, path: &str, state: &str) -> bool {
+    node(runtime, path).unwrap_or_else(|| panic!("no {path}"))["states"]
+        .as_array()
+        .is_some_and(|s| s.iter().any(|one| one == state))
+}
+
+#[test]
+fn the_picker_for_a_run_lists_the_tasks_later_runs_with_the_newest_preselected() {
+    let harness = Harness::new();
+    let mut runtime = oxlint_flow_with(&harness, "r8", own_flow("r8"), eight_runs(), vec![]);
+    assert!(
+        node(&runtime, "flow-supersede-r8").is_none(),
+        "the Task's newest Run has nothing later to be superseded by"
+    );
+    press(&mut runtime, "flow-supersede-r5");
+    assert_eq!(
+        keys_starting(&runtime, "supersede-pick-"),
+        [
+            "supersede-pick-r8",
+            "supersede-pick-r7",
+            "supersede-pick-r6"
+        ]
+    );
+    assert!(has_state(&runtime, "supersede-pick-r8", "checked"));
+    assert!(!has_state(&runtime, "supersede-pick-r6", "checked"));
+    assert!(
+        said_in(&runtime, "flow-form").contains("Run 5 stays succeeded"),
+        "{}",
+        said_in(&runtime, "flow-form")
+    );
+    assert!(acts(&harness).is_empty(), "nothing is sent before its yes");
+}
+
+#[test]
+fn confirming_the_picker_sends_one_dispose_naming_the_run_picked_and_says_a_refusal() {
+    let harness = Harness::new();
+    let mut runtime = oxlint_flow_with(&harness, "r8", own_flow("r8"), eight_runs(), vec![]);
+    press(&mut runtime, "flow-supersede-r5");
+    press(&mut runtime, "supersede-pick-r7");
+    press(&mut runtime, "supersede-confirm");
+    settle(&harness, &mut runtime);
+    assert_eq!(
+        acts(&harness),
+        [json!({"_tag": "Dispose", "runId": "r5", "kind": "superseded", "ref": "r7"})]
+    );
+    harness.fake.refuse("act", "r7 is not a Run of this host");
+    settle(&harness, &mut runtime);
+    assert_eq!(
+        name(&runtime, "record-notice"),
+        "r7 is not a Run of this host"
+    );
+}
+
+fn take_over_offer() -> Value {
+    json!({"id": "take-over", "title": "Take over", "run": "r11", "takesOver": true})
+}
+
+/// oxlint's Runs with Run 10 and the newest, Run 11, failed.
+fn eleven_failed() -> Value {
+    let mut read = oxlint("runs");
+    read["runs"][0]["state"] = json!("failed");
+    read["runs"][1]["state"] = json!("failed");
+    read
+}
+
+#[test]
+fn take_over_is_offered_only_on_a_failed_latest_run_whose_offer_takes_over() {
+    let harness = Harness::new();
+    let runtime = oxlint_flow_carded(
+        &harness,
+        "r11",
+        own_flow("r11"),
+        eleven_failed(),
+        vec![],
+        json!({"offers": [take_over_offer()]}),
+    );
+    assert!(node(&runtime, "flow-take-over-r11").is_some());
+    assert!(
+        node(&runtime, "flow-take-over-r10").is_none(),
+        "a failed Run that is not the latest is not taken over"
+    );
+
+    let harness = Harness::new();
+    let mut older = take_over_offer();
+    older["run"] = json!("r10");
+    let runtime = oxlint_flow_carded(
+        &harness,
+        "r11",
+        own_flow("r11"),
+        eleven_failed(),
+        vec![],
+        json!({"offers": [older]}),
+    );
+    assert!(
+        node(&runtime, "flow-take-over-r10").is_none(),
+        "an offer naming a failed Run with a later one does not take it over"
+    );
+
+    let harness = Harness::new();
+    let mut plain = take_over_offer();
+    plain["takesOver"] = Value::Null;
+    let runtime = oxlint_flow_carded(
+        &harness,
+        "r11",
+        own_flow("r11"),
+        eleven_failed(),
+        vec![],
+        json!({"offers": [plain]}),
+    );
+    assert!(node(&runtime, "flow-take-over-r11").is_none());
+}
+
+#[test]
+fn confirming_take_over_starts_the_offer_then_marks_the_old_run_by_the_run_it_started() {
+    let harness = Harness::new();
+    let mut runtime = oxlint_flow_carded(
+        &harness,
+        "r11",
+        own_flow("r11"),
+        eleven_failed(),
+        vec![],
+        json!({"offers": [take_over_offer()]}),
+    );
+    press(&mut runtime, "flow-take-over-r11");
+    assert!(acts(&harness).is_empty(), "nothing starts before its yes");
+    press(&mut runtime, "take-over-confirm");
+    settle(&harness, &mut runtime);
+    assert_eq!(
+        acts(&harness),
+        [json!({"_tag": "Invoke", "runId": "r11", "offer": "take-over", "input": {}})]
+    );
+    harness.fake.answer("act", Ok(json!("Started r12")));
+    settle(&harness, &mut runtime);
+    assert_eq!(
+        acts(&harness)[1],
+        json!({"_tag": "Dispose", "runId": "r11", "kind": "superseded", "ref": "r12"})
+    );
+    harness.fake.refuse("act", "the host is busy");
+    let mut read = eleven_failed();
+    read["runs"]
+        .as_array_mut()
+        .unwrap()
+        .insert(0, task_run("r12", "implement", "running", json!([])));
+    assert!(
+        harness.fake.answer("taskRuns", Ok(read)),
+        "the Runs are read again"
+    );
+    settle(&harness, &mut runtime);
+    let said = name(&runtime, "record-notice");
+    assert!(
+        said.contains("r12 started, but Run 11 was not marked superseded"),
+        "{said}"
+    );
+    assert!(node(&runtime, "flow-supersede-r11").is_some());
+}
+
+#[test]
+fn the_cards_superseded_for_a_task_with_a_later_run_opens_the_picker() {
+    let harness = Harness::new();
+    let runs: Vec<String> = (1..=11).map(|n| format!("r{n}")).collect();
+    let card = task(
+        "t9",
+        "Fix oxlint",
+        "done",
+        json!({"run": "r5", "runs": runs, "mr": "!609", "mrState": "closed",
+            "projectId": {"installation": "inst-pc", "id": "project-payments"}}),
+    );
+    let mut runtime = runtime_of(&harness, vec![snapshot(vec![card])]);
+    assert_eq!(name(&runtime, "card-t9-primary"), "Mark superseded");
+    press(&mut runtime, "card-t9-primary");
+    assert!(harness.fake.answer("taskRuns", Ok(oxlint("runs"))));
+    settle(&harness, &mut runtime);
+    harness.fake.push("runDetail", Ok(own_flow("r5")));
+    settle(&harness, &mut runtime);
+    assert!(acts(&harness).is_empty(), "no Disposition naming no Run");
+    assert_eq!(
+        keys_starting(&runtime, "supersede-pick-")
+            .first()
+            .map(String::as_str),
+        Some("supersede-pick-r11")
+    );
+    press(&mut runtime, "supersede-confirm");
+    settle(&harness, &mut runtime);
+    assert_eq!(
+        acts(&harness),
+        [json!({"_tag": "Dispose", "runId": "r5", "kind": "superseded", "ref": "r11"})]
+    );
+}
+
+#[test]
+fn the_cards_superseded_for_the_tasks_newest_run_is_recorded_as_before() {
+    let harness = Harness::new();
+    let runs: Vec<String> = (1..=11).map(|n| format!("r{n}")).collect();
+    let card = task(
+        "t9",
+        "Fix oxlint",
+        "done",
+        json!({"run": "r11", "runs": runs, "mr": "!609", "mrState": "closed",
+            "projectId": {"installation": "inst-pc", "id": "project-payments"}}),
+    );
+    let mut runtime = runtime_of(&harness, vec![snapshot(vec![card])]);
+    press(&mut runtime, "card-t9-primary");
+    assert!(harness.fake.answer("taskRuns", Ok(oxlint("runs"))));
+    settle(&harness, &mut runtime);
+    let sent = acts(&harness);
+    assert_eq!(sent.len(), 1);
+    assert_eq!(
+        (&sent[0]["_tag"], &sent[0]["runId"], &sent[0]["kind"]),
+        (&json!("Dispose"), &json!("r11"), &json!("superseded"))
+    );
+    assert!(keys_starting(&runtime, "supersede-pick-").is_empty());
 }

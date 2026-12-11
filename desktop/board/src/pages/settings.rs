@@ -5,6 +5,7 @@ pub mod agents;
 pub mod connections;
 pub mod model;
 pub mod registry;
+pub mod sync;
 pub mod time;
 mod view;
 
@@ -82,7 +83,15 @@ pub struct Settings {
     asked_catalogues: u64,
     asked_slack: u64,
 
+    /// The section to scroll to once it is laid out, by its group.
+    pub reveal: Option<&'static str>,
     pub query: TextEdit,
+    /// The section the nav shows, empty for the first.
+    pub section: String,
+    /// The rows whose Details are open, by id.
+    pub details: BTreeSet<String>,
+    /// The page's width as last laid out.
+    pub width: f32,
     pub only_set: bool,
     pub advanced_open: bool,
     /// What is typed into a row, by its id, until it is set.
@@ -120,16 +129,22 @@ pub struct Settings {
     pub host_said: Option<Result<String, String>>,
 
     streams: Vec<Stop>,
+    flock_stream: Option<Stop>,
+    /// A retired setting removed, kept for its Undo.
+    pub removed: Option<(String, collie_desktop_protocol::generated::Setting)>,
+    /// Why the latest Remove or Undo failed.
+    pub sync_trouble: Option<String>,
+    /// Whether the sync panel shows what each Machine reported.
+    pub sync_open: bool,
     /// The Machines page's count of onboardings moved on, as Connections were last read for it.
     pub onboardings_read: u64,
-    /// The page's width as last laid out; a narrow page leaves its index out.
-    pub width: f32,
 }
 
 impl Settings {
     /// The sidebar has opened this page: asks again for what it shows, which syncs every
     /// connected Machine's settings and so shows their edits.
     pub fn opened(app: &mut App) {
+        app.pages.settings.reveal = None;
         let Some(core) = app.core.clone() else {
             return;
         };
@@ -140,13 +155,6 @@ impl Settings {
         page.saved.clear();
         page.refusals.clear();
         page.streams = vec![
-            core.stream(
-                "flockSettings",
-                (),
-                |app: &mut App, read: Result<FlockSettingsSuccess, CallError>| {
-                    app.pages.settings.flock_read(read)
-                },
-            ),
             core.stream(
                 "settings",
                 (),
@@ -180,6 +188,7 @@ impl Settings {
                 },
             ),
         ];
+        read_flock(app);
         app.listen_updates();
         refresh_catalogues(app);
         app.pages.settings.onboardings_read = app.pages.machines.onboardings;
@@ -187,7 +196,7 @@ impl Settings {
         refresh_slack(app);
     }
 
-    fn flock_read(&mut self, read: Result<FlockSettingsSuccess, CallError>) {
+    pub(crate) fn flock_read(&mut self, read: Result<FlockSettingsSuccess, CallError>) {
         match read {
             Ok(flock) => {
                 self.kept(&flock);
@@ -337,6 +346,24 @@ impl Settings {
         }
         self.forget(&id);
     }
+}
+
+/// Reads the Flock's settings again, which syncs every connected Machine's settings; Settings
+/// and Machines both show what it reads.
+pub fn read_flock(app: &mut App) {
+    let Some(core) = app.core.clone() else {
+        return;
+    };
+    if let Some(stop) = app.pages.settings.flock_stream.take() {
+        stop();
+    }
+    app.pages.settings.flock_stream = Some(core.stream(
+        "flockSettings",
+        (),
+        |app: &mut App, read: Result<FlockSettingsSuccess, CallError>| {
+            app.pages.settings.flock_read(read)
+        },
+    ));
 }
 
 /// Each Machine on the board, as an edit's reach is said of it.
@@ -534,6 +561,38 @@ impl Settings {
             }
         }
     }
+}
+
+/// Turns every setting in `keys` on or off as one change, said on the row `id`.
+pub fn set_all(app: &mut App, id: &str, keys: Vec<String>, on: bool) {
+    let Some(core) = app.core.clone() else {
+        return;
+    };
+    let readable = app.pages.settings.readable();
+    let machines = reached(app);
+    let page = &mut app.pages.settings;
+    page.forget(id);
+    if let Err(refused) = model::flock_reach(readable, &machines) {
+        page.refusals.insert(id.into(), refused);
+        return;
+    }
+    let changes: Vec<Value> = keys
+        .iter()
+        .map(|key| json!({ "key": key, "value": on.to_string() }))
+        .collect();
+    let saves = keys
+        .iter()
+        .map(|key| format!("flock-{}", key.replace('.', "-")))
+        .collect();
+    let ask = page.sent(id, keys, saves, false);
+    let id = id.to_string();
+    core.request(
+        "setFlockSettings",
+        json!({ "changes": changes }),
+        move |app: &mut App, said: Result<String, CallError>| {
+            app.pages.settings.answered(&id, ask, said.map(|_| ()))
+        },
+    );
 }
 
 /// Chooses the harness, model or effort every step runs on, saved with whatever it changes.

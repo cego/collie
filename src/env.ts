@@ -40,6 +40,14 @@ function first(env: Record<string, string | undefined>, ...keys: Array<string>) 
   return null;
 }
 
+export function cwdAsGiven(env: PluginEnv) {
+  const explicit = first(env.raw, "COLLIE_CWD");
+  if (explicit === null || paths.isAbsolute(explicit)) {
+    return explicit ?? env.cwd;
+  }
+  return `${process.cwd()}/${explicit}`;
+}
+
 // WARNING: execPath is the runner itself only under Bun's /$bunfs/ single-file build; otherwise it is bun.
 export function ownRoot(
   modulePath: string = import.meta.path,

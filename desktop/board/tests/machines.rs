@@ -458,7 +458,7 @@ fn a_machine_out_of_reach_keeps_its_own_settings_and_says_when_they_were_read() 
 }
 
 #[test]
-fn an_older_host_is_not_known_and_a_live_ones_unset_values_are_not_set() {
+fn an_older_host_is_not_known_and_a_live_ones_unset_projects_root_is_not_reported() {
     let flock = fold(vec![
         routed(VM.0, VM.1, VM.2),
         own_read(Value::Null, 0.0, None, true),
@@ -486,7 +486,7 @@ fn an_older_host_is_not_known_and_a_live_ones_unset_values_are_not_set() {
     let mut rows = unset.rows();
     rows[0].state = RowState::Live;
     let read = own_rows(&rows, &unset.own, 0.0, &Zone::utc()).remove(0);
-    assert_eq!(read.projects_root.as_deref(), Some("Not set"));
+    assert_eq!(read.projects_root.as_deref(), Some("Not reported"));
     assert_eq!((read.sync, read.sync_ok), ("Behind", false));
 }
 
@@ -765,6 +765,7 @@ fn sync_now_remove_and_onboard_ask_the_core_for_that_machine_and_say_what_came_o
     let harness = Harness::<App>::new();
     let mut runtime = machines_page(&harness);
     let mut at = 400.0;
+    tap(&mut runtime, "machine-p-vm/all-checks/trigger", &mut at);
     tap(&mut runtime, "machine-p-vm/sync-now", &mut at);
     assert_eq!(
         harness.fake.asked_of("syncNow"),
@@ -793,6 +794,7 @@ fn sync_now_remove_and_onboard_ask_the_core_for_that_machine_and_say_what_came_o
         said(&runtime, "herdr refused: busy"),
         "what came of it is shown"
     );
+    tap(&mut runtime, "machine-local/all-checks/trigger", &mut at);
     assert!(
         path_of(&runtime, "machine-local/remove").is_none(),
         "this computer is never removed"
@@ -802,6 +804,19 @@ fn sync_now_remove_and_onboard_ask_the_core_for_that_machine_and_say_what_came_o
         harness.fake.asked_of("onboard"),
         [json!({ "profile": "local" })]
     );
+}
+
+fn tested(job: &str, more: Value) -> FlockItem {
+    let mut steps = vec![
+        json!({ "step": "reach", "title": "Reach it over SSH", "status": "done" }),
+        json!({ "step": "platform", "title": "Recognise its platform", "status": "done", "detail": "linux-x64" }),
+    ];
+    steps.extend(more.as_array().cloned().unwrap_or_default());
+    let machine = json!({ "profile": "vm-new", "name": "vm-new", "target": "mk@vm-new" });
+    item(
+        json!({ "_tag": "Onboarding", "job": job, "machine": machine, "run": {
+        "steps": steps, "ready": null, "reason": null, "at": 1 } }),
+    )
 }
 
 #[test]
@@ -822,20 +837,90 @@ fn add_machine_sends_what_was_typed_trimmed_then_shows_its_onboarding() {
     harness.fake.answer("addMachine", Ok(json!("job-1")));
     settle(&harness, &mut runtime);
     runtime.frame_at(at);
-    assert!(said(&runtime, "Starting…"));
-    let machine = json!({ "profile": "p-new", "name": "vm-new", "target": "mk@vm-new" });
-    let onboarding = item(
-        json!({ "_tag": "Onboarding", "job": "job-1", "machine": machine, "run": {
-        "steps": [{ "step": "runner", "title": "Collie's runner, signed", "status": "running" }],
-        "ready": null, "reason": null, "at": 1 } }),
+    assert!(said(&runtime, "Testing the connection…"));
+    runtime.state.pages.machines.heard(&tested(
+        "job-1",
+        json!([{ "step": "runner", "title": "Collie's runner, signed", "status": "running" }]),
+    ));
+    assert!(
+        runtime.state.pages.machines.adding.is_none(),
+        "both tests passed, so its onboarding takes over"
     );
-    runtime.state.pages.machines.heard(&onboarding);
     runtime.invalidate();
     runtime.frame_at(at);
     assert!(said(&runtime, "Onboarding vm-new"));
     assert!(said(&runtime, "Collie's runner, signed"));
     runtime.state.close_onboarding();
     assert_eq!(runtime.state.pages.machines.job, None);
+}
+
+#[test]
+fn add_machine_offers_a_host_from_ssh_config_and_stops_where_its_test_fails() {
+    let harness = Harness::<App>::new();
+    let mut runtime = machines_page(&harness);
+    let mut at = 400.0;
+    tap(&mut runtime, "add-machine", &mut at);
+    harness
+        .fake
+        .answer("sshHosts", Ok(json!(["vm-new", "vm-other"])));
+    settle(&harness, &mut runtime);
+    runtime.invalidate();
+    runtime.frame_at(at);
+    let summary = runtime
+        .elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some("add-summary"))
+        .and_then(|e| e.text)
+        .expect("the summary line says what Add does");
+    assert_eq!(summary, "Add vm-new, reached as vm-new.");
+    tap(&mut runtime, "add-submit", &mut at);
+    assert_eq!(
+        harness.fake.asked_of("addMachine"),
+        [json!({ "target": "vm-new", "label": "vm-new" })]
+    );
+    harness.fake.answer("addMachine", Ok(json!("job-1")));
+    settle(&harness, &mut runtime);
+    let machine = json!({ "profile": "vm-new", "name": "vm-new", "target": "vm-new" });
+    let reach = |status: &str, detail: &str, ready: Value| {
+        item(
+            json!({ "_tag": "Onboarding", "job": "job-1", "machine": machine, "run": {
+            "steps": [{ "step": "reach", "title": "Reach it over SSH", "status": status, "detail": detail }],
+            "ready": ready, "reason": null, "at": 1 } }),
+        )
+    };
+    runtime.state.pages.machines.heard(&reach(
+        "needs_human",
+        "Waiting for SSO login: approve vm-new at https://sso.example/x",
+        Value::Null,
+    ));
+    runtime.invalidate();
+    runtime.frame_at(at);
+    assert!(
+        said(
+            &runtime,
+            "Waiting for SSO login: approve vm-new at https://sso.example/x"
+        ),
+        "an SSO wait is said while the test waits on it"
+    );
+    assert!(said(&runtime, "Testing…"));
+    runtime.state.pages.machines.heard(&reach(
+        "failed",
+        "ssh: connect to host vm-new port 22: Connection refused",
+        json!(false),
+    ));
+    runtime.invalidate();
+    runtime.frame_at(at);
+    assert!(said(&runtime, "Reach it over SSH: failed"));
+    assert!(said(
+        &runtime,
+        "ssh: connect to host vm-new port 22: Connection refused"
+    ));
+    let machines = &runtime.state.pages.machines;
+    assert_eq!(machines.job, None, "no Machine is added");
+    assert!(
+        machines.adding.is_some(),
+        "the dialog stays on the failed test"
+    );
 }
 
 #[test]
@@ -848,7 +933,7 @@ fn add_machine_keeps_its_dialog_until_the_core_takes_it_and_says_why_it_refused(
     adding.target.replace_text("mk@vm-new");
     adding.label.replace_text("vm-new");
     tap(&mut runtime, "add-submit", &mut at);
-    assert!(said(&runtime, "Adding…"), "it says it is adding");
+    assert!(said(&runtime, "Testing…"), "it says it is testing");
     harness.fake.answer(
         "addMachine",
         Err(CallError("herdr refused: vm-new is already saved".into())),
@@ -873,6 +958,11 @@ fn add_machine_keeps_its_dialog_until_the_core_takes_it_and_says_why_it_refused(
     tap(&mut runtime, "add-submit", &mut at);
     harness.fake.answer("addMachine", Ok(json!("job-3")));
     settle(&harness, &mut runtime);
+    runtime
+        .state
+        .pages
+        .machines
+        .heard(&tested("job-3", json!([])));
     assert!(
         runtime.state.pages.machines.adding.is_none(),
         "taken, it closes"
@@ -1042,4 +1132,179 @@ fn an_onboarding_started_anywhere_shows_over_whichever_page_is_open() {
     settle(&harness, &mut runtime);
     runtime.frame_at(800.0);
     assert!(said(&runtime, "Starting…"), "and on the Board");
+}
+
+// What is wrong first: problem rows, one grey "fine" line, every check one fold deeper.
+
+fn checked_page(harness: &Harness<App>, items: Vec<FlockItem>) -> Runtime<App> {
+    let mut runtime = machines_page(harness);
+    for one in items {
+        runtime.state.apply(one.clone());
+        runtime.state.pages.machines.heard(&one);
+    }
+    settle(harness, &mut runtime);
+    runtime.frame_at(300.0);
+    runtime.frame_at(2000.0);
+    runtime
+}
+
+fn fine_local() -> Vec<FlockItem> {
+    let machine = json!({ "profile": "local", "name": "mk-pc" });
+    vec![
+        item(json!({ "_tag": "Synced", "part": "settings", "machine": machine, "failed": null })),
+        item(
+            json!({ "_tag": "Doctored", "machine": machine, "run": run(json!([]), Some(true), 1.0) }),
+        ),
+        item(
+            json!({ "_tag": "OwnRead", "machine": machine, "reading": { "values": {
+            "projectsRoot": "/home/mk/work", "harnesses": ["claude"], "remembered": [] },
+            "at": 1.0, "problem": null, "unsupported": false } }),
+        ),
+    ]
+}
+
+fn label_of(runtime: &Runtime<App>, key: &str) -> Option<String> {
+    let path = path_of(runtime, key)?;
+    runtime
+        .elements()
+        .into_iter()
+        .find(|e| e.path == path)
+        .and_then(|e| e.label)
+}
+
+fn problems_of(runtime: &Runtime<App>, card: &str) -> Vec<String> {
+    runtime
+        .elements()
+        .into_iter()
+        .filter(|e| {
+            e.path.split('/').any(|s| s == card)
+                && e.key.as_deref().is_some_and(|k| k.starts_with("problem-"))
+        })
+        .filter_map(|e| e.label)
+        .collect()
+}
+
+#[test]
+fn an_unreachable_machine_is_a_plain_problem_row_and_a_healthy_one_only_a_grey_fine_line() {
+    let harness = Harness::<App>::new();
+    let raw = "ssh: connect to host vm port 22: Connection refused";
+    let mut items = fine_local();
+    items.push(item(
+        json!({ "_tag": "Lost", "machine": { "profile": "p-vm", "name": "vm" },
+        "state": "unreachable", "reason": raw, "at": 5.0 }),
+    ));
+    let mut runtime = checked_page(&harness, items);
+    let vm = problems_of(&runtime, "machine-p-vm");
+    assert_eq!(vm.len(), 1, "{vm:?}");
+    assert!(vm[0].starts_with("Reach: Out of reach."), "{vm:?}");
+    assert_eq!(problems_of(&runtime, "machine-local"), Vec::<String>::new());
+    let fine = label_of(&runtime, "machine-local/fine").expect("a fine line");
+    assert!(fine.starts_with("All fine: "), "{fine}");
+    assert!(!said(&runtime, raw), "no raw error text before All checks");
+    let mut at = 2400.0;
+    tap(&mut runtime, "machine-p-vm/all-checks/trigger", &mut at);
+    assert!(said(&runtime, raw), "All checks draws the raw reason");
+}
+
+#[test]
+fn a_machine_whose_link_falls_back_to_ssh_is_a_problem_not_fine() {
+    let harness = Harness::<App>::new();
+    let refused = "wss://vm-mk:4100 refused the connection";
+    let link = json!({ "installation": "i-vm", "name": "vm", "dials": "out", "url": null,
+        "state": "live", "since": null, "failure": null, "transport": "ssh", "direct": refused });
+    let mut items = fine_local();
+    items.push(snapshot("i-vm", "p-vm", "vm", "0.35.0"));
+    items.push(item(
+        json!({ "_tag": "Linked", "machine": { "profile": "p-vm", "name": "vm" }, "link": link }),
+    ));
+    let mut runtime = checked_page(&harness, items);
+    let vm = problems_of(&runtime, "machine-p-vm");
+    assert!(
+        vm.iter()
+            .any(|p| p.starts_with("Direct link: ") && p.contains("slower")),
+        "{vm:?}"
+    );
+    let fine = label_of(&runtime, "machine-p-vm/fine").unwrap_or_default();
+    assert!(!fine.to_lowercase().contains("link"), "{fine}");
+    assert!(!said(&runtime, refused));
+    let mut at = 2400.0;
+    tap(&mut runtime, "machine-p-vm/all-checks/trigger", &mut at);
+    assert!(said(&runtime, refused));
+}
+
+#[test]
+fn sync_now_onboard_again_and_remove_are_in_the_fold_not_on_the_card() {
+    let harness = Harness::<App>::new();
+    let mut runtime = machines_page(&harness);
+    for key in ["sync-now", "onboard", "remove"] {
+        assert!(
+            path_of(&runtime, &format!("machine-p-vm/{key}")).is_none(),
+            "{key} is not on the card"
+        );
+    }
+    let mut at = 400.0;
+    tap(&mut runtime, "machine-p-vm/all-checks/trigger", &mut at);
+    for (key, label) in [
+        ("sync-now", "Sync now"),
+        ("onboard", "Onboard again"),
+        ("remove", "Remove"),
+    ] {
+        assert_eq!(
+            label_of(&runtime, &format!("machine-p-vm/all-checks/{key}")).as_deref(),
+            Some(label),
+        );
+    }
+}
+
+#[test]
+fn a_projects_root_not_served_is_not_reported_never_not_set() {
+    let harness = Harness::<App>::new();
+    let machine = json!({ "profile": "p-vm", "name": "vm" });
+    let runtime = checked_page(
+        &harness,
+        vec![item(
+            json!({ "_tag": "OwnRead", "machine": machine, "reading": {
+            "values": { "harnesses": ["codex"], "remembered": [] },
+            "at": 1.0, "problem": null, "unsupported": false } }),
+        )],
+    );
+    assert!(said(&runtime, "Projects root not reported"));
+    assert!(!said(&runtime, "Not set"));
+}
+
+#[test]
+fn a_setting_desktop_doesnt_know_is_one_callout_on_the_page_not_a_problem_on_each_machine() {
+    let harness = Harness::<App>::new();
+    let refused = "agent_sessions is not one of Collie's settings";
+    let items = [("local", "mk-pc"), (VM.0, VM.1)]
+        .into_iter()
+        .map(|(profile, name)| {
+            item(json!({ "_tag": "Synced", "part": "settings",
+                "machine": { "profile": profile, "name": name }, "failed": refused }))
+        })
+        .collect();
+    let mut runtime = checked_page(&harness, items);
+    harness.fake.push(
+        "flockSettings",
+        Ok(json!({ "settings": { "agent_sessions": {
+            "value": "ticket", "at": "2026-11-01T09:00:00.000Z", "from": "vm", "differed": false
+        } }, "synced": [] })),
+    );
+    settle(&harness, &mut runtime);
+    runtime.frame_at(2400.0);
+    let panels = runtime
+        .elements()
+        .into_iter()
+        .filter(|e| e.key.as_deref() == Some("sync-panel") && !e.exiting)
+        .count();
+    assert_eq!(panels, 1);
+    assert!(said(&runtime, "a setting Collie has retired"));
+    for card in ["machine-local", "machine-p-vm"] {
+        assert!(
+            problems_of(&runtime, card)
+                .iter()
+                .all(|p| !p.starts_with("Settings")),
+            "{card} repeats the settings problem"
+        );
+    }
 }
