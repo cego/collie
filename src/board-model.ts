@@ -579,6 +579,8 @@ export const sentenceAt = (view: TaskView, now: number) =>
 export const ageAt = (view: TaskView, now: number) =>
   view.started === undefined ? view.age : agoShort(view.started, now);
 export const RepositoryForge = Schema.Literals(["github", "gitlab"]);
+export const MANAGER_WOKEN_BY = ["news", "turn", "tell", "check-in", "resume"] as const;
+export type ManagerWokenBy = (typeof MANAGER_WOKEN_BY)[number];
 export const ProjectView = Schema.Struct({
   installation: Schema.String,
   id: Schema.String,
@@ -608,6 +610,14 @@ export const ProjectView = Schema.Struct({
       effort: Schema.String,
       state: Schema.Literals(["asleep", "woken", "working", "waiting"]),
       overridden: Schema.Boolean,
+      woke: Schema.optionalKey(
+        Schema.Struct({ at: Schema.String, by: Schema.Literals(MANAGER_WOKEN_BY) }).annotate({
+          identifier: "ManagerWoke",
+        }),
+      ),
+      held: Schema.Finite,
+      lastTurnEnded: Schema.optionalKey(Schema.String),
+      paused: Schema.Boolean,
     }).annotate({ identifier: "ProjectManager" }),
   ),
 });
@@ -1653,6 +1663,35 @@ export const NewsBatch = Schema.Struct({
   omitted: Schema.Int,
 });
 
+export const ManagerWake = Schema.Struct({
+  at: Schema.String,
+  by: Schema.Literals(MANAGER_WOKEN_BY),
+  items: Schema.Array(
+    Schema.Struct({
+      key: Schema.String,
+      run: Schema.String,
+      text: Schema.String,
+      at: Schema.String,
+      significance: Significance,
+    }),
+  ),
+  omitted: Schema.Int,
+  words: Schema.optionalKey(Schema.String),
+  delivery: Schema.Literals(["read", "uncertain"]),
+  rotation: Schema.optionalKey(Schema.Literal("started")),
+});
+
+export const ManagerReport = Schema.Struct({
+  wakes: Schema.Array(ManagerWake),
+  held: ManagerWake.fields.items,
+  policy: Schema.Struct({
+    routine: Schema.optionalKey(Schema.Literals(["warm", "next"])),
+    quiet: Schema.optionalKey(Schema.Struct({ from: Schema.String, to: Schema.String })),
+    checkIn: Schema.optionalKey(Schema.Literals(["off", "30m", "2h"])),
+    paused: Schema.optionalKey(Schema.Boolean),
+  }),
+});
+
 export const newsItemText = ({ text, project }: (typeof NewsBatch.Type)["items"][number]) =>
   project === undefined ? text : `[Project ${project.installation}:${project.id}] ${text}`;
 
@@ -2193,6 +2232,11 @@ export const FrontDoorRpcs = RpcGroup.make(
     },
     success: NewsBatch,
     error: Schema.Union([HostRefused, RequestConflict]),
+  }),
+  Rpc.make("manager", {
+    payload: { project: Schema.String },
+    success: ManagerReport,
+    error: HostRefused,
   }),
   Rpc.make("focus", {
     payload: {

@@ -234,6 +234,7 @@ import { installation as installedRelease, RELEASE_TAG } from "./release";
 import { Herdr, isSettled } from "./herdr";
 import type { AgentInfo, ManagerTerminal, TaskChatTerminal } from "./herdr";
 import { managerFace } from "./manager";
+import { managerMemo, managerReport, managersMoved } from "./manager-wake";
 import { taskOffers } from "./offers";
 import type { Offer } from "./offers";
 import { buildBoard, earliestDue, ownedMrs, taskFlowOf } from "./board";
@@ -336,7 +337,9 @@ import {
   journalOf,
   LineSchema as ProposalLineSchema,
   PROPOSALS,
+  Proposals,
   proposalsOf,
+  raisedByManagers,
   read as readProposals,
   RecordSchema,
   reconcileStep,
@@ -1697,6 +1700,8 @@ const ACTED_KINDS = new Set<string>([
   "task_chat",
   "manager_open",
   "manager_set",
+  "manager_tell",
+  "manager_reply",
   "task_edit_spec",
   "task_adopt_plan",
   "criterion_tick",
@@ -1893,6 +1898,13 @@ const hostBoard = (dir: string) =>
           return [];
         }
         const projects = yield* listProjects;
+        const raised =
+          managersRead.size === 0
+            ? new Set<string>()
+            : raisedByManagers(
+                yield* Proposals.use((proposals) => proposals.all),
+                yield* Clock.currentTimeMillis,
+              );
         return projectViews({
           installation,
           projects: Arr.map(projects, (one) => ({
@@ -1906,7 +1918,12 @@ const hostBoard = (dir: string) =>
             forge: one.forge,
             origin: one.origin,
             described_at: one.description?.at,
-            manager: managerFace(managersRead.get(one.id), one.manager !== undefined),
+            manager: managerFace(
+              managersRead.get(one.id),
+              one,
+              managerMemo(one.id),
+              raised.has(one.id),
+            ),
           })),
           views,
         });
@@ -2403,6 +2420,7 @@ export const sharedBoardLayer = (dir: string) =>
           roster,
           chats,
           managers,
+          managersMoved,
           store.watching(Effect.void),
           boardTableWrites.pipe(Stream.provideService(Reactivity.Reactivity, reactivity)),
         ],
@@ -5153,6 +5171,7 @@ export const frontDoorHandlers = (
               }),
             ),
           ),
+        manager: ({ project }) => plainly(managerReport(env, project)),
         news: ({ herd, conversation, as, request, keys }, { client }) =>
           plainly(
             Effect.gen(function* () {

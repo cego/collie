@@ -56,6 +56,8 @@ export const RecordSchema = Schema.Struct({
     }),
   ),
   by: Schema.String,
+  // WARNING: the Project whose Manager raised it, so its Manager reads as waiting on the operator.
+  manager: Schema.optionalKey(Schema.String),
   state: Schema.Literal("pending"),
 });
 
@@ -198,6 +200,7 @@ export interface Recorded {
   readonly card?: { readonly id: string; readonly revision: string };
   readonly incarnations?: Record<string, string>;
   readonly escalation?: ProposalRecord["escalation"];
+  readonly manager?: string;
   readonly by: string;
 }
 
@@ -223,8 +226,10 @@ export const record = Effect.fn("Proposals.record")(function* (journal: string, 
   const bound: ProposalRecord = what.card === undefined ? line : { ...line, card: what.card };
   const addressed: ProposalRecord =
     what.incarnations === undefined ? bound : { ...bound, incarnations: what.incarnations };
-  const written: ProposalRecord =
+  const escalated: ProposalRecord =
     what.escalation === undefined ? addressed : { ...addressed, escalation: what.escalation };
+  const written: ProposalRecord =
+    what.manager === undefined ? escalated : { ...escalated, manager: what.manager };
   yield* atomically(append(journal, written));
   return written;
 });
@@ -855,6 +860,8 @@ const NOT_ABOUT_A_RUN: ReadonlySet<ActionKind> = new Set([
   "task_chat",
   "manager_open",
   "manager_set",
+  "manager_tell",
+  "manager_reply",
   "task_edit_spec",
   "task_adopt_plan",
   "criterion_tick",
@@ -926,6 +933,14 @@ export function admit(action: Action, ctx: AdmissionContext) {
     return "revision_moved";
   }
   return null;
+}
+
+export function raisedByManagers(lines: ReadonlyArray<ProposalLine>, nowMs: number) {
+  return new Set(
+    Arr.flatMap(unanswered(lines, nowMs), (line) =>
+      line.manager === undefined ? [] : [line.manager],
+    ),
+  );
 }
 
 // WARNING: names no Run, so pendingFor would let these expire unseen.

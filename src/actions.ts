@@ -3,7 +3,7 @@ import * as Str from "effect/String";
 import { pipe as pipe_ } from "effect/Function";
 import { Effect, Predicate, Result, Schema, Struct } from "effect";
 import { VerifySpecSchema } from "./verify-spec";
-import { ProjectRef as ProjectRefSchema } from "./project";
+import { ProjectRef as ProjectRefSchema, QuietHours, CHECK_INS } from "./project";
 import { SavedStart } from "./schedule-model";
 import { stringifyJson } from "./json";
 
@@ -235,6 +235,38 @@ export const ActionSchema = Schema.Union([
         description: "Clears this Project's override, back to the manager settings",
       }),
     ),
+    wake: Schema.optionalKey(
+      Schema.Struct({
+        routine: Schema.optionalKey(
+          Schema.Literals(["warm", "next"]).annotate({
+            description:
+              "warm: routine News wakes it within five minutes of its last turn; next: routine waits for its next wake",
+          }),
+        ),
+        quiet: Schema.optionalKey(
+          Schema.NullOr(QuietHours).annotate({
+            description:
+              "HH:MM to HH:MM in the host's time zone when only urgent News wakes it; null clears",
+          }),
+        ),
+        checkIn: Schema.optionalKey(Schema.Literals(CHECK_INS)),
+      }),
+    ),
+    paused: Schema.optionalKey(
+      Schema.Boolean.annotate({ description: "true stops its wakes and check-in; false resumes" }),
+    ),
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("manager_tell"),
+    project: Schema.String.annotate({ description: "The Project's id" }),
+    words: Schema.optionalKey(
+      Schema.String.annotate({ description: "Sent with what is held; left out, it wakes it now" }),
+    ),
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("manager_reply"),
+    to: Schema.String.annotate({ description: "Who or what this answers" }),
+    words: Schema.String,
   }),
   Schema.Struct({
     kind: Schema.Literal("task_edit_spec"),

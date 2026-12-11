@@ -48,6 +48,15 @@ export const ManagerOverride = Schema.Struct({
   fallbacks: Schema.optionalKey(Schema.Array(Schema.String)),
 });
 export type ManagerOverride = typeof ManagerOverride.Type;
+export const QuietHours = Schema.Struct({ from: Schema.String, to: Schema.String });
+export const CHECK_INS = ["off", "30m", "2h"] as const;
+export const WakePolicy = Schema.Struct({
+  routine: Schema.optionalKey(Schema.Literals(["warm", "next"])),
+  quiet: Schema.optionalKey(QuietHours),
+  checkIn: Schema.optionalKey(Schema.Literals(CHECK_INS)),
+  paused: Schema.optionalKey(Schema.Boolean),
+});
+export type WakePolicy = typeof WakePolicy.Type;
 export const ProjectSchema = Schema.Struct({
   id: Schema.String,
   name: Schema.String,
@@ -60,6 +69,7 @@ export const ProjectSchema = Schema.Struct({
   origin: Schema.optionalKey(ProjectOrigin),
   description: Schema.optionalKey(ProjectDescription),
   manager: Schema.optionalKey(ManagerOverride),
+  wake: Schema.optionalKey(WakePolicy),
 });
 export type ProjectRecord = Schema.Schema.Type<typeof ProjectSchema>;
 const ProjectJson = Schema.fromJsonString(ProjectSchema);

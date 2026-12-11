@@ -888,7 +888,7 @@ by id, and anyone brings it back with `project_artefact_restore`.
 
 An agent reaches all of this through `collie_do`'s `project_create`, `project_set_repository`, `project_star`,
 `project_unstar`, `project_archive`, `project_restore`, `task_file`, `task_follow`,
-`task_unfollow`, `task_archive`, `task_restore`, `task_chat`, `manager_open` and `manager_set`, which take the same ids and are carried out by the Machine that owns them. Labels come from the work and existing Task
+`task_unfollow`, `task_archive`, `task_restore`, `task_chat`, `manager_open`, `manager_set`, `manager_tell` and `manager_reply`, which take the same ids and are carried out by the Machine that owns them. Labels come from the work and existing Task
 labels, and do not decide membership. A label you change is left alone.
 
 ```sh
@@ -896,6 +896,9 @@ collie project manager project-1a2b3c4d
 collie project manager project-1a2b3c4d --set agent=codex/gpt-5.5 --set effort=low
 collie project manager project-1a2b3c4d --set "fallbacks=claude/sonnet, pi"
 collie project manager project-1a2b3c4d --set default
+collie project manager project-1a2b3c4d --set routine=next --set quiet=22:00-07:00 --set check-in=2h
+collie project manager project-1a2b3c4d --pause
+collie project tell project-1a2b3c4d "Refunds wait for Friday's release."
 ```
 
 `project manager` opens the Project's Manager on the Machine that owns the Project, or finds
@@ -905,8 +908,14 @@ Project's override of the `manager.agent`, `manager.effort` and `manager.fallbac
 settings instead: `agent` names a harness or `harness/model`, `fallbacks` a comma list of
 the same, and `default` drops the override so the settings decide again. A name no harness
 answers to is refused with nothing changed. The override is the Project's `manager` field in
-`project list`; it takes effect when the Manager next starts. The actions are `manager_open
-{project}` and `manager_set {project, agent?, effort?, fallbacks?, default?}`.
+`project list`; it takes effect when the Manager next starts. `routine=warm|next`,
+`quiet=HH:MM-HH:MM|none` and `check-in=off|30m|2h` set when it wakes, and `--pause` and
+`--resume` stop and restart its wakes and check-in ([when it wakes](using.md#project-managers)).
+`project tell` wakes it now with the words and what is held for it, and is refused while it
+is paused. The actions are `manager_open {project}`, `manager_set {project, agent?, effort?,
+fallbacks?, default?, wake?: {routine?, quiet?, checkIn?}, paused?}` (`quiet: null` clears
+it), `manager_tell {project, words?}` and `manager_reply {to, words}`, which puts a Manager's
+reply in the Flock's News.
 
 An agent's commands retain their Run's Task scope, with related Runs reachable through
 lineage and explicit references. `COLLIE_AGENT`, then `COLLIE_RUN`, identifies the caller;

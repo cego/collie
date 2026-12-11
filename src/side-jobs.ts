@@ -24,6 +24,7 @@ import type { WatchRow } from "./store";
 import { shell } from "./mr";
 import { append as appendNews, newsPath, read as readNews, retired, supersede } from "./news";
 import { disputesIn, eventsIn, holding, idleAgain, readSaid, remember } from "./proactive";
+import { managerTurns, managersHear } from "./manager-wake";
 import { latest, readDispositions } from "./disposition";
 import { readSeen } from "./seen";
 import { settled } from "./runs";
@@ -84,6 +85,7 @@ const sayWhatHappened = Effect.fn("SideJobs.sayWhatHappened")(function* (
   for (const event of disputes) {
     held.add(event.key);
   }
+  const heard: Array<string> = [];
   for (const event of [...eventsIn(runs, drifting, ready, done), ...disputes]) {
     if (!held.has(event.key) || (said.has(event.key) && !gone.has(event.key))) {
       continue;
@@ -98,11 +100,15 @@ const sayWhatHappened = Effect.fn("SideJobs.sayWhatHappened")(function* (
     if (queued !== null) {
       yield* remember(dir, event.key, yield* nowIso);
     }
+    if (queued === true) {
+      heard.push(event.run);
+    }
   }
   yield* supersede(
     file,
     (item) => Str.startsWith("recovery-failing:")(item.key) || held.has(item.key),
   );
+  return heard;
 });
 
 const disposed = Effect.fn("SideJobs.disposed")(function* (runs: ReadonlyArray<RunFacts>) {
@@ -141,7 +147,7 @@ const news = Effect.fn("SideJobs.news")(function* (
       runs,
       (run) => ((run.task === null ? null : herdOfTask.get(run.task)) ?? own) === herd,
     );
-    yield* sayWhatHappened(env.stateDir, herd, mine, views, done);
+    yield* managersHear(env, mine, yield* sayWhatHappened(env.stateDir, herd, mine, views, done));
   }
 });
 
@@ -491,6 +497,7 @@ export const sideJobs = <E, R>(opts: {
           }),
         ),
         keepTerminals(env, herdr),
+        managerTurns(env, herdr),
       ],
       { concurrency: "unbounded", discard: true },
     ),

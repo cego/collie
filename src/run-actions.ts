@@ -97,8 +97,9 @@ import {
   dismissSuggestion,
   listProjects,
 } from "./project";
-import type { ManagerOverride, ProjectRecord, ProjectRef } from "./project";
+import type { ManagerOverride, ProjectRecord, ProjectRef, WakePolicy } from "./project";
 import { endManager, openManager } from "./manager";
+import { checkInName, checkInStart, managerReply, wakeManager } from "./manager-wake";
 import { fallbackProblem } from "./settings";
 import { stringifyJson } from "./json";
 import { machineName, peersOf } from "./peers";
@@ -899,6 +900,13 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
         );
         if (done === null) {
           return failed(`no Project ${action.project} here`);
+        }
+        if (kind === "project_archive" && (done.wake?.checkIn ?? "off") !== "off") {
+          yield* scheduleChange(
+            env,
+            { ...by, requestId: `${by.requestId}:check-in-off` },
+            { change: "remove", name: checkInName(done.id) },
+          );
         }
         if (kind === "project_archive") {
           yield* endManager(env, done.id).pipe(
@@ -1917,7 +1925,7 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
       };
     }).pipe(Effect.catch((cause) => Effect.succeed(failed(reason(cause))))),
   );
-  registerExecutor("manager_set", (action) =>
+  registerExecutor("manager_set", (action, by, env) =>
     Effect.gen(function* () {
       const problems = Arr.filter(
         [
@@ -1929,14 +1937,17 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
       if (problems.length > 0) {
         return failed(`${Arr.join(problems, "; ")}; the Manager's agent was not changed`);
       }
-      const done = yield* withProjectLock(
+      const changed = yield* withProjectLock(
         action.project,
         Effect.gen(function* () {
           const project = yield* readProject(action.project);
           if (project === null) {
             return null;
           }
-          const { manager: was, ...kept } = project;
+          const { manager: was, wake: woke, ...rest } = project;
+          const policy = wakePolicyOf(woke ?? {}, action);
+          const kept: ProjectRecord =
+            Struct.keys(policy).length === 0 ? rest : { ...rest, wake: policy };
           let asked: ManagerOverride = action.default === true ? {} : (was ?? {});
           if (action.agent !== undefined) {
             asked = { ...asked, agent: action.agent };
@@ -1947,23 +1958,96 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
           if (action.fallbacks !== undefined) {
             asked = { ...asked, fallbacks: action.fallbacks };
           }
-          return yield* writeProject(
+          const written = yield* writeProject(
             Struct.keys(asked).length === 0 ? kept : { ...kept, manager: asked },
           );
+          return { written, was: woke ?? {} };
         }),
       );
-      if (done === null) {
+      if (changed === null) {
         return failed(`no Project ${action.project} here`);
+      }
+      const done = changed.written;
+      const checkIn = done.wake?.checkIn ?? "off";
+      if ((changed.was.checkIn ?? "off") !== checkIn) {
+        const moved = yield* checkInMoved(env, by, done.id, changed.was.checkIn, checkIn);
+        if (moved !== null) {
+          return failed(moved);
+        }
+      }
+      if (changed.was.paused === true && done.wake?.paused !== true) {
+        yield* wakeManager(env, done.id, "resume");
       }
       return {
         state: "applied" as const,
         note:
-          done.manager === undefined
+          (done.manager === undefined
             ? `${done.name}'s Manager runs on the manager settings`
-            : `${done.name}'s Manager is overridden: ${stringifyJson(done.manager)}`,
+            : `${done.name}'s Manager is overridden: ${stringifyJson(done.manager)}`) +
+          `; it wakes by ${stringifyJson(done.wake ?? {})}`,
         project: done.id,
       };
     }),
+  );
+  const checkInMoved = (
+    env: PluginEnv,
+    by: Actor,
+    project: string,
+    was: WakePolicy["checkIn"],
+    now: NonNullable<WakePolicy["checkIn"]>,
+  ) =>
+    Effect.gen(function* () {
+      if (was !== undefined && was !== "off") {
+        const removed = yield* scheduleChange(
+          env,
+          { ...by, requestId: `${by.requestId}:check-in-off` },
+          { change: "remove", name: checkInName(project) },
+        );
+        if (removed.state === "failed") {
+          return removed.note ?? "the check-in was not removed";
+        }
+      }
+      if (now === "off") {
+        return null;
+      }
+      const added = yield* scheduleChange(
+        env,
+        { ...by, requestId: `${by.requestId}:check-in` },
+        yield* checkInStart(env, project, now),
+      );
+      return added.state === "failed" ? (added.note ?? "the check-in was not added") : null;
+    });
+  registerExecutor("manager_tell", (action, _by, env) =>
+    Effect.gen(function* () {
+      const project = yield* readProject(action.project);
+      if (project === null) {
+        return failed(`no Project ${action.project} here`);
+      }
+      const outcome = yield* wakeManager(env, project.id, "tell", action.words);
+      if (outcome === "woke") {
+        return {
+          state: "applied" as const,
+          note: `${project.name}'s Manager was told`,
+          project: project.id,
+        };
+      }
+      return failed(
+        outcome === "paused"
+          ? `${project.name}'s Manager is paused; resume it to tell it`
+          : `${project.name}'s Manager was not told`,
+      );
+    }),
+  );
+  registerExecutor("manager_reply", (action, by, env) =>
+    Effect.gen(function* () {
+      yield* managerReply(env, {
+        to: action.to,
+        words: action.words,
+        from: by.project?.id,
+        key: by.requestId,
+      });
+      return { state: "applied" as const, note: `replied to ${action.to} in the Flock's News` };
+    }).pipe(Effect.catch((cause) => Effect.succeed(failed(reason(cause))))),
   );
   // WARNING: an amendment reaches agents already at work only at their next boundary; none is interrupted.
   const tellWorkingAgents = (env: PluginEnv, by: Actor, task: string, revision: number) =>
@@ -3068,6 +3152,27 @@ const undrawn = (task: string, view: TaskView) =>
       onSome: (row) => `${row.run} joined it since the board last drew it`,
     });
   });
+
+const wakePolicyOf = (
+  was: WakePolicy,
+  asked: {
+    readonly wake?: Omit<WakePolicy, "quiet" | "paused"> & {
+      readonly quiet?: WakePolicy["quiet"] | null;
+    };
+    readonly paused?: boolean;
+  },
+) => {
+  const { quiet, ...rest } = asked.wake ?? {};
+  const { quiet: wasQuiet, ...kept } = was;
+  const nextQuiet = quiet === undefined ? wasQuiet : (quiet ?? undefined);
+  const policy: WakePolicy = {
+    ...kept,
+    ...rest,
+    ...(nextQuiet !== undefined && { quiet: nextQuiet }),
+    ...(asked.paused !== undefined && { paused: asked.paused }),
+  };
+  return policy;
+};
 
 const PROJECT_ARCHIVE_HARM =
   "an agent cannot archive a Project unless it carries the human's words: archiving it would end its Manager and send its News to the Flock chat, so an agent could remove the oversight over its own work. Ask the human to archive it. Nothing was archived.";

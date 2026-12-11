@@ -148,6 +148,12 @@ pub struct ProjectManager {
     pub effort: String,
     pub state: State,
     pub overridden: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub woke: Option<ManagerWoke>,
+    pub held: f64,
+    #[serde(rename = "lastTurnEnded", default, skip_serializing_if = "Option::is_none")]
+    pub last_turn_ended: Option<String>,
+    pub paused: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -160,6 +166,26 @@ pub enum State {
     Working,
     #[serde(rename = "waiting")]
     Waiting,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ManagerWoke {
+    pub at: String,
+    pub by: By,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum By {
+    #[serde(rename = "news")]
+    News,
+    #[serde(rename = "turn")]
+    Turn,
+    #[serde(rename = "tell")]
+    Tell,
+    #[serde(rename = "check-in")]
+    CheckIn,
+    #[serde(rename = "resume")]
+    Resume,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -2228,7 +2254,7 @@ pub struct Verification {
     pub expect: Expect,
     pub exit: i64,
     pub at: String,
-    pub by: By,
+    pub by: VerificationBy,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -2269,7 +2295,7 @@ pub enum Expect {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub enum By {
+pub enum VerificationBy {
     #[serde(rename = "agent")]
     Agent,
     #[serde(rename = "collie")]

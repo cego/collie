@@ -456,6 +456,9 @@ const backlog = Command.make(
   ),
 );
 type ManagerAsked = Omit<Extract<Action, { kind: "manager_set" }>, "kind" | "project">;
+const QUIET = /^([01]\d|2[0-3]):[0-5]\d-([01]\d|2[0-3]):[0-5]\d$/;
+const SET_TAKES =
+  "--set takes agent=<harness or harness/model>, effort=<effort>, fallbacks=<a, b>, default, routine=warm|next, quiet=HH:MM-HH:MM|none or check-in=off|30m|2h.";
 const managerSet = (said: ReadonlyArray<string>) => {
   let asked: ManagerAsked = {};
   for (const one of said) {
@@ -470,6 +473,15 @@ const managerSet = (said: ReadonlyArray<string>) => {
         ...asked,
         fallbacks: Arr.filter(Arr.map(Str.split(value, ","), Str.trim), (entry) => entry !== ""),
       };
+    } else if (key === "routine" && (value === "warm" || value === "next")) {
+      asked = { ...asked, wake: { ...asked.wake, routine: value } };
+    } else if (key === "check-in" && (value === "off" || value === "30m" || value === "2h")) {
+      asked = { ...asked, wake: { ...asked.wake, checkIn: value } };
+    } else if (key === "quiet" && value === "none") {
+      asked = { ...asked, wake: { ...asked.wake, quiet: null } };
+    } else if (key === "quiet" && QUIET.test(value)) {
+      const [from = "", to = ""] = Str.split(value, "-");
+      asked = { ...asked, wake: { ...asked.wake, quiet: { from, to } } };
     } else {
       return null;
     }
@@ -482,33 +494,42 @@ const manager = Command.make(
     project: Argument.String("project").pipe(Argument.withDescription("The Project's id")),
     set: Flag.String("set").pipe(
       Flag.withDescription(
-        "agent=<harness or harness/model>, effort=<effort>, fallbacks=<a, b> or default, repeatable: this Project's override of the manager settings",
+        "agent=<harness or harness/model>, effort=<effort>, fallbacks=<a, b> or default: this Project's override of the manager settings; routine=warm|next, quiet=HH:MM-HH:MM|none, check-in=off|30m|2h: when it wakes. Repeatable",
       ),
       Flag.atLeast(0),
     ),
+    pause: Flag.Boolean("pause").pipe(
+      Flag.withDescription("Stop its wakes and check-in"),
+      Flag.withDefault(false),
+    ),
+    resume: Flag.Boolean("resume").pipe(
+      Flag.withDescription("Wake it again, with what was held while paused"),
+      Flag.withDefault(false),
+    ),
     requestId: requestIdFlag,
   },
-  ({ project, set, requestId }) =>
+  ({ project, set, pause, resume, requestId }) =>
     mutating(
       {
-        operation: set.length === 0 ? "manager_open" : "manager_set",
+        operation: set.length === 0 && !pause && !resume ? "manager_open" : "manager_set",
         run: null,
-        args: { project, set: [...set] },
+        args: { project, set: [...set], pause, resume },
       },
       requestId,
       (env, id) =>
         Effect.gen(function* () {
           const asked = managerSet(set);
           if (asked === null) {
-            return err(
-              "invalid_input",
-              "--set takes agent=<harness or harness/model>, effort=<effort>, fallbacks=<a, b> or default.",
-            );
+            return err("invalid_input", SET_TAKES);
           }
+          if (pause && resume) {
+            return err("invalid_input", "--pause and --resume ask opposite things; give one.");
+          }
+          const paused = pause ? { paused: true } : resume ? { paused: false } : {};
           const action =
-            set.length === 0
+            set.length === 0 && !pause && !resume
               ? { kind: "manager_open" as const, project }
-              : { kind: "manager_set" as const, project, ...asked };
+              : { kind: "manager_set" as const, project, ...asked, ...paused };
           const answered = yield* asks(
             env,
             (client) => client.act({ actions: [action], request: id }),
@@ -533,7 +554,49 @@ const manager = Command.make(
     ),
 ).pipe(
   Command.withDescription(
-    "Open a Project's Manager on its host, or find the one already live, and say how to attach; --set edits which agent it runs on",
+    "Open a Project's Manager on its host, or find the one already live, and say how to attach; --set edits which agent it runs on and when it wakes, --pause and --resume stop and restart its wakes",
+  ),
+);
+const tell = Command.make(
+  "tell",
+  {
+    project: Argument.String("project").pipe(Argument.withDescription("The Project's id")),
+    words: Argument.String("words").pipe(
+      Argument.withDescription("What to tell its Manager; it gets what is held with them"),
+      Argument.optional,
+    ),
+    requestId: requestIdFlag,
+  },
+  ({ project, words, requestId }) =>
+    mutating({ operation: "manager_tell", run: null, args: { project } }, requestId, (env, id) =>
+      Effect.gen(function* () {
+        const said = Option.getOrUndefined(words);
+        const answered = yield* asks(
+          env,
+          (client) =>
+            client.act({
+              actions: [
+                said === undefined
+                  ? { kind: "manager_tell" as const, project }
+                  : { kind: "manager_tell" as const, project, words: said },
+              ],
+              request: id,
+            }),
+          yield* cliDoor(env),
+        );
+        if (!answered.ok) {
+          return answered;
+        }
+        const [done] = answered.value;
+        if (done === undefined || done.state !== "applied") {
+          return err("operation_failed", done?.note || "The host did not reach the Manager.");
+        }
+        return { ok: true as const, data: { project }, human: done.note };
+      }),
+    ),
+).pipe(
+  Command.withDescription(
+    "Wake a Project's Manager now with your words and the News it holds; with no words, the News alone",
   ),
 );
 export const project = Command.make("project").pipe(
@@ -558,5 +621,6 @@ export const project = Command.make("project").pipe(
     describe,
     show,
     manager,
+    tell,
   ]),
 );

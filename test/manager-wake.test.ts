@@ -1,0 +1,286 @@
+import * as Arr from "effect/Array";
+import * as Option from "effect/Option";
+import * as Str from "effect/String";
+import { expect, test } from "bun:test";
+import { Clock, Effect, FileSystem, Schema, Stream, SubscriptionRef } from "effect";
+import type { Action } from "../src/actions";
+import type { ProjectView } from "../src/board-model";
+import { connect, frontDoor, socketOf } from "../src/host";
+import { read as readNews } from "../src/news";
+import type { FakeHc } from "./support/fake-hc";
+import { until } from "./support/host";
+import { collie, proves } from "./support/world";
+import type { World } from "./support/world";
+
+const Sent = Schema.fromJsonString(
+  Schema.Struct({
+    cmd: Schema.String,
+    params: Schema.optionalKey(
+      Schema.Struct({
+        name: Schema.optionalKey(Schema.String),
+        terminal: Schema.optionalKey(Schema.String),
+        text: Schema.optionalKey(Schema.String),
+      }),
+    ),
+  }),
+);
+
+const hostEnvOf = (world: World, core: FakeHc) => ({
+  HC_SOCKET: core.socketPath,
+  HERDR_SOCKET_PATH: `${world.home}/herdr.sock`,
+});
+
+const calls = (core: FakeHc) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const text = yield* fs.readFileString(core.logPath).pipe(Effect.orElseSucceed(() => ""));
+    return Arr.filterMap(Str.split(text, "\n"), (line) => Schema.decodeResult(Sent)(line));
+  });
+
+const sendsTo = (core: FakeHc, terminal: string) =>
+  Effect.map(calls(core), (all) =>
+    Arr.flatMap(all, (call) =>
+      call.cmd === "terminal.send" && call.params?.terminal === terminal
+        ? [call.params.text ?? ""]
+        : [],
+    ),
+  );
+
+const act = (world: World, action: Action, request: string) =>
+  Effect.gen(function* () {
+    const door = yield* frontDoor(socketOf(world.state));
+    const [done] = yield* door.act({ actions: [action], request });
+    return done;
+  });
+
+const receipts = (world: World, conversation: string) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const herds = yield* fs
+      .readDirectory(`${world.state}/herd`)
+      .pipe(Effect.orElseSucceed(() => Arr.empty<string>()));
+    const lines = Arr.flatten(
+      yield* Effect.forEach(herds, (herd) => readNews(`${world.state}/herd/${herd}/news.jsonl`)),
+    );
+    return Arr.flatMap(lines, (line) =>
+      (line.kind === "read" || line.kind === "uncertain") && line.conversation === conversation
+        ? [[line.kind, line.key] as const]
+        : [],
+    );
+  });
+
+const projectsDrawn = (world: World) =>
+  Effect.gen(function* () {
+    const door = yield* frontDoor(socketOf(world.state));
+    const drawn = yield* SubscriptionRef.make<ReadonlyArray<ProjectView>>([]);
+    yield* door.board().pipe(
+      Stream.runForEach((message) =>
+        message._tag === "Snapshot" || message._tag === "Projects"
+          ? SubscriptionRef.set(drawn, message.projects ?? [])
+          : Effect.void,
+      ),
+      Effect.forkScoped,
+    );
+    return (wanted: (project: ProjectView | undefined) => boolean, id: string) =>
+      until(
+        () =>
+          Effect.map(SubscriptionRef.get(drawn), (all) =>
+            Option.getOrUndefined(Arr.findFirst(all, (one) => one.id === id)),
+          ),
+        wanted,
+      );
+  });
+
+const Started = Schema.Struct({ runId: Schema.String });
+
+const managed = (
+  world: World,
+  core: FakeHc,
+  opened: { readonly open: boolean; readonly status?: string } = { open: true, status: "idle" },
+) =>
+  Effect.gen(function* () {
+    yield* connect(world.state, { hostEnv: hostEnvOf(world, core) });
+    const project =
+      (yield* act(world, { kind: "project_create", name: "Payments" }, "p-1"))?.project ?? "";
+    const terminal = `collie-manager-${project}`;
+    core.reportedOnly([terminal]);
+    if (opened.open) {
+      yield* act(world, { kind: "manager_open", project }, "open-1");
+      yield* core.report(terminal, opened.status ?? "idle");
+    }
+    let made = 0;
+    const choiceIn = Effect.gen(function* () {
+      made += 1;
+      const task =
+        (yield* act(
+          world,
+          { kind: "create_task", instruction: `Refunds ${made}`, project },
+          `t-${made}`,
+        ))?.task ?? "";
+      const started = yield* collie(world, [
+        "run",
+        "start",
+        "asks",
+        "--task",
+        task,
+        "--input",
+        `goal=refunds ${made}`,
+      ]);
+      const { runId } = yield* Schema.decodeUnknownEffect(Started)(started.envelope.data).pipe(
+        Effect.orDie,
+      );
+      return { task, run: runId, key: `${runId}:asking:q1` };
+    });
+    return { project, terminal, choiceIn, projectWhen: yield* projectsDrawn(world) };
+  });
+
+const HOURS_MINUTES = new Intl.DateTimeFormat("en-GB", {
+  hour: "2-digit",
+  minute: "2-digit",
+  hourCycle: "h23",
+});
+
+const minutesFromNow = (offset: number) =>
+  Effect.map(Clock.currentTimeMillis, (now) => HOURS_MINUTES.format(now + offset * 60_000));
+
+test("a pending Choice in a filed Task wakes its Manager once, in quiet hours too, and is read only once the turn is confirmed", () =>
+  proves(
+    "collie-manager-wake-",
+    (world, core) =>
+      Effect.gen(function* () {
+        const { project, terminal, choiceIn } = yield* managed(world, core);
+        const quiet = { from: yield* minutesFromNow(-60), to: yield* minutesFromNow(60) };
+        expect(
+          (yield* act(world, { kind: "manager_set", project, wake: { quiet } }, "s-1"))?.state,
+        ).toBe("applied");
+        const release = core.hold("terminal.send");
+        const { run, key } = yield* choiceIn;
+        const [woke] = yield* until(
+          () => sendsTo(core, terminal),
+          (sent) => sent.length === 1,
+        );
+        expect(woke).toContain(run);
+        expect(woke).toContain("q1");
+        expect(yield* receipts(world, `manager:${project}`)).toEqual([]);
+        release();
+        expect(
+          yield* until(
+            () => receipts(world, `manager:${project}`),
+            (said) => said.length > 0,
+          ),
+        ).toEqual([["read", key]]);
+        expect(yield* sendsTo(core, terminal)).toHaveLength(1);
+      }),
+    ["asks.workflow.ts"],
+  ));
+
+test("an urgent item while the Manager works is delivered when its turn ends, not before", () =>
+  proves(
+    "collie-manager-midturn-",
+    (world, core) =>
+      Effect.gen(function* () {
+        const { project, terminal, choiceIn, projectWhen } = yield* managed(world, core, {
+          open: true,
+          status: "working",
+        });
+        const { run } = yield* choiceIn;
+        yield* projectWhen((one) => one?.manager?.held === 1, project);
+        expect(yield* sendsTo(core, terminal)).toEqual([]);
+        yield* core.report(terminal, "idle");
+        const [woke] = yield* until(
+          () => sendsTo(core, terminal),
+          (sent) => sent.length === 1,
+        );
+        expect(woke).toContain(run);
+      }),
+    ["asks.workflow.ts"],
+  ));
+
+test("while paused nothing is delivered and the Project says so; a resume wakes it with what was held", () =>
+  proves(
+    "collie-manager-paused-",
+    (world, core) =>
+      Effect.gen(function* () {
+        const { project, terminal, choiceIn, projectWhen } = yield* managed(world, core);
+        expect(
+          (yield* act(world, { kind: "manager_set", project, paused: true }, "s-1"))?.state,
+        ).toBe("applied");
+        const { run } = yield* choiceIn;
+        const paused = yield* projectWhen((one) => one?.manager?.held === 1, project);
+        expect(paused?.manager?.paused).toBe(true);
+        expect(yield* sendsTo(core, terminal)).toEqual([]);
+        yield* act(world, { kind: "manager_set", project, paused: false }, "s-2");
+        const [woke] = yield* until(
+          () => sendsTo(core, terminal),
+          (sent) => sent.length === 1,
+        );
+        expect(woke).toContain(run);
+        yield* projectWhen((one) => one?.manager?.paused === false, project);
+      }),
+    ["asks.workflow.ts"],
+  ));
+
+test("manager_tell delivers its words with what is held, and with no words the held items alone", () =>
+  proves(
+    "collie-manager-tell-",
+    (world, core) =>
+      Effect.gen(function* () {
+        const { project, terminal, choiceIn, projectWhen } = yield* managed(world, core, {
+          open: true,
+          status: "working",
+        });
+        const first = yield* choiceIn;
+        yield* projectWhen((one) => one?.manager?.held === 1, project);
+        const told = yield* act(
+          world,
+          { kind: "manager_tell", project, words: "Look at the refunds first." },
+          "tell-1",
+        );
+        expect(told?.state).toBe("applied");
+        const [withWords] = yield* until(
+          () => sendsTo(core, terminal),
+          (sent) => sent.length === 1,
+        );
+        expect(withWords).toContain("Look at the refunds first.");
+        expect(withWords).toContain(first.run);
+
+        const second = yield* choiceIn;
+        yield* projectWhen((one) => one?.manager?.held === 1, project);
+        yield* act(world, { kind: "manager_tell", project }, "tell-2");
+        const sent = yield* until(
+          () => sendsTo(core, terminal),
+          (all) => all.length === 2,
+        );
+        expect(sent[1]).toContain(second.run);
+        expect(sent[1]).not.toContain(first.run);
+        expect(sent[1]).not.toContain("Look at the refunds first.");
+      }),
+    ["asks.workflow.ts"],
+  ));
+
+test("a wake with no live Manager starts one first and records it as started", () =>
+  proves(
+    "collie-manager-started-",
+    (world, core) =>
+      Effect.gen(function* () {
+        const { project, terminal, choiceIn } = yield* managed(world, core, { open: false });
+        const { key } = yield* choiceIn;
+        yield* until(
+          () => sendsTo(core, terminal),
+          (sent) => sent.length === 1,
+        );
+        const launched = Arr.filter(
+          yield* calls(core),
+          (call) => call.cmd === "terminal.run" && call.params?.name === terminal,
+        );
+        expect(launched).toHaveLength(1);
+        const door = yield* frontDoor(socketOf(world.state));
+        const report = yield* until(
+          () => door.manager({ project }),
+          (said) => said.wakes.length === 1,
+        );
+        expect(report.wakes[0]).toMatchObject({ by: "news", rotation: "started" });
+        expect(Arr.map(report.wakes[0]!.items, (item) => item.key)).toEqual([key]);
+      }),
+    ["asks.workflow.ts"],
+  ));

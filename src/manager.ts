@@ -70,22 +70,37 @@ export const managerAgent = Effect.fn("Manager.agent")(function* (
   return { harness, model, effort, raw };
 });
 
-export const managerFace = (running: ManagerTerminal | undefined, overridden: boolean) => {
+type Face = NonNullable<ProjectView["manager"]>;
+
+export const managerFace = (
+  running: ManagerTerminal | undefined,
+  project: Pick<ProjectRecord, "manager" | "wake">,
+  told: Pick<Face, "woke" | "lastTurnEnded" | "held"> | undefined,
+  raised: boolean,
+) => {
   if (running === undefined) {
     return undefined;
   }
-  const face: NonNullable<ProjectView["manager"]> = {
+  const woke = told?.woke;
+  const ended = told?.lastTurnEnded;
+  const face: Face = {
     terminal: running.terminal,
     harness: running.harness,
     model: running.model,
     effort: running.effort,
     state:
       running.status === "working"
-        ? "working"
-        : running.status === "blocked"
+        ? woke !== undefined && (ended === undefined || woke.at > ended)
+          ? "woken"
+          : "working"
+        : running.status === "blocked" || raised
           ? "waiting"
           : "asleep",
-    overridden,
+    overridden: project.manager !== undefined,
+    held: told?.held ?? 0,
+    paused: project.wake?.paused === true,
+    ...(woke !== undefined && { woke }),
+    ...(ended !== undefined && { lastTurnEnded: ended }),
   };
   return face;
 };

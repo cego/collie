@@ -3392,7 +3392,36 @@ them in Settings under Agents, with `manager.fallbacks` behind it. `collie proje
 <project> --set agent=…` (or `effort=…`, `fallbacks=…`) overrides them for one Project, and
 `--set default` drops the override; the next start uses it. While it is live, the Project
 on the board carries its terminal, harness, model, effort, whether it is overridden, and its
-state: `working`, `waiting` when it is blocked on you, or `asleep` when it is idle.
+state: `woken` while the turn a wake started runs, `working`, `waiting` when it is blocked
+on you or idle with a proposal or escalation it raised still unanswered, or `asleep` when it
+is idle. It also carries when it last woke and why, how many News items are held for it, when
+its last turn ended, and whether it is paused.
+
+**The Manager wakes on its Project's News.** The host judges only when something happens: a
+News item about one of the Project's Runs is journaled, the Manager's turn ends, someone tells
+it, or its check-in fires; nothing polls. A Decision or a consequential item is urgent: it
+wakes the Manager at once, or at the end of the turn it is in. A routine or try-it item wakes
+it only while it is warm (idle, its last turn ended under 5 minutes ago, routine set to
+`warm`, and outside quiet hours); otherwise the item is held until the next wake. Each wake
+carries everything held, up to a News batch with the count left out, starts the Manager first
+if no terminal is live, and marks the items read for `manager:<project>` once core confirms
+the turn, uncertain otherwise. Each wake is recorded in the Manager's journal,
+`projects/<project>/manager/journal.jsonl`, which the host's `manager` front-door call
+reads back with what is held and the policy.
+
+The policy is set per Project with `collie project manager <project> --set`:
+`routine=warm|next` (`next` holds routine items for the next wake), `quiet=HH:MM-HH:MM` in
+the host's time zone (`quiet=none` clears it; urgent items still wake it), and
+`check-in=off|30m|2h`. `--pause` stops its wakes and check-in until `--resume`, which wakes it
+with what was held. `collie project tell <project> "<words>"` wakes it now with your words and
+whatever is held; with no words it wakes on what is held.
+
+**A check-in** is a Schedule named `check-in-<project>`, kept by the policy and listed on the
+Schedules page. It wakes the Manager with what is held, or asks it to look at its live Tasks,
+and starts no Run. In quiet hours, or while the Manager is paused, it does nothing and says
+so as its last outcome. Turning the check-in off or archiving the Project removes it. A
+Manager answers another Project's Manager with `manager_reply {to, words}`, which puts its
+words in the Flock's News.
 
 ## What a run is for, and whether it got there
 
