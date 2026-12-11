@@ -3,6 +3,7 @@
 
 mod files;
 pub mod panes;
+pub mod send;
 pub mod titlebar;
 mod usage;
 
@@ -843,6 +844,7 @@ pub fn view(app: &App, cx: &mut Cx<App>) -> El {
         .build(k);
     crate::standing::view(app, k, &mut layer);
     titlebar::switcher(app, k, &mut layer);
+    send::dialog(app, k, &mut layer);
     rune_kit::root(split, layer)
         .on_key(|app: &mut App, key: &rune::KeyEvent, _: &mut Tx| app.switcher_key(key))
         .on_layout_tx(|app: &mut App, [_, _, width, _], _| {
@@ -881,6 +883,7 @@ pub fn on_key(app: &mut App, key: &rune::KeyEvent, tx: &mut Tx) -> bool {
         || app.board.dialog.is_some()
         || app.board.menu.is_some()
         || app.standing.open
+        || app.send_to.is_some()
         || app.pages.machines.job.is_some();
     (key.key != rune::Key::Tab && !over && app.type_into_pane(key, tx)) || app.switcher_key(key)
 }

@@ -247,6 +247,8 @@ pub struct Task {
     pub phase: Option<Phase>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub needs: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chat: Option<Chat>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -844,6 +846,14 @@ pub enum Phase {
     Review,
     #[serde(rename = "done")]
     Done,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Chat {
+    pub terminal: String,
+    pub harness: String,
+    pub model: String,
+    pub status: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -3637,6 +3647,40 @@ pub struct CardDetailSuccessCheck {
     pub log: Option<String>,
     #[serde(rename = "lastLines")]
     pub last_lines: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum TaskChatSuccess {
+    Opened(TaskChatSuccessOpened),
+    NotOffered(NotOffered),
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TaskChatSuccessOpened {
+    #[serde(rename = "_tag")]
+    pub tag: OpenedTag,
+    pub chat: TaskChatSuccessOpenedChat,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TaskChatSuccessOpenedChat {
+    pub terminal: String,
+    pub harness: String,
+    pub model: String,
+    pub attach: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct NotOffered {
+    #[serde(rename = "_tag")]
+    pub tag: NotOfferedTag,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum NotOfferedTag {
+    #[serde(rename = "NotOffered")]
+    NotOffered,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

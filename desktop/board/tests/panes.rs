@@ -271,6 +271,46 @@ fn pane_id(app: &App, side: Side) -> String {
     app.pane(side).expect("the pane").id.to_string()
 }
 
+/// The keys of the strip's tabs, in the order drawn.
+fn strip(runtime: &Runtime<App>) -> Vec<String> {
+    runtime
+        .elements()
+        .into_iter()
+        .filter(|e| !e.exiting && e.path.contains("/agent-tabs/"))
+        .filter_map(|e| e.key.filter(|key| key.starts_with("agent-")))
+        .collect()
+}
+
+#[test]
+fn a_task_whose_board_entry_carries_a_chat_shows_the_task_chat_tab_before_its_agents() {
+    let harness = Harness::new();
+    let mut chatting = two_agents();
+    chatting["message"]["tasks"][0]["chat"] = json!({"terminal": "t1-chat",
+        "harness": "claude", "model": "opus", "status": "working"});
+    let (runtime, _, log) = panes_of(&harness, chatting);
+    assert_eq!(
+        strip(&runtime),
+        [
+            "agent-t1-chat".to_string(),
+            format!("agent-{PLANNER}"),
+            format!("agent-{BUILDER}")
+        ]
+    );
+    assert_eq!(tab_label(&runtime, "t1-chat"), "Task chat, working");
+    assert_eq!(glyph_of(&runtime, "t1-chat"), "Running");
+    let shown = pane_id(&runtime.state, Side::Shown);
+    assert_eq!(
+        log.lock().unwrap().asked,
+        [(shown, Some(PLANNER.to_string()))],
+        "opening the record attached the Task chat"
+    );
+    let (without, _, _) = panes_of(&Harness::new(), two_agents());
+    assert_eq!(
+        strip(&without),
+        [format!("agent-{PLANNER}"), format!("agent-{BUILDER}")]
+    );
+}
+
 #[test]
 fn the_strip_names_each_agent_and_choosing_another_gives_the_first_back_keeping_its_status() {
     let harness = Harness::new();

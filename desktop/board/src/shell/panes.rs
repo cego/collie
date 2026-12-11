@@ -29,6 +29,8 @@ pub struct Out {
     pub machine: String,
     pub runs: Option<String>,
     pub menu: bool,
+    /// A Task chat's attach command, which its menu copies.
+    pub attach: Option<String>,
 }
 
 /// What the app asks of a pop-out window.
@@ -44,7 +46,7 @@ pub type PopWindow = Box<dyn Fn(usize, Window, &str)>;
 
 /// A pane attached on the core: its terminal, the `opened` count that is its pane id, the
 /// agent it shows (the one asked for, then the one the core focused) and its Run, and what
-/// became of the files last given to it.
+/// became of the files last given to it. A Task chat has no Run: `agent` names its terminal.
 pub struct Held {
     pub id: u64,
     pub agent: Option<String>,
@@ -111,6 +113,20 @@ pub fn plainly(reason: &str, machine: &str) -> String {
 }
 
 impl App {
+    /// The board's status of `name`, a Task chat's terminal or a Run's agent on `installation`.
+    pub(crate) fn served_state(&self, installation: &str, name: &str) -> Option<String> {
+        self.machines
+            .iter()
+            .filter(|m| m.machine.installation == installation)
+            .flat_map(|m| &m.cards)
+            .find_map(|task| {
+                let chat = task.chat.as_ref().filter(|chat| chat.terminal == name);
+                let agent = task.agents.iter().find(|agent| agent.name == name);
+                chat.map(|chat| chat.status.clone())
+                    .or_else(|| agent.map(|agent| agent.status.clone()))
+            })
+    }
+
     pub fn pane(&self, side: Side) -> Option<&Held> {
         match side {
             Side::Shown => self.terminal.as_ref(),
@@ -144,21 +160,44 @@ impl App {
 
     /// What the `opened`th terminal's stream said; a terminal since replaced hears nothing.
     pub fn pane_heard(&mut self, opened: u64, heard: Heard) {
+        let mut sending = self.sending.take();
+        let installation = self.record.open.as_ref().map(|r| r.installation.clone());
         let Some(held) = self.held_mut(opened) else {
+            self.sending = sending;
             return;
         };
         match heard {
             Heard::Event(event) => {
+                let drawn = matches!(event, TerminalEvent::Frame(_));
                 if let TerminalEvent::Opened(open) = &event
                     && let Some(agent) = &open.at.agent
                 {
                     held.agent = Some(agent.clone());
                 }
                 held.tab.shown(event);
+                let due = sending.as_ref().is_some_and(|s| {
+                    drawn
+                        && held.agent.as_deref() == Some(s.terminal.as_str())
+                        && installation.as_deref() == Some(s.installation.as_str())
+                });
+                if due && let Some(s) = sending.take() {
+                    held.paste(&s.text);
+                }
             }
-            Heard::Failed(why) => held.tab.failed_with(why),
-            Heard::Closed => held.tab.closed(),
+            ended => {
+                if sending
+                    .as_ref()
+                    .is_some_and(|s| held.agent.as_deref() == Some(s.terminal.as_str()))
+                {
+                    sending = None;
+                }
+                match ended {
+                    Heard::Failed(why) => held.tab.failed_with(why),
+                    _ => held.tab.closed(),
+                }
+            }
         }
+        self.sending = sending;
     }
 }
 

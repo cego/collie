@@ -28,7 +28,7 @@ use collie_desktop_protocol::client::Client;
 use collie_desktop_protocol::generated::{
     Activity, CardDetailSuccess, Detail, DetailAgent, DetailFlow, Encoding, KeptRecord, Lane, Node,
     NodeRun, Review, RunDetailPayload, RunFile, RunFilePayload, Task, TaskChangesSuccess,
-    TaskContextSuccess, TaskRunsSuccess, TerminalPayload, Verification,
+    TaskChatSuccessOpenedChat, TaskContextSuccess, TaskRunsSuccess, TerminalPayload, Verification,
 };
 use collie_desktop_terminal::view::Tab;
 use review::{Anchor, Draft};
@@ -708,6 +708,7 @@ impl App {
 
     /// Closes the open record and leaves its terminal.
     fn close_record(&mut self) {
+        self.sending = None;
         self.give_back(Side::Beside);
         self.give_back(Side::Shown);
         self.give_back(Side::Step);
@@ -876,7 +877,12 @@ impl App {
             loading: false,
         });
         if record.run.is_empty() {
-            return overview.into_iter().collect();
+            let terminal = self.chat_tab().map(|_| tabs::Tab {
+                label: "Terminal".into(),
+                value: "terminal".into(),
+                loading: false,
+            });
+            return overview.into_iter().chain(terminal).collect();
         }
         let mr = self.task_of_record().and_then(|task| task.mr.clone());
         let mut tabs = tabs::record_tabs(&facts_of(
@@ -918,6 +924,7 @@ impl App {
             record.chosen = Some(tab.into());
             if tab != "terminal" {
                 record.launched = None;
+                self.sending = None;
             }
         }
         self.tab_opened();
@@ -1176,21 +1183,23 @@ impl App {
             },
             Side::Popped(_) => return,
         };
-        let tabs = self
-            .task_of_record()
-            .map(|task| agents::agent_tabs(&task.agents, None))
-            .unwrap_or_default();
+        let tabs = self.terminal_tabs();
         let popped = |name: &str| self.popped_at(&record.installation, name).is_some();
         // WARNING: the host's default agent may be one already popped out, so it is named here.
         let asked = self
-            .task_of_record()
-            .and_then(|task| agents::asked_for(&task.agents, &record.run, picked))
+            .chat_tab()
+            .filter(|chat| Some(chat.name.as_str()) == picked)
+            .or_else(|| {
+                self.task_of_record()
+                    .and_then(|task| agents::asked_for(&task.agents, &record.run, picked))
+            })
             .or_else(|| {
                 let own = tabs.iter().filter(|tab| tab.run == record.run);
                 let free = own.clone().rev().find(|tab| !popped(&tab.name));
                 free.or_else(|| own.clone().find(|tab| popped(&tab.name)))
                     .cloned()
-            });
+            })
+            .or_else(|| self.chat_tab().filter(|_| side == Side::Shown));
         // WARNING: a pane is drawn in one place at a time; one popped out stays in its window.
         if let Some(name) = asked
             .as_ref()
@@ -1210,16 +1219,23 @@ impl App {
             .or(self.record.terminal_size)
             .map_or(OPEN_AT, |(cols, rows)| (cols.into(), rows.into()));
         let opened = self.opened + 1;
+        let chat = asked
+            .as_ref()
+            .filter(|tab| tab.chat)
+            .map(|tab| tab.name.clone());
         let payload = TerminalPayload {
             installation: record.installation.clone(),
             pane: opened.to_string(),
-            run_id: Some(
+            run_id: chat.is_none().then(|| {
                 asked
                     .as_ref()
-                    .map_or_else(|| record.run.clone(), |tab| tab.run.clone()),
-            ),
-            agent: asked.as_ref().map(|tab| tab.name.clone()),
-            terminal: None,
+                    .map_or_else(|| record.run.clone(), |tab| tab.run.clone())
+            }),
+            agent: asked
+                .as_ref()
+                .filter(|_| chat.is_none())
+                .map(|tab| tab.name.clone()),
+            terminal: chat,
             cols,
             rows,
         };
@@ -1438,6 +1454,12 @@ impl App {
         let record = self.record.open.as_ref()?;
         let held = self.pane(side);
         let name = held.and_then(|held| held.agent.as_deref());
+        if let Some(chat) = self
+            .chat_tab()
+            .filter(|chat| Some(chat.name.as_str()) == name)
+        {
+            return self.chat_runs(&chat.name);
+        }
         let launches = match held.and_then(|held| held.run.as_deref()) {
             Some(run) if run != record.run => record.launches.get(run).cloned(),
             _ => record.detail().and_then(|d| d.agents.clone().flatten()),
@@ -1464,19 +1486,22 @@ impl App {
             return;
         }
         let agent = held.agent.clone();
-        let label = self
-            .task_of_record()
-            .map(|task| agents::agent_tabs(&task.agents, None))
-            .unwrap_or_default()
+        let tab = self
+            .terminal_tabs()
             .into_iter()
-            .find(|tab| Some(&tab.name) == agent.as_ref())
-            .map_or_else(|| "Agent".to_string(), |tab| tab.label);
+            .find(|tab| Some(&tab.name) == agent.as_ref());
+        let attach = tab
+            .as_ref()
+            .filter(|tab| tab.chat)
+            .map(|tab| self.chat_attach(&tab.name));
+        let label = tab.map_or_else(|| "Agent".to_string(), |tab| tab.label);
         let out = Out {
             label: label.clone(),
             installation: record.installation.clone(),
             machine: record.machine.clone(),
             runs: self.runs_of(side),
             menu: false,
+            attach,
         };
         let title = format!("{label} · {}", record.machine);
         if n == self.popped.len() {
@@ -1543,12 +1568,13 @@ impl App {
             .map(|held| held.size())
             .map_or(OPEN_AT, |(cols, rows)| (cols.into(), rows.into()));
         let opened = self.opened + 1;
+        let terminal = run.is_none().then(|| agent.clone()).flatten();
         let payload = TerminalPayload {
             installation: out.installation.clone(),
             pane: opened.to_string(),
             run_id: run.clone(),
-            agent: agent.clone(),
-            terminal: None,
+            agent: agent.clone().filter(|_| terminal.is_none()),
+            terminal,
             cols,
             rows,
         };
@@ -1595,6 +1621,71 @@ impl App {
         self.attach_pane(Side::Beside);
     }
 
+    /// The open record's Task chat as a tab: the board's `chat` while it serves one, else the
+    /// one its host answered `task_chat` with.
+    pub(crate) fn chat_tab(&self) -> Option<agents::AgentTab> {
+        let record = self.record.open.as_ref()?;
+        let served = self.task_of_record().and_then(|task| task.chat.as_ref());
+        let opened = self.chat_opened(record);
+        let terminal = served
+            .map(|chat| chat.terminal.clone())
+            .or_else(|| opened.map(|chat| chat.terminal.clone()))?;
+        Some(agents::AgentTab {
+            name: terminal,
+            run: String::new(),
+            label: "Task chat".into(),
+            state: served.map_or_else(|| "idle".into(), |chat| chat.status.clone()),
+            now: None,
+            shown: false,
+            chat: true,
+        })
+    }
+
+    fn chat_opened(&self, record: &Record) -> Option<&TaskChatSuccessOpenedChat> {
+        let task = record.task.clone()?;
+        self.task_chats.get(&(record.installation.clone(), task))
+    }
+
+    /// The Terminal tab's strip: the Task chat first, then the Task's live agents.
+    pub(crate) fn terminal_tabs(&self) -> Vec<agents::AgentTab> {
+        let agents = self
+            .task_of_record()
+            .map(|task| agents::agent_tabs(&task.agents, None))
+            .unwrap_or_default();
+        self.chat_tab().into_iter().chain(agents).collect()
+    }
+
+    /// "harness · model" of the open record's Task chat `terminal`.
+    fn chat_runs(&self, terminal: &str) -> Option<String> {
+        let record = self.record.open.as_ref()?;
+        let served = self
+            .task_of_record()
+            .and_then(|task| task.chat.as_ref())
+            .filter(|chat| chat.terminal == terminal)
+            .map(|chat| (chat.harness.clone(), chat.model.clone()));
+        let opened = self
+            .chat_opened(record)
+            .filter(|chat| chat.terminal == terminal)
+            .map(|chat| (chat.harness.clone(), chat.model.clone()));
+        served
+            .or(opened)
+            .map(|(harness, model)| format!("{harness} · {model}"))
+    }
+
+    /// How a terminal attaches to the open record's Task chat `terminal`: as its host answered,
+    /// else core's own `hc attach`.
+    pub(crate) fn chat_attach(&self, terminal: &str) -> String {
+        self.record
+            .open
+            .as_ref()
+            .and_then(|record| self.chat_opened(record))
+            .filter(|chat| chat.terminal == terminal)
+            .map_or_else(
+                || format!("hc attach {terminal}"),
+                |chat| chat.attach.clone(),
+            )
+    }
+
     /// The agent after the one shown in the Terminal tab's strip, which a split draws beside it.
     pub fn next_agent(&self) -> Option<String> {
         let shown = self
@@ -1602,7 +1693,7 @@ impl App {
             .as_ref()
             .and_then(|held| held.agent.as_deref());
         let installation = &self.record.open.as_ref()?.installation;
-        let tabs = agents::agent_tabs(&self.task_of_record()?.agents, None);
+        let tabs = self.terminal_tabs();
         let at = tabs.iter().position(|tab| Some(tab.name.as_str()) == shown);
         let after = at.map_or(0, |at| at + 1);
         tabs.iter()

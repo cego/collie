@@ -1832,7 +1832,27 @@ the board, a Project or another Task, and closing it releases the terminal. The 
 the next agent in its place. Choosing a popped-out agent's tab brings its window forward
 instead of opening it twice. Desktop holds up to sixteen pop-out windows at once; a seventeenth Pop out is refused and says why. A pop-out
 takes dropped and pasted files, placed on its own Machine, and its header keeps following the
-agent's harness and model after the record closes. The tab
+agent's harness and model after the record closes.
+
+A Task whose card carries its live Task chat lists it first in the strip, as "Task chat",
+before its agents; a Task without one lists none. A Task with no Run yet, or no live agent, opens on its
+Task chat; once its harness exits and the card stops carrying it, the tab is gone. **Chat about this Task** asks the Task's
+host for its Task chat and opens it there, attached to its core terminal by name, with the
+same header: the status core reports, the chat's harness and model, and its Machine. Its
+menu adds **Copy attach command**, which copies the command the host answered (`hc attach
+<task>-chat`), so the same session can be opened from a shell. A host too old to start a
+Task chat opens the chat Desktop draws itself beside the Task, as before, with no error.
+
+**Send to…**, on a card's menu and on a Task's Overview, types the Task's reference, such as
+`vm-mk:task-fc021352`, into a terminal: one paste with a trailing space and no Enter, so you
+finish the sentence yourself. It lists the panes drawn now (a record's shown, split and Flow
+Step panes, and every pop-out window), then each live Task chat that is not drawn, each with its
+status. Choosing a pane types into it and focuses it, bringing a pop-out window forward;
+choosing a Task chat opens its Task's record on it, as **Chat about this Task** does, and types
+once its terminal draws. Leaving that record or its Terminal tab before then types nothing, nor
+does a host that does not open the chat. Dragging a card onto a pane is not offered yet.
+
+The tab
 does not switch by itself when agents start or stop work. **Reconnect** looks up the
 agent the tab showed again, so a recovered agent's new terminal is found, and never moves
 to another agent at work: only picking one does. An agent whose pane ended stays in the
@@ -3178,6 +3198,17 @@ again, on a new conversation rather than the last one, which would carry that wh
 into every turn, and with the harness `chat_harness` names then. Claude's runs on the latest Opus at
 medium effort, with the auto-compact window a Run's agents get (see
 [Compaction between pieces of work](#compaction-between-pieces-of-work)).
+
+**A Task's chat can run in core too.** `collie task chat <task>`, an agent's or chat's
+`task_chat` action asks the Task's host for it, and the host keeps at most one
+live per Task. It is a Claude Code session in a core terminal on the Task's Machine, named
+`<task>-chat`, that `hc attach <task>-chat` opens. It runs in the Task's checkout while
+one is on disk, and otherwise in the Task's own folder, `task-chats/<task>` in the
+host's state directory. It gets the Task context, Collie tools and the hook that keeps each
+message you send on the Task as a note, as `collie chat --task` does. It keeps running
+when you detach or Desktop closes, and asking for it again reattaches to the same session;
+when its harness exits it is gone, and the next ask starts a fresh one. While it is live,
+the Task's card carries its terminal, harness, model and the status core reports.
 
 **Chat chooses a workflow by its description**, which `collie_workspaces` lists beside each
 one; an ad-hoc request that is none of the others is `general`, in either chat.

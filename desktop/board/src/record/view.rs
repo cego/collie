@@ -3867,7 +3867,7 @@ fn pane_grid(held: Option<&Held>, side: Side, link: &Link, k: &Kit) -> Vec<El> {
 }
 
 /// How an agent's status reads on its pane and its tab, with its glyph.
-fn agent_status(state: &str) -> (GlyphState, &'static str) {
+pub(crate) fn agent_status(state: &str) -> (GlyphState, &'static str) {
     match state {
         "working" => (GlyphState::Running, "Working"),
         "blocked" => (GlyphState::NeedsYou, "Waiting on you"),
@@ -3901,6 +3901,8 @@ struct Framed {
     menu_open: bool,
     /// Whether it offers Pop out: a pane already in its own window does not.
     pops: bool,
+    /// A Task chat's attach command, which its menu copies.
+    attach: Option<String>,
 }
 
 fn framed_in(app: &App, record: &Record, side: Side, tabs: &[super::agents::AgentTab]) -> Framed {
@@ -3917,6 +3919,9 @@ fn framed_in(app: &App, record: &Record, side: Side, tabs: &[super::agents::Agen
         split: (tabs.len() > 1 || split).then_some(split),
         menu_open: record.pane_menu == Some(side),
         pops: true,
+        attach: tab
+            .filter(|tab| tab.chat)
+            .map(|tab| app.chat_attach(&tab.name)),
     }
 }
 
@@ -3925,17 +3930,9 @@ fn framed_out(app: &App, n: usize, out: &crate::shell::panes::Out) -> Framed {
     let name = app
         .pane(Side::Popped(n))
         .and_then(|held| held.agent.as_deref());
-    let state = app
-        .machines
-        .iter()
-        .filter(|m| m.machine.installation == out.installation)
-        .flat_map(|m| &m.cards)
-        .flat_map(|task| &task.agents)
-        .find(|agent| Some(agent.name.as_str()) == name)
-        .map_or_else(
-            || super::agents::ENDED.to_string(),
-            |agent| agent.status.clone(),
-        );
+    let state = name
+        .and_then(|name| app.served_state(&out.installation, name))
+        .unwrap_or_else(|| super::agents::ENDED.to_string());
     Framed {
         label: out.label.clone(),
         state,
@@ -3946,6 +3943,7 @@ fn framed_out(app: &App, n: usize, out: &crate::shell::panes::Out) -> Framed {
         split: None,
         menu_open: out.menu,
         pops: false,
+        attach: out.attach.clone(),
     }
 }
 
@@ -4026,8 +4024,17 @@ fn pane_frame(app: &App, side: Side, framed: Framed, lead: El, k: &Kit, layer: &
         .item(MenuItem::new("Reconnect").on_select(move |app: &mut App| {
             app.close_pane_menu();
             app.reconnect_side(side);
-        }))
-        .build(k, layer);
+        }));
+    let menu = match framed.attach.clone() {
+        Some(attach) => menu.item(MenuItem::new("Copy attach command").on_select_tx(
+            move |app: &mut App, tx: &mut Tx| {
+                app.close_pane_menu();
+                tx.copy(attach.clone());
+            },
+        )),
+        None => menu,
+    }
+    .build(k, layer);
     let head = row()
         .key("pane-head")
         .gap(if narrow { 4.0 } else { 10.0 })
@@ -4132,11 +4139,13 @@ fn terminal_tab(app: &App, record: &Record, k: &Kit, layer: &mut Vec<El>) -> El 
         .unwrap_or_default();
     let focused = app.focused_side();
     let shown = app.pane(focused).and_then(|held| held.agent.clone());
+    let chat = app.chat_tab();
     // An agent the board no longer lists stays a tab, ended, beside the ones still there.
     let gone: Vec<Agent> = [Side::Shown, Side::Beside]
         .into_iter()
         .filter_map(|side| app.pane(side).and_then(|held| held.agent.clone()))
         .filter(|name| !agents.iter().any(|a| &a.name == name))
+        .filter(|name| chat.as_ref().is_none_or(|chat| &chat.name != name))
         .map(|name| Agent {
             name,
             role: None,
@@ -4150,11 +4159,14 @@ fn terminal_tab(app: &App, record: &Record, k: &Kit, layer: &mut Vec<El>) -> El 
         .iter()
         .chain(gone.iter())
         .find(|a| Some(&a.name) == shown.as_ref());
-    let mut tabs = agent_tabs(&agents, shown_agent);
+    let mut tabs: Vec<_> = chat
+        .into_iter()
+        .chain(agent_tabs(&agents, shown_agent))
+        .collect();
     for gone in gone.iter().filter(|g| Some(&g.name) != shown.as_ref()) {
         tabs.extend(agent_tabs(std::slice::from_ref(gone), None));
     }
-    let strip = (tabs.len() > 1).then(|| {
+    let strip = (tabs.len() > 1 || tabs.iter().any(|tab| tab.chat)).then(|| {
         segments(k)
             .key("agent-tabs")
             .role("tablist")
