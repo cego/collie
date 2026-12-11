@@ -1852,6 +1852,13 @@ choosing a Task chat opens its Task's record on it, as **Chat about this Task** 
 once its terminal draws. Leaving that record or its Terminal tab before then types nothing, nor
 does a host that does not open the chat. Dragging a card onto a pane is not offered yet.
 
+The quick switcher (**Ctrl K**) lists terminals too, under **Terminals**: each live Task chat
+with its status, then the panes drawn now. Once you type, it also lists each board Task's Task
+chat that is not open, as "Not started". Choosing a live Task chat opens its Task's record on it;
+choosing one not open asks the Task's host to start it, as **Chat about this Task** does. Choosing
+a drawn pane, a Task chat drawn included, focuses it where it is, bringing a pop-out window
+forward, and attaches nothing again.
+
 The tab
 does not switch by itself when agents start or stop work. **Reconnect** looks up the
 agent the tab showed again, so a recovered agent's new terminal is found, and never moves

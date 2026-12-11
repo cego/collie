@@ -1045,3 +1045,225 @@ fn each_scope_keeps_whether_its_chat_is_open() {
     runtime.update(|app, tx| app.open_scope(None, tx));
     assert!(!open(&mut runtime), "the Flock's chat stays closed");
 }
+
+use collie_desktop_board::shell::panes::{self, Side, Window};
+use collie_desktop_terminal::view::Link;
+use std::sync::{Arc, Mutex};
+use support::pane::{Panes, Queued, pane_core_logged, until};
+
+type Windows = Arc<Mutex<Vec<(usize, Window)>>>;
+
+const LIVE_CHAT: &str =
+    r#"{"terminal": "t1-chat", "harness": "claude", "model": "opus", "status": "blocked"}"#;
+
+/// mk-pc's board, where Handle duplicate refunds has a builder at work and its Task chat live and
+/// Rename the ledger has no Task chat, over a core that keeps what each pane is asked and sent.
+fn terminals_board(harness: &Harness<App>) -> (Runtime<App>, Queued, Panes, Windows) {
+    let mut app = live_app(harness, &[]);
+    let agents = json!({"agents": [{"name": "build", "status": "working", "now": null, "run": "r-t1"}],
+        "chat": serde_json::from_str::<Value>(LIVE_CHAT).unwrap()});
+    app.apply(
+        serde_json::from_value(board_of(vec![
+            task_card("t1", "Handle duplicate refunds", agents),
+            task_card("t2", "Rename the ledger", json!({})),
+        ]))
+        .unwrap(),
+    );
+    let (client, _, _, log) = pane_core_logged();
+    let queued: Queued = Arc::default();
+    let into = queued.clone();
+    app.go_to = Some(panes::opener(
+        client,
+        Arc::new(move |change| into.lock().unwrap().push(change)),
+    ));
+    let windows: Windows = Arc::default();
+    let asked = windows.clone();
+    app.pop_window = Some(Box::new(move |n, window, _: &str| {
+        asked.lock().unwrap().push((n, window))
+    }));
+    (runtime(app), queued, log, windows)
+}
+
+/// The switcher's list as it reads: each group's heading, then its items' names.
+fn switcher_said(runtime: &Runtime<App>) -> Vec<String> {
+    runtime
+        .elements()
+        .into_iter()
+        .filter(|e| !e.exiting)
+        .filter_map(|e| {
+            let key = e.key.as_deref()?;
+            if key.starts_with("switcher-group-") {
+                e.text.clone()
+            } else if key.starts_with("switcher-item-") {
+                e.label.clone()
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+fn type_in(runtime: &mut Runtime<App>, text: &str) {
+    press(runtime, rune::Key::Text(text.into()), rune::Mods::default());
+}
+
+fn chosen(node: &Value, name: &str) -> bool {
+    let checked = node["states"]
+        .as_array()
+        .is_some_and(|states| states.iter().any(|s| s == "selected"));
+    (node["name"] == name && checked)
+        || node["children"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|child| chosen(child, name))
+}
+
+/// Moves the switcher's choice down to the item named `name` and presses Enter.
+fn choose_item(runtime: &mut Runtime<App>, name: &str) {
+    let mut downs = 0;
+    while !chosen(&runtime.accessibility_json(), name) {
+        downs += 1;
+        assert!(
+            downs < 30,
+            "the arrows never reach {name}: {:?}",
+            switcher_said(runtime)
+        );
+        press(runtime, rune::Key::Down, rune::Mods::default());
+    }
+    press(runtime, rune::Key::Enter, rune::Mods::default());
+}
+
+fn shown_is(app: &App, agent: &str) -> bool {
+    app.pane(Side::Shown)
+        .is_some_and(|held| held.agent.as_deref() == Some(agent) && held.link() == Link::Live)
+}
+
+#[test]
+fn ctrl_k_lists_a_tasks_live_chat_under_terminals_with_its_status_and_enter_draws_it() {
+    let harness = Harness::<App>::new();
+    let (mut runtime, queued, log, _) = terminals_board(&harness);
+    ctrl_k(&mut runtime);
+    type_in(&mut runtime, "dupl");
+    let said = switcher_said(&runtime);
+    let terminals = said
+        .iter()
+        .position(|s| s == "Terminals")
+        .unwrap_or_else(|| panic!("no Terminals group: {said:?}"));
+    assert_eq!(
+        said[terminals + 1],
+        "Handle duplicate refunds · Task chat · Waiting on you"
+    );
+    choose_item(
+        &mut runtime,
+        "Handle duplicate refunds · Task chat · Waiting on you",
+    );
+    until(&mut runtime, &queued, |app| shown_is(app, "t1-chat"));
+    let open = runtime
+        .state
+        .record
+        .open
+        .as_ref()
+        .expect("a record is open");
+    assert_eq!(open.run, "r-t1");
+    assert_eq!(runtime.state.record_tab(), "terminal");
+    assert_eq!(
+        log.lock().unwrap().asked.len(),
+        1,
+        "only the Task chat is attached"
+    );
+    assert!(
+        harness.fake.asked_of("taskChat").is_empty(),
+        "a live Task chat is drawn without asking its host to open it"
+    );
+}
+
+#[test]
+fn choosing_a_task_chat_not_live_takes_task_chat_before_it_is_drawn() {
+    let harness = Harness::<App>::new();
+    let (mut runtime, queued, log, _) = terminals_board(&harness);
+    ctrl_k(&mut runtime);
+    type_in(&mut runtime, "ledger");
+    choose_item(&mut runtime, "Rename the ledger · Task chat · Not started");
+    assert_eq!(
+        harness.fake.asked_of("taskChat"),
+        [json!({"installation": "inst-mk-pc", "task": "t2"})]
+    );
+    assert!(
+        runtime.state.pane(Side::Shown).is_none(),
+        "nothing drawn before it opens"
+    );
+    assert!(log.lock().unwrap().asked.is_empty());
+    harness.fake.answer(
+        "taskChat",
+        Ok(
+            json!({"_tag": "Opened", "chat": {"terminal": "t2-chat", "harness": "claude",
+            "model": "opus", "attach": "hc attach t2-chat"}}),
+        ),
+    );
+    support::settle(&harness, &mut runtime);
+    until(&mut runtime, &queued, |app| shown_is(app, "t2-chat"));
+    assert_eq!(runtime.state.record_tab(), "terminal");
+    assert_eq!(
+        runtime.state.record.open.as_ref().map(|r| r.run.as_str()),
+        Some("r-t2")
+    );
+}
+
+#[test]
+fn a_popped_pane_and_one_drawn_in_the_record_are_each_focused_where_they_are() {
+    let harness = Harness::<App>::new();
+    let (mut runtime, queued, log, windows) = terminals_board(&harness);
+    runtime
+        .state
+        .go_to_pane("inst-mk-pc".into(), "r-t1".into(), "mk-pc".into());
+    until(&mut runtime, &queued, |app| shown_is(app, "build"));
+    runtime.update(|app, _| app.pop_out(Side::Shown));
+    until(&mut runtime, &queued, |app| shown_is(app, "t1-chat"));
+    let attached = log.lock().unwrap().asked.len();
+    windows.lock().unwrap().clear();
+    let chat = runtime.state.pane(Side::Shown).expect("the chat").id;
+
+    tap(&mut runtime, "quick-switcher", 100.0);
+    type_in(&mut runtime, "dupl");
+    let said = switcher_said(&runtime);
+    let at = |name: &str| said.iter().position(|s| s == name);
+    assert!(
+        at("Handle duplicate refunds · build · Working").is_some()
+            && at("Handle duplicate refunds · Task chat · Waiting on you").is_some(),
+        "each drawn pane is listed once: {said:?}"
+    );
+    assert_eq!(
+        said.iter().filter(|s| s.contains("Task chat")).count(),
+        1,
+        "the drawn Task chat is listed once: {said:?}"
+    );
+    choose_item(&mut runtime, "Handle duplicate refunds · build · Working");
+    assert_eq!(
+        *windows.lock().unwrap(),
+        [(0, Window::Focus)],
+        "its window is brought forward"
+    );
+
+    tap(&mut runtime, "quick-switcher", 400.0);
+    type_in(&mut runtime, "dupl");
+    choose_item(
+        &mut runtime,
+        "Handle duplicate refunds · Task chat · Waiting on you",
+    );
+    assert!(runtime.state.nav.switcher.is_none(), "the switcher closed");
+    type_in(&mut runtime, "x");
+    let typed = support::pane::typed_settled(&mut runtime, &log);
+    assert_eq!(
+        typed,
+        [(chat.to_string(), "x".to_string())],
+        "keys reach the record's chat"
+    );
+    assert_eq!(
+        log.lock().unwrap().asked.len(),
+        attached,
+        "nothing is attached twice"
+    );
+    assert_eq!(runtime.state.pane(Side::Shown).map(|h| h.id), Some(chat));
+    assert!(harness.fake.asked_of("taskChat").is_empty());
+}
