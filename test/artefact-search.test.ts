@@ -125,7 +125,7 @@ test("an artefact removed before the upgrade is kept out of a Project search onc
                     runRecords: none,
                     mrStates: none,
                   }),
-                  (_, id) => Number.parseInt(id, 10) <= 53,
+                  (_, id) => Number.parseInt(id, 10) < 56,
                 ),
               ),
               table: "collie_migrations",

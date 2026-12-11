@@ -350,6 +350,12 @@ export const SETTINGS: ReadonlyArray<Setting> = [
     description:
       "Whether the host keeps every Run in memory and serves the board from it. Off reads every Run from disk on each change, as before. Read when the host starts.",
   }),
+  of("projects.create_suggested", "boolean", "false", {
+    group: "Board",
+    label: "Suggested Projects",
+    description:
+      "Whether Collie creates a suggested Project and moves its Tasks in by itself (create them), or leaves it suggested for you to create or dismiss (ask me). A suggestion a Project was ever created from or names is never created again.",
+  }),
   of("flock_chat.proactive", "boolean", "true", {
     group: "Chat",
     label: "Flock chat speaks first",

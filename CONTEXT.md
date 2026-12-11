@@ -232,11 +232,30 @@ of it.
 
 **Project** — An operator-named scope for related **Tasks** and their **Runs**. Projects
 are peers in a flat list, and each can stand alone or draw planning context from a linked
-Linear project. It carries a **Project description**. [ADR-draft-a-projects-board-and-chat-share-a-scope](docs/adr/draft-a-projects-board-and-chat-share-a-scope.md)
+Linear project. It may name one repository by its forge identity, as context for its
+**Backlog**, **Suggested Projects** and description; it never bounds which Tasks it holds.
+It has a **Backlog** and carries a **Project description**. [ADR-draft-a-projects-board-and-chat-share-a-scope](docs/adr/draft-a-projects-board-and-chat-share-a-scope.md),
+[ADR-draft-a-project-names-its-repository](docs/adr/draft-a-project-names-its-repository.md)
 It keeps its own **Artefacts**, which every **Run** started in it is given by reference in its
 Task briefing. Any Actor attaches one; only a human removes one, and anyone restores it
 ([ADR-draft-a-project-keeps-its-own-artefacts](docs/adr/draft-a-project-keeps-its-own-artefacts.md)).
 A Project may name **Shared branches** ([ADR-draft-tasks-merge-into-a-shared-branch](docs/adr/draft-tasks-merge-into-a-shared-branch.md)).
+
+**Backlog** — A **Project**'s open issues: its linked Linear project's, else its repository's
+open forge issues, else none. Each is shown beside the **Task** that took it in, if one did.
+Reading it takes nothing in; taking an issue in makes or opens its Task.
+
+**Suggested Project** — A derived proposal of a **Project** for a repository under the
+**Projects root** that **Unsorted** Tasks work in and no unarchived Project names, carrying
+the Linear project their issues share where no Project links it. Unsorted Tasks with no
+repository under the Projects root, whose issues share an unlinked Linear project, make a
+Linear-only one instead.
+Nothing is recorded until it is created or dismissed. A human creates or dismisses it, or an
+agent speaking for the human; under the "create them" setting, any agent may, and Collie
+creates each one no Project was ever created from or named.
+[ADR-draft-a-project-names-its-repository](docs/adr/draft-a-project-names-its-repository.md)
+
+**Unsorted** — The **Tasks** that belong to no **Project**.
 
 **Project description** — What a **Project** is, in the human's words: one markdown text
 with its revision, when it was last changed, by whom, and the prefill it came from, if any.
@@ -374,7 +393,8 @@ reached through `collie bridge` is the front door it was started as, and `deskto
 where it came from: the computer it named and the SSH client the bridge saw. Every front
 door's Actor names `from.machine` where the channel came from a **Peer**, stamped by the
 host that authenticated the link and never by a caller, and a host's own call to a peer is
-the `host` front door, which is never a human. An `agent` is never a human either;
+the `host` front door, which is never a human. What Collie does on its own by a setting, such
+as creating a **Suggested Project**, is the `collie` front door, which no channel can declare. An `agent` is never a human either;
 its `from.run` and `from.agent` name the launch or the registered pane. A chat's
 `collie_do` also names its conversation and carries the human's message from that turn,
 with the names of the **Attachments** it carried, attached by the tool host and never by

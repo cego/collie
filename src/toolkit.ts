@@ -22,7 +22,7 @@ import {
   mrNounOf,
   sentenceAt,
 } from "./board-model";
-import type { TaskView } from "./board-model";
+import type { ProjectSuggestion, TaskView } from "./board-model";
 import { isString } from "./schema";
 import type { JsonObject } from "./schema";
 import { stringifyJson } from "./json";
@@ -485,6 +485,21 @@ export const CollieTools = Toolkit.make(
       after: Schema.optionalKey(Schema.String),
     }),
   }),
+  collieTool("collie_backlog", {
+    readOnly: true,
+    title: "A Project's backlog",
+    description:
+      "The open work a Project's backlog shows: its linked Linear project's open issues, else " +
+      "its repository's open forge issues, each with the Task it was taken in as. Nothing is " +
+      "taken in by reading. Take one in with collie_do and `linear_intake` or `issue_intake`. " +
+      "Pages by `after`, the cursor the previous answer ended with.",
+    parameters: Schema.Struct({
+      project: Schema.optionalKey(
+        Schema.String.annotate({ description: "The Project's id; a Project's chat means its own" }),
+      ),
+      after: Schema.optionalKey(Schema.String),
+    }),
+  }),
   collieTool("collie_guidance", {
     readOnly: true,
     title: "Project guidance",
@@ -632,7 +647,8 @@ export const CollieTools = Toolkit.make(
       "(with `post` to record a follow-up once) and " +
       "`commitment_close` to keep a Project's handover (close one only once fulfilled or " +
       "cancelled, never for its age), `task_edit_spec` to amend its plan against the " +
-      "revision you read and `task_adopt_plan` to adopt a Run's plan, and its decisions — " +
+      "revision you read, `task_adopt_plan` to adopt a Run's plan, `criterion_tick` to tick " +
+      "or untick one of its acceptance criteria, and its decisions — " +
       "`confirm` a waiting proposal by its id and the hash `collie_receipts` lists beside " +
       "it, `decline` one by the same two, `disposition` to record what became of a finished Run's " +
       "work, and `seen` to acknowledge a finished Run's report for every board. " +
@@ -709,6 +725,7 @@ export const TAKES: Record<ToolName, string> = {
     'It takes {"project": "<project id>"}, with "about", "task", "source", "closed", "after" or "limit".',
   collie_guidance: 'It takes nothing, or {"project": "<project id>"}.',
   collie_linear: 'It takes {"project": "<project id>"}, with "after".',
+  collie_backlog: 'It takes {"project": "<project id>"}, with "after".',
   collie_project: 'It takes {"project": "<project id>"} or {"project": "<machine>:<project id>"}.',
   collie_report: 'It takes nothing, or {"since": "<ISO date>"}.',
   collie_news: "It takes nothing.",
@@ -757,6 +774,30 @@ export function cardLine(view: TaskView, now: number) {
   );
   return `- run ${view.run}: ${view.name}${project}, ${view.state}${where}${agents}. ${shippingLabel(view)}${sentenceAt(view, now)}${view.drift === null ? "" : ` ${view.drift}`}${offers.length === 0 ? "" : ` Offers: ${Arr.join(offers, "; ")}.`}`;
 }
+
+export const suggestionLines = (
+  suggestions: ReadonlyArray<{
+    readonly machine?: string;
+    readonly suggestion: ProjectSuggestion;
+  }>,
+) =>
+  suggestions.length === 0
+    ? ""
+    : Arr.join(
+        [
+          `## Suggested Projects · ${suggestions.length}`,
+          "collie_do project_create {suggestion: <key>} makes one and moves its Tasks in; project_suggestion_dismiss {key} stops suggesting it.",
+          ...Arr.map(suggestions, ({ machine, suggestion }) => {
+            const on = machine === undefined ? "" : ` on ${machine}`;
+            const repository =
+              suggestion.repository === undefined ? "" : `, repository ${suggestion.repository}`;
+            const linear =
+              suggestion.linear === undefined ? "" : `, Linear project "${suggestion.linear.name}"`;
+            return `- ${suggestion.key}${on}: "${suggestion.name}"${repository}${linear}, Tasks ${Arr.join(suggestion.tasks, ", ")}`;
+          }),
+        ],
+        "\n",
+      );
 
 export function herdLines(views: ReadonlyArray<TaskView>, now: number, after = 0) {
   if (views.length === 0) {

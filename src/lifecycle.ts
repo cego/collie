@@ -452,6 +452,17 @@ export const hostProjects: (
 ) => Effect.Effect<ReadonlyArray<ProjectRecord>, HostUnread, Client> = (env) =>
   hostRead(env, (client) => client.projects());
 
+export const hostProjectRepositories = (env: PluginEnv) =>
+  hostRead(env, (client) => client.projectRepositories());
+
+export const hostProjectSuggestions = (env: PluginEnv) =>
+  hostRead(env, (client) => client.projectSuggestions());
+
+export const hostProjectBacklog = (env: PluginEnv, project: string, after?: string) =>
+  hostRead(env, (client) =>
+    client.projectBacklog(after === undefined ? { project } : { project, after }),
+  );
+
 export const hostProjectAbout = (env: PluginEnv, project: string) =>
   hostRead(env, (client) => client.projectAbout({ project }));
 
@@ -1398,6 +1409,7 @@ export const steerRun: (
     readonly agent?: string;
     readonly mode?: "boundary" | "now" | "interrupt";
     readonly attachments?: ReadonlyArray<string> | undefined;
+    readonly plan?: boolean | undefined;
     readonly door: Door;
   },
 ) => Effect.Effect<OpResult, never, Client> = (env, options) =>
@@ -1416,6 +1428,7 @@ export const steerRun: (
           agent: options.agent,
           mode: options.mode,
           attachments: options.attachments,
+          plan: options.plan,
         });
         // WARNING: Only a gone agent is carried on elsewhere: a refused send to a live one may still be working the text.
         const route =
