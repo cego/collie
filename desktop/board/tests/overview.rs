@@ -1486,6 +1486,7 @@ fn a_queued_task_with_no_run_opens_its_hosts_task_chat_in_the_terminal_tab() {
         json!({"queued": true, "run": "", "runs": []}),
     );
     let (mut runtime, asked) = task_open(&harness, vec![queued], "card-t-queued-name");
+    press(&mut runtime, "fold-agents");
     press(&mut runtime, "overview-chat");
     assert_eq!(
         harness.fake.asked_of("taskChat"),
@@ -1525,6 +1526,7 @@ fn a_task_whose_only_live_terminal_is_its_chat_attaches_it_and_lists_its_tab() {
 fn a_task_chat_the_board_stops_carrying_is_no_longer_offered() {
     let harness = Harness::new();
     let (mut runtime, _) = refunds_open(&harness, None);
+    press(&mut runtime, "fold-agents");
     press(&mut runtime, "overview-chat");
     harness.fake.answer("taskChat", Ok(opened(CHAT)));
     settle(&harness, &mut runtime);
@@ -1554,6 +1556,7 @@ fn a_refusal_that_arrives_after_leaving_its_task_draws_no_chat() {
     let harness = Harness::new();
     let (task, _) = refunds();
     let (mut runtime, _) = task_open(&harness, vec![task, traced()], "card-t1-name");
+    press(&mut runtime, "fold-agents");
     press(&mut runtime, "overview-chat");
     runtime.update(|app, _| app.back());
     press(&mut runtime, "card-t2-name");
@@ -1573,6 +1576,7 @@ fn chat_about_this_task_opens_the_hosts_task_chat_as_the_first_terminal_tab_in_i
     let served = json!({"terminal": CHAT, "harness": "claude", "model": "opus",
         "status": "blocked"});
     let (mut runtime, asked) = refunds_open(&harness, Some(served));
+    press(&mut runtime, "fold-agents");
     press(&mut runtime, "overview-chat");
     assert_eq!(
         harness.fake.asked_of("taskChat"),
@@ -1619,6 +1623,7 @@ fn chat_about_this_task_opens_the_hosts_task_chat_as_the_first_terminal_tab_in_i
 fn a_host_that_does_not_offer_the_task_chat_opens_todays_drawn_task_chat_and_says_no_error() {
     let harness = Harness::new();
     let (mut runtime, asked) = refunds_open(&harness, None);
+    press(&mut runtime, "fold-agents");
     press(&mut runtime, "overview-chat");
     assert_eq!(
         harness.fake.asked_of("taskChat"),

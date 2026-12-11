@@ -3637,7 +3637,8 @@ fn needs_you_said(runtime: &Runtime<App>, card: &str) -> usize {
         .count()
 }
 
-fn at_width(app: App, width: f32) -> Runtime<App> {
+fn at_width(mut app: App, width: f32) -> Runtime<App> {
+    app.nav.rail = Some(false);
     let mut runtime = Runtime::new(
         app,
         view,
@@ -3799,7 +3800,7 @@ fn opening_the_chat_in_a_narrowed_window_narrows_a_wide_sidebar_to_keep_the_head
     runtime.frame(3.0);
     runtime.settle_all();
     runtime.frame(5.0);
-    press(&mut runtime, "open-chat");
+    runtime.update(|app, _| app.toggle_chat());
     runtime.frame(6.0);
     runtime.settle_all();
     runtime.frame(8.0);
@@ -3900,6 +3901,7 @@ fn a_running_cards_menu_reads_in_five_groups_with_one_line_for_offers_it_cannot_
             "# Run",
             "Hold run",
             "Stop run",
+            "Send to…",
             "Select for filing",
             "Details",
         ]

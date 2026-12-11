@@ -246,7 +246,7 @@ fn a_steps_pane_is_its_own_and_leaves_the_terminal_tabs_choice_alone() {
     let (mut runtime, asked) = on_flow(&harness);
     let mut at = 10.0;
     let step = runtime.state.step.as_ref().expect("Build's pane").id;
-    tap(&mut runtime, "tab-terminal", &mut at);
+    tap(&mut runtime, "tab-agents", &mut at);
     tap(&mut runtime, &format!("agent-{PLANNER}"), &mut at);
     assert!(
         runtime.state.step.is_none(),
@@ -255,7 +255,7 @@ fn a_steps_pane_is_its_own_and_leaves_the_terminal_tabs_choice_alone() {
     tap(&mut runtime, "tab-flow", &mut at);
     let again = runtime.state.step.as_ref().expect("Build's pane again").id;
     assert_ne!(again, step);
-    tap(&mut runtime, "tab-terminal", &mut at);
+    tap(&mut runtime, "tab-agents", &mut at);
     let shown = runtime
         .state
         .terminal
@@ -371,7 +371,7 @@ fn a_steps_terminal_popped_out_says_where_it_is_and_brings_its_window_forward() 
         into.lock().unwrap().push((n, window))
     }));
     let mut at = 2.0;
-    tap(&mut runtime, "tab-terminal", &mut at);
+    tap(&mut runtime, "tab-agents", &mut at);
     tap(&mut runtime, "pane-shown/pane-pop-out", &mut at);
     assert_eq!(*windows.lock().unwrap(), [(0, Window::Open)]);
     let attached = agents_asked(&asked);
