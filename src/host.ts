@@ -4246,13 +4246,15 @@ export const frontDoorHandlers = (
               () => new HostRefused({ reason: `No Project "${project}" here.` }),
             ),
           ),
-        projectDescriptionSources: ({ project }) =>
-          descriptionSources(env, project).pipe(
+        projectDescriptionSources: ({ project, repository }) =>
+          descriptionSources(env, { project, repository }).pipe(
+            Effect.mapError((cause) => new HostRefused({ reason: reason(cause) })),
             Effect.filterOrFail(
               Predicate.isNotNull,
               () => new HostRefused({ reason: `No Project "${project}" here.` }),
             ),
             Effect.map((sources) => ({ sources })),
+            Effect.provideContext(bun),
           ),
         decline: ({ proposal, hash, request }, { client }) =>
           answeredOnce(proposal, hash, request, "declined", (file, lines) =>

@@ -119,6 +119,17 @@ export const ActionSchema = Schema.Union([
         description: "The Linear project's URL, slug id or id, linked in the same operation",
       }),
     ),
+    description: Schema.optionalKey(
+      Schema.String.annotate({
+        description:
+          "Its first description, the whole markdown text; only a door speaking for the human gives one",
+      }),
+    ),
+    source: Schema.optionalKey(
+      Schema.String.annotate({
+        description: "The prefill the description came from, as readme:<repo> or linear:<project>",
+      }),
+    ),
   }),
   Schema.Struct({
     kind: Schema.Literal("project_suggestion_dismiss"),

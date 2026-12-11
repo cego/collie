@@ -630,14 +630,26 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
       if (name === "" && action.suggestion === undefined) {
         return failed("project_create needs a name");
       }
-      const { kind: _kind, machine: _machine, ...given } = action;
+      if (action.description !== undefined && !speaksForHuman(by)) {
+        return failed(
+          `only the human gives a Project its description: create it without one, then propose the whole text with collie_propose and one project_description action {"kind": "project_description", "project": "<its id>", "text": "<the whole text>", "base": 0}, your reason as the interpretation, and the operator accepts it, edits it or declines it. Nothing was created`,
+        );
+      }
+      const length =
+        action.description === undefined ? 0 : Arr.fromIterable(action.description).length;
+      if (length > DESCRIPTION_LIMIT) {
+        return failed(
+          `the description is ${length} characters and holds at most ${DESCRIPTION_LIMIT}; nothing was created`,
+        );
+      }
+      const { kind: _kind, machine: _machine, description, ...given } = action;
       const made = yield* once(
         env.stateDir,
         {
           operation: "project_create",
           request: by.requestId,
           ...by,
-          asked: { ...given, name },
+          asked: description === undefined ? { ...given, name } : { ...given, name, length },
           result: Schema.Struct({
             project: Schema.String,
             note: Schema.optionalKey(Schema.String),
@@ -683,6 +695,19 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
             }
             if (linked !== undefined) {
               project = { ...project, linear: linked };
+            }
+            if (description !== undefined && Str.trim(description) !== "") {
+              const first: ProjectDescription = {
+                text: description,
+                revision: 1,
+                at: yield* nowIso,
+                by: actorName(by),
+              };
+              project = {
+                ...project,
+                description:
+                  action.source === undefined ? first : { ...first, source: action.source },
+              };
             }
             const written = yield* writeProject(project);
             const naming = repository === undefined ? "" : `, naming ${repository.repository}`;

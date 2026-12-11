@@ -2010,7 +2010,10 @@ export const FrontDoorRpcs = RpcGroup.make(
     error: HostRefused,
   }),
   Rpc.make("projectDescriptionSources", {
-    payload: { project: Schema.String },
+    payload: {
+      project: Schema.optionalKey(Schema.String),
+      repository: Schema.optionalKey(Schema.String),
+    },
     success: DescriptionSources,
     error: HostRefused,
   }),

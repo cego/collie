@@ -15,6 +15,8 @@ import { runEffect } from "./support/effect";
 import { stopHost } from "./support/host";
 import { collie, collieAtTerminal, proves } from "./support/world";
 import { Schema } from "effect";
+import { BoardMessage } from "../src/board-model";
+import { Wired } from "../src/publication";
 
 const described = (text: string, request: string, project: string, base?: number) => ({
   actions: [
@@ -129,6 +131,62 @@ test("only a connection that speaks for the human writes a Project's description
         text: "",
         revision: 3,
       });
+    }),
+  ));
+
+const boardMessage = Schema.decodeUnknownEffect(Schema.fromJsonString(BoardMessage));
+const projectNames = (door: Door) =>
+  door.boardFresh().pipe(
+    Effect.flatMap((first) =>
+      Option.match(Schema.decodeUnknownOption(Wired)(first), {
+        onNone: () => Effect.succeed(first),
+        onSome: (wired) => boardMessage(wired.wire),
+      }),
+    ),
+    Effect.map((first) =>
+      first._tag === "Snapshot" ? Arr.map(first.projects ?? [], (one) => one.name) : [],
+    ),
+  );
+
+test("a Project is created with its description by a door that speaks for the human, and an agent's create with one is refused", () =>
+  onDoors(({ desktop, told, manager }) =>
+    Effect.gen(function* () {
+      const create = (by: Door, request: string, name: string, description: string) =>
+        Effect.map(
+          by.act({
+            actions: [
+              {
+                kind: "project_create",
+                name,
+                description,
+                source: `readme:${Str.toLowerCase(name)}`,
+              },
+            ],
+            request,
+          }),
+          ([one]) => one,
+        );
+      const refunds = yield* create(desktop, "c-1", "Refunds", "Refunds settle once.");
+      expect(refunds?.state).toBe("applied");
+      expect((yield* about(desktop, refunds?.project ?? "")).description).toMatchObject({
+        text: "Refunds settle once.",
+        revision: 1,
+        source: "readme:refunds",
+        by: expect.stringMatching(/^human:c-1/),
+      });
+      const ledger = yield* create(told, "c-2", "Ledger", "One ledger for every refund.");
+      expect(ledger?.state).toBe("applied");
+      expect((yield* about(desktop, ledger?.project ?? "")).description).toMatchObject({
+        text: "One ledger for every refund.",
+        source: "readme:ledger",
+        by: expect.stringMatching(/^chat:c-2/),
+      });
+
+      const refused = yield* create(manager, "c-3", "Agents", "An agent's own words.");
+      expect(refused?.state).toBe("failed");
+      expect(refused?.note).toContain("collie_propose");
+      expect(refused?.note).toContain("project_description");
+      expect(yield* projectNames(desktop)).not.toContain("Agents");
     }),
   ));
 

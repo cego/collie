@@ -865,6 +865,10 @@ without one clears it. An agent reads the description with `collie_project`, nam
 another Machine keeps as `<machine>:<project>`; a Project's chat writes and proposes it on the
 Machine that keeps the Project.
 
+A `project_create` may carry the Project's first `description`, and the `source` it came
+from, under the same rule: a door that speaks for the human writes it as revision 1, and an
+agent is refused with nothing created and told to create the Project without one and propose it.
+
 An agent reaches all of this through `collie_do`'s `project_create`, `project_set_repository`, `project_star`,
 `project_unstar`, `project_archive`, `project_restore`, `task_file`, `task_follow`,
 `task_unfollow`, `task_archive` and `task_restore`, which take the same ids and are carried out by the Machine that owns them. Labels come from the work and existing Task

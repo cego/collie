@@ -461,7 +461,7 @@ const handlersFor = Effect.fn("Tools.handlers")(function* (
                 if (sources !== true) {
                   return describedText(about);
                 }
-                const offered = yield* descriptionSources(env, project).pipe(
+                const offered = yield* descriptionSources(env, { project }).pipe(
                   Effect.provide(
                     Layer.mergeAll(
                       recordsReadLayer(env.stateDir),

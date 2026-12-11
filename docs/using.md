@@ -1354,8 +1354,12 @@ When a Project has no description, About offers to start one from what its host 
 beside **Write a description**: **Use the Linear project's description** when the Project is
 linked to a Linear project, which takes that project's overview, or its one-line summary
 when the overview is empty, read with the host's own Linear key; and **Use README.md from
-<repo>**, which takes `README.md` from the checkout of the Project's most recent Run on its
-host. A Project with no Run has no README offer. A source that cannot be read is listed with
+<repo>**, which takes `README.md` from the checkout of the Project's repository under the
+[Projects root](../CONTEXT.md) on its host, whichever checkout its Runs worked in. A Project
+that names no repository, or whose repository has no checkout there, has no README offer and
+says why. New Project offers the chosen repository's `README.md` the same way before the
+Project exists, and a Project created with that description keeps its source and author, as
+a save from About does. A source that cannot be read is listed with
 why, such as no Linear key on the Machine, a key for another workspace, a Linear project that
 is gone, or no `README.md` in the checkout. The editor's footer offers the same while you
 write. Taking one fills the editor and says "Filled from <source>. Nothing is saved until you

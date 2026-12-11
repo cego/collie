@@ -44,7 +44,7 @@ export const sourcesText = (sources: ReadonlyArray<DescriptionSource>) =>
   Arr.join(
     [
       sources.length === 0
-        ? "Nothing can prefill its description: no linked Linear project and no Run with a checkout here."
+        ? "Nothing can prefill its description: no linked Linear project and no repository checkout here."
         : "What can prefill its description; reading them saved nothing:",
       ...Arr.flatMap(sources, (one) =>
         one.text === undefined
