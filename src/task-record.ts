@@ -8,7 +8,7 @@ import type { Artefact } from "./artefact-model";
 import type { Disposition } from "./board-model";
 import { latestDispositions, refRuns } from "./disposition";
 import { MAX_LIMIT } from "./run-list";
-import { readAhead, RunRecords, runOfDir } from "./run-records";
+import { runOfDir } from "./run-records";
 import { factsOfView, newestFirst } from "./runs";
 import type { RunFacts } from "./runs";
 import { Registry } from "./engine";
