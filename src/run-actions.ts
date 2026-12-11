@@ -11,6 +11,8 @@ import {
   createLinearComment,
   createLinearIssue,
   linearCredentials,
+  linearIssueState,
+  moveLinearIssue,
   readBackComment,
   readBackIssue,
   resolveLinearIssue,
@@ -2233,6 +2235,35 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
     }).pipe(Effect.catch((cause) => Effect.succeed(failed(reason(cause)))));
   registerExecutor("project_describe", describe);
   registerExecutor("project_description", describe);
+  // WARNING: re-read first, so an issue Linear or someone moved since the suggestion is never overwritten.
+  registerExecutor("linear_complete", (action, _by, env) =>
+    Effect.gen(function* () {
+      const link = (yield* readProject(action.project))?.linear;
+      if (link === undefined) {
+        return failed(`Project ${action.project} is linked to no Linear project any more`);
+      }
+      const creds = yield* linearCredentials(env);
+      const now = yield* linearIssueState(creds, link, action.issue);
+      const skipped = (note: string) => ({ state: "skipped" as const, note });
+      if (now.state.type === "completed" || now.state.type === "canceled") {
+        return skipped(`${action.identifier} is already ${now.state.name} in Linear`);
+      }
+      if (now.state.id !== action.from.id) {
+        return skipped(
+          `${action.identifier} is in ${now.state.name} now, not ${action.from.name}, so it was left as it is`,
+        );
+      }
+      const moved = yield* moveLinearIssue(creds, link, action.issue, action.state.id);
+      return {
+        state: "applied" as const,
+        note: `moved ${action.identifier} from ${action.from.name} to ${moved.name} in Linear`,
+      };
+    }).pipe(
+      Effect.catchTag("LinearError", (cause) =>
+        Effect.succeed(failed(`${cause.message}. Fix: ${cause.fix}`)),
+      ),
+    ),
+  );
   // WARNING: the operator's confirmed answer is the guidance, so nothing else is written.
   registerExecutor("guidance", (action) =>
     Effect.succeed({ state: "applied" as const, note: `guidance for Project ${action.project}` }),

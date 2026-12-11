@@ -352,7 +352,7 @@ import {
 } from "./run-actions";
 import { projectRepositories, projectsRoot } from "./projects";
 import { CREATE_SUGGESTED, projectSuggestions } from "./suggestions";
-import { projectBacklog } from "./backlog";
+import { projectBacklog, suggestFinished } from "./backlog";
 import type { TaskRuns } from "./backlog";
 import { retitleGenericTasks } from "./tasknames";
 import { VerifySpecSchema } from "./verify-spec";
@@ -3858,7 +3858,9 @@ export const frontDoorHandlers = (
             Effect.provideContext(bun),
           ),
         projectBacklog: ({ project, after }) =>
-          projectBacklog(env, project, after, taskRuns).pipe(
+          projectBacklog(env, project, after, taskRuns, (id, link, finishing) =>
+            suggestFinished(env, id, link, finishing).pipe(Effect.provideContext(bun)),
+          ).pipe(
             Effect.mapError((cause) => new HostRefused({ reason: reason(cause) })),
             Effect.provideContext(bun),
           ),

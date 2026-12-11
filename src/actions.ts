@@ -198,6 +198,15 @@ export const ActionSchema = Schema.Union([
     // WARNING: the caller words it for Linear's readers; the Task's own words may hold private context.
     text: Schema.String.annotate({ description: "The public words the linked issue shows" }),
   }),
+  // WARNING: proposed only by the host, and carried out only on a human's yes.
+  Schema.Struct({
+    kind: Schema.Literal("linear_complete"),
+    project: Schema.String,
+    issue: Schema.String,
+    identifier: Schema.String,
+    state: Schema.Struct({ id: Schema.String, name: Schema.String }),
+    from: Schema.Struct({ id: Schema.String, name: Schema.String }),
+  }),
   Schema.Struct({
     kind: Schema.Literal("task_file"),
     filings: Schema.Array(

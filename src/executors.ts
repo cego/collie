@@ -8,7 +8,7 @@ import type { PluginEnv } from "./env";
 import type { Filing } from "./task";
 
 export interface ExecutionResult {
-  readonly state: "applied" | "failed";
+  readonly state: "applied" | "failed" | "skipped";
   readonly note?: string;
   readonly task?: string;
   readonly project?: string;

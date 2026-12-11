@@ -651,6 +651,15 @@ export const ProjectBacklog = Schema.Struct({
   ),
   next: Schema.NullOr(Schema.String),
   unreadable: Schema.optionalKey(Schema.Struct({ reason: Schema.String, fix: Schema.String })),
+  suggestion: Schema.optionalKey(
+    Schema.Struct({
+      id: Schema.String,
+      hash: Schema.String,
+      state: Schema.String,
+      issues: Schema.Array(Schema.String),
+      putOff: Schema.optionalKey(Schema.Literal(true)),
+    }),
+  ),
 });
 export type ProjectBacklog = typeof ProjectBacklog.Type;
 

@@ -3,6 +3,7 @@ import * as Option from "effect/Option";
 import * as Order from "effect/Order";
 import { afterAll, afterEach, beforeEach, expect, test } from "bun:test";
 import { Config, Effect, FileSystem, Schema } from "effect";
+import * as TestClock from "effect/testing/TestClock";
 import { http, passthrough } from "msw";
 import { setupServer } from "msw/node";
 import { readAudit } from "../src/audit";
@@ -756,3 +757,265 @@ test("an issue whose Task the other Machine holds is unjudged and names that Mac
     ),
   );
 });
+
+const withReleased = (one: typeof linear) =>
+  one.states.push({
+    id: "state-released",
+    name: "Released",
+    type: "completed",
+    position: 2,
+    team: "team-pay",
+  });
+const moves = () => Arr.filter(linear.seen, (one) => one.operation === "MoveIssue");
+
+test("a backlog read with a finished issue suggests moving it to its team's completed state of lowest position, and writes nothing to Linear", () =>
+  hosting(mergedPull({ environments: production(MERGED) }), "github", (host) =>
+    Effect.gen(function* () {
+      const door = yield* host.door;
+      const { payments, task } = yield* linkedIssue(door);
+      withReleased(linear);
+      yield* worked(host, task, "owns-mr", PULL);
+
+      const read = yield* backlogOf(door, payments);
+      expect(read.suggestion).toEqual({
+        id: expect.any(String),
+        hash: expect.any(String),
+        state: "Released",
+        issues: ["PAY-1"],
+      });
+      expect(moves()).toEqual([]);
+    }),
+  ));
+
+const bothMerged = () =>
+  mergedPull({
+    mrs: [
+      { project: PAYMENTS_REPO, iid: "7", state: "merged", mergedSha: MERGED },
+      { project: PAYMENTS_REPO, iid: "8", state: "merged", mergedSha: MERGED_8 },
+    ],
+    environments: production(MERGED_8),
+    ancestry: { [MERGED_8]: [MERGED] },
+  });
+const issueId = (n: number) => `issue-3f2a1b9c8d7e-${n}`;
+const linearState = (n: number) =>
+  Option.getOrUndefined(Arr.findFirst(linear.issues, (one) => one.id === issueId(n)))?.state;
+const setLinearState = (n: number, state: { id: string; name: string; type: string }) => {
+  const at = Option.getOrThrow(Arr.findFirstIndex(linear.issues, (one) => one.id === issueId(n)));
+  linear.issues[at] = { ...linear.issues[at]!, state };
+};
+const finishedIssues = (host: Host, two: boolean) =>
+  Effect.gen(function* () {
+    const door = yield* host.door;
+    const { payments, task } = yield* linkedIssue(door);
+    withReleased(linear);
+    yield* worked(host, task, "owns-mr", PULL);
+    if (two) {
+      const second = yield* acted(
+        door,
+        { kind: "linear_intake", issue: "PAY-2", project: payments },
+        "in-PAY-2",
+      );
+      yield* worked(host, second?.task ?? "", "owns-mr", PULL_8);
+    }
+    const suggestion = (yield* backlogOf(door, payments)).suggestion;
+    expect(suggestion?.issues).toEqual(two ? ["PAY-1", "PAY-2"] : ["PAY-1"]);
+    return { door, payments, proposal: suggestion?.id ?? "", hash: suggestion?.hash ?? "" };
+  });
+
+test("the operator's yes moves each suggested issue to that state, even after the 30 minutes other proposals last", () =>
+  hosting(bothMerged(), "github", (host) =>
+    Effect.gen(function* () {
+      const { proposal, hash } = yield* finishedIssues(host, true);
+      const operator = yield* declared(host, { frontDoor: "desktop", from: { client: "mk-pc" } });
+      yield* TestClock.adjust("31 minutes");
+      const carried = yield* operator.confirm({ proposal, hash, request: "move-1" });
+      expect(carried.results).toMatchObject([
+        { kind: "linear_complete", state: "applied" },
+        { kind: "linear_complete", state: "applied" },
+      ]);
+      expect(Arr.map(moves(), (one) => [one.variables.id, one.variables.stateId])).toEqual([
+        [issueId(1), "state-released"],
+        [issueId(2), "state-released"],
+      ]);
+      expect(linearState(1)?.name).toBe("Released");
+      expect(linearState(2)?.name).toBe("Released");
+    }),
+  ));
+
+test("an agent's yes is refused as waiting for the human and moves nothing, and chat carrying the human's words moves it", () =>
+  hosting(mergedPull({ environments: production(MERGED) }), "github", (host) =>
+    Effect.gen(function* () {
+      yield* registerAgent(
+        { session: null, workspaceId: null, cwd: rig.projectDir },
+        {
+          role: "implementer",
+          agent: "build-1",
+          paneId: "p-1",
+          workspaceId: null,
+          runId: "run-1",
+          workflow: "implement",
+          at: "2026-11-04T09:00:00.000Z",
+        },
+      );
+      const { proposal, hash } = yield* finishedIssues(host, false);
+      const agent = yield* declared(host, { frontDoor: "agent", from: { agent: "build-1" } });
+      const refused = yield* agent
+        .confirm({ proposal, hash, request: "agent-yes" })
+        .pipe(Effect.flip);
+      expect(refused).toMatchObject({
+        _tag: "ProposalRefused",
+        refused: "operator_only",
+        detail: expect.stringContaining("waits for the operator's yes"),
+      });
+      const own = yield* agent.propose({
+        herd: null,
+        interpretation: "move it myself",
+        actions: [
+          {
+            kind: "linear_complete",
+            project: "p-none",
+            issue: issueId(1),
+            identifier: "PAY-1",
+            state: { id: "state-released", name: "Released" },
+            from: { id: "state-unstarted", name: "Todo" },
+          },
+          { kind: "cleanup" },
+        ],
+        request: "agent-own",
+      });
+      expect(own).toMatchObject({
+        ok: false,
+        code: "invalid_input",
+        human: expect.stringContaining("Only the host suggests"),
+      });
+      expect(moves()).toEqual([]);
+
+      const chat = yield* declared(host, {
+        frontDoor: "chat",
+        conversation: "flock@mk-pc",
+        said: "move them to Done",
+      });
+      const carried = yield* chat.confirm({ proposal, hash, request: "chat-yes" });
+      expect(carried.results).toMatchObject([{ kind: "linear_complete", state: "applied" }]);
+      expect(Arr.map(moves(), (one) => one.variables.stateId)).toEqual(["state-released"]);
+    }),
+  ));
+
+test("an issue Linear completed, or that was moved, since the suggestion is skipped naming its state and not written", () =>
+  hosting(bothMerged(), "github", (host) =>
+    Effect.gen(function* () {
+      const { proposal, hash } = yield* finishedIssues(host, true);
+      setLinearState(1, { id: "state-completed", name: "Done", type: "completed" });
+      setLinearState(2, { id: "state-started", name: "In Progress", type: "started" });
+      const operator = yield* declared(host, { frontDoor: "desktop", from: { client: "mk-pc" } });
+      const carried = yield* operator.confirm({ proposal, hash, request: "move-1" });
+      expect(carried.results).toMatchObject([
+        { state: "skipped", note: expect.stringContaining("Done") },
+        { state: "skipped", note: expect.stringContaining("In Progress") },
+      ]);
+      expect(moves()).toEqual([]);
+    }),
+  ));
+
+test("a Linear key without write access fails the move with Linear's message and the fix", () =>
+  hosting(mergedPull({ environments: production(MERGED) }), "github", (host) =>
+    Effect.gen(function* () {
+      const { proposal, hash } = yield* finishedIssues(host, false);
+      linear.faults.push("scope");
+      const operator = yield* declared(host, { frontDoor: "desktop", from: { client: "mk-pc" } });
+      const carried = yield* operator.confirm({ proposal, hash, request: "move-1" });
+      const [step] = carried.results;
+      expect(step?.state).toBe("failed");
+      expect(step?.note).toContain("Invalid scope: `write` required");
+      expect(step?.note).toContain("give this Machine's Linear key write access");
+      expect(linearState(1)?.name).toBe("Todo");
+    }),
+  ));
+
+const PULL_9 = "https://github.com/cego/payments/pull/9";
+const MERGED_9 = "9e3f00d";
+const threeMerged = (deployed: string, ancestry: Record<string, ReadonlyArray<string>>) =>
+  mergedPull({
+    mrs: [
+      { project: PAYMENTS_REPO, iid: "7", state: "merged", mergedSha: MERGED },
+      { project: PAYMENTS_REPO, iid: "8", state: "merged", mergedSha: MERGED_8 },
+      { project: PAYMENTS_REPO, iid: "9", state: "merged", mergedSha: MERGED_9 },
+    ],
+    environments: production(deployed),
+    ancestry,
+  });
+
+test("a grown finished set replaces the suggestion, Not now holds until another issue is finished, and then it is suggested again", () =>
+  hosting(threeMerged(MERGED, {}), "github", (host, faked) =>
+    Effect.gen(function* () {
+      const door = yield* host.door;
+      const operator = yield* declared(host, { frontDoor: "desktop", from: { client: "mk-pc" } });
+      const { payments, task } = yield* linkedIssue(door);
+      withReleased(linear);
+      yield* worked(host, task, "owns-mr", PULL);
+      for (const [issue, pull] of [
+        ["PAY-2", PULL_8],
+        ["PAY-3", PULL_9],
+      ] as const) {
+        const taken = yield* acted(
+          door,
+          { kind: "linear_intake", issue, project: payments },
+          `in-${issue}`,
+        );
+        yield* worked(host, taken?.task ?? "", "owns-mr", pull);
+      }
+      const suggested = () => Effect.map(backlogOf(door, payments), (read) => read.suggestion);
+
+      const first = yield* suggested();
+      expect(first?.issues).toEqual(["PAY-1"]);
+
+      yield* faked.set(threeMerged(MERGED_8, { [MERGED_8]: [MERGED] }));
+      const suggestedSecond = yield* suggested();
+      expect(suggestedSecond).toEqual({
+        id: expect.any(String),
+        hash: expect.any(String),
+        state: "Released",
+        issues: ["PAY-1", "PAY-2"],
+      });
+      const second = suggestedSecond!;
+      expect(second.id).not.toBe(first?.id);
+      const stale = yield* operator
+        .confirm({ proposal: first?.id ?? "", hash: first?.hash ?? "", request: "stale-yes" })
+        .pipe(Effect.flip);
+      expect(stale).toMatchObject({
+        refused: "not_pending",
+        detail: expect.stringContaining("already declined"),
+      });
+      expect(yield* suggested()).toEqual(second);
+
+      yield* operator.decline({
+        proposal: second.id ?? "",
+        hash: second.hash ?? "",
+        request: "not-now",
+      });
+      expect(yield* suggested()).toEqual({ ...second, putOff: true });
+      expect(yield* suggested()).toEqual({ ...second, putOff: true });
+
+      yield* faked.set(threeMerged(MERGED_9, { [MERGED_9]: [MERGED, MERGED_8] }));
+      const third = yield* suggested();
+      expect(third?.issues).toEqual(["PAY-1", "PAY-2", "PAY-3"]);
+      expect(third?.putOff).toBeUndefined();
+      expect(third?.id).not.toBe(second.id);
+      expect(moves()).toEqual([]);
+    }),
+  ));
+
+test("two backlog reads at once record one suggestion", () =>
+  hosting(mergedPull({ environments: production(MERGED) }), "github", (host) =>
+    Effect.gen(function* () {
+      const door = yield* host.door;
+      const { payments, task } = yield* linkedIssue(door);
+      yield* worked(host, task, "owns-mr", PULL);
+      const [one, two] = yield* Effect.all([backlogOf(door, payments), backlogOf(door, payments)], {
+        concurrency: 2,
+      });
+      expect(one.suggestion?.issues).toEqual(["PAY-1"]);
+      expect(two.suggestion?.id).toBe(one.suggestion?.id ?? "");
+      expect((yield* backlogOf(door, payments)).suggestion?.id).toBe(one.suggestion?.id ?? "");
+    }),
+  ));

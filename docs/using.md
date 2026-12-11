@@ -1349,6 +1349,20 @@ issue is left unjudged ("No production environment and no release tag"). A forge
 be read leaves it unjudged with the forge's reason, and an issue whose Task another Machine
 holds is not judged here ("Its Task is on <Machine>"). Nothing is moved in Linear by reading.
 
+When a read of the backlog's first page finds finished issues, the host suggests moving them:
+one Proposal for the Project, one `linear_complete` per issue, to the issue's team's completed
+state of lowest position, read from Linear and never assumed to be "Done". The backlog answer
+carries it as `suggestion`: its id, hash, the state's name and the issues. Only a human's yes
+moves them, and it never expires: Desktop, `collie confirm <id> --hash <hash>` at a terminal,
+or chat carrying your words. An agent's yes is refused, since it waits for the operator. On the
+yes each issue is read again: one Linear already completed or canceled, or that someone moved
+out of the state it was suggested from, is skipped and named; the rest are moved and read back.
+When the finished set changes, the host records a new suggestion and declines the old one
+itself. Declining it yourself is Not now: the backlog answers it with `putOff`, and nothing is
+suggested again until another issue is finished. Moving needs the Machine's Linear key to have
+write access; a key without it fails the move with Linear's message and "give this Machine's
+Linear key write access".
+
 `collie task intake-issue --issue '#12' --project <id>`, or `issue_intake` in chat, takes a
 repository's issue in as a Task of the Project, as `linear_intake` does for Linear. The same
 issue again opens its Task on this Machine unless `--distinct`; unlike Linear, Machines do not

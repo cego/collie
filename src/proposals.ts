@@ -185,7 +185,7 @@ export const append = (journal: string, line: ProposalLine) =>
 
 export const read = (journal: string) => Proposals.use((proposals) => proposals.lines(journal));
 
-const atomically = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+export const atomically = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
   Proposals.use((proposals) => proposals.atomically(effect));
 
 export interface Recorded {
@@ -200,7 +200,7 @@ export interface Recorded {
   readonly by: string;
 }
 
-export const record = Effect.fn("Proposals.record")(function* (journal: string, what: Recorded) {
+export const proposalLine = Effect.fn("Proposals.line")(function* (what: Recorded) {
   const now = yield* DateTime.now;
   const at = DateTime.formatIso(now);
   // WARNING: the clock alone does not tell two identical proposals apart.
@@ -224,6 +224,11 @@ export const record = Effect.fn("Proposals.record")(function* (journal: string, 
     what.incarnations === undefined ? bound : { ...bound, incarnations: what.incarnations };
   const written: ProposalRecord =
     what.escalation === undefined ? addressed : { ...addressed, escalation: what.escalation };
+  return written;
+});
+
+export const record = Effect.fn("Proposals.record")(function* (journal: string, what: Recorded) {
+  const written = yield* proposalLine(what);
   yield* atomically(append(journal, written));
   return written;
 });
@@ -339,9 +344,12 @@ export const isDescription = (line: ProposalRecord) =>
 
 const takesWording = (line: ProposalRecord) => isGuidance(line) || isDescription(line);
 
+export const isFinishedSuggestion = (line: ProposalRecord) =>
+  line.actions.length > 0 && Arr.every(line.actions, (action) => action.kind === "linear_complete");
+
 // WARNING: what waits for the operator never expires and only a human's word answers it.
 const waitsForOperator = (line: ProposalRecord) =>
-  line.escalation !== undefined || takesWording(line);
+  line.escalation !== undefined || takesWording(line) || isFinishedSuggestion(line);
 
 const lapsed = (line: ProposalRecord, nowMs: number) =>
   !waitsForOperator(line) && epochMs(line.expires_at) <= nowMs;
@@ -548,7 +556,7 @@ export const decline = Effect.fn("Proposals.decline")(function* (
   );
 });
 
-const doorIn = (by: string) =>
+export const doorIn = (by: string) =>
   pipe(
     by,
     Str.slice(
@@ -842,6 +850,7 @@ const NOT_ABOUT_A_RUN: ReadonlySet<ActionKind> = new Set([
   "issue_intake",
   "linear_publish",
   "linear_progress",
+  "linear_complete",
   "task_file",
   "task_follow",
   "task_unfollow",

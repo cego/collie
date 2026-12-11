@@ -9,20 +9,34 @@ import type { PluginEnv } from "./env";
 import { forgeOf } from "./forge/forge";
 import { forgeHttpLayer } from "./forge/http";
 import { LinearIndex } from "./linear-index";
-import { linearBacklog, linearCredentials } from "./linear";
+import { linearBacklog, linearCredentials, linearIssueState } from "./linear";
+import type { LinearIssue } from "./linear";
 import { forgeOfProject, projectFromRemote, shell } from "./mr";
 import { readProject } from "./project";
-import type { ProjectRecord } from "./project";
+import type { LinearLink, ProjectRecord } from "./project";
+import { append, atomically, doorIn, proposalLine, read as readJournal } from "./proposals";
+import type { ProposalRecord } from "./proposals";
 import { MergeRequests } from "./merge-requests";
 import { peersOf } from "./peers";
 import { hostInstallation } from "./project";
 import type { RunFacts } from "./runs";
 import { readTask } from "./task";
+import { nowIso } from "./time";
 
 type Item = ProjectBacklog["items"][number];
 type Finished = NonNullable<Item["finished"]>;
 type FinishedMr = Finished["mrs"][number];
 export type TaskRuns = (tasks: ReadonlyArray<string>) => Effect.Effect<ReadonlyArray<RunFacts>>;
+type Suggestion = NonNullable<ProjectBacklog["suggestion"]>;
+export interface Finishing {
+  readonly issue: LinearIssue;
+  readonly why: string;
+}
+export type Suggest = (
+  project: string,
+  link: LinearLink,
+  finishing: ReadonlyArray<Finishing>,
+) => Effect.Effect<Suggestion | undefined>;
 
 class NoProject extends Data.TaggedError("NoProject")<{ readonly message: string }> {}
 
@@ -279,9 +293,11 @@ const judged = Effect.fn("Backlog.judged")(function* (
 
 const linearSource = Effect.fn("Backlog.linear")(function* (
   env: PluginEnv,
+  project: string,
   link: NonNullable<ProjectRecord["linear"]>,
   after: string | undefined,
   taskRuns: TaskRuns | undefined,
+  suggest: Suggest | undefined,
 ) {
   const source = { kind: "linear" as const, name: link.name, url: link.url };
   const page = yield* linearCredentials(env).pipe(
@@ -311,12 +327,132 @@ const linearSource = Effect.fn("Backlog.linear")(function* (
       return one.assignee === null ? item : { ...item, assignee: one.assignee.name };
     }),
   );
-  const returned: ProjectBacklog = {
-    source,
-    items: taskRuns === undefined ? items : yield* judged(env, items, taskRuns),
-    next: page.success.next,
+  const read = taskRuns === undefined ? items : yield* judged(env, items, taskRuns);
+  const returned: ProjectBacklog = { source, items: read, next: page.success.next };
+  // WARNING: suggested from the first page only, so an issue past it is not suggested until it reaches that page.
+  if (suggest === undefined || after !== undefined) {
+    return returned;
+  }
+  const finishing = Arr.flatMap(page.success.issues, (issue) => {
+    const item = Arr.findFirst(read, (one) => one.ref === issue.identifier);
+    return Option.isSome(item) && item.value.finished?.verdict === "finished"
+      ? [{ issue, why: item.value.finished.why }]
+      : [];
+  });
+  const suggestion = yield* suggest(project, link, finishing);
+  return suggestion === undefined ? returned : { ...returned, suggestion };
+});
+
+const HOST = "host:backlog";
+const heldBy = (line: ProposalRecord) =>
+  Arr.flatMap(line.actions, (action) =>
+    action.kind === "linear_complete" ? [action.issue] : Arr.empty<string>(),
+  );
+const suggestionOf = (line: ProposalRecord, putOff: boolean) => {
+  const [first] = line.actions;
+  const returned: Suggestion = {
+    id: line.id,
+    hash: line.content_hash,
+    state: first?.kind === "linear_complete" ? first.state.name : "",
+    issues: Arr.flatMap(line.actions, (action) =>
+      action.kind === "linear_complete" ? [action.identifier] : [],
+    ),
   };
-  return returned;
+  return putOff ? { ...returned, putOff: true as const } : returned;
+};
+
+const proposedMoves = Effect.fn("Backlog.proposedMoves")(function* (
+  env: PluginEnv,
+  project: string,
+  link: LinearLink,
+  finishing: ReadonlyArray<Finishing>,
+) {
+  const creds = yield* linearCredentials(env);
+  return yield* Effect.forEach(
+    finishing,
+    ({ issue }) =>
+      Effect.map(linearIssueState(creds, link, issue.id), (now) =>
+        now.completed === null
+          ? []
+          : [
+              {
+                kind: "linear_complete" as const,
+                project,
+                issue: issue.id,
+                identifier: issue.identifier,
+                state: now.completed,
+                from: { id: now.state.id, name: now.state.name },
+              },
+            ],
+      ),
+    { concurrency: 4 },
+  ).pipe(Effect.map(Arr.flatten));
+});
+
+// WARNING: one pending suggestion per Project, recorded under the Proposals lock so two reads record one.
+export const suggestFinished = Effect.fn("Backlog.suggestFinished")(function* (
+  env: PluginEnv,
+  project: string,
+  link: LinearLink,
+  finishing: ReadonlyArray<Finishing>,
+) {
+  const journal = `project:${project}`;
+  return yield* atomically(
+    Effect.gen(function* () {
+      const lines = yield* readJournal(journal);
+      const latest = Option.getOrUndefined(
+        Arr.findLast(lines, (line): line is ProposalRecord => line.kind === "proposal"),
+      );
+      const answer =
+        latest === undefined
+          ? undefined
+          : Option.getOrUndefined(
+              Arr.findFirst(
+                lines,
+                (line) =>
+                  (line.kind === "confirmed" || line.kind === "declined") && line.id === latest.id,
+              ),
+            );
+      const ids = Arr.map(finishing, (one) => one.issue.id);
+      const held = latest === undefined ? [] : heldBy(latest);
+      const grows = Arr.some(ids, (id) => !held.includes(id));
+      if (latest !== undefined && answer === undefined && !grows && ids.length === held.length) {
+        return suggestionOf(latest, false);
+      }
+      if (
+        latest !== undefined &&
+        answer !== undefined &&
+        answer.kind !== "step" &&
+        doorIn(answer.by) !== "host" &&
+        !grows
+      ) {
+        return answer.kind === "declined" && ids.length > 0
+          ? suggestionOf(latest, true)
+          : undefined;
+      }
+      const actions = ids.length === 0 ? [] : yield* proposedMoves(env, project, link, finishing);
+      const at = yield* nowIso;
+      if (latest !== undefined && answer === undefined) {
+        yield* append(journal, { kind: "declined", id: latest.id, at, by: HOST });
+      }
+      if (actions.length === 0) {
+        return undefined;
+      }
+      const made = yield* proposalLine({
+        interpretation: Arr.join(
+          Arr.map(finishing, (one) => `${one.issue.identifier} ${one.issue.title}: ${one.why}`),
+          "\n",
+        ),
+        targets: [],
+        actions,
+        allowedNow: [],
+        intentVersions: {},
+        by: HOST,
+      });
+      yield* append(journal, made);
+      return suggestionOf(made, false);
+    }),
+  ).pipe(Effect.catchTag("LinearError", () => Effect.undefined));
 });
 
 const issuesSource = Effect.fn("Backlog.issues")(function* (
@@ -358,13 +494,14 @@ export const projectBacklog = Effect.fn("Backlog.project")(function* (
   id: string,
   after?: string,
   taskRuns?: TaskRuns,
+  suggest?: Suggest,
 ) {
   const project = yield* readProject(id);
   if (project === null) {
     return yield* new NoProject({ message: `No Project ${id} on this Machine` });
   }
   if (project.linear !== undefined) {
-    return yield* linearSource(env, project.linear, after, taskRuns);
+    return yield* linearSource(env, project.id, project.linear, after, taskRuns, suggest);
   }
   if (project.repository !== undefined) {
     return yield* issuesSource(env, project.repository, project.forge ?? "github");
