@@ -163,7 +163,7 @@ test("only one input may name the target branch, though it is never the launch I
 
 test("a module with inputs names exactly one launch Input, and one with none names none", () => {
   expect(checkEntry(entry({ input: { text: Schema.String }, metadata: { hints: {} } }))).toEqual([
-    'no input is the launch Input: hint one of "text" as goal, work-source, diff-target or repository',
+    'no input is the launch Input: hint one of "text" as goal, work-source, diff-target, repository or shared-branch',
   ]);
   expect(
     checkEntry(

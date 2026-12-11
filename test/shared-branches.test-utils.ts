@@ -44,6 +44,7 @@ export const shop = Effect.fn("test.shop")(function* (world: World) {
   const checkout = `${root}/cego/shop`;
   const upstream = `${world.home}/upstream`;
   yield* writeConfigValue(world.config, "projects.root", root);
+  yield* fs.writeFileString(`${world.home}/.gitconfig`, "[user]\n\tuseConfigOnly = true\n");
   yield* fs.makeDirectory(origin, { recursive: true });
   yield* git(origin, "init", "-q", "--bare", "-b", "master");
   yield* fs.makeDirectory(checkout, { recursive: true });
