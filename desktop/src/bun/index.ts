@@ -1682,10 +1682,10 @@ const main = Effect.gen(function* () {
       doorTo(doors, installation).pipe(
         Effect.flatMap((door) => changeThreadWriteOn(door, runId, mr, write)),
       ),
-    artefacts: ({ installation, runId, refresh }) =>
+    artefacts: ({ installation, refresh, ...owner }) =>
       doorTo(doors, installation).pipe(
         Effect.flatMap((door) =>
-          artefactsOn(door, shown.machines.get(installation)?.artefacts === true, runId, refresh),
+          artefactsOn(door, shown.machines.get(installation)?.artefacts === true, owner, refresh),
         ),
       ),
     artefactSearch: (asked) =>
@@ -1694,19 +1694,19 @@ const main = Effect.gen(function* () {
         Arr.map(everyRoute(), (route) => route.machine),
         asked,
       ),
-    artefactRead: ({ installation, runId, id, revision, offset }) =>
+    artefactRead: ({ installation, runId, project, id, revision, offset }) =>
       doorTo(doors, installation).pipe(
-        Effect.flatMap((door) => artefactReadOn(door, runId, id, revision, offset)),
+        Effect.flatMap((door) => artefactReadOn(door, { runId, project }, id, revision, offset)),
       ),
     artefactRegister: ({ installation, ...asked }) =>
       doorTo(doors, installation).pipe(Effect.flatMap((door) => artefactRegisterOn(door, asked))),
-    artefactImport: ({ installation, runId, path, request }) =>
+    artefactImport: ({ installation, runId, project, path, request }) =>
       doorTo(doors, installation).pipe(
-        Effect.flatMap((door) => artefactImportOn(door, runId, path, request)),
+        Effect.flatMap((door) => artefactImportOn(door, { runId, project }, path, request)),
       ),
-    artefactSeen: ({ installation, runId, id, revision, request }) =>
+    artefactSeen: ({ installation, runId, project, id, revision, request }) =>
       doorTo(doors, installation).pipe(
-        Effect.flatMap((door) => artefactSeenOn(door, runId, id, revision, request)),
+        Effect.flatMap((door) => artefactSeenOn(door, { runId, project }, id, revision, request)),
       ),
     stage: (part) =>
       stageAttachment(own, part).pipe(

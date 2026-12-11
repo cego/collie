@@ -674,8 +674,11 @@ A Run in a Project is briefed with the Project's
 [description](cli.md#projects), the human's own context, as it stood when the Run was admitted,
 with who wrote it and when; it is context, not an instruction. When another Machine keeps
 the Project, the briefing names that Machine and has the Run read it there with
-`collie_project` instead. A Project's chat reads the description whole on its first turn and
-whenever its revision changes, and otherwise only its revision line.
+`collie_project` instead. The briefing also lists the Project's [artefacts](cli.md#projects):
+a link by its title, kind, revision and URL, and a file by the `collie_artefacts` call that
+reads it and the path its retained copy is kept at; one removed is left out. A Project's chat
+reads the description and its artefacts' titles and kinds whole on its first turn and
+whenever either changes, and otherwise only the description's revision line.
 Each Run keeps the revision and the briefing it was admitted with, so an amendment never
 rewrites what a Run was asked to do; a Run still working is told of the amendment at its
 next decision. **Activity** sits at the bottom of the record: comments, decisions,
@@ -1390,6 +1393,22 @@ read or the board says so first; an unsaved edit
 waits there and comes back when the Project is restored. A Machine whose Collie host does not keep descriptions says
 "Upgrade this Machine's Collie host to use About" instead of an empty page; one that cannot be
 reached says why instead.
+
+Below the description, About lists what is attached to the Project, when its host keeps a
+Project's artefacts: each with its title, kind and when it was last seen to change, a dot when
+the revision is one you have not seen, and "attached by <agent>" when an agent attached it
+rather than you. Runs started in this Project get these as inputs. Drop a file on the list, paste
+a link into **Paste a link to attach**, or use **Attach…** for a link or a path on the Project's
+Machine with a title of its own. A dropped file is placed on the Project's Machine first when
+that is another computer. Opening a file shows its retained copy in the page and marks that
+revision seen once it is drawn; opening a link hands it to the browser and marks nothing. Each
+row's **⋯** offers **Open**, **Copy a reference for the description**, and **Remove from the
+Project**. Removing deletes neither the file nor the page, and its notice offers **Undo**, which
+attaches it again. A reference is a Markdown link to `artefact:<id>`: in the description it is a button
+that opens the artefact, and once the artefact is removed it is drawn as its words, marked
+"(no longer attached)". The Project Manager may attach one too, and its row says so; only you
+remove one. An archived Project's list is read-only. A host that does not keep
+a Project's artefacts shows no list.
 
 ### A Project's Linear project
 
@@ -4923,6 +4942,9 @@ See [Authoring](authoring.md#skills) for how a workflow refers to one, and
 Open **Artefacts** in Desktop's navigation to search across retained Runs and Machines,
 including earlier Runs absent from today's board. Filter by Run, kind, role, or unseen
 revision. Coverage shows Machines that could not be searched. Select **Open** to inspect a result on its owning Run; **Back** returns to search.
+Where a Machine keeps a Project's artefacts, the search includes them, a **Project** filter
+narrows it to one Project by name or as `machine:project`, and such a result names its owner as
+"Project <name>"; **Open** shows it on that Project's About with the artefact open.
 See [Finding material across Runs and Machines](artefacts.md#finding-material-across-runs-and-machines)
 for stale results, owner qualification, and CLI/chat routes.
 

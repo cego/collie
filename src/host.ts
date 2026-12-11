@@ -1,5 +1,6 @@
 import type { Verification, VerifyEvent } from "./verify-model";
-import { Artefacts, WatchesCollections } from "./artefacts";
+import { Artefacts, WatchesCollections, projectOwner } from "./artefacts";
+import type { Owner } from "./artefacts";
 import { submitOutput } from "./output-submit";
 import { Artefact } from "./artefact-model";
 
@@ -369,6 +370,7 @@ import {
   isStarred,
   listProjects,
   ProjectSchema,
+  readProject,
   PROJECTS,
 } from "./project";
 import { LinearAdmission, LinearClaim, LinearIndex, LinearReceipt } from "./linear-index";
@@ -1678,6 +1680,8 @@ const ACTED_KINDS = new Set<string>([
   "project_suggestion_dismiss",
   "project_unlink_linear",
   "project_describe",
+  "project_artefact_remove",
+  "project_artefact_restore",
   "linear_intake",
   "issue_intake",
   "linear_publish",
@@ -3018,6 +3022,49 @@ export const frontDoorHandlers = (
             () => new HostRefused({ reason: `no Run ${runId}` }),
           ),
         );
+      interface OwnedBy {
+        readonly facts: Owner;
+        readonly run: RunFacts | undefined;
+        readonly trail: string;
+        readonly address: { readonly owner: string; readonly run?: string };
+      }
+      // WARNING: a Project's artefacts are kept with its own audit, never in a Run's directory.
+      const ownerAsked = (asked: { readonly runId?: string; readonly project?: string }) => {
+        const { runId, project } = asked;
+        if ((runId === undefined) === (project === undefined)) {
+          return Effect.fail(
+            new HostRefused({ reason: "Name either a Run or a Project, not both or neither" }),
+          );
+        }
+        if (runId !== undefined) {
+          return Effect.map(known(runId), (view) => {
+            const run = factsOfView(env.stateDir, view);
+            const owned: OwnedBy = {
+              facts: run,
+              run,
+              trail: trail(runId),
+              address: { owner: runId, run: runId },
+            };
+            return owned;
+          });
+        }
+        return readProject(project!).pipe(
+          Effect.filterOrFail(
+            (found) => found !== null,
+            () => new HostRefused({ reason: `No Project "${project}" here.` }),
+          ),
+          Effect.map((found) => {
+            const facts = projectOwner(env.stateDir, found.id);
+            const owned: OwnedBy = {
+              facts,
+              run: undefined,
+              trail: facts.dir,
+              address: { owner: found.id },
+            };
+            return owned;
+          }),
+        );
+      };
       const mrsOfTask = (view: RunView) =>
         Effect.gen(function* () {
           const runs =
@@ -5448,29 +5495,27 @@ export const frontDoorHandlers = (
           }).pipe(Effect.provideContext(bun));
           return followDetail(detail, changed).pipe(Stream.orDie);
         },
-        artefacts: ({ runId, refresh }) =>
-          known(runId).pipe(
-            Effect.flatMap((view) =>
-              refresh === true
-                ? artefacts.reconcile(factsOfView(env.stateDir, view))
-                : artefacts
-                    .cached(factsOfView(env.stateDir, view))
-                    .pipe(
-                      Effect.tap(() =>
-                        artefacts
-                          .schedule(factsOfView(env.stateDir, view))
-                          .pipe(Effect.forkIn(controls)),
+        artefacts: ({ runId, project, refresh }) =>
+          ownerAsked({ runId, project }).pipe(
+            Effect.flatMap(({ facts, run }) =>
+              run === undefined
+                ? Effect.map(artefacts.list(facts.id), (items) => ({
+                    items: Arr.filter(items, (item) => item.removed === undefined),
+                  }))
+                : refresh === true
+                  ? artefacts.reconcile(run)
+                  : artefacts
+                      .cached(run)
+                      .pipe(
+                        Effect.tap(() => artefacts.schedule(run).pipe(Effect.forkIn(controls))),
                       ),
-                    ),
             ),
             Effect.provideContext(bun),
           ),
         artefactSearch: (asked) => artefacts.search(asked),
-        artefactRead: ({ runId, id, revision, offset }) =>
-          known(runId).pipe(
-            Effect.flatMap((view) =>
-              artefacts.read(factsOfView(env.stateDir, view), id, revision, offset),
-            ),
+        artefactRead: ({ runId, project, id, revision, offset }) =>
+          ownerAsked({ runId, project }).pipe(
+            Effect.flatMap(({ facts }) => artefacts.read(facts, id, revision, offset)),
             Effect.provideContext(bun),
           ),
         submitOutput: ({ runId, output }, { client }) => {
@@ -5489,52 +5534,58 @@ export const frontDoorHandlers = (
                 new HostRefused({ reason: `Only an agent of ${runId} submits its Output.` }),
               );
         },
-        artefactRegister: ({ runId, request, ...input }, { client }) =>
-          known(runId).pipe(
-            Effect.flatMap((view) =>
-              artefacts.register(
-                factsOfView(env.stateDir, view),
-                installation,
-                input,
-                request,
-                actorOf(whoOf(client), request),
-              ),
+        artefactRegister: ({ runId, project, request, ...input }, { client }) =>
+          ownerAsked({ runId, project }).pipe(
+            Effect.flatMap((owner) =>
+              artefacts
+                .register(
+                  owner.facts,
+                  installation,
+                  input,
+                  request,
+                  actorOf(whoOf(client), request),
+                )
+                .pipe(
+                  Effect.tap((answer) =>
+                    answer.fresh
+                      ? recordAudit(owner.trail, {
+                          operation: "artefact-register",
+                          request,
+                          ...whoOf(client),
+                          asked: parseJson(Schema.Json, stringifyJson(input)),
+                          result: Artefact,
+                          value: answer.item,
+                        }).pipe(Effect.orDie)
+                      : Effect.void,
+                  ),
+                  Effect.map(({ item }) => ({
+                    address: { installation, ...owner.address, id: item.id },
+                    item,
+                    retained: { revision: item.revision, digest: item.digest, size: item.size },
+                  })),
+                ),
             ),
-            Effect.tap((answer) =>
-              answer.fresh
-                ? recordAudit(trail(runId), {
-                    operation: "artefact-register",
-                    request,
-                    ...whoOf(client),
-                    asked: parseJson(Schema.Json, stringifyJson(input)),
-                    result: Artefact,
-                    value: answer.item,
-                  }).pipe(Effect.orDie)
-                : Effect.void,
-            ),
-            Effect.map(({ item }) => ({
-              address: { installation, run: runId, id: item.id },
-              item,
-              retained: { revision: item.revision, digest: item.digest, size: item.size },
-            })),
             Effect.provideContext(bun),
           ),
-        artefactSeen: ({ runId, id, revision, request }, { client }) =>
-          known(runId).pipe(
-            Effect.andThen(
-              artefacts.seen(runId, id, revision, request, actorOf(whoOf(client), request)),
-            ),
-            Effect.tap((answer) =>
-              answer.fresh
-                ? recordAudit(trail(runId), {
-                    operation: "artefact-seen",
-                    request,
-                    ...whoOf(client),
-                    asked: { id, revision },
-                    result: Artefact,
-                    value: answer.item,
-                  }).pipe(Effect.orDie)
-                : Effect.void,
+        artefactSeen: ({ runId, project, id, revision, request }, { client }) =>
+          ownerAsked({ runId, project }).pipe(
+            Effect.flatMap((owner) =>
+              artefacts
+                .seen(owner.facts.id, id, revision, request, actorOf(whoOf(client), request))
+                .pipe(
+                  Effect.tap((answer) =>
+                    answer.fresh
+                      ? recordAudit(owner.trail, {
+                          operation: "artefact-seen",
+                          request,
+                          ...whoOf(client),
+                          asked: { id, revision },
+                          result: Artefact,
+                          value: answer.item,
+                        }).pipe(Effect.orDie)
+                      : Effect.void,
+                  ),
+                ),
             ),
             Effect.map((answer) => answer.item),
             Effect.provideContext(bun),

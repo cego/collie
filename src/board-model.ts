@@ -4,6 +4,7 @@ import {
   Artefact,
   ArtefactCollection,
   ArtefactMatches,
+  ArtefactOwner,
   ArtefactRegistered,
   ArtefactSearch,
   RegisterArtefact,
@@ -1721,6 +1722,7 @@ export const Capabilities = Schema.Struct({
   projectSuggestions: Schema.optionalKey(Schema.Boolean),
   projectBacklog: Schema.optionalKey(Schema.Boolean),
   projectDescription: Schema.optionalKey(Schema.Boolean),
+  projectArtefacts: Schema.optionalKey(Schema.Boolean),
 });
 export type Capabilities = typeof Capabilities.Type;
 export const OFFERED: Capabilities = {
@@ -1730,6 +1732,7 @@ export const OFFERED: Capabilities = {
   projectSuggestions: true,
   projectBacklog: true,
   projectDescription: true,
+  projectArtefacts: true,
 };
 export const CapabilitiesRpc = Rpc.make("capabilities", { success: Capabilities });
 
@@ -1859,7 +1862,7 @@ export const FrontDoorRpcs = RpcGroup.make(
   }),
   RunDetailRpc,
   Rpc.make("artefacts", {
-    payload: { runId: Schema.String, refresh: Schema.optional(Schema.Boolean) },
+    payload: { ...ArtefactOwner, refresh: Schema.optional(Schema.Boolean) },
     success: ArtefactCollection,
     error: HostRefused,
   }),
@@ -1869,7 +1872,7 @@ export const FrontDoorRpcs = RpcGroup.make(
     error: HostRefused,
   }),
   Rpc.make("artefactRead", {
-    payload: { runId: Schema.String, id: Schema.String, revision: Schema.Int, offset: Schema.Int },
+    payload: { ...ArtefactOwner, id: Schema.String, revision: Schema.Int, offset: Schema.Int },
     success: RunFile,
     error: HostRefused,
   }),
@@ -1879,13 +1882,13 @@ export const FrontDoorRpcs = RpcGroup.make(
     error: HostRefused,
   }),
   Rpc.make("artefactRegister", {
-    payload: { runId: Schema.String, request: Schema.String, ...RegisterArtefact.fields },
+    payload: { ...ArtefactOwner, request: Schema.String, ...RegisterArtefact.fields },
     success: ArtefactRegistered,
     error: Schema.Union([HostRefused, RequestConflict]),
   }),
   Rpc.make("artefactSeen", {
     payload: {
-      runId: Schema.String,
+      ...ArtefactOwner,
       id: Schema.String,
       revision: Schema.NullOr(Schema.Int),
       request: Schema.String,

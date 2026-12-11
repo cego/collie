@@ -9851,7 +9851,10 @@ const makeRegistry: (
           yield* pinRun({
             task,
             run: row.run,
-            here: installation === null ? undefined : { installation, machines },
+            here:
+              installation === null
+                ? undefined
+                : { installation, machines, stateDir: placing.env.stateDir },
           }).pipe(Effect.orElseSucceed(() => null));
           yield* appendEvent({
             task,

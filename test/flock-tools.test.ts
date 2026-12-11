@@ -5,7 +5,7 @@ import * as Option from "effect/Option";
 import { expect, test } from "bun:test";
 import { platformLayer } from "../src/platform";
 import { Effect, Fiber, FileSystem, Schema, Stream } from "effect";
-import type { ArtefactSearch } from "../src/artefact-model";
+import type { Artefact, ArtefactSearch } from "../src/artefact-model";
 import { FlockArtefacts } from "../src/artefact-search";
 import type { FlockSearch } from "../src/artefact-search";
 import { runOwnerOn, searchMachines } from "../desktop/src/bun/machine";
@@ -3140,6 +3140,64 @@ test("a Task's chat never reads its Task id as a Project's handover", () =>
       const said = yield* callFlockTool(flock, "collie_handover", {});
       expect(said).toContain("<machine>:<project>");
       expect(Arr.filter(asked, ({ op }) => op === "read")).toEqual([]);
+    }).pipe(Effect.provide(platformLayer)),
+  ));
+
+test("a Project chat's turn names the Project's artefacts when they are new to the conversation", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const asked: Array<Asked> = [];
+      const attached = (id: string, title: string, kind: string) =>
+        ({
+          id,
+          owner: "payments",
+          kind,
+          role: "input",
+          title,
+          ref: `registered:/${id}`,
+          source: `/${id}`,
+          mediaType: "text/markdown",
+          size: 1,
+          revision: 1,
+          digest: "",
+          registeredAt: "2026-12-01T09:00:00.000Z",
+          observedAt: "2026-12-01T09:00:00.000Z",
+          detectedAt: "2026-12-01T09:00:00.000Z",
+          seen: null,
+          sourceAvailability: "available",
+          retainedAvailability: "none",
+          reason: null,
+        }) satisfies Artefact;
+      let about: ProjectAbout = {
+        project: "payments",
+        name: "Payments",
+        archived: false,
+        proposals: [],
+        artefacts: [attached("a-1", "The design", "link")],
+      };
+      const base = projectFlock(asked);
+      const flock = {
+        ...base,
+        machines: () =>
+          Arr.map(base.machines(), (one) =>
+            one.name !== "vm-mk" || one.door === undefined
+              ? one
+              : { ...one, door: { ...one.door, projectAbout: () => Effect.succeed(about) } },
+          ),
+      };
+      const told = { last: undefined };
+      const first = (yield* projectFocus(flock, told)) ?? "";
+      expect(first).toContain('"The design" (link');
+
+      const second = (yield* projectFocus(flock, told)) ?? "";
+      expect(second).not.toContain("The design");
+
+      about = {
+        ...about,
+        artefacts: [...(about.artefacts ?? []), attached("a-2", "brief.md", "file")],
+      };
+      const third = (yield* projectFocus(flock, told)) ?? "";
+      expect(third).toContain('"brief.md" (file');
     }).pipe(Effect.provide(platformLayer)),
   ));
 

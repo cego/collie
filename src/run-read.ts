@@ -5,7 +5,7 @@ import { Effect, Option, Schema } from "effect";
 import type { PluginEnv } from "./env";
 import { runDir } from "./engine";
 import type { RunView } from "./engine";
-import { asks, asksArtefactRun, asksRun, hostTasks } from "./lifecycle";
+import { asks, asksArtefactOwner, asksRun, hostTasks } from "./lifecycle";
 import type { Door } from "./lifecycle";
 import { withArtefacts } from "./artefact-client";
 import { readAudit } from "./audit";
@@ -133,20 +133,20 @@ export const readRunLines = Effect.fn("RunRead.readRunLines")(function* (
 
 export const readArtefactLines = (
   env: PluginEnv,
-  runId: string,
+  named: { readonly run?: string; readonly project?: string },
   id: string,
   revision: number,
   asked: LinesAsked,
   door?: Door,
 ) =>
-  asksArtefactRun(
+  asksArtefactOwner(
     env,
-    runId,
-    (client, runId) =>
+    named,
+    (client, owner) =>
       withArtefacts(
         client.capabilities(),
         client.board(),
-        wholeText((offset) => client.artefactRead({ runId, id, revision, offset })),
+        wholeText((offset) => client.artefactRead({ ...owner, id, revision, offset })),
       ),
     door,
   ).pipe(

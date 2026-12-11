@@ -2694,7 +2694,10 @@ pub struct Artefact {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub installation: Option<String>,
     pub id: String,
-    pub run: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<String>,
     pub kind: String,
     pub role: String,
     pub title: String,
@@ -2739,6 +2742,8 @@ pub struct Artefact {
     pub provider: Option<Provider>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub export: Option<Export>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub removed: Option<ArtefactRemoved>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -2779,10 +2784,18 @@ pub struct Export {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ArtefactRemoved {
+    pub at: String,
+    pub by: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ArtefactsPayload {
     pub installation: String,
-    #[serde(rename = "runId")]
-    pub run_id: String,
+    #[serde(rename = "runId", default, skip_serializing_if = "Option::is_none", with = "crate::double_option")]
+    pub run_id: Option<Option<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none", with = "crate::double_option")]
+    pub project: Option<Option<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none", with = "crate::double_option")]
     pub refresh: Option<Option<bool>>,
 }
@@ -2798,6 +2811,10 @@ pub struct ArtefactSearchPayload {
     pub query: Option<Option<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none", with = "crate::double_option")]
     pub run: Option<Option<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none", with = "crate::double_option")]
+    pub project: Option<Option<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none", with = "crate::double_option")]
+    pub projects: Option<Option<bool>>,
     #[serde(default, skip_serializing_if = "Option::is_none", with = "crate::double_option")]
     pub kind: Option<Option<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none", with = "crate::double_option")]
@@ -2848,8 +2865,10 @@ pub enum MachineSearchedState {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ArtefactReadPayload {
     pub installation: String,
-    #[serde(rename = "runId")]
-    pub run_id: String,
+    #[serde(rename = "runId", default, skip_serializing_if = "Option::is_none", with = "crate::double_option")]
+    pub run_id: Option<Option<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none", with = "crate::double_option")]
+    pub project: Option<Option<String>>,
     pub id: String,
     pub revision: i64,
     pub offset: i64,
@@ -2858,8 +2877,10 @@ pub struct ArtefactReadPayload {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ArtefactSeenPayload {
     pub installation: String,
-    #[serde(rename = "runId")]
-    pub run_id: String,
+    #[serde(rename = "runId", default, skip_serializing_if = "Option::is_none", with = "crate::double_option")]
+    pub run_id: Option<Option<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none", with = "crate::double_option")]
+    pub project: Option<Option<String>>,
     pub id: String,
     pub revision: Option<i64>,
     pub request: String,
@@ -2868,8 +2889,10 @@ pub struct ArtefactSeenPayload {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ArtefactRegisterPayload {
     pub installation: String,
-    #[serde(rename = "runId")]
-    pub run_id: String,
+    #[serde(rename = "runId", default, skip_serializing_if = "Option::is_none", with = "crate::double_option")]
+    pub run_id: Option<Option<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none", with = "crate::double_option")]
+    pub project: Option<Option<String>>,
     pub request: String,
     #[serde(default, skip_serializing_if = "Option::is_none", with = "crate::double_option")]
     pub path: Option<Option<String>>,
@@ -2918,7 +2941,10 @@ pub struct ArtefactRegistered {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ArtefactRegisteredAddress {
     pub installation: String,
-    pub run: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run: Option<String>,
     pub id: String,
 }
 
@@ -2932,8 +2958,10 @@ pub struct Retained {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ArtefactImportPayload {
     pub installation: String,
-    #[serde(rename = "runId")]
-    pub run_id: String,
+    #[serde(rename = "runId", default, skip_serializing_if = "Option::is_none", with = "crate::double_option")]
+    pub run_id: Option<Option<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none", with = "crate::double_option")]
+    pub project: Option<Option<String>>,
     pub path: String,
     pub request: String,
 }
@@ -2983,6 +3011,8 @@ pub struct Capabilities {
     pub project_backlog: Option<bool>,
     #[serde(rename = "projectDescription", default, skip_serializing_if = "Option::is_none")]
     pub project_description: Option<bool>,
+    #[serde(rename = "projectArtefacts", default, skip_serializing_if = "Option::is_none")]
+    pub project_artefacts: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -2993,6 +3023,8 @@ pub struct ProjectAbout {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<Description>,
     pub proposals: Vec<ProjectAboutProposal>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub artefacts: Option<Vec<Artefact>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -3072,6 +3104,8 @@ pub enum ActPayloadAction {
     ProjectArchive(ProjectArchive),
     ProjectRestore(ProjectRestore),
     ProjectDescribe(ProjectDescribe),
+    ProjectArtefactRemove(ProjectArtefactRemove),
+    ProjectArtefactRestore(ProjectArtefactRestore),
     TaskFile(TaskFile),
     Start(Start),
     TaskFollow(TaskFollow),
@@ -3386,6 +3420,34 @@ pub struct ProjectDescribe {
 pub enum ProjectDescribeTag {
     #[serde(rename = "ProjectDescribe")]
     ProjectDescribe,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProjectArtefactRemove {
+    #[serde(rename = "_tag")]
+    pub tag: ProjectArtefactRemoveTag,
+    pub project: String,
+    pub id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum ProjectArtefactRemoveTag {
+    #[serde(rename = "ProjectArtefactRemove")]
+    ProjectArtefactRemove,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProjectArtefactRestore {
+    #[serde(rename = "_tag")]
+    pub tag: ProjectArtefactRestoreTag,
+    pub project: String,
+    pub id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum ProjectArtefactRestoreTag {
+    #[serde(rename = "ProjectArtefactRestore")]
+    ProjectArtefactRestore,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
