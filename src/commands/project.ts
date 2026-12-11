@@ -1,14 +1,16 @@
 import * as Arr from "effect/Array";
 import * as Str from "effect/String";
-import { Effect, Option, Path } from "effect";
+import { Effect, FileSystem, Option, Path } from "effect";
 import { Argument, Command, Flag } from "effect/cli";
 import {
+  hostProjectAbout,
   hostProjectBacklog,
   hostProjectRepositories,
   hostProjectSuggestions,
   hostProjects,
 } from "../lifecycle";
 import { backlogText } from "../backlog";
+import { describedText } from "../project-model";
 import { actAsked } from "../lifecycle";
 import { mutation } from "../envelope";
 import type { Call, CollieError, Result as CommandResult } from "../envelope";
@@ -349,6 +351,74 @@ const dismissSuggestion = Command.make(
         }),
     ),
 ).pipe(Command.withDescription("Stop suggesting a Project"));
+const describe = Command.make(
+  "describe",
+  {
+    project: Flag.String("project").pipe(Flag.withDescription("The Project's id")),
+    text: optional("text", "The whole markdown description; empty clears it"),
+    file: optional("file", "A file holding the whole markdown description"),
+    base: Flag.Int("base").pipe(
+      Flag.withDescription("The revision this replaces; refused if the description has moved"),
+      Flag.optional,
+    ),
+    requestId: requestIdFlag,
+  },
+  (asked) =>
+    mutating(
+      { operation: "project_describe", run: null, args: { project: asked.project } },
+      asked.requestId,
+      (env, id) =>
+        Effect.gen(function* () {
+          const given = Option.isSome(asked.file)
+            ? Option.some(
+                yield* (yield* FileSystem.FileSystem)
+                  .readFileString(asked.file.value)
+                  .pipe(Effect.option),
+              ).pipe(Option.flatten)
+            : asked.text;
+          if (Option.isSome(asked.file) === Option.isSome(asked.text)) {
+            return err("invalid_input", "Give the description as --text or --file, one of them.");
+          }
+          if (Option.isNone(given)) {
+            return err("invalid_input", `Cannot read ${Option.getOrElse(asked.file, () => "")}.`);
+          }
+          const action = {
+            kind: "project_describe" as const,
+            project: asked.project,
+            text: given.value,
+          };
+          const [done] = yield* actAsked(env, {
+            door: yield* cliDoor(env),
+            actions: [Option.isSome(asked.base) ? { ...action, base: asked.base.value } : action],
+            request: id,
+          });
+          if (done === undefined || done.state !== "applied") {
+            return err("operation_failed", done?.note || "The host did not write it.");
+          }
+          return { ok: true as const, data: { project: asked.project }, human: done.note };
+        }),
+    ),
+).pipe(
+  Command.withDescription(
+    "Write a Project's description, the human's own context every Run in it reads",
+  ),
+);
+const show = Command.make(
+  "show",
+  { project: Flag.String("project").pipe(Flag.withDescription("The Project's id")) },
+  (asked) =>
+    answering((env) =>
+      Effect.map(hostProjectAbout(env, asked.project), (about) => ({
+        ok: true as const,
+        data: about,
+        human: describedText(about),
+      })),
+    ),
+).pipe(
+  Command.withDescription(
+    "A Project's description, and the proposals to change it that wait for you",
+  ),
+);
 const linear = Command.make(
   "linear",
   {
@@ -403,5 +473,7 @@ export const project = Command.make("project").pipe(
     backlog,
     handover,
     guidance,
+    describe,
+    show,
   ]),
 );

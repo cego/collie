@@ -3,7 +3,8 @@
 
 use crate::App;
 use crate::board::model;
-use rune::{Color, El, Tx, col, el, row, text};
+use crate::status::{self, Status};
+use rune::{El, Tx, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, Kit, Toast, ToastRegion};
 
 /// What came of an action, said for a while.
@@ -128,28 +129,13 @@ pub enum Tone {
     Quiet,
 }
 
-pub fn tone_color(k: &Kit, tone: Tone) -> Color {
-    match tone {
-        Tone::Ok => k.c.success.icon,
-        Tone::Warn => k.c.warning.icon,
-        Tone::Bad => k.c.danger.icon,
-        Tone::Quiet => k.c.icon_faint,
-    }
-}
-
-/// A state as a coloured dot and its word, read as the word.
-pub fn status(k: &Kit, word: &str, tone: Tone) -> El {
+pub fn status(k: &Kit, word: &str, state: Status) -> El {
     row()
         .role("status")
         .label(word.to_string())
         .gap(6.0)
         .center_y()
-        .child(
-            el().size(7.0, 7.0)
-                .radius(3.5)
-                .fill(tone_color(k, tone))
-                .a11y_hidden(),
-        )
+        .child(status::glyph(state, 14.0, k).a11y_hidden())
         .child(
             text(word.to_string())
                 .font(k.ty.text_small_medium)

@@ -2,6 +2,8 @@
 
 **Status: accepted, to be built.** D1's drafts held per Run and D6 are amended by
 [ADR-draft-a-review-comment-goes-where-the-human-sends-it](draft-a-review-comment-goes-where-the-human-sends-it.md).
+D2's recipient is amended by
+[ADR-draft-review-comments-go-to-the-builder-or-start-a-follow-up](draft-review-comments-go-to-the-builder-or-start-a-follow-up.md).
 
 A human reviews a Run's plan and its diff in the card's record in Desktop. They comment on
 a quoted span of the plan or a line range of the diff, and they send the comments together

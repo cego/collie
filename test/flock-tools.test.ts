@@ -36,6 +36,7 @@ import type { ChatChoices } from "../desktop/src/shared/chat-choices";
 import { fastForward } from "./support/effect";
 import { task } from "./support/task";
 import { stringifyJson } from "../src/json";
+import type { ProjectAbout } from "../src/project-model";
 
 interface Asked {
   readonly machine: string;
@@ -49,6 +50,7 @@ const machine = (
   asked: Array<Asked>,
   protocol = PROTOCOL,
   files = true,
+  archived: ReadonlyArray<string> = [],
 ) => {
   const note = <P>(op: string, payload: P) => asked.push({ machine: name, op, payload });
   const door: ChatDoor & { readonly board: () => Stream.Stream<never> } = {
@@ -214,6 +216,18 @@ const machine = (
         return { path: payload.path, replaced: 1 };
       }),
     progress: () => Effect.succeed(null),
+    projectAbout: (payload) =>
+      Effect.sync(() => {
+        note("projectAbout", payload);
+        return { project: payload.project, name: "Payments", archived: false, proposals: [] };
+      }),
+    taskRuns: (payload) =>
+      Effect.sync(() => {
+        note("taskRuns", payload);
+        return archived.includes(payload.task)
+          ? { task: payload.task, runs: [], older: 0, unreadable: null }
+          : null;
+      }),
     read: (payload) =>
       Effect.sync(() => {
         note("read", payload);
@@ -655,6 +669,44 @@ test("a bare id only one Machine has acts there, under its own id, in the human'
         said: "stop the board bugs one",
       });
       expect(asked[1]!.payload).toMatchObject({ actions: [{ kind: "stop", run: "r-2" }] });
+    }),
+  ));
+
+test("a Task archived off one of two Machines' boards is restored there by its bare id", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const asked: Array<Asked> = [];
+      let archived = false;
+      const flock = {
+        ...flockOf(asked),
+        machines: () => [
+          machine("mk-pc", [task({ id: "t-a", run: "r-1", runs: ["r-1"] })], asked),
+          machine(
+            "vm-mk",
+            archived ? [] : [task({ id: "t-b", run: "r-2", runs: ["r-2"] })],
+            asked,
+            PROTOCOL,
+            true,
+            archived ? ["t-b"] : [],
+          ),
+        ],
+      };
+      const doing = (kind: string) =>
+        callFlockTool(flock, "collie_do", { actions: [{ kind, task: "t-b" }] }).pipe(
+          Effect.provide(platformLayer),
+        );
+      yield* doing("task_archive");
+      archived = true;
+      yield* doing("task_restore");
+      expect(
+        Arr.map(
+          Arr.filter(asked, ({ op }) => op === "act"),
+          ({ machine, payload }) => [machine, payload],
+        ),
+      ).toEqual([
+        ["vm-mk", expect.objectContaining({ actions: [{ kind: "task_archive", task: "t-b" }] })],
+        ["vm-mk", expect.objectContaining({ actions: [{ kind: "task_restore", task: "t-b" }] })],
+      ]);
     }),
   ));
 
@@ -2837,7 +2889,7 @@ test("a Project chat's turn carries the handover its own Machine keeps, and the 
       const focus = (yield* projectFocus(flock)) ?? "";
       expect(focus).toContain("collie_handover answered by vm-mk");
       expect(focus).toContain("commitment_close");
-      expect(Arr.filter(asked, (one) => one.op === "read")).toEqual([
+      expect(Arr.filter(asked, (one) => one.op === "read" || one.op === "projectAbout")).toEqual([
         {
           machine: "vm-mk",
           op: "read",
@@ -2846,6 +2898,7 @@ test("a Project chat's turn carries the handover its own Machine keeps, and the 
             input: { project: "payments", about: "where are the refunds?", limit: 8 },
           },
         },
+        { machine: "vm-mk", op: "projectAbout", payload: { project: "payments" } },
       ]);
 
       asked.length = 0;
@@ -2926,6 +2979,76 @@ test("guidance is proposed to and read from the Machine that keeps its Project, 
             request: "yes-1-0",
             text: "Two approvers, one from Finance",
           },
+        },
+      ]);
+    }).pipe(Effect.provide(platformLayer)),
+  ));
+
+test("a Project's description is written and proposed on the Machine that keeps it, and an empty wording reaches it", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const asked: Array<Asked> = [];
+      const flock = projectFlock(asked);
+      yield* callFlockTool(flock, "collie_propose", {
+        interpretation: "the human settled the refund window",
+        actions: [
+          { kind: "project_description", project: "payments", text: "Refunds in 14 days", base: 1 },
+        ],
+        request_id: "d-1",
+      });
+      expect(asked.at(-1)).toMatchObject({
+        machine: "vm-mk",
+        op: "propose",
+        payload: {
+          actions: [
+            {
+              kind: "project_description",
+              project: "payments",
+              text: "Refunds in 14 days",
+              base: 1,
+            },
+          ],
+        },
+      });
+
+      asked.length = 0;
+      yield* callFlockTool(flock, "collie_do", {
+        actions: [
+          {
+            kind: "project_describe",
+            project: "vm-mk:payments",
+            text: "Refunds in 14 days",
+            base: 1,
+          },
+        ],
+        request_id: "d-2",
+      });
+      expect(Arr.filter(asked, ({ op }) => op === "act")).toMatchObject([
+        {
+          machine: "vm-mk",
+          payload: {
+            actions: [
+              {
+                kind: "project_describe",
+                project: "payments",
+                text: "Refunds in 14 days",
+                base: 1,
+              },
+            ],
+          },
+        },
+      ]);
+
+      asked.length = 0;
+      yield* callFlockTool(flock, "collie_do", {
+        actions: [{ kind: "confirm", proposal: "vm-mk:p-1", hash: "h", text: "" }],
+        request_id: "yes-1",
+      });
+      expect(Arr.filter(asked, ({ op }) => op === "confirm")).toEqual([
+        {
+          machine: "vm-mk",
+          op: "confirm",
+          payload: { proposal: "p-1", hash: "h", request: "yes-1-0", text: "" },
         },
       ]);
     }).pipe(Effect.provide(platformLayer)),
@@ -3037,5 +3160,74 @@ test("a Task's changes are read on the Machine whose board holds the Task", () =
       const missing = yield* callFlockTool(flockOf(asked), "collie_task_changes", { task: "t-z" });
       expect(missing).toContain('No Task "t-z" on any Machine');
       expect(Arr.filter(asked, (one) => one.op === "read")).toEqual([]);
+    }).pipe(Effect.provide(platformLayer)),
+  ));
+
+test("a Project chat's turn carries the description whole when it is new to the conversation, and its revision otherwise", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const asked: Array<Asked> = [];
+      const once = {
+        text: "Refunds settle once.",
+        revision: 1,
+        at: "2026-12-01T09:00:00.000Z",
+        by: "human",
+      };
+      let about: ProjectAbout = {
+        project: "payments",
+        name: "Payments\nIt handles refunds",
+        archived: false,
+        description: once,
+        proposals: [],
+      };
+      const base = projectFlock(asked);
+      const flock = {
+        ...base,
+        machines: () =>
+          Arr.map(base.machines(), (one) =>
+            one.name !== "vm-mk" || one.door === undefined
+              ? one
+              : {
+                  ...one,
+                  door: {
+                    ...one.door,
+                    projectAbout: () => Effect.succeed(about),
+                  },
+                },
+          ),
+      };
+      const told = { last: undefined };
+      const first = (yield* projectFocus(flock, told)) ?? "";
+      expect(first).toContain("Refunds settle once.");
+      expect(first).toContain("project_description");
+
+      const second = (yield* projectFocus(flock, told)) ?? "";
+      expect(second).not.toContain("Refunds settle once.");
+      expect(second).toContain("revision 1, written by human on 2026-12-01");
+
+      about = {
+        ...about,
+        proposals: [
+          {
+            id: "p-1",
+            hash: "h-1",
+            text: "Refunds settle twice.",
+            base: 1,
+            rationale: "the bank says so",
+            proposed_by: "chat",
+            proposed_at: "2026-12-01T10:00:00.000Z",
+          },
+        ],
+      };
+      const proposed = (yield* projectFocus(flock, told)) ?? "";
+      expect(proposed).not.toContain("Refunds settle once.");
+      expect(proposed).toContain("revision 1, written by human on 2026-12-01");
+
+      about = {
+        ...about,
+        description: { ...once, text: "Refunds settle by bank transfer.", revision: 2 },
+      };
+      const third = (yield* projectFocus(flock, told)) ?? "";
+      expect(third).toContain("Refunds settle by bank transfer.");
     }).pipe(Effect.provide(platformLayer)),
   ));

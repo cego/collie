@@ -37,6 +37,7 @@ import { ProjectRef } from "../../../src/project";
 import { keepOwn, OwnReading } from "./machine-own";
 import {
   BoardMessage,
+  Capabilities,
   CardDetail,
   ChangeDiffRead,
   ChangeThreadsRead,
@@ -55,6 +56,7 @@ import {
   TaskView,
 } from "../../../src/board-model";
 import type { ProjectSuggestion, ProjectView } from "../../../src/board-model";
+import { DescriptionSources, ProjectAbout } from "../../../src/project-model";
 import { HostDefinitions } from "../../../src/definitions-model";
 import {
   FinishedTasksRead,
@@ -285,10 +287,11 @@ export const DesktopAction = Schema.Union([
   Schema.TaggedStruct("Confirm", {
     proposal: Schema.String,
     hash: Schema.String,
-    // WARNING: guidance only: the operator's own wording, accepted instead of the proposed one.
+    // WARNING: guidance or a project_description only: the operator's own wording, accepted instead of the proposed one.
     text: Schema.optionalKey(Schema.String),
   }),
   Schema.TaggedStruct("Decline", { proposal: Schema.String, hash: Schema.String }),
+  Schema.TaggedStruct("Guidance", { project: Schema.String, text: Schema.String }),
   Schema.TaggedStruct("Dispose", {
     runId: Schema.String,
     kind: Schema.Literals(["merged", "abandoned", "superseded"]),
@@ -318,6 +321,12 @@ export const DesktopAction = Schema.Union([
   Schema.TaggedStruct("ProjectUnstar", { project: Schema.String }),
   Schema.TaggedStruct("ProjectArchive", { project: Schema.String }),
   Schema.TaggedStruct("ProjectRestore", { project: Schema.String }),
+  Schema.TaggedStruct("ProjectDescribe", {
+    project: Schema.String,
+    text: Schema.String,
+    base: Schema.Int,
+    source: Schema.optionalKey(Schema.String),
+  }),
   Schema.TaggedStruct("TaskFile", {
     filings: Schema.Array(
       Schema.Struct({
@@ -328,14 +337,16 @@ export const DesktopAction = Schema.Union([
       }),
     ),
   }),
-  // WARNING: a start names the Workflow and the checkout apart from the Task it gives its first Run.
+  // WARNING: omitting the Task leaves placement to the host, which may join an existing Task.
   Schema.TaggedStruct("Start", {
     workflow: Schema.String,
-    task: Schema.String,
+    task: Schema.optionalKey(Schema.String),
     input: Schema.Record(Schema.String, Schema.String),
   }),
   Schema.TaggedStruct("TaskFollow", { task: Schema.String }),
   Schema.TaggedStruct("TaskUnfollow", { task: Schema.String }),
+  Schema.TaggedStruct("TaskArchive", { task: Schema.String }),
+  Schema.TaggedStruct("TaskRestore", { task: Schema.String }),
   Schema.TaggedStruct("TaskPost", { task: Schema.String, text: Schema.String }),
 ]);
 export type DesktopAction = typeof DesktopAction.Type;
@@ -608,6 +619,21 @@ export const DesktopRpcs = RpcGroup.make(
   Rpc.make("pasteGitlab", { success: Schema.String, error: ActionFailed }),
   Rpc.make("schedules", { success: Schema.Array(MachineSchedules) }),
   Rpc.make("guidance", { success: Schema.Array(MachineGuidance) }),
+  Rpc.make("capabilities", {
+    payload: { installation: Schema.String },
+    success: Capabilities,
+    error: ActionFailed,
+  }),
+  Rpc.make("projectAbout", {
+    payload: { installation: Schema.String, project: Schema.String },
+    success: ProjectAbout,
+    error: ActionFailed,
+  }),
+  Rpc.make("projectDescriptionSources", {
+    payload: { installation: Schema.String, project: Schema.String },
+    success: DescriptionSources,
+    error: ActionFailed,
+  }),
   Rpc.make("cleanup", {
     payload: { profile: Schema.String },
     success: CleanupListing,
@@ -864,6 +890,7 @@ export const DesktopRpcs = RpcGroup.make(
     payload: {
       installation: Schema.String,
       project: Schema.optional(Schema.Struct({ installation: Schema.String, id: Schema.String })),
+      q: Schema.optional(Schema.String),
       before: Schema.optional(Schema.String),
     },
     success: FinishedTasksRead,

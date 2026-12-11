@@ -7,10 +7,11 @@ import { startedBy } from "../src/audit";
 import type { AuditLine } from "../src/audit";
 import type { ChangeDiffRead, RunDetail } from "../src/board-model";
 import { changeDiffText } from "../src/change-diff";
-import { recordIn } from "../src/board-model";
+import { mrId, recordIn } from "../src/board-model";
 import { runDir } from "../src/engine";
 import { currentEnv, readEnv } from "../src/env";
 import { forgeHttpLayer } from "../src/forge/http";
+import { MergeRequests } from "../src/merge-requests";
 import { frontDoor, socketOf } from "../src/host";
 import { recordReply } from "../src/replies";
 import { diffOf, fetchRef, keepDiffs, runDiff } from "../src/run-detail";
@@ -426,6 +427,42 @@ test("a Run's diff is its branch against the merge base, per file, and live whil
         expect(yield* runDiff({ cwd: `${repo}/nowhere`, branch: "feature", live: false })).toBe(
           null,
         );
+      }),
+    ),
+  ));
+
+test("a diff waits for its merge request target and never substitutes the default branch", () =>
+  runEffect(
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { repo, git } = yield* branched;
+        const fs = yield* FileSystem.FileSystem;
+        const id = "https://gitlab.example.com/group/project/-/merge_requests/42";
+        const run = yield* madeRun(repo, {
+          cwd: repo,
+          branch: "feature",
+          state: "running",
+          settled: { inputs: { change: `mr:${mrId(id)}` }, strategies: { change: "diff-target" } },
+        });
+        expect(yield* diffOf(run)).toBeNull();
+        expect(
+          yield* runDiff({ cwd: repo, branch: "feature", live: false, onto: "missing" }),
+        ).toBeNull();
+        yield* git("update-ref", "refs/remotes/origin/shared/x", "HEAD");
+        yield* fs.writeFileString(`${repo}/ours.txt`, "work\n");
+        yield* MergeRequests.use((requests) =>
+          requests.merge(
+            new Map([
+              [
+                mrId(id)!,
+                { target: "shared/x", checks: { state: "unknown" }, read: "2026-12-09T12:00:00Z" },
+              ],
+            ]),
+          ),
+        );
+        expect((yield* diffOf(run))?.files).toEqual([
+          { path: "ours.txt", status: "added", added: 1, removed: 0 },
+        ]);
       }),
     ),
   ));

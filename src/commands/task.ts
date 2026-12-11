@@ -4,7 +4,7 @@ import * as Str from "effect/String";
 import { Effect, FileSystem, Path } from "effect";
 import type { Mutable } from "effect/Types";
 import type { ActionSchema } from "../actions";
-import { Command, Flag } from "effect/cli";
+import { Argument, Command, Flag } from "effect/cli";
 import { listRuns } from "../runs";
 import { actAsked, hostTasks } from "../lifecycle";
 import type { PluginEnv } from "../env";
@@ -89,9 +89,15 @@ const create = Command.make(
       Flag.withDescription("The Project on this Machine to file it in as it is queued"),
       Flag.optional,
     ),
+    onto: Flag.String("onto").pipe(
+      Flag.withDescription(
+        "The branch its Runs' merge requests merge into; the default branch otherwise",
+      ),
+      Flag.optional,
+    ),
     requestId: requestIdFlag,
   },
-  ({ instruction, label, project, requestId }) =>
+  ({ instruction, label, project, onto, requestId }) =>
     mutating(
       {
         operation: "create_task",
@@ -100,6 +106,7 @@ const create = Command.make(
           instruction,
           label: label._tag === "Some" ? label.value : "",
           project: project._tag === "Some" ? project.value : "",
+          onto: onto._tag === "Some" ? onto.value : "",
         },
       },
       requestId,
@@ -115,6 +122,9 @@ const create = Command.make(
           }
           if (project._tag === "Some") {
             action.project = project.value;
+          }
+          if (onto._tag === "Some") {
+            action.onto = onto.value;
           }
           const [done] = yield* actAsked(env, {
             door: yield* cliDoor(env),
@@ -432,6 +442,30 @@ const follow = (kind: "task_follow" | "task_unfollow", said: string) =>
         }),
       ),
   ).pipe(Command.withDescription(`Stop or start keeping a Task in view (${said})`));
+const shelve = (kind: "task_archive" | "task_restore", said: string, title: string) =>
+  Command.make(
+    said,
+    {
+      task: Argument.String("task").pipe(
+        Argument.withDescription("The Task's id, as `task list` prints it"),
+      ),
+      requestId: requestIdFlag,
+    },
+    ({ task, requestId }) =>
+      mutating({ operation: kind, run: null, args: { task } }, requestId, (env, id) =>
+        Effect.gen(function* () {
+          const [done] = yield* actAsked(env, {
+            door: yield* cliDoor(env),
+            actions: [{ kind, task }],
+            request: id,
+          });
+          if (done === undefined || done.state !== "applied") {
+            return err("operation_failed", done?.note || `The host did not ${said} it.`);
+          }
+          return { ok: true as const, data: { task }, human: done.note };
+        }),
+      ),
+  ).pipe(Command.withDescription(title));
 const post = Command.make(
   "post",
   {
@@ -532,6 +566,8 @@ export const task = Command.make("task").pipe(
     file,
     follow("task_follow", "follow"),
     follow("task_unfollow", "unfollow"),
+    shelve("task_archive", "archive", "Take a Finished Task off the board now (archive)"),
+    shelve("task_restore", "restore", "Bring an archived Task back to the board (restore)"),
     post,
     amend,
     changes,

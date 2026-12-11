@@ -34,6 +34,7 @@ export interface Defaults {
   handoffTimeoutMs: number;
   quietMs: number;
   boardQuietMs: number;
+  doneDays: number;
   idleCloseMs: number;
   runModel: boolean;
   memoryHold: number;
@@ -59,6 +60,7 @@ export const FALLBACK_DEFAULTS: Defaults = {
   handoffTimeoutMs: 2 * 60 * 60 * 1000,
   quietMs: 10 * 60 * 1000,
   boardQuietMs: 5 * 60 * 1000,
+  doneDays: 1,
   idleCloseMs: 60 * 60 * 1000,
   runModel: true,
   memoryHold: 10,
@@ -87,7 +89,7 @@ export const SETTING_GROUPS = [
 ] as const;
 export type SettingGroup = (typeof SETTING_GROUPS)[number];
 
-export type SettingUnit = "minutes" | "tokens" | "percent";
+export type SettingUnit = "minutes" | "tokens" | "percent" | "days";
 
 export interface Setting {
   readonly key: string;
@@ -335,6 +337,13 @@ export const SETTINGS: ReadonlyArray<Setting> = [
     description: "How long a running Run may write nothing before its card calls it quiet.",
     unit: "minutes",
   }),
+  of("board.done_days", "number", String(D.doneDays), {
+    group: "Board",
+    label: "Days in Done",
+    description:
+      "How many whole days a Finished Task stays in Done after its last activity. Lowering it immediately archives Seen Finished Tasks older than the new limit. Unseen Tasks stay until you see them. Raising it leaves archived Tasks archived.",
+    unit: "days",
+  }),
   of("run_model", "boolean", String(D.runModel), {
     group: "Board",
     label: "Run model",
@@ -436,6 +445,13 @@ export function parseSetting(key: string, typed: string) {
   }
   switch (setting.kind) {
     case "number":
+      if (key === "board.done_days") {
+        return /^\d+$/.test(said) && Number(said) >= 1 && Number.isSafeInteger(Number(said))
+          ? { value: Number(said) }
+          : {
+              refused: `board.done_days has to be a whole number of days, at least 1, not "${typed}"`,
+            };
+      }
       // WARNING: within the safe integers too: a threshold no Run can use fails every launch.
       return /^\d+$/.test(said) && Number.isSafeInteger(Number(said))
         ? { value: Number(said) }
