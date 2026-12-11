@@ -1309,8 +1309,9 @@ Project…** opens the fields behind the sentence, and the sentence follows them
 **Linear project**, a pasted URL; and **Description**, optional, filled from the chosen repository's
 `README.md` and marked "from README.md" while it is that text. Choosing another repository reads
 its `README.md` into Description and names the Project after it, keeping a name or description
-you typed; it is then a Project of its own, and the suggestion's Tasks stay on Unsorted. A description you
-edit is saved as yours, with no README source. With nothing suggested, the fields are open, with
+you typed; it is then a Project of its own, and the suggestion's Tasks stay on Unsorted. Clearing a
+suggestion's Linear project creates the Project with none, its backlog its repository's issues.
+A description you edit is saved as yours, with no README source. With nothing suggested, the fields are open, with
 a line saying there is nothing to suggest. If the host refuses, such as for a Linear project it
 cannot find, the dialog stays open with its reason.
 

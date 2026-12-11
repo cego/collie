@@ -1012,7 +1012,7 @@ impl App {
                 self.tried(&again.tried, &again.request, Some(Ok(())));
                 let tag = again.action["_tag"].as_str().unwrap_or_default();
                 if tag == "ProjectCreate" {
-                    self.new_project_answered(Ok(&said));
+                    self.new_project_answered(&again.request, Ok(&said));
                 }
                 let said = if tag == "ProjectArchive" {
                     format!("{said} Its open Tasks stay on the board and keep running.")
@@ -1046,7 +1046,7 @@ impl App {
             Err(failed) => {
                 self.tried(&again.tried, &again.request, Some(Err(failed.clone())));
                 if again.action["_tag"] == "ProjectCreate"
-                    && self.new_project_answered(Err(&failed.said))
+                    && self.new_project_answered(&again.request, Err(&failed))
                 {
                     return;
                 }

@@ -893,6 +893,39 @@ test("an issue taken in keeps its Linear project: Tasks outside any repository s
     }),
   ));
 
+test("a suggestion created with linear null names its repository and no Linear project, and its Tasks still move in", () =>
+  hosting((host, root) =>
+    Effect.gen(function* () {
+      yield* linearKeyed();
+      const payments = yield* checkout(
+        `${root}/cego/payments`,
+        "https://github.com/cego/payments.git",
+      );
+      const door = yield* host.door;
+      const desktop = yield* declared(host, { frontDoor: "desktop", from: { client: "mk-pc" } });
+      const task = yield* takenIn(door, { kind: "linear_intake", issue: "PAY-1" }, "pay-1");
+      yield* ranAt(task, payments);
+      const key = "repo:github.com/cego/payments";
+      yield* suggestedNow(door, [key]);
+      const links = () => Arr.filter(linear.seen, (one) => one.operation === "LinkProject").length;
+      const before = links();
+      const made = yield* acted(
+        desktop,
+        { kind: "project_create", suggestion: key, linear: null },
+        "no-linear",
+      );
+      expect(made?.state).toBe("applied");
+      const view = yield* viewOf(door, made?.project ?? "");
+      expect(view).toMatchObject({
+        name: "Payments v2",
+        repository: "github.com/cego/payments",
+        origin: { suggestion: key, moved: [task] },
+      });
+      expect(view?.linear).toBeUndefined();
+      expect(links()).toBe(before);
+    }),
+  ));
+
 test("two accepts of one suggestion at once make one Project, and the later is refused", () =>
   hosting((host) =>
     Effect.gen(function* () {

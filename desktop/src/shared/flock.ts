@@ -325,7 +325,7 @@ export const DesktopAction = Schema.Union([
     name: Schema.String,
     suggestion: Schema.optionalKey(Schema.String),
     repository: Schema.optionalKey(Schema.String),
-    linear: Schema.optionalKey(Schema.String),
+    linear: Schema.optionalKey(Schema.NullOr(Schema.String)),
     description: Schema.optionalKey(Schema.String),
     source: Schema.optionalKey(Schema.String),
   }),

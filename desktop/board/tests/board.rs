@@ -6928,3 +6928,120 @@ fn a_create_the_host_refuses_keeps_new_project_open_with_its_reason() {
     assert_eq!(named(&runtime, "new-project-refused"), why);
     assert_eq!(field_value(&runtime, "new-project-name"), "Docs");
 }
+
+const OPS: &str = "https://linear.app/spilnu/project/content-ops-1a2b";
+
+fn clear_key(runtime: &mut Runtime<App>, key: &str) {
+    press(runtime, key);
+    runtime.key(KeyEvent {
+        key: Key::End,
+        mods: Mods::default(),
+    });
+    for _ in 0..80 {
+        runtime.key(KeyEvent {
+            key: Key::Backspace,
+            mods: Mods::default(),
+        });
+    }
+    runtime.frame(1.0);
+}
+
+#[test]
+fn clearing_a_suggestions_linear_project_sends_no_linear_project_with_its_key() {
+    let harness = Harness::new();
+    let mut board = new_project_board(true);
+    board[0]["message"]["suggestions"][0]["linear"] =
+        json!({"id": "lp-ops", "name": "Content ops", "url": OPS});
+    let mut runtime = runtime_of(&harness, board);
+    open_new_project(&harness, &mut runtime);
+    assert!(named(&runtime, "new-project-summary").contains("the Linear project Content ops"));
+    change_new_project(&harness, &mut runtime);
+    clear_key(&mut runtime, "new-project-linear");
+    assert_eq!(field_value(&runtime, "new-project-linear"), "");
+    assert!(named(&runtime, "new-project-summary").contains("its backlog its issues"));
+    press(&mut runtime, "create-project");
+    let action = created(&harness);
+    assert_eq!(action["suggestion"], CONTENT, "its Tasks still move in");
+    assert_eq!(action["linear"], Value::Null, "{action}");
+    assert!(
+        action.get("linear").is_some(),
+        "says no Linear project: {action}"
+    );
+}
+
+fn requests_of_creates(harness: &Harness<App>) -> Vec<Value> {
+    acts(harness)
+        .into_iter()
+        .filter(|one| one["action"]["_tag"] == "ProjectCreate")
+        .map(|one| one["request"].clone())
+        .collect()
+}
+
+#[test]
+fn new_project_sends_one_request_again_after_a_lost_answer_and_a_new_one_after_a_refusal() {
+    let harness = Harness::new();
+    let mut runtime = runtime_of(&harness, new_project_board(false));
+    press(&mut runtime, "new-project");
+    harness.fake.answer("projectRepositories", Ok(checkouts()));
+    settle(&harness, &mut runtime);
+    type_key(&mut runtime, "new-project-name", "Docs");
+    press(&mut runtime, "create-project");
+    assert!(harness.fake.answer(
+        "act",
+        Err(CallError("the connection to mk-pc dropped".into()))
+    ));
+    settle(&harness, &mut runtime);
+    assert_eq!(
+        named(&runtime, "new-project-refused"),
+        "the connection to mk-pc dropped"
+    );
+    press(&mut runtime, "create-project");
+    let sent = requests_of_creates(&harness);
+    assert_eq!(sent.len(), 2);
+    assert_eq!(
+        sent[0], sent[1],
+        "the host's once makes the retry the same create"
+    );
+    assert!(
+        harness
+            .fake
+            .refuse("act", "A Project is named Docs already.")
+    );
+    settle(&harness, &mut runtime);
+    press(&mut runtime, "create-project");
+    let sent = requests_of_creates(&harness);
+    assert_eq!(sent.len(), 3);
+    assert_ne!(sent[2], sent[1], "a refused create is asked afresh");
+}
+
+#[test]
+fn another_creates_answer_leaves_new_project_open_and_is_told_as_its_own() {
+    let harness = Harness::new();
+    let mut runtime = runtime_of(&harness, new_project_board(true));
+    runtime.state.act(
+        "inst-pc",
+        json!({"_tag": "ProjectCreate", "suggestion": CONTENT}),
+        None,
+    );
+    open_new_project(&harness, &mut runtime);
+    assert!(harness.fake.answer(
+        "act",
+        Ok(json!(
+            "project-c1 \"Content\", naming gitlab.com/spilnu/content, moving 1 Task in"
+        ))
+    ));
+    settle(&harness, &mut runtime);
+    assert!(
+        matches!(runtime.state.board.dialog, Some(Dialog::NewProject { .. })),
+        "the other create's answer is not New Project's"
+    );
+    assert_eq!(runtime.state.nav.scope, None);
+    runtime.state.act(
+        "inst-pc",
+        json!({"_tag": "ProjectCreate", "suggestion": CONTENT}),
+        None,
+    );
+    assert!(harness.fake.refuse("act", "Not suggested now."));
+    settle(&harness, &mut runtime);
+    assert!(node(&runtime, "new-project-refused").is_none());
+}

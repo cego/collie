@@ -4,7 +4,7 @@
 use super::Dialog;
 use super::model;
 use crate::App;
-use crate::calls::CallError;
+use crate::calls::{CallError, Failure};
 use crate::pages::common::{Tone, muted, prefilled_as, toned};
 use collie_desktop_protocol::generated::{
     DescriptionSourceKind, DescriptionSources, ProjectRepositoriesSuccessItem, Suggestion,
@@ -33,6 +33,8 @@ pub struct NewProject {
     reading: u64,
     refused: Option<String>,
     busy: bool,
+    /// Sent again by each Create until the host answers, so its `once` keeps one Project.
+    request: Option<String>,
 }
 
 /// A repository's name as a suggestion names it: its last path segment, first letter upper-cased.
@@ -115,13 +117,12 @@ impl NewProject {
             action["repository"] = json!(repository);
         }
         let linear = self.linear.text.trim();
-        let suggested = self
-            .suggestion
-            .as_ref()
-            .and_then(|s| s.linear.as_ref())
-            .is_some_and(|l| l.url == linear);
-        if !linear.is_empty() && !(suggested && action.get("suggestion").is_some()) {
+        let suggested = self.suggestion.as_ref().and_then(|s| s.linear.as_ref());
+        let keyed = action.get("suggestion").is_some();
+        if !linear.is_empty() && !(keyed && suggested.is_some_and(|l| l.url == linear)) {
             action["linear"] = json!(linear);
+        } else if linear.is_empty() && keyed && suggested.is_some() {
+            action["linear"] = Value::Null;
         }
         if !self.description.text.trim().is_empty() {
             action["description"] = json!(self.description.text);
@@ -258,14 +259,21 @@ impl App {
         }
         new.busy = true;
         new.refused = None;
+        let request = new.request.get_or_insert_with(super::new_request).clone();
         let (installation, action) = (new.installation.clone(), new.action());
-        self.act(&installation, action, None);
+        self.act(&installation, action, Some(request));
     }
 
     /// What came of New Project's create: once made it closes and opens the new Project; a
-    /// refusal stays in the dialog. False when New Project is not open.
-    pub(crate) fn new_project_answered(&mut self, answer: Result<&str, &str>) -> bool {
-        let Some(new) = open(self) else { return false };
+    /// failure stays in the dialog. False when `request` is not New Project's.
+    pub(crate) fn new_project_answered(
+        &mut self,
+        request: &str,
+        answer: Result<&str, &Failure>,
+    ) -> bool {
+        let Some(new) = open(self).filter(|new| new.request.as_deref() == Some(request)) else {
+            return false;
+        };
         match answer {
             Ok(said) => {
                 let installation = new.installation.clone();
@@ -277,9 +285,12 @@ impl App {
                     }));
                 }
             }
-            Err(why) => {
+            Err(failed) => {
                 new.busy = false;
-                new.refused = Some(why.into());
+                new.refused = Some(failed.said.clone());
+                if failed.refused {
+                    new.request = None;
+                }
             }
         }
         true
