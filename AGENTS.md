@@ -290,7 +290,9 @@ These tools inspect the native app without installing it or restarting the human
 4. One host owns a state directory and everything it is running
    ([ADR-0015](docs/adr/0015-one-local-host-owns-a-state-directory.md)). Mutate a Run
    through it, under a request id, and never by writing its files.
-5. Plan artefacts live in the run directory ([ADR-0002](docs/adr/0002-plan-artefacts-live-in-the-run-directory.md)).
+5. Plan artefacts live in the run directory ([ADR-0002](docs/adr/0002-plan-artefacts-live-in-the-run-directory.md)),
+   except a Task spec revision a Run is started from, written out once in the Task's folder
+   ([ADR-draft-a-task-is-planned-in-its-own-chat](docs/adr/draft-a-task-is-planned-in-its-own-chat.md)).
    Glossary and ADR changes belong in the repository. A branch's new ADR is a draft,
    `docs/adr/draft-<slug>.md`, named in text as `ADR-draft-<slug>`, and takes its number
    only when the branch lands ([`docs/internals.md`](docs/internals.md#numbering-a-branchs-adrs)).

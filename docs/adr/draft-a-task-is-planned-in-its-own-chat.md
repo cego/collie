@@ -1,7 +1,8 @@
 # A Task is planned in its own chat and handed to Collie from its spec
 
 **Status: draft.** Decided by the spec step of run-e5ab2d4e, slice 9 of the Collie Desktop
-redesign (inventory draft A11). Amends **Task chat**, **Hand-off** and
+redesign (inventory draft A11). Amends **Task chat**, **Hand-off**,
+[ADR-0002](0002-plan-artefacts-live-in-the-run-directory.md) and
 [ADR-0062](0062-an-agents-question-is-asked-on-its-run.md). Builds on
 [ADR-draft-desktop-holds-several-terminals](draft-desktop-holds-several-terminals.md), which slice 8 adds: the
 Task chat as a Claude Code session in a core terminal on the Task's host, opened by
@@ -71,6 +72,10 @@ by default), its other inputs, and an optional `workspace`.
 - **The plan directory.** The host writes the revision out once as a plan directory in the
   Task's folder: `SPEC.md`, then `issues/NN-<slug>.md` per ticket. Nothing rewrites it. The
   Run's work-source Input is that directory.
+- **Amends ADR-0002.** This plan directory belongs to the Task, not to a Run: it is the one
+  exception to plan artefacts living in the Run directory. A Run started from it reads it in
+  place and never copies or moves it, so a second Run from the same revision reads the same
+  directory.
 - **The start itself** goes through the same start as `start`, with the Task named. So it
   is placed and admitted as any start is, and stays inside the Task.
 - **`workspace`**, when it is not given, is the checkout the planning checkout was cut from,
@@ -124,7 +129,9 @@ and the Project Manager does so in slice 11.
 
 - `TaskView.handOver` is optional, and the board protocol stays at 5.
 - `task_start`, and `task_chat`'s `workspace` and `text`, are new. An older host refuses
-  them, and Desktop then shows today's Task page without Hand to Collie.
+  them. Desktop then opens the new Task's chat with slice 8's `task_chat`, without
+  `workspace`, so the Task still has a Task chat, and shows today's Task page without Hand
+  to Collie.
 
 ## Glossary
 

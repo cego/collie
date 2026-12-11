@@ -209,7 +209,7 @@ _Avoid_: stuck, failed, gave up.
 **Task note** — What a human says about a **Task** while its Run works. It is read by the next agent at its **Hand-over**, never typed into a running agent's pane.
 _Avoid_: steering a pane, injecting a message.
 
-**Task chat** — A conversation about one **Task**: Claude Code's own TUI in a core terminal on the Task's Machine, started by the Task's host when asked and found again while it lives, at most one per Task. It runs in the Task's worktree, or a folder of its own when none is on disk, is seeded from its **Task context**, and keeps each message the human sends as a Task note. It is how a human talks about a Task's work: a Run's own agents are never spoken to, and opening "an agent" from a Task opens a Task chat, never a Run's agent resumed. Against a host that cannot start one, Desktop draws the conversation itself. Opened before any Run, it plans in a planning checkout, or at the Projects root, and writes its plan to the Task spec. Questions from the Task's build are delivered to it while it lives.
+**Task chat** — A conversation about one **Task**: Claude Code's own TUI in a core terminal on the Task's Machine, started by the Task's host when asked and found again while it lives, at most one per Task. Opened with a `workspace` (ADR-draft-a-task-is-planned-in-its-own-chat), it plans before any Run: at the Projects root, or in a planning checkout of the named checkout when the Task has no Run checkout on disk, a worktree detached at its default branch's head in the Task's folder. Opened without one, it runs in the Task's worktree, or a folder of its own when none is on disk. It is seeded from its **Task context**, and keeps each message the human sends as a Task note. It is how a human talks about a Task's work: a Run's own agents are never spoken to, and opening "an agent" from a Task opens a Task chat, never a Run's agent resumed. Against a host that cannot start one, Desktop draws the conversation itself. It writes its plan to the **Task spec**. Questions from the Task's build are delivered to it while it lives.
 _Avoid_: takeover, resuming a Run's agent, loop agent.
 
 **Flock chat** — Desktop's conversation about the **Flock**: one live conversation per scope
@@ -816,8 +816,8 @@ workspace or a choice of terminal backend. Every live Incarnation is core's.
 parent, or the Run whose `runs/<id>/plan` an `implement` builds, however it was started. The only Runs whose agents
 a Run's agents are pointed at.
 
-**Hand-off** — What one Run's agent is told about a live agent of a Run in its **Lineage**:
-the implementer's prompt names its Task's **Task chat** while one is live, then the pane of the
+**Hand-off** — What one Run's agent is told about where to ask: its Task's live **Task chat**,
+which belongs to no Run, or a live agent of a Run in its **Lineage**. The implementer's prompt names its Task's **Task chat** while one is live, then the pane of the
 planner of the plan it was started from, and tells it to ask there rather than stop; with
 neither live, it decides and records the decision under `assumptions` in its Output. The
 Task chat is reached with `task_chat` and a `text`, and answers with `collie_do deliver`
@@ -1111,7 +1111,7 @@ failed attempts that named each, so a test that keeps flaking can be found.
 
 **Chain** — Starting another Workflow from a Run, with `child`: typed input decoded against the child's schema before it is admitted, a stable invocation name, and the child recorded as this Run's. Replaying the parent reuses the child it already has. A child started as work of its own is a Task of its own, and still this Run's. A fan-out chains several at once, one per Change a plan names; see Change run.
 
-**Plan directory** — The `plan/` folder inside a Run: SPEC.md and the ticket files. It is the hand-off from `plan` to `implement` and never lives in the repository. A **Task spec** revision a Run is started from is written out once in the same form, in the Task's own folder. Every ticket names the repository it changes with a `Repo:` line: a path under the Run's root, `.` for the root itself, never absolute and never containing `..`.
+**Plan directory** — SPEC.md and the ticket files: the hand-off to `implement`, never in the repository. It has one of two owners. A Run's is the `plan/` folder inside the Run that planned it. A Task's is a **Task spec** revision a Run was started from, written out once in the Task's own folder and read in place by every Run started from it, never copied into a Run or rewritten (ADR-draft-a-task-is-planned-in-its-own-chat). Every ticket names the repository it changes with a `Repo:` line: a path under the Run's root, `.` for the root itself, never absolute and never containing `..`.
 
 **Projects root** — The one directory every checkout a human works in lives under: the gitte folder by default, else a configured one. A Run started from the Home is rooted there, because the Home has no checkout of its own and the human names none; a plan's `Repo:` lines are then paths under it.
 
