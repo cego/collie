@@ -1146,11 +1146,13 @@ nothing.
 **With `final`:** it opens the shared branch's merge request onto the default branch, or finds
 the one already open and opens no other. The Task then offers **Release**, **Merge** and
 **Stage** on it, as `implement` does, and is not Landed while it is open. `collie project
-shared-branches` names, for each shared branch, the Project's Tasks merging into it with their merge
-requests' states, this Task and its merge request, and whether it is ready: every Task merged
-in and nothing behind the default branch. A Run started with no Task, on a shared branch or
-with `onto` naming one, opens its Task in the Project whose repository it runs in and that
-shares the branch, so the Task is counted there.
+shared-branches` names, for each shared branch, every Task merging into it with its merge
+request's state, this Task and its merge request, and whether it is ready: every Task merged
+in and nothing behind the default branch. A Task merges into it when its `onto` or its merge
+request's target names the branch in the Project's repository, whichever Project the Task is
+in, and a Task from another repository on a branch of that name does not. A Run started with
+no Task, on a shared branch or with `onto` naming one, opens its Task in the Project whose
+repository it runs in and that shares the branch.
 
 ## `architecture`
 

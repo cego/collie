@@ -556,7 +556,7 @@ const filedRun = Effect.fn("test.filedRun")(function* (
   return { task, runId };
 });
 
-test("sharedBranches names only its Project's Tasks merging into a shared branch, the directly started shared branch's own Task and final merge request, and is ready only once every Task is merged and nothing is behind", () =>
+test("sharedBranches names every Task merging into a shared branch, filed in its Project or not, the directly started shared branch's own Task and final merge request, and is ready only once every Task is merged and nothing is behind", () =>
   proves(
     "collie-shared-tasks-",
     (world) =>
@@ -566,17 +566,20 @@ test("sharedBranches names only its Project's Tasks merging into a shared branch
           mrOf("8", SHARED, "merged"),
           mrOf("9", SHARED),
         ]);
-        const other = yield* created(door, "Other");
         const open = yield* filedRun(door, checkout, project, "carry-7", "carries", {
           mr: mrUrl("7"),
         });
         const merged = yield* filedRun(door, checkout, project, "carry-8", "carries", {
           mr: mrUrl("8"),
         });
-        yield* filedRun(door, checkout, other, "carry-9", "carries", {
-          mr: mrUrl("9"),
-          onto: SHARED,
-        });
+        const unfiled = yield* door
+          .start({
+            project: checkout,
+            id: "carries",
+            request: "carry-9",
+            input: { mr: mrUrl("9") },
+          })
+          .pipe(Effect.orDie);
         const final = yield* kept(client, checkout, "keep-final", "true");
         expect((yield* ended(client, final)).status.status).toBe("complete");
         const finalCard = yield* until(
@@ -590,7 +593,11 @@ test("sharedBranches names only its Project's Tasks merging into a shared branch
           );
         });
 
-        const first = yield* until(readOf, (one) => one.tasks.length >= 2);
+        const unfiledCard = yield* until(
+          () => cardOf(door, unfiled.runId),
+          (one) => (one?.id ?? null) !== null,
+        );
+        const first = yield* until(readOf, (one) => one.tasks.length >= 3);
         expect(
           Arr.sort(
             first.tasks,
@@ -601,6 +608,7 @@ test("sharedBranches names only its Project's Tasks merging into a shared branch
             [
               { task: open.task, mr: mrUrl("7"), state: "open" as const },
               { task: merged.task, mr: mrUrl("8"), state: "merged" as const },
+              { task: unfiledCard?.id ?? "", mr: mrUrl("9"), state: "open" as const },
             ],
             Order.mapInput(Order.String, (one: { task: string }) => one.task),
           ),
@@ -619,10 +627,26 @@ test("sharedBranches names only its Project's Tasks merging into a shared branch
         yield* door
           .runDetail({ runId: open.runId, tail: false, pages: 1, refreshMr: true })
           .pipe(Stream.runHead);
+        const unfiledOpen = yield* until(
+          readOf,
+          (one) => Arr.filter(one.tasks, (task) => task.state === "open").length === 1,
+        );
+        expect(unfiledOpen.ready).toBe(false);
+
+        const nine = yield* forge.model().pipe(Effect.orDie);
+        yield* forge
+          .set({
+            ...nine,
+            mrs: Arr.map(nine.mrs, (one) => (one.iid === "9" ? { ...one, state: "merged" } : one)),
+          })
+          .pipe(Effect.orDie);
+        yield* door
+          .runDetail({ runId: unfiled.runId, tail: false, pages: 1, refreshMr: true })
+          .pipe(Stream.runHead);
         const merged7 = yield* until(readOf, (one) =>
           Arr.every(one.tasks, (task) => task.state === "merged"),
         );
-        expect(merged7.tasks).toHaveLength(2);
+        expect(merged7.tasks).toHaveLength(3);
         expect(merged7.behind?.count).toBe(0);
         expect(merged7.ready).toBe(true);
 

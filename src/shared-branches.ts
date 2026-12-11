@@ -1,7 +1,7 @@
 import * as Arr from "effect/Array";
 import * as Str from "effect/String";
 import { Effect, Option } from "effect";
-import { LANDED_STATES } from "./board-model";
+import { LANDED_STATES, readMrRef } from "./board-model";
 import type { TaskView } from "./board-model";
 import type { PluginEnv } from "./env";
 import { defaultBase } from "./inputs";
@@ -163,15 +163,33 @@ const mergeTrial = Effect.fn("SharedBranches.mergeTrial")(function* (
   return failed;
 });
 
+type Repository = { readonly id: string; readonly repository?: string | undefined };
+
 export const progressOf = (
   views: ReadonlyArray<TaskView>,
-  project: string,
+  projects: ReadonlyArray<Repository>,
+  project: Repository,
   branch: string,
   behind: SharedBranchRead["behind"],
 ) => {
-  const members = Arr.filter(views, (view) => view.projectId?.id === project);
+  const repository = Str.toLowerCase(project.repository ?? "");
+  const repositoryOf = (view: TaskView) =>
+    Str.toLowerCase(
+      (view.mr === null ? null : readMrRef(view.mr)?.project) ??
+        Arr.findFirst(projects, (one) => one.id === view.projectId?.id).pipe(
+          Option.flatMapNullishOr((one) => one.repository),
+          Option.getOrElse(() => ""),
+        ),
+    );
   const tasks = Arr.map(
-    Arr.filter(members, (view) => view.target?.branch === branch),
+    Arr.filter(
+      views,
+      (view) =>
+        view.target?.shared !== undefined &&
+        view.target.branch === branch &&
+        repository !== "" &&
+        repositoryOf(view) === repository,
+    ),
     (view) => ({
       task: view.id,
       mr: view.mr,
@@ -183,7 +201,10 @@ export const progressOf = (
             : ("open" as const),
     }),
   );
-  const own = Arr.findFirst(members, (view) => view.branch === branch).pipe(Option.getOrNull);
+  const own = Arr.findFirst(
+    views,
+    (view) => view.projectId?.id === project.id && view.branch === branch,
+  ).pipe(Option.getOrNull);
   const returned: Pick<SharedBranchRead, "tasks" | "final" | "ready"> = {
     tasks,
     final: own === null ? null : { task: own.id, mr: own.mr },
@@ -194,7 +215,8 @@ export const progressOf = (
 
 const readOne = Effect.fn("SharedBranches.readOne")(function* (
   path: string,
-  project: string,
+  projects: ReadonlyArray<ProjectRecord>,
+  project: ProjectRecord,
   target: string,
   base: { readonly ref: string } | { readonly why: string },
   one: SharedBranch,
@@ -204,7 +226,7 @@ const readOne = Effect.fn("SharedBranches.readOne")(function* (
   if ("why" in base || "why" in head) {
     const returned: SharedBranchRead = {
       ...one,
-      ...progressOf(views, project, one.branch, null),
+      ...progressOf(views, projects, project, one.branch, null),
       target,
       behind: null,
       trial: {
@@ -229,7 +251,7 @@ const readOne = Effect.fn("SharedBranches.readOne")(function* (
   });
   const returned: SharedBranchRead = {
     ...one,
-    ...progressOf(views, project, one.branch, { count, commits }),
+    ...progressOf(views, projects, project, one.branch, { count, commits }),
     target,
     behind: { count, commits },
     trial: yield* mergeTrial(path, head.ref, base.ref),
@@ -250,7 +272,8 @@ export const readSharedBranches = Effect.fn("SharedBranches.read")(function* (
   }
   const { path, target } = yield* checkoutOf(env, project);
   const base = yield* fetched(path, target);
+  const projects = yield* listProjects;
   return yield* Effect.forEach(shared, (one) =>
-    readOne(path, project.id, target, base, one, views),
+    readOne(path, projects, project, target, base, one, views),
   );
 });
