@@ -23,7 +23,12 @@ fn artefacts_are_a_native_record_tab_with_a_named_refresh_control() {
     let harness = Harness::<App>::new();
     let mut runtime = opened(&harness);
     runtime.update(|app, _| app.open_card("inst-build:b2"));
-    harness.fake.push("runDetail", Ok(detail(json!({}))));
+    harness.fake.push(
+        "runDetail",
+        Ok(detail(
+            json!({"tail": {"_tag": "Text", "text": "built\n", "truncated": false}}),
+        )),
+    );
     settle(&mut runtime, &harness, 100.0);
     assert!(keys(&runtime).contains(&"tab-evidence".to_string()));
     runtime.update(|app, _| app.show_tab("artefacts"));
@@ -492,7 +497,12 @@ fn an_older_host_keeps_legacy_record_tabs_and_explains_the_catalogue_upgrade() {
             Some("artefacts"),
         )
     });
-    harness.fake.push("runDetail", Ok(detail(json!({}))));
+    harness.fake.push(
+        "runDetail",
+        Ok(detail(
+            json!({"tail": {"_tag": "Text", "text": "built\n", "truncated": false}}),
+        )),
+    );
     settle(&mut runtime, &harness, 100.0);
     harness.fake.answer(
         "artefacts",
@@ -1006,13 +1016,8 @@ fn a_card_opens_its_tasks_overview_first_never_its_terminal_streaming_until_back
         .collect();
     assert_eq!(
         tabs,
-        [
-            "tab-overview",
-            "tab-plan",
-            "tab-review",
-            "tab-evidence",
-            "tab-agents"
-        ]
+        ["tab-overview", "tab-plan", "tab-review", "tab-agents"],
+        "a Run with no checks, files, artefacts or log has no Evidence"
     );
     let states = named(&runtime, "tab-overview")["states"].clone();
     assert!(

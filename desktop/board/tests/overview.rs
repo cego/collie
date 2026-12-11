@@ -2434,12 +2434,16 @@ fn a_planning_task_opens_on_plan_and_chat_with_its_overview_beside_it() {
     let flows: Value = serde_json::from_str(include_str!("../../fixtures/flows.json")).unwrap();
     harness.fake.push(
         "runDetail",
-        Ok(settled("r-t-plan", json!({"flow": flows["before"]}))),
+        Ok(settled(
+            "r-t-plan",
+            json!({"flow": flows["before"], "evidence": [], "tail": null}),
+        )),
     );
     settle(&harness, &mut runtime);
     assert_eq!(
         tab_keys(&runtime),
-        ["tab-plan", "tab-overview", "tab-flow", "tab-evidence"]
+        ["tab-plan", "tab-overview", "tab-flow"],
+        "a Run with no checks, files, artefacts or log has no Evidence"
     );
     assert_eq!(runtime.state.record_tab(), "plan");
     press(&mut runtime, "record-runs");

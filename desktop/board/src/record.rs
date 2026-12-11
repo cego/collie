@@ -417,6 +417,11 @@ fn planning(task: &Task) -> bool {
     crate::board::model::column_of(task) == crate::board::model::Column::Planning
 }
 
+/// The Task's evidence read from `taskRuns` lists an item of this Run.
+fn task_evidence(record: &Record) -> bool {
+    matches!(&record.runs, Some(Ok(Some(read))) if read.runs.iter().any(|one| one.run == record.run && !one.evidence.is_empty()))
+}
+
 fn facts_of(record: &Record, live: bool, flow: bool, task: Option<&Task>) -> TabFacts {
     let chosen = record.chosen.as_deref();
     let working = task.is_none_or(|task| {
@@ -442,6 +447,22 @@ fn facts_of(record: &Record, live: bool, flow: bool, task: Option<&Task>) -> Tab
         findings: !detail.findings.is_empty(),
         target: matches!(&record.source, Some(Landing::Source { tab: "review", .. })),
         diff: detail.diff.as_ref().is_some_and(|d| !d.files.is_empty()),
+        evidence: chosen == Some("evidence")
+            || !detail.verifications.is_empty()
+            || !detail.evidence.is_empty()
+            || detail
+                .handoff_files
+                .clone()
+                .flatten()
+                .is_some_and(|f| !f.is_empty())
+            || detail.tail.is_some()
+            || record.artefacts.selected.is_some()
+            || record
+                .artefacts
+                .items
+                .as_ref()
+                .is_some_and(|i| !i.is_empty())
+            || task_evidence(record),
         terminal,
         pending: detail.pending.clone().unwrap_or_default(),
     }

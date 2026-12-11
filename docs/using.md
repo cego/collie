@@ -2446,7 +2446,8 @@ supplies one. The page has six tabs, in order: **Overview**; **Plan & chat**, th
 button that opens the Task's chat; **Flow**; **Review & test**, the review and the diff, with a
 switch between them where the Run has both; **Evidence**, with **Artefacts** and **Log** folded
 under it; and **Agents**, the live pane. A tab with nothing to show is left out: a queued Task
-has only Overview and Plan & chat, and an ended Task with no live agent has no Agents. A tab
+has only Overview and Plan & chat, an ended Task with no live agent has no Agents, and a Run with no checks, files, artefacts
+or log has no Evidence. A tab
 asked for by an older name opens where it went: Summary and a merge request's tab on Overview
 with that fold open, Diff on Review & test, Artefacts and Log on Evidence with that fold open,
 Terminal on Agents, and Facts on Overview with **Details** open. Every fold opens in place and

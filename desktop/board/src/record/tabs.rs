@@ -39,6 +39,8 @@ pub struct TabFacts {
     /// A followed location, which Review shows read-only where there is no diff.
     pub target: bool,
     pub diff: bool,
+    /// Checks, files, artefacts or a log for Evidence to show.
+    pub evidence: bool,
     /// A live agent or a pane to show: Agents is offered.
     pub terminal: bool,
     /// The parts the host is still sending: each one's tab is shown loading until it comes.
@@ -62,7 +64,11 @@ pub fn record_tabs(facts: &TabFacts) -> Vec<Tab> {
             Tab::new("Review & test", "review"),
             &[PendingItem::Texts, PendingItem::Diff],
         ),
-        (true, Tab::new("Evidence", "evidence"), &[]),
+        (
+            !loaded || facts.evidence,
+            Tab::new("Evidence", "evidence"),
+            &[],
+        ),
         (facts.terminal, Tab::new("Agents", "agents"), &[]),
     ];
     let mut tabs: Vec<Tab> = present

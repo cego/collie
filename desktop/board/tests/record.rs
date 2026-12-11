@@ -37,6 +37,7 @@ fn everything() -> TabFacts {
         findings: true,
         target: false,
         diff: true,
+        evidence: true,
         terminal: true,
         pending: Vec::new(),
     }
