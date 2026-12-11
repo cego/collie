@@ -1,10 +1,28 @@
-import { Clock, Context, Effect, Layer, Queue } from "effect";
+import { Clock, Context, Effect, Layer, Option, Queue } from "effect";
 import * as Arr from "effect/Array";
-import type * as SqlClient from "effect/sql/SqlClient";
+import * as SqlClient from "effect/sql/SqlClient";
+
+export type RecordTopic =
+  | "all"
+  | "row"
+  | "activity"
+  | "facts"
+  | "controls"
+  | "artefacts"
+  | "narratives"
+  | "launches"
+  | "decisions"
+  | "agents"
+  | `journal:${string}`;
+
+export const journalTopic = (journal: string) => {
+  const topic: RecordTopic = `journal:${journal}`;
+  return topic;
+};
 
 export class StoreWrites extends Context.Service<
   StoreWrites,
-  (runs: ReadonlyArray<string>) => void
+  (runs: ReadonlyArray<string>, topic?: RecordTopic) => void
 >()("collie/StoreWrites") {}
 
 export class TaskWrites extends Context.Service<
@@ -17,13 +35,35 @@ export class FactWrites extends Context.Service<
   (names: ReadonlyArray<string>) => void
 >()("collie/FactWrites") {}
 
+export interface KeptLookup<A> {
+  (run: string, key: string, read: Effect.Effect<A>): Effect.Effect<A>;
+  readonly peek?: (run: string, key: string) => Effect.Effect<Option.Option<A>>;
+  readonly extend?: (
+    run: string,
+    key: string,
+    read: (previous: Option.Option<A>) => Effect.Effect<A>,
+  ) => Effect.Effect<A>;
+  // WARNING: read must answer every Run; a Run's answer is kept only if its records did not move since the read began.
+  readonly readMany?: (
+    runs: ReadonlyArray<string>,
+    key: string,
+    read: Effect.Effect<ReadonlyMap<string, A>>,
+  ) => Effect.Effect<ReadonlyMap<string, A>>;
+}
+
 // WARNING: a kept answer is current only while its Run's facts revision and its connection's data_version have not moved since its read began.
 export interface HeldRecordsApi {
   readonly keeps: (run: string) => boolean;
   readonly kept: <A>(
     sql?: SqlClient.SqlClient,
-  ) => (run: string, key: string, read: Effect.Effect<A>) => Effect.Effect<A>;
+    topic?: RecordTopic | ((key: string) => RecordTopic),
+  ) => KeptLookup<A>;
   readonly published: (version: number) => void;
+  readonly versionOf?: (sql: SqlClient.SqlClient) => Effect.Effect<number>;
+  readonly batch?: <A, E, R>(
+    sql: SqlClient.SqlClient,
+    effect: Effect.Effect<A, E, R>,
+  ) => Effect.Effect<A, E, R>;
 }
 
 export const dataVersion = (sql: SqlClient.SqlClient, publish?: (version: number) => void) =>
@@ -35,6 +75,17 @@ export const dataVersion = (sql: SqlClient.SqlClient, publish?: (version: number
 export class HeldRecords extends Context.Service<HeldRecords, HeldRecordsApi>()(
   "collie/HeldRecords",
 ) {}
+
+// WARNING: probes PRAGMA data_version once for the duration of a read batch (e.g. Board.draw, Engine.keptViews) so thousands of kept() lookups inside the batch share one snapshot instead of issuing thousands of probes.
+export const withHeldBatch = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+  Effect.gen(function* () {
+    const held = Option.getOrUndefined(yield* Effect.serviceOption(HeldRecords));
+    const sql = Option.getOrUndefined(yield* Effect.serviceOption(SqlClient.SqlClient));
+    if (held?.batch === undefined || sql === undefined) {
+      return yield* effect;
+    }
+    return yield* held.batch(sql, effect);
+  });
 
 export const named = {
   run: (id: string) => `run:${id}`,

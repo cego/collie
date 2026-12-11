@@ -2,7 +2,7 @@ import * as Arr from "effect/Array";
 import * as Str from "effect/String";
 import { pipe } from "effect/Function";
 import { Cron, DateTime, Result, Schema } from "effect";
-import { VerifySpecSchema } from "./verify-spec";
+import { VerifySpecSchema } from "./verify-model";
 
 export const SCHEDULE_NAME = /^[a-z0-9-]{1,40}$/;
 

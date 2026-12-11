@@ -5,6 +5,7 @@ import * as Rec from "effect/Record";
 import * as Option from "effect/Option";
 import type { ChildProcessSpawner } from "effect/process";
 import { afterEach, beforeEach, expect, test } from "bun:test";
+import { Database } from "bun:sqlite";
 import type { Path } from "effect";
 import { Clock, Effect, FileSystem, Layer, Schema } from "effect";
 import { TestClock } from "effect/testing";
@@ -48,11 +49,13 @@ import { herdOf } from "../src/steering";
 import { Herdr } from "../src/herdr";
 import { readVerifications } from "../src/verify";
 import { updateApproved } from "../src/verify-spec";
-import { amend, readIntent, seedIntent, writeIntent } from "../src/intent";
+import { amend, readIntent, seedIntent, updateIntent, writeIntent } from "../src/intent";
 import type { Authority, Constraint } from "../src/intent";
 import { Store } from "../src/store";
 import { RunRecords } from "../src/run-records";
 import { recordReply } from "../src/replies";
+import { recordPush } from "../src/pushes";
+import { mrId } from "../src/board-model";
 import { fixtures } from "./support/host";
 import { loggedGit } from "./support/bin";
 
@@ -719,9 +722,10 @@ const watchedAt: (runId: string, held?: boolean, worktree?: string | null) => Wa
   asking: false,
   held,
   herd: null,
-  family: [runId],
+  family: Effect.succeed([runId]),
   dirOf: (id) => runDir(dir, id),
   cwdOf: () => Effect.succeed(dir),
+  targetOf: () => Effect.succeed(null),
 });
 
 const recipient: (sent: Array<string>) => Correcting = (sent) => ({
@@ -962,7 +966,7 @@ test("a Run with relatives stands for the cross-run check, and one leaving unans
             ),
           ),
         );
-      const parent = { ...watchedAt("r1"), herd: key, family: ["r1", "r2"] };
+      const parent = { ...watchedAt("r1"), herd: key, family: Effect.succeed(["r1", "r2"]) };
       const fs = yield* FileSystem.FileSystem;
       yield* fs.makeDirectory(`${dir}/agents/r2`, { recursive: true });
       yield* fs.writeFileString(`${dir}/agents/r2/build.json`, '{"verdict":"clean"}');
@@ -973,13 +977,13 @@ test("a Run with relatives stands for the cross-run check, and one leaving unans
       yield* standForElection(parent, "finish", true, null);
       expect(yield* said()).toEqual(["candidate:r1", "candidate:r1", "pending:r1,r2"]);
 
-      const stranger = { ...watchedAt("r3"), herd: key, family: ["r3"] };
+      const stranger = { ...watchedAt("r3"), herd: key, family: Effect.succeed(["r3"]) };
       yield* standForElection(stranger, "boundary before build", false, null);
       yield* standForElection(stranger, "boundary before test", false, null);
       expect((yield* said()).slice(3)).toEqual(["candidate:r3"]);
 
       const card = yield* writeCard(
-        { ...watchedAt("r2"), herd: key, family: ["r1", "r2"] },
+        { ...watchedAt("r2"), herd: key, family: Effect.succeed(["r1", "r2"]) },
         { kind: "final", step: "finish", claims: [] },
       );
       expect(card.cross_run).toBe("pending");
@@ -1151,7 +1155,7 @@ const judgedAcross = (
       {
         ...watchedAt("r1"),
         herd: key,
-        family,
+        family: Effect.succeed(family),
         cwdOf: (id) => Effect.succeed(checkouts[id] ?? dir),
       },
       "boundary",
@@ -1314,7 +1318,7 @@ test("when no related Run's work can be shown, the judge is not asked and nothin
         const deps = yield* crossRunJudge([]);
         const key = yield* herdOf(`${rig.root}/herd.sock`);
         yield* standForElection(
-          { ...watchedAt("r1"), herd: key, family: ["r1", "r2"] },
+          { ...watchedAt("r1"), herd: key, family: Effect.succeed(["r1", "r2"]) },
           "finish",
           true,
           deps,
@@ -1468,6 +1472,42 @@ test("a Run about another merge request, or about none, is not judged with them"
     }),
   ));
 
+test("a Run that only pushed to a merge request joins no Run's family on it, and no Run is found on it by that push", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const mr = mrId(MR_223)!;
+      const read = yield* session(
+        Effect.gen(function* () {
+          yield* admitted("r1", null, MR_223);
+          yield* admitted("r2", null, null);
+          yield* admitted("r3", `Fix ${MR_223}`, null);
+          yield* recordPush(runDir(dir, "r2"), {
+            at: "2026-12-09T10:00:00Z",
+            branch: "fix/cache",
+            head: Str.repeat(40)("a"),
+            mr,
+            url: MR_223,
+            opened: false,
+          });
+          return {
+            families: yield* familiesOf(["r1", "r2", "r3"]),
+            on: Arr.map(yield* (yield* Store).onMergeRequest(mr), (row) => row.run),
+          };
+        }),
+      );
+      using db = new Database(`${dir}/host.db`, { readonly: true });
+      expect(
+        db.query("SELECT run, source FROM collie_run_mrs WHERE mr = ? ORDER BY run").all(mr),
+      ).toEqual([
+        { run: "r1", source: "fact" },
+        { run: "r2", source: "push" },
+        { run: "r3", source: "goal" },
+      ]);
+      expect(read.families).toEqual({ r1: ["r1", "r3"], r2: ["r2"], r3: ["r1", "r3"] });
+      expect(read.on).toEqual(["r1"]);
+    }),
+  ));
+
 test("a Run's family costs as many statements among many Runs as among few", () =>
   runEffect(
     Effect.gen(function* () {
@@ -1491,6 +1531,57 @@ test("a Run's family costs as many statements among many Runs as among few", () 
         }),
       );
       expect(many).toBe(few);
+    }),
+  ));
+
+test("a Run without a merge request or named link skips reading other Runs' facts in familyOf", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const counts = yield* session(
+        Effect.gen(function* () {
+          yield* admitted("r1", "Move the backoffice work into core", null);
+          yield* admitted("r2", `Fix ${MR_223}`, MR_223);
+          const rows = yield* (yield* Store).runs;
+          const plain = Option.getOrThrow(Arr.findFirst(rows, (one) => one.run === "r1"));
+          const linked = Option.getOrThrow(Arr.findFirst(rows, (one) => one.run === "r2"));
+          const plainRead = yield* issued(familyOf(rows, plain));
+          const linkedRead = yield* issued(familyOf(rows, linked));
+          expect(plainRead.value).toEqual(["r1"]);
+          expect(linkedRead.value).toEqual(["r2"]);
+          return { plain: plainRead.statements, linked: linkedRead.statements };
+        }),
+      );
+      expect(counts.plain).toBeLessThan(counts.linked);
+    }),
+  ));
+
+test("amending a Run's goal updates collie_run_mrs and drops stale MR family links", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const MR_224 = pipe_(MR_223, Str.replace("/223", "/224"));
+      const beforeAfter = yield* session(
+        Effect.gen(function* () {
+          yield* admitted("r1", null, MR_223);
+          yield* admitted("r2", `Fix ${MR_223}`, null);
+          yield* admitted("r3", null, MR_224);
+          const before = yield* familiesOf(["r1", "r2", "r3"]);
+          yield* updateIntent(runDir(dir, "r2"), (intent) =>
+            Effect.succeed(intent === null ? null : { ...intent, goal: `Now fix ${MR_224}` }),
+          );
+          const after = yield* familiesOf(["r1", "r2", "r3"]);
+          return { before, after };
+        }),
+      );
+      expect(beforeAfter.before).toEqual({
+        r1: ["r1", "r2"],
+        r2: ["r1", "r2"],
+        r3: ["r3"],
+      });
+      expect(beforeAfter.after).toEqual({
+        r1: ["r1"],
+        r2: ["r2", "r3"],
+        r3: ["r2", "r3"],
+      });
     }),
   ));
 

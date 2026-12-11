@@ -5,7 +5,9 @@
 use crate::App;
 use crate::board::questionnaire::Event;
 use collie_desktop_protocol::generated::Question;
-use collie_desktop_protocol::generated::{ActPayload, ActPayloadAction};
+use collie_desktop_protocol::generated::{
+    ActPayload, ActPayloadAction, Dispose, DisposeTag, Settled,
+};
 use std::collections::hash_map::RandomState;
 use std::hash::{BuildHasher, Hasher};
 
@@ -40,6 +42,29 @@ pub enum After {
     Then(Box<(ActPayloadAction, After)>),
     /// The Task post composer empties, unless its words changed since.
     Posted(String),
+    /// A Run was marked superseded: the Task's Runs are read again. `took` names the Run a
+    /// take-over started and the number of the Run it took over, for a failure to say so.
+    Superseded { took: Option<(String, usize)> },
+    /// A take-over's offer started: Run `n`, `run`, is marked superseded by the Run it started.
+    TookOver { run: String, n: usize },
+}
+
+/// `run` marked superseded by `by`.
+pub fn superseded(run: &str, by: &str) -> ActPayloadAction {
+    ActPayloadAction::Dispose(Dispose {
+        tag: DisposeTag::Dispose,
+        run_id: run.into(),
+        kind: Settled::Superseded,
+        r#ref: by.into(),
+    })
+}
+
+/// The Run an offer's start answered with, as Desktop's core says it: `Started <run>`, then
+/// any notice after `. `.
+fn started_run(said: &str) -> Option<String> {
+    let rest = said.strip_prefix("Started ")?;
+    let run = rest.split(". ").next()?.split_whitespace().next()?;
+    Some(run.to_string())
 }
 
 /// A request id the host takes once, the same on every try of one gesture.
@@ -104,15 +129,23 @@ impl App {
                 match answer {
                     Ok(said) => {
                         app.record.notice = Some(Notice {
-                            said,
+                            said: said.clone(),
                             failed: false,
                             again: None,
                         });
-                        app.after(sent.installation, sent.after);
+                        app.after(sent.installation, sent.after, &said);
                     }
                     Err(why) => {
+                        let said = match &sent.after {
+                            After::Superseded {
+                                took: Some((started, n)),
+                            } => format!(
+                                "{started} started, but Run {n} was not marked superseded: {why}"
+                            ),
+                            _ => why.to_string(),
+                        };
                         app.record.notice = Some(Notice {
-                            said: why.to_string(),
+                            said,
                             failed: true,
                             again: Some(sent),
                         })
@@ -122,8 +155,28 @@ impl App {
         );
     }
 
-    fn after(&mut self, installation: String, after: After) {
+    fn after(&mut self, installation: String, after: After, said: &str) {
         match after {
+            After::Superseded { .. } => self.retry_task_runs(),
+            After::TookOver { run, n } => {
+                self.retry_task_runs();
+                let Some(started) = started_run(said) else {
+                    self.record.notice = Some(Notice {
+                        said: format!(
+                            "{said}, but Run {n} was not marked superseded: the new Run was not named"
+                        ),
+                        failed: true,
+                        again: None,
+                    });
+                    return;
+                };
+                let took = Some((started.clone(), n));
+                self.act_in_record(
+                    installation,
+                    superseded(&run, &started),
+                    After::Superseded { took },
+                );
+            }
             After::Nothing => {}
             After::ClearDrafts { sent } => {
                 // The Task's other Runs keep some of what was sent.
@@ -472,7 +525,7 @@ impl App {
         let Some((installation, machine, question)) = self.board_question(at) else {
             return;
         };
-        self.step_question(&installation, &machine, &question, event);
+        self.step_question(&installation, &machine, &question, event, false);
     }
 
     /// Picks a row of the question shown, Hold the Run among them.
@@ -562,6 +615,54 @@ impl App {
             note,
         });
         self.act_in_record(installation, action, After::Nothing);
+    }
+
+    /// Opens "Mark superseded by…" for `run`, picking the Task's newest Run; nothing where no
+    /// later Run is listed.
+    pub fn mark_superseded(&mut self, run: String) {
+        let Some(record) = &mut self.record.open else {
+            return;
+        };
+        let Some(Ok(Some(read))) = &record.runs else {
+            return;
+        };
+        let later = super::runs::later_runs(read, &run);
+        let Some((n, state)) = super::runs::numbered(read, &run).filter(|_| !later.is_empty())
+        else {
+            return;
+        };
+        record.form = Some(Form::Supersede {
+            installation: record.installation.clone(),
+            run,
+            n,
+            state,
+            later,
+            picked: 0,
+        });
+    }
+
+    /// Opens "Take over in a new Run…" for `run`, the Task's latest Run, with its card's offer.
+    pub fn take_over_run(&mut self, run: String) {
+        let card = self.task_of_record().cloned();
+        let Some(record) = &mut self.record.open else {
+            return;
+        };
+        let Some(Ok(Some(read))) = &record.runs else {
+            return;
+        };
+        let (Some(offer), Some((n, state))) = (
+            super::runs::take_over(read, &run, card.as_ref()),
+            super::runs::numbered(read, &run),
+        ) else {
+            return;
+        };
+        record.form = Some(Form::TakeOver {
+            installation: record.installation.clone(),
+            run,
+            n,
+            state,
+            offer,
+        });
     }
 
     /// Sends the open form; `retry` sends the note and then resumes the Run.
@@ -658,6 +759,34 @@ impl App {
             form @ Form::Offer { .. } => {
                 record.form = Some(form);
                 self.make_offer_in_record();
+            }
+            Form::Supersede {
+                installation,
+                run,
+                later,
+                picked,
+                ..
+            } => {
+                if let Some(by) = later.get(picked) {
+                    let action = superseded(&run, &by.run);
+                    self.act_in_record(installation, action, After::Superseded { took: None });
+                }
+            }
+            Form::TakeOver {
+                installation,
+                run,
+                n,
+                offer,
+                ..
+            } => {
+                let action = ActPayloadAction::Invoke(Invoke {
+                    tag: InvokeTag::Invoke,
+                    run_id: offer.run.clone().unwrap_or_else(|| run.clone()),
+                    offer: offer.id,
+                    input: InvokeInput {},
+                    head: None,
+                });
+                self.act_in_record(installation, action, After::TookOver { run, n });
             }
             Form::Proposal {
                 installation,

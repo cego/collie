@@ -66,6 +66,11 @@ pub struct App {
     pub updates: updates::Updates,
 }
 
+/// Rune's per-frame poll, on the window's clock in seconds.
+pub fn poll(app: &mut App, clock: f64, tx: &mut rune::Tx) -> bool {
+    app.send_held(clock, tx)
+}
+
 impl App {
     /// Hands the app its core and follows what it listens to for as long as it runs.
     pub fn start(&mut self, core: calls::Core<App>) {

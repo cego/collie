@@ -14,13 +14,20 @@ import {
   Effect,
   Exit,
   FileSystem,
+  Layer,
   Option,
   Scope,
   Stream,
 } from "effect";
+import * as Statement from "effect/sql/Statement";
+import * as Reactivity from "effect/reactivity/Reactivity";
+import * as SqliteClient from "@effect/sql-sqlite-bun/SqliteClient";
+import { recordsLayer } from "../src/records";
+import { storeLayer } from "../src/store";
 import { TestClock } from "effect/testing";
 import { Artefacts, ProviderReaders, WatchesCollections } from "../src/artefacts";
-import { refusingWatch } from "../src/host";
+import { ownerOf } from "../src/artefact-model";
+import { frontDoor, refusingWatch, socketOf } from "../src/host";
 import { CardRows } from "../src/card-rows";
 import { evidenceDir, Registry } from "../src/engine";
 import { factsOfView } from "../src/runs";
@@ -28,11 +35,16 @@ import type { ProviderReader } from "../src/artefacts";
 import { stringifyJson } from "../src/json";
 import { Store } from "../src/store";
 import { newTask, writeTask } from "../src/task";
+import { readTaskRuns } from "../src/task-record";
+import { recordDisposition } from "../src/disposition";
+import { RunRecords } from "../src/run-records";
 import type { TaskRunEvidence } from "../src/task-context-model";
 import { runEffect } from "./support/effect";
+import { madeRun, wholeReadsOf } from "./support/records";
 import { until } from "./support/host";
 import { Rig } from "./support/recorder";
 import { watching } from "./support/watching";
+import { collie, proves } from "./support/world";
 
 let held: Scope.Closeable;
 let rig: Rig;
@@ -257,7 +269,7 @@ test("one read of an archived Task discovers evidence across Run batches and fil
         ]);
         expect(refsByRun(updated.at(-1) ?? [])).toEqual(expected);
         const recorded = yield* door.artefactSearch({});
-        expect([...new Set(Arr.map(recorded.items, ({ run }) => run))].sort()).toEqual([
+        expect(Arr.sort(Arr.dedupe(Arr.map(recorded.items, ownerOf)), Str.Order)).toEqual([
           "run-archived",
           ...rest,
         ]);
@@ -974,4 +986,332 @@ test("a host under COLLIE_HOST_REFUSES holds only the archived collections' watc
         ConfigProvider.layer(ConfigProvider.fromUnknown({ COLLIE_HOST_REFUSES: "true" })),
       ),
     ),
+  ));
+
+test("a superseded Run names its successor and the successor names it back, whichever page each is on, until a later line replaces it", () =>
+  proves(
+    "collie-task-runs-superseded-",
+    (world) =>
+      Effect.gen(function* () {
+        yield* collie(world, ["board"]);
+        const door = yield* frontDoor(socketOf(world.state)).pipe(Effect.orDie);
+        const [made] = yield* door.act({
+          actions: [{ kind: "create_task" as const, instruction: "Retry the refund import" }],
+          request: "create-1",
+        });
+        const task = made?.task ?? "";
+        const start = (request: string) =>
+          door.start({
+            project: world.project,
+            id: "plain",
+            request,
+            input: { note: request },
+            task,
+          });
+        const earlier = yield* start("start-earlier");
+        const later = yield* start("start-later");
+        const pages = Effect.all([
+          door.taskRuns({ task, limit: 1 }),
+          door.taskRuns({ task, limit: 1, before: later.runId }),
+        ]);
+
+        const superseded = yield* door.dispose({
+          runId: earlier.runId,
+          kind: "superseded",
+          ref: later.runId,
+          note: "restarted clean",
+          request: "dispose-1",
+        });
+        const [newest, older] = yield* pages;
+        expect(
+          Arr.map(newest?.runs ?? [], (one) => [one.run, one.takesOverFrom, one.disposition]),
+        ).toEqual([[later.runId, [earlier.runId], undefined]]);
+        expect(
+          Arr.map(older?.runs ?? [], (one) => [one.run, one.takesOverFrom, one.disposition]),
+        ).toEqual([
+          [
+            earlier.runId,
+            undefined,
+            {
+              kind: "superseded",
+              ref: later.runId,
+              at: superseded.at,
+              by: superseded.by,
+              note: "restarted clean",
+              successor: { run: later.runId },
+            },
+          ],
+        ]);
+
+        yield* door.dispose({
+          runId: earlier.runId,
+          kind: "merged",
+          ref: "cego/collie!43",
+          note: null,
+          request: "dispose-2",
+        });
+        const [after, merged] = yield* pages;
+        expect(after?.runs[0]?.takesOverFrom).toBeUndefined();
+        expect(merged?.runs[0]?.disposition).toMatchObject({
+          kind: "merged",
+          ref: "cego/collie!43",
+        });
+        expect(merged?.runs[0]?.disposition?.successor).toBeUndefined();
+      }),
+    ["plain.workflow.ts"],
+  ));
+
+test("a superseded line names as successor only a Run this host has, whatever Run-like words come before it", () =>
+  proves(
+    "collie-task-runs-phantom-",
+    (world) =>
+      Effect.gen(function* () {
+        yield* collie(world, ["board"]);
+        const door = yield* frontDoor(socketOf(world.state)).pipe(Effect.orDie);
+        const [made] = yield* door.act({
+          actions: [{ kind: "create_task" as const, instruction: "Retry the refund import" }],
+          request: "create-1",
+        });
+        const task = made?.task ?? "";
+        const start = (request: string) =>
+          door.start({
+            project: world.project,
+            id: "plain",
+            request,
+            input: { note: request },
+            task,
+          });
+        const earlier = yield* start("start-earlier");
+        const stray = yield* start("start-stray");
+        const later = yield* start("start-later");
+        yield* door.dispose({
+          runId: earlier.runId,
+          kind: "superseded",
+          ref: `run-gone handed it to ${later.runId}`,
+          note: null,
+          request: "dispose-1",
+        });
+        yield* door.dispose({
+          runId: stray.runId,
+          kind: "superseded",
+          ref: "run-book updated",
+          note: null,
+          request: "dispose-2",
+        });
+        const read = yield* door.taskRuns({ task });
+        expect(
+          Arr.map(read?.runs ?? [], (one) => [
+            one.run,
+            one.disposition?.successor,
+            one.takesOverFrom,
+          ]),
+        ).toEqual([
+          [later.runId, undefined, [earlier.runId]],
+          [stray.runId, undefined, undefined],
+          [earlier.runId, { run: later.runId }, undefined],
+        ]);
+      }),
+    ["plain.workflow.ts"],
+  ));
+
+test("a successor outside the Task is still named however many other words the Task's lines hold", () =>
+  proves(
+    "collie-task-runs-many-words-",
+    (world) =>
+      Effect.gen(function* () {
+        yield* collie(world, ["board"]);
+        const door = yield* frontDoor(socketOf(world.state)).pipe(Effect.orDie);
+        const [made] = yield* door.act({
+          actions: [{ kind: "create_task" as const, instruction: "Retry the refund import" }],
+          request: "create-1",
+        });
+        const task = made?.task ?? "";
+        const start = (request: string, into?: string) =>
+          door.start({
+            project: world.project,
+            id: "plain",
+            request,
+            input: { note: request },
+            ...(into !== undefined && { task: into }),
+          });
+        const outside = yield* start("start-outside");
+        const earlier = yield* start("start-earlier", task);
+        const stray = yield* start("start-stray", task);
+        yield* door.dispose({
+          runId: stray.runId,
+          kind: "superseded",
+          ref: Arr.join(
+            Arr.makeBy(600, (at) => `word-${at}`),
+            " ",
+          ),
+          note: null,
+          request: "dispose-1",
+        });
+        yield* door.dispose({
+          runId: earlier.runId,
+          kind: "superseded",
+          ref: outside.runId,
+          note: null,
+          request: "dispose-2",
+        });
+        const read = yield* door.taskRuns({ task });
+        expect(Arr.map(read?.runs ?? [], (one) => [one.run, one.disposition?.successor])).toEqual([
+          [stray.runId, undefined],
+          [earlier.runId, { run: outside.runId }],
+        ]);
+      }),
+    ["plain.workflow.ts"],
+  ));
+
+// WARNING: a Task's Dispositions are read from host.db's projection, so the read needs SQL beside the records.
+const recordsWithSql = recordsLayer.pipe(
+  Layer.provideMerge(storeLayer()),
+  Layer.provideMerge(Layer.orDie(SqliteClient.layer({ filename: ":memory:" }))),
+  Layer.provide(Reactivity.layer),
+);
+
+test("a Task's Runs read every Run's Disposition in one statement, however many Runs it has", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const dir = yield* fs.makeTempDirectoryScoped({ prefix: "collie-task-runs-dispositions-" });
+      yield* writeTask({
+        id: "task-batch",
+        workspace: "w1",
+        label: "payments | Retry the refund import",
+        cwd: "/payments",
+        created_at: "2026-11-30T10:00:00Z",
+      });
+      const runs = yield* Effect.forEach(["r-a", "r-b", "r-c"], (id, at) =>
+        madeRun(dir, { id, task: "task-batch", created: `2026-11-30T10:0${at}:00Z` }),
+      );
+      yield* Effect.forEach(runs, (run) =>
+        recordDisposition(run.dir, {
+          at: "2026-12-09T10:00:00Z",
+          by: "mk",
+          kind: "abandoned",
+          ref: "none",
+          note: null,
+        }),
+      );
+      let reads = 0;
+      let journalReads = 0;
+      const read = yield* readTaskRuns({
+        installation: "inst-pc",
+        machine: "pc",
+        runs: Effect.succeed(runs),
+        known: () => Effect.succeed([]),
+        evidence: () => Effect.succeed([]),
+        task: "task-batch",
+      }).pipe(
+        Effect.provideService(Statement.CurrentTransformer, (statement) =>
+          Effect.sync(() => {
+            const [text, params] = statement.compile();
+            if (
+              Str.includes("collie_run_lines")(text) &&
+              params.includes("steering/disposition.jsonl")
+            ) {
+              journalReads++;
+            }
+            if (Str.includes("collie_run_disposition_latest")(text)) {
+              reads++;
+            }
+            return statement;
+          }),
+        ),
+      );
+      expect([journalReads, reads]).toEqual([0, 1]);
+      expect(Arr.map(read?.record.runs ?? [], (one) => one.disposition?.kind)).toEqual([
+        "abandoned",
+        "abandoned",
+        "abandoned",
+      ]);
+    }).pipe(Effect.provide(recordsWithSql)),
+  ));
+
+test("a Run whose latest Disposition line does not decode keeps its earlier superseded mark", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const dir = yield* fs.makeTempDirectoryScoped({ prefix: "collie-task-runs-torn-" });
+      yield* writeTask({
+        id: "task-torn",
+        workspace: "w1",
+        label: "payments | Retry the refund import",
+        cwd: "/payments",
+        created_at: "2026-11-30T10:00:00Z",
+      });
+      const [old, next] = yield* Effect.forEach(["r-old", "r-next"], (id, at) =>
+        madeRun(dir, { id, task: "task-torn", created: `2026-11-30T10:0${at}:00Z` }),
+      );
+      yield* recordDisposition(old!.dir, {
+        at: "2026-12-09T10:00:00Z",
+        by: "mk",
+        kind: "superseded",
+        ref: "r-next",
+        note: null,
+      });
+      yield* RunRecords.use((records) =>
+        records.append("r-old", "steering/disposition.jsonl", ['{"kind":"withdrawn"}']),
+      );
+      const read = yield* readTaskRuns({
+        installation: "inst-pc",
+        machine: "pc",
+        runs: Effect.succeed([old!, next!]),
+        known: () => Effect.succeed([]),
+        evidence: () => Effect.succeed([]),
+        task: "task-torn",
+      });
+      expect(
+        Arr.map(read?.record.runs ?? [], (one) => [one.run, one.disposition?.kind ?? null]),
+      ).toEqual([
+        ["r-next", null],
+        ["r-old", "superseded"],
+      ]);
+    }).pipe(Effect.provide(recordsWithSql)),
+  ));
+
+test("a Task's Runs read only each Run's latest Disposition, never its whole history", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const dir = yield* fs.makeTempDirectoryScoped({ prefix: "collie-task-runs-latest-" });
+      yield* writeTask({
+        id: "task-latest",
+        workspace: "w1",
+        label: "payments | Retry the refund import",
+        cwd: "/payments",
+        created_at: "2026-11-30T10:00:00Z",
+      });
+      const runs = yield* Effect.forEach(["r-a", "r-b"], (id, at) =>
+        madeRun(dir, { id, task: "task-latest", created: `2026-11-30T10:0${at}:00Z` }),
+      );
+      yield* Effect.forEach(runs, (run) =>
+        Effect.forEach(["abandoned", "merged"] as const, (kind, at) =>
+          recordDisposition(run.dir, {
+            at: `2026-12-09T10:0${at}:00Z`,
+            by: "mk",
+            kind,
+            ref: "none",
+            note: null,
+          }),
+        ),
+      );
+      const { value, whole } = yield* wholeReadsOf(
+        "steering/disposition.jsonl",
+        readTaskRuns({
+          installation: "inst-pc",
+          machine: "pc",
+          runs: Effect.succeed(runs),
+          known: () => Effect.succeed([]),
+          evidence: () => Effect.succeed([]),
+          task: "task-latest",
+        }),
+      );
+      expect(whole).toEqual([]);
+      expect(Arr.map(value?.record.runs ?? [], (one) => one.disposition?.kind)).toEqual([
+        "merged",
+        "merged",
+      ]);
+    }).pipe(Effect.provide(recordsWithSql)),
   ));

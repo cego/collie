@@ -30,6 +30,8 @@
 
 **Usage reading** — A Subscription's windows on one Machine. Each window has its length (a 5-hour session, a week, a week of one model), how much of it is used, and when it resets. A reading also says when it was read and from where: Claude Code's own usage endpoint, Codex's app server, or the status line of a Claude agent Collie started. The host calls each endpoint at most once every five minutes, and backs off when one refuses. Running agents' status lines keep the reading current between calls. Every door asks the host. A window whose reset has passed counts as unused.
 
+**Token ledger** — A Run's model-call telemetry: per-request token events (`collie_run_usage_events`) and per-model summary totals (`collie_run_usage_totals`) kept in `host.db`, deduplicated by request and session key and updated atomically per turn. Distinct from a Subscription's **Usage reading**, which measures plan quota windows rather than per-Run model-call counts. Live Runs and History Runs archived for 30 days or less keep full per-request events; older History Runs retain their per-model summary totals until **Cleanup** forgets the Task.
+
 **Exhausted** — A Subscription with a window that applies to the Model and is used up: fully used, or reported by its source as reached (Codex's `rateLimitReachedType`, or its saying ordinary included usage is not allowed; a spend limit on credits beyond included usage is not used up). Its reset must still be ahead. A Subscription with no reading is never Exhausted. Being Exhausted never refuses or delays work. It only decides which agent does the work.
 
 **Fallback chain** — The human's `fallbacks` setting: an ordered list of `harness` or `harness/model` entries, shared across the Flock. It is tried after whatever the work itself prefers, including a Workflow's own `otherwise`. It is empty by default. The **Flock chat** has a chain of its own, `chatFallbacks` in Desktop's Settings, for this computer only. It is tried after the chat's own harness and model, judged by the same rules.
@@ -210,29 +212,73 @@ _Avoid_: steering a pane, injecting a message.
 **Task chat** — A conversation about one **Task**, held by a fresh agent opened on demand in the Task's worktree, seeded from its **Task context** and given the same setup as **Project chat**. It is how a human talks about a Task's work: a Run's own agents are never spoken to, and opening "an agent" from a Task opens a Task chat, never a Run's agent resumed.
 _Avoid_: takeover, resuming a Run's agent, loop agent.
 
-**Flock chat** — Desktop's conversation about the **Flock**: one live per Desktop (earlier
-ones can be reopened, never two at once), a session of the harness Desktop's Settings name
+**Flock chat** — Desktop's conversation about the **Flock**: one live conversation per scope
+at once (earlier ones can be reopened), a session of the harness Desktop's Settings name
 for it — the user's own Claude Code (the default), Pi or Codex — driven from Desktop's main
 process, on the model Settings name or else the harness's own default. A conversation is
-held on one harness: a new model keeps it, a new harness starts a fresh one. It reaches
-Collie through **Collie tools**, this computer through that harness's own file and shell
-tools, and each Machine's files through `collie_read`, `collie_glob`, `collie_grep`,
-`collie_write` and `collie_edit`; none of them asks first. Its Collie and file tools are
+held on one harness: a new model keeps it, a new harness starts a fresh one. It is the
+human's overseer: it answers, decides and routes, and does no work itself. Real work
+becomes a Task, and a question about a **Project** goes to that Project's Manager through
+`collie_ask_managers`, saying so. It reaches Collie through **Collie tools**, every one
+that starts or acts on work included, this computer through that harness's own read-only
+file tools, and each Machine's files through `collie_read`, `collie_glob` and
+`collie_grep`; none of them asks first. It has no write, edit or shell tool on any harness,
+so a job never holds the conversation the human needs
+([ADR-0011](docs/adr/0011-the-conversation-is-a-native-harness.md), amended 2026-12-09). It
+hears the **News** no listening **Project chat** can take. Its Collie and file tools are
 answered by each Machine's host over that Machine's `chat` channel, and name everything
 `<machine>:<id>`, a file `<machine>:<path>`. Beside each Home's Native chat, never instead
 of it.
 
 **Project** — An operator-named scope for related **Tasks** and their **Runs**. Projects
 are peers in a flat list, and each can stand alone or draw planning context from a linked
-Linear project. [ADR-draft-a-projects-board-and-chat-share-a-scope](docs/adr/draft-a-projects-board-and-chat-share-a-scope.md)
+Linear project. It may name one repository by its forge identity, as context for its
+**Backlog**, **Suggested Projects** and description; it never bounds which Tasks it holds.
+It has a **Backlog** and carries a **Project description**. [ADR-draft-a-projects-board-and-chat-share-a-scope](docs/adr/draft-a-projects-board-and-chat-share-a-scope.md),
+[ADR-draft-a-project-names-its-repository](docs/adr/draft-a-project-names-its-repository.md)
+It keeps its own **Artefacts**, which every **Run** started in it is given by reference in its
+Task briefing. Any Actor attaches one; only a human removes one, and anyone restores it
+([ADR-draft-a-project-keeps-its-own-artefacts](docs/adr/draft-a-project-keeps-its-own-artefacts.md)).
+A Project may name **Shared branches** ([ADR-draft-tasks-merge-into-a-shared-branch](docs/adr/draft-tasks-merge-into-a-shared-branch.md)).
+
+**Backlog** — A **Project**'s open issues: its linked Linear project's, else its repository's
+open forge issues, else none. Each is shown beside the **Task** that took it in, if one did.
+Reading it takes nothing in; taking an issue in makes or opens its Task.
+
+**Suggested Project** — A derived proposal of a **Project** for a repository under the
+**Projects root** that **Unsorted** Tasks work in and no unarchived Project names, carrying
+the Linear project their issues share where no Project links it. Unsorted Tasks with no
+repository under the Projects root, whose issues share an unlinked Linear project, make a
+Linear-only one instead.
+Nothing is recorded until it is created or dismissed. A human creates or dismisses it, or an
+agent speaking for the human; under the "create them" setting, any agent may, and Collie
+creates each one no Project was ever created from or named.
+[ADR-draft-a-project-names-its-repository](docs/adr/draft-a-project-names-its-repository.md)
+
+**Unsorted** — The **Tasks** that belong to no **Project**.
+
+**Project description** — What a **Project** is, in the human's words: one markdown text
+with its revision, when it was last changed, by whom, and the prefill it came from, if any.
+The **Project chat** reads it, and every **Run** started in the Project gets it in its Task
+briefing, dated and attributed. It is context with the standing of the human's earlier
+words, never **Authority** or a **Go**. Only a human writes it; an agent's edit is a Proposal
+with one `project_description` action that waits, as **Guidance** does, for a human to accept
+it; any Actor may decline it. A write or an accept that names a revision that is no longer
+current is refused. It says what the Project is; **Guidance** is
+the approved wording for agents; the **Project handover** is the Manager's open commitments
+([ADR-draft-a-project-describes-itself](docs/adr/draft-a-project-describes-itself.md)).
 
 **Task context** — The goal, instructions, decisions, evidence and open questions shared
 by the operator and agents working on one **Task**. It can exist before the first **Run**
 and spans later Runs and agents working in parallel.
 
-**Project chat** — The **Flock chat** focused on one **Project**: the same reach, with its
-own history and each turn starting with that Project's **Tasks**. Opening that Project
-brings its conversation back beside its board.
+**Project chat** — The **Flock chat** focused on one **Project**, with its own history and
+each turn starting with that Project's **Tasks**. It is not an overseer: it keeps this
+computer's write, edit and shell tools and each Machine's `collie_write` and `collie_edit`.
+It hears its Project's **News** and speaks first about it, even when nobody has opened it
+since Desktop started: Desktop keeps one for every unarchived Project, and its harness
+starts on its first turn. Opening that Project brings its conversation back beside its
+board.
 
 **Project Manager** — An agent responsible for the long-term health of a **Project** and
 its **Tasks**. Operators and agents can consult it about a Task in the context of that
@@ -268,6 +314,16 @@ is an item whose cause no longer holds — a halt resumed, a question answered, 
 Run whose work has a disposition — settled by the host for every conversation that has
 not read it; it drops out of batches, an `uncertain` send of it included, and stays in the
 journal. A cause that holds again later is news again.
+An item is owned by the **Project** its Run's Task is in when the host answers `news`, or
+by none when its Task is in no Project or it has no Run; nothing about the owner is
+stored, so a moved Task's News follows it. A **Project chat** hears its Project's items,
+the **Flock chat** every item no listening Project chat can take (no Project, an archived
+one, or one unknown to that Desktop), and a **Task chat** none; a Herd's Native chat still
+hears its whole Herd. While Desktop's "speaks first" setting is on, a decision or
+consequential item starts a turn at once, and a routine or try-it one only while the
+conversation's last turn ended less than 5 minutes ago; otherwise an item goes with the
+conversation's next turn
+([ADR-draft-news-wakes-the-project-that-owns-it](docs/adr/draft-news-wakes-the-project-that-owns-it.md)).
 
 **Collie tools** — What a chat may reach, over Collie's own shared operations. Most read — `collie_herd`, `collie_run`, `collie_workspaces`,
 `collie_receipts`, `collie_definitions`, `collie_installation`, `collie_report`, `collie_news` — Herd-wide,
@@ -285,8 +341,8 @@ the host of the Machine it names (`desktop/src/bun/flock-tools.ts`); `collie_run
 Native chat's `collie_installation` reads its Machine's Schedules through their shared list shape;
 the Flock chat's own `collie_schedules` names each `<machine>:<name>`. Schedule changes are `collie_propose` actions
 over the same host operation the CLI uses.
-It also has five file tools of its own that are not the Toolkit's, so Native chat's reach
-is unchanged.
+It also has file tools of its own that are not the Toolkit's (a Project chat five, the
+overseer only the three that read), so Native chat's reach is unchanged.
 
 **Redirect notice** — What a per-workspace Collie pane from an older release shows on its
 next launch: one line and "Open Collie". No board, no chat.
@@ -297,12 +353,17 @@ is required. Questions about a Herd are Native chat's, and about the whole Flock
 
 **Review comment** — A human's words about a quoted span of a Run's plan, or a line
 range of one file in its diff, written where Desktop's record shows it. A draft held by
-Desktop until it is sent, never a Collie record. Sent together, a Task's private comments
-are one **Delivery**, word for word, to one live agent of the Run they are sent from: not a
-Steer, because no model reads them first (ADR-0051). On a merge request's lines, the human
+Desktop until it is sent, never a Collie record. Sent together to one live agent of the Run they are sent from, a Task's private comments
+are one **Delivery**, word for word: not a Steer, because no model reads them first
+(ADR-0051). On a merge request's lines, the human
 can post one as a forge thread instead, or post one on the Task's Activity
-(ADR-draft-a-review-comment-goes-where-the-human-sends-it). Not a finding, which is an
-agent's.
+(ADR-draft-a-review-comment-goes-where-the-human-sends-it). A draft comments, suggests a
+replacement, or marks the quoted text for deletion. Diff comments go to the Run's live
+builder by default; with no live agent on a finished Run whose host offers a Follow-up, they
+are not a Delivery: Send back starts its **Follow-up Run** with one `followUp` carrying a
+drafted note and the comments word for word. Sending plan comments records the plan as it was, so the Plan view shows what
+changed since (ADR-draft-review-comments-go-to-the-builder-or-start-a-follow-up). Not a
+finding, which is an agent's.
 
 **Proposal** — A durable, hash-bound set of actions. Explicit requests execute through
 this record immediately. Unsolicited background suggestions remain pending.
@@ -332,7 +393,8 @@ reached through `collie bridge` is the front door it was started as, and `deskto
 where it came from: the computer it named and the SSH client the bridge saw. Every front
 door's Actor names `from.machine` where the channel came from a **Peer**, stamped by the
 host that authenticated the link and never by a caller, and a host's own call to a peer is
-the `host` front door, which is never a human. An `agent` is never a human either;
+the `host` front door, which is never a human. What Collie does on its own by a setting, such
+as creating a **Suggested Project**, is the `collie` front door, which no channel can declare. An `agent` is never a human either;
 its `from.run` and `from.agent` name the launch or the registered pane. A chat's
 `collie_do` also names its conversation and carries the human's message from that turn,
 with the names of the **Attachments** it carried, attached by the tool host and never by
@@ -404,11 +466,15 @@ corrections to it stop until an explicit `run clear-override`; nothing times it 
 
 **Forge** — The service that hosts a repository and its **Merge requests**: GitLab or GitHub. A checkout's forge comes from the host of its `origin` remote, or of `upstream` where `origin` names none. `github.com` is GitHub. The Flock's `gitlab_host`, or any host whose name contains `gitlab`, is GitLab. Any other host has no forge, and a step that needs one says so. Collie reaches a forge only through that forge's adapter: `glab` for GitLab, `gh` for GitHub. The adapter also writes the commands an agent is told to run, so no prompt names a CLI of its own ([ADR-0050](docs/adr/0050-a-merge-request-is-its-forges.md)).
 
-**Merge request** — A proposed change to a repository's default branch, on its **Forge**. Collie's word covers a GitHub pull request too. A human is shown the forge's own word and name: merge request `group/app!42` on GitLab, pull request `owner/repo#30` on GitHub. A Run reviews one as the target `mr:<host>/<group>/<project>!<iid>` or `mr:github.com/<owner>/<repo>#<number>`. Collie reads for itself whether a merge request merged, closed, deployed or merges itself once green; none of these is taken from an agent's Output.
+**Merge request** — A proposed change to one branch of a repository, on its **Forge**: usually the default branch, or a **Shared branch**, or a **Stacked** Change's blocker's branch. Collie's word covers a GitHub pull request too. A human is shown the forge's own word and name: merge request `group/app!42` on GitLab, pull request `owner/repo#30` on GitHub. A Run reviews one as the target `mr:<host>/<group>/<project>!<iid>` or `mr:github.com/<owner>/<repo>#<number>`. Collie reads for itself whether a merge request merged, closed, deployed or merges itself once green; none of these is taken from an agent's Output.
 
 **MR id** — A merge request's one identity, made of its host, project path and number in lower case: `gitlab.cego.dk/spilnu/app!42`, `github.com/cego/collie#300`. Every comparison of two merge requests goes through it: joining a Task, the merge watch and what it keeps, landing, cleanup and Dispositions. A legacy bare `mr:42`, or a hostless Disposition ref such as `app!42`, is resolved against the Run's checkout when it is read. One whose project cannot be told has none, and is never matched to another. A human is still shown the forge's own word and name ([ADR-draft-a-tasks-merge-requests-are-its-waves-changes](docs/adr/draft-a-tasks-merge-requests-are-its-waves-changes.md)).
 
-**Disposition** — What became of a Run's work, which is not how its execution ended. Recorded by a human beside the Run's status and never over it — `merged`, `abandoned` or `superseded`, with the merge request, commit or Run that backs it up. A Run that failed still failed; its disposition says whether the work landed anyway. A Disposition is the Run's, not its Task's: it settles what that Run carries as **Landed** says, and `superseded` only hands the Run's obligation on — to the successor it names, so a successor in the same Task leaves that Task owing the same merge request. Append-only, so a correction keeps what was believed before. Nothing to do with **Delivery**, which is one message to one agent.
+**Disposition** — What became of a Run's work, which is not how its execution ended. Recorded by a human beside the Run's status and never over it — `merged`, `abandoned` or `superseded`, with the merge request, commit or Run that backs it up. A Run that failed still failed; its disposition says whether the work landed anyway. A Disposition is the Run's, not its Task's: it settles what that Run carries as **Landed** says, and `superseded` only hands the Run's obligation on — to the successor it names, so a successor in the same Task leaves that Task owing the same merge request. The successor a Run's latest `superseded` line names lists that Run as one it "takes over from", when both are Runs of the same Task; a later Disposition on the Run replaces the link ([ADR-draft-a-run-records-what-it-did-to-each-merge-request](docs/adr/draft-a-run-records-what-it-did-to-each-merge-request.md)). Append-only, so a correction keeps what was believed before. Nothing to do with **Delivery**, which is one message to one agent.
+
+**Push** — A Run's relation to a merge request it pushed to, with the heads it pushed, oldest first. Recorded as it happens: each successful publish, push-only too, appends the branch's **MR id** (or none yet), the branch, the head, the time and whether it opened the merge request to the Run's own journal, and records the Run on that merge request in the host's one index of Runs and merge requests. Which Runs pushed to a merge request is read from that index, and the journal is only each push's history. A publish onto an existing merge request is a push, not an open. What a Run did to a merge request is read from that journal as `opened`, `pushed` or `none` (given it, pushed nothing). Only a Run with no journal line at all falls back: it reads `opened` where its own merge-request record names the merge request, as before, and otherwise `not-recorded` when it was admitted before its host kept the journal. A Run with any journal line reads from its lines alone. Pushes decide nothing about what a Task owes, which Runs Oversight judges together, or which Task a new Run joins: **Landed** reads the merge requests its Runs carry, as before ([ADR-draft-a-run-records-what-it-did-to-each-merge-request](docs/adr/draft-a-run-records-what-it-did-to-each-merge-request.md)).
+
+**Take over** — A **Follow-up Run** that continues a Run's own work in its directory, on its branch and merge request, then supersedes it: the new Run is started and `superseded` is recorded on the old one naming it. The host marks such an offer by an input it binds to the `run-dir` source, the offering Run's directory, never by a Workflow's name. Marking stays a human's choice, which an agent may take when asked ([ADR-draft-a-run-records-what-it-did-to-each-merge-request](docs/adr/draft-a-run-records-what-it-did-to-each-merge-request.md)).
 
 **Verification** — An independently collected command result bound to the tree it ran on,
 before and after. A tree is its content: committing exactly the bytes a Verification ran on
@@ -487,7 +553,7 @@ It is never hidden (ADR-draft-an-offer-is-made-on-the-run-that-owns-its-work-and
 
 **Run** — One execution of a Workflow: its Inputs, its operations' Outputs and its status, kept as an audit trail. The host holds it. A restart or a resume re-enters the Workflow's current code and reuses every Activity already done, so finished work is not done again and a pending question is still pending; a Run whose code has since changed shape has no such promise, and one whose module is missing waits, naming the file. Nothing the previous engine recorded is carried over (ADR-0027). Its **slug** — `<workflow>-<what it is named after>` — names its agents, its tab and its row on the board, and for a mutating Run it is named after the task half of the Worktree's branch — the branch without the login it is namespaced under — so two Runs on different work can never read as the same row.
 
-**Run model** — What a host holds in memory of each Run it serves: the Run's view and its disk inputs, indexed by Task, parent, requester and plan. A change dirties only the Runs it names, and the board is derived from the model rather than from a fresh read of every Run. Never persisted: a host start fills it from disk. `run_model: false` turns it off (ADR-draft-a-runs-record-is-read-from-its-hosts-run-model).
+**Run model** — What a host holds in memory of each Run it serves: the Run's view and its disk and database inputs, indexed by Task, parent, requester and plan. Internally, dirtying is per `(Run, topic)` (each journal, facts, controls, artefacts, narratives, launches, decisions, and run row carries its own revision counter alongside the wildcard revision for external or full-Run invalidation), and append-only journals read incremental `seq > lastSeq` deltas rather than replaying from `seq = 0`. Externally, each Run still exposes one monotonic **Run revision** so **Kept record** and the `door` thread behave identically. The board is derived from the model rather than from a fresh read of every Run. Never persisted: a host start fills it from disk and `host.db`. `run_model: false` turns it off (ADR-draft-a-runs-record-is-read-from-its-hosts-run-model, ADR-draft-run-model-dirties-by-topic-and-reads-deltas).
 
 **Run revision** — Where a Run is in its host's changes, not a commit: the host's epoch (its installation id and that host start's id) and the number its latest change took from one sequence. It only grows within an epoch; a restarted host has another epoch. A Task's revision is the highest of its Runs'.
 
@@ -521,7 +587,21 @@ plain sentence about what is happening, its age, drift, hold, pending **Decision
 children, branch, merge request and disposition. Built by one function from the Runs the
 host reports, the live agents and what each Run left in its directory, so the Home's cards, `collie board` and
 `collie --json board` are the same model rather than three readings of it. A Run belonging
-to no Task is a TaskView of its own.
+to no Task is a TaskView of its own. It carries its **Phase** and whether it **needs you**,
+both optional so an older Desktop reads it unchanged.
+
+**Phase** — Where a Task is in the loop, and its column on Desktop's board: **Planning**,
+**Building**, **Review & test** or **Done**. Derived once by the host from facts it has, in this order: Done
+is **Finished**, merge request or not; otherwise Planning is a Task with no branch and no merge request that is queued (whatever its section), has a
+plan ready or whose leading Run's Outcome is `plan`; Review & test is a Task with a branch or
+merge request that is not **Working**; Building is the rest. Not a section: the sections
+are what Collie wants of you, the phase is where the work is
+([ADR-draft-the-board-is-the-loop](docs/adr/draft-the-board-is-the-loop.md)).
+
+**Needs you** — A Task in the host's Needs you section: a **Decision** open or **Stalled**, except
+a shipping Go whose gates hold, which is **Ready to ship**: the human has to act before its work goes on. On Desktop it is a mark
+on the card, a count on its Phase's column and a filter, never a place; in `collie board` it
+is still the first section.
 
 **Decision** — What a Task is waiting on a human for, and one of the two things that put
 it in **Needs you**: a **question** a Run asked, or a **Proposal** Collie made (an
@@ -667,21 +747,25 @@ That Run is the one responsible where the two are the same work: the merge reque
 carry, a merge request it carries where this Run records none of its own, or, where it
 carries none, the branch and project both share. A
 `superseded` naming a successor in the same Task, or no Run, settles nothing while the merge
-request is open; reopened, a closed one is owed again. A plan is settled by any Disposition,
+request is open; reopened, a closed one is owed again. A merge request merged into a
+**Shared branch** is settled like any merged one, and its Task is **Merged in**
+([ADR-draft-tasks-merge-into-a-shared-branch](docs/adr/draft-tasks-merge-into-a-shared-branch.md)). A plan is settled by any Disposition,
 and work that ended with nothing anyone could file — no branch, no merge request, no plan, no
 question — has nothing to settle. The board, History, the **Merge watch**, chat and Desktop
 read this one derivation ([ADR-draft-a-task-lands-when-what-it-owes-is-settled](docs/adr/draft-a-task-lands-when-what-it-owes-is-settled.md)). A Task whose work has landed
 is **Finished**, the board's last section, as long as none of its Runs is still going,
 asking or stalled and none of its agents is working. Finished is what **Cleanup** waits
 for before it closes anything of a Task, and a checkout any Task still owes something on
-is kept whatever a Run's line says. Only a landed Task is archived a day after it ends;
-one that still owes a merge request stays on the board however old it is.
+is kept whatever a Run's line says. Only a landed Task is ever **Archived**, by its age or by
+hand; one that still owes a merge request stays on the board however old it is.
 
 **Host** — The one process that holds a Machine's Runs and answers every front door on it. As proposed, it does work only when a front door asks or a fact it is told of moves, and publishes what changed; only its syncers keep a clock, for an outside world that cannot tell it (ADR-draft-the-host-works-only-when-asked-or-told). CLI, board and chat all reach it over the same local RPC, and closing any of them leaves its work running. It owns the directory under `host.lock`, keeps its Runs in SQLite until **Cleanup** forgets them, and on restart hands every accepted Run back to the engine, so completed work is reused rather than repeated. A check it runs ends with it, unless a build at least its own replaces it and the host that starts adopts it; a newer build does that whatever installation it is from, while at the host's own build only a client of its own installation does, and a check the host does not supervise, such as a measurement's, still ends. Whatever stops a host ends its checks' processes first: a stop signal, a lost lock or directory, and a crash. Only such a replacement hands them over before its lock goes, and only the host of the build the handover names adopts each one. A host that starts ends any check a previous host left running before it hands Runs back, so the check runs once more and never twice at once (ADR-draft-a-check-ends-with-the-host-that-runs-it). A client older than the host is refused, naming the build the host runs and, when the host does not answer, the one it recorded, and never restarts it — as is one whose build it cannot name, since a successor takes the lock before it records its build; a newer one of the same installation replaces it. `HostRpcs` is for a client of the host's own build (ADR-0015); `FrontDoorRpcs` serves any build (ADR-0038).
 
 **Live Task** — Proposed (ADR-draft-the-host-works-only-when-asked-or-told): a Task that is not archived: every Task on the board, in any section. The host holds its Runs and keeps its card current. Not a section: Needs you, Waiting on you, Working and Finished are all Live.
 
-**Archived** — Proposed (ADR-draft-the-host-works-only-when-asked-or-told): what a Task becomes once it has been Finished for 24 hours and is not Unseen. Recorded once, never derived again. A steer to one of its agents, a resume, a Follow-up, or a new Run on its branch or merge request makes it Live again, and so does its merge request seen reopened by a read someone asked for, such as opening its detail; the forge is never polled about it while it is archived. Not Cleanup, which closes a Task's agents and worktrees once it is Finished, and not Landed.
+**Archived** — Proposed (ADR-draft-the-host-works-only-when-asked-or-told, ADR-draft-a-done-task-is-archived-by-hand-or-by-its-age): what a Task becomes once it has been Finished for `board.done_days` (a day unless set) and is not Unseen, or once someone archives it by hand while it is Finished. Recorded once, with its **Ending**, and never derived again. Restoring it, a steer to one of its agents, a resume, a Follow-up, or a new Run on its branch or merge request makes it Live again, and so does its merge request seen reopened by a read someone asked for, such as opening its detail; the forge is never polled about it while it is archived. A Run's agent cannot archive a Task or a Project. Not Cleanup, which closes a Task's agents and worktrees once it is Finished, and not Landed.
+
+**Ending** — Proposed (ADR-draft-a-done-task-is-archived-by-hand-or-by-its-age): how an archived Task ended, recorded once when it is archived: `released`, `merged`, `superseded`, `abandoned`, `stopped` or `finished`. It is the Task's, read from its last card. A Run's **Disposition** is one of the facts it is read from. A Task archived before Endings were recorded has none. _Avoid_: outcome, which is what a Run proves.
 
 **History** — Proposed (ADR-draft-the-host-works-only-when-asked-or-told): the Runs of archived Tasks. Kept a year, read on request, and never held, swept or derived by the host.
 
@@ -790,8 +874,7 @@ now. In order:
 
 1. A **Finished** Task's record closes after an hour.
 2. Its Worktrees go once **Settled**, never while a Task still owes anything on them.
-3. Thirty days after its last Run ended, the Task and every one of its Runs are forgotten
-   together: rows first, then files.
+3. For Archived (**History**) Tasks: 7 days after archival, processed cluster messages of terminal Runs are pruned (leaving stopped or parked resumable Runs untouched); 30 days after archival, raw per-request **Token ledger** events are pruned while per-model summary totals remain; 1 year after archival, the Task and every one of its Runs are forgotten together: rows first, then files.
 
 What each kind keeps and why is canonical in
 [ADR-0045](docs/adr/0045-collie-removes-what-it-made-once-nothing-needs-it.md). Every
@@ -882,7 +965,8 @@ is free. Collie proves stage per environment from the forge. It holds stage unti
 human says `Done`, which rolls stage back, or `Leave it on stage`, and `Stage again` takes
 the head as it is then. A failed stage is rolled back. It starts from implement's "What
 next?", from a succeeded implement Run's `Stage` offer, or on its own, and it is the
-**Task**'s whose merge request it is
+**Task**'s whose merge request it is. Each environment it proves on stage is a link
+Artefact on the Run with the role `stage`
 (ADR-draft-an-open-merge-request-is-staged-by-a-run-of-its-own).
 
 **External review comment** — A comment on a merge request by anyone but the forge login
@@ -936,11 +1020,15 @@ What each is for, what it needs, and how they chain: `docs/workflows.md`.
 
 **Checks** — The commands Collie runs itself to prove one Run. Each is an executable and its arguments, bound argument for argument and run in a tree the Run owns, and nobody approves them. They are the ones given with the start (`run start --verify`, or chat's `start` with `verify`), else the project's `.collie/verify.json` as the Run's base has it, the ref a checkout for it is cut from, whatever the checkout it was started in holds (ADR-draft-a-runs-checks-are-read-where-its-checkout-starts), else the checks remembered for the checkout's remote (`~/.collie/user/verify/<host>/<path>.json`, written by `run intent remember` or chat's `remember_verification`), else `~/.collie/user/verify.json`. The first found is taken whole and kept with the Run: in its Intent's `run_verification`, or in the host's record for a workflow module's Run. Where none of those has any, the Run's own agent names them from what the repository says proves its work, before it builds, and Collie records and runs them without asking. Anyone (a human, chat, or the Run's agent) adds or withdraws a check on a live Run with `run intent verification` (chat's `set_verification`). The gate reads them at every pass. Nobody is asked to approve one, and no start is refused for want of one. A Run whose agent still names none after its gate fixes is held unproved, as a failing check is (ADR-0055). An agent may `collie verify` anything but the Run's own Checks, which only the gate runs: given one, `collie verify` answers with its latest record on the tree, or refuses and names the gate, for a human as for an agent (ADR-draft-a-runs-checks-are-run-by-its-gate). A check may be **left to CI**: its entry names, as `ci`, the merge request pipeline job that proves it. Nobody runs it locally, the gate skips it, and once the merge request is open the Run waits for that job on the merge request's head commit; a failed job is a fix round like a failed check (ADR-draft-a-check-left-to-ci-is-proved-by-its-pipeline-job). Formerly the "approved set"; code still calls them `approved`.
 
-**Artefact** — Material a Run's host retains for inspection, addressed by its owning
-installation, Run, and id. Content revisions are immutable; seen names an exact revision.
+**Artefact** — Material a host retains for inspection, owned by a Run or a **Project** and
+addressed by installation, owner, and id. A Run-owned Artefact reads as before: installation,
+Run, and id. Content revisions are immutable; seen names an exact revision.
 An Attachment remains what the Run was given, an Output remains an agent's structured
 answer, and Evidence remains proof. Listing material changes none of those meanings
-([ADR-draft-a-run-retains-its-material-by-revision](docs/adr/draft-a-run-retains-its-material-by-revision.md)).
+([ADR-draft-a-run-retains-its-material-by-revision](docs/adr/draft-a-run-retains-its-material-by-revision.md),
+[ADR-draft-a-project-keeps-its-own-artefacts](docs/adr/draft-a-project-keeps-its-own-artefacts.md)).
+A Project-owned Artefact is a snapshot taken when it is registered; it is given to the
+Project's Runs, never copied into them, and is not one of their Attachments.
 An external Artefact — a link, Claude artefact, or Site — is identified by its provider
 resource within its namespace, or by its URL; what a caller says of it is
 **caller-reported**, and only a verified provider reader makes it **provider-verified**.
@@ -949,16 +1037,24 @@ resource within its namespace, or by its URL; what a caller says of it is
 
 **Tautology** — Work that cannot be wrong, so it shows nothing. It is a test that restates the code, asserts that a mock returns what it was told, or cannot fail. It is a verification of something no change could break, such as a text search for code the change just wrote. It is a comment or doc that says what the code already says, or a criterion true by construction, such as one the base already meets or one that only says text the change adds is there. It is a finding, summary or hand-off that only repeats the goal or the diff. It is a judgement nothing can be reported against, or one that cites its own goal as evidence. Every agent Collie launches is told not to make one and to raise one it finds as a finding. A gate never counts one as proof. A new test shows something only once it has been seen failing. The builder records it failing before the code that makes it pass, and the reviewer raises one never seen failing (ADR-draft-a-tautology-proves-nothing).
 
-**Baseline** — The tests of a check that still fail at the gate, after their **Flake** rerun, run once by Collie where the Run's branch leaves the default branch, in the Run's own checkout. When every one of them fails there too, the check is not handed to the implementer: the merge request names those tests as failing before the Run's changes, with the revision. A test the base does not report failing, one that does not exist there included, is the Run's own. A check whose failures name no tests has no baseline, because its exit code cannot establish that the Run added no failures: it stays required on the Run's current tree and goes to the gate fixes (ADR-0034, amended 2026-10-15). For a check left to CI, the baseline is the same job where the branch leaves its target: its failure is excused only where the same failed jobs of its pipeline fail there, each naming failed tests that failed there too.
+**Baseline** — The tests of a check that still fail at the gate, after their **Flake** rerun, run once by Collie where the Run's branch leaves its **Target branch** (the default branch until **Target branch** is built), in the Run's own checkout. When every one of them fails there too, the check is not handed to the implementer: the merge request names those tests as failing before the Run's changes, with the revision. A test the base does not report failing, one that does not exist there included, is the Run's own. A check whose failures name no tests has no baseline, because its exit code cannot establish that the Run added no failures: it stays required on the Run's current tree and goes to the gate fixes (ADR-0034, amended 2026-10-15). For a check left to CI, the baseline is the same job where the branch leaves its target: its failure is excused only where the same failed jobs of its pipeline fail there, each naming failed tests that failed there too.
 
-**Integration** — The default branch merged into a Run's branch where it has moved since, with a merge commit in the Run's own checkout: never a rebase and never a force push. It never touches uncommitted work, never counts a default branch it could not fetch, leaves a conflict for the builder to finish, and is recorded in the Run log as `integrated <branch>@<sha>`. A review is diffed against the merge-base it leaves. Until its merge commit is made, drift reads only the Run's side of it: the default branch's incoming changes are never the Run's evidence, and a work boundary reached with its conflicts open is not judged.
+**Integration** — The Run's **Target branch** (the default branch until **Target branch** is built) merged into its branch where it has moved since, with a merge commit in the Run's own checkout: never a rebase and never a force push. It never touches uncommitted work, never counts a target branch it could not fetch, leaves a conflict for the builder to finish, and is recorded in the Run log as `integrated <branch>@<sha>`. A review is diffed against the merge-base it leaves. Until its merge commit is made, drift reads only the Run's side of it: the target branch's incoming changes are never the Run's evidence, and a work boundary reached with its conflicts open is not judged. Keeping a **Shared branch** current is Integration of the default branch into it.
 
-**Acceptance criterion** — One checkbox under a ticket's Acceptance criteria heading: something the implement Run can show before its merge request. The builder's Output answers each with how it is met (a test, a file), `not met: <reason>`, or `after merge: <reason>` where only CI, a merge or a deploy can show it. One unanswered or not met goes back to the builder before any reviewer sees the work, and the criteria are read again before each hand-back, so an amended ticket is judged as it reads now. The reviewer is shown every answer, and raises as blocking an `after merge` the Run could have shown. An outcome the planner already knows only a merge or a deploy can show is listed under the ticket's `## After merge` heading instead, and is not a criterion. Both reach the merge request under **Not settled by the run** (ADR-draft-a-criterion-is-what-the-run-can-show-before-its-merge-request).
+**Target branch** — The branch a Run's work lands on: its `onto`, else the target of a merge request it was given or carries, as the forge reads it, followed down a **Stacked** stack (where that target is a blocker's branch, the blocker's own target branch), else the default branch. One resolver answers it, and what a Run did against the default branch asks it: **Integration**, the review's base, nothing-to-land, a Change's own tests and drift, the **Baseline**, recovery, a **Prerequisite**'s wait and, for a Change that is not Stacked, the branch cut and publish. A Stacked Change's branch cut and merge request still follow its blocker's branch as the forge reads it, and its review base still holds both its blocker's branch and its target branch, or, where those two cannot be merged cleanly, the blocker's branch alone. A Run inherits its Task's or parent's `onto` ([ADR-draft-tasks-merge-into-a-shared-branch](docs/adr/draft-tasks-merge-into-a-shared-branch.md)). To be built: today there is no `onto` and no resolver, so all of these use the default branch, and only a Stacked Change's branch cut, merge request target and review base also follow its blocker.
+
+**Shared branch** — A long-lived branch of a **Project**'s repository, named by the Project. Several Tasks' merge requests merge into it, and it reaches the default branch through its own **Final merge request**. To be built, with **Target branch**. The UI never says "integration branch": that name would clash with **Integration** ([ADR-draft-tasks-merge-into-a-shared-branch](docs/adr/draft-tasks-merge-into-a-shared-branch.md)).
+
+**Final merge request** — The one merge request from a **Shared branch** onto the default branch. It is opened by a `final` Run of the `shared-branch` Workflow and belongs to the shared branch's Task, the only place Release and Stage are offered for that branch's work. To be built ([ADR-draft-tasks-merge-into-a-shared-branch](docs/adr/draft-tasks-merge-into-a-shared-branch.md)).
+
+**Merged in** — A Task whose merge request merged into a **Shared branch**. It is **Landed** as any merged one already is; to be built, its status names the branch: "Merged into `<branch>`".
+
+**Acceptance criterion** — One checkbox under a ticket's Acceptance criteria heading: something the implement Run can show before its merge request. The builder's Output answers each with how it is met (a test, a file), `not met: <reason>`, or `after merge: <reason>` where only CI, a merge or a deploy can show it. One unanswered or not met goes back to the builder before any reviewer sees the work, and the criteria are read again before each hand-back, so an amended ticket is judged as it reads now. The reviewer is shown every answer, and raises as blocking an `after merge` the Run could have shown. An outcome the planner already knows only a merge or a deploy can show is listed under the ticket's `## After merge` heading instead, and is not a criterion. Both reach the merge request under **Not settled by the run** (ADR-draft-a-criterion-is-what-the-run-can-show-before-its-merge-request). Anyone may **tick** a criterion to record that they checked it by hand: a Task record naming who and when, which holds while the criterion reads the same. Only a human's tick counts as checked; an agent's reads as that agent saying it is met. A tick is not proof: Release warns about criteria no human ticked and never refuses for them (that ADR's D5).
 
 **Check pass** — One run of one of a Run's **Checks** by Collie, or the pass on this tree it
 relies on instead, with why it runs: `gate` on the
 Run's branch, `rerun` of only the tests that just failed, on the same tree, to tell a
-**Flake**, `baseline` where the branch left the default branch, `recheck` of a whole check
+**Flake**, `baseline` where the branch left its **Target branch** (the default branch until **Target branch** is built), `recheck` of a whole check
 whose failures name no tests, on the same tree, `fix` after gate fix N, `finish` at the
 Run's end, `ci` for a check left to CI, read from the merge request's pipeline, or a plain
 `check`. A Check whose latest record is an expected-red reproduction on an earlier tree
@@ -1015,7 +1111,7 @@ failed attempts that named each, so a test that keeps flaking can be found.
 
 **Wave** — The Change runs a fan-out starts together: those whose tickets are blocked by no ticket of a Change run still going. Ticket order inside a Change is its Change run's; order between Changes, in one repository or several, is the wave's. A plan whose Changes block each other in a cycle has no wave order and is refused, as is one whose "Blocked by" line names something that is not a ticket of the plan, or which numbers two tickets the same so that such a line cannot say which it means.
 
-**Prerequisite** — another Run's Change that a ticket needs merged before it is built. The ticket names it on its `Needs merged:` line, as a Run id and that Run's Change name, with no name for the Run's default Change. It is always in the ticket's own repository. Its Change run builds what it can, then waits until the prerequisite is on the default branch, and merges that branch in before the ticket's build. A ticket of the same plan is named by `Blocked by` instead (ADR-draft-a-change-waits-on-another-runs-change-to-merge).
+**Prerequisite** — another Run's Change that a ticket needs merged before it is built. The ticket names it on its `Needs merged:` line, as a Run id and that Run's Change name, with no name for the Run's default Change. It is always in the ticket's own repository. Its Change run builds what it can, then waits until the prerequisite is on the ticket's **Target branch** (the default branch until **Target branch** is built), and merges that branch in before the ticket's build. A ticket of the same plan is named by `Blocked by` instead (ADR-draft-a-change-waits-on-another-runs-change-to-merge).
 
 **Deferred** — Architecture candidates the architect chose not to apply unattended, kept in the summary for the human.
 

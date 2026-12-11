@@ -82,6 +82,8 @@ pub struct Settings {
     asked_catalogues: u64,
     asked_slack: u64,
 
+    /// The section to scroll to once it is laid out, by its group.
+    pub reveal: Option<&'static str>,
     pub query: TextEdit,
     pub only_set: bool,
     pub advanced_open: bool,
@@ -130,6 +132,7 @@ impl Settings {
     /// The sidebar has opened this page: asks again for what it shows, which syncs every
     /// connected Machine's settings and so shows their edits.
     pub fn opened(app: &mut App) {
+        app.pages.settings.reveal = None;
         let Some(core) = app.core.clone() else {
             return;
         };
@@ -280,6 +283,7 @@ impl Settings {
             chat_model: None,
             chat_effort: None,
             chat_width: None,
+            chat_open: None,
             record_timing: None,
             setup_not_now: None,
             setup_never: None,

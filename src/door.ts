@@ -48,7 +48,7 @@ import { markFirst } from "./record-marks";
 import { RunModel, runModelLayer } from "./run-model";
 import type { ModelLink, RunModelApi } from "./run-model";
 import { HeldRecords } from "./store-writes";
-import type { Moved } from "./store-writes";
+import type { Moved, RecordTopic } from "./store-writes";
 import type { RunFacts } from "./runs";
 
 export interface Listed {
@@ -88,6 +88,7 @@ export type ToDoor =
       readonly run: string;
       readonly seq: number;
       readonly facts: boolean;
+      readonly topic?: RecordTopic;
     }
   | { readonly _tag: "Invalidated"; readonly path: string }
   | { readonly _tag: "Disabled" }
@@ -247,6 +248,7 @@ export type FromDoor =
       readonly run: string;
       readonly seq: number;
       readonly facts: boolean;
+      readonly topic?: RecordTopic;
     }
   | { readonly _tag: "Finished"; readonly run: string; readonly step: string; readonly seq: number }
   | { readonly _tag: "Unfinished"; readonly run: string; readonly step: string }
@@ -290,7 +292,7 @@ export const passFrames = <Frame>(
   );
 
 export interface EngineModel {
-  readonly heard: (run: string, seq: number, facts: boolean) => void;
+  readonly heard: (run: string, seq: number, facts: boolean, topic?: RecordTopic) => void;
   readonly finishedAt: (run: string, step: string, seq: number) => number;
   readonly unfinished: (run: string, step: string) => void;
 }
@@ -325,7 +327,7 @@ export const engineEnd = <R extends Rpc.AnyWithProps>(
           clients.delete(message.conn);
           return Queue.offerUnsafe(disconnects, message.conn);
         case "Touched":
-          return model?.heard(message.run, message.seq, message.facts);
+          return model?.heard(message.run, message.seq, message.facts, message.topic);
         case "Finished":
           return void model?.finishedAt(message.run, message.step, message.seq);
         case "Unfinished":
@@ -374,7 +376,12 @@ export const engineEnd = <R extends Rpc.AnyWithProps>(
       return {
         counter: new Int32Array(counter),
         epoch,
-        touched: (run, seq, facts) => port.post({ _tag: "Touched", run, seq, facts }),
+        touched: (run, seq, facts, topic) =>
+          port.post(
+            topic === undefined
+              ? { _tag: "Touched", run, seq, facts }
+              : { _tag: "Touched", run, seq, facts, topic },
+          ),
         invalidated: (path) => port.post({ _tag: "Invalidated", path }),
         disabled: () => port.post({ _tag: "Disabled" }),
         published: (now) => Atomics.store(published, 0, now),
@@ -479,7 +486,12 @@ export const door = (port: Port<FromDoor, ToDoor>) =>
               runModelLayer(env.stateDir, first.model.installation, {
                 counter: new Int32Array(first.model.counter),
                 epoch: first.model.epoch,
-                touched: (run, seq, facts) => port.post({ _tag: "Touched", run, seq, facts }),
+                touched: (run, seq, facts, topic) =>
+                  port.post(
+                    topic === undefined
+                      ? { _tag: "Touched", run, seq, facts }
+                      : { _tag: "Touched", run, seq, facts, topic },
+                  ),
                 invalidated: () => {},
                 disabled: () => {},
                 writerVersion: writerVersionOf(first.model.version),
@@ -546,7 +558,9 @@ export const door = (port: Port<FromDoor, ToDoor>) =>
         case "Response":
           return Queue.offer(engineFrames, message);
         case "Touched":
-          return Effect.sync(() => model?.heard(message.run, message.seq, message.facts));
+          return Effect.sync(() =>
+            model?.heard(message.run, message.seq, message.facts, message.topic),
+          );
         case "Invalidated":
           return model?.forget(message.path) ?? Effect.void;
         case "Disabled":

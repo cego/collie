@@ -470,6 +470,8 @@ export const measure = Effect.fn("Measurement.measure")(function* (opts: Measuri
     }
   }).pipe(Effect.ignore);
   return yield* Effect.gen(function* () {
+    const decodeHolder = Schema.decodeUnknownEffect(Holder);
+    const encodeAwaiting = Schema.encodeEffect(AwaitingJson);
     const since = yield* nowIso;
     for (;;) {
       const held = yield* withLock(
@@ -485,15 +487,13 @@ export const measure = Effect.fn("Measurement.measure")(function* (opts: Measuri
       }
       const holder = yield* fs
         .readFileString(holderFile)
-        .pipe(Effect.flatMap(Schema.decodeUnknownEffect(Holder)), Effect.option);
+        .pipe(Effect.flatMap(decodeHolder), Effect.option);
       if (Option.isNone(holder) || waited.machine.includes(holder.value.id)) {
         continue;
       }
       waited.machine.push(holder.value.id);
       const on = `this Machine: Measurement ${holder.value.id} of ${holder.value.run} is running on it`;
-      yield* opts.awaiting.set(
-        yield* Schema.encodeEffect(AwaitingJson)({ on, who: null, since }).pipe(Effect.orDie),
-      );
+      yield* opts.awaiting.set(yield* encodeAwaiting({ on, who: null, since }).pipe(Effect.orDie));
       yield* say(`waiting for ${on}`);
     }
   }).pipe(Effect.ensuring(clearWait));

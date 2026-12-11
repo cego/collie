@@ -19,6 +19,7 @@ import { exec } from "./support/command";
 import { runEffect } from "./support/effect";
 import { recordsAt } from "./support/records";
 import { stopHost, until } from "./support/host";
+import type { JsonObject } from "../src/schema";
 import { collie, proves } from "./support/world";
 import type { World } from "./support/world";
 import { cardActions, sectionOf, TaskView } from "../src/board-model";
@@ -316,6 +317,53 @@ test("many copies of one create request arriving together are one Task", () =>
         expect(Arr.map(tasks, (one) => one.id)).toEqual([answers[0]?.[0]?.task ?? ""]);
       }),
     [],
+  ));
+
+test("a Task asked for again in its Project onto another branch is a Task of its own, and onto the same branch is the first", () =>
+  proves(
+    "collie-task-onto-",
+    (world) =>
+      Effect.gen(function* () {
+        yield* collie(world, ["board"]);
+        const door = yield* frontDoor(socketOf(world.state));
+        const act = (action: JsonObject, request: string) =>
+          door.act({ actions: [action], request }).pipe(Effect.map((done) => done[0]));
+        const project =
+          (yield* act({ kind: "project_create", name: "Payments" }, "project-1"))?.project ?? "";
+        const asked = (request: string, onto: string) =>
+          act({ kind: "create_task", instruction: "Build the picker", project, onto }, request);
+        const shared = yield* asked("c-1", "shared/x");
+        const plain = yield* asked("c-2", "");
+        const again = yield* asked("c-3", "shared/x");
+        expect(plain?.task).not.toBe(shared?.task);
+        expect(again?.task).toBe(shared?.task);
+      }),
+    [],
+  ));
+
+test("a start action's onto reaches admission, which refuses a branch origin does not have", () =>
+  proves(
+    "collie-start-onto-",
+    (world) =>
+      Effect.gen(function* () {
+        yield* collie(world, ["board"]);
+        const door = yield* frontDoor(socketOf(world.state));
+        const [done] = yield* door.act({
+          actions: [
+            {
+              kind: "start",
+              workflow: "targets",
+              workspace: world.project,
+              inputs: { note: "cache" },
+              onto: "shared/gone",
+            },
+          ],
+          request: "start-onto-1",
+        });
+        expect(done?.state).toBe("failed");
+        expect(done?.note).toContain("shared/gone");
+      }),
+    ["targets.workflow.ts"],
   ));
 
 test("a queued Task takes one first Run on its chosen checkout, and its card leaves Queued", () =>

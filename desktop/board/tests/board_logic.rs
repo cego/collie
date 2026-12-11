@@ -400,7 +400,7 @@ fn a_question_answered_elsewhere_stays_as_no_longer_open_and_one_answered_here_r
 }
 
 #[test]
-fn the_card_counts_only_questions_with_no_answer_in_flight_then_says_how_many_are_sending() {
+fn the_card_counts_only_questions_with_no_answer_in_flight_and_gives_each_answer_its_receipt() {
     let (a, b) = (question("a", "r-1"), question("b", "r-1"));
     let board: Task = serde_json::from_value(task(
         "t",
@@ -411,24 +411,31 @@ fn the_card_counts_only_questions_with_no_answer_in_flight_then_says_how_many_ar
     let mut state = Answering::default();
     let said = card_question(&board, "vm", &state).unwrap();
     assert_eq!(
-        (said.text.as_str(), said.label.as_deref()),
-        ("About a?", Some("Answer 2 questions…"))
+        (said.text.as_deref(), said.label.as_deref()),
+        (Some("About a?"), Some("Answer 2 questions…"))
     );
     sending(&mut state, &a, "yes", 1);
     let said = card_question(&board, "vm", &state).unwrap();
     assert_eq!(
-        (said.text.as_str(), said.label.as_deref()),
-        ("About b?", Some("Answer…"))
+        (said.text.as_deref(), said.label.as_deref()),
+        (Some("About b?"), Some("Answer…"))
     );
     sending(&mut state, &b, "no", 2);
-    let said = card_question(&board, "vm", &state).unwrap();
-    assert_eq!(said.pending.as_deref(), Some("Sending 2 answers to vm-mk…"));
     state.tried(&answer_key("vm", "r-1", "a"), 1, Some(true));
-    state.tried(&answer_key("vm", "r-1", "b"), 2, Some(true));
-    let said = card_question(&board, "vm", &state).unwrap();
+    let receipts = |state: &Answering| -> Vec<String> {
+        card_question(&board, "vm", state)
+            .unwrap()
+            .receipts
+            .into_iter()
+            .map(|r| r.said)
+            .collect()
+    };
     assert_eq!(
-        said.pending.as_deref(),
-        Some("Answered 2 questions; waiting for vm-mk's board")
+        receipts(&state),
+        [
+            "Answered yes; waiting for vm-mk's board",
+            "Sending no to vm-mk…"
+        ]
     );
     // A failed try takes its answer back; a try a newer answer replaced changes nothing.
     sending(&mut state, &a, "no", 3);

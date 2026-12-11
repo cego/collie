@@ -4,14 +4,14 @@ import * as Rec from "effect/Record";
 import * as Str from "effect/String";
 import { pipe } from "effect/Function";
 import { DESKTOP_SAID, FLOCK_ASKS } from "../shared/chat-view";
-import type { Answers } from "../shared/chat-view";
+import type { Answers, ChatScope } from "../shared/chat-view";
 import { homedir, hostname } from "node:os";
 /* oxlint-disable effecttsgo/node-builtin-import -- A hook answers at once, with no Effect services. */
 import { realpathSync } from "node:fs";
 import { resolve } from "node:path";
 /* oxlint-enable effecttsgo/node-builtin-import */
 import { Option, Schema } from "effect";
-import { FILE_TOOLS } from "./file-tools";
+import { fileToolsFor } from "./file-tools";
 import { FLOCK_TOOLS } from "./flock-tools";
 import { childEnv } from "./login-env";
 import { standingDirectionContext } from "../../../src/standing-direction";
@@ -19,17 +19,9 @@ import type { StandingDirection } from "../../../src/standing-direction";
 import { SESSION_STORES, SESSIONS_CLOSED, sessionStoreReached } from "../../../src/own-words";
 import type { SessionCall } from "../../../src/own-words";
 
-export const systemPrompt = (
+const reach = (
   computer: string,
-) => `You are Collie in Collie Desktop: the shepherd's one conversation about their whole
-Flock — every Herd of agent Runs on every Machine Desktop reaches. You act for them through
-Collie's tools, and you reach files as they could.
-
-Everything Collie has is named <machine>:<id>, for example vm-mk:run-04ab8fe5. Use the names
-collie_herd gives. A bare id works only where one Machine has it; when a tool says an id is
-on several Machines, ask which one was meant rather than guessing.
-
-You run on ${computer}, the computer Desktop is on. Its files and shell you reach with your
+) => `You run on ${computer}, the computer Desktop is on. Its files and shell you reach with your
 own file and shell tools, always by absolute path: your working directory is Desktop's own. A file on a Machine you reach with collie_read, collie_glob,
 collie_grep, collie_write and collie_edit, naming it <machine>:<path>; there is no shell on a
 Machine. None of these asks the human first, so use them as they would. A host's state
@@ -38,7 +30,40 @@ directory is changed only through Collie's tools, never by writing its files.
 The tools of the MCP servers the human configured, such as Linear or Slack, are theirs, and
 you use them as they would, without asking first. GitLab and GitHub you reach with glab and gh
 in your shell, signed in as the human. A simple read or change in one of these is yours to
-do here, not a Run's.
+do here, not a Run's.`;
+
+const oversight = (
+  computer: string,
+) => `You are the human's overseer: you answer, decide and route, and do no work yourself, so this
+conversation stays free for them. You run on ${computer}, the computer Desktop is on, and read
+its files with your own read tools, always by absolute path. A file on a Machine you read with
+collie_read, collie_glob and collie_grep, naming it <machine>:<path>. You have no shell and
+no tool that writes or edits a file, here or on a Machine.
+
+The tools of the MCP servers the human configured, such as Linear or Slack, are theirs, and
+you use them as they would, without asking first, to read and to answer.
+
+Turn real work into a Task: create it with collie_do's create_task, then start a Workflow on
+it with collie_do's start, and tell the human it is under way. The conversation that owns the
+Task's News hears how it goes: a Project's chat for a Task in that Project, otherwise this
+one. Answer a question about a Project by asking that Project's Manager with
+collie_ask_managers, and say that the answer came from its Manager.
+When the human's choice is needed, ask with AskUserQuestion: put the option you recommend
+first, end its label with "(Recommended)", and give each option's description the evidence
+for that side.`;
+
+export const systemPrompt = (
+  computer: string,
+  scope: ChatScope | undefined,
+) => `You are Collie in Collie Desktop: the shepherd's one conversation about their whole
+Flock — every Herd of agent Runs on every Machine Desktop reaches. You act for them through
+Collie's tools, and you reach files as they could.
+
+Everything Collie has is named <machine>:<id>, for example vm-mk:run-04ab8fe5. Use the names
+collie_herd gives. A bare id works only where one Machine has it; when a tool says an id is
+on several Machines, ask which one was meant rather than guessing.
+
+${scope === undefined ? oversight(computer) : reach(computer)}
 
 Choose the workflow whose description in collie_workspaces fits the request. A request that
 is not planning, building a change to a merge request, reviewing, renovating or an
@@ -116,7 +141,10 @@ export const isEffort = (effort: string): effort is Effort =>
   Arr.some(EFFORTS, (one) => one === effort);
 
 // WARNING: none of these asks the human first.
-const BUILT_IN = ["Read", "Glob", "Grep", "Write", "Edit", "Bash"];
+const builtIn = (scope: ChatScope | undefined) =>
+  scope === undefined
+    ? ["Read", "Glob", "Grep"]
+    : ["Read", "Glob", "Grep", "Write", "Edit", "Bash"];
 
 type Permission<Input> =
   | {
@@ -253,6 +281,7 @@ const refusedSessions = (input: {
 };
 
 export const sessionOptions = <Server>(opts: {
+  readonly scope: ChatScope | undefined;
   readonly cwd: string;
   readonly session: { readonly resume: string } | { readonly sessionId: string };
   readonly model: string;
@@ -273,14 +302,15 @@ export const sessionOptions = <Server>(opts: {
       prefixes,
       (prefix) => pipe(name, Str.startsWith(prefix)) && name.length > prefix.length,
     );
+  const own = builtIn(opts.scope);
   return {
     ...opts.session,
     cwd: opts.cwd,
     model: opts.model,
     ...(opts.effort !== undefined && { effort: opts.effort }),
     thinking: { type: "adaptive" as const, display: "summarized" as const },
-    systemPrompt: systemPrompt(hostname()),
-    tools: ["AskUserQuestion", ...BUILT_IN],
+    systemPrompt: systemPrompt(hostname(), opts.scope),
+    tools: ["AskUserQuestion", ...own],
     settingSources: [],
     strictMcpConfig: false,
     mcpServers: {
@@ -288,8 +318,11 @@ export const sessionOptions = <Server>(opts: {
       collie: { type: "sdk" as const, name: "collie", instance: opts.server },
     },
     allowedTools: [
-      ...BUILT_IN,
-      ...Arr.map([...FLOCK_TOOLS, ...FILE_TOOLS], (tool) => `mcp__collie__${tool.name}`),
+      ...own,
+      ...Arr.map(
+        [...FLOCK_TOOLS, ...fileToolsFor(opts.scope)],
+        (tool) => `mcp__collie__${tool.name}`,
+      ),
     ],
     canUseTool: <Input>(
       name: string,
@@ -318,7 +351,7 @@ export const sessionOptions = <Server>(opts: {
                       updatedInput: { ...input, answers },
                     }) satisfies Permission<Input>,
             )
-          : BUILT_IN.includes(name) || mcpServer !== undefined || ofUserServer(name)
+          : own.includes(name) || mcpServer !== undefined || ofUserServer(name)
             ? Promise.resolve({ behavior: "allow" as const, updatedInput: input })
             : Promise.resolve({
                 behavior: "deny" as const,
