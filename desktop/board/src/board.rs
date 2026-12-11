@@ -964,7 +964,13 @@ impl App {
             shown: Default::default(),
         });
         // WARNING: a notice with something to try again is kept until it is tried or dismissed.
-        let mut excess = self.board.notices.len().saturating_sub(3);
+        let mut excess = self
+            .board
+            .notices
+            .iter()
+            .filter(|n| !n.receipt)
+            .count()
+            .saturating_sub(3);
         self.board.notices.retain(|n| {
             if excess > 0 && n.again.is_none() && !n.receipt {
                 excess -= 1;

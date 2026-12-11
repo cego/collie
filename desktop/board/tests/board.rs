@@ -4944,6 +4944,25 @@ fn receipts_past_three_wait_and_are_saved_as_said_only_once_drawn() {
 }
 
 #[test]
+fn a_refused_undo_is_said_while_three_receipts_are_up() {
+    let harness = Harness::new();
+    let mut runtime = runtime_of(&harness, vec![created_by_collie_and(3)]);
+    local_settings(&harness, &mut runtime, json!({}));
+    press_named(&mut runtime, "button", "Undo");
+    assert!(
+        harness
+            .fake
+            .refuse("act", "Refunds was moved since; nothing filed")
+    );
+    settle(&harness, &mut runtime);
+    assert_eq!(receipts_drawn(&runtime), 3);
+    assert!(
+        says(&runtime, &["Refunds was moved since; nothing filed"]),
+        "the refusal is drawn beside the receipts"
+    );
+}
+
+#[test]
 fn undo_on_one_receipt_leaves_the_other_and_its_undo() {
     let harness = Harness::new();
     harness.fake.will_answer("act", Ok(json!("1 filed")));
