@@ -18,6 +18,7 @@ import { outOfReach } from "../run-read";
 import type { RunScope } from "../run-read";
 import { FrontDoor } from "../board-model";
 import { connect } from "../host";
+import { managerDoor } from "../manager";
 import { actorName } from "../proposals";
 import { attempt, mutation } from "../envelope";
 import type { Call, CollieError, Result } from "../envelope";
@@ -56,7 +57,7 @@ export const runScope = Effect.fn("collie.runScope")(function* (global: Global) 
   const door = yield* cliDoor(env);
   const returned: RunScope = {
     task: yield* selectedTask(global),
-    caller: Schema.is(FrontDoor)(door) ? env.raw["COLLIE_RUN"] || null : door.from.run,
+    caller: Schema.is(FrontDoor)(door) ? env.raw["COLLIE_RUN"] || null : (door.from?.run ?? null),
   };
   return returned;
 });
@@ -338,6 +339,10 @@ export function cliOrigin(at: { readonly terminal: boolean; readonly agent: bool
 // WARNING: all three streams, not stdout alone: a redirected command is still a person at a terminal.
 export const cliDoor = Effect.fn("Shared.cliDoor")(function* (env: PluginEnv) {
   const terminal = Boolean(process.stdin.isTTY || process.stdout.isTTY || process.stderr.isTTY);
+  const manager = yield* managerDoor(env);
+  if (manager !== null) {
+    return manager;
+  }
   // WARNING: who it is comes from its launch: core names no agent of a process.
   const named = env.raw.COLLIE_AGENT ?? "";
   if (named !== "") {
@@ -353,7 +358,7 @@ export const cliDoor = Effect.fn("Shared.cliDoor")(function* (env: PluginEnv) {
 
 export const callerIn = Effect.fn("Shared.callerIn")(function* (env: PluginEnv) {
   const door = yield* cliDoor(env);
-  return Schema.is(FrontDoor)(door) ? null : door.from.run;
+  return Schema.is(FrontDoor)(door) ? null : (door.from?.run ?? null);
 });
 
 export const actorNow = Effect.fn("Shared.actorNow")(function* (env: PluginEnv, requestId: string) {

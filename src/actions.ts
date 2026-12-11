@@ -219,6 +219,24 @@ export const ActionSchema = Schema.Union([
   Schema.Struct({ kind: Schema.Literal("task_restore"), task: Schema.String }),
   Schema.Struct({ kind: Schema.Literal("task_chat"), task: Schema.String }),
   Schema.Struct({
+    kind: Schema.Literal("manager_open"),
+    project: Schema.String.annotate({ description: "The Project's id" }),
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("manager_set"),
+    project: Schema.String.annotate({ description: "The Project's id" }),
+    agent: Schema.optionalKey(
+      Schema.String.annotate({ description: "harness or harness/model, as a fallbacks entry" }),
+    ),
+    effort: Schema.optionalKey(Schema.String),
+    fallbacks: Schema.optionalKey(Schema.Array(Schema.String)),
+    default: Schema.optionalKey(
+      Schema.Literal(true).annotate({
+        description: "Clears this Project's override, back to the manager settings",
+      }),
+    ),
+  }),
+  Schema.Struct({
     kind: Schema.Literal("task_edit_spec"),
     task: Schema.String,
     text: Schema.String,

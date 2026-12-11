@@ -20,6 +20,9 @@ export const HARNESS_NAMES = ["claude", "codex", "opencode", "pi"] as const;
 export const COMPACT_AT_TOKENS = 150_000;
 export const COMPACTION_OFF = 0;
 
+export const MANAGER_AGENT = "claude/opus";
+export const MANAGER_EFFORT = "high";
+
 export type AutoCompactWindow = number | "auto";
 export const AUTO_COMPACT_WINDOW = 300_000;
 const AUTO_COMPACT_LEAST = 100_000;
@@ -193,6 +196,23 @@ export const SETTINGS: ReadonlyArray<Setting> = [
     label: "Fall back to",
     description:
       "When the agent a step would run on has used up its subscription, the step runs on the first of these with usage left: a harness, or harness/model, in order. Empty keeps it waiting for the reset.",
+  }),
+  of("manager.agent", "text", MANAGER_AGENT, {
+    group: "Agents",
+    label: "Project Manager",
+    description:
+      "The harness, or harness/model, every Project's Manager runs on, unless its Project overrides it.",
+  }),
+  of("manager.effort", "text", MANAGER_EFFORT, {
+    group: "Agents",
+    label: "Project Manager's reasoning effort",
+    description: "How hard every Project's Manager thinks, unless its Project overrides it.",
+  }),
+  of("manager.fallbacks", "list", "", {
+    group: "Agents",
+    label: "Project Manager falls back to",
+    description:
+      "When a Project Manager's agent has used up its subscription, the first of these with usage left: a harness, or harness/model, in order.",
   }),
   choice("permissions", PERMISSION_MODES, D.permissions, {
     group: "Agents",
@@ -394,7 +414,7 @@ export const SETTINGS: ReadonlyArray<Setting> = [
   }),
 ];
 
-function fallbackProblem(entry: string) {
+export function fallbackProblem(entry: string) {
   const at = Option.getOrElse(pipe(entry, Str.indexOf("/")), () => -1);
   const harness = at === -1 ? entry : pipe(entry, Str.slice(0, at));
   if (!Arr.some(HARNESS_NAMES, (name) => name === harness)) {
@@ -470,13 +490,13 @@ export function parseSetting(key: string, typed: string) {
         (item) => item !== "",
       );
       const bad =
-        key === "fallbacks"
+        key === "fallbacks" || key === "manager.fallbacks"
           ? Option.getOrUndefined(
               Arr.findFirst(Arr.map(items, fallbackProblem), (one) => one !== null),
             )
           : null;
       if (bad !== undefined && bad !== null) {
-        return { refused: `fallbacks: ${bad}` };
+        return { refused: `${key}: ${bad}` };
       }
       return { value: items.length === 0 ? null : items };
     }
@@ -496,6 +516,10 @@ export function parseSetting(key: string, typed: string) {
           : {
               refused: `check_concurrency has to be auto or a whole number of at least 1, not "${typed}"`,
             };
+      }
+      if (key === "manager.agent") {
+        const bad = fallbackProblem(said);
+        return bad === null ? { value: said } : { refused: `manager.agent: ${bad}` };
       }
       if (key === "standing_direction" && said.length > STANDING_DIRECTION_MOST) {
         return {

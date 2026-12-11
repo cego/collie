@@ -599,6 +599,17 @@ export const ProjectView = Schema.Struct({
   origin: Schema.optionalKey(ProjectOrigin),
   // WARNING: when the description last changed, never its text: projectAbout reads that.
   described_at: Schema.optionalKey(Schema.String),
+  // WARNING: absent where this host serves no Manager for it; Desktop then draws the Project chat.
+  manager: Schema.optionalKey(
+    Schema.Struct({
+      terminal: Schema.String,
+      harness: Schema.String,
+      model: Schema.String,
+      effort: Schema.String,
+      state: Schema.Literals(["asleep", "woken", "working", "waiting"]),
+      overridden: Schema.Boolean,
+    }).annotate({ identifier: "ProjectManager" }),
+  ),
 });
 export type ProjectView = typeof ProjectView.Type;
 export const ProjectSuggestion = Schema.Struct({
@@ -1525,6 +1536,12 @@ export const TaskChatOpened = Schema.Struct({
 });
 export type TaskChatOpened = typeof TaskChatOpened.Type;
 
+export const ManagerOpened = Schema.Struct({
+  ...TaskChatOpened.fields,
+  effort: Schema.String,
+});
+export type ManagerOpened = typeof ManagerOpened.Type;
+
 export const ActionResult = Schema.Struct({
   kind: Schema.String,
   state: Schema.String,
@@ -1540,6 +1557,7 @@ export const ActionResult = Schema.Struct({
   // WARNING: the owner-qualified Task a Linear issue opens, which may be on another Machine.
   receipt: Schema.optionalKey(Schema.Struct({ installation: Schema.String, task: Schema.String })),
   chat: Schema.optionalKey(TaskChatOpened),
+  manager: Schema.optionalKey(ManagerOpened),
 });
 export type ActionResult = typeof ActionResult.Type;
 
@@ -3295,6 +3313,7 @@ export interface ProjectFacts {
   readonly forge?: "github" | "gitlab" | undefined;
   readonly origin?: ProjectOrigin | undefined;
   readonly described_at?: string | undefined;
+  readonly manager?: ProjectView["manager"];
 }
 // WARNING: counted per Task, so two questions on one Task add one to Needs you.
 export function projectViews(options: {
@@ -3335,9 +3354,11 @@ export function projectViews(options: {
       project.linear === undefined
         ? origin
         : { ...origin, linear: { name: project.linear.name, url: project.linear.url } };
-    return project.described_at === undefined
-      ? linked
-      : { ...linked, described_at: project.described_at };
+    const described: ProjectView =
+      project.described_at === undefined
+        ? linked
+        : { ...linked, described_at: project.described_at };
+    return project.manager === undefined ? described : { ...described, manager: project.manager };
   });
 }
 const SECTION_ORDER = new Map(Arr.map(SECTIONS, ([section], at) => [section, at]));

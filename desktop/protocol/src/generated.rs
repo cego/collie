@@ -114,6 +114,8 @@ pub struct Project {
     pub origin: Option<Origin>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub described_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub manager: Option<ProjectManager>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -136,6 +138,28 @@ pub struct Origin {
     pub by: String,
     pub auto: bool,
     pub moved: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProjectManager {
+    pub terminal: String,
+    pub harness: String,
+    pub model: String,
+    pub effort: String,
+    pub state: State,
+    pub overridden: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum State {
+    #[serde(rename = "asleep")]
+    Asleep,
+    #[serde(rename = "woken")]
+    Woken,
+    #[serde(rename = "working")]
+    Working,
+    #[serde(rename = "waiting")]
+    Waiting,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -165,7 +189,7 @@ pub struct Task {
     pub project: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub herd: Option<String>,
-    pub state: State,
+    pub state: TaskState,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub narratives: Option<Vec<Narrative>>,
     #[serde(rename = "latestReport", default, skip_serializing_if = "Option::is_none")]
@@ -252,7 +276,7 @@ pub struct Task {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub enum State {
+pub enum TaskState {
     #[serde(rename = "blocked")]
     Blocked,
     #[serde(rename = "active")]

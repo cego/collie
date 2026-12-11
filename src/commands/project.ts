@@ -11,7 +11,7 @@ import {
 } from "../lifecycle";
 import { backlogText } from "../backlog";
 import { describedText } from "../project-model";
-import { actAsked } from "../lifecycle";
+import { actAsked, asks } from "../lifecycle";
 import { mutation } from "../envelope";
 import type { Call, CollieError, Result as CommandResult } from "../envelope";
 import type { PluginEnv } from "../env";
@@ -19,6 +19,7 @@ import { projectFromRemote } from "../mr";
 import type { PlatformServices } from "../platform";
 import { isArchived, isStarred } from "../project";
 import type { ProjectRecord } from "../project";
+import type { Action } from "../actions";
 import { err } from "../operations";
 import { answering, cliDoor, mutating, requestIdFlag } from "./shared";
 import { callTool } from "../tools";
@@ -454,6 +455,87 @@ const backlog = Command.make(
     "A Project's backlog: its Linear project's open issues, else its repository's, with the Task each was taken in as",
   ),
 );
+type ManagerAsked = Omit<Extract<Action, { kind: "manager_set" }>, "kind" | "project">;
+const managerSet = (said: ReadonlyArray<string>) => {
+  let asked: ManagerAsked = {};
+  for (const one of said) {
+    const [key = "", ...rest] = Str.split(one, "=");
+    const value = Str.trim(Arr.join(rest, "="));
+    if (one === "default") {
+      asked = { ...asked, default: true };
+    } else if (rest.length > 0 && (key === "agent" || key === "effort") && value !== "") {
+      asked = { ...asked, [key]: value };
+    } else if (rest.length > 0 && key === "fallbacks") {
+      asked = {
+        ...asked,
+        fallbacks: Arr.filter(Arr.map(Str.split(value, ","), Str.trim), (entry) => entry !== ""),
+      };
+    } else {
+      return null;
+    }
+  }
+  return asked;
+};
+const manager = Command.make(
+  "manager",
+  {
+    project: Argument.String("project").pipe(Argument.withDescription("The Project's id")),
+    set: Flag.String("set").pipe(
+      Flag.withDescription(
+        "agent=<harness or harness/model>, effort=<effort>, fallbacks=<a, b> or default, repeatable: this Project's override of the manager settings",
+      ),
+      Flag.atLeast(0),
+    ),
+    requestId: requestIdFlag,
+  },
+  ({ project, set, requestId }) =>
+    mutating(
+      {
+        operation: set.length === 0 ? "manager_open" : "manager_set",
+        run: null,
+        args: { project, set: [...set] },
+      },
+      requestId,
+      (env, id) =>
+        Effect.gen(function* () {
+          const asked = managerSet(set);
+          if (asked === null) {
+            return err(
+              "invalid_input",
+              "--set takes agent=<harness or harness/model>, effort=<effort>, fallbacks=<a, b> or default.",
+            );
+          }
+          const action =
+            set.length === 0
+              ? { kind: "manager_open" as const, project }
+              : { kind: "manager_set" as const, project, ...asked };
+          const answered = yield* asks(
+            env,
+            (client) => client.act({ actions: [action], request: id }),
+            yield* cliDoor(env),
+          );
+          if (!answered.ok) {
+            return answered;
+          }
+          const [done] = answered.value;
+          if (done === undefined || done.state !== "applied") {
+            return err("operation_failed", done?.note || "The host did not reach the Manager.");
+          }
+          if (done.manager === undefined) {
+            return { ok: true as const, data: { project }, human: done.note };
+          }
+          return {
+            ok: true as const,
+            data: { project, ...done.manager },
+            human: `${done.manager.terminal} (${done.manager.harness} · ${done.manager.model}, ${done.manager.effort} effort); attach with ${done.manager.attach}`,
+          };
+        }),
+    ),
+).pipe(
+  Command.withDescription(
+    "Open a Project's Manager on its host, or find the one already live, and say how to attach; --set edits which agent it runs on",
+  ),
+);
 export const project = Command.make("project").pipe(
   Command.withDescription("The Projects this Machine owns"),
   Command.withSubcommands([
@@ -475,5 +557,6 @@ export const project = Command.make("project").pipe(
     guidance,
     describe,
     show,
+    manager,
   ]),
 );

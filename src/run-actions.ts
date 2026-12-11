@@ -4,7 +4,7 @@ import * as Arr from "effect/Array";
 import * as Str from "effect/String";
 import { pipe as pipe_ } from "effect/Function";
 import { withNotice } from "./redact";
-import { Clock, Effect, Option, Result, Schema, Semaphore } from "effect";
+import { Clock, Effect, Option, Result, Schema, Semaphore, Struct } from "effect";
 import { CardRows } from "./card-rows";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import {
@@ -97,7 +97,10 @@ import {
   dismissSuggestion,
   listProjects,
 } from "./project";
-import type { ProjectRecord, ProjectRef } from "./project";
+import type { ManagerOverride, ProjectRecord, ProjectRef } from "./project";
+import { endManager, openManager } from "./manager";
+import { fallbackProblem } from "./settings";
+import { stringifyJson } from "./json";
 import { machineName, peersOf } from "./peers";
 import { connectPeer } from "./host";
 import { clearOverride, collieOwnRefusal, err, workspaceNamed } from "./operations";
@@ -143,9 +146,15 @@ import {
   stepStarted,
   voiceOf,
 } from "./proposals";
-import type { Actor, ProposalRecord } from "./proposals";
+import type { Actor, Asker, ProposalRecord } from "./proposals";
 import type { Action } from "./actions";
-import { ProposalRefused, RequestConflict, stillOwes, TaskChatOpened } from "./board-model";
+import {
+  ManagerOpened,
+  ProposalRefused,
+  RequestConflict,
+  stillOwes,
+  TaskChatOpened,
+} from "./board-model";
 import { DESCRIPTION_LIMIT } from "./project-model";
 import type { ProjectDescription } from "./project-model";
 import { Store } from "./store";
@@ -855,9 +864,9 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
   const projectChange = (
     kind: "project_star" | "project_unstar" | "project_archive" | "project_restore",
   ) =>
-    registerExecutor(kind, (action, by) =>
+    registerExecutor(kind, (action, by, env) =>
       Effect.gen(function* () {
-        const refused = kind === "project_archive" ? yield* archiveRefusal(by) : null;
+        const refused = kind === "project_archive" ? yield* projectArchiveRefusal(by) : null;
         if (refused !== null) {
           return failed(refused);
         }
@@ -890,6 +899,13 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
         );
         if (done === null) {
           return failed(`no Project ${action.project} here`);
+        }
+        if (kind === "project_archive") {
+          yield* endManager(env, done.id).pipe(
+            Effect.catchCause((cause) =>
+              Effect.logWarning(`${done.name}'s Manager was not ended`, cause),
+            ),
+          );
         }
         const said = {
           project_star: "starred",
@@ -1872,6 +1888,82 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
         chat: opened,
       };
     }).pipe(Effect.catch((cause) => Effect.succeed(failed(reason(cause))))),
+  );
+  registerExecutor("manager_open", (action, by, env) =>
+    Effect.gen(function* () {
+      const project = yield* readProject(action.project);
+      if (project === null) {
+        return failed(`no Project ${action.project} here`);
+      }
+      if (isArchived(project)) {
+        return failed(`${project.name} is archived, so it has no Manager; restore it first`);
+      }
+      const opened = yield* once(
+        env.stateDir,
+        {
+          operation: "manager_open",
+          request: by.requestId,
+          ...by,
+          asked: { project: action.project },
+          result: ManagerOpened,
+        },
+        openManager(env, project),
+      );
+      return {
+        state: "applied" as const,
+        note: `${opened.terminal}; attach with ${opened.attach}`,
+        project: action.project,
+        manager: opened,
+      };
+    }).pipe(Effect.catch((cause) => Effect.succeed(failed(reason(cause))))),
+  );
+  registerExecutor("manager_set", (action) =>
+    Effect.gen(function* () {
+      const problems = Arr.filter(
+        [
+          ...(action.agent === undefined ? [] : [fallbackProblem(action.agent)]),
+          ...Arr.map(action.fallbacks ?? [], fallbackProblem),
+        ],
+        (one) => one !== null,
+      );
+      if (problems.length > 0) {
+        return failed(`${Arr.join(problems, "; ")}; the Manager's agent was not changed`);
+      }
+      const done = yield* withProjectLock(
+        action.project,
+        Effect.gen(function* () {
+          const project = yield* readProject(action.project);
+          if (project === null) {
+            return null;
+          }
+          const { manager: was, ...kept } = project;
+          let asked: ManagerOverride = action.default === true ? {} : (was ?? {});
+          if (action.agent !== undefined) {
+            asked = { ...asked, agent: action.agent };
+          }
+          if (action.effort !== undefined) {
+            asked = { ...asked, effort: action.effort };
+          }
+          if (action.fallbacks !== undefined) {
+            asked = { ...asked, fallbacks: action.fallbacks };
+          }
+          return yield* writeProject(
+            Struct.keys(asked).length === 0 ? kept : { ...kept, manager: asked },
+          );
+        }),
+      );
+      if (done === null) {
+        return failed(`no Project ${action.project} here`);
+      }
+      return {
+        state: "applied" as const,
+        note:
+          done.manager === undefined
+            ? `${done.name}'s Manager runs on the manager settings`
+            : `${done.name}'s Manager is overridden: ${stringifyJson(done.manager)}`,
+        project: done.id,
+      };
+    }),
   );
   // WARNING: an amendment reaches agents already at work only at their next boundary; none is interrupted.
   const tellWorkingAgents = (env: PluginEnv, by: Actor, task: string, revision: number) =>
@@ -2977,6 +3069,16 @@ const undrawn = (task: string, view: TaskView) =>
     });
   });
 
+const PROJECT_ARCHIVE_HARM =
+  "an agent cannot archive a Project unless it carries the human's words: archiving it would end its Manager and send its News to the Flock chat, so an agent could remove the oversight over its own work. Ask the human to archive it. Nothing was archived.";
+
+export const projectArchiveRefusal = (by: Asker) =>
+  Effect.succeed(
+    !speaksForHuman(by) && (by.origin === "agent" || by.origin === "chat")
+      ? PROJECT_ARCHIVE_HARM
+      : null,
+  );
+
 export const archiveRefusal = (by: Pick<Actor, "origin">, task?: string) =>
   Effect.gen(function* () {
     if (by.origin === "agent") {
@@ -3154,6 +3256,7 @@ export const carryOutAsked = Effect.fn("runActions.carryOutAsked")(function* (
     project?: string;
     filed?: ReadonlyArray<Filing>;
     chat?: TaskChatOpened;
+    manager?: ManagerOpened;
   }> = [];
   for (const [index, action] of actions.entries()) {
     const executor = executorFor(action.kind);

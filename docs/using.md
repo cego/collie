@@ -3372,6 +3372,28 @@ Speaking first buys it nothing: a proposal from a turn Collie started goes throu
 the same authority path as one you typed. Who started the turn is not an input to what is
 permitted.
 
+### Project Managers
+
+**A Project's Manager runs in core on the Project's host.** `collie project manager
+<project>`, or an agent's or chat's `manager_open`, finds it by its labels or starts it, and
+the host keeps one per Project. It is a core terminal named `collie-manager-<project>`,
+labelled with its Project, that `hc attach collie-manager-<project>` opens. It runs in the
+Project's own folder, `projects/<project>` in the host's state directory, edits no code, and
+has Collie tools and your agent profile like a Run's agents. Its prompt is
+`prompts/manager.md`: it starts and follows up the Project's work, heals and answers its
+Runs and keeps its commitments on its own; it waits for you on escalations, description
+edits and hand-overs; and it never archives the Project, merges into the default branch,
+releases or stages. What it does through Collie is recorded as an agent of its Project, and
+acts only on that Project's Tasks. Archiving the Project ends its terminal; only you can
+archive one.
+
+It runs on `manager.agent` at `manager.effort`, `claude/opus` at `high` unless you change
+them in Settings under Agents, with `manager.fallbacks` behind it. `collie project manager
+<project> --set agent=…` (or `effort=…`, `fallbacks=…`) overrides them for one Project, and
+`--set default` drops the override; the next start uses it. While it is live, the Project
+on the board carries its terminal, harness, model, effort, whether it is overridden, and its
+state: `working`, `waiting` when it is blocked on you, or `asleep` when it is idle.
+
 ## What a run is for, and whether it got there
 
 Every row carries a second line when it has something to say on it: what the run has to

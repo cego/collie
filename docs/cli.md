@@ -805,7 +805,10 @@ its facts and, if it is still Finished, stays its Done-days counted from the res
 A Run's agent is refused `task_archive` and `project_archive` through whatever it uses,
 `collie_do`, a proposal it carries out, or this CLI: it reads repositories and trackers, and an instruction planted there
 could take work out of your sight before you saw it. Every other front door, a chat acting on
-your word included, can archive, and every front door, a Run's agent too, can restore.
+your word included, can archive a Task, and every front door, a Run's agent too, can restore.
+A Project is archived only by you or by a chat carrying your words: any agent, a Project's
+Manager included, is refused with the harm named, since archiving a Project ends its Manager's
+terminal and an agent could so remove the oversight over its own work.
 `task changes --task <id>` lists a Task's merge requests, each once with every Run that opened
 or targeted it (a Run that did both is listed under both), the Runs whose bare number names no
 repository, and each review report with the revision it recorded. It reads the Machine that
@@ -885,8 +888,25 @@ by id, and anyone brings it back with `project_artefact_restore`.
 
 An agent reaches all of this through `collie_do`'s `project_create`, `project_set_repository`, `project_star`,
 `project_unstar`, `project_archive`, `project_restore`, `task_file`, `task_follow`,
-`task_unfollow`, `task_archive`, `task_restore` and `task_chat`, which take the same ids and are carried out by the Machine that owns them. Labels come from the work and existing Task
+`task_unfollow`, `task_archive`, `task_restore`, `task_chat`, `manager_open` and `manager_set`, which take the same ids and are carried out by the Machine that owns them. Labels come from the work and existing Task
 labels, and do not decide membership. A label you change is left alone.
+
+```sh
+collie project manager project-1a2b3c4d
+collie project manager project-1a2b3c4d --set agent=codex/gpt-5.5 --set effort=low
+collie project manager project-1a2b3c4d --set "fallbacks=claude/sonnet, pi"
+collie project manager project-1a2b3c4d --set default
+```
+
+`project manager` opens the Project's Manager on the Machine that owns the Project, or finds
+the one already live, and answers its terminal, harness, model, effort and the `hc attach`
+that opens it ([Project Managers](using.md#project-managers)). With `--set` it edits this
+Project's override of the `manager.agent`, `manager.effort` and `manager.fallbacks`
+settings instead: `agent` names a harness or `harness/model`, `fallbacks` a comma list of
+the same, and `default` drops the override so the settings decide again. A name no harness
+answers to is refused with nothing changed. The override is the Project's `manager` field in
+`project list`; it takes effect when the Manager next starts. The actions are `manager_open
+{project}` and `manager_set {project, agent?, effort?, fallbacks?, default?}`.
 
 An agent's commands retain their Run's Task scope, with related Runs reachable through
 lineage and explicit references. `COLLIE_AGENT`, then `COLLIE_RUN`, identifies the caller;
@@ -3026,6 +3046,10 @@ to every Machine: the latest edit of a key wins
 anything else in `config.json` are not settings and are refused. `agent_profile` takes its
 JSON as one quoted argument and is refused as a whole where any part of it is
 ([What Collie's agents get](using.md#what-collies-agents-get)).
+
+`manager.agent` (default `claude/opus`), `manager.effort` (default `high`) and
+`manager.fallbacks` choose the agent every Project's Manager runs on, unless a Project
+overrides them with `collie project manager --set`.
 
 `collie settings set board.done_days 3` keeps Seen Finished Tasks in Done for three days.
 The setting accepts whole days of at least 1 and defaults to 1. See

@@ -42,6 +42,12 @@ export const ProjectOrigin = Schema.Struct({
   moved: Schema.Array(Schema.String),
 });
 export type ProjectOrigin = typeof ProjectOrigin.Type;
+export const ManagerOverride = Schema.Struct({
+  agent: Schema.optionalKey(Schema.String),
+  effort: Schema.optionalKey(Schema.String),
+  fallbacks: Schema.optionalKey(Schema.Array(Schema.String)),
+});
+export type ManagerOverride = typeof ManagerOverride.Type;
 export const ProjectSchema = Schema.Struct({
   id: Schema.String,
   name: Schema.String,
@@ -53,6 +59,7 @@ export const ProjectSchema = Schema.Struct({
   forge: Schema.optionalKey(Schema.Literals(["github", "gitlab"])),
   origin: Schema.optionalKey(ProjectOrigin),
   description: Schema.optionalKey(ProjectDescription),
+  manager: Schema.optionalKey(ManagerOverride),
 });
 export type ProjectRecord = Schema.Schema.Type<typeof ProjectSchema>;
 const ProjectJson = Schema.fromJsonString(ProjectSchema);
