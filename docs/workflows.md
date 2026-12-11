@@ -1138,16 +1138,19 @@ finished and still carries the default branch's head. The Run's Checks run on th
 any that fails ends the Run with nothing pushed. Collie then pushes the shared branch without
 force. A push origin refuses, such as a protected branch, parks the Run for you with what the
 forge said; resume it once that is repaired. If origin's shared branch moved while the Run
-merged, as when a Task's merge request merged into it, the push is refused and the Run ends
-with nothing pushed: start `shared-branch` again to merge onto the new head. A shared branch
-already current pushes nothing.
+merged to a head the merge does not carry, as when a Task's merge request merged into it, the
+park says so as well: resuming would push the same merge again, so stop the Run and start
+`shared-branch` again to merge onto the new head. A shared branch already current pushes
+nothing.
 
 **With `final`:** it opens the shared branch's merge request onto the default branch, or finds
 the one already open and opens no other. The Task then offers **Release**, **Merge** and
 **Stage** on it, as `implement` does, and is not Landed while it is open. `collie project
 shared-branches` names, for each shared branch, the Project's Tasks merging into it with their merge
 requests' states, this Task and its merge request, and whether it is ready: every Task merged
-in and nothing behind the default branch.
+in and nothing behind the default branch. A Run started with no Task, on a shared branch or
+with `onto` naming one, opens its Task in the Project whose repository it runs in and that
+shares the branch, so the Task is counted there.
 
 ## `architecture`
 

@@ -273,17 +273,15 @@ export default defineWorkflow({
               .pipe(Effect.result);
             if (pushed._tag === "Failure") {
               const now = yield* git(cwd, ["fetch", "--quiet", "origin", `refs/heads/${branch}`]);
-              if (
+              const outgrown =
                 now.code === 0 &&
-                (yield* git(cwd, ["rev-parse", "FETCH_HEAD"])).out !== fetched
-              ) {
-                return yield* new WorkflowError({
-                  reason: `origin's ${branch} moved while this Run merged ${target} into it, so nothing was pushed. Start shared-branch again to merge onto its new head.`,
-                });
-              }
+                (yield* git(cwd, ["merge-base", "--is-ancestor", "FETCH_HEAD", "HEAD"])).code !== 0;
+              const refused = `origin refused ${branch}: ${pushed.failure.reason}.`;
               return yield* parked(
                 runId,
-                `origin refused ${branch}: ${pushed.failure.reason}. Repair it, then resume ${runId}.`,
+                outgrown
+                  ? `${refused} origin's ${branch} moved while this Run merged ${target} into it, so this merge cannot be pushed: stop ${runId} and start shared-branch again to merge onto its new head.`
+                  : `${refused} Repair it, then resume ${runId}.`,
                 "step-failed",
               );
             }

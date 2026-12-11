@@ -2,7 +2,7 @@ import * as Arr from "effect/Array";
 import * as Rec from "effect/Record";
 import { expect, test } from "bun:test";
 import * as Str from "effect/String";
-import { Effect, FileSystem, Option, Order, Predicate, Schema } from "effect";
+import { Effect, FileSystem, Option, Order, Predicate, Schema, Stream } from "effect";
 import { BoardMessage } from "../src/board-model";
 import { Wired } from "../src/publication";
 import { connect } from "../src/host";
@@ -556,12 +556,12 @@ const filedRun = Effect.fn("test.filedRun")(function* (
   return { task, runId };
 });
 
-test("sharedBranches names only its Project's Tasks merging into a shared branch, with their merge requests' states, and the shared branch's own Task and final merge request", () =>
+test("sharedBranches names only its Project's Tasks merging into a shared branch, the directly started shared branch's own Task and final merge request, and is ready only once every Task is merged and nothing is behind", () =>
   proves(
     "collie-shared-tasks-",
     (world) =>
       Effect.gen(function* () {
-        const { client, door, project, checkout } = yield* sharedShop(world, [
+        const { client, door, project, checkout, forge } = yield* sharedShop(world, [
           mrOf("7", SHARED),
           mrOf("8", SHARED, "merged"),
           mrOf("9", SHARED),
@@ -577,13 +577,10 @@ test("sharedBranches names only its Project's Tasks merging into a shared branch
           mr: mrUrl("9"),
           onto: SHARED,
         });
-        const final = yield* filedRun(door, checkout, project, "keep-final", "shared-branch", {
-          shared: SHARED,
-          final: "true",
-        });
-        expect((yield* ended(client, final.runId)).status.status).toBe("complete");
+        const final = yield* kept(client, checkout, "keep-final", "true");
+        expect((yield* ended(client, final)).status.status).toBe("complete");
         const finalCard = yield* until(
-          () => cardOf(door, final.runId),
+          () => cardOf(door, final),
           (one) => (one?.mr ?? null) !== null,
         );
         const readOf = Effect.fn("test.readOf")(function* () {
@@ -611,11 +608,33 @@ test("sharedBranches names only its Project's Tasks merging into a shared branch
         expect(first.final).toEqual({ task: finalCard?.id ?? "", mr: finalCard?.mr ?? "" });
         expect(first.behind?.count).toBe(0);
         expect(first.ready).toBe(false);
+
+        const model = yield* forge.model().pipe(Effect.orDie);
+        yield* forge
+          .set({
+            ...model,
+            mrs: Arr.map(model.mrs, (one) => (one.iid === "7" ? { ...one, state: "merged" } : one)),
+          })
+          .pipe(Effect.orDie);
+        yield* door
+          .runDetail({ runId: open.runId, tail: false, pages: 1, refreshMr: true })
+          .pipe(Stream.runHead);
+        const merged7 = yield* until(readOf, (one) =>
+          Arr.every(one.tasks, (task) => task.state === "merged"),
+        );
+        expect(merged7.tasks).toHaveLength(2);
+        expect(merged7.behind?.count).toBe(0);
+        expect(merged7.ready).toBe(true);
+
+        yield* moved(checkout);
+        const behind = yield* readOf();
+        expect(behind.behind?.count).toBe(1);
+        expect(behind.ready).toBe(false);
       }).pipe(Effect.orDie),
     [],
   ));
 
-test("a shared-branch Run whose push origin refuses because its shared branch moved meanwhile ends saying to start another, and leaves origin's new head", () =>
+test("a shared-branch Run whose push origin refuses because its shared branch moved meanwhile parks with the forge's reason, says to start another rather than resume, and leaves origin's new head", () =>
   proves(
     "collie-shared-raced-",
     (world) =>
@@ -647,11 +666,52 @@ test("a shared-branch Run whose push origin refuses because its shared branch mo
             (one.status.status !== "pending" && one.status.status !== "suspended"),
         );
 
-        expect(view.status.status).toBe("failed");
-        expect(view.status.status === "failed" ? view.status.reason : "").toContain(
-          `Start shared-branch again`,
-        );
+        expect(view.park?.kind).toBe("needs-you");
+        expect(view.parked).toContain("fetch first");
+        expect(view.parked).toContain(`stop ${runId} and start shared-branch again`);
+        expect(view.parked).not.toContain("then resume");
         expect(yield* git(origin, "log", "-1", "--format=%s", SHARED)).toBe("Race");
+      }).pipe(Effect.orDie),
+    [],
+  ));
+
+test("a shared-branch Run refused as a protected branch after origin's shared branch moved to a commit its merge already has parks with the forge's reason and says to resume", () =>
+  proves(
+    "collie-shared-caught-up-",
+    (world) =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const { client, checkout, origin } = yield* sharedShop(world, []);
+        const hook = `${world.home}/pre-receive`;
+        yield* fs.writeFileString(hook, `#!/bin/sh\necho "${PROTECTED}" >&2\nexit 1\n`);
+        yield* fs.chmod(hook, 0o755);
+        const catchUp = Arr.join(
+          [
+            `git -C ${checkout} push -q origin master:${SHARED}`,
+            `cp ${hook} ${origin}/hooks/pre-receive`,
+          ],
+          " && ",
+        );
+        const checks = yield* encode([
+          { name: "unit", executable: "sh", argv: ["-c", catchUp], cwd: "worktree" },
+        ]).pipe(Effect.orDie);
+        yield* fs.writeFileString(`${checkout}/.collie/verify.json`, checks);
+        yield* git(checkout, "commit", "-q", "-am", "Catch the shared branch up in the Check");
+        yield* git(checkout, "push", "-q", "origin", "master", `master:${SHARED}`);
+        yield* moved(checkout);
+
+        const runId = yield* kept(client, checkout, "keep-caught-up");
+        const view = yield* until(
+          () => viewOf(client, runId),
+          (one) =>
+            one.parked !== null ||
+            (one.status.status !== "pending" && one.status.status !== "suspended"),
+        );
+
+        expect(view.park?.kind).toBe("needs-you");
+        expect(view.parked).toContain(PROTECTED);
+        expect(view.parked).toContain(`then resume ${runId}`);
+        expect(yield* git(origin, "log", "-1", "--format=%s", SHARED)).toBe("Move master on");
       }).pipe(Effect.orDie),
     [],
   ));

@@ -369,6 +369,7 @@ import {
 } from "./task";
 import { appendEvent, pinRun } from "./task-context";
 import { hostInstallation, listProjects } from "./project";
+import { sharingProjectOf } from "./shared-branches";
 import { sharedNamed } from "./project-model";
 import { peersOf } from "./peers";
 import { nowIso, epochMs, isoAt } from "./time";
@@ -9732,6 +9733,20 @@ const makeRegistry: (
     const rootPane = opened === null ? null : (placed.worktree?.root_pane_id ?? null);
     const known =
       ask.workspace === undefined ? null : yield* taskOfWorkspace(workspace).pipe(Effect.orDie);
+    // WARNING: a fresh Task working on a Project's shared branch is filed in that Project, or its progress loses it.
+    const sharing =
+      known === null
+        ? yield* sharingProjectOf(placing.env, placed.cwd, [
+            placed.branch ?? placed.worktree?.branch ?? "",
+            ontoOf({
+              inputs: Rec.filterMap(ask.input, (value) =>
+                isText(value) ? Result.succeed(value) : Result.failVoid,
+              ),
+              strategies: generation.hints,
+            }) ?? "",
+          ]).pipe(Effect.orElseSucceed(() => null))
+        : null;
+    const installation = sharing === null ? null : yield* hostInstallation(placing.env.stateDir);
     const task =
       known ??
       (yield* newTask({
@@ -9741,6 +9756,11 @@ const makeRegistry: (
         rootPane,
         herd: yield* machineHerd(placing.env).pipe(Effect.orElseSucceed(() => null)),
       }).pipe(
+        Effect.map((made) =>
+          sharing === null || installation === null
+            ? made
+            : { ...made, project: { installation, id: sharing.id }, membership_seq: 1 },
+        ),
         Effect.flatMap((made) => writeTask(made)),
         Effect.orDie,
       ));

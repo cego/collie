@@ -6,9 +6,10 @@ import type { TaskView } from "./board-model";
 import type { PluginEnv } from "./env";
 import { defaultBase } from "./inputs";
 import { fetchOriginBranch, shell, whatItSaid } from "./mr";
+import { listProjects } from "./project";
 import type { ProjectRecord } from "./project";
 import type { SharedBranch, SharedBranchRead, SharedBranchTrial } from "./project-model";
-import { projectRepositories, projectsRoot } from "./projects";
+import { forgeIdentity, projectRepositories, projectsRoot } from "./projects";
 import { slugify } from "./template";
 
 const COMMITS_SHOWN = 10;
@@ -102,6 +103,30 @@ export const createSharedBranch = Effect.fn("SharedBranches.create")(function* (
     return yield* Effect.fail(`origin refused ${branch}: ${whatItSaid(pushed)}`);
   }
   return { name, branch, target, sha, adopted: false };
+});
+
+export const sharingProjectOf = Effect.fn("SharedBranches.sharingProjectOf")(function* (
+  env: PluginEnv,
+  cwd: string,
+  branches: ReadonlyArray<string>,
+) {
+  const sharing = Arr.filter(
+    yield* listProjects,
+    (one) =>
+      one.archived_at === undefined &&
+      Arr.some(one.shared_branches ?? [], (shared) => branches.includes(shared.branch)),
+  );
+  if (sharing.length === 0) {
+    return null;
+  }
+  const here = yield* forgeIdentity(env, cwd);
+  if ("error" in here) {
+    return null;
+  }
+  return Arr.findFirst(
+    sharing,
+    (one) => Str.toLowerCase(one.repository ?? "") === here.repository,
+  ).pipe(Option.getOrNull);
 });
 
 const mergeTrial = Effect.fn("SharedBranches.mergeTrial")(function* (
