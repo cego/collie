@@ -293,6 +293,7 @@ impl Settings {
             record_timing: None,
             setup_not_now: None,
             setup_never: None,
+            projects_shown: None,
         });
         model::sections(
             self.flock.as_ref().unwrap_or(&empty),

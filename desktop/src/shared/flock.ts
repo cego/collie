@@ -469,6 +469,7 @@ export const DesktopSettings = Schema.Struct({
   recordTiming: Schema.optionalKey(Schema.Boolean),
   setupNotNow: Schema.optionalKey(Schema.String),
   setupNever: Schema.optionalKey(Schema.Boolean),
+  projectsShown: Schema.optionalKey(Schema.Array(Schema.String)),
 });
 export type DesktopSettings = typeof DesktopSettings.Type;
 
@@ -483,6 +484,7 @@ export const DesktopSettingsChange = Schema.Struct({
   recordTiming: Schema.optionalKey(Schema.Boolean),
   setupNotNow: Schema.optionalKey(Schema.String),
   setupNever: Schema.optionalKey(Schema.Boolean),
+  projectsShown: Schema.optionalKey(Schema.Array(Schema.String)),
 });
 export type DesktopSettingsChange = typeof DesktopSettingsChange.Type;
 

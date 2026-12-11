@@ -1368,6 +1368,15 @@ Project still names the repository, so the suggestion comes back for you to acce
 but Collie leaves it alone. The same holds once a Project made from a suggestion is given
 another repository. The setting is shared by every paired Machine; the latest change wins.
 
+On Desktop the setting is a two-choice control, **ask me** or **create them**. When a Machine
+brings a Project Collie created, Desktop says so once in a toast: "Project "Content" created.
+Suggested from its repo, and your setting says to create these. 2 Tasks moved in." with
+**Undo**. Desktop keeps which ones it has said in its own settings file, so a restart does not
+say one again. Undo moves back to Unsorted only the Tasks Collie moved in that are still in the
+Project, then archives it; a Task moved since stays where it is. The Project's page says
+"Created by Collie from" its repository; one made from a suggestion by you or an agent names
+who made it instead.
+
 ### A Project's backlog
 
 A Project's backlog is read from what it is linked to, with no setting of its own: its Linear

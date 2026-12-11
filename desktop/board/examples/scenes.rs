@@ -771,7 +771,52 @@ const SCENES: &[Scene] = &[
     ("project", project),
     ("project-about", project_about),
     ("project-guidance", project_guidance),
+    ("settings-board", settings_board),
+    ("receipt", receipt),
 ];
+
+fn settings_board(app: &mut App) {
+    settings(app);
+    app.pages.settings.section = "Board".into();
+}
+
+/// The board as the first Machine says Collie created Content and moved two Tasks in.
+fn receipt(app: &mut App) {
+    board(app);
+    let harness = Harness::<App>::new();
+    app.core = Some(harness.core.clone());
+    let shown = &mut app.machines[0];
+    let installation = shown.machine.installation.clone();
+    let scope = json!({"installation": installation, "id": "content"});
+    let moved: Vec<String> = shown
+        .cards
+        .iter()
+        .take(2)
+        .map(|card| card.id.clone())
+        .collect();
+    for card in shown.cards.iter_mut().take(2) {
+        card.project_id = Some(Some(serde_json::from_value(scope.clone()).unwrap()));
+    }
+    let snapshot: Value = serde_json::from_str(
+        FLOCK
+            .lines()
+            .find(|line| line.contains("\"Snapshot\"") && line.contains(&installation))
+            .unwrap(),
+    )
+    .unwrap();
+    let machine = snapshot["machine"].clone();
+    app.apply(
+        serde_json::from_value(json!({"machine": machine, "message": {"_tag": "Projects",
+            "seq": 2, "projects": [{"installation": installation, "id": "content",
+                "name": "Content", "starred": false, "archived": false, "tasks": 2.0,
+                "needs": 0.0, "repository": "gitlab.com/spilnu/content", "forge": "gitlab",
+                "origin": {"suggestion": "repo:gitlab.com/spilnu/content", "by": "collie",
+                    "auto": true, "moved": moved}}]}}))
+        .unwrap(),
+    );
+    harness.fake.push("settings", Ok(json!({})));
+    harness.settle(app);
+}
 
 /// The Collie Project's page on its Board tab, its Tasks filed into it and one proposal waiting.
 fn project(app: &mut App) {

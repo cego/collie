@@ -1587,6 +1587,9 @@ pub(crate) fn notices(app: &App, k: &Kit) -> El {
         let id = notice.id;
         let mut toast = Toast::new(format!("notice-{id}"), notice.title.clone())
             .on_close(move |app: &mut App| app.dismiss(id));
+        if let Some(detail) = &notice.detail {
+            toast = toast.description(detail.clone());
+        }
         if !notice.ok {
             toast = toast.lead(icon(&icons::WARNING, 16.0).color(k.c.danger.icon));
         }
@@ -1595,7 +1598,7 @@ pub(crate) fn notices(app: &App, k: &Kit) -> El {
                 app.try_again(id)
             });
         }
-        if notice.undo.is_some() {
+        if !notice.undo.is_empty() {
             toast = toast.action(k, "Undo", true, move |app: &mut App, _| app.undo(id));
         }
         region = region.toast(

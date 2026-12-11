@@ -5035,6 +5035,8 @@ pub struct SettingsSuccess {
     pub setup_not_now: Option<String>,
     #[serde(rename = "setupNever", default, skip_serializing_if = "Option::is_none")]
     pub setup_never: Option<bool>,
+    #[serde(rename = "projectsShown", default, skip_serializing_if = "Option::is_none")]
+    pub projects_shown: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -5169,6 +5171,8 @@ pub struct SetSettingsPayload {
     pub setup_not_now: Option<String>,
     #[serde(rename = "setupNever", default, skip_serializing_if = "Option::is_none")]
     pub setup_never: Option<bool>,
+    #[serde(rename = "projectsShown", default, skip_serializing_if = "Option::is_none")]
+    pub projects_shown: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

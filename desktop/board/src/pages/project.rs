@@ -43,7 +43,30 @@ pub fn facts(project: &Project, machine: &str) -> String {
         (None, Some(_)) => "backlog from its issues".into(),
         (None, None) => "no backlog".into(),
     };
-    format!("{repository}, {backlog}, runs on {machine}")
+    let said = format!("{repository}, {backlog}, runs on {machine}");
+    match &project.origin {
+        Some(origin) if origin.auto => {
+            let from = project.repository.as_deref().unwrap_or("a suggestion");
+            format!("{said}. Created by Collie from {from}")
+        }
+        Some(origin) => format!(
+            "{said}. Created by {} from a suggestion",
+            creator(&origin.by)
+        ),
+        None => said,
+    }
+}
+
+/// Who an `origin.by` front door was.
+fn creator(door: &str) -> &str {
+    match door {
+        "desktop" | "board" => "you in Desktop",
+        "cli" | "cli-tty" => "you in the CLI",
+        "chat" => "the Flock chat",
+        "agent" => "an agent",
+        "schedule" => "a schedule",
+        other => other,
+    }
 }
 
 impl App {

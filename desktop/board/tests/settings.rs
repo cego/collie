@@ -1679,3 +1679,53 @@ fn a_launch_reach_setting_is_one_this_desktop_knows() {
     let (_harness, runtime) = holding("launch_reach.implement.collie");
     assert!(element(&runtime, "sync-panel").is_none());
 }
+
+#[test]
+fn suggested_projects_reads_ask_me_by_default_and_create_them_sends_true() {
+    let (harness, mut runtime) = opened_on("Board");
+    let tree = runtime.accessibility_json();
+    let mut radios = Vec::new();
+    let mut stack = vec![&tree];
+    while let Some(n) = stack.pop() {
+        if n["key"] == "flock-projects-create_suggested" {
+            let mut inner = vec![n];
+            while let Some(m) = inner.pop() {
+                if m["role"] == "radio-button" {
+                    let checked = m["states"]
+                        .as_array()
+                        .is_some_and(|s| s.iter().any(|one| one == "checked"));
+                    radios.push((m["name"].as_str().unwrap_or_default().to_string(), checked));
+                }
+                inner.extend(m["children"].as_array().into_iter().flatten());
+            }
+        }
+        stack.extend(n["children"].as_array().into_iter().flatten());
+    }
+    radios.sort();
+    assert_eq!(
+        radios,
+        [
+            ("ask me".to_string(), true),
+            ("create them".to_string(), false)
+        ]
+    );
+    assert_eq!(
+        row(&flock(json!({})), "projects.create_suggested").default_said,
+        "Default: ask me"
+    );
+    let [left, _, width, _] = element(&runtime, "flock-projects-create_suggested")
+        .unwrap()
+        .rect;
+    let (_, y) = runtime.find("flock-projects-create_suggested").unwrap();
+    let x = left + width * 0.75;
+    runtime.pointer_move(x, y);
+    runtime.frame_at(1000.0);
+    runtime.pointer_down(x, y);
+    runtime.frame_at(1050.0);
+    runtime.pointer_up(x, y);
+    runtime.frame_at(1100.0);
+    assert_eq!(
+        harness.fake.asked_of("setFlockSetting"),
+        [json!({ "key": "projects.create_suggested", "value": "true" })]
+    );
+}

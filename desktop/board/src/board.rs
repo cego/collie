@@ -10,6 +10,7 @@ mod dialogs;
 pub mod model;
 pub mod offer_form;
 pub mod questionnaire;
+mod receipts;
 pub mod view;
 
 use collie_desktop_protocol::generated::{About, LostState};
@@ -53,10 +54,11 @@ pub struct Trouble {
 pub struct Notice {
     pub id: u64,
     pub title: String,
+    pub detail: Option<String>,
     pub ok: bool,
     again: Option<Again>,
     /// What Undo sends: the inverse of the action it said went well.
-    undo: Option<Again>,
+    undo: Vec<Again>,
     pub shown: crate::toasts::Shown,
 }
 
@@ -243,6 +245,9 @@ pub struct Board {
     /// The cards picked to be filed, by key, in the order they were picked.
     pub filing: Vec<String>,
     pub notices: Vec<Notice>,
+    /// The Projects Collie created whose receipt this Desktop has said, as its settings keep them.
+    receipts_shown: Option<HashSet<String>>,
+    receipts_read: Option<Stop>,
     /// `kssh login` is running from a Machine's callout.
     pub logging_in: bool,
     /// Why the last `kssh login` failed.
@@ -433,6 +438,7 @@ impl App {
         self.settle_dialog();
         self.settle_check();
         self.about_heard();
+        self.say_receipts();
         // A record closes when its card leaves the Flock, except a Task's whose Machine is still
         // listed: an archived Task's host still holds its records.
         if let (Some(_), Some(key)) = (&self.open_run, self.board.opened.clone())
@@ -870,7 +876,7 @@ impl App {
                     undo: None,
                 });
                 if let Some(notice) = self.board.notices.iter_mut().find(|n| n.id == id) {
-                    notice.undo = undo;
+                    notice.undo = undo.into_iter().collect();
                 }
                 let archived = Some(crate::shell::Page::Archived);
                 if (Some(self.nav.page) == archived || self.nav.returns_to == archived)
@@ -932,13 +938,25 @@ impl App {
     fn notify(&mut self, title: String, ok: bool, again: Option<Again>) -> u64 {
         // What went well is said once; the next news takes its place.
         self.board.notices.retain(|n| !n.ok);
+        self.push_notice(title, None, ok, again, Vec::new())
+    }
+
+    fn push_notice(
+        &mut self,
+        title: String,
+        detail: Option<String>,
+        ok: bool,
+        again: Option<Again>,
+        undo: Vec<Again>,
+    ) -> u64 {
         let id = self.board.notices.iter().map(|n| n.id).max().unwrap_or(0) + 1;
         self.board.notices.push(Notice {
             id,
             title,
+            detail,
             ok,
             again,
-            undo: None,
+            undo,
             shown: Default::default(),
         });
         // WARNING: a notice with something to try again is kept until it is tried or dismissed.
@@ -972,7 +990,7 @@ impl App {
         let Some(at) = self.board.notices.iter().position(|n| n.id == id) else {
             return;
         };
-        if let Some(undo) = self.board.notices.remove(at).undo {
+        for undo in self.board.notices.remove(at).undo {
             self.send(undo);
         }
     }

@@ -4734,3 +4734,130 @@ fn a_projects_payload_without_suggestions_decodes_and_draws_none() {
     listed.sort();
     assert_eq!(listed, ["Docs", "Payouts", "Refunds"]);
 }
+
+const PC_CONTENT: &str = "repo:github.com/cego/content";
+
+/// mk-pc's board after Collie created Content from its suggestion and moved Refunds and
+/// Payouts in; Payouts has since been moved on to Payments.
+fn created_by_collie() -> Value {
+    let mut content = project("project-c1", "Content", false, false);
+    content["repository"] = json!("github.com/cego/content");
+    content["forge"] = json!("github");
+    content["origin"] = json!({"suggestion": PC_CONTENT, "by": "collie", "auto": true,
+        "moved": ["t-1", "t-2"]});
+    let in_content = |mut card: Value, seq: f64| {
+        card["projectId"] = json!({"installation": "inst-pc", "id": "project-c1"});
+        card["membershipSeq"] = json!(seq);
+        card
+    };
+    snapshot_with(
+        &pc(),
+        vec![
+            in_content(task("t-1", "Refunds", "active", json!({})), 4.0),
+            in_payments(task("t-2", "Payouts", "active", json!({})), false),
+            in_content(task("t-3", "Docs", "active", json!({})), 6.0),
+        ],
+        vec![
+            content,
+            project("project-payments", "Payments", false, false),
+        ],
+    )
+}
+
+const RECEIPT: [&str; 2] = [
+    "Project “Content” created",
+    "Suggested from its repo, and your setting says to create these. 2 Tasks moved in.",
+];
+
+/// What this Desktop's own settings hold, as the core answers them.
+fn local_settings(harness: &Harness<App>, runtime: &mut Runtime<App>, held: Value) {
+    harness.fake.push("settings", Ok(held));
+    settle(harness, runtime);
+}
+
+#[test]
+fn a_project_collie_created_is_said_once_and_not_again_after_a_restart() {
+    let harness = Harness::new();
+    let mut runtime = runtime_of(&harness, vec![created_by_collie()]);
+    local_settings(&harness, &mut runtime, json!({}));
+    let drawn = runtime.accessibility_json().to_string();
+    for line in RECEIPT {
+        assert!(drawn.contains(line), "the receipt says {line}");
+    }
+    let saved = harness.fake.asked_of("setSettings");
+    assert_eq!(saved, [json!({"projectsShown": ["inst-pc/project-c1"]})]);
+    let toasts = |runtime: &Runtime<App>| {
+        runtime
+            .accessibility_json()
+            .to_string()
+            .matches("Suggested from its repo")
+            .count()
+    };
+    let drawn = toasts(&runtime);
+    runtime
+        .state
+        .apply(serde_json::from_value(created_by_collie()).unwrap());
+    redraw(&mut runtime);
+    assert_eq!(
+        toasts(&runtime),
+        drawn,
+        "a later payload draws no second receipt"
+    );
+
+    let restarted = Harness::new();
+    let mut again = runtime_of(&restarted, vec![created_by_collie()]);
+    local_settings(&restarted, &mut again, saved[0].clone());
+    assert!(
+        !says(&again, &["Suggested from its repo"]),
+        "a restart draws none"
+    );
+    assert!(restarted.fake.asked_of("setSettings").is_empty());
+}
+
+#[test]
+fn undo_on_the_receipt_archives_the_project_and_files_its_moved_tasks_still_there_back() {
+    let harness = Harness::new();
+    let mut runtime = runtime_of(&harness, vec![created_by_collie()]);
+    local_settings(&harness, &mut runtime, json!({}));
+    press_named(&mut runtime, "button", "Undo");
+    let sent: Vec<Value> = acts(&harness)
+        .into_iter()
+        .map(|act| {
+            assert_eq!(act["installation"], "inst-pc");
+            act["action"].clone()
+        })
+        .collect();
+    assert_eq!(
+        sent,
+        [
+            json!({"_tag": "TaskFile", "filings": [{"task": "t-1", "expected": 4.0}]}),
+            json!({"_tag": "ProjectArchive", "project": "project-c1"}),
+        ]
+    );
+}
+
+#[test]
+fn the_facts_line_says_collie_created_it_from_its_repository_or_who_did_from_a_suggestion() {
+    let harness = Harness::new();
+    let mut by_hand = project("project-d1", "Docs", false, false);
+    by_hand["origin"] = json!({"suggestion": "repo:github.com/cego/docs", "by": "agent",
+        "auto": false, "moved": []});
+    let mut board = created_by_collie();
+    board["message"]["projects"]
+        .as_array_mut()
+        .unwrap()
+        .push(by_hand);
+    let mut runtime = runtime_of(&harness, vec![board]);
+    let mut facts = Vec::new();
+    for id in ["project-c1", "project-d1"] {
+        press(&mut runtime, &format!("project-inst-pc-{id}"));
+        facts.push(named(&runtime, "project-facts"));
+    }
+    assert_eq!(
+        facts,
+        [
+            "github.com/cego/content on GitHub, backlog from its issues, runs on mk-pc. Created by Collie from github.com/cego/content",
+            "No repository, no backlog, runs on mk-pc. Created by an agent from a suggestion",
+        ]
+    );
+}
