@@ -145,6 +145,7 @@ import type { CheckoutKind, InputStrategy } from "./definitions";
 import { EXCLUSIVE_STRATEGIES } from "./strategies";
 import type { RunsAsked } from "./run-list";
 import {
+  MetricSchema,
   appendMetric,
   noteRound,
   noteSlice,
@@ -183,6 +184,7 @@ import {
   autoMergingHere,
   branchTargetHead,
   fetchOriginBranch,
+  fetchStartBranch,
   whatItSaid,
   forgeHere,
   forgeOfProject,
@@ -216,6 +218,7 @@ import type { Metrics, Solution, Answered, Controlled, RequestConflict } from ".
 import {
   forgeOfRef,
   mrId,
+  mrsNamedIn,
   mrLabel,
   mrRefOf,
   mrRefsIn,
@@ -226,7 +229,7 @@ import {
   RecordedSolution,
   recommendedFirst,
 } from "./board-model";
-import { readMrStates } from "./merges";
+import { readForge, readMrStates } from "./merges";
 import { MergeRequests } from "./merge-requests";
 import { COLLIE_REPOSITORY, FORGES, forgeOf } from "./forge/forge";
 import { links } from "./forge/review";
@@ -291,7 +294,7 @@ import { SELF, argumentsWithout, inputsFor, offersFrom } from "./offers";
 import type { Declared, Offer } from "./offers";
 import { isOutcome, REQUESTABLE } from "./outcome";
 import { Foreground } from "./foreground";
-import { MovedFacts, StoreWrites } from "./store-writes";
+import { HeldRecords, MovedFacts, StoreWrites } from "./store-writes";
 import type { Named } from "./store-writes";
 import {
   Store,
@@ -312,6 +315,7 @@ import type {
   StoreApi,
 } from "./store";
 import { HostRefused, RequestedBy, RunReport } from "./board-model";
+import { recordPush } from "./pushes";
 import type { Disposition } from "./board-model";
 import {
   TASK_INPUT,
@@ -357,6 +361,8 @@ import {
   writeTask,
 } from "./task";
 import { appendEvent, pinRun } from "./task-context";
+import { hostInstallation } from "./project";
+import { peersOf } from "./peers";
 import { nowIso, epochMs, isoAt } from "./time";
 import { recordWatchEvent } from "./watch-journal";
 import type { WatchEvent } from "./watch-journal";
@@ -3605,7 +3611,17 @@ export function engineLayer(options: {
           const storage = Layer.effect(MessageStorage.MessageStorage)(
             Effect.gen(function* () {
               const inner = yield* MessageStorage.MessageStorage;
-              return touching(inner, yield* SqlClient.SqlClient, yield* EngineTouches);
+              const db = yield* SqlClient.SqlClient;
+              yield* db`
+                CREATE INDEX IF NOT EXISTS cluster_messages_wake_idx
+                ON cluster_messages (shard_id, entity_type, entity_id, deliver_at)
+                WHERE processed = 0
+              `.pipe(Effect.orDie);
+              yield* db`
+                CREATE INDEX IF NOT EXISTS cluster_messages_entity_id_idx
+                ON cluster_messages (entity_id, processed)
+              `.pipe(Effect.orDie);
+              return touching(inner, db, yield* EngineTouches);
             }),
           ).pipe(Layer.provide(SqlMessageStorage.layer));
           const cluster = Sharding.layer.pipe(
@@ -3644,8 +3660,10 @@ const oneShard = Layer.effectDiscard(
     }>`SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('cluster_messages', 'cluster_locks')`;
     for (const { name } of tables) {
       yield* name === "cluster_messages"
-        ? sql`UPDATE cluster_messages SET shard_id = ${ONE_SHARD} WHERE shard_id < ${ONE_SHARD} OR shard_id > ${ONE_SHARD}`
-        : sql`DELETE FROM cluster_locks WHERE shard_id < ${ONE_SHARD} OR shard_id > ${ONE_SHARD}`;
+        ? // oxlint-disable-next-line collie/no-n-plus-one-query -- One-time startup shard migration over at most 2 table names.
+          sql`UPDATE cluster_messages SET shard_id = ${ONE_SHARD} WHERE shard_id < ${ONE_SHARD} OR shard_id > ${ONE_SHARD}`
+        : // oxlint-disable-next-line collie/no-n-plus-one-query -- One-time startup shard migration over at most 2 table names.
+          sql`DELETE FROM cluster_locks WHERE shard_id < ${ONE_SHARD} OR shard_id > ${ONE_SHARD}`;
     }
   }).pipe(Effect.orDie),
 );
@@ -3724,6 +3742,7 @@ const lineageIn = (store: StoreApi) =>
   Effect.fn("Engine.lineageOf")(function* (runId: string) {
     const lineage = [runId];
     for (let at = 0; at < lineage.length; at++) {
+      // oxlint-disable-next-line collie/no-n-plus-one-query -- Sequential parent-pointer walk; each step discovers the next parent id.
       const row = yield* store.run(lineage[at]!);
       if (row === null) {
         continue;
@@ -4071,10 +4090,36 @@ const passAsked: (asked: Parameters<Sdk.HostApi["verify"]>[0]) => CheckPass = (a
   return { pass: asked.pass ?? "check" };
 };
 
-// WARNING: anything acting for a Run asks this, never defaultBase, or it judges an onto Run against the wrong branch.
-const targetBranchOf = (store: StoreApi, runId: string, cwd: string) =>
+type MergesInto = (
+  mr: string,
+  cwd: string,
+) => Effect.Effect<
+  string,
+  TargetUnreadable,
+  ChildProcessSpawner.ChildProcessSpawner | ForgeHttp | MergeRequests
+>;
+
+const liveMergesInto: MergesInto = (mr, cwd) => forgeTargetOf(mr, cwd, runShell);
+
+// WARNING: Oversight reads the saved forge reading, as the Run Diff does, so a checkpoint never asks the forge; only a merge request not read yet is asked live.
+const savedMergesInto: MergesInto = (mr, cwd) =>
   Effect.gen(function* () {
-    return (yield* chosenTarget(store, runId, cwd)) ?? (yield* defaultBase(runShell, cwd));
+    const id = yield* mrIdIn(mr, cwd, runShell);
+    const saved = id === null ? undefined : (yield* readForge("", [id])).get(id)?.target;
+    return saved || (yield* liveMergesInto(mr, cwd));
+  });
+
+// WARNING: anything acting for a Run asks this, never defaultBase, or it judges an onto Run against the wrong branch.
+const targetBranchOf = (
+  store: StoreApi,
+  runId: string,
+  cwd: string,
+  mergesInto: MergesInto = liveMergesInto,
+) =>
+  Effect.gen(function* () {
+    return (
+      (yield* chosenTarget(store, runId, cwd, mergesInto)) ?? (yield* defaultBase(runShell, cwd))
+    );
   });
 
 export const keepTarget = (
@@ -4099,25 +4144,33 @@ export const keepTarget = (
     }
   });
 
-const chosenTarget = (store: StoreApi, runId: string, cwd: string) =>
+const chosenTarget = (
+  store: StoreApi,
+  runId: string,
+  cwd: string,
+  mergesInto: MergesInto = liveMergesInto,
+) =>
   Effect.gen(function* () {
     const records = yield* RunRecords;
     const seen = new Set<string>();
     for (let at: string | null = runId; at !== null && !seen.has(at);) {
       seen.add(at);
+      // oxlint-disable-next-line collie/no-n-plus-one-query -- Chosen target walks the stacked-blocker chain, whose next Run is named only by this step's row; usually one step.
       const row: RunRow | null = yield* store.run(at);
       if (row === null) {
         return null;
       }
+      // oxlint-disable-next-line collie/no-n-plus-one-query -- Chosen target walks the stacked-blocker chain, whose next Run is named only by this step's row; usually one step.
       const onto: string | null = yield* records.control(TARGET_BRANCH, at);
       if (onto !== null) {
         return onto;
       }
+      // oxlint-disable-next-line collie/no-n-plus-one-query -- Chosen target walks the stacked-blocker chain, whose next Run is named only by this step's row; usually one step.
       const pointed: string | null = yield* records.control(GIVEN_MERGE_REQUEST, at);
       const given: string | null = mergeRequestIn(pointed);
       const opened: string | null = yield* recordedMergeRequest(at);
       const target: string | null = yield* chosenTargetOf({ onto, mr: opened ?? given }, (mr) =>
-        forgeTargetOf(mr, cwd, runShell),
+        mergesInto(mr, cwd),
       );
       if (target === null) {
         return null;
@@ -4309,6 +4362,10 @@ const recoveryFor = Effect.fn("Engine.recoveryFor")(function* (
   });
 });
 
+export const PinnedPublishHead = Context.Reference<string | undefined>("collie/PinnedPublishHead", {
+  defaultValue: () => undefined,
+});
+
 export const hostLayer: (options: {
   readonly dir: string;
   readonly userDir?: string;
@@ -4352,6 +4409,12 @@ export const hostLayer: (options: {
       // WARNING: null where the target cannot be read, which every caller but Integration treats as nothing to judge against.
       const knownTargetOf = (runId: string, cwd: string) =>
         targetOf(runId, cwd).pipe(Effect.catchTag("TargetUnreadable", () => Effect.succeed(null)));
+      const oversightTargetOf = (runId: string, cwd: string) =>
+        under(
+          targetBranchOf(store, runId, cwd, savedMergesInto).pipe(
+            Effect.provideService(RunRecords, runRecords),
+          ),
+        ).pipe(Effect.catchTag("TargetUnreadable", () => Effect.succeed(null)));
       const journalWatch = (event: WatchEvent) => under(recordWatchEvent(dir)(event));
       const beganRoundOf = (runId: string) =>
         Effect.flatMap(runRecords.control(STARTED_ROUND, runId), (text) =>
@@ -4541,6 +4604,7 @@ export const hostLayer: (options: {
         let from = runId;
         while (from !== "" && !lineage.includes(from)) {
           lineage.unshift(from);
+          // oxlint-disable-next-line collie/no-n-plus-one-query -- Sequential recovery-parent pointer chain; each hop discovers the next id.
           from = (yield* runRecords.fact(from, RECOVERY_PARENT)) ?? "";
         }
         return lineage;
@@ -4553,6 +4617,7 @@ export const hostLayer: (options: {
         Effect.map(
           Effect.forEach(runs, (runId) =>
             Effect.gen(function* () {
+              // oxlint-disable-next-line collie/no-n-plus-one-query -- Small lineage slice cached in RunRow HeldRecords once Wave 1 Ticket 05 lands.
               const row = yield* store.run(runId).pipe(Effect.orDie);
               const consumed =
                 row === null
@@ -5361,6 +5426,7 @@ export const hostLayer: (options: {
             details.set(run, {
               repo: options.repo || ".",
               change: options.change || null,
+              // oxlint-disable-next-line collie/no-n-plus-one-query -- Held Run family lookup; served from HeldRecords.
               ended: (yield* set(STOP, run)) || (yield* runRecords.fact(run, TERMINAL)) !== null,
               mr: yield* mergeRequestOf(run),
             });
@@ -6207,22 +6273,27 @@ export const hostLayer: (options: {
               if (!target) {
                 return yield* fail("origin's default branch could not be read; name --onto");
               }
+              const headRef = asked.head ?? "HEAD";
+              const head =
+                (yield* PinnedPublishHead) ??
+                (yield* runShell(
+                  "git",
+                  ["rev-parse", "--verify", "--end-of-options", `${headRef}^{commit}`],
+                  cwd,
+                ).pipe(
+                  Effect.map((resolved) => (resolved.code === 0 ? Str.trim(resolved.stdout) : "")),
+                ));
+              if (!head) {
+                return yield* fail(`${headRef} could not be resolved to a commit in ${cwd}`);
+              }
               const ref = named == null ? target : yield* defaultStart(cwd, runShell, named);
-              const base = yield* runShell(
-                "git",
-                ["merge-base", "--", ref, asked.head ?? "HEAD"],
-                cwd,
-              );
+              const base = yield* runShell("git", ["merge-base", "--", ref, head], cwd);
               if (base.code !== 0 || !Str.trim(base.stdout)) {
                 return yield* fail(whatItSaid(base) || `cannot find the merge base with ${target}`);
               }
               const commits = yield* runShell(
                 "git",
-                [
-                  "log",
-                  "--format=%h%x00%s%x00%B%x00",
-                  `${Str.trim(base.stdout)}..${asked.head ?? "HEAD"}`,
-                ],
+                ["log", "--format=%h%x00%s%x00%B%x00", `${Str.trim(base.stdout)}..${head}`],
                 cwd,
               );
               if (commits.code !== 0) {
@@ -6259,9 +6330,8 @@ export const hostLayer: (options: {
                 "git",
                 [
                   "push",
-                  ...(asked.head === undefined
-                    ? ["-u", "origin", "HEAD"]
-                    : ["origin", `${asked.head}^{commit}:refs/heads/${branch}`]),
+                  "origin",
+                  `${head}^{commit}:refs/heads/${branch}`,
                   ...(asked.skipCi && here.forge.name === "gitlab" ? ["-o", "ci.skip"] : []),
                 ],
                 cwd,
@@ -6275,12 +6345,20 @@ export const hostLayer: (options: {
                 branch,
                 state: "",
               });
-              if (asked.head !== undefined) {
-                yield* runShell(
-                  "git",
-                  ["branch", `--set-upstream-to=origin/${branch}`, branch],
-                  cwd,
-                );
+              yield* runShell("git", ["branch", `--set-upstream-to=origin/${branch}`, branch], cwd);
+              const journalPush = (url: string | null, opened: boolean) =>
+                Effect.flatMap(nowIso, (at) =>
+                  recordPush(runDir(dir, asked.runId), {
+                    at,
+                    branch,
+                    head,
+                    mr: url === null ? null : mrId(url),
+                    url,
+                    opened,
+                  }),
+                ).pipe(Effect.provideService(RunRecords, runRecords));
+              if (asked.pushOnly || ready.existing) {
+                yield* journalPush(ready.existing || null, false);
               }
               if (asked.pushOnly) {
                 return { url: ready.existing ?? "" };
@@ -6312,8 +6390,10 @@ export const hostLayer: (options: {
                 runShell,
               );
               if (!opened.ok) {
+                yield* journalPush(null, false);
                 return yield* fail(opened.reason);
               }
+              yield* journalPush(opened.url, true);
               return { url: opened.url };
             }).pipe(
               Effect.mapError((error) =>
@@ -7418,8 +7498,9 @@ export const hostLayer: (options: {
             held: yield* set(HOLD, runId),
             family:
               row === null
-                ? [runId]
-                : yield* familyOf(yield* store.runs, row, (id) => runDir(dir, id)).pipe(
+                ? Effect.succeed([runId])
+                : store.runs.pipe(
+                    Effect.flatMap((rows) => familyOf(rows, row)),
                     Effect.provideContext(bun),
                   ),
             dirOf: (id: string) => runDir(dir, id),
@@ -7428,7 +7509,7 @@ export const hostLayer: (options: {
                 Effect.flatMap(checkoutOf),
                 Effect.map((one) => one.cwd),
               ),
-            targetOf: knownTargetOf,
+            targetOf: oversightTargetOf,
             herd: task?.herd ?? (yield* hostHerd),
           };
         });
@@ -7780,10 +7861,61 @@ const REVIEWED = "reviewed";
 const decodeInput = Schema.decodeUnknownEffect(
   Schema.fromJsonString(Schema.Record(Schema.String, Schema.Json)),
 );
+const decodeInputOption = Schema.decodeUnknownOption(
+  Schema.fromJsonString(Schema.Record(Schema.String, Schema.Json)),
+);
 
 const decodeStrings = Schema.decodeUnknownEffect(
   Schema.fromJsonString(Schema.Record(Schema.String, Schema.String)),
 );
+const decodeStringsOption = Schema.decodeUnknownOption(
+  Schema.fromJsonString(Schema.Record(Schema.String, Schema.String)),
+);
+const decodeReportOption = Schema.decodeOption(Schema.fromJsonString(RunReport));
+const decodeRecoveryMetrics = Schema.decodeOption(
+  Schema.fromJsonString(Schema.Array(MetricSchema)),
+);
+
+interface DecodedRunRowFields {
+  readonly input: Readonly<Record<string, Schema.Json>>;
+  readonly placing: typeof PlacingJson.Type | undefined;
+  readonly report: RunReport | undefined;
+  readonly provenance: Readonly<Record<string, string>>;
+  readonly options: Readonly<Record<string, string>>;
+}
+
+const decodedRunRowCache = new WeakMap<RunRow, DecodedRunRowFields>();
+const decodedRowJsonByKey = new Map<string, DecodedRunRowFields>();
+const DECODED_ROW_CACHE_LIMIT = 512;
+
+const EMPTY_INPUT: Readonly<Record<string, Schema.Json>> = {};
+const EMPTY_STRINGS: Readonly<Record<string, string>> = {};
+
+const decodedRowFieldsOf = (row: RunRow) => {
+  const byObj = decodedRunRowCache.get(row);
+  if (byObj !== undefined) {
+    return byObj;
+  }
+  const key = `${row.input}\0${row.placing ?? ""}\0${row.report ?? ""}\0${row.provenance ?? ""}\0${row.options ?? ""}`;
+  const byText = decodedRowJsonByKey.get(key);
+  if (byText !== undefined) {
+    decodedRunRowCache.set(row, byText);
+    return byText;
+  }
+  const decoded: DecodedRunRowFields = {
+    input: Option.getOrElse(decodeInputOption(row.input), () => EMPTY_INPUT),
+    placing: Option.getOrUndefined(decodePlacing(row.placing ?? "")),
+    report: Option.getOrUndefined(decodeReportOption(row.report ?? "")),
+    provenance: Option.getOrElse(decodeStringsOption(row.provenance ?? "{}"), () => EMPTY_STRINGS),
+    options: Option.getOrElse(decodeStringsOption(row.options ?? "{}"), () => EMPTY_STRINGS),
+  };
+  if (decodedRowJsonByKey.size >= DECODED_ROW_CACHE_LIMIT) {
+    decodedRowJsonByKey.delete(decodedRowJsonByKey.keys().next().value!);
+  }
+  decodedRowJsonByKey.set(key, decoded);
+  decodedRunRowCache.set(row, decoded);
+  return decoded;
+};
 
 export interface Given {
   readonly json: Readonly<Record<string, Schema.Json>>;
@@ -8756,6 +8888,12 @@ const makeRegistry: (
     ));
   const bun = yield* Effect.context<PlatformServices | SecureRandom.SecureRandom | Records>();
   const runRecords = Context.get(bun, RunRecords);
+  const heldRecords = Option.getOrUndefined(yield* Effect.serviceOption(HeldRecords));
+  const engineSql = Option.getOrUndefined(yield* Effect.serviceOption(SqlClient.SqlClient));
+  const inHeldBatch = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+    heldRecords?.batch === undefined || engineSql === undefined
+      ? effect
+      : heldRecords.batch(engineSql, effect);
   const mergeRequestOf = (runId: string) =>
     recordedMergeRequest(runId).pipe(Effect.provideContext(bun));
 
@@ -8808,6 +8946,11 @@ const makeRegistry: (
       return;
     }
     if (listed.code !== 0 && listed.code !== 2) {
+      if (
+        (yield* git("rev-parse", "--verify", "--quiet", `refs/remotes/origin/${named}`)).code === 0
+      ) {
+        return;
+      }
       return yield* refusedInput(
         `"${field}" names ${named}, but origin could not be read: ${whatItSaid(listed)}`,
       );
@@ -9297,7 +9440,7 @@ const makeRegistry: (
       return yield* startOf(ask.project);
     }
     const branch = Str.trim(onto);
-    const fetched = yield* fetchOriginBranch(runShell, ask.project, branch);
+    const fetched = yield* fetchStartBranch(runShell, ask.project, branch);
     if (fetched.code !== 0) {
       return yield* refusedInput(`could not fetch ${branch} from origin: ${whatItSaid(fetched)}`);
     }
@@ -9458,7 +9601,7 @@ const makeRegistry: (
     }
     const pointed = yield* mrIdOf(pointedAt(generation, ask.input), placed.cwd);
     if (pointed !== null) {
-      yield* store.noteMergeRequest(ask.runId, pointed);
+      yield* store.noteMergeRequest(ask.runId, pointed, "placement");
     }
     if (ask.taskLabel === undefined) {
       // WARNING: the first Run of a queued Task adopts where it was placed; until then the Task had none.
@@ -9653,7 +9796,15 @@ const makeRegistry: (
     return task === null
       ? Effect.void
       : Effect.gen(function* () {
-          yield* pinRun({ task, run: row.run }).pipe(Effect.orElseSucceed(() => null));
+          const installation = yield* hostInstallation(placing.env.stateDir);
+          const machines = new Map(
+            Arr.map(yield* peersOf(placing.env.stateDir), (peer) => [peer.installation, peer.name]),
+          );
+          yield* pinRun({
+            task,
+            run: row.run,
+            here: installation === null ? undefined : { installation, machines },
+          }).pipe(Effect.orElseSucceed(() => null));
           yield* appendEvent({
             task,
             id: `run:${row.run}`,
@@ -10156,11 +10307,10 @@ const makeRegistry: (
     load = false,
   ) {
     const fs = read ?? hostFs;
-    const input = yield* decodeInput(row.input).pipe(Effect.orElseSucceed(() => ({})));
-    const placing = Option.getOrUndefined(decodePlacing(row.placing ?? ""));
-    const report = Option.getOrUndefined(
-      Schema.decodeOption(Schema.fromJsonString(RunReport))(row.report ?? ""),
-    );
+    const fields = decodedRowFieldsOf(row);
+    const input = fields.input;
+    const placing = fields.placing;
+    const report = fields.report;
     const linkNotices = yield* readLinkDeliveries(runDir(dir, row.run)).pipe(
       Effect.provideContext(bun),
     );
@@ -10180,18 +10330,8 @@ const makeRegistry: (
       registration: row.generation,
       entry: entryOf(row.generation),
       input,
-      provenance: yield* decodeStrings(row.provenance ?? "{}").pipe(
-        Effect.orElseSucceed(() => {
-          const none: Record<string, string> = {};
-          return none;
-        }),
-      ),
-      options: yield* decodeStrings(row.options ?? "{}").pipe(
-        Effect.orElseSucceed(() => {
-          const none: Record<string, string> = {};
-          return none;
-        }),
-        Effect.flatMap((options) => optionsNow(dir, row.run, options)),
+      provenance: fields.provenance,
+      options: yield* optionsNow(dir, row.run, fields.options).pipe(
         Effect.provideService(FileSystem.FileSystem, fs),
         Effect.provideContext(bun),
       ),
@@ -10209,12 +10349,37 @@ const makeRegistry: (
         ),
       );
     const parked = control(PARKED);
-    const metrics = yield* readMetrics(evidenceDir(dir, row.run)).pipe(
-      Effect.provideService(FileSystem.FileSystem, fs),
-      Effect.provideContext(bun),
-    );
-    const recovery = recoveriesIn(metrics);
-    const lastPark = Option.getOrUndefined(Arr.findLast(metrics, (line) => line.kind === "halt"));
+    const projectedRecovery =
+      runRecords.recoveryState === undefined
+        ? Option.none()
+        : Option.some(yield* runRecords.recoveryState(row.run));
+    const { recovery, lastPark } = Option.isSome(projectedRecovery)
+      ? {
+          recovery:
+            projectedRecovery.value === null
+              ? []
+              : Option.getOrElse(
+                  decodeRecoveryMetrics(projectedRecovery.value.recent_json),
+                  () => [],
+                ),
+          lastPark:
+            projectedRecovery.value?.last_halt_at == null
+              ? undefined
+              : {
+                  at: projectedRecovery.value.last_halt_at,
+                  park: projectedRecovery.value.last_halt_park ?? undefined,
+                },
+        }
+      : yield* Effect.map(
+          readMetrics(evidenceDir(dir, row.run)).pipe(
+            Effect.provideService(FileSystem.FileSystem, fs),
+            Effect.provideContext(bun),
+          ),
+          (metrics) => ({
+            recovery: recoveriesIn(metrics),
+            lastPark: Option.getOrUndefined(Arr.findLast(metrics, (line) => line.kind === "halt")),
+          }),
+        );
     const info =
       parked === null
         ? null
@@ -10310,6 +10475,7 @@ const makeRegistry: (
   const controlsOf = Effect.fn("Engine.controlsOf")(function* (runId: string) {
     const set: Array<string> = [];
     for (const control of [HOLD, STOP]) {
+      // oxlint-disable-next-line collie/no-n-plus-one-query -- Checks the 2 fixed control flags on one held Run; served from HeldRecords.
       if ((yield* runRecords.control(control, runId)) !== null) {
         set.push(control);
       }
@@ -10655,29 +10821,33 @@ const makeRegistry: (
     kept?: KeptViews,
     load?: boolean,
   ) =>
-    Effect.gen(function* () {
-      if (kept === undefined) {
-        return yield* Effect.forEach(rows, (row) => viewOf(row, read, load), { concurrency });
-      }
-      keeping.add(kept);
-      const decided = yield* store.decided;
-      const live = new Set(
-        Arr.map(yield* store.liveOf(Arr.map(rows, (row) => row.run)), (row) => row.run),
-      );
-      const views: Array<RunView | undefined> = Arr.map(rows, (row) => keptHit(row, decided, kept));
-      yield* Effect.forEach(
-        rows,
-        (row, at) =>
-          views[at] === undefined
-            ? Effect.map(keepView(row, decided, kept, live.has(row.run), read, load), (view) => {
-                views[at] = view;
-              })
-            : Effect.void,
-        { concurrency, discard: true },
-      );
-      // WARNING: every slot a hit left empty was filled by its keepView above.
-      return views as Array<RunView>;
-    });
+    inHeldBatch(
+      Effect.gen(function* () {
+        if (kept === undefined) {
+          return yield* Effect.forEach(rows, (row) => viewOf(row, read, load), { concurrency });
+        }
+        keeping.add(kept);
+        const decided = yield* store.decided;
+        const live = new Set(
+          Arr.map(yield* store.liveOf(Arr.map(rows, (row) => row.run)), (row) => row.run),
+        );
+        const views: Array<RunView | undefined> = Arr.map(rows, (row) =>
+          keptHit(row, decided, kept),
+        );
+        yield* Effect.forEach(
+          rows,
+          (row, at) =>
+            views[at] === undefined
+              ? Effect.map(keepView(row, decided, kept, live.has(row.run), read, load), (view) => {
+                  views[at] = view;
+                })
+              : Effect.void,
+          { concurrency, discard: true },
+        );
+        // WARNING: every slot a hit left empty was filled by its keepView above.
+        return views as Array<RunView>;
+      }),
+    );
 
   const rowsAsked = (asked: RunsAsked) => {
     switch (asked._tag) {
@@ -10702,13 +10872,15 @@ const makeRegistry: (
   };
 
   const view = (runId: string) =>
-    store
-      .run(runId)
-      .pipe(
-        Effect.flatMap((row) =>
-          row === null ? Effect.succeed(null) : viewOf(row, undefined, true),
+    inHeldBatch(
+      store
+        .run(runId)
+        .pipe(
+          Effect.flatMap((row) =>
+            row === null ? Effect.succeed(null) : viewOf(row, undefined, true),
+          ),
         ),
-      );
+    );
 
   const watched = new Map<string, { readonly row: RunRow; said: string }>();
   const runOf = new Map<string, string>();
@@ -11651,7 +11823,7 @@ const makeRegistry: (
   const unnamedTarget = (value: Schema.Json | undefined) =>
     value === undefined || (isText(value) && Str.trim(value) === "");
 
-  // WARNING: a start naming no target takes the one of the Run it recovers, else its Task's.
+  // WARNING: a start naming no target takes the one of the Run it recovers, else its Task's; a default-branch one is not named, so admission never asks origin for the branch a Run lands on anyway.
   const inheritedTarget = Effect.fn("Engine.Registry.inheritedTarget")(function* (
     generation: Generation,
     options: Pick<StartOptions, "input" | "text" | "parent" | "task">,
@@ -11667,22 +11839,27 @@ const makeRegistry: (
     const named =
       recovers === undefined ? undefined : (options.text?.[recovers] ?? options.input[recovers]);
     const recovered = isText(named) && Str.trim(named) !== "" ? runOfDir(Str.trim(named)) : null;
-    for (const id of new Set([recovered, options.parent ?? null])) {
-      const predecessor = id === null ? null : yield* store.run(id);
-      if (predecessor === null) {
+    const ids = Arr.dedupe(
+      Arr.filter([recovered, options.parent ?? null], (id): id is string => id !== null),
+    );
+    const rows = yield* store.ofRuns(ids);
+    for (const id of ids) {
+      const predecessor = Arr.findFirst(rows, (row) => row.run === id);
+      if (Option.isNone(predecessor)) {
         continue;
       }
-      const checkout = placedOf(predecessor, {}).cwd;
+      const checkout = placedOf(predecessor.value, {}).cwd;
       const cwd = (yield* fs.exists(checkout).pipe(Effect.orElseSucceed(() => false)))
         ? checkout
-        : predecessor.project;
-      const target = yield* chosenTarget(store, predecessor.run, cwd).pipe(
+        : predecessor.value.project;
+      const target = yield* chosenTarget(store, predecessor.value.run, cwd).pipe(
         Effect.provideService(RunRecords, runRecords),
         Effect.provideContext(hostServices),
         Effect.mapError((failure) => new HostRefused({ reason: failure.reason })),
       );
       if (target !== null) {
-        return { [field]: target };
+        const fallback = yield* defaultBase(runShell, cwd).pipe(Effect.provideContext(bun));
+        return target === fallback ? none : { [field]: target };
       }
     }
     const onto =
@@ -11981,6 +12158,13 @@ const makeRegistry: (
           [yield* mergeRequestOf(row.run), pointedAt(recorded, given)],
           (said) => mrIdOf(said, cwd),
         );
+        const intent = yield* readIntent(runDir(dir, row.run)).pipe(
+          Effect.orElseSucceed(() => null),
+        );
+        const goalMrs = mrsNamedIn(intent?.goal ?? null);
+        if (goalMrs.length > 0) {
+          yield* store.syncRunMrs(row.run, "goal", goalMrs);
+        }
         yield* store.mrsRead(
           row.run,
           Arr.filter(mrs, (mr) => mr !== null),

@@ -333,22 +333,24 @@ export const watching = (
       );
     });
   const doorHandlers = doorHandlersWith();
-  const doorWith = (toasted?: PubSub.PubSub<Toasted>) =>
+  // WARNING: a door's declaration is kept by client id, so two doors over one handlers set need ids of their own.
+  let doors = 0;
+  const doorOver = (handlers: Effect.Success<typeof doorHandlers>) =>
     Effect.gen(function* () {
+      const id = doors++;
       let answered: (response: RpcMessage.FromServer<DoorRpcs>) => Effect.Effect<void> = () =>
         Effect.void;
-      const handlers = yield* doorHandlersWith(toasted);
       const served = yield* RpcServer.makeNoSerialization(FrontDoorRpcs, {
         onFromServer: (response) => answered(response),
       }).pipe(Effect.provideContext(handlers));
       const client = yield* RpcClient.makeNoSerialization(FrontDoorRpcs, {
         supportsAck: true,
-        onFromClient: ({ message }) => served.write(0, message),
+        onFromClient: ({ message }) => served.write(id, message),
       });
       answered = client.write;
       return client.client;
     });
-  const door = doorWith();
+  const door = Effect.flatMap(doorHandlers, doorOver);
 
   const recovering = Effect.gen(function* () {
     const registry = yield* Registry;
@@ -384,6 +386,7 @@ export const watching = (
   const runEffect = <A, E>(
     effect: Effect.Effect<A, E, PlatformServices | Scope.Scope>,
     paced = true,
+    ticking?: () => boolean,
   ) =>
     runLive(
       fastForward(
@@ -392,6 +395,7 @@ export const watching = (
         ),
         250,
         paced,
+        ticking,
       ),
     );
 
@@ -417,8 +421,9 @@ export const watching = (
     mergeWatchedWith,
     reviewRound,
     door,
-    doorWith,
+    doorOver,
     doorHandlers,
+    doorHandlersWith,
     recovering,
     started,
     status,

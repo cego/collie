@@ -3866,6 +3866,40 @@ test("a start onto a branch origin does not have is refused at admission, naming
     }),
   ));
 
+test("where origin cannot be listed, a start onto a branch its last fetch has is admitted and one it lacks is refused", () =>
+  runEffect(
+    Effect.gen(function* () {
+      yield* sharedBranchCut;
+      expect(
+        (yield* committing(
+          rig.projectDir,
+          "remote",
+          "set-url",
+          "origin",
+          `${rig.root}/unreachable.git`,
+        )).exitCode,
+      ).toBe(0);
+      const seen = yield* hosted(
+        Effect.gen(function* () {
+          const registry = yield* Registry;
+          const [plan] = yield* loaded(registry, [shipped("plan")]);
+          const fetched = yield* start(plan!, {
+            request: "r1",
+            text: { goal: "Build the picker", onto: "feature/x" },
+          });
+          const lacking = yield* start(plan!, {
+            request: "r2",
+            text: { goal: "Build the picker", onto: "feature/gone" },
+          });
+          return { fetched: fetched._tag, lacking: refusedWith(lacking) };
+        }),
+      );
+      expect(seen.fetched).toBe("Success");
+      expect(seen.lacking).toContain("feature/gone");
+      expect(seen.lacking).toContain("origin could not be read");
+    }),
+  ));
+
 test("the first Run of a Task queued onto a branch is cut from that branch and keeps it as its onto", () =>
   runEffect(
     Effect.gen(function* () {

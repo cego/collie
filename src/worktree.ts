@@ -14,7 +14,7 @@ import { defaultBase, linearIssueOf } from "./inputs";
 import {
   branchTargetHead,
   fetchedBranchRef,
-  fetchOriginBranch,
+  fetchStartBranch,
   projectFromRemote,
   forgeHere,
   projectHere,
@@ -352,7 +352,7 @@ const baseFor = Effect.fn("worktree.baseFor")(function* (
     return { refused: `${branch} is not on the remote, so there is no reviewed work to fix` };
   }
   if (opts.onto !== null && opts.fetches) {
-    const fetched = yield* fetchOriginBranch(run, cwd, opts.onto);
+    const fetched = yield* fetchStartBranch(run, cwd, opts.onto);
     return fetched.code === 0
       ? { base: fetched.ref }
       : { refused: `could not fetch ${opts.onto} from origin: ${whatItSaid(fetched)}` };

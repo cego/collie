@@ -58,6 +58,7 @@ import type { StartAbout } from "./tasknames";
 import { readIntent } from "./intent";
 import { readTask } from "./task";
 import { readProject } from "./project";
+import { DESCRIPTION_LIMIT } from "./project-model";
 import { fingerprint } from "./verify";
 import type { Authority } from "./intent";
 import {
@@ -721,6 +722,9 @@ export const request = Effect.fn("operations.request")(function* (
   if (Arr.some(options.actions, (action) => action.kind === "guidance")) {
     return yield* proposeGuidance(herdKey, options);
   }
+  if (Arr.some(options.actions, (action) => action.kind === "project_description")) {
+    return yield* proposeDescription(herdKey, options);
+  }
   const named = [...new Set(Arr.flatMap(options.actions, (a) => ("run" in a ? [a.run] : [])))];
   const known = yield* listRuns(env, { _tag: "runs", runs: named });
   const runs = new Map<string, RunFacts>();
@@ -859,6 +863,63 @@ const proposeGuidance = Effect.fn("operations.proposeGuidance")(function* (
       [
         `Proposed as guidance for ${project.name}; it waits for the operator, who may accept it, edit it or reject it.`,
         `  "${text}"`,
+        `collie confirm ${proposed.id} --hash ${proposed.content_hash}`,
+      ],
+      "\n",
+    ),
+  );
+});
+
+// WARNING: the description waits for the operator alone, so it is proposed by itself and never carried out here.
+const proposeDescription = Effect.fn("operations.proposeDescription")(function* (
+  file: string,
+  options: {
+    readonly interpretation: string;
+    readonly actions: ReadonlyArray<Action>;
+    readonly actor: Actor;
+    readonly escalate?: string | undefined;
+  },
+) {
+  const [asked] = options.actions;
+  if (
+    options.actions.length !== 1 ||
+    asked?.kind !== "project_description" ||
+    options.escalate !== undefined
+  ) {
+    return err(
+      "invalid_input",
+      "Propose a Project description on its own, as one project_description action; nothing was recorded.",
+    );
+  }
+  if (Str.trim(options.interpretation) === "") {
+    return err("invalid_input", "Say why, as the interpretation; nothing was recorded.");
+  }
+  const length = Arr.fromIterable(asked.text).length;
+  if (length > DESCRIPTION_LIMIT) {
+    return err(
+      "invalid_input",
+      `The description is ${length} characters and holds at most ${DESCRIPTION_LIMIT}; nothing was recorded.`,
+    );
+  }
+  const project = yield* readProject(asked.project);
+  if (project === null) {
+    return err("invalid_input", `No Project "${asked.project}" here; nothing was recorded.`, {
+      project: asked.project,
+    });
+  }
+  const proposed = yield* recordProposal(file, {
+    interpretation: options.interpretation,
+    targets: [],
+    actions: [asked],
+    allowedNow: [],
+    intentVersions: {},
+    by: actorName(options.actor),
+  });
+  return ok(
+    { proposal: { id: proposed.id, hash: proposed.content_hash, project: project.id } },
+    Arr.join(
+      [
+        `Proposed as ${project.name}'s description, replacing revision ${asked.base}; it waits for the operator, who may accept it, edit it or decline it.`,
         `collie confirm ${proposed.id} --hash ${proposed.content_hash}`,
       ],
       "\n",

@@ -82,6 +82,12 @@ export interface LinearIndexApi {
   readonly claim: (claim: LinearClaim & { readonly workspace: string }) => Effect.Effect<void>;
   readonly authority: (workspace: string) => Effect.Effect<LinearClaim | null>;
   readonly admit: (asked: LinearAdmission) => Effect.Effect<LinearReceipt>;
+  readonly taken: (
+    workspace: string,
+    issues: ReadonlyArray<string>,
+  ) => Effect.Effect<
+    ReadonlyArray<{ readonly issue: string; readonly installation: string; readonly task: string }>
+  >;
   readonly publication: (task: string) => Effect.Effect<LinearPublication | null>;
   readonly publish: (publication: LinearPublication) => Effect.Effect<LinearPublication>;
   readonly progress: (issue: string, event: string) => Effect.Effect<LinearProgress | null>;
@@ -153,6 +159,13 @@ export const linearIndexLayer = Layer.effect(LinearIndex)(
             made: row.intent === asked.intent,
           } satisfies LinearReceipt;
         }).pipe(Effect.orDie),
+      taken: (workspace, issues) =>
+        issues.length === 0
+          ? Effect.succeed([])
+          : sql<{ readonly issue: string; readonly installation: string; readonly task: string }>`
+              SELECT issue, installation, task FROM collie_linear_intake
+              WHERE workspace = ${workspace} AND seq = 1 AND issue IN ${sql.in(issues)}
+            `.pipe(Effect.orDie),
       publication: (task) =>
         sql<{ readonly record: string }>`
           SELECT record FROM collie_linear_publications WHERE task = ${task}
@@ -201,6 +214,7 @@ export const linearIndexLayer = Layer.effect(LinearIndex)(
           ON CONFLICT (issue, event) DO UPDATE SET record = excluded.record
         `.pipe(Effect.as(progress), Effect.orDie),
       journal: (issue, task) =>
+        // oxlint-disable-next-line collie/no-json-extract-in-where -- Ordered within one issue's small primary-key slice.
         sql<{ readonly record: string }>`
           SELECT record FROM collie_linear_progress WHERE issue = ${issue}
           ORDER BY CASE WHEN json_valid(record) THEN json_extract(record, '$.at') END, event

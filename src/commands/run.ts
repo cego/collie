@@ -1227,11 +1227,12 @@ const waitForRun = Effect.fn("collie.waitForRun")(function* (
     if (!options.follow) {
       return;
     }
+    const encodeUnknownJson = Schema.encodeEffect(UnknownJson);
     const now = { view: yield* Ref.get(seen), progress: yield* Ref.get(progressed) };
     for (const event of followEvents(yield* Ref.getAndSet(told, now), now)) {
       yield* say(
         global.json
-          ? yield* Schema.encodeEffect(UnknownJson)({ ...event, run: runId }).pipe(Effect.orDie)
+          ? yield* encodeUnknownJson({ ...event, run: runId }).pipe(Effect.orDie)
           : followLine(runId, event),
       );
     }

@@ -128,7 +128,8 @@ ongoing Measurements stay background.
 
 A read awaiting a fresh board temporarily suspends only its own lease, so the build can
 advance. The lease is restored only while live, including after errors or cancellation.
-The answer keeps the board's read-your-writes coverage and updated readiness and merge-request facts.
+Board subscriptions keep read-your-writes coverage. The `progress` RPC and `collie_run`
+use the latest completed board to pick the Run's card, even when writes are still pending.
 Slice boundaries hold for at most 250 ms, and for no longer than the pass worked since it was
 last held; a pass that has worked less than 10 ms is not held. Answers that never stop, as on a
 Machine with many agents asking at once, therefore leave a background pass at least half the
@@ -1057,11 +1058,14 @@ naming the session (`default` when unset). All of it goes through `src/herdr.ts`
   `agent_blocked`, and its `unavailable` (a terminal still starting) stays `unavailable`;
   the Dispatcher holds a step's send on either. A refused Enter, or either call left
   unanswered for two minutes, is `unknown`: the text may already be typed.
-- **Status** is read from one `events.subscribe` per socket, kept for the host's life.
-  Waits on an agent's moves, the roster and ended terminals (`told` in `src/herdr.ts`)
-  share one more per socket while any of them is open, and a wait that joins late starts
-  from its latest view. A subscription per wait made the host apply each event once per
-  wait, copying core's terminal map each time, which starved the board.
+- **Status** reads and waits on an agent's moves, the roster and ended terminals (`told`
+  in `src/herdr.ts`) share one `events.subscribe` per socket. A status read holds it
+  until it drops, even when a wait already has it open; a wait holds it while open, and
+  one that joins late starts from a copy of the current agents. Each event is applied
+  once, in place, and carries only the agent it moved, which each roster wait applies to
+  its own copy. A subscription per wait made the host
+  apply each event once per wait, copying core's terminal map each time, which starved
+  the board.
   OpenCode reports none of its own, so its launch adds Collie's reporter plugin
   (`opencodeReporter` in `src/harness.ts`) to `OPENCODE_CONFIG_CONTENT`, after the
   operator's plugins, and edits no settings file. It reports its own session's OSC 7501,
@@ -1794,7 +1798,10 @@ working tree and commit it with the landing. With no drafts left it changes noth
 number the default branch already has twice is reported and left as it is.
 
 `test/docs-links.test.ts` fails on a plain-text `ADR-NNNN` or `ADR-draft-<slug>` in the
-docs, `src`, `workflows`, `test` or `desktop` that names no ADR file.
+docs, `src`, `workflows`, `test` or `desktop` that names no ADR file. With `COLLIE_ADR_BASE`
+naming the default branch, as in `COLLIE_ADR_BASE=origin/master bun test test/adr-number.test.ts`,
+that file also fails on a numbered ADR the default branch does not have; without it, as in CI,
+that test is skipped, so the commit that numbers a branch's drafts at landing still passes.
 
 Collie's native desktop is built from the release tag by `desktop-bundle`, which calls
 `.github/workflows/rune-bundle.yml` on Linux and macOS. The Rune shell and compiled
@@ -2171,7 +2178,10 @@ its time.
   host writes before and after the write; a path another process wrote and told the host
   of through the front door's `wrote`; an agent's turn starting or ending, which reads its
   Run's directories again. host.db has one writer, the host's main connection, which checks
-  share; nothing reads `PRAGMA data_version`, and a row another process wrote is not seen.
+  share; the board reads no `PRAGMA data_version`, and a row another process wrote is not seen
+  by it. The writer reads its version when it links the door, before a held Run's kept read and
+  in `Registered.all`, and publishes each read to the door, whose kept answers all drop only
+  when that published version moves.
   Nothing is watched
   ([ADR-draft-the-board-is-a-projection-of-facts-the-host-syncs](adr/draft-the-board-is-a-projection-of-facts-the-host-syncs.md)).
   A read overtaken by invalidation retries. A missing file is kept as its error's data, not
@@ -2287,6 +2297,11 @@ its time.
     their revision, or still going, when a record's Run has a merge request, or for the
     offers of a Run the board has not read.
   - A store write moves the revision of the Runs it names.
+  - A held Run's facts, controls and journal lines it keeps are dropped by that Run's revision
+    moving, and all of them when the engine's writer connection sees another connection's
+    commit: the engine publishes that connection's `PRAGMA data_version` in shared memory when
+    it links the door and each time it reads it after, so a host commit drops only the Runs it
+    moved.
   - A Step a record first showed finished is told to the engine, which judges acts.
   - At its first listing it reads the first ten Runs' records, for its JIT, and the engine
     logs how long that took ("the door has read 10 records to warm it").
@@ -3286,8 +3301,22 @@ An unchanged file, or a source whose failure is unchanged, writes nothing: its o
 Receipts, ids, and provenance remain in the existing catalogue.
 Cold catalogue reads return cached metadata immediately and schedule discovery through the existing bounded refresh jobs.
 Explicit refresh has a five-second deadline, including the wait for that Run's permit, and returns retained metadata if it expires.
-The Task Runs read uses the host's own registry and reconciles each page's Runs under their own permits.
-Each attempt prepares at most eight narratives, checks eight registered sources, and discovers eight collection entries.
+The Task Runs read uses the host's registry and each Run's recorded artefacts, including prepared
+narratives. Each board update gives the background pass its Live Runs. Reading an archived Task
+queues background discovery for the Runs on the requested page in batches of eight. A Run
+that reaches its file budget rejoins the queue at its saved cursor, reusing its sorted
+collection listings for the rest of that drain. Overview
+follows catalogue writes for the Runs it shows and includes newly recorded evidence as it arrives.
+While Overview follows them, the host watches each archived Run's four collection roots, or a
+missing root's nearest parent until it appears, never the Run's own `.artefacts` store. Each
+root's parent is watched first and the root only once that watch is ready, so a root renamed,
+removed or replaced at any point is walked again and, once it exists, watched again. A watch
+becoming ready, or a change under it (debounced), marks the Run stale and drives its discovery
+through the same refresh jobs; the drain in flight finishes its walk, and the next slice starts a
+fresh one from new listings. A slice that times out is retried until a walk finishes with the
+Run no longer stale. So a file written before the watch was ready, between slices or after the
+drain is found. The watch ends with Overview's subscription.
+Each reconciliation attempt prepares at most eight narratives, checks eight registered sources, and discovers eight collection entries.
 Registered-source checks rotate between attempts; discovery keeps its durable cursor for both explicit and background work.
 
 `src/artefact-search.ts` merges host pages by installation identity, preserving each

@@ -13,7 +13,7 @@ pub mod tabs;
 mod view;
 pub mod when;
 
-use crate::calls::CallError;
+use crate::calls::{CallError, Stop};
 use crate::flow::inspector::{self, PartTab, StepLog};
 use crate::{App, flow};
 use act::Notice;
@@ -159,6 +159,7 @@ pub struct Record {
     pub at_active: bool,
     /// The evidence items opened under their rows: a check's output, a kept log, a note.
     pub expanded: Vec<String>,
+    pub park_recorded: bool,
     /// The detail a card's face leaves out: its reports and Check tail.
     pub card: Option<CardDetailSuccess>,
     pub card_asked: bool,
@@ -171,6 +172,7 @@ pub struct Record {
     pub sitting: Option<crate::board::answers::Sitting>,
     /// The Task's Runs and their evidence as its host read them, once read.
     pub runs: Option<Result<Option<TaskRunsSuccess>, String>>,
+    evidence_follows: Vec<Stop>,
     pub live: overview::Live,
     /// The Task's merge requests and review reports as its host read them, once read.
     pub changes: Option<Result<Option<TaskChangesSuccess>, String>>,
@@ -178,9 +180,17 @@ pub struct Record {
     pub from_finding: Option<usize>,
     /// What the Run offers that ships its change, read with the change's diff.
     pub ships: Vec<collie_desktop_protocol::generated::OffersSuccessItem>,
+    /// The Task as the Archived page listed it, when it was opened from there.
+    pub archived: Option<collie_desktop_protocol::generated::FinishedTask>,
 }
 
 impl Record {
+    fn stop_evidence(&mut self) {
+        for stop in self.evidence_follows.drain(..) {
+            stop();
+        }
+    }
+
     fn new(installation: String, run: String, machine: String, serial: u64) -> Record {
         Record {
             artefacts: artefacts::Collection::default(),
@@ -210,16 +220,19 @@ impl Record {
             flow_height: 0.0,
             at_active: false,
             expanded: Vec::new(),
+            park_recorded: false,
             card: None,
             card_asked: false,
             task: None,
             context: None,
             sitting: None,
             runs: None,
+            evidence_follows: Vec::new(),
             live: overview::Live::default(),
             changes: None,
             from_finding: None,
             ships: Vec::new(),
+            archived: None,
         }
     }
 
@@ -358,6 +371,7 @@ pub struct Kept {
     /// The artefact chosen, by id and revision.
     pub selected: Option<(String, i64)>,
     pub report_only: bool,
+    pub archived: Option<collie_desktop_protocol::generated::FinishedTask>,
 }
 
 /// What the Flow's inspector shows: the Step chosen, else the Run's current one; the run or
@@ -454,6 +468,7 @@ impl App {
                 changes: record.changes.clone(),
                 selected: record.artefacts.selected.clone(),
                 report_only: record.artefacts.report_only,
+                archived: record.archived.clone(),
             },
         };
         let said = (
@@ -607,6 +622,7 @@ impl App {
         record.changes = kept.changes;
         record.artefacts.selected = kept.selected;
         record.artefacts.report_only = kept.report_only;
+        record.archived = kept.archived;
         self.record.open = Some(record);
         self.record.notice = None;
         self.overview_opened();
@@ -666,7 +682,9 @@ impl App {
         if let Some(stop) = self.stop_record.take() {
             stop();
         }
-        self.record.open = None;
+        if let Some(mut record) = self.record.open.take() {
+            record.stop_evidence();
+        }
         self.open_run = None;
         self.diff = None;
         self.kept_diff = None;
@@ -752,6 +770,17 @@ impl App {
                     .iter()
                     .any(|child| child.run.as_deref() == Some(record.run.as_str()))
         })
+    }
+
+    /// The open record's Task while it is archived: back on the board, as a restore or a steer
+    /// from elsewhere puts it, it is no longer read-only.
+    pub fn record_archived(&self) -> Option<&collie_desktop_protocol::generated::FinishedTask> {
+        self.record
+            .open
+            .as_ref()?
+            .archived
+            .as_ref()
+            .filter(|_| self.task_of_record().is_none())
     }
 
     /// Whether the open record's Machine is reached; one the board does not list is taken as
@@ -1104,6 +1133,12 @@ impl App {
             record.serial,
         );
         self.read_part(installation, run, serial, item.to_string(), Vec::new());
+    }
+
+    pub fn toggle_park_recorded(&mut self) {
+        if let Some(record) = &mut self.record.open {
+            record.park_recorded = !record.park_recorded;
+        }
     }
 
     /// Opens `item` under its Evidence row, read the first time, or closes it.

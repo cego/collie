@@ -51,6 +51,11 @@ fn markdown<S: Host>(k: &Kit, said: &str, live: bool) -> El {
         .build(k)
 }
 
+/// Markdown drawn as the chat draws a finished message, for a page that shows a human's own.
+pub fn rendered<S: Host>(k: &Kit, said: &str) -> El {
+    markdown::<S>(k, said, false)
+}
+
 /// The log's entries, oldest first, and what stands under the last message.
 pub(crate) fn entries<S: Host>(chat: &Chat, k: &Kit) -> Vec<El> {
     let mut entries = Vec::new();
@@ -673,7 +678,7 @@ fn tool<S: Host>(
     output: Option<&str>,
 ) -> El {
     let running = chat.transcript.running;
-    if name == "AskUserQuestion" && output.is_none() && running && !questions_of(args).is_empty() {
+    if output.is_none() && chat.open_question().is_some_and(|(open, _)| open == id) {
         return question::<S>(chat, k, id, args);
     }
     let row_said = tool_row(name, args);
@@ -836,7 +841,6 @@ fn ansi(k: &Kit, out: &str) -> El {
 fn question<S: Host>(chat: &Chat, k: &Kit, id: &str, args: &str) -> El {
     let questions = questions_of(args);
     let answered = chat.answered.contains(id);
-    let picks = chat.picked.get(id);
     let single = questions.len() == 1 && !questions[0].multi_select;
     let mut card = col()
         .key(format!("question-{id}"))
@@ -849,9 +853,9 @@ fn question<S: Host>(chat: &Chat, k: &Kit, id: &str, args: &str) -> El {
         .border(1.0, k.c.border_base)
         .fill(k.c.layer_01);
     for (qi, q) in questions.iter().enumerate() {
-        let picked = picks.and_then(|p| p.get(&q.question));
+        let picked = chat.picks(id, q);
         let options = q.options.iter().enumerate().map(|(oi, option)| {
-            let on = picked.is_some_and(|p| p.contains(&option.label));
+            let on = picked.contains(&option.label);
             let (tool_id, args, question, label) = (
                 id.to_string(),
                 args.to_string(),
@@ -944,7 +948,8 @@ fn question<S: Host>(chat: &Chat, k: &Kit, id: &str, args: &str) -> El {
         );
     }
     let ready = chat.answers(id, args).is_some();
-    if !single {
+    // A preselected single question needs the button to be confirmed as it is.
+    if !single || ready {
         let (tool_id, args) = (id.to_string(), args.to_string());
         card = card.child(
             row().w_full().justify_end().child(

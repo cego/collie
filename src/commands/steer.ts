@@ -86,7 +86,9 @@ export const confirm = Command.make(
     proposalId: proposalIdArg,
     hash: hashFlag,
     text: Flag.String("text").pipe(
-      Flag.withDescription("Guidance only: accept it in this wording instead of the proposed one"),
+      Flag.withDescription(
+        "Guidance or a Project description only: accept it in this wording instead of the proposed one",
+      ),
       Flag.optional,
     ),
     requestId: requestIdFlag,

@@ -9,14 +9,15 @@ import * as Str from "effect/String";
 import { pipe as pipe_ } from "effect/Function";
 import * as Option from "effect/Option";
 import type { PlatformServices } from "./platform";
-import { Clock, Effect, FileSystem, Result, Schema, flow as Schemaflow } from "effect";
+import { Clock, Effect, FileSystem, Layer, Result, Schema, flow as Schemaflow } from "effect";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import type { ChildProcessSpawner } from "effect/process";
 import type * as Tool from "effect/ai/Tool";
 import type { PluginEnv } from "./env";
 import { choiceLines, newRequestId, runFacts } from "./operations";
-import { recordsReadLayer } from "./records";
-import { backlogText, linearBacklog, linearCredentials } from "./linear";
+import { hostDatabase, recordsReadLayer } from "./records";
+import { backlogText as linearText, linearBacklog, linearCredentials } from "./linear";
+import { backlogText, projectBacklog } from "./backlog";
 import { hostInstallation, readProject } from "./project";
 import { commitmentsOf, handoverText } from "./commitments";
 import { TaskContext } from "./task-context";
@@ -63,10 +64,12 @@ import type { RunScope } from "./run-read";
 import { DEFAULT_LINES, linesError } from "./text-lines";
 import { modelsLines } from "./catalogue-model";
 import { connectionsLines } from "./connection-model";
-import { peersOf } from "./peers";
+import { machineName, peersOf } from "./peers";
 import { cleanupLines } from "./cleanup";
 import { isOpen, readTask, sameProject } from "./task";
-import { guidanceListing, guidanceText, pendingFor } from "./proposals";
+import { guidanceListing, guidanceText, pendingFor, projectAbout } from "./proposals";
+import { describedText, sourcesText } from "./project-model";
+import { descriptionSources } from "./project-sources";
 import { statusLine } from "./disposition";
 import { ASKED_KINDS, Flow } from "./board-model";
 import type { FLOCK_READS, RunProgress } from "./board-model";
@@ -110,6 +113,7 @@ import {
   refused,
   refusedActions,
   searchesArtefacts,
+  suggestionLines,
   SETTLE_KINDS,
   SubmitInput,
   SubmitTool,
@@ -396,6 +400,12 @@ const handlersFor = Effect.fn("Tools.handlers")(function* (
           ? Effect.succeed(refused("collie_linear", "it needs the Project", TAKES.collie_linear))
           : said(linearFacts(env, project, after)),
       ),
+    collie_backlog: ({ project, after }) =>
+      answer(
+        project === undefined
+          ? Effect.succeed(refused("collie_backlog", "it needs the Project", TAKES.collie_backlog))
+          : said(backlogFacts(env, project, after)),
+      ),
     collie_guidance: ({ project }) =>
       answer(
         said(
@@ -411,6 +421,59 @@ const handlersFor = Effect.fn("Tools.handlers")(function* (
           }),
         ),
       ),
+    collie_project: ({ project: named, sources }) => {
+      const colon =
+        named === undefined ? -1 : Option.getOrElse(pipe_(named, Str.indexOf(":")), () => -1);
+      const qualified = named !== undefined && colon > 0;
+      const machine = qualified ? pipe_(named, Str.slice(0, colon)) : undefined;
+      const project = qualified ? pipe_(named, Str.slice(colon + 1)) : named;
+      if (machine !== undefined && project !== undefined && machine !== machineName()) {
+        return answer(
+          Effect.gen(function* () {
+            const found = yield* asks(
+              { ...env, machine },
+              (client) =>
+                client.read({
+                  tool: "collie_project",
+                  input: sources === undefined ? { project } : { project, sources },
+                }),
+              yield* toolDoor(env),
+            );
+            return found.ok ? found.value : found.error.message;
+          }),
+        );
+      }
+      return answer(
+        project === undefined
+          ? Effect.succeed(refused("collie_project", "it needs the Project", TAKES.collie_project))
+          : said(
+              Effect.gen(function* () {
+                // WARNING: no host database yet is no Project yet; opening one read-only would fail.
+                if (!(yield* (yield* FileSystem.FileSystem).exists(`${env.stateDir}/host.db`))) {
+                  return `No Project "${project}" here.`;
+                }
+                const about = yield* projectAbout(project).pipe(
+                  Effect.provide(recordsReadLayer(env.stateDir)),
+                );
+                if (about === null) {
+                  return `No Project "${project}" here.`;
+                }
+                if (sources !== true) {
+                  return describedText(about);
+                }
+                const offered = yield* descriptionSources(env, { project }).pipe(
+                  Effect.provide(
+                    Layer.mergeAll(
+                      recordsReadLayer(env.stateDir),
+                      Layer.orDie(hostDatabase(env.stateDir, { readonly: true })),
+                    ),
+                  ),
+                );
+                return `${describedText(about)}\n\n${sourcesText(offered ?? [])}`;
+              }),
+            ),
+      );
+    },
     collie_report: (input) => answer(reportFacts(env, input.since ?? null)),
     collie_news: () => answer(newsFacts(env)),
     collie_definitions: (input) => answer(definitionFacts(env, input)),
@@ -570,13 +633,19 @@ const carryOut = Effect.fn("Tools.carryOut")(function* (env: PluginEnv, input: J
     "project_archive",
     "project_restore",
     "project_link_linear",
+    "project_set_repository",
+    "project_suggestion_dismiss",
     "project_unlink_linear",
+    "project_describe",
     "linear_intake",
+    "issue_intake",
     "linear_publish",
     "linear_progress",
     "task_file",
     "task_follow",
     "task_unfollow",
+    "task_archive",
+    "task_restore",
     "task_edit_spec",
     "task_adopt_plan",
     "task_post",
@@ -840,7 +909,12 @@ const boardFacts = Effect.fn("Tools.boardFacts")(function* (env: PluginEnv, afte
   }
   const views = read.value.tasks;
   const now = yield* Clock.currentTimeMillis;
-  return herdLines(views, now, skip);
+  const suggested =
+    skip === 0
+      ? suggestionLines(Arr.map(read.value.suggestions ?? [], (suggestion) => ({ suggestion })))
+      : "";
+  const herd = herdLines(views, now, skip);
+  return suggested === "" ? herd : `${herd}\n\n${suggested}`;
 });
 
 const LIST_FILTERS = ["all", "status", "limit", "fields", "after", "since"] as const;
@@ -944,8 +1018,24 @@ const linearFacts = Effect.fn("Tools.linear")(function* (
     Effect.result,
   );
   return Result.isSuccess(page)
-    ? backlogText(id, link, page.success)
+    ? linearText(id, link, page.success)
     : `Collie could not read "${link.name}" from Linear: ${page.failure.message}. Fix: ${page.failure.fix}`;
+});
+
+const backlogFacts = Effect.fn("Tools.backlog")(function* (
+  env: PluginEnv,
+  id: string,
+  after: string | undefined,
+) {
+  // WARNING: no host database yet is no Project yet; opening one read-only would fail.
+  if (!(yield* (yield* FileSystem.FileSystem).exists(`${env.stateDir}/host.db`))) {
+    return `No Project ${id} on this Machine.`;
+  }
+  const read = yield* projectBacklog(env, id, after).pipe(
+    Effect.provide(recordsReadLayer(env.stateDir)),
+    Effect.result,
+  );
+  return Result.isSuccess(read) ? backlogText(id, read.success) : `${read.failure.message}.`;
 });
 
 const connectionFacts = Effect.fn("Tools.connectionFacts")(function* (env: PluginEnv) {
