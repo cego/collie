@@ -1365,8 +1365,10 @@ reaches the default branch with the shared branch's final merge request. A Task'
 Desktop say where it **Merges into**: the branch and its shared branch's name, or the default
 branch. A Task merging into the default branch carries no target. Its merge request offers
 **Merge** but not **Release** or **Stage**, which happen once, on the final merge request. A
-follow-up that asks where its work merges draws **Merge into**, with the default branch first
-and chosen, then the Task's Project's shared branches; **Not set** leaves the Task's own.
+follow-up that asks where its work merges draws **Merge into**: the default branch, then the
+Task's Project's shared branches, with the Task's own target chosen, else the default branch.
+Choosing the default branch names it, so that Run merges into it even on a Task that merges
+into a shared branch.
 
 The [`shared-branch`](workflows.md#shared-branch) Workflow keeps a shared branch current: it
 merges the default branch in, has its builder finish any conflict, runs the Checks and pushes

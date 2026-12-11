@@ -11619,10 +11619,16 @@ const makeRegistry: (
           : (Arr.findFirst(yield* listProjects, (one) => one.id === project).pipe(
               Option.getOrUndefined,
             )?.shared_branches ?? []);
-      return [
-        { const: "", title: base === null ? "the default branch" : `${base} · the default branch` },
+      const first =
+        base === null
+          ? { const: "", title: "the default branch" }
+          : { const: base, title: `${base} · the default branch` };
+      const choices = [
+        first,
         ...Arr.map(shared, (one) => ({ const: one.branch, title: one.name })),
       ];
+      const own = Arr.findFirst(choices, (one) => one.const === task?.onto);
+      return { choices, chosen: Option.getOrElse(own, () => first).const };
     }).pipe(Effect.provideContext(bun));
 
   const unfilled = (offer: Offer, row: RunRow, filled: Readonly<Record<string, Schema.Json>>) =>
@@ -11652,18 +11658,16 @@ const makeRegistry: (
           const [name] = onto.value;
           const drawnOnto: unknown = properties[name];
           const { type: _, ...said } = isJsonObject(drawnOnto) ? drawnOnto : {};
+          const { choices, chosen } = yield* ontoChoices(row);
+          const required: unknown = drawn["required"];
           return {
             ...offer,
             arguments: {
               ...drawn,
+              required: [...Arr.filter(Arr.isArray(required) ? required : [], isText), name],
               properties: {
                 ...properties,
-                [name]: {
-                  ...said,
-                  title: "Merge into",
-                  default: "",
-                  anyOf: yield* ontoChoices(row),
-                },
+                [name]: { ...said, title: "Merge into", default: chosen, anyOf: choices },
               },
             },
           };

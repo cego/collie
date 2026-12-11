@@ -4071,11 +4071,11 @@ fn send_to_lists_drawn_panes_then_live_task_chats_with_status_and_is_reached_by_
 
 fn onto_offer() -> Value {
     json!([{"id": "again", "title": "Do it again", "workflow": "implement", "kind": "follow-up",
-        "primary": true, "unavailable": null, "arguments": {"type": "object", "properties": {
-            "onto": {"title": "Merge into", "default": "",
+        "primary": true, "unavailable": null, "arguments": {"type": "object", "required": ["onto"], "properties": {
+            "onto": {"title": "Merge into", "default": "master",
                 "description": "The branch its merge request merges into; empty is the default branch",
                 "anyOf": [
-                    {"const": "", "title": "master · the default branch"},
+                    {"const": "master", "title": "master · the default branch"},
                     {"const": "feature/checkout-v2", "title": "Checkout v2"}]}}}}])
 }
 
@@ -4102,8 +4102,12 @@ fn an_onto_offer_draws_merge_into_with_the_default_branch_chosen_and_sends_the_b
         segment_named(&tree, "field-onto", "master · the default branch"),
         "checked"
     ));
+    assert!(!names_in(&runtime, "field-onto").contains(&"Not set".to_string()));
     press(&mut runtime, "invoke");
-    assert_eq!(acts(&harness)[0]["action"]["input"], json!({"onto": ""}));
+    assert_eq!(
+        acts(&harness)[0]["action"]["input"],
+        json!({"onto": "master"})
+    );
 
     let harness = Harness::new();
     let mut runtime = offers_of(&harness, onto_offer());

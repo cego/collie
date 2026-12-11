@@ -402,6 +402,7 @@ test("a Run given onto a shared branch whose merge request the forge reads as ta
 
 const drawnOnto = Schema.decodeUnknownOption(
   Schema.Struct({
+    required: Schema.Array(Schema.String),
     properties: Schema.Struct({
       onto: Schema.Struct({ title: Schema.String, default: Schema.Json, anyOf: Schema.Json }),
     }),
@@ -415,13 +416,15 @@ const ontoChoices = (client: HostClient, runId: string) =>
           Arr.findFirst(offers, (one) => one.id === "again"),
           (again) => drawnOnto(again.arguments),
         ),
-        ({ properties: { onto } }) =>
-          onto.title === "Merge into" && onto.default === "" ? onto.anyOf : onto,
+        ({ required, properties: { onto } }) =>
+          onto.title === "Merge into" && required.includes("onto")
+            ? { chosen: onto.default, anyOf: onto.anyOf }
+            : onto,
       ),
     ),
   );
 
-test("the onto offer argument lists the default branch first, then the Task's Project's shared branches, and the default branch alone for a Task in no Project", () =>
+test("the onto offer argument names the default branch first, then the Task's Project's shared branches, chooses the Task's own target, and offers the default branch alone for a Task in no Project", () =>
   proves(
     "collie-shared-onto-",
     (world) =>
@@ -445,11 +448,37 @@ test("the onto offer argument lists the default branch first, then the Task's Pr
           (view) => view?.status.status === "complete",
         );
         expect((yield* cardOf(door, inShop))?.projectId?.id).toBe(project);
-        expect(yield* ontoChoices(client, inShop)).toEqual([
-          { const: "", title: "master · the default branch" },
+        const shopChoices = [
+          { const: "master", title: "master · the default branch" },
           { const: SHARED, title: "Checkout v2" },
           { const: "feature/search", title: "Search" },
-        ]);
+        ];
+        expect(yield* ontoChoices(client, inShop)).toEqual({
+          chosen: "master",
+          anyOf: shopChoices,
+        });
+
+        const into =
+          (yield* acted(
+            door,
+            { kind: "create_task", instruction: "Carry into the branch", project, onto: SHARED },
+            "task-into",
+          ))?.task ?? "";
+        const { runId: inBranch } = yield* door.start({
+          project: checkout,
+          id: "carries",
+          request: "carry-into",
+          input: { mr: mrUrl("7") },
+          task: into,
+        });
+        yield* until(
+          () => client.run({ runId: inBranch }),
+          (view) => view?.status.status === "complete",
+        );
+        expect(yield* ontoChoices(client, inBranch)).toEqual({
+          chosen: SHARED,
+          anyOf: shopChoices,
+        });
 
         const elsewhere = `${world.home}/elsewhere`;
         yield* git(world.home, "init", "-q", "-b", "master", elsewhere);
@@ -464,9 +493,10 @@ test("the onto offer argument lists the default branch first, then the Task's Pr
           () => client.run({ runId: alone }),
           (view) => view?.status.status === "complete",
         );
-        expect(yield* ontoChoices(client, alone)).toEqual([
-          { const: "", title: "master · the default branch" },
-        ]);
+        expect(yield* ontoChoices(client, alone)).toEqual({
+          chosen: "master",
+          anyOf: [{ const: "master", title: "master · the default branch" }],
+        });
       }).pipe(Effect.orDie),
     [],
   ));
