@@ -484,6 +484,14 @@ export type ReportFace = typeof ReportFace.Type;
 export const Phase = Schema.Literals(["planning", "building", "review", "done"]);
 export type Phase = typeof Phase.Type;
 
+export const TaskChat = Schema.Struct({
+  terminal: Schema.String,
+  harness: Schema.String,
+  model: Schema.String,
+  status: Schema.String,
+});
+export type TaskChat = typeof TaskChat.Type;
+
 export const TaskView = Schema.Struct({
   id: Schema.String,
   name: Schema.String,
@@ -552,6 +560,8 @@ export const TaskView = Schema.Struct({
   target: Schema.optionalKey(
     Schema.Struct({ branch: Schema.String, shared: Schema.optionalKey(Schema.String) }),
   ),
+  // WARNING: present only while the Task's chat terminal is live on core.
+  chat: Schema.optionalKey(TaskChat),
 });
 export type TaskView = typeof TaskView.Type;
 
@@ -1511,6 +1521,14 @@ export const ASKED_KINDS = [
   "start",
 ] as const;
 
+export const TaskChatOpened = Schema.Struct({
+  terminal: Schema.String,
+  harness: Schema.String,
+  model: Schema.String,
+  attach: Schema.String,
+});
+export type TaskChatOpened = typeof TaskChatOpened.Type;
+
 export const ActionResult = Schema.Struct({
   kind: Schema.String,
   state: Schema.String,
@@ -1525,6 +1543,7 @@ export const ActionResult = Schema.Struct({
   outcome: Schema.optionalKey(Schema.String),
   // WARNING: the owner-qualified Task a Linear issue opens, which may be on another Machine.
   receipt: Schema.optionalKey(Schema.Struct({ installation: Schema.String, task: Schema.String })),
+  chat: Schema.optionalKey(TaskChatOpened),
 });
 export type ActionResult = typeof ActionResult.Type;
 

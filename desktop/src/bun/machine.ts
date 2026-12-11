@@ -43,6 +43,7 @@ import {
   FrontDoorRpcs,
   IdentityRpc,
   HostRefused,
+  choiceSaid,
   leftSaid,
 } from "../../../src/board-model";
 import type {
@@ -51,6 +52,7 @@ import type {
   BoardSnapshot,
   ProposalRefused,
   RequestConflict,
+  RunAgent,
   RunDetail,
   RunRevision,
   StaleAct,
@@ -61,6 +63,7 @@ import { HerdrMachine, PeerView as PeerSchema } from "../../../src/peers-model";
 import type { PeerView } from "../../../src/peers-model";
 import { MUX_BOUND, muxArgv, remoteCollie, riderArgv } from "../../../src/ssh-argv";
 import { ActionFailed } from "../shared/flock";
+import type { TaskChatAnswer } from "../shared/flock";
 import type {
   Credential,
   DesktopAction,
@@ -1925,6 +1928,36 @@ export const doorTo: <D>(
     : Effect.succeed(door);
 };
 
+const UNKNOWN_TASK_CHAT = 'has kind "task_chat"';
+
+export const taskChatOver =
+  <D extends Reached>(doors: ReadonlyMap<string, D>, uuid: Effect.Effect<string>) =>
+  ({ installation, task }: { readonly installation: string; readonly task: string }) =>
+    Effect.gen(function* () {
+      const door = yield* doorTo(doors, installation);
+      return yield* taskChatOn(door, yield* uuid, task);
+    });
+
+export const taskChatOn = (door: Reached, request: string, task: string) =>
+  over(door, door.desktop.act({ actions: [{ kind: "task_chat", task }], request }), request).pipe(
+    Effect.flatMap(([done]) => {
+      if (done?.state === "applied" && done.chat !== undefined) {
+        const opened: TaskChatAnswer = { _tag: "Opened", chat: done.chat };
+        return Effect.succeed(opened);
+      }
+      return Effect.fail(
+        new ActionFailed({ request, reason: done?.note || "the host said nothing about it" }),
+      );
+    }),
+    Effect.catchIf(
+      (failed) => failed.refused === true && Str.includes(UNKNOWN_TASK_CHAT)(failed.reason),
+      () => {
+        const offered: TaskChatAnswer = { _tag: "NotOffered" };
+        return Effect.succeed(offered);
+      },
+    ),
+  );
+
 export const focusOn = (door: Reached, request: string, runId: string, agent?: string) =>
   over(
     door,
@@ -2296,10 +2329,13 @@ export const artefactSeenOn = (
     request,
   );
 
-export const usageOn = ({ profile, name }: KnownMachine, door: Pick<Door, "usage">) =>
-  door.usage().pipe(
-    Effect.map((readings) => ({ profile, name, readings, problem: null })),
-    Effect.mapError(refusal()),
+const answeredOr = <A, Answered, Unanswered>(
+  ask: Effect.Effect<A, ActionFailed>,
+  answered: (value: A) => Answered,
+  unanswered: (problem: string) => Unanswered,
+) =>
+  ask.pipe(
+    Effect.map(answered),
     Effect.timeoutOrElse({
       duration: "15 seconds",
       orElse: () => Effect.fail(new ActionFailed({ reason: "its host did not answer in time" })),
@@ -2316,7 +2352,71 @@ export const usageOn = ({ profile, name }: KnownMachine, door: Pick<Door, "usage
             pipe_(String(defect.success), Str.startsWith("Unknown request tag"))
           ? UPGRADE_SAID
           : Str.split(Cause.pretty(cause), "\n")[0];
-      return Effect.succeed({ profile, name, readings: [], problem });
+      return Effect.succeed(unanswered(problem ?? ""));
+    }),
+  );
+
+export const usageOn = ({ profile, name }: KnownMachine, door: Pick<Door, "usage">) =>
+  answeredOr(
+    door.usage().pipe(Effect.mapError(refusal())),
+    (readings) => ({ profile, name, readings, problem: null }),
+    (problem) => ({ profile, name, readings: [], problem }),
+  );
+
+export const fellBackOf = (
+  run: string,
+  launches: ReadonlyArray<RunAgent>,
+  live: ReadonlyArray<string>,
+) => {
+  const latest = new Map<string, RunAgent>();
+  for (const one of launches) {
+    if (live.includes(one.agent)) {
+      latest.set(one.agent, one);
+    }
+  }
+  return Arr.flatMap([...latest.values()], (one) =>
+    one.from === null
+      ? []
+      : [{ run, agent: one.agent, on: choiceSaid(one), from: choiceSaid(one.from) }],
+  );
+};
+
+export const launchesOn = (door: Pick<Door, "runDetail">) => (run: string) =>
+  door.runDetail({ runId: run, tail: false, pages: 1, refreshMr: false, parts: true }).pipe(
+    Stream.runHead,
+    Effect.map((read) =>
+      Option.isSome(read) && read.value !== null && !("_tag" in read.value)
+        ? (read.value.agents ?? [])
+        : [],
+    ),
+    Effect.mapError(refusal()),
+  );
+
+export const fallbacksOn = (
+  { profile, name }: KnownMachine,
+  launches: (run: string) => Effect.Effect<ReadonlyArray<RunAgent>, ActionFailed>,
+  live: ReadonlyArray<{ readonly run: string; readonly agents: ReadonlyArray<string> }>,
+) =>
+  Effect.forEach(
+    live,
+    ({ run, agents }) =>
+      answeredOr(
+        launches(run),
+        (read) => ({ fallbacks: fellBackOf(run, read, agents), problem: null }),
+        (problem) => ({ fallbacks: [], problem: `${run}: ${problem}` }),
+      ),
+    { concurrency: 4 },
+  ).pipe(
+    Effect.map((reads) => {
+      const problems = Arr.filterMap(reads, (one) =>
+        one.problem === null ? Result.failVoid : Result.succeed(one.problem),
+      );
+      return {
+        profile,
+        name,
+        fallbacks: Arr.flatMap(reads, (one) => one.fallbacks),
+        problem: problems.length === 0 ? null : Arr.join(problems, "; "),
+      };
     }),
   );
 

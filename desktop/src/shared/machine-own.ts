@@ -50,7 +50,7 @@ export const machineOwnRows = (
       detail,
       at: values == null ? null : read!.at,
       readAt: values == null ? null : DateTime.formatIso(DateTime.makeUnsafe(read!.at)),
-      projectsRoot: values == null ? null : (values.projectsRoot ?? "Not set"),
+      projectsRoot: values == null ? null : (values.projectsRoot ?? "Not reported"),
       chatHarness: values == null ? null : (values.chatHarness ?? "Not set"),
       harnesses: values?.harnesses ?? [],
       remembered: values?.remembered ?? [],

@@ -55,7 +55,8 @@ pub struct DesktopHolds {
     pub credentials: Vec<&'static str>,
 }
 
-fn lacks(credential: &str) -> (&'static str, &'static str) {
+/// A credential as a lack names it, and as a thing Desktop holds.
+pub fn lacks(credential: &str) -> (&'static str, &'static str) {
     match credential {
         "gitlab" => ("the GitLab token", "GitLab token"),
         "helle" => ("Helle's token", "Helle token"),
