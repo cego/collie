@@ -579,11 +579,11 @@ fn plan_and_chat(app: &App, record: &Record, k: &Kit) -> El {
         .on_press(App::chat_about_task)
         .build(k)
         .key("plan-chat");
-    let plan = if record.detail().is_some_and(|d| d.plan.is_some()) {
-        plan_tab(app, record, k)
-    } else {
-        quiet("No plan has been written for this Task yet.", k).key("plan-none")
-    };
+    let run_plan = record
+        .detail()
+        .is_some_and(|d| d.plan.is_some())
+        .then(|| plan_tab(app, record, k));
+    let plan = super::plan::panel(app, record, run_plan, k);
     if app.step_pane().is_none() {
         let refused = record.chat_refused.as_ref().map(|(why, _)| {
             row()

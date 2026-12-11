@@ -7,6 +7,7 @@ pub mod artefacts;
 pub mod diff;
 pub mod evidence;
 mod overview;
+mod plan;
 pub mod reports;
 pub mod review;
 pub mod runs;
@@ -1110,7 +1111,10 @@ impl App {
                 self.read_task_changes();
             }
             "diff" => self.read_diff(),
-            "plan" => self.read_plan_file(),
+            "plan" => {
+                self.read_plan_file();
+                self.read_task_context();
+            }
             "evidence" => {
                 self.read_shots();
                 let loaded = self

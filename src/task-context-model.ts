@@ -6,6 +6,7 @@ export const SpecTicketView = Schema.Struct({
   id: Schema.String,
   title: Schema.String,
   blockedBy: Schema.Array(Schema.String),
+  repo: Schema.optionalKey(Schema.NullOr(Schema.String)),
   criteria: Schema.Array(Schema.String),
   afterMerge: Schema.Array(Schema.String),
 });

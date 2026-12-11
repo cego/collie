@@ -1,0 +1,347 @@
+//! A Task's Plan & chat panel: the Task spec as its host read it, readiness from `handOver`,
+//! and the Task's open Decisions answered beside the Task chat.
+
+use collie_desktop_board::App;
+use collie_desktop_board::calls::testing::Harness;
+use collie_desktop_board::view;
+use rune::{Env, Runtime};
+use serde_json::{Value, json};
+
+const NOW: f64 = 1_794_398_400_000.0;
+
+fn planning(more: Value) -> Value {
+    let mut task = json!({
+        "id": "t-plan", "name": "Plan the refund retries", "project": "content", "state": "quiet",
+        "steps": [], "sentence": "Retry a refund that timed out.", "age": "5m", "drift": null,
+        "held": null, "heldBy": null, "decision": null, "agents": [], "children": [], "mr": null,
+        "branch": null, "disposition": null, "landed": false, "ended": null, "mrState": null,
+        "planReady": false, "offer": null, "run": "", "runs": [], "at": NOW - 60_000.0,
+        "queued": true, "phase": "planning", "contextSeq": 1.0,
+    });
+    for (key, value) in more.as_object().into_iter().flatten() {
+        task[key] = value.clone();
+    }
+    task
+}
+
+fn pc() -> Value {
+    json!({"installation": "inst-pc", "profile": "p-pc", "name": "mk-pc"})
+}
+
+fn snapshot(task: Value) -> Value {
+    json!({"machine": pc(), "message": {
+        "_tag": "Snapshot", "installation": "inst-pc", "build": "0.118.0", "protocol": 7,
+        "files": true, "herds": [{"id": "h1"}], "tasks": [task], "seq": 1, "projects": [],
+    }})
+}
+
+fn upsert(seq: i64, task: Value) -> Value {
+    json!({"machine": pc(), "message": {"_tag": "Upsert", "seq": seq, "task": task}})
+}
+
+fn ticket(id: &str, title: &str, repo: &str, criteria: &[&str]) -> Value {
+    json!({"id": id, "title": title, "blockedBy": [], "repo": repo, "criteria": criteria,
+        "afterMerge": []})
+}
+
+fn spec(revision: f64, tickets: Value) -> Value {
+    json!({"revision": revision, "at": "2026-12-11T11:00:00Z", "actor": "task-chat",
+        "rationale": null, "objective": "A refund that timed out is retried once.",
+        "done": null, "text": "# Retry refunds\n", "tickets": tickets, "source": null})
+}
+
+/// Three tickets: the second has no acceptance criteria yet.
+fn three_tickets() -> Value {
+    spec(
+        3.0,
+        json!([
+            ticket(
+                "01",
+                "Mark a timed-out refund",
+                "collie",
+                &["A timeout is recorded.", "It is recorded once."]
+            ),
+            ticket("02", "Retry it once", "collie", &[]),
+            ticket(
+                "03",
+                "Show the retry",
+                "payments-web",
+                &["The retry is listed."]
+            ),
+        ]),
+    )
+}
+
+fn context(current: Value) -> Value {
+    json!({"task": "t-plan", "label": "Plan the refund retries", "instruction": "Retry refunds",
+        "current": current, "spec": current,
+        "revisions": if current.is_null() { json!([]) } else { json!([current]) },
+        "comparison": null, "activity": {"posts": [], "older": 0.0}, "decisions": [],
+        "unresolved": []})
+}
+
+fn runtime_of(harness: &Harness<App>, task: Value) -> Runtime<App> {
+    let mut app = App::default();
+    app.core = Some(harness.core.clone());
+    app.board.clock = Some(NOW);
+    app.board.utc_offset = Some(0);
+    app.apply(serde_json::from_value(snapshot(task)).unwrap());
+    let mut runtime = Runtime::new(
+        app,
+        view,
+        (1720.0, 1600.0),
+        Env {
+            system_dark: true,
+            scale: 1.0,
+        },
+    );
+    runtime.frame(0.0);
+    runtime.frame(0.016);
+    runtime
+}
+
+fn within(node: &Value) -> Vec<&Value> {
+    let mut found = vec![node];
+    for child in node["children"].as_array().into_iter().flatten() {
+        found.extend(within(child));
+    }
+    found
+}
+
+fn node(runtime: &Runtime<App>, path: &str) -> Option<Value> {
+    let tree = runtime.accessibility_json();
+    let mut at = vec![&tree];
+    for key in path.split('/') {
+        at = at
+            .into_iter()
+            .flat_map(within)
+            .filter(|n| n["key"] == key)
+            .collect();
+    }
+    at.first().map(|n| (*n).clone())
+}
+
+fn name(runtime: &Runtime<App>, path: &str) -> String {
+    node(runtime, path).unwrap_or_else(|| panic!("no {path}"))["name"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string()
+}
+
+fn said_in(runtime: &Runtime<App>, path: &str) -> String {
+    let found = node(runtime, path).unwrap_or_else(|| panic!("no {path}"));
+    within(&found)
+        .into_iter()
+        .filter_map(|n| n["name"].as_str())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn keys_starting(runtime: &Runtime<App>, prefix: &str) -> Vec<String> {
+    within(&runtime.accessibility_json())
+        .into_iter()
+        .filter_map(|n| n["key"].as_str())
+        .filter(|k| k.starts_with(prefix))
+        .map(String::from)
+        .collect()
+}
+
+fn press(runtime: &mut Runtime<App>, path: &str) {
+    runtime.settle_all();
+    runtime.frame(0.0);
+    let parts: Vec<&str> = path.split('/').collect();
+    let found = runtime
+        .elements()
+        .into_iter()
+        .map(|e| e.path)
+        .find(|p| {
+            p.ends_with(&format!("/{}", parts[parts.len() - 1]))
+                && parts.iter().all(|part| p.split('/').any(|s| s == *part))
+        })
+        .unwrap_or_else(|| panic!("no {path}"));
+    let (x, y) = runtime.find(&found).unwrap_or_else(|| panic!("no {path}"));
+    runtime.pointer_move(x, y);
+    runtime.frame(1.0);
+    runtime.pointer_down(x, y);
+    runtime.frame(0.05);
+    runtime.pointer_up(x, y);
+    runtime.frame(1.0);
+}
+
+fn settle(harness: &Harness<App>, runtime: &mut Runtime<App>) {
+    harness.settle(&mut runtime.state);
+    runtime.invalidate();
+    runtime.frame(1.0);
+}
+
+fn heard(harness: &Harness<App>, runtime: &mut Runtime<App>, message: Value) {
+    runtime
+        .state
+        .apply(serde_json::from_value(message).unwrap());
+    runtime.invalidate();
+    runtime.frame(1.0);
+    settle(harness, runtime);
+}
+
+fn acts(harness: &Harness<App>, tag: &str) -> Vec<Value> {
+    harness
+        .fake
+        .asked_of("act")
+        .into_iter()
+        .map(|asked| asked["action"].clone())
+        .filter(|action| action["_tag"] == tag)
+        .collect()
+}
+
+/// The planning Task opened from its card, on Plan & chat, its context read as `current`.
+fn opened(harness: &Harness<App>, task: Value, current: Value) -> Runtime<App> {
+    let mut runtime = runtime_of(harness, task);
+    press(&mut runtime, "card-t-plan-name");
+    assert_eq!(runtime.state.record_tab(), "plan");
+    harness.fake.answer("taskContext", Ok(context(current)));
+    settle(harness, &mut runtime);
+    runtime
+}
+
+#[test]
+fn the_plan_panel_lists_each_ticket_and_what_the_host_says_is_missing_then_that_it_is_ready() {
+    let harness = Harness::new();
+    let missing = "Ticket 02 has no acceptance criteria.";
+    let not_ready = planning(json!({"handOver": {"revision": 3.0, "tickets": 3.0,
+        "criteria": 3.0, "missing": [missing], "started": null}}));
+    let mut runtime = opened(&harness, not_ready.clone(), three_tickets());
+    assert!(
+        said_in(&runtime, "plan-panel/plan-objective")
+            .contains("A refund that timed out is retried once.")
+    );
+    assert_eq!(
+        [
+            name(&runtime, "plan-panel/plan-ticket-01"),
+            name(&runtime, "plan-panel/plan-ticket-02"),
+            name(&runtime, "plan-panel/plan-ticket-03"),
+        ],
+        [
+            "01 Mark a timed-out refund · 2 criteria · collie",
+            "02 Retry it once · no criteria · collie",
+            "03 Show the retry · 1 criterion · payments-web",
+        ]
+    );
+    assert!(said_in(&runtime, "plan-panel/plan-readiness").contains(missing));
+    assert!(!said_in(&runtime, "plan-panel/plan-readiness").contains("Ready to hand over"));
+    assert!(keys_starting(&runtime, "hand-to-collie").is_empty());
+
+    let mut ready = not_ready;
+    ready["handOver"]["missing"] = json!([]);
+    ready["handOver"]["criteria"] = json!(4.0);
+    heard(&harness, &mut runtime, upsert(2, ready));
+    let said = said_in(&runtime, "plan-panel/plan-readiness");
+    assert!(said.contains("Ready to hand over"), "{said}");
+    assert!(said.contains("3 tickets, 4 criteria"), "{said}");
+    assert!(!said.contains(missing));
+}
+
+#[test]
+fn a_task_with_no_spec_says_so_until_a_new_revision_arrives_on_the_stream() {
+    let harness = Harness::new();
+    let task = planning(json!({}));
+    let mut runtime = opened(&harness, task.clone(), Value::Null);
+    assert_eq!(name(&runtime, "plan-panel/plan-spec-none"), "No spec yet");
+    assert!(keys_starting(&runtime, "plan-ticket-").is_empty());
+
+    let mut written = task;
+    written["contextSeq"] = json!(2.0);
+    heard(&harness, &mut runtime, upsert(2, written));
+    assert_eq!(
+        harness.fake.asked_of("taskContext").len(),
+        2,
+        "the moved mark is read again"
+    );
+    harness
+        .fake
+        .answer("taskContext", Ok(context(three_tickets())));
+    settle(&harness, &mut runtime);
+    assert!(node(&runtime, "plan-panel/plan-spec-none").is_none());
+    assert_eq!(
+        keys_starting(&runtime, "plan-ticket-"),
+        ["plan-ticket-01", "plan-ticket-02", "plan-ticket-03"]
+    );
+}
+
+#[test]
+fn an_older_host_without_hand_over_shows_the_spec_with_no_readiness_and_no_hand_to_collie() {
+    let harness = Harness::new();
+    let runtime = opened(&harness, planning(json!({})), three_tickets());
+    assert!(node(&runtime, "plan-panel/plan-ticket-01").is_some());
+    assert!(node(&runtime, "plan-panel/plan-readiness").is_none());
+    assert!(keys_starting(&runtime, "hand-to-collie").is_empty());
+}
+
+fn question() -> Value {
+    json!({"kind": "question", "run": "r-build", "id": "restart", "step": "implement",
+    "topic": "the restart", "text": "May the restart wait read the marker file?",
+    "agent": "r-build-build-r1", "options": [
+        {"id": "yes", "title": "Yes", "subtitle": null},
+        {"id": "no", "title": "No", "subtitle": null},
+    ]})
+}
+
+#[test]
+fn a_decision_beside_the_task_chat_is_answered_once_and_leaves_the_panel_and_card_with_the_board() {
+    let harness = Harness::new();
+    let asking = planning(json!({"decision": question(), "questions": [question()],
+        "run": "r-build", "runs": ["r-build"], "queued": false, "state": "blocked"}));
+    let mut runtime = opened(&harness, asking.clone(), three_tickets());
+    assert_eq!(
+        name(&runtime, "plan-decisions/decision-r-build-restart"),
+        "May the restart wait read the marker file?"
+    );
+    press(&mut runtime, "decision-r-build-restart/option-0");
+    press(&mut runtime, "decision-r-build-restart/submit-answer");
+    assert_eq!(
+        acts(&harness, "Answer"),
+        [json!({"_tag": "Answer", "runId": "r-build", "decision": "restart", "value": "yes"})]
+    );
+    harness.fake.answer("act", Ok(json!("Answered")));
+    settle(&harness, &mut runtime);
+
+    let mut answered = asking;
+    answered["decision"] = Value::Null;
+    answered["questions"] = json!([]);
+    answered["state"] = json!("active");
+    heard(&harness, &mut runtime, upsert(2, answered));
+    assert!(
+        node(&runtime, "plan-decisions").is_none(),
+        "it leaves the panel"
+    );
+    runtime.update(|app, _| app.back());
+    runtime.frame(1.0);
+    assert!(node(&runtime, "card-t-plan-name").is_some());
+    assert!(
+        keys_starting(&runtime, "card-t-plan-choice-").is_empty(),
+        "and the card"
+    );
+    assert!(node(&runtime, "card-t-plan-answer").is_none());
+    assert_eq!(acts(&harness, "Answer").len(), 1);
+}
+
+#[test]
+fn an_agents_hand_over_waits_beside_the_task_chat_and_is_confirmed_there_once() {
+    let harness = Harness::new();
+    let proposal = json!({"kind": "proposal", "id": "esc-7", "hash": "h-3",
+        "text": "Hand spec revision 3 of this Task to Collie.",
+        "actions": [{"text": "Start implement from spec revision 3", "allowed": false}]});
+    let proposed = planning(json!({"decision": proposal, "needs": true}));
+    let mut runtime = opened(&harness, proposed, three_tickets());
+    assert!(
+        said_in(&runtime, "plan-decisions/plan-proposal")
+            .contains("Hand spec revision 3 of this Task to Collie.")
+    );
+    press(&mut runtime, "plan-proposal/plan-proposal-review");
+    runtime.frame(1.0);
+    runtime.frame(2.0);
+    press(&mut runtime, "confirm");
+    assert_eq!(
+        acts(&harness, "Confirm"),
+        [json!({"_tag": "Confirm", "proposal": "esc-7", "hash": "h-3"})]
+    );
+}

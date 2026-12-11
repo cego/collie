@@ -207,6 +207,99 @@ fn planning(app: &mut App) {
     harness.settle(app);
 }
 
+/// A planning Task on Plan & chat: its Task chat beside the plan panel, with `hand_over` and `decision`.
+fn planned(app: &mut App, hand_over: Value, decision: Value) {
+    use base64::Engine;
+    use collie_desktop_terminal::view::Tab;
+    const NOW: f64 = 1_789_560_000_000.0;
+    let questions = if decision["kind"] == "question" {
+        json!([decision])
+    } else {
+        json!([])
+    };
+    let task = json!({"id": "plan", "name": "Retry refunds the gateway dropped", "project": "collie",
+        "state": "quiet", "steps": [], "sentence": "Planning in its Task chat.", "age": "20m",
+        "drift": null, "held": null, "heldBy": null, "decision": decision, "questions": questions,
+        "agents": [], "children": [], "mr": null, "branch": null, "disposition": null,
+        "landed": false, "ended": null, "mrState": null, "planReady": false, "offer": null,
+        "run": "", "runs": [], "queued": true, "at": NOW - 20.0 * 60_000.0, "phase": "planning",
+        "contextSeq": 3.0, "handOver": hand_over,
+        "chat": {"terminal": "plan-chat", "harness": "claude", "model": "opus", "status": "idle"},
+        "projectId": {"installation": "inst-local", "id": "collie"}});
+    app.board.clock = Some(NOW);
+    for item in [
+        json!({"_tag": "Routed", "machine": {"profile": "local", "name": "Local"}}),
+        json!({"machine": {"installation": "inst-local", "profile": "local", "name": "Local"},
+            "message": {"_tag": "Snapshot", "installation": "inst-local", "build": "0.118.0",
+                "protocol": 7, "files": true, "herds": [{"id": "h1"}], "tasks": [task], "seq": 1,
+                "projects": [{"installation": "inst-local", "id": "collie", "name": "Collie",
+                    "starred": false, "archived": false, "tasks": 1.0, "needs": 0.0}]}}),
+    ] {
+        app.apply(serde_json::from_value(item).unwrap());
+    }
+    let harness = Harness::<App>::new();
+    app.core = Some(harness.core.clone());
+    app.go_to = Some(Box::new(|_, machine, _| {
+        let mut tab = Tab::new(None, machine, 100, 30);
+        tab.shown(
+            serde_json::from_value(json!({"_tag": "Opened", "at": {
+            "session": null, "workspace": "Task chat", "tab": null, "pane": "plan-chat"}}))
+            .unwrap(),
+        );
+        let bytes = base64::engine::general_purpose::STANDARD.encode(
+            "> Plan retrying the refunds the gateway dropped.\r\n\r\n\u{25cf} I read the refund worker and the gateway client. I wrote spec revision 3\r\n  with three tickets to the Task spec.\r\n\r\n> ");
+        tab.shown(serde_json::from_value(json!({"_tag": "Frame", "bytes": bytes})).unwrap());
+        tab
+    }));
+    app.open_card("inst-local:plan");
+    let ticket = |id: &str, title: &str, repo: &str, criteria: Value| json!({"id": id, "title": title, "blockedBy": [], "repo": repo, "criteria": criteria, "afterMerge": []});
+    let spec = json!({"revision": 3.0, "at": "2026-09-16T09:00:00Z", "actor": "task-chat",
+        "rationale": null, "objective": "A refund the gateway dropped is retried once, then asked about.",
+        "done": null, "text": "# Retry refunds the gateway dropped\n\n## Objective\n\nA refund the gateway dropped is retried once, then asked about.\n",
+        "tickets": [
+            ticket("01", "Mark a refund the gateway dropped", "collie", json!(["A dropped refund is marked.", "It is marked once."])),
+            ticket("02", "Retry it once", "collie", if hand_over["missing"].as_array().is_some_and(|m| m.is_empty()) { json!(["It is retried once."]) } else { json!([]) }),
+            ticket("03", "Show the retry on the refund page", "payments-web", json!(["The retry is listed."])),
+        ], "source": null});
+    harness.fake.answer(
+        "taskContext",
+        Ok(
+            json!({"task": "plan", "label": "Retry refunds the gateway dropped",
+        "instruction": "Retry refunds the gateway dropped", "current": spec, "spec": spec,
+        "revisions": [spec], "comparison": null, "activity": {"posts": [], "older": 0.0},
+        "decisions": [], "unresolved": []}),
+        ),
+    );
+    harness.settle(app);
+}
+
+fn plan_not_ready(app: &mut App) {
+    planned(
+        app,
+        json!({"revision": 3.0, "tickets": 3.0, "criteria": 3.0,
+            "missing": ["Ticket 02 has no acceptance criteria."], "started": null}),
+        Value::Null,
+    );
+}
+
+fn plan_ready(app: &mut App) {
+    planned(
+        app,
+        json!({"revision": 3.0, "tickets": 3.0, "criteria": 4.0, "missing": [], "started": null}),
+        Value::Null,
+    );
+}
+
+fn plan_decision(app: &mut App) {
+    planned(
+        app,
+        json!({"revision": 3.0, "tickets": 3.0, "criteria": 4.0, "missing": [], "started": null}),
+        json!({"kind": "proposal", "id": "esc-7", "hash": "h-3",
+            "text": "Hand spec revision 3 of this Task to Collie.",
+            "actions": [{"text": "Start implement from spec revision 3", "allowed": false}]}),
+    );
+}
+
 fn usage(app: &mut App) {
     board(app);
     let harness = Harness::<App>::new();
@@ -793,6 +886,9 @@ const SCENES: &[Scene] = &[
     ("step", step),
     ("cards", cards),
     ("planning", planning),
+    ("plan-not-ready", plan_not_ready),
+    ("plan-ready", plan_ready),
+    ("plan-decision", plan_decision),
     ("usage", usage),
     ("machines", machines),
     ("machines-checks", machines_checks),

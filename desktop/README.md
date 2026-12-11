@@ -108,6 +108,7 @@ COLLIE_RUNE_SNAP_AT_START=1 cargo run -p collie-desktop-board -- --script s.json
 cargo run -p collie-desktop-board --example scenes -- --scene record --snap record.png --theme light   # the test Flock and a record, on a fake core
 cargo run -p collie-desktop-board --example scenes -- --scene cards --snap cards.png   # one card in each state the card anatomy draws
 cargo run -p collie-desktop-board --example scenes -- --scene planning --snap planning.png   # a planning Task's page, on Plan & chat
+cargo run -p collie-desktop-board --example scenes -- --scene plan-not-ready --snap plan.png   # its Task chat beside the plan panel; also plan-ready, plan-decision
 cargo run -p collie-desktop-board --example scenes -- --scene usage --snap usage.png --size 1180x1100   # the Usage page with one agent on a fallback
 cargo run -p collie-desktop-chat --bin record-say -- --out x.ndjson --say 'hello'   # record a turn
 cargo run -p collie-desktop-chat --bin corpus -- <dir of .md> [--png <dir>]  # the corpus table

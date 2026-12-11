@@ -1900,6 +1900,22 @@ for nothing else: the chat is Claude Code. A host that does not take `task_chat`
 to queue a Task says so in the form. If the chat does not open, Plan & chat says why, with
 **Try again**, which asks for the same Task's chat again.
 
+On **Plan & chat** you plan with the Task chat, and the panel beside it shows what the chat
+writes. The chat writes the plan to the Task spec (`task_edit_spec`), and the panel draws its
+current revision as the board says it moved: the objective, then each ticket with its number,
+title, how many acceptance criteria it has and its repository. **Read and review** opens the
+whole spec in place. Before the chat has written one, the panel says "No spec yet". Below the
+spec, the host says whether the plan is ready to hand over: "Ready to hand over" with the
+revision's ticket and criterion counts, or, under "Before it can be handed over", each thing
+still missing in the host's words. Desktop never decides this from the spec itself. Once a Run
+was started from that revision, the panel names it instead. A host too old to say shows the
+spec with no readiness. A Task whose host keeps no spec shows its Run's plan, as below.
+
+The Task's open Decisions show above the plan, under **Needs you**: each Run's question with the
+same form its card and Overview answer it with, and a Proposal, such as an agent's hand-over
+waiting for your yes, with **Review…**, which opens the card's proposal to read and confirm.
+An answer given here, on the card or in chat clears it everywhere with the next board update.
+
 **Send to…**, on a card's menu and on a Task's Overview, types the Task's reference, such as
 `vm-mk:task-fc021352`, into a terminal: one paste with a trailing space and no Enter, so you
 finish the sentence yourself. It lists the panes drawn now (a record's shown, split and Flow
@@ -2537,8 +2553,8 @@ a Run whose details are not on its Machine says so, and a Machine out of reach s
 banner. A card's record is its Task's page, which opens on **Overview** unless the board asked for a
 tab or a jump chose one, or the Task is in Planning: then **Plan & chat** leads the tabs, Overview
 second, and the page opens on it; a Run's record opened outside a Task opens on **Flow** where the host
-supplies one. The page has six tabs, in order: **Overview**; **Plan & chat**, the plan with a
-button that opens the Task's chat; **Flow**; **Review & test**, the review, the checks not yet proved and the diff, with a
+supplies one. The page has six tabs, in order: **Overview**; **Plan & chat**, the Task chat beside
+the plan panel; **Flow**; **Review & test**, the review, the checks not yet proved and the diff, with a
 switch between them where the Run has both; **Evidence**, with **Artefacts** and **Log** folded
 under it; and **Agents**, the live pane. A tab with nothing to show is left out: a queued Task
 has only Overview and Plan & chat, an ended Task with no live agent has no Agents, and a Run with no checks, files, artefacts
@@ -2591,7 +2607,7 @@ you leave, and one still being read then waits for Play. A jump to a finding lan
 target instead. Closing the record, or opening another Task's, forgets every place.
 Switching Runs in the same Task resets those tabs but keeps the Flow and its selection.
 
-The record's **Plan & chat** tab renders the spec, read whole from the host where it is longer than the
+Where the Task keeps no spec, the record's **Plan & chat** tab renders its Run's plan, read whole from the host where it is longer than the
 details carry, and lists the tickets, each expanding
 in place, read from the host when first opened. Where the spec has two headings or more, a
 contents list above it names those of levels 1 to 3, and pressing one scrolls its heading to

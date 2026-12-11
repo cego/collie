@@ -15,10 +15,10 @@ use crate::board::model::Scope;
 use crate::calls::CallError;
 use collie_desktop_protocol::generated::{
     ActPayloadAction, Activity, Agent, Artefact, ArtefactCollection, ArtefactsPayload, ChangeDid,
-    ChangeRun, DetailMr, LinearProgressItemState, Post, Relation, Scope as ChatScope, ScopeKind,
-    Task, TaskChangesSuccess, TaskChatSuccess, TaskChatSuccessOpenedChat, TaskContextSuccess,
-    TaskPost, TaskPostTag, TaskReview, TaskRun, TaskRunEvidence, TaskRunEvidencePayload,
-    TaskRunsSuccess, Verification,
+    ChangeRun, DetailMr, LinearProgressItemState, Post, Question, Relation, Scope as ChatScope,
+    ScopeKind, Task, TaskChangesSuccess, TaskChatSuccess, TaskChatSuccessOpenedChat,
+    TaskContextSuccess, TaskPost, TaskPostTag, TaskReview, TaskRun, TaskRunEvidence,
+    TaskRunEvidencePayload, TaskRunsSuccess, Verification,
 };
 use rune::edit::TextEdit;
 use rune::{El, Key, KeyEvent, Tx, col, row, text};
@@ -65,7 +65,7 @@ impl App {
     /// The Overview's decisions see the board and the answers as they now stand, and its
     /// context is read again where the board says it moved.
     pub(crate) fn overview_sees(&mut self) {
-        if self.record_tab() == "overview" {
+        if reads_context(&self.record_tab()) {
             self.read_task_context();
         }
         let Some(installation) = self.overview_of().map(|r| r.installation.clone()) else {
@@ -136,7 +136,7 @@ impl App {
                     Err(failed) if !shown => record.context = Some(Err(failed.0)),
                     Err(_) => {}
                 }
-                if app.record_tab() == "overview" {
+                if reads_context(&app.record_tab()) {
                     app.read_task_context();
                 }
             },
@@ -1053,37 +1053,42 @@ fn linear(record: &Record, task: Option<&Task>, k: &Kit) -> Option<El> {
 fn decisions(app: &App, record: &Record, k: &Kit) -> Option<El> {
     app.record_archived().is_none().then_some(())?;
     let sitting = record.sitting.as_ref().filter(|s| !s.entries.is_empty())?;
-    let each = sitting.entries.iter().map(|entry| {
-        let question = &entry.question;
-        let source = source_of(question, &record.machine);
-        col()
-            .key(format!("decision-{}-{}", question.run, question.id))
-            .role("group")
-            .label(question.text.clone())
-            .gap(8.0)
-            .padding(12.0)
-            .w_full()
-            .radius(k.radius.lg)
-            .border(1.0, k.c.border_weak)
-            .child(
-                text(source.clone())
-                    .key("decision-source")
-                    .label(source)
-                    .font(k.ty.text_xsmall)
-                    .color(k.c.text_muted)
-                    .wrap()
-                    .w_full(),
-            )
-            .child(crate::board::question_form(
-                app,
-                k,
-                &record.installation,
-                &record.machine,
-                question,
-                false,
-            ))
-    });
+    let each = sitting
+        .entries
+        .iter()
+        .map(|entry| decision(app, record, &entry.question, k));
     Some(section("overview-decisions", "Open decisions", k, each))
+}
+
+/// One open question, where it comes from and its own questionnaire.
+pub(super) fn decision(app: &App, record: &Record, question: &Question, k: &Kit) -> El {
+    let source = source_of(question, &record.machine);
+    col()
+        .key(format!("decision-{}-{}", question.run, question.id))
+        .role("group")
+        .label(question.text.clone())
+        .gap(8.0)
+        .padding(12.0)
+        .w_full()
+        .radius(k.radius.lg)
+        .border(1.0, k.c.border_weak)
+        .child(
+            text(source.clone())
+                .key("decision-source")
+                .label(source)
+                .font(k.ty.text_xsmall)
+                .color(k.c.text_muted)
+                .wrap()
+                .w_full(),
+        )
+        .child(crate::board::question_form(
+            app,
+            k,
+            &record.installation,
+            &record.machine,
+            question,
+            false,
+        ))
 }
 
 /// The Task's live agents, each opening its own pane.
@@ -1713,7 +1718,12 @@ fn joined(earlier: Option<Activity>, read: Option<&TaskContextSuccess>) -> Optio
     (first <= last + 1.0).then_some(earlier)
 }
 
-fn read_of(record: &Record) -> Option<&TaskContextSuccess> {
+/// The tabs that draw the Task's context, so read it again as its mark moves.
+fn reads_context(tab: &str) -> bool {
+    matches!(tab, "overview" | "plan")
+}
+
+pub(super) fn read_of(record: &Record) -> Option<&TaskContextSuccess> {
     record.context.as_ref()?.as_ref().ok()?.as_ref()
 }
 

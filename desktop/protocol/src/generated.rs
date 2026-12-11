@@ -5263,6 +5263,8 @@ pub struct TaskContextSuccessCurrentTicket {
     pub title: String,
     #[serde(rename = "blockedBy")]
     pub blocked_by: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none", with = "crate::double_option")]
+    pub repo: Option<Option<String>>,
     pub criteria: Vec<String>,
     #[serde(rename = "afterMerge")]
     pub after_merge: Vec<String>,
