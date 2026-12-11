@@ -2122,6 +2122,39 @@ export const gitlab: Forge = {
             message: `could not replace the description of ${whereOf(ref)}: ${replaced.reason}`,
           };
     }),
+  retarget: (ref, onto, cwd) =>
+    Effect.gen(function* () {
+      const reached = projectRest(ref, cwd);
+      if (!reached.ok) {
+        return { ok: false, message: reached.reason };
+      }
+      const retargeted = yield* request(
+        reached.login,
+        cwd,
+        "PUT",
+        `${reached.project}/merge_requests/${ref.iid}`,
+        { target_branch: onto },
+      );
+      return retargeted.ok
+        ? { ok: true, message: `retargeted ${whereOf(ref)} to ${onto}` }
+        : {
+            ok: false,
+            message: `could not retarget ${whereOf(ref)} to ${onto}: ${retargeted.reason}`,
+          };
+    }),
+  defaultBranch: (ref, cwd) =>
+    Effect.gen(function* () {
+      const reached = projectRest(ref, cwd);
+      if (!reached.ok) {
+        const returned: Answered<string> = reached;
+        return returned;
+      }
+      const read = yield* requestAs(DefaultBranch, reached.login, cwd, reached.project);
+      const returned: Answered<string> = read.ok
+        ? { ok: true, value: read.value.default_branch }
+        : read;
+      return returned;
+    }),
   reviewRequests: (host, login, cwd) => reviewRequests(host, login, cwd),
   mine: (named, cwd, run) =>
     Effect.gen(function* () {

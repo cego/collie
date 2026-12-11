@@ -1468,6 +1468,10 @@ export const SDK_DECLARATIONS = `declare module "collie" {
       readonly mr: string;
       readonly checkout?: boolean;
     }) => Effect.Effect<MergeRequestRead>;
+    /** The default branch of the merge request's repository, as its forge reads it now. Take it inside an Activity. */
+    readonly readDefaultBranch: (options: { readonly cwd: string; readonly mr: string }) => Effect.Effect<string, WorkflowError>;
+    /** Retargets the merge request onto \`onto\` through its forge. Take it inside an Activity. */
+    readonly retargetMergeRequest: (options: { readonly cwd: string; readonly mr: string; readonly onto: string }) => Effect.Effect<Posted>;
     /** Whether stage is shown back on what production carries, and off \`off\`, in \`environments\` where named. Take it inside an Activity. */
     readonly readRollback: (options: {
       readonly runId: string;
@@ -7137,6 +7141,26 @@ export const hostLayer: (options: {
                   read._tag === "Read" && id !== null ? yield* planWaveOf(id) : undefined;
                 return wave === undefined ? read : { ...read, wave };
               });
+        },
+        readDefaultBranch: (asked) =>
+          Effect.gen(function* () {
+            const ref = readMrRef(asked.mr);
+            const read =
+              ref === null
+                ? ({ ok: false, reason: `${asked.mr} is not a merge request` } as const)
+                : yield* under(forgeOf(ref).defaultBranch(ref, asked.cwd));
+            if (!read.ok) {
+              return yield* new WorkflowError({
+                reason: `${ref?.project ?? asked.mr}'s default branch could not be read: ${read.reason}`,
+              });
+            }
+            return read.value;
+          }),
+        retargetMergeRequest: (asked) => {
+          const ref = readMrRef(asked.mr);
+          return ref === null
+            ? Effect.succeed({ ok: false, message: `${asked.mr} is not a merge request` })
+            : under(forgeOf(ref).retarget(ref, asked.onto, asked.cwd));
         },
         readProduction: (asked) =>
           Effect.gen(function* () {

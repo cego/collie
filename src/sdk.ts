@@ -1427,6 +1427,17 @@ export interface HostApi {
     /** Locate a foreign repository's checkout under the Projects root for a child Run. */
     readonly checkout?: boolean;
   }) => Effect.Effect<MergeRequestRead>;
+  /** The default branch of the merge request's repository, as its forge reads it now. Take it inside an Activity. */
+  readonly readDefaultBranch: (options: {
+    readonly cwd: string;
+    readonly mr: string;
+  }) => Effect.Effect<string, WorkflowError>;
+  /** Retargets the merge request onto `onto` through its forge. Take it inside an Activity. */
+  readonly retargetMergeRequest: (options: {
+    readonly cwd: string;
+    readonly mr: string;
+    readonly onto: string;
+  }) => Effect.Effect<Posted>;
   /**
    * Whether the forge shows stage rolled back: the newest successful deployment of each of
    * `environments` carries none of `off` and carries what production's has. Where
