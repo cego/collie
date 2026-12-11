@@ -2012,16 +2012,20 @@ pub fn view(app: &App, k: &Kit) -> El {
         .filter(|_| tab.built && !tab.base.is_empty() && app.record_archived().is_none())
         .into_iter()
         .flat_map(|change| {
-            record.ships.iter().map(move |offer| {
-                let id = offer.id.clone();
-                Button::new(offer.title.clone())
-                    .variant(ButtonVariant::Outline)
-                    .disabled(offer.unavailable.is_some())
-                    .on_press(move |app: &mut App| app.ship_change(id.clone()))
-                    .build(k)
-                    .key(format!("diff-ship-{}", offer.id))
-                    .label(format!("{} {}", offer.title, change.said()))
-            })
+            record
+                .offers
+                .iter()
+                .filter(|offer| offer.ships.is_some())
+                .map(move |offer| {
+                    let id = offer.id.clone();
+                    Button::new(offer.title.clone())
+                        .variant(ButtonVariant::Outline)
+                        .disabled(offer.unavailable.is_some())
+                        .on_press(move |app: &mut App| app.ship_change(id.clone()))
+                        .build(k)
+                        .key(format!("diff-ship-{}", offer.id))
+                        .label(format!("{} {}", offer.title, change.said()))
+                })
         });
     let form = match &record.form {
         Some(super::Form::Offer {

@@ -2524,8 +2524,8 @@ banner. A card's record is its Task's page, which opens on **Overview** unless t
 tab or a jump chose one, or the Task is in Planning: then **Plan & chat** leads the tabs, Overview
 second, and the page opens on it; a Run's record opened outside a Task opens on **Flow** where the host
 supplies one. The page has six tabs, in order: **Overview**; **Plan & chat**, the plan with a
-button that opens the Task's chat; **Flow**; **Review & test**, the review, the checks not yet proved and the diff, with a
-switch between them where the Run has both; **Evidence**, with **Artefacts** and **Log** folded
+button that opens the Task's chat; **Flow**; **Review & test**, the workspace that says whether the Task is ready to ship (below), with a
+switch between the review and the diff where the Run has both; **Evidence**, with **Artefacts** and **Log** folded
 under it; and **Agents**, the live pane. A tab with nothing to show is left out: a queued Task
 has only Overview and Plan & chat, an ended Task with no live agent has no Agents, and a Run with no checks, files, artefacts
 or log has no Evidence. A tab
@@ -2724,6 +2724,22 @@ form and every draft is kept. With no live agent and no follow-up offered, Send 
 and the list says nobody is live on the Run to take them. Desktop never edits the plan: the
 agent does, and the Plan & chat tab shows its rewrite. An agent sends the same kind of message with
 `collie run steer --to`.
+
+**Review & test** puts what says whether the Task is ready to ship beside its diff, from the
+top. The **Gate** says one fact a line, each with where it comes from: the merge request's
+pipeline at its head ("Pipeline passed on !7"), "N of M Checks proved, by Collie", the newest
+review from the Task's Runs (its verdict, findings and open findings, and the Run that wrote
+it), and, where a Stage Run registered a `stage` link, "Staged on <name> · open", which opens
+it, with that Run's state. Then **Acceptance criteria**, the Task's tickets' criteria under "N
+of M checked". Only a human's tick, from the CLI, the board or Desktop, counts and checks its
+box; an agent's tick reads "<agent> says met" with its time, and every tick says who and when.
+Ticking or unticking a box records one `criterion_tick` act as you; a Check never ticks a
+criterion. Then the Checks not proved, as above, the diff and its drafts, and the action bar:
+**Send back…**, and **Stage** and **Release…** where the Run offers them. **Release…** asks
+first, naming every criterion no human ticked and every Check not proved; it is a warning, not
+a gate, and its button still releases. A host
+that sends no criteria or stage link leaves those parts out and draws the rest. Narrower than
+1400 points, the same parts stack in the same order, the gate and criteria above the diff.
 
 The plan is read at a reading width, centred beside its list of files. **Raw**, beside
 **Rendered** above the file, shows the open file's markdown source instead, and stays chosen

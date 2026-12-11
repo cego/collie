@@ -1,7 +1,9 @@
 //! A Run's review comment drafts, what each is about, and the one message they are sent as
 //! (ADR-0051): `review-comments.ts`, with diff anchors taken from rune-kit's Diff selection.
 
-use collie_desktop_protocol::generated::{CriteriaItem, Expect, Verification, VerificationResult};
+use collie_desktop_protocol::generated::{
+    Artefact, CriteriaItem, Expect, TaskRun, Verification, VerificationResult,
+};
 use rune_kit::diff::{DiffState, FileDiff, Line, LineKind, Side};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -427,17 +429,60 @@ pub fn unproved(checks: &[Verification]) -> Vec<String> {
 /// Front doors a human acts through (`isHuman` in `src/proposals.ts`).
 const HUMAN_DOORS: [&str; 3] = ["cli-tty", "board", "desktop"];
 
+/// Whether a human's newest tick says the criterion is met.
+pub fn human_ticked(criterion: &CriteriaItem) -> bool {
+    criterion
+        .tick
+        .as_ref()
+        .is_some_and(|t| t.ticked && HUMAN_DOORS.contains(&t.by.origin.as_str()))
+}
+
 /// The criteria no human has ticked: an agent's tick is its say, not the human's.
 pub fn unticked(criteria: &[CriteriaItem]) -> Vec<String> {
     criteria
         .iter()
-        .filter(|c| {
-            !c.tick
-                .as_ref()
-                .is_some_and(|t| t.ticked && HUMAN_DOORS.contains(&t.by.origin.as_str()))
-        })
+        .filter(|c| !human_ticked(c))
         .map(|c| c.criterion.clone())
         .collect()
+}
+
+/// Who last ticked or unticked a criterion, and when: an agent's tick is its say.
+pub fn tick_said(criterion: &CriteriaItem, when: impl Fn(&str) -> String) -> Option<String> {
+    let tick = criterion.tick.as_ref()?;
+    let at = when(&tick.at);
+    let human = HUMAN_DOORS.contains(&tick.by.origin.as_str());
+    Some(match (human, tick.ticked) {
+        (true, true) => format!("Ticked by {} · {at}", tick.by.name),
+        (true, false) => format!("Unticked by {} · {at}", tick.by.name),
+        (false, true) => format!("{} says met · {at}", tick.by.name),
+        (false, false) => format!("{} says not met · {at}", tick.by.name),
+    })
+}
+
+/// The newest `stage` link among the Task's Runs' evidence, with the Run that registered it.
+pub fn newest_stage(runs: &[TaskRun]) -> Option<(&TaskRun, &Artefact)> {
+    runs.iter()
+        .flat_map(|run| run.evidence.iter().map(move |link| (run, link)))
+        .filter(|(_, link)| link.role == "stage" && link.removed.is_none())
+        .max_by(|a, b| a.1.observed_at.cmp(&b.1.observed_at))
+}
+
+/// What Release's confirmation warns of: it is a warning, not a gate.
+pub fn release_warning(unticked: &[String], unproved: &[String]) -> Option<String> {
+    let list = |all: &[String]| all.join("; ");
+    let parts: Vec<String> = [
+        (!unticked.is_empty()).then(|| format!("No human has ticked: {}.", list(unticked))),
+        (!unproved.is_empty()).then(|| format!("Not proved: {}.", list(unproved))),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    (!parts.is_empty()).then(|| {
+        format!(
+            "{} You can still release: this is a warning, not a gate.",
+            parts.join(" ")
+        )
+    })
 }
 
 fn one_line(draft: &Draft) -> String {

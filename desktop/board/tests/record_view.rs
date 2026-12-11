@@ -2645,3 +2645,224 @@ fn back_from_another_tasks_record_keeps_the_raw_choice_of_the_record_left() {
     settle(&mut runtime, &harness, 700.0);
     assert_eq!(said(&runtime, "plan-raw"), PLAN_SPEC);
 }
+
+const MR_URL: &str = "https://gitlab.example.com/mk/refunds/-/merge_requests/7";
+const AGENT_TICKED: &str = "A refund is logged once";
+
+/// Card b1 done on Build box with one merge request, its Run r1 finished and nobody live.
+fn workspace_card(runtime: &mut Runtime<App>) {
+    let line = json!({
+        "machine": {"installation": "inst-build", "profile": "build", "name": "Build box", "target": "mk@build", "route": "ssh"},
+        "message": {"_tag": "Upsert", "seq": 3, "task": {"id": "b1", "name": "Refuse replayed refunds", "project": "content",
+            "state": "done", "steps": [], "sentence": "", "age": "1m", "drift": null, "held": null, "heldBy": null,
+            "decision": null, "agents": [], "children": [], "mr": MR_URL, "branch": "mk/refunds",
+            "disposition": null, "landed": false, "ended": null, "mrState": null, "checks": null, "ready": false,
+            "check": null, "reopened": null, "planReady": false, "offer": null, "run": "r1", "runs": ["r1", "r2"],
+            "at": 1789560000000u64}}
+    });
+    runtime.update(|app, _| {
+        app.apply(serde_json::from_value(line).unwrap());
+        app.board.clock = Some(1_796_990_400_000.0);
+        app.board.utc_offset = Some(0);
+    });
+}
+
+fn verification(id: &str, name: &str, result: &str, at: &str) -> Value {
+    json!({"id": id, "name": name, "result": result, "expect": "pass", "exit": 0, "at": at, "by": "collie"})
+}
+
+fn criterion(words: &str, tick: Value) -> Value {
+    let mut item = json!({"ticket": "01-refunds", "criterion": words});
+    if !tick.is_null() {
+        item["tick"] = tick;
+    }
+    item
+}
+
+fn workspace_context() -> Value {
+    let spec = json!({"revision": 1.0, "at": "2026-12-01T09:00:00Z", "actor": "mk", "rationale": null,
+        "objective": "Pay a refund once.", "done": null, "text": "", "tickets": [], "source": null});
+    json!({"task": "b1", "label": "Refuse replayed refunds", "instruction": null,
+    "current": spec, "spec": spec, "revisions": [spec], "comparison": null,
+    "activity": {"posts": [], "older": 0.0}, "decisions": [], "unresolved": [],
+    "criteria": [
+        criterion("A replayed refund is refused", Value::Null),
+        criterion(AGENT_TICKED, json!({"ticked": true,
+            "by": {"name": "r1-build-r1", "origin": "agent"}, "at": "2026-12-01T10:05:00Z"})),
+        criterion("The ledger balances after a retry", Value::Null),
+    ]})
+}
+
+fn stage_link() -> Value {
+    json!({"id": "art-stage", "run": "r2", "kind": "link", "role": "stage", "title": "stage",
+        "ref": "link:stage", "source": "host", "mediaType": "text/uri-list", "size": 0, "revision": 1,
+        "digest": "d", "registeredAt": "2026-12-01T11:00:00Z", "observedAt": "2026-12-01T11:00:00Z",
+        "detectedAt": "2026-12-01T11:00:00Z", "seen": null, "sourceAvailability": "available",
+        "retainedAvailability": "available", "reason": null, "url": "https://stage.refunds.example.com"})
+}
+
+fn workspace_runs() -> Value {
+    let run = |run: &str, workflow: &str, evidence: Value| {
+        json!({"installation": "inst-build", "run": run,
+        "workflow": workflow, "state": "done", "created": "2026-12-01T09:00:00Z", "finished": null,
+        "evidence": evidence, "unavailable": null})
+    };
+    json!({"task": "b1", "runs": [run("r1", "implement", json!([])), run("r2", "stage", json!([stage_link()]))],
+        "older": 0.0, "unreadable": null})
+}
+
+fn workspace_changes() -> Value {
+    json!({"task": "b1", "changes": [], "unresolved": [], "unreadable": null, "reviews": [
+        {"installation": "inst-build", "run": "r1", "workflow": "implement", "source": "review",
+            "agent": null, "synthesis": false, "revision": "1a2b3c4d", "change": null,
+            "verdict": "nothing blocking", "findings": 2.0, "open": 0.0, "unavailable": null,
+            "reviewed": null, "located": []}
+    ]})
+}
+
+fn workspace_offers() -> Value {
+    json!([
+        {"id": "release", "title": "Release", "workflow": "release", "arguments": null,
+            "kind": "follow-up", "primary": true, "unavailable": null, "ships": "release",
+            "confirm": "Release waits until the merge request is approved, then asks for your go."},
+        {"id": "stage", "title": "Stage", "workflow": "stage", "arguments": null,
+            "kind": "follow-up", "primary": false, "unavailable": null},
+        {"id": "follow-up", "title": "Keep going on this", "workflow": "implement", "arguments": null,
+            "kind": "follow-up", "primary": false, "unavailable": null}
+    ])
+}
+
+/// Task b1's Review & test: !7 passed its pipeline, `test` failed and `lint` passed at their
+/// newest, three criteria (one an agent says is met), a `stage` link on its Stage Run, and the diff.
+fn workspace_open(harness: &Harness<App>) -> Runtime<App> {
+    let mut runtime = opened(harness);
+    workspace_card(&mut runtime);
+    runtime.update(|app, _| app.open_card("inst-build:b1"));
+    runtime.frame_at(50.0);
+    harness.fake.push("runDetail", Ok(detail(json!({
+        "status": "done",
+        "mr": {"_tag": "Details", "iid": "7", "project": "gitlab.example.com/mk/refunds",
+            "title": "Refuse replayed refunds", "state": "opened", "author": "mk", "assignees": [],
+            "sourceBranch": "mk/refunds", "targetBranch": "main", "pipeline": "passed",
+            "approvals": "0 of 1", "unresolved": false, "notes": 0.0,
+            "headSha": "1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b", "mergedSha": "", "updatedAt": 0.0,
+            "url": MR_URL},
+        "verifications": [
+            verification("v1", "test", "pass", "2026-12-01T10:00:00Z"),
+            verification("v2", "test", "fail", "2026-12-01T11:00:00Z"),
+            verification("v3", "lint", "pass", "2026-12-01T11:00:00Z"),
+        ],
+        "diff": {"base": "abc", "live": false, "files": [{"path": "src/a.rs", "status": "modified", "added": 1, "removed": 1}]},
+    }))));
+    settle(&mut runtime, harness, 100.0);
+    runtime.update(|app, _| app.show_tab("review"));
+    settle(&mut runtime, harness, 150.0);
+    harness.fake.answer("taskContext", Ok(workspace_context()));
+    harness.fake.answer("taskRuns", Ok(workspace_runs()));
+    harness.fake.answer("taskChanges", Ok(workspace_changes()));
+    harness.fake.answer("offers", Ok(workspace_offers()));
+    harness.fake.answer(
+        "runFile",
+        Ok(json!({"ref": "diff:src/a.rs", "encoding": "utf8", "content": PATCH, "size": PATCH.len()})),
+    );
+    settle(&mut runtime, harness, 200.0);
+    runtime
+}
+
+fn names_in(runtime: &Runtime<App>, key: &str) -> Vec<String> {
+    within(&named(runtime, key))
+        .into_iter()
+        .filter_map(|node| node["name"].as_str().map(String::from))
+        .collect()
+}
+
+fn says(names: &[String], words: &str) -> bool {
+    names.iter().any(|name| name.contains(words))
+}
+
+#[test]
+fn review_and_test_shows_the_gate_the_stage_the_criteria_the_unproved_check_and_the_diff_at_once() {
+    let harness = Harness::<App>::new();
+    let runtime = workspace_open(&harness);
+    let gate = names_in(&runtime, "review-gate");
+    for line in [
+        "Pipeline passed on !7",
+        "1 of 2 Checks proved",
+        "Review: nothing blocking, 2 findings, 0 open",
+        "Staged on stage · open",
+    ] {
+        assert!(says(&gate, line), "no {line:?} in {gate:?}");
+    }
+    let stage = named(&runtime, "gate-stage")["name"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(stage.contains("Stage Run r2: done"), "{stage}");
+
+    let criteria = names_in(&runtime, "review-criteria");
+    assert!(says(&criteria, "0 of 3 checked"), "{criteria:?}");
+    assert!(
+        says(&criteria, "r1-build-r1 says met · 1 Dec, 10:05"),
+        "{criteria:?}"
+    );
+
+    let checks = names_in(&runtime, "unproved-checks");
+    assert!(says(&checks, "test: not proved"), "{checks:?}");
+    assert!(
+        !says(&checks, "lint: proved, 1 attempt"),
+        "only the unproved lead: {checks:?}"
+    );
+
+    assert!(
+        keys(&runtime).iter().any(|k| k == "diff-toolbar"),
+        "the diff is on the same screen: {:?}",
+        keys(&runtime)
+    );
+}
+
+#[test]
+fn ticking_a_criterion_sends_one_criterion_tick_with_its_ticket_and_words() {
+    let harness = Harness::<App>::new();
+    let mut runtime = workspace_open(&harness);
+    tap(&mut runtime, "criterion-0", 300.0);
+    let sent = harness.fake.asked_of("act");
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert_eq!(
+        sent[0]["action"],
+        json!({"_tag": "CriterionTick", "task": "b1", "ticket": "01-refunds",
+            "criterion": "A replayed refund is refused", "ticked": true})
+    );
+}
+
+#[test]
+fn releases_confirmation_names_every_criterion_no_human_ticked_and_the_unproved_check_and_still_releases()
+ {
+    let harness = Harness::<App>::new();
+    let mut runtime = workspace_open(&harness);
+    tap(&mut runtime, "review-release", 300.0);
+    harness.fake.answer("offers", Ok(workspace_offers()));
+    settle(&mut runtime, &harness, 450.0);
+    let warning = named(&runtime, "offer-warning")["name"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    for named in [
+        "A replayed refund is refused",
+        AGENT_TICKED,
+        "The ledger balances after a retry",
+        "test",
+    ] {
+        assert!(warning.contains(named), "{named:?} not in {warning:?}");
+    }
+    assert!(!warning.contains("lint"), "{warning}");
+    assert!(
+        harness.fake.asked_of("act").is_empty(),
+        "nothing before its yes"
+    );
+    tap(&mut runtime, "offer-start", 600.0);
+    let sent = harness.fake.asked_of("act");
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert_eq!(sent[0]["action"]["_tag"], "Invoke");
+    assert_eq!(sent[0]["action"]["offer"], "release");
+    assert_eq!(sent[0]["action"]["runId"], "r1");
+}

@@ -6,7 +6,7 @@ use crate::App;
 use crate::board::questionnaire::Event;
 use collie_desktop_protocol::generated::Question;
 use collie_desktop_protocol::generated::{
-    ActPayload, ActPayloadAction, Dispose, DisposeTag, Settled,
+    ActPayload, ActPayloadAction, CriterionTick, CriterionTickTag, Dispose, DisposeTag, Settled,
 };
 use std::collections::hash_map::RandomState;
 use std::hash::{BuildHasher, Hasher};
@@ -49,6 +49,8 @@ pub enum After {
     Superseded { took: Option<(String, usize)> },
     /// A take-over's offer started: Run `n`, `run`, is marked superseded by the Run it started.
     TookOver { run: String, n: usize },
+    /// A criterion was ticked or unticked: the Task's context is read again.
+    Ticked,
 }
 
 /// `run` marked superseded by `by`.
@@ -193,6 +195,12 @@ impl App {
                 );
             }
             After::Nothing => {}
+            After::Ticked => {
+                if let Some(record) = &mut self.record.open {
+                    record.live.asked = None;
+                }
+                self.read_task_context();
+            }
             After::ClearDrafts { sent } => self.clear_sent(&sent),
             After::SentBack { sent } => {
                 self.clear_sent(&sent);
@@ -444,11 +452,12 @@ impl App {
         self.act_again(sent);
     }
 
-    /// Asks what the open Run offers that ships its change, for the change's tab to draw.
+    /// Asks what the open Run offers, for a change's tab and Review & test to draw.
     pub(super) fn read_ships(&mut self) {
-        let (Some(core), Some(record)) = (self.core.clone(), &self.record.open) else {
+        let (Some(core), Some(record)) = (self.core.clone(), &mut self.record.open) else {
             return;
         };
+        record.offers_at = record.detail().map(|d| d.status.clone());
         let (installation, run, serial) = (
             record.installation.clone(),
             record.run.clone(),
@@ -470,12 +479,39 @@ impl App {
                         && offer.unavailable.is_none()
                         && offer.run.as_ref().is_none_or(|r| *r == record.run)
                 });
-                record.ships = read
-                    .into_iter()
-                    .filter(|offer| offer.ships.is_some())
-                    .collect();
+                record.offers = read;
             },
         );
+    }
+
+    /// Takes one of the open Run's offers, asked afresh and confirmed where it says what it does.
+    pub fn take_offer(&mut self, offer: String) {
+        let Some(record) = &self.record.open else {
+            return;
+        };
+        let (installation, run) = (record.installation.clone(), record.run.clone());
+        self.open_offer(installation, run, offer, None);
+    }
+
+    /// Ticks the Task's criterion `at`, or unticks it where a human's tick says it is met.
+    pub fn tick_criterion(&mut self, at: usize) {
+        let Some(record) = &self.record.open else {
+            return;
+        };
+        let (Some(task), Some(Ok(Some(context)))) = (&record.task, &record.context) else {
+            return;
+        };
+        let Some(criterion) = context.criteria.as_deref().and_then(|all| all.get(at)) else {
+            return;
+        };
+        let tick = ActPayloadAction::CriterionTick(CriterionTick {
+            tag: CriterionTickTag::CriterionTick,
+            task: task.clone(),
+            ticket: criterion.ticket.clone(),
+            criterion: criterion.criterion.clone(),
+            ticked: !super::review::human_ticked(criterion),
+        });
+        self.act_in_record(record.installation.clone(), tick, After::Ticked);
     }
 
     /// Takes an offer that ships the change shown, at the head its tab shows, once confirmed.
@@ -885,17 +921,16 @@ impl App {
         self.record.open.as_ref().is_some_and(|r| r.follows_up) && self.record_live()
     }
 
-    /// Asks the host what the Run offers once it has drafts, and again when its status moves.
+    /// Asks the host what the Run offers once it has drafts or Review & test is shown, and again
+    /// when its status moves.
     pub(super) fn ask_follow_up(&mut self) {
         let Some(record) = &self.record.open else {
             return;
         };
         let status = record.detail().map(|d| d.status.clone());
-        if self.record.drafts_of(record).is_empty() || record.offers_at == status {
+        let workspace = matches!(self.record_tab().as_str(), "review" | "diff");
+        if (!workspace && self.record.drafts_of(record).is_empty()) || record.offers_at == status {
             return;
-        }
-        if let Some(record) = &mut self.record.open {
-            record.offers_at = status;
         }
         self.read_ships();
     }

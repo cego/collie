@@ -17,15 +17,15 @@ use crate::shell::panes::{Held, Side};
 use crate::{App, flow, icons};
 use collie_desktop_protocol::generated::{
     Agent, Category, DetailMr, EvidenceItem, Finding, GlyphState, Lane, Node, NodeRun,
-    PlanFileChange, PlanSent, Review, Side as FindingSide, Task, TaskChangesSuccess, Verification,
-    VerificationResult,
+    PlanFileChange, PlanSent, Review, Ships, Side as FindingSide, Task, TaskChangesSuccess,
+    Verification, VerificationResult,
 };
 use collie_desktop_terminal::view::{Link, Tab as Pane, rgb_of, terminal};
 use rune::{El, Key, KeyEvent, ScrollSpec, SurfaceFit, Transition, Tx, col, row, text};
 use rune_kit::markdown::Markdown;
 use rune_kit::{
-    Badge, Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit, Menu, MenuItem,
-    SegmentedControl, TextArea, TextInput,
+    Badge, Button, ButtonVariant, Checkbox, ControlSize, IconButton, IconButtonVariant, Kit, Menu,
+    MenuItem, SegmentedControl, TextArea, TextInput,
 };
 use std::collections::HashMap;
 
@@ -601,9 +601,12 @@ fn plan_and_chat(app: &App, record: &Record, k: &Kit) -> El {
         .child(plan)
 }
 
+/// The narrowest record that keeps the diff and its drafts readable beside the rail.
+const RAIL_BESIDE_W: f32 = 1400.0;
+
 fn review_and_test(app: &App, record: &Record, shown: &str, k: &Kit) -> El {
     let facts = app.tab_facts().unwrap_or_default();
-    let both = (facts.review_text || facts.findings || facts.target || facts.checks) && facts.diff;
+    let both = (facts.review_text || facts.findings || facts.target) && facts.diff;
     let part = |said: &'static str, view: &'static str| {
         segment(said.into(), shown == view, k)
             .on_press_tx(move |app: &mut App, tx| app.show_tab_tx(view, tx))
@@ -620,18 +623,272 @@ fn review_and_test(app: &App, record: &Record, shown: &str, k: &Kit) -> El {
             .child(part("Review", "review"))
             .child(part("Diff", "diff"))
     });
+    let narrow = record.width > 0.0 && record.width < RAIL_BESIDE_W;
+    let mut rail = workspace_rail(app, record, k);
     let body = if shown == "diff" {
         with_drafts(app, record, super::diff::view(app, k), k)
     } else {
-        scrolled("review-scroll", review_tab(app, record, k))
+        let lead = if narrow { rail.take() } else { None };
+        scrolled(
+            "review-scroll",
+            col()
+                .gap(16.0)
+                .w_full()
+                .children(lead)
+                .child(review_tab(record, k)),
+        )
     };
-    col()
+    let main = col()
         .gap(10.0)
         .grow(1.0)
         .min_h(0.0)
+        .min_w(0.0)
         .w_full()
         .children(switch)
-        .child(body)
+        .child(body);
+    let actions = workspace_actions(app, record, k);
+    let parts = match rail {
+        None => main,
+        Some(rail) if narrow => col()
+            .gap(12.0)
+            .grow(1.0)
+            .min_h(0.0)
+            .w_full()
+            .child(col().w_full().h(220.0).child(scrolled("review-rail", rail)))
+            .child(main),
+        Some(rail) => row()
+            .gap(16.0)
+            .grow(1.0)
+            .min_h(0.0)
+            .w_full()
+            .child(
+                col()
+                    .w(340.0)
+                    .min_h(0.0)
+                    .child(scrolled("review-rail", rail)),
+            )
+            .child(main),
+    };
+    col()
+        .gap(12.0)
+        .grow(1.0)
+        .min_h(0.0)
+        .w_full()
+        .child(parts)
+        .children(actions)
+}
+
+/// What says whether the Task is ready to ship: the gate, the criteria and the Checks not proved.
+fn workspace_rail(app: &App, record: &Record, k: &Kit) -> Option<El> {
+    let parts: Vec<El> = [
+        gate_summary(record, k),
+        criteria_checklist(app, record, k),
+        record
+            .detail()
+            .and_then(|d| unproved_checks(app, record, &d.verifications, k)),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    (!parts.is_empty()).then(|| col().key("review-rail").gap(16.0).w_full().children(parts))
+}
+
+fn gate_summary(record: &Record, k: &Kit) -> Option<El> {
+    let line = |key: &str, said: String| {
+        text(said.clone())
+            .key(key.to_string())
+            .label(said)
+            .font(k.ty.ui)
+            .color(k.c.text_base)
+            .wrap()
+            .w_full()
+    };
+    let detail = record.detail();
+    let pipeline = match detail.and_then(|d| d.mr.as_ref()) {
+        Some(DetailMr::Details(mr)) => {
+            let reference = super::agents::MrRef {
+                project: mr.project.clone(),
+                iid: mr.iid.clone(),
+            };
+            let words =
+                read_mr_ref(&mr.url).map_or_else(|| mr_words(&reference), |found| mr_words(&found));
+            Some(line(
+                "gate-pipeline",
+                format!(
+                    "{} {} on {}{}",
+                    capital(words.checks),
+                    mr.pipeline,
+                    words.sign,
+                    mr.iid
+                ),
+            ))
+        }
+        _ => None,
+    };
+    let checks = detail.and_then(|d| {
+        let groups = check_groups(&d.verifications);
+        (!groups.is_empty()).then(|| {
+            let proved = groups.iter().filter(|g| proved(g[0])).count();
+            line(
+                "gate-checks",
+                format!("{proved} of {} Checks proved, by Collie", groups.len()),
+            )
+        })
+    });
+    let review = match &record.changes {
+        Some(Ok(Some(changes))) => changes
+            .reviews
+            .iter()
+            .rfind(|r| r.synthesis)
+            .or(changes.reviews.last())
+            .map(|r| {
+                line(
+                    "gate-review",
+                    format!(
+                        "Review: {}, {} findings, {} open · {} Run {}",
+                        r.verdict.as_deref().unwrap_or("no verdict"),
+                        r.findings,
+                        r.open,
+                        capital(&r.workflow),
+                        r.run
+                    ),
+                )
+            }),
+        _ => None,
+    };
+    let stage = match &record.runs {
+        Some(Ok(Some(runs))) => super::review::newest_stage(&runs.runs).map(|(run, link)| {
+            let said = format!("Staged on {}", link.title);
+            let state = format!("{} Run {}: {}", capital(&run.workflow), run.run, run.state);
+            let place = match link.url.clone() {
+                Some(url) => Button::new(format!("{said} · open"))
+                    .variant(ButtonVariant::Ghost)
+                    .on_press(move |app: &mut App| app.open_link_in_record(url.clone()))
+                    .build(k)
+                    .key("gate-stage-open"),
+                None => line("gate-stage-at", said.clone()),
+            };
+            row()
+                .key("gate-stage")
+                .role("group")
+                .label(format!("{said}, {state}"))
+                .gap(8.0)
+                .center_y()
+                .w_full()
+                .child(place)
+                .child(quiet(state, k))
+        }),
+        _ => None,
+    };
+    let lines: Vec<El> = [pipeline, checks, review, stage]
+        .into_iter()
+        .flatten()
+        .collect();
+    (!lines.is_empty()).then(|| section("review-gate", "Gate", k, lines))
+}
+
+fn criteria_checklist(app: &App, record: &Record, k: &Kit) -> Option<El> {
+    let Some(Ok(Some(context))) = &record.context else {
+        return None;
+    };
+    let criteria = context.criteria.as_deref().filter(|c| !c.is_empty())?;
+    let checked = criteria.len() - super::review::unticked(criteria).len();
+    let (now, offset) = (app.board.now(), app.offset() as i64);
+    let rows = criteria.iter().enumerate().map(|(at, criterion)| {
+        let said =
+            super::review::tick_said(criterion, |iso| super::when::when_at(iso, now, |_| offset));
+        col()
+            .gap(2.0)
+            .w_full()
+            .child(
+                Checkbox::new(super::review::human_ticked(criterion))
+                    .label(criterion.criterion.clone())
+                    .disabled(app.record_archived().is_some())
+                    .on_toggle(move |app: &mut App| app.tick_criterion(at))
+                    .build(k)
+                    .key(format!("criterion-{at}")),
+            )
+            .children(said.map(|said| quiet(said, k).key(format!("criterion-tick-{at}"))))
+    });
+    Some(section(
+        "review-criteria",
+        &format!(
+            "Acceptance criteria · {checked} of {} checked",
+            criteria.len()
+        ),
+        k,
+        rows.collect::<Vec<_>>(),
+    ))
+}
+
+/// Send back, and Stage and Release where the Run offers them.
+fn workspace_actions(app: &App, record: &Record, k: &Kit) -> Option<El> {
+    if app.record_archived().is_some() {
+        return None;
+    }
+    let form = match &record.form {
+        Some(Form::Offer { change: None, .. }) => form_view(app, record, k),
+        _ => None,
+    };
+    let send_back = match &record.send_back {
+        Some(form) if app.record.drafts_of(record).is_empty() => Some(send_back_form(app, form, k)),
+        _ => None,
+    };
+    let offer = |id: &str, said: String, key: &str, variant: ButtonVariant| {
+        let id = id.to_string();
+        Button::new(said)
+            .variant(variant)
+            .on_press(move |app: &mut App| app.take_offer(id.clone()))
+            .build(k)
+            .key(key.to_string())
+    };
+    let stage = record
+        .offers
+        .iter()
+        .find(|o| o.workflow == "stage" && o.unavailable.is_none())
+        .map(|o| {
+            offer(
+                &o.id,
+                o.title.clone(),
+                "review-stage",
+                ButtonVariant::Outline,
+            )
+        });
+    let release = record
+        .offers
+        .iter()
+        .find(|o| o.ships == Some(Ships::Release) && o.unavailable.is_none())
+        .map(|o| {
+            offer(
+                &o.id,
+                format!("{}…", o.title),
+                "review-release",
+                ButtonVariant::Submit,
+            )
+        });
+    let back = record.follows_up.then(|| {
+        Button::new("Send back…")
+            .variant(ButtonVariant::Outline)
+            .on_press(App::open_send_back)
+            .build(k)
+            .key("review-send-back")
+    });
+    let bar = [back, stage, release]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>();
+    let bar = (!bar.is_empty()).then(|| {
+        row()
+            .key("review-actions")
+            .role("toolbar")
+            .label("Ship")
+            .gap(8.0)
+            .center_y()
+            .w_full()
+            .children(bar)
+    });
+    let parts: Vec<El> = [form, send_back, bar].into_iter().flatten().collect();
+    (!parts.is_empty()).then(|| col().gap(12.0).w_full().children(parts))
 }
 
 fn evidence_page(app: &App, record: &Record, k: &Kit) -> El {
@@ -1916,7 +2173,11 @@ pub(super) fn form_view(app: &App, record: &Record, k: &Kit) -> Option<El> {
             let at = change
                 .as_ref()
                 .map(|change| (change, super::act::moved_from(record, change)));
-            offer_form(offer.as_ref(), fields, at, cancel, k)
+            let warning = offer
+                .as_ref()
+                .filter(|o| o.ships == Some(Ships::Release))
+                .and_then(|_| release_warning(record));
+            offer_form(offer.as_ref(), fields, at, warning, cancel, k)
         }
         Form::Supersede {
             n,
@@ -2073,6 +2334,7 @@ fn offer_form(
     offer: Option<&collie_desktop_protocol::generated::OffersSuccessItem>,
     fields: &[crate::board::offer_form::OfferEntry],
     at: Option<(&super::review::Change, Option<String>)>,
+    warning: Option<String>,
     cancel: El,
     k: &Kit,
 ) -> El {
@@ -2131,6 +2393,16 @@ fn offer_form(
                 .w_full()
         }))
         .children(at)
+        .children(warning.map(|warning| {
+            text(warning.clone())
+                .key("offer-warning")
+                .role("status")
+                .label(warning)
+                .font(k.ty.ui)
+                .color(k.c.warning.fg)
+                .wrap()
+                .w_full()
+        }))
         .children(offer.confirm.clone().map(|confirm| {
             text(confirm)
                 .key("offer-confirm")
@@ -2159,6 +2431,21 @@ fn offer_form(
                 )
                 .child(cancel),
         )
+}
+
+/// The criteria no human ticked and the Checks not proved, which Release warns of.
+fn release_warning(record: &Record) -> Option<String> {
+    let criteria = match &record.context {
+        Some(Ok(Some(context))) => {
+            super::review::unticked(context.criteria.as_deref().unwrap_or_default())
+        }
+        _ => Vec::new(),
+    };
+    let checks = record
+        .detail()
+        .map(|d| super::review::unproved(&d.verifications))
+        .unwrap_or_default();
+    super::review::release_warning(&criteria, &checks)
 }
 
 fn offer_entries(app: &mut App) -> &mut Vec<crate::board::offer_form::OfferEntry> {
@@ -3695,7 +3982,7 @@ pub(super) fn recorded_at(
     Some((change, recorded))
 }
 
-fn review_tab(app: &App, record: &Record, k: &Kit) -> El {
+fn review_tab(record: &Record, k: &Kit) -> El {
     let Some(detail) = record.detail() else {
         return unread(record, "Reading the review…", k);
     };
@@ -3764,8 +4051,24 @@ fn review_tab(app: &App, record: &Record, k: &Kit) -> El {
         Some(Landing::Source { file, line, .. }) => Some(source_file(record, file, *line, k)),
         _ => None,
     };
-    let groups = check_groups(&detail.verifications);
-    let checks = (!groups.is_empty()).then(|| {
+    col()
+        .key("review")
+        .gap(16.0)
+        .w_full()
+        .children(source)
+        .children(review)
+        .children(findings)
+}
+
+/// The Checks not proved lead; every Check is under its fold.
+fn unproved_checks(
+    app: &App,
+    record: &Record,
+    verifications: &[Verification],
+    k: &Kit,
+) -> Option<El> {
+    let groups = check_groups(verifications);
+    (!groups.is_empty()).then(|| {
         let open: Vec<Vec<&Verification>> =
             groups.iter().filter(|g| !proved(g[0])).cloned().collect();
         let unproved = if open.is_empty() {
@@ -3789,15 +4092,7 @@ fn review_tab(app: &App, record: &Record, k: &Kit) -> El {
                 ),
             ],
         )
-    });
-    col()
-        .key("review")
-        .gap(16.0)
-        .w_full()
-        .children(source)
-        .children(review)
-        .children(findings)
-        .children(checks)
+    })
 }
 
 fn checks_said(groups: &[Vec<&Verification>]) -> String {
@@ -3907,10 +4202,12 @@ fn verification_row(
         .color(k.c.text_base)
         .truncate()
         .grow(1.0)
-        .min_w(0.0);
+        .min_w(40.0);
     let verdict = text(format!("{result}, expected {expected}"))
         .font(k.ty.text_xsmall)
-        .color(k.c.text_muted);
+        .color(k.c.text_muted)
+        .truncate()
+        .min_w(0.0);
     let step = v
         .step
         .clone()

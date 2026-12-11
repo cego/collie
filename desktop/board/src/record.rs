@@ -226,8 +226,8 @@ pub struct Record {
     pub changes: Option<Result<Option<TaskChangesSuccess>, String>>,
     /// The Review tab's finding the Diff tab was opened at, which Back returns to.
     pub from_finding: Option<usize>,
-    /// What the Run offers that ships its change, read with the change's diff.
-    pub ships: Vec<collie_desktop_protocol::generated::OffersSuccessItem>,
+    /// What the Run offers now, read with a change's diff and on Review & test.
+    pub offers: Vec<collie_desktop_protocol::generated::OffersSuccessItem>,
     /// The Task as the Archived page listed it, when it was opened from there.
     pub archived: Option<collie_desktop_protocol::generated::FinishedTask>,
 }
@@ -288,7 +288,7 @@ impl Record {
             live: overview::Live::default(),
             changes: None,
             from_finding: None,
-            ships: Vec::new(),
+            offers: Vec::new(),
             archived: None,
         }
     }
@@ -1048,11 +1048,11 @@ impl App {
         }
     }
 
-    /// Review & test shows its diff while it has no review text to read.
+    /// Review & test shows its diff while it has no review text to read; its Checks are beside it.
     fn record_view_of(&self, asked: &str) -> String {
         let texts = self
             .tab_facts()
-            .is_some_and(|f| f.review_text || f.findings || f.target || f.checks);
+            .is_some_and(|f| f.review_text || f.findings || f.target || (f.checks && !f.diff));
         if asked == "review" && !texts {
             "diff"
         } else {
@@ -1153,7 +1153,15 @@ impl App {
                 self.read_task_runs();
                 self.read_task_changes();
             }
-            "diff" => self.read_diff(),
+            tab @ ("review" | "diff") => {
+                if tab == "diff" {
+                    self.read_diff();
+                }
+                self.read_task_context();
+                self.read_task_runs();
+                self.read_task_changes();
+                self.ask_follow_up();
+            }
             "plan" => self.read_plan_file(),
             "evidence" => {
                 self.read_shots();
