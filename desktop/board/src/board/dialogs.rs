@@ -86,6 +86,7 @@ pub fn dialog(app: &App, k: &Kit, layer: &mut Vec<El>) {
                 .on_close(close)
                 .build(collie_desktop_theme::dialog(k.dark), layer);
         }
+        Dialog::NewTask { .. } => super::new_task::form(app, k, layer),
         Dialog::FileTasks => {
             let many = app.machines.len() > 1;
             let mut body = col()

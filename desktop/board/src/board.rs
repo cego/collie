@@ -9,6 +9,7 @@ pub mod clicks;
 mod details;
 mod dialogs;
 pub mod model;
+mod new_task;
 pub mod offer_form;
 pub mod questionnaire;
 pub mod view;
@@ -158,6 +159,16 @@ pub enum Dialog {
     },
     NewProject {
         edit: TextEdit,
+    },
+    /// New Task: its goal, and where its Task chat plans once "Change…" names a checkout.
+    NewTask {
+        installation: String,
+        project: Option<String>,
+        goal: TextEdit,
+        changing: bool,
+        checkout: TextEdit,
+        why: Option<String>,
+        sending: bool,
     },
     FileTasks,
     /// A queued Task's own view: the instruction as it was given, and what its first Run is

@@ -1886,6 +1886,18 @@ menu adds **Copy attach command**, which copies the command the host answered (`
 <task>-chat`), so the same session can be opened from a shell. A host too old to start a
 Task chat opens the chat Desktop draws itself beside the Task, as before, with no error.
 
+**New Task**, in the title bar and as the "+" on the Planning column, starts a Task by planning
+it. Type the goal and press **Create and open its chat**: Desktop queues the Task
+(`create_task`) on the Machine of the Project in view, in that Project, or on this computer,
+then asks its host for the Task chat (`task_chat`) and opens the new Task's record on **Plan &
+chat** with that chat attached. The line under the goal says where it plans, "Plans at the
+Projects root on vm-mk." by default: a new Task's words are a goal, so no model call places
+them. **Change…** opens a Checkout field; a checkout's directory name under the Projects root
+(or its path) plans in a planning checkout of it instead, and the line names it. The form asks
+for nothing else: the chat is Claude Code. A host that does not take `task_chat`'s
+`workspace` is asked again without it and opens its chat as before, with no error; one too old
+to queue a Task says so in the form.
+
 **Send to…**, on a card's menu and on a Task's Overview, types the Task's reference, such as
 `vm-mk:task-fc021352`, into a terminal: one paste with a trailing space and no Enter, so you
 finish the sentence yourself. It lists the panes drawn now (a record's shown, split and Flow

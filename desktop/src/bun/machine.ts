@@ -62,7 +62,7 @@ import type * as RpcClientError from "effect/rpc/RpcClientError";
 import { HerdrMachine, PeerView as PeerSchema } from "../../../src/peers-model";
 import type { PeerView } from "../../../src/peers-model";
 import { MUX_BOUND, muxArgv, remoteCollie, riderArgv } from "../../../src/ssh-argv";
-import { ActionFailed } from "../shared/flock";
+import { ActionFailed, QUEUE_KIND, queueRefusal, queueUnsupported } from "../shared/flock";
 import type { TaskChatAnswer } from "../shared/flock";
 import type {
   Credential,
@@ -1929,17 +1929,42 @@ export const doorTo: <D>(
 };
 
 const UNKNOWN_TASK_CHAT = 'has kind "task_chat"';
+const REFUSED_TASK_CHAT = '(kind "task_chat")';
+
+// WARNING: a host older than a field refuses it, so Desktop answers not offered and the board asks again without it.
+const taskChatRefused = (reason: string) =>
+  Str.includes(UNKNOWN_TASK_CHAT)(reason) ||
+  (Str.includes(REFUSED_TASK_CHAT)(reason) && Str.includes("workspace")(reason));
 
 export const taskChatOver =
   <D extends Reached>(doors: ReadonlyMap<string, D>, uuid: Effect.Effect<string>) =>
-  ({ installation, task }: { readonly installation: string; readonly task: string }) =>
+  ({
+    installation,
+    task,
+    workspace,
+  }: {
+    readonly installation: string;
+    readonly task: string;
+    readonly workspace?: string;
+  }) =>
     Effect.gen(function* () {
       const door = yield* doorTo(doors, installation);
-      return yield* taskChatOn(door, yield* uuid, task);
+      return yield* taskChatOn(door, yield* uuid, task, workspace);
     });
 
-export const taskChatOn = (door: Reached, request: string, task: string) =>
-  over(door, door.desktop.act({ actions: [{ kind: "task_chat", task }], request }), request).pipe(
+export const taskChatOn = (door: Reached, request: string, task: string, workspace?: string) =>
+  over(
+    door,
+    door.desktop.act({
+      actions: [
+        workspace === undefined
+          ? { kind: "task_chat", task }
+          : { kind: "task_chat", task, workspace },
+      ],
+      request,
+    }),
+    request,
+  ).pipe(
     Effect.flatMap(([done]) => {
       if (done?.state === "applied" && done.chat !== undefined) {
         const opened: TaskChatAnswer = { _tag: "Opened", chat: done.chat };
@@ -1950,13 +1975,54 @@ export const taskChatOn = (door: Reached, request: string, task: string) =>
       );
     }),
     Effect.catchIf(
-      (failed) => failed.refused === true && Str.includes(UNKNOWN_TASK_CHAT)(failed.reason),
+      (failed) => failed.refused === true && taskChatRefused(failed.reason),
       () => {
         const offered: TaskChatAnswer = { _tag: "NotOffered" };
         return Effect.succeed(offered);
       },
     ),
   );
+
+export const createTaskOver =
+  <D extends Reached>(doors: ReadonlyMap<string, D>, uuid: Effect.Effect<string>) =>
+  ({
+    installation,
+    instruction,
+    project,
+  }: {
+    readonly installation: string;
+    readonly instruction: string;
+    readonly project?: string;
+  }) =>
+    Effect.gen(function* () {
+      const door = yield* doorTo(doors, installation);
+      const request = yield* uuid;
+      const [done] = yield* over(
+        door,
+        door.desktop.act({
+          actions: [
+            project === undefined
+              ? { kind: QUEUE_KIND, instruction }
+              : { kind: QUEUE_KIND, instruction, project },
+          ],
+          request,
+        }),
+        request,
+      ).pipe(
+        Effect.mapError((failed) =>
+          failed.refused === true && queueRefusal(failed.reason)
+            ? new ActionFailed({ request, reason: queueUnsupported(door.machine.name) })
+            : failed,
+        ),
+      );
+      if (done?.state === "applied" && done.task !== undefined) {
+        return { task: done.task };
+      }
+      return yield* new ActionFailed({
+        request,
+        reason: done?.note || "the host said nothing about it",
+      });
+    });
 
 export const focusOn = (door: Reached, request: string, runId: string, agent?: string) =>
   over(

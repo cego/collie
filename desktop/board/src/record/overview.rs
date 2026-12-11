@@ -623,10 +623,7 @@ impl App {
         chat: TaskChatSuccessOpenedChat,
     ) {
         let terminal = chat.terminal.clone();
-        if !self.serves_task_chat(&installation, &task) {
-            self.task_chats
-                .insert((installation.clone(), task.clone()), chat);
-        }
+        self.hold_task_chat(installation.clone(), task.clone(), chat);
         let Some(record) =
             self.record.open.as_mut().filter(|r| {
                 r.installation == installation && r.task.as_deref() == Some(task.as_str())
@@ -642,7 +639,19 @@ impl App {
         self.pick_agent(terminal);
     }
 
-    fn on_task(&self, installation: &str, task: &str) -> bool {
+    /// Keeps the host's answer until the board carries that chat itself.
+    pub(crate) fn hold_task_chat(
+        &mut self,
+        installation: String,
+        task: String,
+        chat: TaskChatSuccessOpenedChat,
+    ) {
+        if !self.serves_task_chat(&installation, &task) {
+            self.task_chats.insert((installation, task), chat);
+        }
+    }
+
+    pub(crate) fn on_task(&self, installation: &str, task: &str) -> bool {
         self.record
             .open
             .as_ref()
@@ -669,7 +678,12 @@ impl App {
     }
 
     /// Today's Desktop-drawn Task chat, for a host that does not start one itself.
-    fn draw_task_chat(&mut self, installation: String, id: String, name: Option<String>) {
+    pub(crate) fn draw_task_chat(
+        &mut self,
+        installation: String,
+        id: String,
+        name: Option<String>,
+    ) {
         let scope = ChatScope {
             installation,
             id,

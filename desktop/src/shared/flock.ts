@@ -523,8 +523,21 @@ export const DesktopRpcs = RpcGroup.make(
     error: ActionFailed,
   }),
   Rpc.make("taskChat", {
-    payload: { installation: Schema.String, task: Schema.String },
+    payload: {
+      installation: Schema.String,
+      task: Schema.String,
+      workspace: Schema.optionalKey(Schema.String),
+    },
     success: TaskChatAnswer,
+    error: ActionFailed,
+  }),
+  Rpc.make("createTask", {
+    payload: {
+      installation: Schema.String,
+      instruction: Schema.String,
+      project: Schema.optionalKey(Schema.String),
+    },
+    success: Schema.Struct({ task: Schema.String }),
     error: ActionFailed,
   }),
   Rpc.make("goToPane", {

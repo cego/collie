@@ -747,6 +747,18 @@ fn column_heading(k: &Kit, column: Column, count: usize, needs: usize) -> El {
                         .color(k.c.text_muted),
                 ),
         );
+    if column == Column::Planning {
+        heading = heading.child(rune::spacer()).child(
+            IconButton::new(&icons::PLUS)
+                .variant(IconButtonVariant::GhostMuted)
+                .control_size(ControlSize::Small)
+                .label("New Task")
+                .help("New Task")
+                .on_press(App::open_new_task)
+                .build(k)
+                .key("planning-new-task"),
+        );
+    }
     if needs > 0 {
         let said = format!("{needs} need{} you", if needs == 1 { "s" } else { "" });
         heading = heading.child(

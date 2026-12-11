@@ -584,13 +584,36 @@ fn plan_and_chat(app: &App, record: &Record, k: &Kit) -> El {
     } else {
         quiet("No plan has been written for this Task yet.", k).key("plan-none")
     };
-    col()
-        .gap(12.0)
+    if app.step_pane().is_none() {
+        return col()
+            .gap(12.0)
+            .grow(1.0)
+            .min_h(0.0)
+            .w_full()
+            .child(row().w_full().child(chat))
+            .child(plan);
+    }
+    row()
+        .gap(16.0)
         .grow(1.0)
         .min_h(0.0)
         .w_full()
-        .child(row().w_full().child(chat))
-        .child(plan)
+        .child(
+            col()
+                .key("plan-chat-pane")
+                .grow(1.0)
+                .min_h(0.0)
+                .w(0.0)
+                .h_full()
+                .child(step_terminal(app, record, k)),
+        )
+        .child(
+            col()
+                .w(360.0)
+                .min_h(0.0)
+                .h_full()
+                .child(scrolled("plan-scroll", plan)),
+        )
 }
 
 fn review_and_test(app: &App, record: &Record, shown: &str, k: &Kit) -> El {
@@ -4534,8 +4557,10 @@ fn step_terminal(app: &App, record: &Record, k: &Kit) -> El {
             .child(elsewhere(n, None, k));
     }
     let shown = held.and_then(|held| held.agent.as_deref());
-    let one = agent_tabs(agents, None)
+    let one = app
+        .chat_tab()
         .into_iter()
+        .chain(agent_tabs(agents, None))
         .find(|tab| Some(tab.name.as_str()) == shown)
         .map(|tab| agent_one(&tab, k));
     let link = pane_link(held);

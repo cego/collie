@@ -5314,3 +5314,163 @@ fn send_to_lists_drawn_panes_then_live_task_chats_with_status_and_is_reached_by_
         [(popped.to_string(), PASTED.to_string())]
     );
 }
+
+fn record_terminals(app: &mut App) -> Arc<Mutex<Vec<Option<String>>>> {
+    let asked: Arc<Mutex<Vec<Option<String>>>> = Arc::default();
+    let said = asked.clone();
+    app.go_to = Some(Box::new(move |payload: TerminalPayload, machine, _| {
+        said.lock().unwrap().push(payload.terminal);
+        Tab::new(None, machine, 100, 30)
+    }));
+    asked
+}
+
+fn opened_chat(terminal: &str) -> Value {
+    json!({"_tag": "Opened", "chat": {"terminal": terminal, "harness": "claude",
+        "model": "opus", "attach": format!("hc attach {terminal}")}})
+}
+
+fn lands_on_plan_with_its_chat(
+    runtime: &mut Runtime<App>,
+    asked: &Arc<Mutex<Vec<Option<String>>>>,
+) {
+    redraw(runtime);
+    assert_eq!(runtime.state.record_tab(), "plan");
+    assert_eq!(
+        asked.lock().unwrap().last().cloned().flatten().as_deref(),
+        Some("t-new-chat"),
+        "the Task chat's pane is attached"
+    );
+    let pane = node(runtime, "plan-chat-pane").expect("the Task chat on Plan & chat");
+    assert!(
+        within(&pane).iter().any(|n| n["name"] == "Task chat"),
+        "the pane names the Task chat: {pane:#}"
+    );
+}
+
+#[test]
+fn new_task_from_the_title_bar_creates_the_task_then_opens_its_chat_at_the_projects_root() {
+    let harness = Harness::new();
+    let mut app = app(&harness, vec![snapshot(&pc(), vec![])]);
+    let asked = record_terminals(&mut app);
+    let mut runtime = runtime(app);
+    press(&mut runtime, "new-task");
+    assert_eq!(
+        node(&runtime, "new-task-summary").expect("the summary")["name"],
+        "Plans at the Projects root on mk-pc."
+    );
+    let goal = "Make the refunds page say a duplicate arrives twice";
+    type_key(&mut runtime, "new-task-goal", goal);
+    press(&mut runtime, "new-task-create");
+    assert_eq!(
+        harness.fake.asked_of("createTask"),
+        [json!({"installation": "inst-pc", "instruction": goal})]
+    );
+    assert!(
+        harness.fake.asked_of("taskChat").is_empty(),
+        "no chat before the Task"
+    );
+    harness
+        .fake
+        .answer("createTask", Ok(json!({"task": "t-new"})));
+    settle(&harness, &mut runtime);
+    assert_eq!(
+        harness.fake.asked_of("taskChat"),
+        [json!({"installation": "inst-pc", "task": "t-new", "workspace": "projects-root"})]
+    );
+    assert!(
+        node(&runtime, "new-task-create").is_none(),
+        "the form is done"
+    );
+    harness
+        .fake
+        .answer("taskChat", Ok(opened_chat("t-new-chat")));
+    settle(&harness, &mut runtime);
+    lands_on_plan_with_its_chat(&mut runtime, &asked);
+    assert_eq!(harness.fake.asked_of("createTask").len(), 1);
+    assert_eq!(harness.fake.asked_of("taskChat").len(), 1);
+}
+
+#[test]
+fn new_task_from_the_planning_column_plans_in_the_checkout_named_under_change() {
+    let harness = Harness::new();
+    let mut app = app(&harness, vec![snapshot(&pc(), vec![])]);
+    let asked = record_terminals(&mut app);
+    let mut runtime = runtime(app);
+    press(&mut runtime, "planning-new-task");
+    assert!(
+        node(&runtime, "new-task-checkout").is_none(),
+        "collapsed until Change…"
+    );
+    press(&mut runtime, "new-task-change");
+    type_key(&mut runtime, "new-task-checkout", "collie");
+    redraw(&mut runtime);
+    assert_eq!(
+        node(&runtime, "new-task-summary").expect("the summary")["name"],
+        "Plans in collie on mk-pc."
+    );
+    type_key(&mut runtime, "new-task-goal", "Plan the refunds rework");
+    press(&mut runtime, "new-task-create");
+    harness
+        .fake
+        .answer("createTask", Ok(json!({"task": "t-new"})));
+    settle(&harness, &mut runtime);
+    assert_eq!(
+        harness.fake.asked_of("taskChat"),
+        [json!({"installation": "inst-pc", "task": "t-new", "workspace": "collie"})]
+    );
+    harness
+        .fake
+        .answer("taskChat", Ok(opened_chat("t-new-chat")));
+    settle(&harness, &mut runtime);
+    lands_on_plan_with_its_chat(&mut runtime, &asked);
+}
+
+#[test]
+fn new_task_on_a_host_that_refuses_the_chats_workspace_asks_again_without_it_and_says_no_error() {
+    let harness = Harness::new();
+    let mut app = app(&harness, vec![snapshot(&pc(), vec![])]);
+    let asked = record_terminals(&mut app);
+    let mut runtime = runtime(app);
+    press(&mut runtime, "new-task");
+    type_key(&mut runtime, "new-task-goal", "Plan the refunds rework");
+    press(&mut runtime, "new-task-create");
+    harness
+        .fake
+        .answer("createTask", Ok(json!({"task": "t-new"})));
+    settle(&harness, &mut runtime);
+    harness
+        .fake
+        .answer("taskChat", Ok(json!({"_tag": "NotOffered"})));
+    settle(&harness, &mut runtime);
+    assert_eq!(
+        harness.fake.asked_of("taskChat"),
+        [
+            json!({"installation": "inst-pc", "task": "t-new", "workspace": "projects-root"}),
+            json!({"installation": "inst-pc", "task": "t-new"}),
+        ]
+    );
+    harness
+        .fake
+        .answer("taskChat", Ok(opened_chat("t-new-chat")));
+    settle(&harness, &mut runtime);
+    lands_on_plan_with_its_chat(&mut runtime, &asked);
+    assert!(runtime.state.board.notices.is_empty(), "an error was said");
+    assert!(harness.fake.asked_of("reopen").is_empty(), "no drawn chat");
+}
+
+#[test]
+fn new_task_on_a_host_too_old_to_queue_says_so_in_the_form() {
+    let harness = Harness::new();
+    let mut runtime = runtime_of(&harness, vec![snapshot(&pc(), vec![])]);
+    press(&mut runtime, "new-task");
+    type_key(&mut runtime, "new-task-goal", "Plan the refunds rework");
+    press(&mut runtime, "new-task-create");
+    let said = "mk-pc's Collie is older than this Desktop: it cannot queue a Task. Update Collie on mk-pc, then ask again.";
+    harness
+        .fake
+        .answer("createTask", Err(CallError(said.into())));
+    settle(&harness, &mut runtime);
+    assert_eq!(node(&runtime, "new-task-why").expect("why")["name"], said);
+    assert!(harness.fake.asked_of("taskChat").is_empty());
+}

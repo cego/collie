@@ -1183,10 +1183,13 @@ impl App {
         })
     }
 
-    /// The agent whose pane the Flow draws in its Step's Terminal part, while that Step works.
+    /// The agent whose pane the Flow draws in its Step's Terminal part, while that Step works;
+    /// on Plan & chat, the Task chat.
     pub fn step_pane(&self) -> Option<String> {
-        if self.record_tab() != "flow" {
-            return None;
+        match self.record_tab().as_str() {
+            "plan" => return self.chat_tab().map(|chat| chat.name),
+            "flow" => {}
+            _ => return None,
         }
         let work = self.step_work()?;
         let drawn =
@@ -1194,7 +1197,7 @@ impl App {
         work.node.agent.flatten().filter(|_| drawn)
     }
 
-    /// Whether a pane is shown: on the Terminal tab, or in a Flow Step's Terminal part.
+    /// Whether a pane is shown: on the Terminal tab, in a Flow Step's Terminal part, or on Plan & chat.
     pub fn pane_shown(&self) -> bool {
         self.record.open.is_some()
             && (self.record_tab() == "terminal" || self.step_pane().is_some())
