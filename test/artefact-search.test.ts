@@ -79,6 +79,84 @@ test("a Project search leaves out a removed artefact in one statement", () =>
     }),
   ));
 
+test("an artefact removed before the upgrade is kept out of a Project search once the store is migrated", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const elsewhere = `${rig.stateDir}/written`;
+      yield* (yield* FileSystem.FileSystem).makeDirectory(elsewhere);
+      const source = yield* Layer.build(recordsAt(elsewhere));
+      const catalogue = Context.get(source, Artefacts);
+      const payments = projectOwner(rig.stateDir, "project-pay");
+      const link = (title: string) =>
+        catalogue.register(
+          payments,
+          "inst",
+          { url: `https://example.com/${title}`, title },
+          title,
+          actor,
+        );
+      const kept = yield* link("runbook");
+      const gone = yield* link("old-plan");
+      yield* catalogue.mark(payments.id, gone.item.id, {
+        at: "2026-12-10T10:00:00.000Z",
+        by: "mk",
+      });
+      const rows = yield* Context.get(source, SqlClient.SqlClient)<{
+        readonly run: string;
+        readonly id: string;
+        readonly origin: string;
+        readonly data: string;
+      }>`SELECT run, id, origin, data FROM collie_artefacts`;
+      const none = Effect.void;
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          const database = yield* Layer.build(Layer.orDie(hostDatabase(rig.stateDir)));
+          yield* Effect.gen(function* () {
+            yield* SqliteMigrator.run({
+              loader: Migrator.fromRecord(
+                Rec.filter(
+                  migrations({
+                    ledgers: none,
+                    tasks: none,
+                    registers: none,
+                    proposals: none,
+                    launches: none,
+                    reports: none,
+                    runRecords: none,
+                    mrStates: none,
+                  }),
+                  (_, id) => Number.parseInt(id, 10) <= 53,
+                ),
+              ),
+              table: "collie_migrations",
+            });
+            const sql = yield* SqlClient.SqlClient;
+            for (const row of rows) {
+              yield* sql`INSERT INTO collie_artefacts (run, id, origin, data) VALUES (${row.run}, ${row.id}, ${row.origin}, ${row.data})`;
+            }
+          }).pipe(Effect.orDie, Effect.provideContext(database));
+        }),
+      );
+
+      const built = yield* Layer.build(recordsAt(rig.stateDir));
+      const sql = Context.get(built, SqlClient.SqlClient);
+      const columns = yield* sql<{ readonly name: string }>`PRAGMA table_info(collie_artefacts)`;
+      expect(Arr.map(columns, (column) => column.name)).toContain("removed_at");
+      expect(
+        yield* sql<{
+          readonly id: string;
+          readonly removed_at: string | null;
+        }>`SELECT id, removed_at FROM collie_artefacts ORDER BY removed_at IS NULL`,
+      ).toEqual([
+        { id: gone.item.id, removed_at: "2026-12-10T10:00:00.000Z" },
+        { id: kept.item.id, removed_at: null },
+      ]);
+      const upgraded = Context.get(built, Artefacts);
+      const found = yield* upgraded.search({ project: payments.id });
+      expect(Arr.map(found.items, (item) => item.id)).toEqual([kept.item.id]);
+    }),
+  ));
+
 test("an unreadable collection leaves another Run's material found", () =>
   runEffect(
     Effect.gen(function* () {

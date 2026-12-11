@@ -865,6 +865,19 @@ export const migrations = (imports: {
       }
     }
   }),
+  // WARNING: the tombstone filter looks a removed artefact up by its primary key, so it needs no index of its own.
+  "56_artefact_removed_at": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const artCols = yield* sql<{ readonly name: string }>`PRAGMA table_info(collie_artefacts)`;
+    const hasArtCol = (name: string) => Arr.some(artCols, (col) => col.name === name);
+    if (!hasArtCol("removed_at")) {
+      yield* sql`ALTER TABLE collie_artefacts ADD COLUMN removed_at TEXT`;
+    }
+    yield* sql`
+      UPDATE collie_artefacts SET removed_at = json_extract(data, '$.removed.at')
+      WHERE json_valid(data)
+    `;
+  }),
   // WARNING: a rollback keeps these rows for the next upgrade, which runs this again over them.
   "32_task_context": Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
@@ -1367,17 +1380,13 @@ export const migrations = (imports: {
     if (!hasArtCol("installation")) {
       yield* sql`ALTER TABLE collie_artefacts ADD COLUMN installation TEXT`;
     }
-    if (!hasArtCol("removed_at")) {
-      yield* sql`ALTER TABLE collie_artefacts ADD COLUMN removed_at TEXT`;
-    }
     yield* sql`
       UPDATE collie_artefacts SET
         tracking = CASE WHEN json_valid(data) THEN json_extract(data, '$.tracking') END,
         provider = CASE WHEN json_valid(data) THEN json_extract(data, '$.provider.name') END,
         observed_at = CASE WHEN json_valid(data) THEN json_extract(data, '$.observedAt') END,
         availability = CASE WHEN json_valid(data) THEN json_extract(data, '$.sourceAvailability') END,
-        installation = CASE WHEN json_valid(data) THEN json_extract(data, '$.installation') END,
-        removed_at = CASE WHEN json_valid(data) THEN json_extract(data, '$.removed.at') END
+        installation = CASE WHEN json_valid(data) THEN json_extract(data, '$.installation') END
     `;
     yield* sql`
       CREATE INDEX collie_artefacts_tracked ON collie_artefacts (run, observed_at)
