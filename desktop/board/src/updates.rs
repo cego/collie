@@ -1,11 +1,12 @@
 //! Desktop's own update as the whole app hears it: one `updates` stream from the start, a
-//! notice above every page once a verified update is ready, and Restart now or Later.
+//! notice at the sidebar's foot once a verified update is ready, and Restart now or Later.
 
 use crate::App;
 use crate::calls::{CallError, Stop};
+use crate::status::{Status, glyph};
 use collie_desktop_protocol::generated::{News, UpdatesSuccess};
 use rune::{El, col, row, text};
-use rune_kit::{Button, ButtonVariant, ControlSize, Kit};
+use rune_kit::{Button, ButtonVariant, ControlSize, Kit, Popover};
 use serde_json::Value;
 
 #[derive(Default)]
@@ -22,6 +23,8 @@ pub struct Updates {
     pub refused: Option<String>,
     /// The ready version the human put off with Later.
     pub later: Option<String>,
+    /// The notice's Restart now and Later are shown.
+    pub open: bool,
     stop: Option<Stop>,
 }
 
@@ -135,26 +138,65 @@ impl App {
     pub fn update_later(&mut self) {
         self.updates.later = self.updates.ready().map(str::to_string);
         self.updates.refused = None;
-    }
-
-    /// Brings back the notice of an update put off.
-    pub fn show_update(&mut self) {
-        self.updates.later = None;
+        self.updates.open = false;
     }
 }
 
-/// The notice above the page: which version is ready, and Restart now or Later.
-pub fn notice(app: &App, k: &Kit) -> Option<El> {
+/// The notice at the sidebar's foot: which version is ready, opening Restart now and Later.
+pub fn foot(app: &App, k: &Kit, rail: bool, layer: &mut Vec<El>) -> Option<El> {
     let updates = &app.updates;
     if !updates.notice_shown() {
         return None;
     }
     let version = updates.ready()?;
-    let title = format!("Collie {version} is ready");
     let said = match (&updates.refused, updates.restarting) {
         (Some(why), _) => format!("Collie did not restart: {why}"),
         (None, true) => "Restarting Collie…".to_string(),
-        (None, false) => "Downloaded and verified. Restart Collie to install it.".to_string(),
+        (None, false) => {
+            "Downloaded and verified. Restart Collie to install it. Runs on your Machines keep going."
+                .to_string()
+        }
+    };
+    let named = match &updates.refused {
+        Some(_) => format!("{said}. Show details."),
+        None => format!("Collie {version} is ready to install. Show details."),
+    };
+    let mut trigger = row()
+        .key("update-notice")
+        .role("button")
+        .label(named)
+        .focusable(true)
+        .h(28.0)
+        .gap(8.0)
+        .grow(1.0)
+        .min_w(0.0)
+        .radius(6.0)
+        .hover(k.c.hover)
+        .on_press(|app: &mut App| app.updates.open = !app.updates.open)
+        .child(
+            glyph(
+                if updates.refused.is_some() {
+                    Status::Failed
+                } else {
+                    Status::Ready
+                },
+                12.0,
+                k,
+            )
+            .a11y_hidden(),
+        );
+    trigger = if rail {
+        trigger.center()
+    } else {
+        trigger.px(8.0).center_y().child(
+            text(format!("{version} ready"))
+                .font(k.ty.ui_medium)
+                .color(k.c.text_muted)
+                .truncate()
+                .grow(1.0)
+                .shrink()
+                .a11y_hidden(),
+        )
     };
     let restart = Button::new(if updates.restarting {
         "Restarting…"
@@ -174,64 +216,60 @@ pub fn notice(app: &App, k: &Kit) -> Option<El> {
         .on_press(|app: &mut App| app.update_later())
         .build(k)
         .key("update-later");
-    let (fill, border, words) = if updates.refused.is_some() {
-        (k.c.danger.bg, k.c.danger.border, k.c.danger.fg)
+    let words = if updates.refused.is_some() {
+        k.c.danger.fg
     } else {
-        (k.c.info.bg, k.c.border_weak, k.c.text_base)
+        k.c.text_muted
     };
-    Some(
-        row()
-            .key("update-notice")
-            .role("status")
-            .label(title.clone())
-            .description(said.clone())
-            .gap(12.0)
-            .px(16.0)
-            .py(10.0)
-            .w_full()
-            .center_y()
-            .fill(fill)
-            .border(1.0, border)
-            .child(
-                col()
-                    .gap(2.0)
-                    .grow(1.0)
-                    .min_w(0.0)
-                    .a11y_hidden()
-                    .child(text(title).font(k.ty.ui_medium).color(k.c.text_strong))
-                    .child(
-                        text(said)
-                            .key("update-said")
-                            .font(k.ty.text_small)
-                            .color(words)
-                            .wrap()
-                            .w_full(),
-                    ),
-            )
-            .child(later)
-            .child(restart),
-    )
-}
-
-/// The toolbar's word on Desktop's update: a download running, or a ready update put off,
-/// which brings its notice back.
-pub fn toolbar(app: &App, k: &Kit) -> Option<El> {
-    let updates = &app.updates;
-    if let Some(ready) = updates.ready() {
-        if updates.notice_shown() {
-            return None;
-        }
-        return Some(
-            Button::new("Update ready")
-                .variant(ButtonVariant::Outline)
+    let details = col()
+        .gap(8.0)
+        .w(300.0)
+        .child(
+            text(format!("Collie {version} is ready"))
+                .font(k.ty.ui_medium)
+                .color(k.c.text_strong),
+        )
+        .child(
+            text(said)
+                .key("update-said")
+                .font(k.ty.text_small)
+                .color(words)
+                .wrap()
+                .w_full(),
+        )
+        .child(row().gap(8.0).child(restart).child(later));
+    let notice = Popover::new("update-popover")
+        .label("Update")
+        .trigger(trigger)
+        .open(updates.open)
+        .on_close(|app: &mut App| app.updates.open = false)
+        .child(details)
+        .build(k, layer);
+    let mut foot = row()
+        .key("update")
+        .w_full()
+        .h(30.0)
+        .gap(4.0)
+        .center_y()
+        .radius(7.0)
+        .child(notice);
+    if !rail {
+        foot = foot.pr(4.0).border(1.0, k.c.border_weak).child(
+            Button::new("Restart")
+                .variant(ButtonVariant::Ghost)
                 .control_size(ControlSize::Small)
-                .on_press(|app: &mut App| app.show_update())
+                .disabled(updates.restarting)
+                .on_press(|app: &mut App| app.restart_to_update())
                 .build(k)
-                .key("update-toolbar")
-                .label(format!("Collie {ready} is ready to install")),
+                .key("update-restart-quick"),
         );
     }
-    match &updates.heard.as_ref()?.news {
+    Some(foot)
+}
+
+/// The toolbar's word on a download Desktop has under way.
+pub fn toolbar(app: &App, k: &Kit) -> Option<El> {
+    match &app.updates.heard.as_ref()?.news {
         News::Downloading(next) => Some(
             text(format!("Downloading Collie {}…", next.version))
                 .key("update-downloading")

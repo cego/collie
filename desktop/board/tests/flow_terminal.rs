@@ -8,7 +8,7 @@ use support::clock::FrameAt;
 
 use collie_desktop_board::calls::testing::Harness;
 use collie_desktop_board::calls::{CallError, Post};
-use collie_desktop_board::shell::panes;
+use collie_desktop_board::shell::panes::{self, Window};
 use collie_desktop_board::{App, view};
 use collie_desktop_protocol::generated::TerminalPayload;
 use collie_desktop_terminal::view::{Link, Tab};
@@ -152,7 +152,7 @@ fn the_steps_pane_uses_the_remaining_height_and_refits_with_the_window_and_chat(
             rect(runtime, "terminal-grid"),
             rect(runtime, "tabpanel-flow")
         );
-        runtime.state.terminal.as_ref().unwrap().size()
+        runtime.state.step.as_ref().unwrap().size()
     };
     let tall = layout(&mut runtime, (1800.0, 1400.0), 400.0);
     let short = layout(&mut runtime, (1800.0, 850.0), 400.0);
@@ -179,7 +179,7 @@ fn a_working_steps_terminal_part_draws_its_agents_pane_inside_the_flow_tab() {
     let (runtime, asked) = on_flow(&harness);
     assert_eq!(runtime.state.record_tab(), "flow");
     assert_eq!(agents_asked(&asked), [Some(BUILDER.to_string())]);
-    assert_eq!(asked.lock().unwrap()[0].run_id, RUN);
+    assert_eq!(asked.lock().unwrap()[0].run_id.as_deref(), Some(RUN));
     assert!(
         path_of(&runtime, "tabpanel-flow/inspector/terminal-grid").is_some(),
         "no pane drawn in the Step's Terminal part"
@@ -192,31 +192,25 @@ fn leaving_the_part_the_step_or_the_record_gives_the_pane_back() {
     let harness = Harness::new();
     let (mut runtime, asked) = on_flow(&harness);
     let mut at = 10.0;
-    assert!(runtime.state.terminal.is_some(), "Build's pane is held");
+    assert!(runtime.state.step.is_some(), "Build's pane is held");
 
     tap(&mut runtime, "part-log", &mut at);
-    assert!(runtime.state.terminal.is_none(), "Log leaves the pane");
+    assert!(runtime.state.step.is_none(), "Log leaves the pane");
     tap(&mut runtime, "part-terminal", &mut at);
-    assert!(runtime.state.terminal.is_some(), "Terminal takes it again");
+    assert!(runtime.state.step.is_some(), "Terminal takes it again");
 
     tap(&mut runtime, &format!("flow-{RUN}-plan"), &mut at);
-    assert!(runtime.state.terminal.is_none(), "another Step leaves it");
+    assert!(runtime.state.step.is_none(), "another Step leaves it");
     tap(&mut runtime, &format!("flow-{RUN}-build"), &mut at);
-    assert!(
-        runtime.state.terminal.is_some(),
-        "Build's own takes it again"
-    );
+    assert!(runtime.state.step.is_some(), "Build's own takes it again");
 
     tap(&mut runtime, "tab-summary", &mut at);
-    assert!(runtime.state.terminal.is_none(), "another tab leaves it");
+    assert!(runtime.state.step.is_none(), "another tab leaves it");
     tap(&mut runtime, "tab-flow", &mut at);
-    assert!(runtime.state.terminal.is_some());
+    assert!(runtime.state.step.is_some());
 
     runtime.update(|app, _| app.back());
-    assert!(
-        runtime.state.terminal.is_none(),
-        "leaving the record leaves it"
-    );
+    assert!(runtime.state.step.is_none(), "leaving the record leaves it");
     assert_eq!(asked.lock().unwrap().len(), 4, "{:?}", agents_asked(&asked));
 }
 
@@ -224,16 +218,13 @@ fn leaving_the_part_the_step_or_the_record_gives_the_pane_back() {
 fn a_step_that_finishes_gives_its_pane_back_and_says_so_calmly() {
     let harness = Harness::new();
     let (mut runtime, _) = on_flow(&harness);
-    assert!(runtime.state.terminal.is_some());
+    assert!(runtime.state.step.is_some());
     harness.fake.push("runDetail", Ok(detail("done")));
     settle(&harness, &mut runtime);
-    assert!(
-        runtime.state.terminal.is_none(),
-        "a done Step holds no pane"
-    );
+    assert!(runtime.state.step.is_none(), "a done Step holds no pane");
     let mut at = 10.0;
     tap(&mut runtime, "part-terminal", &mut at);
-    assert!(runtime.state.terminal.is_none(), "not even on Terminal");
+    assert!(runtime.state.step.is_none(), "not even on Terminal");
     assert!(said(&runtime, "This Step is over"));
     assert!(path_of(&runtime, "inspector/terminal-grid").is_none());
 }
@@ -247,6 +238,39 @@ fn open_in_terminal_tab_keeps_the_same_pane() {
     assert_eq!(runtime.state.record_tab(), "terminal");
     assert!(runtime.state.terminal.is_some());
     assert_eq!(agents_asked(&asked), [Some(BUILDER.to_string())]);
+}
+
+#[test]
+fn a_steps_pane_is_its_own_and_leaves_the_terminal_tabs_choice_alone() {
+    let harness = Harness::new();
+    let (mut runtime, asked) = on_flow(&harness);
+    let mut at = 10.0;
+    let step = runtime.state.step.as_ref().expect("Build's pane").id;
+    tap(&mut runtime, "tab-terminal", &mut at);
+    tap(&mut runtime, &format!("agent-{PLANNER}"), &mut at);
+    assert!(
+        runtime.state.step.is_none(),
+        "the Terminal tab kept the Step's pane"
+    );
+    tap(&mut runtime, "tab-flow", &mut at);
+    let again = runtime.state.step.as_ref().expect("Build's pane again").id;
+    assert_ne!(again, step);
+    tap(&mut runtime, "tab-terminal", &mut at);
+    let shown = runtime
+        .state
+        .terminal
+        .as_ref()
+        .expect("the Terminal tab's pane");
+    assert_eq!(
+        shown.agent.as_deref(),
+        Some(PLANNER),
+        "the Step's pane took the Terminal tab's place"
+    );
+    assert_ne!(shown.id, again);
+    assert_eq!(
+        agents_asked(&asked).last(),
+        Some(&Some(PLANNER.to_string()))
+    );
 }
 
 /// The record open on Flow, Build's pane live on a core that keeps what is typed.
@@ -264,7 +288,7 @@ fn live_on_flow(harness: &Harness<App>) -> (Runtime<App>, Queued, Typed) {
     harness.fake.push("runDetail", Ok(detail("running")));
     settle(harness, &mut runtime);
     until(&mut runtime, &queued, |app| {
-        app.terminal
+        app.step
             .as_ref()
             .is_some_and(|t| t.link() == Link::Live && t.frame().line(0).starts_with('$'))
     });
@@ -305,7 +329,7 @@ const PLACED: &str = "\x1b[200~/srv/collie/uploads/aa/shot.png\x1b[201~";
 fn the_steps_pane_takes_files_and_keeps_its_size_while_it_says_what_became_of_them() {
     let harness = Harness::new();
     let (mut runtime, _, typed) = live_on_flow(&harness);
-    let size = runtime.state.terminal.as_ref().unwrap().size();
+    let size = runtime.state.step.as_ref().unwrap().size();
     assert_ne!(size, (100, 30), "the pane was laid out in its part");
     let staged = json!([{"id": "aa/shot.png", "name": "shot.png", "size": 4.0,
         "mediaType": "image/png", "path": "/home/mk/.local/state/collie-desktop/attachments/aa/shot.png"}]);
@@ -318,7 +342,7 @@ fn the_steps_pane_takes_files_and_keeps_its_size_while_it_says_what_became_of_th
     runtime.paste_content(ClipboardContent::new("shot.png").with_files(shot.clone()));
     runtime.frame(3.0);
     assert!(said(&runtime, "Placing files"));
-    assert_eq!(runtime.state.terminal.as_ref().unwrap().size(), size);
+    assert_eq!(runtime.state.step.as_ref().unwrap().size(), size);
     settle(&harness, &mut runtime);
     assert_eq!(typed_after(&typed, 1), [PLACED]);
 
@@ -331,8 +355,37 @@ fn the_steps_pane_takes_files_and_keeps_its_size_while_it_says_what_became_of_th
     settle(&harness, &mut runtime);
     assert!(said(&runtime, "Nothing was pasted"));
     assert_eq!(
-        runtime.state.terminal.as_ref().unwrap().size(),
+        runtime.state.step.as_ref().unwrap().size(),
         size,
         "while it says why"
+    );
+}
+
+#[test]
+fn a_steps_terminal_popped_out_says_where_it_is_and_brings_its_window_forward() {
+    let harness = Harness::new();
+    let (mut runtime, asked) = on_flow(&harness);
+    let windows: Arc<Mutex<Vec<(usize, Window)>>> = Arc::default();
+    let into = windows.clone();
+    runtime.state.pop_window = Some(Box::new(move |n, window, _: &str| {
+        into.lock().unwrap().push((n, window))
+    }));
+    let mut at = 2.0;
+    tap(&mut runtime, "tab-terminal", &mut at);
+    tap(&mut runtime, "pane-shown/pane-pop-out", &mut at);
+    assert_eq!(*windows.lock().unwrap(), [(0, Window::Open)]);
+    let attached = agents_asked(&asked);
+    tap(&mut runtime, "tab-flow", &mut at);
+    settle(&harness, &mut runtime);
+    assert!(
+        path_of(&runtime, "step-terminal/pane-elsewhere").is_some(),
+        "the Step's part does not say its terminal is in a window"
+    );
+    tap(&mut runtime, "step-terminal/pane-show-window", &mut at);
+    assert_eq!(windows.lock().unwrap().last(), Some(&(0, Window::Focus)));
+    assert_eq!(
+        agents_asked(&asked),
+        attached,
+        "the builder was attached again"
     );
 }

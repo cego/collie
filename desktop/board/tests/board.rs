@@ -1,17 +1,22 @@
 //! The board as the human meets it: built from Flock items, drawn by Rune without a window,
 //! pressed, and its calls read off a fake core. Nothing here reaches a real host.
 
+mod support;
+
 use collie_desktop_board::board::offer_form::OfferEntry;
 use collie_desktop_board::board::{Dialog, model};
-use collie_desktop_board::calls::CallError;
 use collie_desktop_board::calls::testing::Harness;
+use collie_desktop_board::calls::{CallError, Post};
 use collie_desktop_board::shell::Page;
+use collie_desktop_board::shell::panes::{self, Side, Window};
+use collie_desktop_board::status::{self, Status};
 use collie_desktop_board::{App, view};
-use collie_desktop_protocol::generated::{ActPayload, TerminalPayload};
-use collie_desktop_terminal::view::Tab;
-use rune::{Env, Key, KeyEvent, Mods, Runtime, TextEdit};
+use collie_desktop_protocol::generated::{ActPayload, GlyphState, Task, TerminalPayload};
+use collie_desktop_terminal::view::{Link, Tab};
+use rune::{Env, Key, KeyEvent, Mods, Runtime, TextEdit, row};
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
+use support::pane::{Panes, Queued, pane_core_logged, typed_settled, until as drawn_until};
 
 /// 2026-11-11T12:00:00Z.
 const NOW: f64 = 1_794_398_400_000.0;
@@ -81,6 +86,7 @@ fn runtime(app: App) -> Runtime<App> {
             scale: 1.0,
         },
     );
+    runtime.poll = Some(collie_desktop_board::poll);
     // The first frame measures the board; its columns are drawn on the next.
     runtime.frame(0.0);
     runtime.frame(0.016);
@@ -161,6 +167,11 @@ fn settle(harness: &Harness<App>, runtime: &mut Runtime<App>) {
     redraw(runtime);
 }
 
+/// A card's held answer is sent once its Undo window closes.
+fn undo_window_closes(runtime: &mut Runtime<App>) {
+    runtime.frame(5.0);
+}
+
 /// Draws again after a test changed the state by hand.
 fn redraw(runtime: &mut Runtime<App>) {
     runtime.invalidate();
@@ -196,9 +207,11 @@ fn record_panes(app: &mut App) -> Arc<Mutex<Vec<(String, String, String)>>> {
     let asked: Arc<Mutex<Vec<(String, String, String)>>> = Arc::default();
     let said = asked.clone();
     app.go_to = Some(Box::new(move |payload: TerminalPayload, machine, _| {
-        said.lock()
-            .unwrap()
-            .push((payload.installation, payload.run_id, machine.clone()));
+        said.lock().unwrap().push((
+            payload.installation,
+            payload.run_id.unwrap_or_default(),
+            machine.clone(),
+        ));
         Tab::new(None, machine, 100, 30)
     }));
     asked
@@ -710,6 +723,33 @@ fn offers_of(harness: &Harness<App>, offers: Value) -> Runtime<App> {
 }
 
 #[test]
+fn invoking_an_offer_accepts_both_numbers_and_free_text_for_the_same_argument() {
+    for (entry, expected) in [("3", json!(3)), ("auto", json!("auto"))] {
+        let harness = Harness::new();
+        let mut runtime = offers_of(
+            &harness,
+            json!([{"id": "redo", "title": "Do it again", "workflow": "implement",
+                "kind": "follow-up", "primary": false, "unavailable": null,
+                "arguments": {"type": "object", "required": ["rounds"], "properties": {
+                    "rounds": {"anyOf": [{"type": "number"}, {"type": "string"}]}}}}]),
+        );
+        press(&mut runtime, "offer-redo");
+        let Some(Dialog::Offers { fields, .. }) = &mut runtime.state.board.dialog else {
+            panic!("expected the Offer form");
+        };
+        type_into(fields, "rounds", entry);
+        redraw(&mut runtime);
+        press(&mut runtime, "invoke");
+
+        assert_eq!(
+            acts(&harness)[0]["action"],
+            json!({"_tag": "Invoke", "runId": "r-t1", "offer": "redo",
+                "input": {"rounds": expected}})
+        );
+    }
+}
+
+#[test]
 fn a_confirmed_offer_waits_for_its_named_button_before_invoking() {
     let harness = Harness::new();
     let mut state = app(
@@ -882,6 +922,7 @@ fn a_question_is_answered_through_act_and_the_card_says_it_is_sending_then_waiti
     press(&mut runtime, "option-0");
     assert!(has_state(&node(&runtime, "option-0").unwrap(), "checked"));
     press(&mut runtime, "submit-answer");
+    undo_window_closes(&mut runtime);
     let sent = acts(&harness);
     assert_eq!(
         sent[0]["action"],
@@ -894,14 +935,14 @@ fn a_question_is_answered_through_act_and_the_card_says_it_is_sending_then_waiti
     runtime.state.board.dialog = None;
     redraw(&mut runtime);
     assert_eq!(
-        node(&runtime, "pending-answer").unwrap()["name"],
-        "Sending Yes to mk-pc…"
+        node(&runtime, "card-t1-receipt-r-t1-c1").unwrap()["name"],
+        "Keep the old path working? (plan · r-t1 on mk-pc · c1) · Sending Yes to mk-pc…"
     );
     harness.fake.answer("act", Ok(json!("Answered")));
     settle(&harness, &mut runtime);
     assert_eq!(
-        node(&runtime, "pending-answer").unwrap()["name"],
-        "Answered Yes; waiting for mk-pc's board"
+        node(&runtime, "card-t1-receipt-r-t1-c1").unwrap()["name"],
+        "Keep the old path working? (plan · r-t1 on mk-pc · c1) · Answered Yes; waiting for mk-pc's board"
     );
 }
 
@@ -919,15 +960,18 @@ fn a_refused_answer_gives_the_question_its_controls_back_and_says_why() {
     press(&mut runtime, "card-t1-answer");
     press(&mut runtime, "option-1");
     press(&mut runtime, "submit-answer");
-    assert!(has_state(
-        &node(&runtime, "submit-answer").unwrap(),
-        "disabled"
-    ));
+    undo_window_closes(&mut runtime);
     harness.fake.answer(
         "act",
         Err(CallError("the question was answered elsewhere".into())),
     );
     settle(&harness, &mut runtime);
+    assert_eq!(
+        node(&runtime, "card-t1-answer").map(|n| n["name"].clone()),
+        Some("Answer…".into()),
+        "a refused answer is no longer in flight"
+    );
+    press(&mut runtime, "card-t1-answer");
     assert_eq!(
         node(&runtime, "answer-state").unwrap()["name"],
         "the question was answered elsewhere"
@@ -936,13 +980,6 @@ fn a_refused_answer_gives_the_question_its_controls_back_and_says_why() {
         &node(&runtime, "submit-answer").unwrap(),
         "disabled"
     ));
-    runtime.state.board.dialog = None;
-    redraw(&mut runtime);
-    assert_eq!(
-        node(&runtime, "card-t1-answer").map(|n| n["name"].clone()),
-        Some("Answer…".into()),
-        "a refused answer is no longer in flight"
-    );
 }
 
 #[test]
@@ -973,8 +1010,6 @@ fn two_questions_are_answered_in_one_sitting_moving_on_to_the_next() {
     );
     press(&mut runtime, "option-0");
     press(&mut runtime, "submit-answer");
-    harness.fake.answer("act", Ok(json!("Answered")));
-    settle(&harness, &mut runtime);
     assert_eq!(
         node(&runtime, "question-count").unwrap()["name"],
         "Question 2 of 2"
@@ -983,16 +1018,16 @@ fn two_questions_are_answered_in_one_sitting_moving_on_to_the_next() {
     press(&mut runtime, "option-0");
     press(&mut runtime, "submit-answer");
     assert!(
-        node(&runtime, "question-text").is_some(),
-        "open while the last answer is sending"
-    );
-    harness.fake.answer("act", Ok(json!("Answered")));
-    settle(&harness, &mut runtime);
-    assert!(
         runtime.state.board.dialog.is_none(),
         "every question answered closes the sitting"
     );
     assert!(node(&runtime, "question-text").is_none());
+    undo_window_closes(&mut runtime);
+    let answered: Vec<Value> = acts(&harness)
+        .iter()
+        .map(|a| a["action"]["decision"].clone())
+        .collect();
+    assert_eq!(answered, ["c1", "c2"]);
 }
 
 /// One Task whose implement and review Runs both ask `approve`, each through its own agent.
@@ -1031,8 +1066,6 @@ fn two_runs_asking_the_same_question_say_where_each_comes_from_and_each_answer_g
     );
     press(&mut runtime, "option-1");
     press(&mut runtime, "submit-answer");
-    harness.fake.answer("act", Ok(json!("Answered")));
-    settle(&harness, &mut runtime);
     assert_eq!(
         node(&runtime, "question-text").unwrap()["name"],
         "Ship the API change?",
@@ -1040,6 +1073,7 @@ fn two_runs_asking_the_same_question_say_where_each_comes_from_and_each_answer_g
     );
     press(&mut runtime, "option-0");
     press(&mut runtime, "submit-answer");
+    undo_window_closes(&mut runtime);
     let sent: Vec<Value> = acts(&harness).iter().map(|a| a["action"].clone()).collect();
     assert_eq!(
         sent,
@@ -1058,9 +1092,11 @@ fn an_answer_another_actor_gave_first_shows_what_was_settled_and_the_other_run_s
     press(&mut runtime, "card-t1-answer");
     press(&mut runtime, "option-0");
     press(&mut runtime, "submit-answer");
+    undo_window_closes(&mut runtime);
     let settled = r#""approve" was already answered "no" by cli"#;
     harness.fake.refuse("act", settled);
     settle(&harness, &mut runtime);
+    press(&mut runtime, "question-back");
     assert_eq!(node(&runtime, "answer-state").unwrap()["name"], settled);
     let mut answered = task;
     answered["decision"] = review.clone();
@@ -1083,6 +1119,7 @@ fn an_answer_another_actor_gave_first_shows_what_was_settled_and_the_other_run_s
     );
     press(&mut runtime, "option-0");
     press(&mut runtime, "submit-answer");
+    undo_window_closes(&mut runtime);
     assert_eq!(
         acts(&harness).last().unwrap()["action"],
         json!({"_tag": "Answer", "runId": "r-review", "decision": "approve", "value": "yes"})
@@ -1348,15 +1385,18 @@ fn an_answer_the_host_refused_is_sent_again_under_a_new_request() {
     press(&mut runtime, "card-t1-answer");
     press(&mut runtime, "option-1");
     press(&mut runtime, "submit-answer");
+    undo_window_closes(&mut runtime);
     harness
         .fake
         .refuse("act", "the question was answered elsewhere");
     settle(&harness, &mut runtime);
+    press(&mut runtime, "card-t1-answer");
     assert_eq!(
         node(&runtime, "answer-state").unwrap()["name"],
         "the question was answered elsewhere"
     );
     press(&mut runtime, "submit-answer");
+    undo_window_closes(&mut runtime);
     let sent = acts(&harness);
     assert_eq!(sent.len(), 2);
     assert_ne!(sent[1]["request"], sent[0]["request"]);
@@ -1944,6 +1984,7 @@ fn cards_take_the_columns_the_boards_width_fits_at_once_never_springing_into_the
         )],
     );
     beside_the_chat.nav.chat.set_open(true);
+    beside_the_chat.nav.rail = Some(false);
     let mut runtime = runtime(beside_the_chat);
     let (board, _) = runtime.presented("board-body").expect("the board");
     runtime.frame(0.016);
@@ -2045,6 +2086,44 @@ fn a_parked_card_keeps_its_cause_and_count_with_access_to_full_legacy_recovery()
         legacy["name"],
         "Read complete legacy recovery detail; report preparing or unavailable"
     );
+}
+
+#[test]
+fn a_parked_card_shows_the_parked_glyph_and_leads_with_the_step_left() {
+    let harness = Harness::new();
+    let runtime = runtime(app(
+        &harness,
+        vec![snapshot(
+            &pc(),
+            vec![
+                task(
+                    "t1",
+                    "Waiting for CI",
+                    "blocked",
+                    json!({"park": {"cause": "ci-job-absent", "kind": "rechecks"}}),
+                ),
+                task(
+                    "t2",
+                    "Lost its login",
+                    "blocked",
+                    json!({"park": {"cause": "login-missing", "kind": "needs-you"},
+                        "offer": {"id": "retry", "title": "Retry the login", "run": "r-t2"}}),
+                ),
+                task(
+                    "t3",
+                    "Asked its agent",
+                    "blocked",
+                    json!({"park": {"cause": "unknown", "kind": "asks-agent"}}),
+                ),
+            ],
+        )],
+    ));
+    let glyph = node(&runtime, "card-t1-state").expect("its state glyph");
+    assert_eq!(glyph["name"], "Parked");
+    let step = |id: &str| node(&runtime, &format!("card-{id}-primary")).map(|n| n["name"].clone());
+    assert_eq!(step("t1"), Some(json!("Resume")));
+    assert_eq!(step("t2"), Some(json!("Retry the login")));
+    assert_eq!(step("t3"), Some(json!("Steer…")));
 }
 
 const PR400: &str = "https://github.com/cego/collie/pull/400";
@@ -3348,4 +3427,644 @@ fn a_detail_read_for_one_round_that_answers_with_the_next_shows_no_tail_under_th
             .any(|line| line == "Reading its last lines…")
     );
     assert!(node(&runtime, "check-log").is_none());
+}
+
+fn menu_items(runtime: &mut Runtime<App>, card: &str) -> Vec<Value> {
+    press(runtime, &format!("card-{card}-menu"));
+    let tree = runtime.accessibility_json();
+    let items = within(&tree)
+        .into_iter()
+        .filter(|n| n["role"] == "menu-item")
+        .cloned()
+        .collect();
+    runtime.state.board.menu = None;
+    redraw(runtime);
+    items
+}
+
+fn finished_cards() -> Vec<Value> {
+    let lone = task(
+        "r-lone",
+        "Lone",
+        "done",
+        json!({"landed": true, "unseen": true, "run": "r-lone", "runs": ["r-lone"]}),
+    );
+    vec![
+        task(
+            "t-done",
+            "Read",
+            "done",
+            json!({"landed": true, "unseen": true}),
+        ),
+        task(
+            "t-mr",
+            "Reviewing",
+            "done",
+            json!({"landed": true, "unseen": true, "mr": "!12", "mrState": "open"}),
+        ),
+        task("t-busy", "Busy", "active", json!({})),
+        lone,
+    ]
+}
+
+#[test]
+fn archive_is_offered_only_on_a_landed_finished_task_card_and_its_undo_restores_it() {
+    let harness = Harness::new();
+    let mut runtime = runtime_of(&harness, vec![snapshot(&pc(), finished_cards())]);
+    let named = |items: &[Value]| -> Vec<String> {
+        items
+            .iter()
+            .filter_map(|n| n["name"].as_str().map(String::from))
+            .collect()
+    };
+    for card in ["t-mr", "t-busy", "r-lone"] {
+        assert!(
+            !named(&menu_items(&mut runtime, card)).contains(&"Archive".to_string()),
+            "{card} offers no Archive"
+        );
+    }
+    let items = menu_items(&mut runtime, "t-done");
+    let archive = items
+        .iter()
+        .find(|n| n["name"] == "Archive")
+        .expect("a Finished Task's card offers Archive");
+    assert_eq!(
+        archive["description"], "It leaves Done now instead of after 1 day.",
+        "the note says what Archive changes"
+    );
+
+    press(&mut runtime, "card-t-done-menu");
+    harness.fake.push(
+        "flockSettings",
+        Ok(json!({"settings": {"board.done_days": {"value": 3,
+            "at": "2026-11-01T00:00:00.000Z", "from": "mk-pc", "differed": false}},
+            "synced": []})),
+    );
+    settle(&harness, &mut runtime);
+    let tree = runtime.accessibility_json();
+    let archive = within(&tree)
+        .into_iter()
+        .find(|n| n["role"] == "menu-item" && n["name"] == "Archive")
+        .expect("Archive is still offered");
+    assert_eq!(
+        archive["description"], "It leaves Done now instead of after 3 days.",
+        "the note follows the Flock's Days in Done"
+    );
+    choose(&mut runtime, "Archive");
+    assert_eq!(
+        acts(&harness).last().unwrap()["action"],
+        json!({"_tag": "TaskArchive", "task": "t-done"})
+    );
+    harness.fake.answer("act", Ok(json!("Archived Read")));
+    settle(&harness, &mut runtime);
+    press_named(&mut runtime, "button", "Undo");
+    assert_eq!(
+        acts(&harness).last().unwrap()["action"],
+        json!({"_tag": "TaskRestore", "task": "t-done"})
+    );
+}
+
+#[test]
+fn a_refused_archive_says_the_hosts_reason_and_offers_no_undo() {
+    let harness = Harness::new();
+    let mut runtime = runtime_of(&harness, vec![snapshot(&pc(), finished_cards())]);
+    press(&mut runtime, "card-t-done-menu");
+    choose(&mut runtime, "Archive");
+    harness
+        .fake
+        .refuse("act", "Read still has a Run asking a question");
+    settle(&harness, &mut runtime);
+    let notice = runtime.state.board.notices.last().expect("a notice");
+    assert_eq!(notice.title, "Read still has a Run asking a question");
+    redraw(&mut runtime);
+    runtime.settle_all();
+    runtime.frame(0.0);
+    let offered: Vec<String> = runtime
+        .elements()
+        .into_iter()
+        .filter(|e| e.role == "button")
+        .filter_map(|e| e.label)
+        .filter(|label| label == "Undo" || label == "Try again")
+        .collect();
+    assert!(offered.is_empty(), "a refusal offers {offered:?}");
+}
+
+#[test]
+fn archiving_a_project_says_its_open_tasks_keep_running_and_undo_restores_it() {
+    let harness = Harness::new();
+    let items = vec![snapshot_with(
+        &pc(),
+        Vec::new(),
+        vec![project("project-payments", "Payments", false, false)],
+    )];
+    let mut runtime = runtime_of(&harness, items);
+    press(&mut runtime, "project-inst-pc-project-payments");
+    press(&mut runtime, "archive-project");
+    assert_eq!(
+        acts(&harness).last().unwrap()["action"],
+        json!({"_tag": "ProjectArchive", "project": "project-payments"})
+    );
+    harness.fake.answer("act", Ok(json!("Archived Payments.")));
+    settle(&harness, &mut runtime);
+    let notice = runtime.state.board.notices.last().expect("a toast");
+    assert!(
+        notice
+            .title
+            .contains("Its open Tasks stay on the board and keep running."),
+        "{}",
+        notice.title
+    );
+    press_named(&mut runtime, "button", "Undo");
+    assert_eq!(
+        acts(&harness).last().unwrap()["action"],
+        json!({"_tag": "ProjectRestore", "project": "project-payments"})
+    );
+}
+
+/// A glyph as greyscale shows it, pixel by pixel: 0 where nothing is drawn, 1 in the mark's own
+/// ink, 2 where the mark is cut out in another shade.
+fn greyscale_shape<S: 'static>(runtime: &mut Runtime<S>, key: &str) -> Vec<u8> {
+    let pixels = runtime
+        .capture_subtree_pixels(key)
+        .unwrap_or_else(|e| panic!("no {key} to capture: {e}"));
+    let (_, _, rgba) = pixels.to_rgba().expect("captured pixels");
+    let grey: Vec<(f32, u8)> = rgba
+        .chunks(4)
+        .map(|p| {
+            let lightness = 0.2126 * p[0] as f32 + 0.7152 * p[1] as f32 + 0.0722 * p[2] as f32;
+            (lightness, p[3])
+        })
+        .collect();
+    let mut opaque: Vec<f32> = grey
+        .iter()
+        .filter(|(_, a)| *a > 128)
+        .map(|(l, _)| *l)
+        .collect();
+    assert!(!opaque.is_empty(), "{key} draws nothing");
+    opaque.sort_by(f32::total_cmp);
+    let ink = opaque[opaque.len() / 2];
+    grey.iter()
+        .map(|(l, a)| match (*a > 128, (l - ink).abs() < 48.0) {
+            (false, _) => 0,
+            (true, true) => 1,
+            (true, false) => 2,
+        })
+        .collect()
+}
+
+#[test]
+fn each_state_a_card_is_in_has_a_glyph_shape_of_its_own_named_by_the_state() {
+    let harness = Harness::new();
+    let cards = [
+        (
+            "t-failed",
+            "Failed",
+            task("t-failed", "Broke", "failed", json!({})),
+        ),
+        (
+            "t-ask",
+            "Needs you",
+            task(
+                "t-ask",
+                "Asks",
+                "blocked",
+                json!({"decision": question("r-t-ask", "q-1", "Which path?")}),
+            ),
+        ),
+        (
+            "t-work",
+            "Working",
+            task("t-work", "Busy", "active", json!({})),
+        ),
+        (
+            "t-done",
+            "Done",
+            task("t-done", "Shipped", "done", json!({"unseen": true})),
+        ),
+        (
+            "t-park",
+            "Parked",
+            task(
+                "t-park",
+                "Stuck",
+                "blocked",
+                json!({"park": {"cause": "ci-job-absent", "kind": "rechecks"}}),
+            ),
+        ),
+        (
+            "t-held",
+            "Held",
+            task("t-held", "Paused", "active", json!({"held": "mk"})),
+        ),
+        (
+            "t-ship",
+            "Ready to ship",
+            task(
+                "t-ship",
+                "Approved",
+                "done",
+                json!({"shipping": "merge", "offer": {"id": "release", "title": "Release", "run": "r-t-ship"}}),
+            ),
+        ),
+        (
+            "t-queued",
+            "Queued",
+            task(
+                "t-queued",
+                "Later",
+                "quiet",
+                json!({"queued": true, "run": "", "runs": []}),
+            ),
+        ),
+    ];
+    let mut runtime = Runtime::new(
+        app(
+            &harness,
+            vec![snapshot(
+                &pc(),
+                cards.iter().map(|(_, _, t)| t.clone()).collect(),
+            )],
+        ),
+        view,
+        (1600.0, 1400.0),
+        Env {
+            system_dark: false,
+            scale: 2.0,
+        },
+    );
+    runtime.frame(0.0);
+    runtime.frame(0.016);
+    let mut shapes: Vec<(&str, Vec<u8>)> = Vec::new();
+    for (id, state, _) in &cards {
+        let key = format!("card-{id}-state");
+        let glyph = node(&runtime, &key).unwrap_or_else(|| panic!("no glyph on {id}'s card"));
+        assert_eq!(
+            (glyph["role"].as_str(), glyph["name"].as_str()),
+            (Some("image"), Some(*state)),
+            "{id}'s glyph"
+        );
+        shapes.push((state, greyscale_shape(&mut runtime, &key)));
+    }
+    for (at, (one, a)) in shapes.iter().enumerate() {
+        for (other, b) in &shapes[at + 1..] {
+            assert_eq!(a.len(), b.len(), "{one} and {other} are drawn at one size");
+            let differ = a.iter().zip(b).filter(|(x, y)| x != y).count();
+            assert!(
+                differ * 20 > a.len(),
+                "{one} and {other} differ in {differ} of {} pixels in greyscale",
+                a.len()
+            );
+        }
+    }
+}
+
+#[test]
+fn quiet_and_abandoned_tasks_read_differently_in_greyscale() {
+    let harness = Harness::new();
+    let cards = vec![
+        task("quiet", "Quiet Run", "quiet", json!({})),
+        task("abandoned", "Abandoned Run", "abandoned", json!({})),
+    ];
+    let mut runtime = runtime_of(&harness, vec![snapshot(&pc(), cards)]);
+    let quiet = greyscale_shape(&mut runtime, "card-quiet-state");
+    let abandoned = greyscale_shape(&mut runtime, "card-abandoned-state");
+    let differ = quiet.iter().zip(&abandoned).filter(|(x, y)| x != y).count();
+    assert!(
+        differ * 20 > quiet.len(),
+        "quiet and abandoned differ in {differ} of {} pixels in greyscale",
+        quiet.len()
+    );
+}
+
+#[test]
+fn a_waiting_step_and_a_queued_task_read_differently_in_greyscale() {
+    let queued: Task = serde_json::from_value(task(
+        "t-queued",
+        "Later",
+        "quiet",
+        json!({"queued": true, "run": "", "runs": []}),
+    ))
+    .unwrap();
+    let mut runtime = Runtime::new(
+        queued,
+        |task, cx| {
+            let k = collie_desktop_theme::kit(cx.system_dark());
+            row()
+                .child(status::glyph(Status::of_task(task), 13.0, k).key("queued"))
+                .child(status::glyph(Status::of_step(&GlyphState::Waiting), 13.0, k).key("waiting"))
+        },
+        (100.0, 40.0),
+        Env {
+            system_dark: false,
+            scale: 2.0,
+        },
+    );
+    runtime.frame(0.0);
+    let queued = greyscale_shape(&mut runtime, "queued");
+    let waiting = greyscale_shape(&mut runtime, "waiting");
+    let differ = queued.iter().zip(&waiting).filter(|(x, y)| x != y).count();
+    assert!(
+        differ * 20 > queued.len(),
+        "queued and waiting differ in {differ} of {} pixels in greyscale",
+        queued.len()
+    );
+}
+
+#[test]
+fn a_stopped_step_and_one_never_run_have_shapes_of_their_own_in_the_card_strip() {
+    let harness = Harness::new();
+    let card = task(
+        "t-flow",
+        "Halted",
+        "stopped",
+        json!({"flow": {"glyphs": [
+            {"title": "build", "state": "stopped"},
+            {"title": "ship", "state": "not-run"},
+        ], "release": 0.0, "current": null}}),
+    );
+    let mut runtime = Runtime::new(
+        app(&harness, vec![snapshot(&pc(), vec![card])]),
+        view,
+        (1600.0, 1400.0),
+        Env {
+            system_dark: false,
+            scale: 2.0,
+        },
+    );
+    runtime.frame(0.0);
+    runtime.frame(0.016);
+    let stopped = greyscale_shape(&mut runtime, "card-t-flow-flow-0");
+    let never = greyscale_shape(&mut runtime, "card-t-flow-flow-1");
+    let differ = stopped.iter().zip(&never).filter(|(x, y)| x != y).count();
+    assert!(
+        differ * 20 > stopped.len(),
+        "stopped and not-run differ in {differ} of {} pixels in greyscale",
+        stopped.len()
+    );
+}
+
+/// What the app asked of each pop-out window.
+type Windows = Arc<Mutex<Vec<(usize, Window)>>>;
+
+/// A board on `vm-mk` whose Refunds Task has a builder and `chat` where given, beside Docs,
+/// over a core that keeps what each pane is asked and sent; `popped` pops the builder out.
+fn send_board(
+    harness: &Harness<App>,
+    chat: Option<Value>,
+    popped: bool,
+) -> (Runtime<App>, Queued, Panes, Windows) {
+    let mut refunds = task(
+        "t1",
+        "Handle duplicate refunds",
+        "active",
+        json!({"agents": [{"name": "build", "status": "working", "now": null, "run": "r-t1"}]}),
+    );
+    if let Some(chat) = chat {
+        refunds["chat"] = chat;
+    }
+    let docs = task("t2", "Write the docs", "active", json!({}));
+    let (client, _, _, log) = pane_core_logged();
+    let queued: Queued = Arc::default();
+    let into = queued.clone();
+    let post: Post<App> = Arc::new(move |change| into.lock().unwrap().push(change));
+    let mut app = app(harness, vec![snapshot(&vm(), vec![refunds, docs])]);
+    app.go_to = Some(panes::opener(client, post));
+    let windows: Windows = Arc::default();
+    let asked = windows.clone();
+    app.pop_window = Some(Box::new(move |n, window, _: &str| {
+        asked.lock().unwrap().push((n, window))
+    }));
+    let mut runtime = runtime(app);
+    runtime.on_key = Some(collie_desktop_board::shell::on_key);
+    if popped {
+        runtime
+            .state
+            .go_to_pane("inst-vm".into(), "r-t1".into(), "vm-mk".into());
+        drawn_until(&mut runtime, &queued, |app| {
+            app.pane(Side::Shown)
+                .is_some_and(|held| held.link() == Link::Live)
+        });
+        runtime.update(|app, _| app.pop_out(Side::Shown));
+        runtime.update(|app, _| app.back());
+        redraw(&mut runtime);
+        windows.lock().unwrap().clear();
+    }
+    (runtime, queued, log, windows)
+}
+
+/// The "Send to…" list's entries, as the accessibility tree reads them.
+fn send_targets(runtime: &Runtime<App>) -> Vec<String> {
+    let list = node(runtime, "send-to-list").expect("the Send to… list");
+    assert_eq!(list["role"], "list");
+    within(&list)
+        .into_iter()
+        .filter(|n| n["role"] == "button")
+        .filter_map(|n| n["name"].as_str().map(String::from))
+        .collect()
+}
+
+const PASTED: &str = "\x1b[200~vm-mk:t2 \x1b[201~";
+
+#[test]
+fn send_to_on_a_cards_menu_types_its_reference_into_a_drawn_pane_once_and_focuses_it() {
+    let harness = Harness::new();
+    let (mut runtime, _, log, windows) = send_board(&harness, None, true);
+    let popped = runtime.state.pane(Side::Popped(0)).expect("popped").id;
+    press(&mut runtime, "card-t2-menu");
+    choose(&mut runtime, "Send to…");
+    assert_eq!(send_targets(&runtime), ["build on vm-mk, Working"]);
+    press_named(&mut runtime, "button", "build on vm-mk, Working");
+    let typed = typed_settled(&mut runtime, &log);
+    assert_eq!(typed, [(popped.to_string(), PASTED.to_string())]);
+    assert!(!typed[0].1.contains('\r'), "no Enter");
+    assert_eq!(
+        *windows.lock().unwrap(),
+        [(0, Window::Focus)],
+        "its window is brought forward"
+    );
+    assert!(node(&runtime, "send-to-list").is_none(), "the list closes");
+}
+
+#[test]
+fn send_to_a_live_task_chat_not_drawn_opens_it_through_task_chat_and_types_once_it_opens() {
+    let harness = Harness::new();
+    let chat = json!({"terminal": "t1-chat", "harness": "claude", "model": "opus",
+        "status": "blocked"});
+    let (mut runtime, queued, log, _) = send_board(&harness, Some(chat), false);
+    press(&mut runtime, "card-t2-menu");
+    choose(&mut runtime, "Send to…");
+    press_named(
+        &mut runtime,
+        "button",
+        "Task chat of Handle duplicate refunds on vm-mk, Waiting on you",
+    );
+    assert_eq!(
+        harness.fake.asked_of("taskChat"),
+        [json!({"installation": "inst-vm", "task": "t1"})]
+    );
+    assert!(
+        log.lock().unwrap().typed.is_empty(),
+        "nothing typed before it opens"
+    );
+    harness.fake.answer(
+        "taskChat",
+        Ok(
+            json!({"_tag": "Opened", "chat": {"terminal": "t1-chat", "harness": "claude",
+            "model": "opus", "attach": "hc attach t1-chat"}}),
+        ),
+    );
+    settle(&harness, &mut runtime);
+    drawn_until(&mut runtime, &queued, |app| {
+        app.pane(Side::Shown)
+            .is_some_and(|held| held.link() == Link::Live)
+    });
+    assert_eq!(runtime.state.record_tab(), "terminal");
+    let shown = runtime
+        .state
+        .pane(Side::Shown)
+        .expect("the Task chat drawn");
+    assert_eq!(shown.agent.as_deref(), Some("t1-chat"));
+    let pane = shown.id.to_string();
+    assert_eq!(
+        typed_settled(&mut runtime, &log),
+        [(pane, PASTED.to_string())]
+    );
+}
+
+/// Chooses the Task chat of t1 from t2's card menu, so `vm-mk:t2 ` waits for it to draw.
+fn send_to_the_chat(harness: &Harness<App>) -> (Runtime<App>, Queued, Panes) {
+    let chat = json!({"terminal": "t1-chat", "harness": "claude", "model": "opus",
+        "status": "blocked"});
+    let (mut runtime, queued, log, _) = send_board(harness, Some(chat), false);
+    press(&mut runtime, "card-t2-menu");
+    choose(&mut runtime, "Send to…");
+    press_named(
+        &mut runtime,
+        "button",
+        "Task chat of Handle duplicate refunds on vm-mk, Waiting on you",
+    );
+    (runtime, queued, log)
+}
+
+fn chat_opened(harness: &Harness<App>, runtime: &mut Runtime<App>) {
+    harness.fake.answer(
+        "taskChat",
+        Ok(
+            json!({"_tag": "Opened", "chat": {"terminal": "t1-chat", "harness": "claude",
+            "model": "opus", "attach": "hc attach t1-chat"}}),
+        ),
+    );
+    settle(harness, runtime);
+}
+
+fn chat_drawn(runtime: &mut Runtime<App>, queued: &Queued) {
+    drawn_until(runtime, queued, |app| {
+        app.pane(Side::Shown).is_some_and(|held| {
+            held.agent.as_deref() == Some("t1-chat") && held.link() == Link::Live
+        })
+    });
+}
+
+#[test]
+fn send_to_a_task_chat_is_dropped_when_its_record_is_left_before_it_opens() {
+    let harness = Harness::new();
+    let (mut runtime, queued, log) = send_to_the_chat(&harness);
+    runtime.update(|app, _| app.back());
+    chat_opened(&harness, &mut runtime);
+    runtime.update(|app, _| {
+        app.open_card(&model::card_key("inst-vm", "t1"));
+        app.chat_about_task();
+    });
+    chat_opened(&harness, &mut runtime);
+    chat_drawn(&mut runtime, &queued);
+    assert!(
+        typed_settled(&mut runtime, &log).is_empty(),
+        "the Task chat opened by hand is typed nothing"
+    );
+}
+
+#[test]
+fn send_to_a_task_chat_is_dropped_when_its_terminal_tab_is_left_before_it_draws() {
+    let harness = Harness::new();
+    let (mut runtime, queued, log) = send_to_the_chat(&harness);
+    chat_opened(&harness, &mut runtime);
+    runtime.update(|app, _| app.show_tab("overview"));
+    runtime.update(|app, _| app.show_tab("terminal"));
+    chat_drawn(&mut runtime, &queued);
+    assert!(
+        typed_settled(&mut runtime, &log).is_empty(),
+        "the Task chat shown again by hand is typed nothing"
+    );
+}
+
+#[test]
+fn send_to_a_task_chat_the_host_does_not_offer_types_nothing_later() {
+    let harness = Harness::new();
+    let (mut runtime, queued, log) = send_to_the_chat(&harness);
+    harness
+        .fake
+        .answer("taskChat", Ok(json!({"_tag": "NotOffered"})));
+    settle(&harness, &mut runtime);
+    runtime.update(|app, _| app.chat_about_task());
+    chat_opened(&harness, &mut runtime);
+    chat_drawn(&mut runtime, &queued);
+    assert!(
+        typed_settled(&mut runtime, &log).is_empty(),
+        "the Task chat opened by hand is typed nothing"
+    );
+}
+
+#[test]
+fn send_to_lists_drawn_panes_then_live_task_chats_with_status_and_is_reached_by_keyboard() {
+    let harness = Harness::new();
+    let chat = json!({"terminal": "t1-chat", "harness": "claude", "model": "opus",
+        "status": "blocked"});
+    let (mut runtime, _, log, _) = send_board(&harness, Some(chat), true);
+    let popped = runtime.state.pane(Side::Popped(0)).expect("popped").id;
+    let key = |runtime: &mut Runtime<App>, key: Key| {
+        runtime.key(KeyEvent {
+            key,
+            mods: Mods::default(),
+        });
+        runtime.frame(1.0);
+    };
+    let mut tabs = 0;
+    while focused(&runtime).as_deref() != Some("card-t2-menu") {
+        tabs += 1;
+        assert!(tabs < 60, "Tab never reaches the card's menu");
+        key(&mut runtime, Key::Tab);
+    }
+    key(&mut runtime, Key::Text(" ".into()));
+    let mut downs = 0;
+    while !node(&runtime, "send-to-list").is_some() {
+        let on = within(&runtime.accessibility_json())
+            .into_iter()
+            .find(|n| n["role"] == "menu-item" && has_state(n, "focused"))
+            .and_then(|n| n["name"].as_str().map(String::from));
+        if on.as_deref() == Some("Send to…") {
+            key(&mut runtime, Key::Enter);
+            continue;
+        }
+        downs += 1;
+        assert!(downs < 30, "the arrows never reach Send to…");
+        key(&mut runtime, Key::Down);
+    }
+    assert_eq!(
+        send_targets(&runtime),
+        [
+            "build on vm-mk, Working",
+            "Task chat of Handle duplicate refunds on vm-mk, Waiting on you",
+        ]
+    );
+    let mut tabs = 0;
+    while !focused(&runtime).is_some_and(|f| f.starts_with("send-to-pane")) {
+        tabs += 1;
+        assert!(tabs < 10, "Tab never reaches the drawn pane's entry");
+        key(&mut runtime, Key::Tab);
+    }
+    key(&mut runtime, Key::Text(" ".into()));
+    assert_eq!(
+        typed_settled(&mut runtime, &log),
+        [(popped.to_string(), PASTED.to_string())]
+    );
 }

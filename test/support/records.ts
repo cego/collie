@@ -91,6 +91,34 @@ export const issued = <A, E, R>(read: Effect.Effect<A, E, R>) =>
     return { value, statements, probes };
   });
 
+// WARNING: counts reads only; every call is passed on unchanged.
+export const wholeReadsOf = <A, E, R>(journal: string, read: Effect.Effect<A, E, R>) =>
+  Effect.gen(function* () {
+    const records = yield* RunRecords;
+    const whole = new Set<string>();
+    const ofJournal = (name: string) => Str.endsWith(journal)(name);
+    const value = yield* read.pipe(
+      Effect.provideService(RunRecords, {
+        ...records,
+        lines: (run, name) => {
+          if (ofJournal(name)) {
+            whole.add(run);
+          }
+          return records.lines(run, name);
+        },
+        linesOf: (runs, name) => {
+          if (ofJournal(name)) {
+            for (const run of runs) {
+              whole.add(run);
+            }
+          }
+          return records.linesOf(runs, name);
+        },
+      }),
+    );
+    return { value, whole: Arr.sort([...whole], Str.Order) };
+  });
+
 export class NoHostDb extends Data.TaggedError("NoHostDb")<{ readonly stateDir: string }> {}
 
 // WARNING: A read fails until the host has made and migrated host.db; the poll retries.
@@ -188,6 +216,7 @@ export const hostRunRecords: (stateDir: () => string) => RunRecordsApi = (stateD
     controlsOf: (control, run) => at((records) => records.controlsOf(control, run)),
     everyControl: (control) => at((records) => records.everyControl(control)),
     controlsIn: (runs) => at((records) => records.controlsIn(runs)),
+    dispositionsOf: (runs) => at((records) => records.dispositionsOf(runs)),
     setControl: (control, run, data, key) =>
       at((records) => records.setControl(control, run, data, key)),
     untilControl: (run, controls) =>
@@ -204,6 +233,25 @@ export const hostRunRecords: (stateDir: () => string) => RunRecordsApi = (stateD
         Stream.runDrain,
       ),
     runTold: moved,
+    latestVerifications: (run) =>
+      at((records) => records.latestVerifications?.(run) ?? Effect.succeed([])),
+    stepState: (run) => at((records) => records.stepState?.(run) ?? Effect.succeed(null)),
+    cardLatest: (run) => at((records) => records.cardLatest?.(run) ?? Effect.succeed(null)),
+    recoveryState: (run) => at((records) => records.recoveryState?.(run) ?? Effect.succeed(null)),
+    familyMrsOf: (run) => at((records) => records.familyMrsOf?.(run) ?? Effect.succeed([])),
+    usageEvents: (run) => at((records) => records.usageEvents?.(run) ?? Effect.succeed([])),
+    usageTotals: (run) => at((records) => records.usageTotals?.(run) ?? Effect.succeed([])),
+    recordUsageEntries: (run, entries, healAgent) =>
+      at((records) => records.recordUsageEntries?.(run, entries, healAgent) ?? Effect.void),
+    pruneUsageEvents: (runs) =>
+      at((records) => records.pruneUsageEvents?.(runs) ?? Effect.succeed(0)),
+    usageEventsPrunable: (runs, limit) =>
+      at((records) => records.usageEventsPrunable?.(runs, limit) ?? Effect.succeed([])),
+    clusterPrunable: (runs, limit) =>
+      at((records) => records.clusterPrunable?.(runs, limit) ?? Effect.succeed([])),
+    pruneClusterExecution: (execution) =>
+      at((records) => records.pruneClusterExecution?.(execution) ?? Effect.succeed(0)),
+    reclaimSpace: (pages) => at((records) => records.reclaimSpace?.(pages) ?? Effect.void),
   };
 };
 

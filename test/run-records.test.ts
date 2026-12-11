@@ -1,6 +1,5 @@
 import * as Arr from "effect/Array";
 import * as Order from "effect/Order";
-import { epochMs } from "../src/time";
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { Context, Deferred, Effect, Fiber, FileSystem, Layer, Schema } from "effect";
 import * as Rec from "effect/Record";
@@ -13,7 +12,13 @@ import { parentOf, RunRecords, runRecordsLayer, stepSamplesOf } from "../src/run
 import type { RunRecordsApi } from "../src/run-records";
 import { makeRunModel } from "../src/run-model";
 import type { RunModelApi } from "../src/run-model";
-import { HeldRecords, StoreWrites, dataVersion, withHeldBatch } from "../src/store-writes";
+import {
+  HeldRecords,
+  StoreWrites,
+  dataVersion,
+  journalTopic,
+  withHeldBatch,
+} from "../src/store-writes";
 import { readRunJournalWhole, runJournal } from "../src/journal";
 import { fastForward, runEffect } from "./support/effect";
 import { isVersionProbe, recordsAt, runFacts } from "./support/records";
@@ -22,6 +27,9 @@ import { Registered } from "../src/registry";
 import type { RegisteredApi } from "../src/registry";
 import { LAST_KNOWN_MIGRATION_ID, rollbackAt } from "../src/records-import";
 import { Store } from "../src/store";
+import { listLiveTasks, writeTask } from "../src/task";
+import { listProjects, writeProject } from "../src/project";
+import { CardRows } from "../src/card-rows";
 import { encodeStepLine, STEPS_FILE } from "../src/steps";
 
 let stateDir: string;
@@ -212,10 +220,9 @@ test("the first host imports the usual Step times an older build kept past its r
     }),
   ));
 
-test("a rollback writes the usual Step times kept since the upgrade back where an older build reads them", () =>
+test("the host keeps Step times from newly appended steps alongside imported Step times", () =>
   runEffect(
     Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem;
       const samples = Schema.fromJsonString(
         Schema.Array(
           Schema.Struct({
@@ -237,7 +244,7 @@ test("a rollback writes the usual Step times kept since the upgrade back where a
         ms: 60_000,
       };
       yield* legacy({ "step-durations.json": yield* Schema.encodeEffect(samples)([gone]) });
-      yield* Effect.provide(
+      const kept = yield* Effect.provide(
         Effect.gen(function* () {
           yield* (yield* Store).admit({
             request: "since",
@@ -276,17 +283,13 @@ test("a rollback writes the usual Step times kept since the upgrade back where a
               encodeStepLine,
             ),
           );
+          return yield* (yield* RunRecords).stepSamples;
         }),
         recordsAt(stateDir),
       );
-
-      expect(yield* rollbackAt(stateDir)).toBe("rolled-back");
-      const kept = yield* Schema.decodeEffect(samples)(
-        yield* fs.readFileString(`${stateDir}/step-durations.json`),
-      );
-      expect(Arr.sortWith(kept, (one) => one.at, Order.String)).toEqual([
-        gone,
-        { ...gone, run: "since", at: "2026-11-01T10:02:00.000Z", ms: 120_000 },
+      expect(Arr.sortWith(kept, (one) => one.ms, Order.Number)).toEqual([
+        { workflow: "implement", step: "build", ms: 60_000 },
+        { workflow: "implement", step: "build", ms: 120_000 },
       ]);
     }),
   ));
@@ -348,74 +351,87 @@ test("a read-only connection reads what the host committed", () =>
     }),
   ));
 
-test("migrate down: a rollback writes every record back where an older build reads it, and a re-upgrade imports them again", () =>
+test("migration 46 rebuilds collie_run_lines as ROWID, splits cold blobs and verification tails, and keeps exact read parity", () =>
   runEffect(
     Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem;
       yield* legacy({
-        "runs/run-a/steps.jsonl": '{"kind":"enter"}\n{"kind":"le',
-        "runs/run-a/steering/cards.jsonl": '{"n":1}\nnot json\n{"n":3}\n',
-        "runs/run-a/landing.json": '{"state":"attempt"}',
-        "runs/run-a/steering/progress/01-a.json": '{"ticket":"01"}',
-        "evidence/run-a/metrics.jsonl": '{"m":1}\n',
+        "runs/run-a/steps.jsonl": '{"kind":"enter","key":"k1"}\n',
+        "runs/run-a/steering/cards.jsonl": '{"kind":"final","id":"c1","body":"huge-card-body"}\n',
+        "runs/run-a/operations.jsonl": '{"operation":"start","detail":"audit-blob"}\n',
+        "runs/run-a/reviews.jsonl": '{"verdict":"clean","body":"huge-review"}\n',
+        "evidence/run-a/steering/verifications.jsonl":
+          '{"name":"unit","result":"pass","at":"2026-10-01T00:00:00Z","tail":"passing stdout"}\n{"name":"lint","result":"fail","at":"2026-10-01T00:01:00Z","tail":"failing stderr"}\n',
       });
-      const write = Effect.gen(function* () {
-        const one = yield* RunRecords;
-        yield* one.append("run-a", "steps.jsonl", ['{"kind":"leave"}']);
-        yield* one.append("run-b", "steering/carded", ["key"]);
-        yield* one.put("run-a", "landing.json", null);
-        yield* one.put("run-a", "steering/progress/01-a.json", null);
-        yield* one.put("run-b", "intent.json", '{"version":1}\n');
-        yield* one.append("run-a", "evidence/metrics.jsonl", ['{"m":2}']);
-      });
-      yield* records(write);
+      const built = yield* Layer.build(recordsAt(stateDir));
+      const one = Context.get(built, RunRecords);
+      const sql = Context.get(built, SqlClient.SqlClient);
 
-      expect(yield* rollbackAt(stateDir)).toBe("rolled-back");
-      const read = (name: string) =>
-        fs.readFileString(`${stateDir}/${name}`).pipe(Effect.orElseSucceed(() => null));
-      expect({
-        steps: yield* read("runs/run-a/steps.jsonl"),
-        cards: yield* read("runs/run-a/steering/cards.jsonl"),
-        carded: yield* read("runs/run-b/steering/carded"),
-        landing: yield* read("runs/run-a/landing.json"),
-        progress: yield* read("runs/run-a/steering/progress/01-a.json"),
-        intent: yield* read("runs/run-b/intent.json"),
-        metrics: yield* read("evidence/run-a/metrics.jsonl"),
-      }).toEqual({
-        steps: '{"kind":"enter"}\n{"kind":"leave"}\n',
-        cards: '{"n":1}\nnot json\n{"n":3}\n',
-        carded: "key\n",
-        landing: null,
-        progress: null,
-        intent: '{"version":1}\n',
-        metrics: '{"m":1}\n{"m":2}\n',
-      });
-      expect(yield* rollbackAt(stateDir)).toBe("not-migrated");
+      const ddl = yield* sql<{ readonly name: string; readonly sql: string }>`
+        SELECT name, sql FROM sqlite_master WHERE type = 'table' AND name IN ('collie_run_lines', 'collie_run_blobs')
+      `;
+      const linesDdl = Arr.findFirst(ddl, (r) => r.name === "collie_run_lines");
+      expect(linesDdl._tag).toBe("Some");
+      if (linesDdl._tag === "Some") {
+        expect(linesDdl.value.sql).not.toContain("WITHOUT ROWID");
+        expect(linesDdl.value.sql).not.toContain("brief");
+      }
 
-      const again = yield* records(
-        Effect.gen(function* () {
-          const one = yield* RunRecords;
-          return [
-            yield* one.lines("run-a", "steps.jsonl"),
-            yield* one.lines("run-b", "steering/carded"),
-            yield* one.fact("run-a", "landing.json"),
-            yield* one.fact("run-b", "intent.json"),
-          ];
-        }),
-      );
-      expect(again).toEqual([
-        ['{"kind":"enter"}', '{"kind":"leave"}'],
-        ["key"],
-        null,
-        '{"version":1}\n',
+      const blobCount = yield* sql<{
+        readonly n: number;
+      }>`SELECT count(*) AS n FROM collie_run_blobs`;
+      expect(blobCount[0]?.n).toBe(5);
+      const blobTypes = yield* sql<{
+        readonly kind: string;
+      }>`SELECT DISTINCT typeof(body) AS kind FROM collie_run_blobs`;
+      expect(blobTypes).toEqual([{ kind: "blob" }]);
+
+      const rawCardLine = yield* sql<{ readonly line: string; readonly kind: string | null }>`
+        SELECT line, kind FROM collie_run_lines WHERE run = 'run-a' AND journal = 'steering/cards.jsonl'
+      `;
+      expect(rawCardLine).toEqual([{ line: "", kind: "final" }]);
+
+      expect(yield* one.lines("run-a", "steering/cards.jsonl")).toEqual([
+        '{"kind":"final","id":"c1","body":"huge-card-body"}',
       ]);
-    }),
+      expect(yield* one.lines("run-a", "operations.jsonl")).toEqual([
+        '{"operation":"start","detail":"audit-blob"}',
+      ]);
+      expect(yield* one.lines("run-a", "reviews.jsonl")).toEqual([
+        '{"verdict":"clean","body":"huge-review"}',
+      ]);
+
+      const verLines = yield* one.lines("run-a", "evidence/steering/verifications.jsonl");
+      expect(verLines).toHaveLength(2);
+      expect(verLines[0]).toContain("passing stdout");
+      expect(verLines[1]).toContain("failing stderr");
+
+      const briefs = (yield* one.briefsOf(["run-a"], "evidence/steering/verifications.jsonl")).get(
+        "run-a",
+      );
+      expect(briefs).toHaveLength(2);
+      expect(briefs![0]).not.toContain("passing stdout");
+      expect(briefs![1]).toContain("failing stderr");
+
+      yield* one.append("run-a", "steering/cards.jsonl", [
+        '{"kind":"round","id":"c2","body":"second"}',
+      ]);
+      yield* one.append("run-a", "evidence/steering/verifications.jsonl", [
+        '{"name":"typecheck","result":"pass","at":"2026-10-01T00:02:00Z","tail":"tsc ok"}',
+      ]);
+      expect(yield* one.lines("run-a", "steering/cards.jsonl")).toEqual([
+        '{"kind":"final","id":"c1","body":"huge-card-body"}',
+        '{"kind":"round","id":"c2","body":"second"}',
+      ]);
+      const lastCard = (yield* one.lastOf(["run-a"], "steering/cards.jsonl", ["final"])).get(
+        "run-a",
+      );
+      expect(lastCard).toEqual(['{"kind":"final","id":"c1","body":"huge-card-body"}']);
+    }).pipe(Effect.scoped),
   ));
 
-test("a Run's controls are imported once from the state directory's files and written back by a rollback", () =>
+test("a Run's controls are imported once from the state directory's files", () =>
   runEffect(
     Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem;
       yield* legacy({
         "stop.run-a": "",
         "hold.run-a": "Paused before Build",
@@ -458,93 +474,22 @@ test("a Run's controls are imported once from the state directory's files and wr
         checks: [{ run: "", key: "c1", data: '{"id":"c1","run":"run-a"}' }],
         finished: [{ run: "", key: "c2", data: '{"id":"c2","run":"run-a"}' }],
       });
-
-      expect(yield* rollbackAt(stateDir)).toBe("rolled-back");
-      const read = (name: string) =>
-        fs.readFileString(`${stateDir}/${name}`).pipe(Effect.orElseSucceed(() => null));
-      expect({
-        stop: yield* read("stop.run-a"),
-        hold: yield* read("hold.run-a"),
-        parked: yield* read("parked.run-a"),
-        usage: yield* read("usage.run-b"),
-        notified: yield* read("notified.run-a"),
-        awaited: yield* read("awaited.run-a/run-a.1"),
-        relaunch: yield* read("relaunch/run-a/build.json"),
-        check: yield* read("running-checks/c1.json"),
-        finished: yield* read("finished-checks/c2.json"),
-      }).toEqual({
-        stop: "",
-        hold: null,
-        parked: "no usage left",
-        usage: '{"until":"later"}',
-        notified: "done:x\nfailed:y\n",
-        awaited: "",
-        relaunch: '{"agent":"build"}',
-        check: '{"id":"c1","run":"run-a"}',
-        finished: '{"id":"c2","run":"run-a"}',
-      });
     }),
   ));
 
-test("a rollback dates each Run's files by when it last did work, not by the rollback", () =>
-  runEffect(
-    Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem;
-      yield* legacy({ "runs/run-c/steps.jsonl": '{"kind":"enter"}\n' });
-      const worked = epochMs("2020-01-02T00:00:00Z") / 1000;
-      yield* fs.utimes(`${stateDir}/runs/run-c/steps.jsonl`, worked, worked);
-      const activity = yield* records(RunRecords.use((one) => one.activity(["run-c"])));
-      expect(activity.get("run-c")).toBe(worked * 1000);
-
-      expect(yield* rollbackAt(stateDir)).toBe("rolled-back");
-      const info = yield* fs.stat(`${stateDir}/runs/run-c/steps.jsonl`);
-      expect(info.mtime._tag === "Some" ? info.mtime.value.getTime() : null).toBe(worked * 1000);
-    }),
-  ));
-
-test("a rollback is refused while a later build's migration is recorded, and changes nothing", () =>
+test("host rollback is retired past migration 45 and refuses upgraded databases without mutating state", () =>
   runEffect(
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       yield* records(RunRecords.use((one) => one.append("run-a", "steps.jsonl", ["{}"])));
-      yield* Effect.gen(function* () {
-        const sql = yield* SqlClient.SqlClient;
-        yield* sql`INSERT INTO collie_migrations (migration_id, name) VALUES (${LAST_KNOWN_MIGRATION_ID + 1}, 'later')`;
-      }).pipe(Effect.provide(SqliteClient.layer({ filename: `${stateDir}/host.db` })));
-
-      expect(yield* rollbackAt(stateDir)).toEqual({
-        later: `${LAST_KNOWN_MIGRATION_ID + 1}_later`,
-      });
+      const refused = yield* rollbackAt(stateDir);
+      expect(refused).not.toBe("rolled-back");
+      expect(refused).not.toBe("not-migrated");
+      expect(LAST_KNOWN_MIGRATION_ID).toBe(45);
       expect(yield* fs.exists(`${stateDir}/runs/run-a/steps.jsonl`)).toBe(false);
       expect(yield* records(RunRecords.use((one) => one.lines("run-a", "steps.jsonl")))).toEqual([
         "{}",
       ]);
-    }),
-  ));
-
-test("a rollback keeps every Project's row, and a re-upgrade finds it again", () =>
-  runEffect(
-    Effect.gen(function* () {
-      const db = <A, E>(effect: Effect.Effect<A, E, SqlClient.SqlClient>) =>
-        Effect.provide(effect, SqliteClient.layer({ filename: `${stateDir}/host.db` }));
-      const projects = db(
-        SqlClient.SqlClient.use(
-          (sql) => sql<{ readonly id: string }>`SELECT id FROM collie_projects`,
-        ),
-      );
-      yield* records(RunRecords.use((one) => one.append("run-a", "steps.jsonl", ["{}"])));
-      yield* db(
-        SqlClient.SqlClient.use(
-          (sql) => sql`INSERT INTO collie_projects (id, record) VALUES ('project-a', '{}')`,
-        ),
-      );
-
-      expect(yield* rollbackAt(stateDir)).toBe("rolled-back");
-      expect(yield* projects).toEqual([{ id: "project-a" }]);
-      expect(yield* records(RunRecords.use((one) => one.lines("run-a", "steps.jsonl")))).toEqual([
-        "{}",
-      ]);
-      expect(yield* projects).toEqual([{ id: "project-a" }]);
     }),
   ));
 
@@ -1135,5 +1080,381 @@ test("untilControl ignores non-control writes and wakes as soon as a waited cont
       expect(waiting.pollUnsafe()).toBeUndefined();
       yield* one.setControl("stop", "run-a", "1");
       yield* Fiber.join(waiting);
+    }).pipe(Effect.scoped),
+  ));
+
+test("per-topic invalidation keeps unrelated journals, facts, and controls warm while advancing external Run revision", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const model = yield* held(["run-a"]);
+      const one = yield* builtBy(model);
+      yield* one.append("run-a", "steps.jsonl", ["s1"]);
+      yield* one.append("run-a", "evidence/metrics.jsonl", ["m1"]);
+      yield* one.put("run-a", "intent.json", '{"v":1}');
+      yield* one.setControl("hold", "run-a", "1");
+
+      expect(yield* one.lines("run-a", "steps.jsonl")).toEqual(["s1"]);
+      expect(yield* one.lines("run-a", "evidence/metrics.jsonl")).toEqual(["m1"]);
+      expect(yield* one.fact("run-a", "intent.json")).toBe('{"v":1}');
+      expect(yield* one.control("hold", "run-a")).toBe("1");
+
+      const revBefore = model.revision("run-a").seq;
+      yield* one.append("run-a", "steps.jsonl", ["s2"]);
+      expect(model.revision("run-a").seq).toBeGreaterThan(revBefore);
+
+      const metricsAfterStep = yield* issued(one.lines("run-a", "evidence/metrics.jsonl"));
+      const factAfterStep = yield* issued(one.fact("run-a", "intent.json"));
+      const controlAfterStep = yield* issued(one.control("hold", "run-a"));
+      expect(metricsAfterStep.statements).toBe(0);
+      expect(factAfterStep.statements).toBe(0);
+      expect(controlAfterStep.statements).toBe(0);
+      expect(yield* one.lines("run-a", "steps.jsonl")).toEqual(["s1", "s2"]);
+
+      yield* one.setControl("hold", "run-a", null);
+      expect((yield* issued(one.lines("run-a", "steps.jsonl"))).statements).toBe(0);
+      expect((yield* issued(one.fact("run-a", "intent.json"))).statements).toBe(0);
+      expect(yield* one.control("hold", "run-a")).toBeNull();
+
+      yield* one.put("run-a", "intent.json", '{"v":2}');
+      expect((yield* issued(one.lines("run-a", "steps.jsonl"))).statements).toBe(0);
+      expect((yield* issued(one.control("hold", "run-a"))).statements).toBe(0);
+      expect(yield* one.fact("run-a", "intent.json")).toBe('{"v":2}');
+
+      model.wrote(["run-a"], "all");
+      expect((yield* issued(one.lines("run-a", "steps.jsonl"))).statements).toBe(1);
+      expect((yield* issued(one.fact("run-a", "intent.json"))).statements).toBe(1);
+      expect((yield* issued(one.control("hold", "run-a"))).statements).toBe(1);
+    }).pipe(Effect.scoped),
+  ));
+
+test("appending to a held journal reads only seq > lastSeq deltas, reuses decoded prefix objects, and preserves half-written-line corruption parity", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const model = yield* held(["run-a"]);
+      const one = yield* builtBy(model);
+      const schema = Schema.fromJsonString(Schema.Struct({ n: Schema.Finite }));
+      const at = runJournal(`${stateDir}/runs/run-a`, "delta.jsonl");
+      const initial = Arr.map(Arr.range(1, 50), (n) => `{"n":${n}}`);
+      yield* one.append("run-a", "delta.jsonl", initial);
+
+      const first = yield* readRunJournalWhole(at, schema).pipe(
+        Effect.provideService(RunRecords, one),
+      );
+      expect(first.lines).toHaveLength(50);
+      expect(first.corrupt).toBe(0);
+
+      const captured: Array<readonly [string, ReadonlyArray<unknown>]> = [];
+      const captureSql: Statement.Transformer = (self) =>
+        Effect.sync(() => {
+          if (!isVersionProbe(self)) {
+            const [sqlText, params] = self.compile();
+            captured.push([sqlText, params]);
+          }
+          return self;
+        });
+
+      yield* one.append("run-a", "delta.jsonl", ['{"n":51}']);
+      const second = yield* readRunJournalWhole(at, schema).pipe(
+        Effect.provideService(RunRecords, one),
+        Effect.provideService(Statement.CurrentTransformer, captureSql),
+      );
+      expect(second.lines).toHaveLength(51);
+      expect(second.lines[0]).toBe(first.lines[0]);
+      expect(second.lines[49]).toBe(first.lines[49]);
+      expect(second.lines[50]).toEqual({ n: 51 });
+      expect(captured).toHaveLength(1);
+      expect(captured[0]![0]).toContain("seq > ?");
+      expect(captured[0]![1]).toContain(49);
+
+      const badAt = runJournal(`${stateDir}/runs/run-a`, "half.jsonl");
+      yield* one.append("run-a", "half.jsonl", ['{"n":1}', '{"bad']);
+      const h1 = yield* readRunJournalWhole(badAt, schema).pipe(
+        Effect.provideService(RunRecords, one),
+      );
+      expect(h1).toEqual({ lines: [{ n: 1 }], corrupt: 0 });
+
+      yield* one.append("run-a", "half.jsonl", ['{"n":2}']);
+      const h2 = yield* readRunJournalWhole(badAt, schema).pipe(
+        Effect.provideService(RunRecords, one),
+      );
+      expect(h2).toEqual({ lines: [{ n: 1 }, { n: 2 }], corrupt: 1 });
+      expect(h2.lines[0]).toBe(h1.lines[0]);
+
+      yield* one.append("run-a", "half.jsonl", ['{"bad2']);
+      const h3 = yield* readRunJournalWhole(badAt, schema).pipe(
+        Effect.provideService(RunRecords, one),
+      );
+      expect(h3).toEqual({ lines: [{ n: 1 }, { n: 2 }], corrupt: 1 });
+
+      yield* one.append("run-a", "half.jsonl", ['{"n":3}']);
+      const h4 = yield* readRunJournalWhole(badAt, schema).pipe(
+        Effect.provideService(RunRecords, one),
+      );
+      expect(h4).toEqual({ lines: [{ n: 1 }, { n: 2 }, { n: 3 }], corrupt: 2 });
+
+      captured.length = 0;
+      model.hold(new Set());
+      model.hold(new Set(["run-a"]));
+      const afterEvict = yield* readRunJournalWhole(badAt, schema).pipe(
+        Effect.provideService(RunRecords, one),
+        Effect.provideService(Statement.CurrentTransformer, captureSql),
+      );
+      expect(afterEvict).toEqual({ lines: [{ n: 1 }, { n: 2 }, { n: 3 }], corrupt: 2 });
+      expect(captured).toHaveLength(1);
+      expect(captured[0]![0]).not.toContain("seq > ?");
+    }).pipe(Effect.scoped),
+  ));
+
+test("listLiveTasks excludes archived tasks, serves warm hits with 0 SQL, and invalidates on write or archive", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const model = yield* held(["run-a"]);
+      const built = yield* Layer.build(recordsAt(stateDir)).pipe(
+        Effect.provideService(StoreWrites, model.wrote),
+        Effect.provideService(HeldRecords, model.heldRecords),
+      );
+      yield* Effect.gen(function* () {
+        yield* writeTask({
+          id: "t-live",
+          workspace: null,
+          label: "proj | Live",
+          cwd: "/repo",
+          created_at: "2026-10-30T09:00:00Z",
+          queued_at: "2026-10-30T09:00:00Z",
+        });
+        yield* writeTask({
+          id: "t-arch",
+          workspace: null,
+          label: "proj | Archived",
+          cwd: "/repo",
+          created_at: "2026-10-30T08:00:00Z",
+        });
+        const first = yield* issued(listLiveTasks);
+        expect(Arr.map(first.value, (t) => t.id)).toEqual(["t-live", "t-arch"]);
+        expect(first.statements).toBe(1);
+
+        const warm = yield* issued(listLiveTasks);
+        expect(warm.statements).toBe(0);
+        expect(warm.value).toBe(first.value);
+
+        const cardRows = yield* CardRows;
+        yield* cardRows.write([], [], [{ task: "t-arch", at: 1_700_000_000_000 }]);
+
+        const afterArchive = yield* issued(listLiveTasks);
+        expect(afterArchive.statements).toBe(1);
+        expect(Arr.map(afterArchive.value, (t) => t.id)).toEqual(["t-live"]);
+      }).pipe(Effect.provideContext(built));
+    }).pipe(Effect.scoped),
+  ));
+
+test("listProjects serves a second board pass from memory without re-decoding, and reads again after a write", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const model = yield* held(["run-a"]);
+      const built = yield* Layer.build(recordsAt(stateDir)).pipe(
+        Effect.provideService(StoreWrites, model.wrote),
+        Effect.provideService(HeldRecords, model.heldRecords),
+      );
+      yield* Effect.gen(function* () {
+        const description = {
+          text: Str.repeat("A long Project description. ", 1000),
+          revision: 1,
+          at: "2026-10-30T09:30:00Z",
+          by: "operator",
+        };
+        yield* writeProject({
+          id: "project-described",
+          name: "Described",
+          created_at: "2026-10-30T09:00:00Z",
+          description,
+        });
+        yield* writeProject({
+          id: "project-plain",
+          name: "Plain",
+          created_at: "2026-10-30T08:00:00Z",
+        });
+        const first = yield* issued(listProjects);
+        expect(Arr.map(first.value, (one) => one.id)).toEqual([
+          "project-described",
+          "project-plain",
+        ]);
+        expect(first.value[0]?.description?.at).toBe("2026-10-30T09:30:00Z");
+        expect(first.statements).toBe(1);
+
+        const warm = yield* issued(listProjects);
+        expect(warm.statements).toBe(0);
+        expect(warm.value).toBe(first.value);
+
+        yield* writeProject({
+          id: "project-plain",
+          name: "Plain",
+          created_at: "2026-10-30T08:00:00Z",
+          starred_at: "2026-10-30T10:00:00Z",
+        });
+        const afterWrite = yield* issued(listProjects);
+        expect(afterWrite.statements).toBe(1);
+        expect(afterWrite.value[1]?.starred_at).toBe("2026-10-30T10:00:00Z");
+      }).pipe(Effect.provideContext(built));
+    }).pipe(Effect.scoped),
+  ));
+
+test("store.run answers warm held Runs from memory with 0 SQL and reflects collie_runs mutations immediately", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const model = yield* held(["run-cached"]);
+      const built = yield* Layer.build(recordsAt(stateDir)).pipe(
+        Effect.provideService(StoreWrites, model.wrote),
+        Effect.provideService(HeldRecords, model.heldRecords),
+      );
+      const store = Context.get(built, Store);
+      yield* store.admit({
+        run: "run-cached",
+        request: "req-cached",
+        workflow: "implement",
+        project: "/repo",
+        input: { goal: "ship" },
+        generation: "g1",
+        execution: "exec-cached",
+        task: "t-cached",
+        parent: null,
+        provenance: {},
+        options: {},
+      });
+
+      const first = yield* issued(store.run("run-cached"));
+      expect(first.statements).toBe(1);
+      expect(first.value?.accepted).toBeNull();
+
+      const warm = yield* issued(store.run("run-cached"));
+      expect(warm.statements).toBe(0);
+      expect(warm.value).toBe(first.value);
+
+      yield* store.accepted("run-cached");
+      const afterAccept = yield* issued(store.run("run-cached"));
+      expect(afterAccept.statements).toBe(1);
+      expect(afterAccept.value?.accepted).not.toBeNull();
+    }).pipe(Effect.scoped),
+  ));
+
+test("materialized hot journal projections stay atomically consistent with appends and serve warm held reads with 0 SQL", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const model = yield* held(["run-proj"]);
+      const one = yield* builtBy(model);
+
+      yield* one.append("run-proj", "steps.jsonl", [
+        '{"kind":"enter","key":"build#1","step":{"id":"build"},"at":"2026-10-01T00:00:00Z"}',
+      ]);
+      expect(yield* one.stepState!("run-proj")).toEqual({
+        run: "run-proj",
+        current_step: "build",
+        current_key: "build#1",
+        entered_at: "2026-10-01T00:00:00Z",
+        last_kind: "enter",
+        last_at: "2026-10-01T00:00:00Z",
+        step_count: 1,
+      });
+      expect((yield* issued(one.stepState!("run-proj"))).statements).toBe(0);
+
+      yield* one.append("run-proj", "steps.jsonl", [
+        '{"kind":"leave","key":"build#1","at":"2026-10-01T00:01:00Z"}',
+      ]);
+      expect(yield* one.stepState!("run-proj")).toEqual({
+        run: "run-proj",
+        current_step: null,
+        current_key: null,
+        entered_at: null,
+        last_kind: "leave",
+        last_at: "2026-10-01T00:01:00Z",
+        step_count: 1,
+      });
+
+      yield* one.append("run-proj", "evidence/steering/verifications.jsonl", [
+        '{"name":"unit","result":"fail","at":"2026-10-01T00:00:10Z","seconds":1.5,"tail":"err1"}',
+        '{"name":"unit","result":"pass","at":"2026-10-01T00:00:20Z","seconds":1.2,"tail":"ok"}',
+        '{"name":"lint","result":"fail","at":"2026-10-01T00:00:30Z","seconds":0.8,"tail":"bad"}',
+      ]);
+      const latestVers = yield* one.latestVerifications!("run-proj");
+      expect(Arr.map(latestVers, (r) => [r.name, r.result])).toEqual([
+        ["unit", "pass"],
+        ["lint", "fail"],
+      ]);
+      expect(latestVers[0]!.line).not.toContain("ok");
+      expect(latestVers[1]!.line).toContain("bad");
+      expect((yield* issued(one.latestVerifications!("run-proj"))).statements).toBe(0);
+
+      yield* one.append("run-proj", "steering/cards.jsonl", [
+        '{"id":"c1","kind":"round","step":"build","at":"2026-10-01T00:00:40Z"}',
+        '{"id":"c2","kind":"final","step":"review","at":"2026-10-01T00:00:50Z"}',
+      ]);
+      const card = yield* one.cardLatest!("run-proj");
+      expect(card?.id).toBe("c2");
+      expect(card?.kind).toBe("final");
+      expect(card?.final_at).toBe("2026-10-01T00:00:50Z");
+      expect((yield* issued(one.cardLatest!("run-proj"))).statements).toBe(0);
+
+      yield* one.append("run-proj", "evidence/metrics.jsonl", [
+        '{"kind":"halt","at":"2026-10-01T00:01:00Z","park":"p1","subject":"s","value":0,"note":""}',
+        '{"kind":"recovery","recoveryId":"r1","at":"2026-10-01T00:01:05Z","subject":"s","value":0,"note":"","outcome":"recovered"}',
+      ]);
+      const rec = yield* one.recoveryState!("run-proj");
+      expect(rec?.last_halt_at).toBe("2026-10-01T00:01:00Z");
+      expect(rec?.last_halt_park).toBe("p1");
+      expect(rec?.recovery_count).toBe(1);
+      expect(rec?.recent_json).toContain('"recoveryId":"r1"');
+      expect((yield* issued(one.recoveryState!("run-proj"))).statements).toBe(0);
+    }).pipe(Effect.scoped),
+  ));
+
+test("a held Run's latest Disposition is read once, then served decoded with no SQL until it moves", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const model = yield* held(["run-a", "run-b"]);
+      const one = yield* builtBy(model);
+      yield* one.append("run-a", "steering/disposition.jsonl", [
+        '{"at":"2026-12-09T10:00:00Z","by":"mk","kind":"abandoned","ref":"none","note":null}',
+      ]);
+      yield* one.append("run-b", "steering/disposition.jsonl", [
+        '{"at":"2026-12-09T10:00:00Z","by":"mk","kind":"merged","ref":"none","note":null}',
+      ]);
+      const cold = yield* issued(one.dispositionsOf(["run-a", "run-b"]));
+      const warm = yield* issued(one.dispositionsOf(["run-a", "run-b"]));
+      expect([cold.statements, warm.statements]).toEqual([1, 0]);
+      expect(cold.value.get("run-a")?.kind).toBe("abandoned");
+      expect(warm.value.get("run-a")).toBe(cold.value.get("run-a"));
+      yield* one.append("run-b", "steering/disposition.jsonl", [
+        '{"at":"2026-12-09T10:00:00Z","by":"mk","kind":"abandoned","ref":"none","note":null}',
+      ]);
+      const moved = yield* issued(one.dispositionsOf(["run-a", "run-b"]));
+      expect(moved.statements).toBe(1);
+      expect([moved.value.get("run-a")?.kind, moved.value.get("run-b")?.kind]).toEqual([
+        "abandoned",
+        "abandoned",
+      ]);
+    }).pipe(Effect.scoped),
+  ));
+
+test("a held Run's Disposition is not kept as current when its journal moves while the read is in flight", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const model = yield* held(["run-a"]);
+      const one = yield* builtBy(model);
+      yield* one.append("run-a", "steering/disposition.jsonl", [
+        '{"at":"2026-12-09T10:00:00Z","by":"mk","kind":"abandoned","ref":"none","note":null}',
+      ]);
+      let moved = false;
+      const racing = yield* one.dispositionsOf(["run-a"]).pipe(
+        Effect.provideService(Statement.CurrentTransformer, (statement) =>
+          Effect.sync(() => {
+            if (!moved && Str.includes("collie_run_disposition_latest")(statement.compile()[0])) {
+              moved = true;
+              model.wrote(["run-a"], journalTopic("steering/disposition.jsonl"));
+            }
+            return statement;
+          }),
+        ),
+      );
+      expect([moved, racing.get("run-a")?.kind]).toEqual([true, "abandoned"]);
+      expect((yield* issued(one.dispositionsOf(["run-a"]))).statements).toBe(1);
     }).pipe(Effect.scoped),
   ));

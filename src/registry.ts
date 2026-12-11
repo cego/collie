@@ -116,7 +116,8 @@ export const registeredLayer = Layer.effect(Registered)(
       ofRuns: (runs) =>
         runs.length === 0
           ? Effect.succeed([])
-          : sql<{ readonly record: string }>`
+          : // oxlint-disable-next-line collie/no-json-extract-in-where -- Uses the expression index collie_agents_run on json_extract(record, '$.runId').
+            sql<{ readonly record: string }>`
               SELECT record FROM collie_agents WHERE json_extract(record, '$.runId') IN ${sql.in(runs)}
               ORDER BY rowid
             `.pipe(Effect.map(decoded), Effect.orDie),

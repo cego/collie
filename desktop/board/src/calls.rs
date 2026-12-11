@@ -269,6 +269,18 @@ pub mod testing {
             self.answer_with(tag, answer.map_err(Failure::from))
         }
 
+        /// Answers the newest request of `tag` still waiting; false where none is.
+        pub fn answer_newest(&self, tag: &str, answer: Result<Value, CallError>) -> bool {
+            let mut waiting = self.waiting.lock().unwrap();
+            let Some(at) = waiting.iter().rposition(|(asked, _)| asked == tag) else {
+                return false;
+            };
+            let (_, reply) = waiting.remove(at);
+            drop(waiting);
+            reply(answer.map_err(Failure::from));
+            true
+        }
+
         /// Answers the oldest request of `tag` still waiting with the host's no.
         pub fn refuse(&self, tag: &str, why: &str) -> bool {
             self.answer_with(
