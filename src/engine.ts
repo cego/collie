@@ -5697,6 +5697,7 @@ export const hostLayer: (options: {
                           task: row.task,
                           placed: placedOf(row, options),
                           started: Option.getOrUndefined(decodePlacing(row.placing ?? ""))?.started,
+                          project: row.project,
                         })),
                       ),
                 ),
@@ -5706,15 +5707,27 @@ export const hostLayer: (options: {
                     ? Effect.void
                     : fs.makeDirectory(handoffsDir(runDir(dir, runId)), { recursive: true }),
                 ),
-                Effect.map((admitted) => ({
-                  cwd: admitted?.placed.cwd ?? dir,
-                  branch: admitted?.placed.branch ?? null,
-                  dir: runDir(dir, runId),
-                  options: admitted?.options ?? {},
-                  task: admitted?.task ?? null,
-                  workspace: admitted?.placed.workspace ?? null,
-                  authority: authorityOf(admitted?.placed.worktree ?? null, admitted?.started),
-                })),
+                Effect.flatMap((admitted) =>
+                  Effect.map(
+                    admitted === null
+                      ? Effect.succeed(authorityOf(null, undefined, dir))
+                      : taskAuthority(
+                          store,
+                          authorityOf(admitted.placed.worktree, admitted.started, admitted.project),
+                          admitted.task,
+                          admitted.placed.branch,
+                        ),
+                    (authority) => ({
+                      cwd: admitted?.placed.cwd ?? dir,
+                      branch: admitted?.placed.branch ?? null,
+                      dir: runDir(dir, runId),
+                      options: admitted?.options ?? {},
+                      task: admitted?.task ?? null,
+                      workspace: admitted?.placed.workspace ?? null,
+                      authority,
+                    }),
+                  ),
+                ),
                 Effect.orElseSucceed(() => ({
                   cwd: dir,
                   branch: null,
@@ -5722,7 +5735,7 @@ export const hostLayer: (options: {
                   options: {},
                   task: null,
                   workspace: null,
-                  authority: authorityOf(null, undefined),
+                  authority: authorityOf(null, undefined, dir),
                 })),
               ),
               Effect.zip(lineageOf(runId), featuresOf(runId)),
@@ -6384,6 +6397,7 @@ export const hostLayer: (options: {
                       const made = authorityOf(
                         Option.getOrUndefined(decodePlaced(row.checkout ?? ""))?.worktree ?? null,
                         undefined,
+                        row.project,
                       ).created;
                       return made?.branch === branch && made.origin === origin;
                     });
@@ -8255,14 +8269,45 @@ export const owesReport = (row: RunRow) => {
 const authorityOf: (
   worktree: WorktreeRecord | null,
   started: Started | undefined,
-) => RunAuthority = (worktree, started) => ({
+  repository: string,
+) => RunAuthority = (worktree, started, repository) => ({
   created:
     worktree?.created_branch === true && worktree.created_on !== null
-      ? { branch: worktree.branch, checkout: worktree.path, origin: worktree.created_on }
+      ? {
+          branch: worktree.branch,
+          checkout: worktree.path,
+          repository,
+          origin: worktree.created_on,
+        }
       : null,
   roaming: worktree !== null && worktree.branch === "",
   started: started ?? null,
 });
+
+const taskAuthority = (
+  store: StoreApi,
+  own: RunAuthority,
+  task: string | null,
+  branch: string | null,
+) =>
+  own.created !== null || own.roaming || task === null || branch === null
+    ? Effect.succeed(own)
+    : Effect.map(store.inTask(task), (runs) => ({
+        ...own,
+        created:
+          Arr.findFirst(
+            Arr.map(
+              runs,
+              (run) =>
+                authorityOf(
+                  Option.getOrUndefined(decodePlaced(run.checkout ?? ""))?.worktree ?? null,
+                  undefined,
+                  run.project,
+                ).created,
+            ),
+            (created) => created?.branch === branch,
+          ).pipe(Option.getOrNull) ?? null,
+      }));
 
 const unplaced = (row: RunRow) => row.checkout === null && row.placing !== null;
 

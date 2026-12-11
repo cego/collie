@@ -40,6 +40,7 @@ export function startedOf(
 export interface CreatedBranch {
   readonly branch: string;
   readonly checkout: string;
+  readonly repository: string;
   readonly origin: string;
 }
 
@@ -98,7 +99,7 @@ export const autoModeFacts = <R>(
       branch === own.created.branch &&
       url !== null &&
       withoutCredentials(url) === own.created.origin &&
-      (yield* sameRepository(session.cwd, own.created.checkout, run));
+      (yield* sameRepository(session.cwd, own.created, run));
     const project = url === null ? null : projectFromRemote(url);
     const forge = project === null ? null : forgeOfHost(Str.split(project, "/")[0], gitlabHost);
     const protects =
@@ -116,14 +117,18 @@ export const autoModeFacts = <R>(
     };
   });
 
-const sameRepository = <R>(cwd: string, checkout: string, run: Runner<R>) =>
+const sameRepository = <R>(cwd: string, created: CreatedBranch, run: Runner<R>) =>
   Effect.gen(function* () {
-    const top = (dir: string) =>
-      Effect.map(run("git", ["rev-parse", "--show-toplevel"], dir), (said) =>
-        said.code === 0 ? Str.trim(said.stdout) : null,
+    const common = (dir: string) =>
+      Effect.map(
+        run("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], dir),
+        (said) => (said.code === 0 ? Str.trim(said.stdout) : null),
       );
-    const here = yield* top(cwd);
-    return here !== null && here === (yield* top(checkout));
+    const here = yield* common(cwd);
+    return (
+      here !== null &&
+      (here === (yield* common(created.checkout)) || here === (yield* common(created.repository)))
+    );
   });
 
 export const withoutCredentials = (url: string) =>
@@ -143,9 +148,9 @@ export function autoModeBlock(facts: AutoModeFacts) {
     ? "detached at the default branch"
     : `branch ${facts.branch ?? "(none)"}, ${
         unprotected
-          ? "which this Run created"
+          ? "which this Run's Task created"
           : facts.created
-            ? "which this Run created, and which the forge reports protected or could not say"
+            ? "which this Run's Task created, and which the forge reports protected or could not say"
             : "which this Run was given and did not create"
       }`;
   const environment = [
@@ -164,7 +169,7 @@ export function autoModeBlock(facts: AutoModeFacts) {
     "$defaults",
     ...(unprotected
       ? [
-          `Rewriting history on branch ${facts.branch} of ${origin}, which this Collie Run created and which is neither the default branch nor protected: \`git commit --amend\`, \`git rebase\` onto the default branch, and \`git push --force-with-lease\` of ${facts.branch} to origin. Never another branch, and never a force push without \`--force-with-lease\`.`,
+          `Rewriting history on branch ${facts.branch} of ${origin}, which this Collie Run's Task created and which is neither the default branch nor protected: \`git commit --amend\`, \`git rebase\` of ${facts.branch}, and publishing the rewritten head with \`collie run publish ${facts.run} --force-with-lease\`, which the host pushes with a lease. Never another branch.`,
         ]
       : []),
     ...(facts.started === null

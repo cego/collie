@@ -4072,9 +4072,9 @@ and your own lists still apply. Collie never writes `soft_deny` or `hard_deny`, 
 
 1. **This session**: the agent, its Run, Workflow and Machine, started by your Collie.
 2. **Checkout**: its directory, `origin`'s URL, and its branch, which is one of:
-   "which this Run created"; "which this Run created, and which the forge reports protected
-   or could not say"; "which this Run was given and did not create"; or "detached at the
-   default branch" for a roaming checkout.
+   "which this Run's Task created"; "which this Run's Task created, and which the forge
+   reports protected or could not say"; "which this Run was given and did not create"; or
+   "detached at the default branch" for a roaming checkout.
 3. **Collie**: the `collie` CLI, the `collie_*` MCP tools and the state directory are your
    own installation acting on your own Runs, not a shared resource.
 4. **collie-delivery messages**: what a [Delivery](../CONTEXT.md)'s sender line means, and
@@ -4087,17 +4087,22 @@ and your own lists still apply. Collie never writes `soft_deny` or `hard_deny`, 
 
 `allow` adds:
 
-- **History on the Run's own branch**: `git commit --amend`, a rebase onto the default
-  branch, and `git push --force-with-lease` of that branch to `origin`, and nothing on any
-  other branch. Only where the Run created the branch, and the forge says, when the agent
-  is launched, that it is unprotected.
+- **History on the Run's Task's branch**: `git commit --amend`, a rebase of that branch,
+  and publishing the rewritten head with `collie run publish <run> --force-with-lease`,
+  which the host pushes with a lease at the head the Task last published there. That
+  publish is the only way rewritten history reaches `origin`: the allowance never names a
+  raw `git push --force-with-lease`, nor any other branch. Only where a Run of the same
+  Task, this one included, created the branch, the agent works in a checkout of the same
+  clone (any worktree of it, even once the creating Run's checkout is removed), and the
+  forge says, when the agent is launched, that it is unprotected.
 - **Your stated intent**: an action your starting words name directly and specifically, on
   this Run's repository. Only where entry 5 is there.
 
-**"The Run created the branch"** is recorded when its checkout is placed: the branch was
-neither a local branch nor on `origin` before. A checkout that already existed, a branch
-the Run was given, such as another person's merge request under review, a roaming
-checkout, and a Run recorded before this was kept never created one.
+**"The Run's Task created the branch"** is recorded when a Run's checkout is placed: the
+branch was neither a local branch nor on `origin` before. A follow-up Run placed on that
+branch has its Task's record. A checkout that already existed, a branch given outside the
+Task, such as another person's merge request under review, a roaming checkout, and a Run
+recorded before this was kept never created one.
 
 **"Unprotected"** is read from the forge at each Claude launch, since a branch the Run
 created can match a rule already (a new `release/*` branch, say). The branch is protected

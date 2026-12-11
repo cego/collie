@@ -4,14 +4,17 @@ import * as Str from "effect/String";
 import { pipe as pipe_ } from "effect/Function";
 import * as Option from "effect/Option";
 import { expect, test } from "bun:test";
-import { Effect } from "effect";
+import { Effect, FileSystem } from "effect";
 import type { MrForge } from "../src/board-model";
 import { autoModeBlock, autoModeFacts, startedOf } from "../src/automode";
 import type { RunAuthority } from "../src/automode";
+import type { ChildProcessSpawner } from "effect/process";
+import { shell } from "../src/mr";
 import type { Runner } from "../src/mr";
 import { runEffect } from "./support/effect";
 import { FORGE_HOST, fakeForge } from "./support/forge";
 import type { ForgeModel } from "./support/forge";
+import { GIT_QUIET } from "./support/git-quiet";
 
 const ORIGIN = {
   gitlab: "git@gitlab.example.com:group/app.git",
@@ -28,14 +31,14 @@ const SESSION = {
 };
 
 const made = (forge: MrForge, branch: string) => ({
-  created: { branch, checkout: SESSION.cwd, origin: ORIGIN[forge] },
+  created: { branch, checkout: SESSION.cwd, repository: SESSION.cwd, origin: ORIGIN[forge] },
 });
 
 const blockFor = (
   forge: MrForge,
   own: Partial<RunAuthority> = {},
   over: Partial<ForgeModel> = {},
-  toplevels: Readonly<Record<string, string>> = {},
+  commonDirs: Readonly<Record<string, string>> = {},
 ) =>
   Effect.gen(function* () {
     const fake = fakeForge(forge, {
@@ -48,8 +51,8 @@ const blockFor = (
       ...over,
     });
     const run: Runner = (cmd, args, cwd) =>
-      Arr.join(args, " ") === "rev-parse --show-toplevel"
-        ? Effect.succeed({ code: 0, stdout: `${toplevels[cwd] ?? cwd}\n`, stderr: "" })
+      Arr.join(args, " ") === "rev-parse --path-format=absolute --git-common-dir"
+        ? Effect.succeed({ code: 0, stdout: `${commonDirs[cwd] ?? cwd}/.git\n`, stderr: "" })
         : fake.run(cmd, args, cwd);
     const base: RunAuthority = { ...made(forge, "me/new-work"), roaming: false, started: null };
     const facts = yield* autoModeFacts(SESSION, { ...base, ...own }, run).pipe(
@@ -98,8 +101,9 @@ for (const forge of ["gitlab", "github"] as const) {
         );
         expect(history).toContain("branch me/new-work of");
         expect(history).toContain(ORIGIN[forge]);
-        expect(history).toContain("--force-with-lease");
-        expect(block.environment[2]).toContain("which this Run created");
+        expect(history).toContain("collie run publish run-1 --force-with-lease");
+        expect(history).not.toContain("git push --force-with-lease");
+        expect(block.environment[2]).toContain("which this Run's Task created");
         expect(block.environment[2]).not.toContain("protected");
       }),
     ));
@@ -140,6 +144,7 @@ test("an origin's embedded credentials never reach the block", () =>
           created: {
             branch: "me/new-work",
             checkout: SESSION.cwd,
+            repository: SESSION.cwd,
             origin: "https://gitlab.example.com/group/app.git",
           },
         },
@@ -196,7 +201,12 @@ test("a branch of the same name in another repository than the Run's checkout ge
   runEffect(
     Effect.gen(function* () {
       const elsewhere = {
-        created: { branch: "me/new-work", checkout: "/work/other", origin: ORIGIN.gitlab },
+        created: {
+          branch: "me/new-work",
+          checkout: "/work/other",
+          repository: "/work/other",
+          origin: ORIGIN.gitlab,
+        },
       };
       const { block } = yield* blockFor("gitlab", elsewhere);
       expect(Arr.some(block.allow, (one) => pipe_(one, Str.startsWith(HISTORY)))).toBe(false);
@@ -209,7 +219,14 @@ test("a subdirectory of the Run's checkout keeps the history allowance", () =>
     Effect.gen(function* () {
       const { block } = yield* blockFor(
         "gitlab",
-        { created: { branch: "me/new-work", checkout: "/work", origin: ORIGIN.gitlab } },
+        {
+          created: {
+            branch: "me/new-work",
+            checkout: "/work",
+            repository: "/work",
+            origin: ORIGIN.gitlab,
+          },
+        },
         {},
         { "/work/app": "/work" },
       );
@@ -240,6 +257,91 @@ test("a roaming Run's checkout is detached at the default branch and gets no his
       );
       expect(block.environment[2]).toContain("detached at the default branch");
       expect(Arr.some(block.allow, (one) => pipe_(one, Str.startsWith(HISTORY)))).toBe(false);
+    }),
+  ));
+
+const git = (cwd: string, ...args: Array<string>) =>
+  Effect.flatMap(shell("git", args, cwd, GIT_QUIET), (said) =>
+    said.code === 0 ? Effect.void : Effect.die(said.stderr),
+  );
+
+const taskBranch = Effect.gen(function* () {
+  const fs = yield* FileSystem.FileSystem;
+  const root = yield* fs.makeTempDirectoryScoped({ prefix: "collie-automode-" });
+  const clone = `${root}/clone`;
+  yield* git(root, "init", "--quiet", "--initial-branch=main", clone);
+  yield* git(
+    clone,
+    "-c",
+    "user.name=t",
+    "-c",
+    "user.email=t@t",
+    "commit",
+    "--quiet",
+    "--allow-empty",
+    "-m",
+    "start",
+  );
+  yield* git(clone, "worktree", "add", "--quiet", "-b", "me/new-work", `${root}/first`);
+  yield* git(`${root}/first`, "checkout", "--quiet", "--detach");
+  yield* git(clone, "worktree", "add", "--quiet", `${root}/sibling`, "me/new-work");
+  yield* git(root, "clone", "--quiet", clone, `${root}/other`);
+  yield* git(`${root}/other`, "checkout", "--quiet", "-b", "me/new-work");
+  const authority: RunAuthority = {
+    created: {
+      branch: "me/new-work",
+      checkout: `${root}/first`,
+      repository: clone,
+      origin: ORIGIN.gitlab,
+    },
+    roaming: false,
+    started: null,
+  };
+  const blockIn = (cwd: string) =>
+    Effect.gen(function* () {
+      const fake = fakeForge("gitlab", {
+        installed: true,
+        loggedIn: [FORGE_HOST.gitlab],
+        login: "me",
+        mrs: [],
+        origin: ORIGIN.gitlab,
+        branch: "me/new-work",
+      });
+      const run: Runner<ChildProcessSpawner.ChildProcessSpawner> = (cmd, args, at) =>
+        args[0] === "rev-parse" ? shell(cmd, args, at, GIT_QUIET) : fake.run(cmd, args, at);
+      const facts = yield* autoModeFacts({ ...SESSION, cwd }, authority, run).pipe(
+        Effect.provide(fake.layer),
+      );
+      return autoModeBlock(facts);
+    });
+  return { root, clone, blockIn };
+});
+
+const historyOf = (block: { readonly allow: ReadonlyArray<string> }) =>
+  Option.getOrUndefined(Arr.findFirst(block.allow, (one) => pipe_(one, Str.startsWith(HISTORY))));
+
+test("an agent in a sibling worktree of the clone, on its Task's created branch, is cleared to publish a rebase through collie run publish", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const { root, blockIn } = yield* taskBranch;
+      const block = yield* blockIn(`${root}/sibling`);
+      const history = historyOf(block);
+      expect(history).toContain("git rebase");
+      expect(history).toContain("collie run publish run-1 --force-with-lease");
+      expect(history).not.toContain("git push --force-with-lease");
+      expect(block.environment[2]).toContain("branch me/new-work, which this Run's Task created.");
+    }),
+  ));
+
+test("the Task's history allowance outlives the creating Run's checkout, and another clone of the same origin and branch name never gets it", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const { root, clone, blockIn } = yield* taskBranch;
+      yield* git(clone, "worktree", "remove", "--force", `${root}/first`);
+      expect(historyOf(yield* blockIn(`${root}/sibling`))).toBeDefined();
+      const other = yield* blockIn(`${root}/other`);
+      expect(historyOf(other)).toBeUndefined();
+      expect(other.environment[2]).toContain("which this Run was given and did not create");
     }),
   ));
 
