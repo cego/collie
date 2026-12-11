@@ -3,7 +3,7 @@ import * as Str from "effect/String";
 import { Effect, FileSystem, Path, Schema, Semaphore } from "effect";
 import type { ManagerOpened, ProjectView } from "./board-model";
 import { mcpConfig, piExtension } from "./chat";
-import { configValue, readConfig } from "./config";
+import { configValue, loadDefaults, readConfig } from "./config";
 import type { PluginEnv } from "./env";
 import type { YamlMap, YamlValue } from "./yaml";
 import { selfCommand } from "./env";
@@ -34,7 +34,13 @@ import type { ProjectRecord } from "./project";
 import type { Asker } from "./proposals";
 import { isString } from "./schema";
 import type { JsonObject } from "./schema";
-import { MANAGER_AGENT, MANAGER_EFFORT } from "./settings";
+import {
+  AUTO_COMPACT_LEAST,
+  AUTO_COMPACT_MOST,
+  COMPACT_AT_TOKENS,
+  MANAGER_AGENT,
+  MANAGER_EFFORT,
+} from "./settings";
 import { TOOLS } from "./tools";
 import shipped from "../prompts/manager.md" with { type: "text" };
 
@@ -247,7 +253,15 @@ export const openManager = (
           Effect.ignore,
         );
       }
-      const compacts = yield* autoCompactWindowFor(adapter, "auto", installedHelp);
+      const { compactAtTokens } = yield* loadDefaults(env.userDir).pipe(
+        Effect.orElseSucceed(() => ({ compactAtTokens: COMPACT_AT_TOKENS })),
+      );
+      // WARNING: twice compact_at_tokens leaves a turn room to pass it, so the size rotation comes before the harness compacts.
+      const compacts = yield* autoCompactWindowFor(
+        adapter,
+        Math.min(AUTO_COMPACT_MOST, Math.max(AUTO_COMPACT_LEAST, 2 * compactAtTokens)),
+        installedHelp,
+      );
       const autoCompact = "passed" in compacts ? (compacts.passed ?? undefined) : undefined;
       const terminal = managerTerminal(project.id);
       const homeOf: Record<string, string> = {};

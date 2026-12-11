@@ -3487,11 +3487,13 @@ whatever is held; with no words it wakes on what is held.
 **A Manager rotates instead of filling up.** A rotation waits for the turn in progress to end,
 ends the terminal and starts a fresh session, whose first message says why and carries the
 Project's handover (what `collie_handover` reports) and everything held. Each rotation is
-journaled with when and its cause, and the Project on the board carries the last one:
+journaled with when and its cause, and the Project on the board carries the last one. While
+the Manager is paused a rotation waits for `--resume`, so it never hands over what is held:
 
 - `size`: a turn ended with the context the session's own files show past
-  `compact_at_tokens` (150,000 unless you change it). Where the harness allows it, its own
-  auto-compaction is set above that point, so the rotation comes first.
+  `compact_at_tokens` (150,000 unless you change it). Claude Code's own auto-compaction is
+  set at twice that, from 100,000 to 1,000,000, so the rotation comes first; a
+  `compact_at_tokens` of 500,000 or more leaves Claude Code free to compact before it.
 - `fallback`: before each wake, the host judges `[override or manager.agent,
   …manager.fallbacks]` against this Machine's [usage](#usage), as a Run's agent is judged,
   and moves the Manager onto the first entry with room. While it runs on a fallback the
@@ -3503,7 +3505,8 @@ journaled with when and its cause, and the Project on the board carries the last
 - `started`: no terminal was live, so a wake started one.
 
 **Each Manager's usage** is read from its harness's own session files (Claude Code, Codex, pi
-and OpenCode, with the readers a Run's token ledger uses) each time a turn ends. The host's
+and OpenCode, with the readers a Run's token ledger uses) each time a turn ends: only the files
+written today and the newest, so a session from before today counts only for the context. The host's
 `manager` front-door call answers with the agent chain, each entry with whether it runs and
 why it has no room, the last 20 rotations, and today's turns, tokens (input, cache and output),
 the current context and News items per wake.

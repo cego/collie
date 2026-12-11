@@ -910,7 +910,8 @@ settings instead: `agent` names a harness or `harness/model`, `fallbacks` a comm
 the same, and `default` drops the override so the settings decide again. A name no harness
 answers to is refused with nothing changed. The override is the Project's `manager` field in
 `project list`; a live Manager moves onto it when its turn ends. `--rotate` starts it on a
-fresh session seeded with its Project's handover, once its turn ends or at once if idle, and is
+fresh session seeded with its Project's handover, once its turn ends or at once if idle (if
+paused, once resumed), and is
 refused alongside `--set`, `--pause` or `--resume`. `routine=warm|next`,
 `quiet=HH:MM-HH:MM|none` and `check-in=off|30m|2h` set when it wakes, and `--pause` and
 `--resume` stop and restart its wakes and check-in ([when it wakes](using.md#project-managers)).

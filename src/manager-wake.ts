@@ -7,6 +7,7 @@ import {
   Effect,
   FileSystem,
   Option,
+  Order,
   Path,
   Queue,
   Schema,
@@ -355,7 +356,7 @@ export const wakeManager = (env: PluginEnv, project: string, by: ManagerWokenBy,
           yield* remember(project, { pending: undefined });
         }
         const outcome =
-          asked === undefined
+          asked === undefined || policy.paused === true
             ? yield* decide(project, by, policy, held.items, live)
             : busy(live?.status)
               ? "held"
@@ -563,6 +564,20 @@ const CodexMeta = Schema.fromJsonString(
 );
 const codexCwd = Schema.decodeUnknownOption(CodexMeta);
 
+const codexCwdOf = (file: string) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const head = yield* fs
+      .stream(file)
+      .pipe(
+        Stream.decodeText,
+        Stream.splitLines,
+        Stream.runHead,
+        Effect.orElseSucceed(Option.none),
+      );
+    return Option.getOrUndefined(codexCwd(Option.getOrElse(head, () => "")))?.payload.cwd;
+  });
+
 const tokensOf = (one: Request) =>
   (one.input ?? 0) + (one.cacheRead ?? 0) + (one.cacheCreation ?? 0) + (one.output ?? 0);
 
@@ -640,15 +655,32 @@ const sessionUsage = Effect.fn("ManagerWake.sessionUsage")(function* (
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const cwd = path.join(env.stateDir, "projects", running.project);
+  const today = dayOf(yield* Clock.currentTimeMillis);
+  const stamped = yield* Effect.forEach(yield* sessionFiles(env, running), (source) =>
+    fs.stat(source.path).pipe(
+      Effect.map((info) => ({
+        source,
+        modified: Option.match(info.mtime, { onNone: () => 0, onSome: (at) => at.getTime() }),
+      })),
+      Effect.orElseSucceed(() => ({ source, modified: 0 })),
+    ),
+  );
+  const newestFirst = Arr.sort(
+    stamped,
+    Order.mapInput(Order.flip(Order.Number), (one: { readonly modified: number }) => one.modified),
+  );
   const requests = new Map<string, Request>();
-  for (const source of yield* sessionFiles(env, running)) {
-    const text = yield* fs.readFileString(source.path).pipe(Effect.orElseSucceed(() => ""));
-    if (
-      source.format === "codex" &&
-      Option.getOrUndefined(codexCwd(Str.split(text, "\n")[0] ?? ""))?.payload.cwd !== cwd
-    ) {
+  let readNewest = false;
+  // WARNING: only files written today and the newest are read, so a turn's end never rereads every past session.
+  for (const { source, modified } of newestFirst) {
+    if (readNewest && dayOf(modified) !== today) {
+      break;
+    }
+    if (source.format === "codex" && (yield* codexCwdOf(source.path)) !== cwd) {
       continue;
     }
+    readNewest = true;
+    const text = yield* fs.readFileString(source.path).pipe(Effect.orElseSucceed(() => ""));
     for (const one of readSource(source, text).requests) {
       const kept = requests.get(one.key);
       if (one.parent === null && (kept === undefined || tokensOf(one) > tokensOf(kept))) {
@@ -656,7 +688,6 @@ const sessionUsage = Effect.fn("ManagerWake.sessionUsage")(function* (
       }
     }
   }
-  const today = dayOf(yield* Clock.currentTimeMillis);
   const all = [...requests.values()];
   let last: Request | undefined = undefined;
   for (const one of all) {

@@ -25,8 +25,8 @@ export const MANAGER_EFFORT = "high";
 
 export type AutoCompactWindow = number | "auto";
 export const AUTO_COMPACT_WINDOW = 300_000;
-const AUTO_COMPACT_LEAST = 100_000;
-const AUTO_COMPACT_MOST = 1_000_000;
+export const AUTO_COMPACT_LEAST = 100_000;
+export const AUTO_COMPACT_MOST = 1_000_000;
 const STANDING_DIRECTION_MOST = 4000;
 
 export interface Defaults {

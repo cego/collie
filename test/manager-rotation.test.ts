@@ -96,6 +96,44 @@ const claudeUsed = (world: World, percent: number) =>
     );
   });
 
+test("manager_rotate on a paused Manager waits for its resume, and delivers nothing while paused", () =>
+  proves(
+    "collie-manager-paused-rotate-",
+    (world, core) =>
+      Effect.gen(function* () {
+        const { project, terminal } = yield* opened(world, core, "idle");
+        yield* act(world, { kind: "manager_set", project, paused: true }, "s-1");
+        yield* act(world, { kind: "manager_rotate", project }, "r-1");
+        expect(yield* kills(core)).toEqual([]);
+        expect(yield* sendsTo(core, terminal)).toEqual([]);
+        yield* act(world, { kind: "manager_set", project, paused: false }, "s-2");
+        const [seed] = yield* until(
+          () => sendsTo(core, terminal),
+          (sent) => sent.length === 1,
+        );
+        expect(seed).toContain("asked");
+        expect(yield* kills(core)).toHaveLength(1);
+      }),
+    [],
+  ));
+
+test("the Manager's Claude Code compacts by itself only past twice compact_at_tokens", () =>
+  proves(
+    "collie-manager-autocompact-",
+    (world, core) =>
+      Effect.gen(function* () {
+        yield* (yield* FileSystem.FileSystem).writeFileString(
+          `${world.config}/config.json`,
+          stringifyJson({ compact_at_tokens: 200_000 }),
+        );
+        const { terminal } = yield* opened(world, core, "idle");
+        const [launch] = yield* launches(core, terminal);
+        const argv = launch?.params?.argv ?? [];
+        expect(argv[argv.indexOf("--autocompact") + 1]).toBe("400000");
+      }),
+    [],
+  ));
+
 test("an exhausted first choice moves the Manager onto its first fallback before a wake, and back when usage returns", () =>
   proves(
     "collie-manager-fallback-",
@@ -173,12 +211,19 @@ const recent = (text: string) =>
 
 const managerCwd = (world: World, project: string) => `${world.state}/projects/${project}`;
 
-const claudeSessionOf = (world: World, project: string) =>
+const claudeSessionOf = (world: World, project: string, name = "c1", modified?: number) =>
   Effect.gen(function* () {
     const dir = `${CLAUDE_HOME(world)}/projects/${Str.replaceAll(/[^A-Za-z0-9]/g, "-")(managerCwd(world, project))}`;
     const fs = yield* FileSystem.FileSystem;
     yield* fs.makeDirectory(dir, { recursive: true });
-    yield* fs.writeFileString(`${dir}/c1.jsonl`, yield* recent(claudeSession));
+    const file = `${dir}/${name}.jsonl`;
+    yield* fs.writeFileString(
+      file,
+      Str.replaceAll('"id":"msg_', `"id":"${name}_`)(yield* recent(claudeSession)),
+    );
+    if (modified !== undefined) {
+      yield* fs.utimes(file, modified / 1000, modified / 1000);
+    }
   });
 
 test("a turn ending with the context past compact_at_tokens starts a fresh session seeded from the handover, by size", () =>
@@ -216,6 +261,31 @@ test("turns, tokens and context in the manager RPC follow Claude's session file"
         const { project, terminal, projectWhen } = yield* opened(world, core, "working");
         yield* projectWhen((one) => one?.manager?.state === "working", project);
         yield* claudeSessionOf(world, project);
+        yield* core.report(terminal, "idle");
+        const door = yield* frontDoor(socketOf(world.state));
+        const { usage } = yield* until(
+          () => door.manager({ project }),
+          (said) => said.usage.turns === 1,
+        );
+        expect(usage).toMatchObject({ turns: 1, tokens: 2325, context: 1202 });
+      }),
+    [],
+  ));
+
+test("a session file untouched since before today is not read again at a turn's end", () =>
+  proves(
+    "collie-manager-usage-stale-",
+    (world, core) =>
+      Effect.gen(function* () {
+        const { project, terminal, projectWhen } = yield* opened(world, core, "working");
+        yield* projectWhen((one) => one?.manager?.state === "working", project);
+        yield* claudeSessionOf(world, project);
+        yield* claudeSessionOf(
+          world,
+          project,
+          "c0",
+          (yield* Clock.currentTimeMillis) - 2 * 86_400_000,
+        );
         yield* core.report(terminal, "idle");
         const door = yield* frontDoor(socketOf(world.state));
         const { usage } = yield* until(

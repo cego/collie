@@ -19,6 +19,7 @@ const Sent = Schema.fromJsonString(
         terminal: Schema.optionalKey(Schema.String),
         text: Schema.optionalKey(Schema.String),
         labels: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
+        argv: Schema.optionalKey(Schema.Array(Schema.String)),
       }),
     ),
   }),
