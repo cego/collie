@@ -3,6 +3,8 @@ import { Effect, FileSystem } from "effect";
 import { frontDoor, socketOf } from "../src/host";
 import { openHost } from "./support/host";
 import { answerLinear, standIn } from "./support/linear-standin";
+import { writeConfigValue } from "../src/config";
+import { exec } from "./support/command";
 import { proves, save } from "./support/world";
 
 type Door = Effect.Success<ReturnType<typeof frontDoor>>;
@@ -22,6 +24,24 @@ const applied = (
     );
 const sources = (door: Door, project: string) =>
   Effect.map(door.projectDescriptionSources({ project }), (read) => read.sources);
+const noRepository = {
+  kind: "readme" as const,
+  name: "its repository",
+  source: "readme:",
+  reason: expect.stringContaining("names no repository"),
+};
+const checkout = Effect.fn("test.checkout")(function* (
+  dir: string,
+  origin: string,
+  readme: string,
+) {
+  const fs = yield* FileSystem.FileSystem;
+  yield* fs.makeDirectory(dir, { recursive: true });
+  yield* exec(["git", "init", "-q"], { cwd: dir });
+  yield* exec(["git", "remote", "add", "origin", origin], { cwd: dir });
+  yield* fs.writeFileString(`${dir}/README.md`, readme);
+  return dir;
+});
 
 test("a linked Project offers its Linear project's overview, or its short description, and says why when it cannot", () => {
   const linear = standIn();
@@ -58,6 +78,7 @@ test("a linked Project offers its Linear project's overview, or its short descri
 
         expect(yield* sources(door, payments)).toEqual([
           { kind: "linear", name: "Payments v2", source: "linear:Payments v2", text: overview },
+          noRepository,
         ]);
         const told = yield* door.read({
           tool: "collie_project",
@@ -73,9 +94,10 @@ test("a linked Project offers its Linear project's overview, or its short descri
             source: "linear:Payments v2",
             text: "Refunds, settled once.",
           },
+          noRepository,
         ]);
 
-        expect(yield* sources(door, refunds)).toEqual([]);
+        expect(yield* sources(door, refunds)).toEqual([noRepository]);
 
         yield* fs.remove(keyFile);
         const [keyless] = yield* sources(door, payments);
@@ -87,41 +109,46 @@ test("a linked Project offers its Linear project's overview, or its short descri
   );
 });
 
-test("a Project offers README.md from its latest Run's checkout, and a description saved from it names it until the next save", () =>
+test("a Project offers README.md from its repository's checkout under the Projects root, not its latest Run's, and a description saved from it names it until the next save", () =>
   proves(
     "collie-prefill-readme-",
     (world) =>
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
-        const repo = `${world.home}/refunds-repo`;
-        yield* save(`${repo}/.collie/workflows`, ["asks.workflow.ts"]);
-        yield* fs.makeDirectory(repo, { recursive: true });
+        const root = `${world.home}/work`;
+        yield* writeConfigValue(world.config, "projects.root", root);
         const readme = "# Refunds\n\nSettles each refund once.";
-        yield* fs.writeFileString(`${repo}/README.md`, readme);
+        yield* checkout(`${root}/cego/refunds`, "https://github.com/cego/refunds.git", readme);
+        const elsewhere = `${world.home}/elsewhere`;
+        yield* save(`${elsewhere}/.collie/workflows`, ["asks.workflow.ts"]);
+        yield* fs.writeFileString(`${elsewhere}/README.md`, "# Elsewhere");
         yield* openHost(world.state);
         const door = yield* frontDoor(socketOf(world.state));
         yield* door.declare({ frontDoor: "desktop", from: { client: "mk-pc" } });
-        const project = (yield* applied(door, "p-1", { kind: "project_create", name: "Refunds" }))
-          .project!;
+        const project = (yield* applied(door, "p-1", {
+          kind: "project_create",
+          name: "Refunds",
+          repository: "github.com/cego/refunds",
+        })).project!;
+        const offered = {
+          kind: "readme" as const,
+          name: "refunds",
+          source: "readme:refunds",
+          text: readme,
+        };
+        expect(yield* sources(door, project)).toEqual([offered]);
+
         const task = (yield* applied(door, "t-1", {
           kind: "create_task",
           instruction: "Settle a refund once",
           project,
         })).task!;
-        expect(yield* sources(door, project)).toEqual([]);
-
         yield* applied(door, "start-1", {
           kind: "start",
           workflow: "asks",
           task,
-          inputs: { workspace: repo, goal: "say it" },
+          inputs: { workspace: elsewhere, goal: "say it" },
         });
-        const offered = {
-          kind: "readme" as const,
-          name: "refunds-repo",
-          source: "readme:refunds-repo",
-          text: readme,
-        };
         expect(yield* sources(door, project)).toEqual([offered]);
         expect((yield* door.projectAbout({ project })).description).toBeUndefined();
 
@@ -134,10 +161,41 @@ test("a Project offers README.md from its latest Run's checkout, and a descripti
         });
         expect((yield* door.projectAbout({ project })).description).toMatchObject({
           text: readme,
-          source: "readme:refunds-repo",
+          source: "readme:refunds",
         });
         yield* applied(door, "d-2", { kind: "project_describe", project, text: "Mine.", base: 1 });
         expect((yield* door.projectAbout({ project })).description).not.toHaveProperty("source");
+
+        const unnamed = (yield* applied(door, "p-2", { kind: "project_create", name: "Ledger" }))
+          .project!;
+        expect(yield* sources(door, unnamed)).toEqual([noRepository]);
+        const away = (yield* applied(door, "p-3", {
+          kind: "project_create",
+          name: "Away",
+          repository: "github.com/cego/away",
+        })).project!;
+        const [missing] = yield* sources(door, away);
+        expect(missing).toMatchObject({ kind: "readme", name: "away", source: "readme:away" });
+        expect(missing?.reason).toContain(`no checkout of github.com/cego/away under ${root}`);
+      }),
+    [],
+  ));
+
+test("New Project reads README.md from a repository's checkout before any Project names it", () =>
+  proves(
+    "collie-prefill-new-",
+    (world) =>
+      Effect.gen(function* () {
+        const root = `${world.home}/work`;
+        yield* writeConfigValue(world.config, "projects.root", root);
+        const readme = "# Ledger\n\nOne ledger.";
+        yield* checkout(`${root}/ledger`, "git@github.com:cego/ledger.git", readme);
+        yield* openHost(world.state);
+        const door = yield* frontDoor(socketOf(world.state));
+        yield* door.declare({ frontDoor: "desktop", from: { client: "mk-pc" } });
+        expect(
+          (yield* door.projectDescriptionSources({ repository: "github.com/cego/ledger" })).sources,
+        ).toEqual([{ kind: "readme", name: "ledger", source: "readme:ledger", text: readme }]);
       }),
     [],
   ));

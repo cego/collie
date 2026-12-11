@@ -921,6 +921,16 @@ export const migrations = (imports: {
       WHERE archived_at IS NOT NULL
     `;
   }),
+  "54_suggestion_dismissals": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`
+      CREATE TABLE IF NOT EXISTS collie_suggestion_dismissals (
+        key TEXT PRIMARY KEY,
+        by TEXT NOT NULL,
+        at TEXT NOT NULL
+      ) WITHOUT ROWID
+    `;
+  }),
   // WARNING: a rollback keeps these rows for the next upgrade, which runs this again over them.
   "31_projects": Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;

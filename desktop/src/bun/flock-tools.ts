@@ -45,6 +45,7 @@ import {
   herdLines,
   refusedActions,
   searchesArtefacts,
+  suggestionLines,
   TAKES,
 } from "../../../src/toolkit";
 import { TURN_COMMITMENTS } from "../../../src/commitments";
@@ -290,6 +291,7 @@ export const FlockTools = Toolkit.make(
   CollieTools.tools.collie_receipts,
   CollieTools.tools.collie_handover,
   CollieTools.tools.collie_linear,
+  CollieTools.tools.collie_backlog,
   CollieTools.tools.collie_task_changes,
   CollieTools.tools.collie_guidance,
   CollieTools.tools.collie_project,
@@ -656,10 +658,16 @@ const herd = Effect.fn("FlockTools.herd")(function* (flock: FlockChat) {
   const now = yield* Clock.currentTimeMillis;
   const prefixed = herdOf(known);
   const lost = Arr.flatMap(known, ({ unread }) => (unread === null ? [] : [`- (${unread})`]));
+  const suggested = suggestionLines(
+    Arr.flatMap(known, ({ machine, board }) =>
+      Arr.map(board?.suggestions ?? [], (suggestion) => ({ machine: machine.name, suggestion })),
+    ),
+  );
+  const offered = suggested === "" ? [] : [suggested];
   const scope = flock.scope;
   // WARNING: a Task's chat lists the Flock as it is; its Task is in its turn's context.
   if (scope === undefined || scope.kind === "task") {
-    return Arr.join([herdLines(prefixed, now), ...lost], "\n");
+    return Arr.join([herdLines(prefixed, now), ...lost, ...offered], "\n");
   }
   const here = Arr.filter(prefixed, (task) => inProject(scope, task));
   const elsewhere = Arr.filter(prefixed, (task) => !inProject(scope, task));
@@ -668,6 +676,7 @@ const herd = Effect.fn("FlockTools.herd")(function* (flock: FlockChat) {
       `# This Project's Tasks\n\n${herdLines(here, now)}`,
       `# Elsewhere in the Flock\n\n${herdLines(elsewhere, now)}`,
       ...lost,
+      ...offered,
     ],
     "\n\n",
   );
@@ -753,7 +762,7 @@ const askManagers = Effect.fn("FlockTools.askManagers")(function* (
 // WARNING: a Project's records and its Linear key are on the Machine that keeps it, so it is asked there.
 const onProjectOwner = (
   flock: FlockChat,
-  tool: "collie_handover" | "collie_linear" | "collie_project",
+  tool: "collie_handover" | "collie_linear" | "collie_backlog" | "collie_project",
   input: JsonObject & { readonly project?: string },
 ) => {
   const owner = projectOwner(flock, input.project);
@@ -1378,7 +1387,23 @@ const placeOne = Effect.fnUntraced(function* (action: JsonObject, known: Boards,
       action: { ...action, project: owner.project },
     }));
   }
-  if (kind === "cleanup" || kind === "home_cleanup") {
+  if (kind === "project_set_repository") {
+    const owners = Arr.map(known, ({ machine, board, unread }) => ({
+      machine,
+      ids: board === null ? null : new Set(Arr.map(board.projects ?? [], ({ id }) => id)),
+      unread,
+    }));
+    return Result.map(place(textAt(action, "project"), owners, "Project"), ({ machine, id }) => ({
+      machine,
+      action: { ...action, project: id },
+    }));
+  }
+  if (
+    kind === "cleanup" ||
+    kind === "home_cleanup" ||
+    kind === "project_create" ||
+    kind === "project_suggestion_dismiss"
+  ) {
     const named = machineField(action, known);
     if (Result.isFailure(named)) {
       return Result.fail(named.failure);
@@ -2051,6 +2076,7 @@ const handlersFor = (flock: FlockChat, sent: JsonObject) =>
       collie_receipts: (input) => answer(receipts(flock, input)),
       collie_handover: (input) => answer(onProjectOwner(flock, "collie_handover", input)),
       collie_linear: (input) => answer(onProjectOwner(flock, "collie_linear", input)),
+      collie_backlog: (input) => answer(onProjectOwner(flock, "collie_backlog", input)),
       collie_project: (input) => answer(onProjectOwner(flock, "collie_project", input)),
       collie_task_changes: (input) => answer(taskChanges(flock, input)),
       collie_guidance: (input) => answer(guidance(flock, input)),

@@ -452,6 +452,17 @@ export const hostProjects: (
 ) => Effect.Effect<ReadonlyArray<ProjectRecord>, HostUnread, Client> = (env) =>
   hostRead(env, (client) => client.projects());
 
+export const hostProjectRepositories = (env: PluginEnv) =>
+  hostRead(env, (client) => client.projectRepositories());
+
+export const hostProjectSuggestions = (env: PluginEnv) =>
+  hostRead(env, (client) => client.projectSuggestions());
+
+export const hostProjectBacklog = (env: PluginEnv, project: string, after?: string) =>
+  hostRead(env, (client) =>
+    client.projectBacklog(after === undefined ? { project } : { project, after }),
+  );
+
 export const hostProjectAbout = (env: PluginEnv, project: string) =>
   hostRead(env, (client) => client.projectAbout({ project }));
 
