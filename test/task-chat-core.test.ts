@@ -13,6 +13,8 @@ import type { FakeHc } from "./support/fake-hc";
 import { stopHost, until } from "./support/host";
 import { hostRecords, registeredAt } from "./support/records";
 import { collie, proves } from "./support/world";
+import { exec } from "./support/command";
+import { ticketsInSpec } from "../src/task-spec";
 import type { World } from "./support/world";
 
 const Logged = Schema.fromJsonString(
@@ -57,12 +59,33 @@ const created = (world: World, label: string) =>
     return made?.task ?? "";
   });
 
-const chatOf = (world: World, task: string, request: string) =>
+const chatOf = (world: World, task: string, request: string, workspace?: string) =>
   Effect.gen(function* () {
     const door = yield* frontDoor(socketOf(world.state));
-    const [opened] = yield* door.act({ actions: [{ kind: "task_chat" as const, task }], request });
+    const [opened] = yield* door.act({
+      actions: [
+        workspace === undefined
+          ? { kind: "task_chat" as const, task }
+          : { kind: "task_chat" as const, task, workspace },
+      ],
+      request,
+    });
     return opened?.chat;
   });
+
+const git = (cwd: string, ...args: ReadonlyArray<string>) =>
+  exec(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", ...args], { cwd }).pipe(
+    Effect.flatMap((done) =>
+      done.exitCode === 0
+        ? Effect.succeed(Str.trim(done.stdout))
+        : Effect.die(new Error(`git ${Arr.join(args, " ")}: ${done.stderr}`)),
+    ),
+  );
+
+const worktreesOf = (checkout: string) =>
+  Effect.map(git(checkout, "worktree", "list", "--porcelain"), (listed) =>
+    Arr.filter(Str.split(listed, "\n\n"), (block) => Str.trim(block) !== ""),
+  );
 
 const flagOf = (argv: ReadonlyArray<string>, flag: string) => argv[argv.indexOf(flag) + 1] ?? "";
 
@@ -307,4 +330,182 @@ test("an agent takes task_chat through Collie tools, gets the Task's live chat, 
         });
       }),
     ["attended.workflow.ts"],
+  ));
+
+test("task_chat with a checkout's name plans in one detached worktree of it, cut at its remote default branch's head, in the Task's folder, and reuses it", () =>
+  proves(
+    "collie-task-chat-plan-",
+    (world, core) =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const hostEnv = { ...hostEnvOf(world, core), GITTE_CWD: world.home };
+        const origin = `${world.project}/../origin.git`;
+        const app = `${world.home}/app`;
+        const elsewhere = `${world.project}/../elsewhere`;
+        yield* fs.makeDirectory(app, { recursive: true });
+        yield* git(world.home, "init", "--quiet", "--bare", "-b", "master", origin);
+        yield* git(app, "init", "--quiet", "-b", "master");
+        yield* git(app, "commit", "--quiet", "--allow-empty", "-m", "first");
+        yield* git(app, "remote", "add", "origin", origin);
+        yield* git(app, "push", "--quiet", "origin", "master");
+        yield* git(world.home, "clone", "--quiet", origin, elsewhere);
+        yield* git(elsewhere, "commit", "--quiet", "--allow-empty", "-m", "pushed later");
+        yield* git(elsewhere, "push", "--quiet", "origin", "master");
+        const latest = yield* git(elsewhere, "rev-parse", "HEAD");
+        yield* git(app, "commit", "--quiet", "--allow-empty", "-m", "local only");
+
+        yield* connect(world.state, { hostEnv });
+        const task = yield* created(world, "Plan the refunds");
+        const first = yield* chatOf(world, task, "chat-1", "app");
+        const second = yield* chatOf(world, task, "chat-2", "app");
+        expect(second?.terminal).toBe(first?.terminal ?? "no terminal");
+
+        const worktrees = yield* worktreesOf(app);
+        expect(worktrees).toHaveLength(2);
+        const planning = worktrees[1] ?? "";
+        const at = Str.trim(/^worktree (.*)$/m.exec(planning)?.[1] ?? "");
+        expect(at).toStartWith(`${world.state}/task-chats/${task}/`);
+        expect(planning).toContain("\ndetached");
+        expect(planning).toContain(`HEAD ${latest}`);
+        expect(yield* git(at, "rev-parse", "--path-format=absolute", "--git-common-dir")).toBe(
+          yield* git(app, "rev-parse", "--path-format=absolute", "--git-common-dir"),
+        );
+        expect(Arr.map(yield* launchesFor(core, task), (one) => one.params?.cwd)).toEqual([at]);
+      }),
+    [],
+  ));
+
+test("task_chat with projects-root launches the chat at the Projects root and cuts no worktree", () =>
+  proves(
+    "collie-task-chat-root-",
+    (world, core) =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        yield* connect(world.state, {
+          hostEnv: { ...hostEnvOf(world, core), GITTE_CWD: world.home },
+        });
+        const task = yield* created(world, "Plan from the root");
+        yield* chatOf(world, task, "chat-1", "projects-root");
+        expect(Arr.map(yield* launchesFor(core, task), (one) => one.params?.cwd)).toEqual([
+          world.home,
+        ]);
+        const own = yield* fs.readDirectory(`${world.state}/task-chats/${task}`);
+        const checkouts = yield* Effect.filter(own, (name) =>
+          fs
+            .exists(`${world.state}/task-chats/${task}/${name}/.git`)
+            .pipe(Effect.orElseSucceed(() => false)),
+        );
+        expect(checkouts).toEqual([]);
+      }),
+    [],
+  ));
+
+test("task_chat with a workspace that names no checkout is invalid_input and launches nothing", () =>
+  proves(
+    "collie-task-chat-nowhere-",
+    (world, core) =>
+      Effect.gen(function* () {
+        const hostEnv = { ...hostEnvOf(world, core), GITTE_CWD: world.home };
+        yield* connect(world.state, { hostEnv });
+        const task = yield* created(world, "Plan nowhere");
+        const asked = yield* collie(
+          world,
+          ["task", "chat", task, "--workspace", "no-such-checkout"],
+          hostEnv,
+        );
+        expect(asked.envelope.ok).toBe(false);
+        expect(asked.envelope.error?.code).toBe("invalid_input");
+        expect(asked.envelope.error?.message).toContain("no-such-checkout");
+        expect(yield* launchesFor(core, task)).toEqual([]);
+      }),
+    [],
+  ));
+
+test("the Task chat's prompt has it keep the plan with task_edit_spec in the ticket form the Task spec is read in", () =>
+  proves(
+    "collie-task-chat-prompt-",
+    (world, core) =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        yield* connect(world.state, { hostEnv: hostEnvOf(world, core) });
+        const task = yield* created(world, "Plan in the spec");
+        yield* chatOf(world, task, "chat-1");
+        const [launch] = yield* launchesFor(core, task);
+        const prompt = yield* fs.readFileString(
+          flagOf(launch?.params?.argv ?? [], "--append-system-prompt-file"),
+        );
+        expect(prompt).toContain("task_edit_spec");
+        expect(prompt).toContain("## Tickets");
+        expect(prompt).toContain("**Repo:**");
+
+        const spec = [
+          "# Refunds",
+          "## Objective",
+          "Refuse a replayed refund.",
+          "## Done when",
+          "A replay is refused.",
+          "## Tickets",
+          "### 01 Refuse a replay",
+          "**Repo:** payments",
+          "- [ ] A second refund with the same key is refused",
+          "### 02 Say why",
+          "**Repo:** web",
+          "**Blocked by:** 01",
+          "- [ ] The refusal names the first refund",
+          "",
+        ];
+        const door = yield* frontDoor(socketOf(world.state));
+        yield* door.act({
+          actions: [
+            {
+              kind: "task_edit_spec" as const,
+              task,
+              text: Arr.join(spec, "\n"),
+              base_revision: 0,
+            },
+          ],
+          request: "spec-1",
+        });
+        const read = yield* door.taskContext({ task });
+        expect(
+          Arr.map(ticketsInSpec(read?.current?.text ?? ""), (one) => ({
+            id: one.id,
+            repo: one.repo,
+            criteria: one.criteria,
+          })),
+        ).toEqual([
+          { id: "1", repo: "payments", criteria: ["A second refund with the same key is refused"] },
+          { id: "2", repo: "web", criteria: ["The refusal names the first refund"] },
+        ]);
+      }),
+    [],
+  ));
+
+test("collie task chat --workspace projects-root names the terminal, with the CLI as the actor", () =>
+  proves(
+    "collie-task-chat-cli-root-",
+    (world, core) =>
+      Effect.gen(function* () {
+        const hostEnv = { ...hostEnvOf(world, core), GITTE_CWD: world.home };
+        yield* connect(world.state, { hostEnv });
+        const task = yield* created(world, "Plan from a shell");
+        const asked = yield* collie(
+          world,
+          ["task", "chat", task, "--workspace", "projects-root", "--request-id", "cli-root"],
+          hostEnv,
+        );
+        expect(asked.envelope.ok).toBe(true);
+        const opened = yield* Schema.decodeUnknownEffect(Opened)(asked.envelope.data);
+        const [launch] = yield* launchesFor(core, task);
+        expect(launch?.params?.name).toBe(opened.terminal);
+        expect(launch?.params?.cwd).toBe(world.home);
+        const line = Option.getOrUndefined(
+          Arr.findFirst(
+            yield* auditOf(world.state),
+            (one) => one.operation === "task_chat" && one.request === "cli-root:0",
+          ),
+        );
+        expect(line?.actor.origin).toStartWith("cli");
+      }),
+    [],
   ));

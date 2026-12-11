@@ -1624,8 +1624,24 @@ same `task_chat` action, and the host's audit records who asked. While the termi
 live, the Task's board entry carries `chat`: its terminal, harness, model and the status
 core reports for it (`working`, `blocked`, `idle`…); it is gone once the terminal ends.
 
+`--workspace` says where to plan a Task that has no Run checkout on disk, read as an agent's
+start reads it: a checkout's path, its directory name under the Projects root, or
+`projects-root`. A checkout gets a planning checkout: a git worktree of it, detached at
+its remote default branch's head (fetched first), in `task-chats/<id>/checkout` in the
+host's state directory. It is never on a branch, so it is never part of the Task's work,
+and git records which checkout it was cut from. `projects-root` runs the chat at the
+Projects root and cuts nothing. A later `task chat` reuses the live terminal and the
+planning checkout, and never cuts a second one; a Run's checkout on disk is used before
+either. A `--workspace` that names no checkout is refused `invalid_input` and nothing is
+launched. The Task chat's prompt has it keep the plan in the Task spec with
+`task_edit_spec`: an Objective, a Done when, and a `## Tickets` section of `### NN Title`
+tickets, each with a `**Repo:**` line, a `**Blocked by:**` line where one applies, and
+its acceptance criteria.
+
 ```sh
 collie --json task chat task-1a2b3c4d
+collie --json task chat task-1a2b3c4d --workspace collie
+collie --json task chat task-1a2b3c4d --workspace projects-root
 ```
 
 `tools` is the same contract native chat is given, and it is the whole of what chat can

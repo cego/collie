@@ -351,6 +351,7 @@ import {
   declineEscalation,
   followUpField,
   startIn,
+  taskChatWhere,
 } from "./run-actions";
 import { projectRepositories, projectsRoot } from "./projects";
 import { CREATE_SUGGESTED, projectSuggestions } from "./suggestions";
@@ -4448,30 +4449,35 @@ export const frontDoorHandlers = (
                     ),
                     Effect.tap((decoded) =>
                       Effect.forEach(decoded, (action) =>
-                        action.kind === "task_chat"
-                          ? readTask(action.task).pipe(
-                              Effect.flatMap((found) =>
-                                found === null
-                                  ? Effect.fail(
-                                      new HostRefused({
-                                        reason: `${REFUSED_INPUT}: No Task "${action.task}" here; \`collie task list\` names them.`,
-                                      }),
-                                    )
-                                  : Effect.void,
-                              ),
-                            )
-                          : action.kind === "task_archive" || action.kind === "project_archive"
-                            ? archiveRefusal(
-                                whoOf(client),
-                                action.kind === "task_archive" ? action.task : undefined,
-                              ).pipe(
-                                Effect.flatMap((refused) =>
-                                  refused === null
-                                    ? Effect.void
-                                    : Effect.fail(new HostRefused({ reason: refused })),
-                                ),
-                              )
-                            : Effect.void,
+                        Effect.gen(function* () {
+                          if (action.kind === "task_chat") {
+                            if ((yield* readTask(action.task)) === null) {
+                              return yield* new HostRefused({
+                                reason: `${REFUSED_INPUT}: No Task "${action.task}" here; \`collie task list\` names them.`,
+                              });
+                            }
+                            const where = yield* taskChatWhere(
+                              askerEnv(client),
+                              action.workspace,
+                            ).pipe(Effect.orElseSucceed(() => null));
+                            if (where !== null && "error" in where) {
+                              return yield* new HostRefused({
+                                reason: `${REFUSED_INPUT}: ${where.error}`,
+                              });
+                            }
+                          } else if (
+                            action.kind === "task_archive" ||
+                            action.kind === "project_archive"
+                          ) {
+                            const refused = yield* archiveRefusal(
+                              whoOf(client),
+                              action.kind === "task_archive" ? action.task : undefined,
+                            );
+                            if (refused !== null) {
+                              return yield* new HostRefused({ reason: refused });
+                            }
+                          }
+                        }),
                       ),
                     ),
                     Effect.flatMap((decoded) => {

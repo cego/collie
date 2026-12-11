@@ -11,7 +11,7 @@ import type { Criterion } from "./output";
 import type { Verification } from "./verify";
 import { orderedTickets } from "./plan";
 import type { SpecTicket } from "./task-spec";
-import { objectiveIn, doneIn, requirementsIn, ticketsInSpec } from "./task-spec";
+import { objectiveIn, doneIn, repoIn, requirementsIn, ticketsInSpec } from "./task-spec";
 import { afterMergeIn } from "./plan";
 import { readTask } from "./task";
 import { readProject } from "./project";
@@ -49,6 +49,7 @@ const TicketSchema = Schema.Struct({
   afterMerge: Schema.Array(Schema.String),
   checks: Schema.Array(Schema.String),
   text: Schema.String,
+  repo: Schema.optionalKey(Schema.NullOr(Schema.String)),
 });
 
 export const TaskSpecSchema = Schema.Struct({
@@ -334,6 +335,7 @@ export const adoptPlan = Effect.fn("TaskContext.adoptPlan")(function* (input: {
     id: slice.number,
     title: slice.title,
     blockedBy: slice.blockedBy,
+    repo: repoIn(byFile.get(slice.file) ?? ""),
     criteria: slice.criteria,
     afterMerge: afterMergeIn(byFile.get(slice.file) ?? ""),
     checks: slice.checks,

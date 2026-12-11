@@ -12,7 +12,9 @@ import { hostInstallation } from "../project";
 import type { Filing } from "../task";
 import { err } from "../operations";
 import { callTool } from "../tools";
-import { answering, cliDoor, mutating, requestIdFlag } from "./shared";
+import { answering, cliDoor, mutating, requestIdFlag, root } from "./shared";
+import { PROJECTS_ROOT_OPTION } from "../projects";
+import { currentEnv } from "../env";
 
 // WARNING: a pending answer is told apart, so its request id is asked again rather than replayed.
 const unsettled = (note: string) =>
@@ -466,6 +468,19 @@ const shelve = (kind: "task_archive" | "task_restore", said: string, title: stri
         }),
       ),
   ).pipe(Command.withDescription(title));
+// WARNING: a relative path is the caller's, so it is sent whole; the host resolves anything else.
+const plannedIn = Effect.fn("task.plannedIn")(function* (
+  env: PluginEnv,
+  named: string | undefined,
+) {
+  if (named === undefined || named === PROJECTS_ROOT_OPTION) {
+    return named;
+  }
+  const at = (yield* Path.Path).resolve(env.cwd, named);
+  return (yield* (yield* FileSystem.FileSystem).exists(at).pipe(Effect.orElseSucceed(() => false)))
+    ? at
+    : named;
+});
 const chat = Command.make(
   "chat",
   {
@@ -475,30 +490,50 @@ const chat = Command.make(
     requestId: requestIdFlag,
   },
   ({ task, requestId }) =>
-    mutating({ operation: "task_chat", run: null, args: { task } }, requestId, (env, id) =>
-      Effect.gen(function* () {
-        const answered = yield* asks(
-          env,
-          (client) => client.act({ actions: [{ kind: "task_chat", task }], request: id }),
-          yield* cliDoor(env),
-        );
-        if (!answered.ok) {
-          return answered;
-        }
-        const [done] = answered.value;
-        if (done?.chat === undefined) {
-          return err("operation_failed", done?.note || "The host did not open the Task's chat.");
-        }
-        return {
-          ok: true as const,
-          data: { task, ...done.chat },
-          human: `${done.chat.terminal} (${done.chat.harness} · ${done.chat.model}); attach with ${done.chat.attach}`,
-        };
-      }),
-    ),
+    Effect.gen(function* () {
+      const named = yield* plannedIn(
+        yield* currentEnv,
+        Option.getOrUndefined((yield* root).workspace),
+      );
+      return yield* mutating(
+        { operation: "task_chat", run: null, args: { task } },
+        requestId,
+        (env, id) =>
+          Effect.gen(function* () {
+            const answered = yield* asks(
+              env,
+              (client) =>
+                client.act({
+                  actions: [
+                    named === undefined
+                      ? { kind: "task_chat", task }
+                      : { kind: "task_chat", task, workspace: named },
+                  ],
+                  request: id,
+                }),
+              yield* cliDoor(env),
+            );
+            if (!answered.ok) {
+              return answered;
+            }
+            const [done] = answered.value;
+            if (done?.chat === undefined) {
+              return err(
+                "operation_failed",
+                done?.note || "The host did not open the Task's chat.",
+              );
+            }
+            return {
+              ok: true as const,
+              data: { task, ...done.chat },
+              human: `${done.chat.terminal} (${done.chat.harness} · ${done.chat.model}); attach with ${done.chat.attach}`,
+            };
+          }),
+      );
+    }),
 ).pipe(
   Command.withDescription(
-    "Open the Task's chat in a core terminal on its host, or find the one already live",
+    "Open the Task's chat in a core terminal on its host, or find the one already live; --workspace plans in a detached planning checkout of a checkout, or at projects-root",
   ),
 );
 const post = Command.make(

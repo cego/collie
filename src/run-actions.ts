@@ -4,7 +4,7 @@ import * as Arr from "effect/Array";
 import * as Str from "effect/String";
 import { pipe as pipe_ } from "effect/Function";
 import { withNotice } from "./redact";
-import { Clock, Effect, Option, Result, Schema, Semaphore } from "effect";
+import { Clock, Data, Effect, Option, Path, Result, Schema, Semaphore } from "effect";
 import { CardRows } from "./card-rows";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import {
@@ -105,6 +105,8 @@ import type { Failure, OpResult } from "./operations";
 import { Herdr, TASK_CHAT_LABEL } from "./herdr";
 import { CLAUDE_CHAT_MODEL, taskChatLaunch } from "./chat";
 import { ownCheckout, taskContext } from "./task-chat";
+import { shell } from "./inputs";
+import { defaultStart } from "./worktree";
 import { readTaskContext } from "./task-record";
 import { runDir } from "./engine";
 import { Artefacts, projectOwner } from "./artefacts";
@@ -197,6 +199,28 @@ export const startIn = Effect.fn("RunActions.startIn")(function* (
       ? { found: { cwd: repository.path, label: named ?? "" } }
       : yield* workspaceNamed(env, named);
   return { atRoot, repository, where };
+});
+
+export const taskChatWhere = Effect.fn("RunActions.taskChatWhere")(function* (
+  env: PluginEnv,
+  named: string | undefined,
+) {
+  const resolved = yield* startIn(env, named);
+  if ("error" in resolved) {
+    return resolved;
+  }
+  if (resolved.atRoot) {
+    return { root: (yield* projectsRoot(env)).path };
+  }
+  const where = resolved.where;
+  if (where === null || "error" in where) {
+    return where;
+  }
+  const own = yield* collieOwnRefusal(env, where.found.label, where.found.cwd);
+  if (own !== null) {
+    return { error: own };
+  }
+  return { source: where.found.cwd };
 });
 
 export const registerRunExecutors = Effect.fn("runActions.register")(function* () {
@@ -1854,16 +1878,20 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
       if ((yield* readTask(action.task)) === null) {
         return failed(taskMissing(action.task));
       }
+      const where = yield* taskChatWhere(env, action.workspace);
+      if (where !== null && "error" in where) {
+        return failed(where.error);
+      }
       const opened = yield* once(
         env.stateDir,
         {
           operation: "task_chat",
           request: by.requestId,
           ...by,
-          asked: { task: action.task },
+          asked: { task: action.task, workspace: action.workspace ?? null },
           result: TaskChatOpened,
         },
-        openTaskChat(env, action.task),
+        openTaskChat(env, action.task, where),
       );
       return {
         state: "applied" as const,
@@ -3095,8 +3123,40 @@ export const createSuggested = Effect.fn("runActions.createSuggested")(function*
 
 const openingChat = Semaphore.makeUnsafe(1);
 
+class PlanningCheckoutRefused extends Data.TaggedError("PlanningCheckoutRefused")<{
+  readonly message: string;
+}> {}
+
+// WARNING: detached, never a branch, so it is never part of the Task's work.
+const cutPlanningCheckout = Effect.fn("RunActions.cutPlanningCheckout")(function* (
+  source: string,
+  at: string,
+) {
+  const fetched = yield* shell("git", ["fetch", "--quiet", "origin"], source);
+  if (
+    fetched.code !== 0 &&
+    (yield* shell("git", ["remote", "get-url", "origin"], source)).code === 0
+  ) {
+    return yield* new PlanningCheckoutRefused({
+      message: `could not fetch origin in ${source}: ${Str.trim(fetched.stderr ?? "")}`,
+    });
+  }
+  const base = yield* defaultStart(source, shell);
+  const added = yield* shell("git", ["worktree", "add", "--quiet", "--detach", at, base], source);
+  if (added.code !== 0) {
+    return yield* new PlanningCheckoutRefused({
+      message: `could not cut a planning checkout of ${source}: ${Str.trim(added.stderr ?? "")}`,
+    });
+  }
+  return at;
+});
+
 // WARNING: at most one live chat per Task: core's roster is asked under the lock before a launch.
-const openTaskChat = (env: PluginEnv, task: string) =>
+const openTaskChat = (
+  env: PluginEnv,
+  task: string,
+  where: { readonly root: string } | { readonly source: string } | null,
+) =>
   openingChat.withPermits(1)(
     Effect.gen(function* () {
       const herdr = new Herdr(env);
@@ -3114,6 +3174,16 @@ const openTaskChat = (env: PluginEnv, task: string) =>
         return answer(live.terminal);
       }
       const runs = yield* listRuns(env, { _tag: "task", task });
+      const planning = (yield* Path.Path).join(env.stateDir, "task-chats", task, "checkout");
+      const kept =
+        where !== null && "root" in where
+          ? where.root
+          : yield* ownCheckout([...Arr.map(runs, (run) => run.worktree?.path), planning]);
+      const checkout =
+        kept ??
+        (where !== null && "source" in where
+          ? yield* cutPlanningCheckout(where.source, planning)
+          : undefined);
       const launch = yield* taskChatLaunch({
         env,
         task,
@@ -3125,7 +3195,7 @@ const openTaskChat = (env: PluginEnv, task: string) =>
           kept: undefined,
           now: yield* Clock.currentTimeMillis,
         }),
-        checkout: yield* ownCheckout(Arr.map(runs, (run) => run.worktree?.path)),
+        checkout,
       });
       const terminal = `${task}-chat`;
       yield* herdr.agentLaunch({

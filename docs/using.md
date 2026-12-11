@@ -3210,6 +3210,18 @@ when you detach or Desktop closes, and asking for it again reattaches to the sam
 when its harness exits it is gone, and the next ask starts a fresh one. While it is live,
 the Task's card carries its terminal, harness, model and the status core reports.
 
+**A Task is planned in its chat before any Run.** Name where with `workspace`
+(`collie task chat <task> --workspace <checkout>`): a checkout's path or its directory name
+under the Projects root, or `projects-root`. A checkout gets a planning checkout, a git
+worktree of it detached at its remote default branch's head, in
+`task-chats/<task>/checkout` in the host's state directory. It is on no branch, so nothing
+in it is the Task's work until a Run builds it. `projects-root` plans at the Projects root.
+Asking again reuses the live chat and the same planning checkout. The chat keeps the plan in
+the Task spec with `task_edit_spec`, one `### NN Title` ticket per piece of work, each
+naming its `**Repo:**` and its acceptance criteria. Nothing removes planning checkouts yet:
+delete `task-chats/<task>/checkout` with `git worktree remove` from its source checkout
+when the Task no longer needs it.
+
 **Chat chooses a workflow by its description**, which `collie_workspaces` lists beside each
 one; an ad-hoc request that is none of the others is `general`, in either chat.
 

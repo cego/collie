@@ -489,6 +489,19 @@ export const writeLaunchFiles = Effect.fn("Chat.writeLaunchFiles")(function* (op
   return returned;
 });
 
+const PLAN_IN_SPEC = `Keep this Task's plan in its Task spec, never only in this conversation: write the whole text with collie_do's \`task_edit_spec\` (its \`base_revision\` is the revision you last read), in this form, which Collie reads as the plan:
+
+# <title>
+## Objective
+<what the work is for>
+## Done when
+<how anyone can tell it is done>
+## Tickets
+### 01 <ticket title>
+**Repo:** <the repository it changes>
+**Blocked by:** <the tickets it waits on, where one does>
+- [ ] <an acceptance criterion>`;
+
 export const taskChatLaunch = Effect.fn("Chat.taskChatLaunch")(function* (opts: {
   readonly env: PluginEnv;
   readonly task: string;
@@ -510,7 +523,7 @@ export const taskChatLaunch = Effect.fn("Chat.taskChatLaunch")(function* (opts: 
     tools: [],
     news: path.join(own, "news.jsonl"),
     mcpConfig: mcpConfig(self, serverEnv),
-    atLaunch: opts.context,
+    atLaunch: `${PLAN_IN_SPEC}\n\n${opts.context}`,
     settings: taskChatSettings(self, serverEnv, task),
   });
   const session = yield* (yield* SecureRandom.SecureRandom).uuidV4();

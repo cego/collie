@@ -217,7 +217,11 @@ export const ActionSchema = Schema.Union([
   ),
   Schema.Struct({ kind: Schema.Literal("task_archive"), task: Schema.String }),
   Schema.Struct({ kind: Schema.Literal("task_restore"), task: Schema.String }),
-  Schema.Struct({ kind: Schema.Literal("task_chat"), task: Schema.String }),
+  Schema.Struct({
+    kind: Schema.Literal("task_chat"),
+    task: Schema.String,
+    workspace: Schema.optionalKey(Schema.String),
+  }),
   Schema.Struct({
     kind: Schema.Literal("task_edit_spec"),
     task: Schema.String,
