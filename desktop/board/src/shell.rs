@@ -11,14 +11,13 @@ pub use files::shell_quoted;
 pub use usage::{UsageEntry, usage_due, usage_entries};
 
 use crate::board::model::{
-    Ordered, ProjectRow, Scope, Section, needs_by_project, project_rows, scoped, section_of,
-    sort_board,
+    Ordered, ProjectRow, Scope, needs_by_project, needs_you, project_rows, scoped, sort_board,
 };
 use crate::board::{MovedCard, Target};
 use crate::calls::CallError;
 use crate::{App, board_pane, chat_pane_in, icons, pages};
 use collie_desktop_chat::chat::{Background, Listed};
-use collie_desktop_protocol::generated::{About, Scope as ChatScope, Suggestion};
+use collie_desktop_protocol::generated::{About, Scope as ChatScope, State, Suggestion, Task};
 use collie_desktop_terminal::view::Keyed;
 use rune::{Cx, El, Icon, Tx, col, el, row, text};
 use rune_kit::shell::{PaneState, Sidebar, SidebarHeader, SidebarRow, SplitView, Toolbar};
@@ -121,6 +120,10 @@ const CHAT_MIN: f32 = 320.0;
 const CHAT_MAX: f32 = 820.0;
 /// The window the chat leaves to the sidebar and the board: 224 and stable's `boardMin`, 480.
 const CHAT_BESIDE: f32 = 224.0 + 480.0;
+const SIDEBAR_MIN: f32 = 168.0;
+const SIDEBAR_MAX: f32 = 360.0;
+/// What the default sidebar and the narrowest chat leave the board in a 720-point window.
+const BOARD_LEAST: f32 = 720.0 - 224.0 - CHAT_MIN;
 
 /// The chat's width is the window's, not a scope's.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -175,7 +178,7 @@ impl Default for Nav {
             scope: None,
             views: Ordered::default(),
             scroll: std::rc::Rc::new(std::cell::RefCell::new(std::collections::HashMap::new())),
-            sidebar: PaneState::new(224.0).range(168.0, 360.0),
+            sidebar: PaneState::new(224.0).range(SIDEBAR_MIN, SIDEBAR_MAX),
             rail_pane: PaneState::new(RAIL_WIDTH).range(RAIL_WIDTH, RAIL_WIDTH),
             rail: None,
             window: None,
@@ -377,14 +380,27 @@ impl App {
         }
     }
 
+    /// Keeps the sidebar narrow enough to leave the page `BOARD_LEAST`, from the `page` width
+    /// it was laid out at, so the chat opening or the window narrowing both narrow it.
+    pub fn fit_sidebar(&mut self, page: f32) {
+        let max =
+            (page + self.nav.sidebar.shown_width() - BOARD_LEAST).clamp(SIDEBAR_MIN, SIDEBAR_MAX);
+        if max == self.nav.sidebar.max_width() || self.nav.sidebar.is_resizing() {
+            return;
+        }
+        let width = self.nav.sidebar.width();
+        self.nav.sidebar = self.nav.sidebar.range(SIDEBAR_MIN, max);
+        self.nav.sidebar.set_width(width);
+    }
+
     /// Gives the chat what its status line counts in the board's scope; whether that changed.
     pub fn keep_chat_background(&mut self) -> bool {
         let mut placed = scoped(&self.machines, self.nav.scope.as_ref(), false);
         sort_board(&mut placed);
-        let listed = |section: Section| -> Vec<Listed> {
+        let listed = |wanted: fn(&Task) -> bool| -> Vec<Listed> {
             placed
                 .iter()
-                .filter(|p| section_of(p.task) == section)
+                .filter(|p| wanted(p.task))
                 .map(|p| Listed {
                     key: p.key.clone(),
                     about: About {
@@ -398,8 +414,10 @@ impl App {
                 .collect()
         };
         let now = Background {
-            working: listed(Section::Working),
-            waiting: listed(Section::NeedsYou),
+            working: listed(|task| {
+                task.queued != Some(true) && matches!(task.state, State::Active | State::Quiet)
+            }),
+            waiting: listed(needs_you),
         };
         if now == self.chat.background {
             return false;
@@ -626,20 +644,7 @@ fn machine_of<'a>(app: &'a App, installation: &str) -> Option<&'a str> {
 }
 /// What the board's toolbar offers of the scope it is in; a Project's own actions are on its page.
 fn project_controls(app: &App, k: &Kit) -> Vec<El> {
-    let mut controls = vec![
-        Button::new("Following")
-            .variant(if app.following() {
-                ButtonVariant::Contrast
-            } else {
-                ButtonVariant::Ghost
-            })
-            .control_size(ControlSize::Small)
-            .expanded(app.following())
-            .help("Show only the Tasks you follow, in this scope")
-            .on_press(|app: &mut App| app.toggle_following())
-            .build(k)
-            .key("following"),
-    ];
+    let mut controls = Vec::new();
     controls.push(
         Button::new("New Project")
             .icon(&icons::PLUS)
@@ -654,13 +659,9 @@ fn project_controls(app: &App, k: &Kit) -> Vec<El> {
     controls
 }
 fn nav_entry(app: &App, page: Page) -> Entry {
-    // The Board row counts what needs the human, as the board's first section does.
+    // The Board row counts the Tasks that need the human.
     let needs = match page {
-        Page::Board => app
-            .placed()
-            .iter()
-            .filter(|p| section_of(p.task) == Section::NeedsYou)
-            .count(),
+        Page::Board => app.placed().iter().filter(|p| needs_you(p.task)).count(),
         Page::Unsorted => app.unsorted_count(),
         _ => 0,
     };
@@ -818,7 +819,12 @@ pub fn view(app: &App, cx: &mut Cx<App>) -> El {
     {
         held.set_scale(cx.env().scale);
     }
-    let main = page_pane(app, k, &mut layer, cx);
+    let main = col()
+        .grow(1.0)
+        .min_h(0.0)
+        .w_full()
+        .child(page_pane(app, k, &mut layer, cx))
+        .on_layout_tx(|app: &mut App, [_, _, width, _], _| app.fit_sidebar(width));
     let split = SplitView::new(main)
         .sidebar(
             if rail {

@@ -26,8 +26,12 @@ impl Tab {
 
 #[derive(Debug, Clone, Default)]
 pub struct TabFacts {
+    /// The record is of a Task, which has an Overview and a Plan & chat even before it runs.
+    pub task: bool,
+    /// A Task still being planned: Plan & chat leads, and the page opens on it.
+    pub planning: bool,
     pub flow: bool,
-    /// Whether the Run's details are loaded; every tab but Log, Terminal and Facts needs them.
+    /// Whether the Run's details are loaded; every tab but Log and Terminal needs them.
     pub loaded: bool,
     pub plan: bool,
     pub review_text: bool,
@@ -35,62 +39,95 @@ pub struct TabFacts {
     /// A followed location, which Review shows read-only where there is no diff.
     pub target: bool,
     pub diff: bool,
+    /// The Run recorded checks, which Review & test lists while any is not proved.
+    pub checks: bool,
+    /// Checks, files, artefacts or a log for Evidence to show.
+    pub evidence: bool,
+    /// A live agent or a pane to show: Agents is offered.
     pub terminal: bool,
-    /// The merge request's tab label, where there is one.
-    pub mr: Option<String>,
-    /// A tab for each of several merge requests, in place of `mr`'s.
-    pub mrs: Vec<Tab>,
     /// The parts the host is still sending: each one's tab is shown loading until it comes.
     pub pending: Vec<PendingItem>,
 }
 
+/// A Task's six tabs, each left out while it has nothing to show; a Run's Log is in Evidence.
 pub fn record_tabs(facts: &TabFacts) -> Vec<Tab> {
     let loaded = facts.loaded;
-    let coming = |part: &PendingItem| loaded && facts.pending.contains(part);
-    let mut present: Vec<(bool, Tab, Option<PendingItem>)> = vec![
-        (loaded && facts.flow, Tab::new("Flow", "flow"), None),
-        (loaded, Tab::new("Summary", "summary"), None),
+    let coming = |parts: &[PendingItem]| loaded && parts.iter().any(|p| facts.pending.contains(p));
+    let present: [(bool, Tab, &[PendingItem]); 6] = [
+        (facts.task || loaded, Tab::new("Overview", "overview"), &[]),
         (
-            loaded && facts.plan,
-            Tab::new("Plan", "plan"),
-            Some(PendingItem::Texts),
+            facts.task || (loaded && facts.plan),
+            Tab::new("Plan & chat", "plan"),
+            &[PendingItem::Texts],
+        ),
+        (loaded && facts.flow, Tab::new("Flow", "flow"), &[]),
+        (
+            facts.diff
+                || (loaded
+                    && (facts.review_text || facts.findings || facts.target || facts.checks)),
+            Tab::new("Review & test", "review"),
+            &[PendingItem::Texts, PendingItem::Diff],
         ),
         (
-            loaded && (facts.review_text || facts.findings || facts.target),
-            Tab::new("Review", "review"),
-            Some(PendingItem::Texts),
+            !loaded || facts.evidence,
+            Tab::new("Evidence", "evidence"),
+            &[],
         ),
-        (
-            loaded && facts.diff,
-            Tab::new("Diff", "diff"),
-            Some(PendingItem::Diff),
-        ),
-        (loaded, Tab::new("Evidence", "evidence"), None),
-        (loaded, Tab::new("Artefacts", "artefacts"), None),
-        (true, Tab::new("Log", "log"), Some(PendingItem::Tail)),
-        (facts.terminal, Tab::new("Terminal", "terminal"), None),
+        (facts.terminal, Tab::new("Agents", "agents"), &[]),
     ];
-    if facts.mrs.is_empty() {
-        let label = facts.mr.clone().unwrap_or_default();
-        present.push((
-            loaded && facts.mr.is_some(),
-            Tab::new(&label, "mr"),
-            Some(PendingItem::Mr),
-        ));
-    } else {
-        present.extend(facts.mrs.iter().map(|tab| (loaded, tab.clone(), None)));
-    }
-    present.push((true, Tab::new("Facts", "facts"), None));
-    present
+    let mut tabs: Vec<Tab> = present
         .into_iter()
-        .filter_map(|(shown, tab, part)| match part {
-            Some(part) if coming(&part) => Some(Tab {
-                loading: true,
-                ..tab
-            }),
-            _ => shown.then_some(tab),
+        .filter_map(|(shown, tab, parts)| {
+            if coming(parts) {
+                Some(Tab {
+                    loading: true,
+                    ..tab
+                })
+            } else {
+                shown.then_some(tab)
+            }
         })
-        .collect()
+        .collect();
+    if facts.planning {
+        tabs.sort_by_key(|tab| tab.value != "plan");
+    }
+    tabs
+}
+
+/// The tab that holds a view: Review & test holds the diff, Agents the terminal.
+pub fn tab_of(view: &str) -> &str {
+    match view {
+        "diff" => "review",
+        "terminal" => "agents",
+        view => view,
+    }
+}
+
+/// Where a tab asked for by name opens, the names of the tabs before the six included.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Opening {
+    pub view: String,
+    pub fold: Option<String>,
+    pub details: bool,
+}
+
+pub fn opening_of(asked: &str) -> Opening {
+    let at = |view: &str, fold: Option<&str>| Opening {
+        view: view.into(),
+        fold: fold.map(String::from),
+        details: false,
+    };
+    match asked {
+        "summary" => at("overview", Some("summary")),
+        "facts" => Opening {
+            details: true,
+            ..at("overview", None)
+        },
+        "artefacts" | "log" => at("evidence", Some(asked)),
+        "agents" => at("terminal", None),
+        mr if mr == "mr" || mr.starts_with("mr:") => at("overview", Some(mr)),
+        view => at(view, None),
+    }
 }
 
 /// A merge request's tab label from its reference, as `links.ts`' `mrTab` words it.
@@ -135,11 +172,12 @@ pub fn tab_shown(tabs: &[Tab], chosen: Option<&str>) -> String {
 /// Terminal fills the record and keeps the keys.
 const UNSCROLLED: &str = "terminal";
 
-/// The tab one step from the one shown, skipping Terminal, whose pane keeps the keys.
+/// The tab one step from the one shown, skipping Agents, whose pane keeps the keys.
 pub fn tab_beside(tabs: &[Tab], shown: &str, step: isize) -> Option<String> {
+    let shown = tab_of(shown);
     let stops: Vec<&Tab> = tabs
         .iter()
-        .filter(|tab| tab.value != UNSCROLLED || tab.value == shown)
+        .filter(|tab| tab.value != tab_of(UNSCROLLED) || tab.value == shown)
         .collect();
     let at = stops.iter().position(|tab| tab.value == shown)? as isize;
     let next = at + step;
@@ -289,7 +327,10 @@ pub struct Recovery {
 }
 
 pub fn recovery_of(park: Option<&Park>, recovery: Option<&[String]>, limit: usize) -> Recovery {
-    let history = recovery.unwrap_or_default();
+    let history = park
+        .and_then(|p| p.history.as_deref())
+        .or(recovery)
+        .unwrap_or_default();
     Recovery {
         park: park.map(park_line),
         history: history[history.len().saturating_sub(limit)..].to_vec(),

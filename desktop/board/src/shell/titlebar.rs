@@ -4,7 +4,7 @@
 
 use super::Page;
 use crate::board::answers::open_questions;
-use crate::board::model::{Scope, Section, project_rows, scoped, section_of};
+use crate::board::model::{Scope, needs_you, project_rows, scoped};
 use crate::pages::flock::{MachineRow, RowState, not_live_said};
 use crate::pages::machines::{reach, rows};
 use crate::pages::usage::{Level, WindowView, usage_page};
@@ -157,7 +157,7 @@ fn items(app: &App, query: &str) -> Vec<Item> {
             go: Go::Task(p.key.clone()),
         }
     };
-    let needs = |p: &&crate::board::model::Placed<'_>| section_of(p.task) == Section::NeedsYou;
+    let needs = |p: &&crate::board::model::Placed<'_>| needs_you(p.task);
     let mut all: Vec<Item> = placed
         .iter()
         .filter(needs)

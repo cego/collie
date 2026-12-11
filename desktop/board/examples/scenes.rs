@@ -94,6 +94,119 @@ fn step(app: &mut App) {
     app.nav.chat.set_open(true);
 }
 
+/// One card in each state the card anatomy draws: working, question, parked, proposal, planning,
+/// Ready to ship.
+fn cards(app: &mut App) {
+    const NOW: f64 = 1_789_560_000_000.0;
+    let card = |id: &str, name: &str, state: &str, phase: &str, more: Value| {
+        let mut one = json!({"id": id, "name": name, "project": "collie", "state": state, "steps": [],
+            "sentence": "", "age": "1h", "drift": null, "held": null, "heldBy": null, "decision": null,
+            "agents": [], "children": [], "mr": null, "branch": null, "disposition": null,
+            "landed": false, "ended": null, "mrState": null, "planReady": false, "offer": null,
+            "run": format!("r-{id}"), "runs": [format!("r-{id}")], "at": NOW - 35.0 * 60_000.0,
+            "phase": phase, "projectId": {"installation": "inst-local", "id": "collie"},
+            "flow": {"glyphs": [{"title": "Plan", "state": "done"}, {"title": "Build", "state": "done"},
+                {"title": "Review", "state": "running"}, {"title": "Checks", "state": "expected"}],
+                "release": 0.0, "current": null}});
+        for (key, value) in more.as_object().into_iter().flatten() {
+            one[key] = value.clone();
+        }
+        one
+    };
+    let mr = |iid: u32, run: &str| {
+        json!({"id": format!("github.com/cego/collie#{iid}"),
+            "mr": format!("https://github.com/cego/collie/pull/{iid}"),
+            "label": format!("cego/collie#{iid}"), "short": format!("collie#{iid}"),
+            "url": format!("https://github.com/cego/collie/pull/{iid}"), "run": run,
+            "state": "open", "checks": null, "head": null, "ready": true, "disposition": null,
+            "waitsOn": []})
+    };
+    let question = json!({"kind": "question", "run": "r-ask", "id": "c1", "step": "plan",
+        "topic": "the redirect", "text": "Keep the old login path working while the new one ships?",
+        "options": [
+            {"id": "keep", "title": "Keep it", "subtitle": "Both paths for a release",
+                "detail": "Two callers still use the old path.", "recommended": true},
+            {"id": "drop", "title": "Drop it", "subtitle": null}]});
+    let proposal = json!({"kind": "proposal", "id": "p1", "hash": "h1",
+        "text": "Merge the release and tag it.",
+        "actions": [{"text": "Merge cego/collie#412", "allowed": true},
+            {"text": "Tag v0.119.0", "allowed": false}]});
+    let tasks = vec![
+        card(
+            "work",
+            "Fold repeated Steps in the Flow strip",
+            "active",
+            "building",
+            json!({"sentence": "Fixing the review findings, round 2.", "branch": "mk/fold-steps",
+                "agents": [{"name": "builder", "status": "working", "now": null, "run": "r-work"}]}),
+        ),
+        card(
+            "ask",
+            "Fix the login redirect",
+            "blocked",
+            "building",
+            json!({"needs": true, "decision": question, "at": NOW - 18.0 * 60_000.0}),
+        ),
+        card(
+            "park",
+            "Recover the nightly build",
+            "blocked",
+            "building",
+            json!({"needs": true, "park": {"cause": "ci-job-absent", "kind": "rechecks"},
+                "sentence": "Parked: the CI job it waits on is gone."}),
+        ),
+        card(
+            "propose",
+            "Release 0.119",
+            "blocked",
+            "review",
+            json!({"needs": true, "decision": proposal, "branch": "release/0.119"}),
+        ),
+        card(
+            "plan",
+            "Retry refunds the gateway dropped",
+            "quiet",
+            "planning",
+            json!({"planReady": true, "sentence": "The plan is ready for you to read."}),
+        ),
+        card(
+            "ship",
+            "Desktop opens a pasted file on its Machine",
+            "done",
+            "review",
+            json!({"shipping": "merge", "branch": "mk/paste", "mr": "https://github.com/cego/collie/pull/412",
+                "mrState": "open", "sentence": "cego/collie#412 is approved and its checks passed.",
+                "offer": {"id": "release", "title": "Release", "run": "r-ship"},
+                "mrs": [mr(398, "r-a"), mr(405, "r-b"), mr(412, "r-ship")]}),
+        ),
+    ];
+    app.board.clock = Some(NOW);
+    for item in [
+        json!({"_tag": "Routed", "machine": {"profile": "local", "name": "Local"}}),
+        json!({"machine": {"installation": "inst-local", "profile": "local", "name": "Local"},
+            "message": {"_tag": "Snapshot", "installation": "inst-local", "build": "0.118.0",
+                "protocol": 7, "files": true, "herds": [{"id": "h1"}], "tasks": tasks, "seq": 1,
+                "projects": [{"installation": "inst-local", "id": "collie", "name": "Collie",
+                    "starred": false, "archived": false, "tasks": 6.0, "needs": 3.0}]}}),
+    ] {
+        app.apply(serde_json::from_value(item).unwrap());
+    }
+}
+
+/// A planning Task's page, opened on Plan & chat with its Overview beside it.
+fn planning(app: &mut App) {
+    cards(app);
+    let harness = Harness::<App>::new();
+    app.core = Some(harness.core.clone());
+    app.open_card("inst-local:plan");
+    let mut shown = detail(&json!(null));
+    shown["detail"]["plan"] = json!({"spec": {"_tag": "Text", "truncated": false,
+        "text": "# Retry refunds the gateway dropped\n\nRetry each dropped refund once, then ask.\n"},
+        "tickets": []});
+    harness.fake.push("runDetail", Ok(shown));
+    harness.settle(app);
+}
+
 fn usage(app: &mut App) {
     board(app);
     let harness = Harness::<App>::new();
@@ -428,7 +541,6 @@ fn finished_menu(app: &mut App) {
         .find(|card| collie_desktop_board::board::cards::archivable(card.task))
         .expect("the test Flock has a landed Finished Task")
         .key;
-    app.board.finished_open = true;
     app.board.menu = Some(key);
     app.watch_done_days();
     done_days(&harness, 7.0);
@@ -747,6 +859,8 @@ const SCENES: &[Scene] = &[
     ("record", record),
     ("asking", asking),
     ("step", step),
+    ("cards", cards),
+    ("planning", planning),
     ("usage", usage),
     ("machines", machines),
     ("machines-checks", machines_checks),
