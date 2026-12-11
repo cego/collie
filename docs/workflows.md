@@ -1150,9 +1150,11 @@ shared-branches` names, for each shared branch, every Task merging into it with 
 request's state, this Task and its merge request, and whether it is ready: every Task merged
 in and nothing behind the default branch. A Task merges into it when its `onto` or its merge
 request's target names the branch in the Project's repository, whichever Project the Task is
-in, and a Task from another repository on a branch of that name does not. A Run started with
-no Task, on a shared branch or with `onto` naming one, opens its Task in the Project whose
-repository it runs in and that shares the branch.
+in, and a Task from another repository on a branch of that name does not. This Task is found
+the same way, so every Project sharing the branch in that repository reads it. A Run started
+with no Task, or as the first Run of a Task queued with no Project, on a shared branch or with
+`onto` naming one, files its Task in the Project whose repository it runs in and that shares
+the branch, so a Task with no merge request yet counts there too.
 
 ## `architecture`
 

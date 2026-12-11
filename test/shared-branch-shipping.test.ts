@@ -60,6 +60,19 @@ export default defineWorkflow({
 });
 `;
 
+const AIMS = `import { defineWorkflow } from "collie";
+import { Effect, Schema } from "effect";
+
+export default defineWorkflow({
+  id: "aims",
+  title: "Aim at a branch",
+  input: Schema.Struct({ goal: Schema.String, onto: Schema.String }),
+  hints: { goal: "goal", onto: "target-branch" },
+  output: Schema.String,
+  run: ({ input }) => Effect.succeed(input.onto),
+});
+`;
+
 const sharedShop = Effect.fn("test.sharedShop")(function* (
   world: World,
   mrs: ReadonlyArray<FakeMr>,
@@ -76,6 +89,7 @@ const sharedShop = Effect.fn("test.sharedShop")(function* (
   yield* fs.makeDirectory(`${world.config}/verify/github.com/cego`, { recursive: true });
   yield* fs.writeFileString(`${world.config}/verify/github.com/cego/shop.json`, UNIT);
   yield* fs.writeFileString(`${world.user}/carries.workflow.ts`, CARRIES);
+  yield* fs.writeFileString(`${world.user}/aims.workflow.ts`, AIMS);
   yield* fs.makeDirectory(`${world.home}/.config/helle`, { recursive: true });
   yield* fs.writeFileString(`${world.home}/.config/helle/env`, "HELLE_API_TOKEN=fixture-token\n");
   for (const shipped of ["release", "stage", "shared-branch"]) {
@@ -654,6 +668,63 @@ test("sharedBranches names every Task merging into a shared branch, filed in its
         const behind = yield* readOf();
         expect(behind.behind?.count).toBe(1);
         expect(behind.ready).toBe(false);
+      }).pipe(Effect.orDie),
+    [],
+  ));
+
+test("a Task queued onto a shared branch with no Project counts there with no merge request, and every Project sharing the branch in its repository reads it and the final merge request", () =>
+  proves(
+    "collie-shared-queued-",
+    (world) =>
+      Effect.gen(function* () {
+        const { client, door, project, checkout } = yield* sharedShop(world, []);
+        const also = yield* created(door, "Shop too", "github.com/cego/shop");
+        expect(
+          (yield* acted(
+            door,
+            { kind: "project_shared_branch", project: also, name: "Checkout", branch: SHARED },
+            "share-again",
+          ))?.state,
+        ).toBe("applied");
+        const queued =
+          (yield* acted(
+            door,
+            { kind: "create_task", instruction: "aim at the shared branch", onto: SHARED },
+            "task-queued",
+          ))?.task ?? "";
+        yield* door
+          .start({
+            project: checkout,
+            id: "aims",
+            request: "aim-1",
+            input: { goal: "aim", onto: SHARED },
+            task: queued,
+          })
+          .pipe(Effect.orDie);
+        const final = yield* kept(client, checkout, "keep-final", "true");
+        expect((yield* ended(client, final)).status.status).toBe("complete");
+        const finalCard = yield* until(
+          () => cardOf(door, final),
+          (one) => (one?.mr ?? null) !== null,
+        );
+        for (const one of [project, also]) {
+          const read = yield* until(
+            () =>
+              door.sharedBranches({ project: one }).pipe(
+                Effect.orDie,
+                Effect.map((got) =>
+                  Arr.findFirst(got.branches, (branch) => branch.branch === SHARED).pipe(
+                    Option.getOrThrow,
+                  ),
+                ),
+              ),
+            (got) => got.tasks.length >= 1,
+          );
+          expect(read.tasks).toEqual([{ task: queued, mr: null, state: "none" }]);
+          expect(read.behind?.count).toBe(0);
+          expect(read.ready).toBe(false);
+          expect(read.final).toEqual({ task: finalCard?.id ?? "", mr: finalCard?.mr ?? "" });
+        }
       }).pipe(Effect.orDie),
     [],
   ));

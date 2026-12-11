@@ -368,6 +368,7 @@ import {
   writeTask,
 } from "./task";
 import { appendEvent, pinRun } from "./task-context";
+import type { TaskRecord } from "./task";
 import { hostInstallation, listProjects } from "./project";
 import { sharingProjectOf } from "./shared-branches";
 import { sharedNamed } from "./project-model";
@@ -9705,18 +9706,47 @@ const makeRegistry: (
     if (pointed !== null) {
       yield* store.noteMergeRequest(ask.runId, pointed, "placement");
     }
+    // WARNING: a Task working on a Project's shared branch and filed nowhere is filed in that Project, or the Project's page and progress lose it.
+    const filedIn = (made: TaskRecord) =>
+      Effect.gen(function* () {
+        if (made.project != null) {
+          return made;
+        }
+        const sharing = yield* sharingProjectOf(placing.env, placed.cwd, [
+          placed.branch ?? placed.worktree?.branch ?? "",
+          ontoOf({
+            inputs: Rec.filterMap(ask.input, (value) =>
+              isText(value) ? Result.succeed(value) : Result.failVoid,
+            ),
+            strategies: generation.hints,
+          }) ?? "",
+        ]).pipe(Effect.orElseSucceed(() => null));
+        const installation =
+          sharing === null ? null : yield* hostInstallation(placing.env.stateDir);
+        if (sharing === null || installation === null) {
+          return made;
+        }
+        const filed: TaskRecord = {
+          ...made,
+          project: { installation, id: sharing.id },
+          membership_seq: 1,
+        };
+        return filed;
+      });
     if (ask.taskLabel === undefined) {
       // WARNING: the first Run of a queued Task adopts where it was placed; until then the Task had none.
       const queued =
         ask.task == null ? null : yield* readTask(ask.task).pipe(Effect.orElseSucceed(() => null));
       if (queued !== null && isQueued(queued)) {
         const { queued_at: _, ...placedTask } = queued;
-        yield* writeTask({
-          ...placedTask,
-          workspace: opened?.id ?? ask.workspace ?? null,
-          cwd: placed.cwd,
-          root_pane: opened === null ? null : (placed.worktree?.root_pane_id ?? null),
-        }).pipe(Effect.orElseSucceed(() => queued));
+        yield* writeTask(
+          yield* filedIn({
+            ...placedTask,
+            workspace: opened?.id ?? ask.workspace ?? null,
+            cwd: placed.cwd,
+            root_pane: opened === null ? null : (placed.worktree?.root_pane_id ?? null),
+          }),
+        ).pipe(Effect.orElseSucceed(() => queued));
       }
       return { placed, task: ask.task };
     }
@@ -9733,20 +9763,6 @@ const makeRegistry: (
     const rootPane = opened === null ? null : (placed.worktree?.root_pane_id ?? null);
     const known =
       ask.workspace === undefined ? null : yield* taskOfWorkspace(workspace).pipe(Effect.orDie);
-    // WARNING: a fresh Task working on a Project's shared branch is filed in that Project, or its progress loses it.
-    const sharing =
-      known === null
-        ? yield* sharingProjectOf(placing.env, placed.cwd, [
-            placed.branch ?? placed.worktree?.branch ?? "",
-            ontoOf({
-              inputs: Rec.filterMap(ask.input, (value) =>
-                isText(value) ? Result.succeed(value) : Result.failVoid,
-              ),
-              strategies: generation.hints,
-            }) ?? "",
-          ]).pipe(Effect.orElseSucceed(() => null))
-        : null;
-    const installation = sharing === null ? null : yield* hostInstallation(placing.env.stateDir);
     const task =
       known ??
       (yield* newTask({
@@ -9756,11 +9772,7 @@ const makeRegistry: (
         rootPane,
         herd: yield* machineHerd(placing.env).pipe(Effect.orElseSucceed(() => null)),
       }).pipe(
-        Effect.map((made) =>
-          sharing === null || installation === null
-            ? made
-            : { ...made, project: { installation, id: sharing.id }, membership_seq: 1 },
-        ),
+        Effect.flatMap(filedIn),
         Effect.flatMap((made) => writeTask(made)),
         Effect.orDie,
       ));

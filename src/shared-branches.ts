@@ -203,7 +203,7 @@ export const progressOf = (
   );
   const own = Arr.findFirst(
     views,
-    (view) => view.projectId?.id === project.id && view.branch === branch,
+    (view) => view.branch === branch && repository !== "" && repositoryOf(view) === repository,
   ).pipe(Option.getOrNull);
   const returned: Pick<SharedBranchRead, "tasks" | "final" | "ready"> = {
     tasks,
