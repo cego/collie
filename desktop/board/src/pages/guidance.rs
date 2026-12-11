@@ -101,8 +101,6 @@ pub struct Guidance {
     pub machines: Vec<GuidanceSuccessItem>,
     pub listed: bool,
     asks: u64,
-    /// A read is on its way, so opening the page waits for it rather than asking again.
-    reading: bool,
     /// The one Project shown, when opened from that Project; every Project's otherwise.
     pub project: Option<Scope>,
     pub editing: Option<Editing>,
@@ -113,7 +111,7 @@ pub struct Guidance {
 impl Guidance {
     pub fn opened(app: &mut App) {
         app.pages.guidance.project = None;
-        app.read_guidance_once();
+        app.read_guidance();
     }
 }
 
@@ -159,18 +157,11 @@ enum Answer {
 }
 
 impl App {
-    pub(crate) fn read_guidance_once(&mut self) {
-        if !self.pages.guidance.reading {
-            self.read_guidance();
-        }
-    }
-
     /// Asks each connected Machine's host for its guidance records; an older ask never wins.
     pub fn read_guidance(&mut self) {
         let Some(core) = &self.core else { return };
         let state = &mut self.pages.guidance;
         state.asks += 1;
-        state.reading = true;
         let ask = state.asks;
         core.request(
             "guidance",
@@ -180,7 +171,6 @@ impl App {
                 if state.asks != ask {
                     return;
                 }
-                state.reading = false;
                 match listed {
                     Ok(machines) => {
                         state.machines = machines;
@@ -793,6 +783,11 @@ pub fn view(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
         .project
         .as_ref()
         .map(|scope| (scope.installation.as_str(), scope.id.as_str()));
+    let archived = state
+        .project
+        .as_ref()
+        .and_then(|p| app.project_of(p))
+        .is_some_and(|(_, project)| project.archived);
     let title = match state.project.as_ref().and_then(|p| app.project_of(p)) {
         Some((_, project)) => format!("{}'s guidance", project.name),
         None => "Guidance".to_string(),
@@ -818,14 +813,14 @@ pub fn view(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
                     "Standing instructions for a Project, in the words you approved. Agents propose them; only you accept, reword or reject.",
                 )),
         )
-        .child(
+        .children((!archived).then(|| {
             Button::new("Write guidance…")
                 .variant(ButtonVariant::Contrast)
                 .control_size(ControlSize::Small)
                 .on_press(|app: &mut App| app.write_guidance())
                 .build(k)
-                .key("guidance-write"),
-        )
+                .key("guidance-write")
+        }))
         .child(
             Button::new("Refresh")
                 .icon(&crate::icons::REFRESH)

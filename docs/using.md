@@ -1292,7 +1292,8 @@ with no question asked: its notice says its open Tasks stay on the board and kee
 its **Undo** restores it. The tabs are **Board**, the Project's Tasks and its chat; **About**,
 below; and **Guidance**, this Project's guidance alone, proposals first, the tab counting those
 waiting for your answer. An archived Project's page is still read in full, but offers only
-**Restore**: no repository, Linear link or description can be changed until it is back. An archived Project is listed
+**Restore**: no star, repository, Linear link, description or new guidance until it is back,
+and a Repository… or Link Linear… dialog left open closes when the Project is archived. An archived Project is listed
 apart, under **Archive**, until **Restore** brings it back — the same Project, with the same
 Tasks and Runs. Archiving is not deleting: its Runs keep going, and anything waiting on you
 stays in **Needs you** on the global board, so putting the Project away never hides a

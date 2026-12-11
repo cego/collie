@@ -560,6 +560,14 @@ test("hot host queries use indexes without unindexed scans or TEMP B-TREE sorts"
         );
         assertIndexed("LinearIndex.tasksOfIssues", intakePlan);
 
+        const guidanceWaitingPlan = yield* explain(
+          sql,
+          `SELECT project, count(*) AS waiting FROM collie_guidance_waiting GROUP BY project`,
+        );
+        assertIndexed("Proposals.guidanceWaiting", guidanceWaitingPlan, {
+          requireSubstrings: ["collie_guidance_waiting_project"],
+        });
+
         const pushesBeganPlan = yield* explain(
           sql,
           `SELECT created_at FROM collie_migrations WHERE migration_id = ?`,

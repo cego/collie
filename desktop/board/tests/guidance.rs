@@ -755,10 +755,11 @@ fn with_projects(harness: &Harness<App>) -> App {
         .iter_mut()
         .find(|shown| shown.machine.installation == "i-vm")
         .expect("vm");
-    for (id, name) in [("pay", "Payments"), ("led", "Ledger")] {
+    for (id, name, waiting) in [("pay", "Payments", 1.0), ("led", "Ledger", 1.0)] {
         vm.projects.push(
             serde_json::from_value(json!({ "installation": "i-vm", "id": id, "name": name,
-                "starred": false, "archived": false, "tasks": 0.0, "needs": 0.0 }))
+                "starred": false, "archived": false, "tasks": 0.0, "needs": 0.0,
+                "guidanceWaiting": waiting }))
             .unwrap(),
         );
     }
@@ -771,8 +772,11 @@ fn a_projects_guidance_tab_lists_its_own_proposals_first_and_counts_those_waitin
     let mut runtime = runtime(with_projects(&harness));
     let mut at = 100.0;
     tap(&mut runtime, "project-i-vm-pay", &mut at);
-    harness.fake.answer("guidance", Ok(listed()));
     settle(&harness, &mut runtime);
+    assert!(
+        harness.fake.asked_of("guidance").is_empty(),
+        "the count comes with the Project, so opening it reads no guidance"
+    );
     runtime.frame_at(at);
     let tab = runtime
         .elements()
@@ -781,6 +785,8 @@ fn a_projects_guidance_tab_lists_its_own_proposals_first_and_counts_those_waitin
         .expect("the Guidance tab");
     assert_eq!(tab.label.as_deref(), Some("Guidance, 1 proposal waiting"));
     tap(&mut runtime, "project-tab-guidance", &mut at);
+    harness.fake.answer("guidance", Ok(listed()));
+    settle(&harness, &mut runtime);
     runtime.frame_at(at);
     assert_eq!(runtime.state.nav.page, Page::Guidance);
     let y = |key: &str| {

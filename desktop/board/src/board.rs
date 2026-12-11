@@ -1837,6 +1837,10 @@ impl App {
     /// A dialog whose card has left the board closes, and a proposal's follows its card: a new
     /// one is read from the start, and one decided elsewhere is no longer asked.
     fn settle_dialog(&mut self) {
+        if self.dialog_project_archived() {
+            self.board.dialog = None;
+            return;
+        }
         let card = match &self.board.dialog {
             Some(
                 Dialog::Words { card, .. }

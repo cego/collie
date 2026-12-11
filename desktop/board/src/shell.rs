@@ -234,9 +234,6 @@ impl App {
             .copied()
             .unwrap_or(0.0);
         tx.scroll_to_y("board-scroll", scroll);
-        if self.nav.scope.is_some() {
-            self.read_guidance_once();
-        }
     }
     /// Shows the board's own chat: its Project's, or the Flock's.
     pub(crate) fn chat_to_board(&mut self) {
@@ -292,7 +289,7 @@ impl App {
     /// Opens `project`'s Guidance, the board and its chat scoped to it.
     pub fn open_guidance(&mut self, project: Scope, tx: &mut Tx) {
         self.open_scope(Some(project.clone()), tx);
-        self.nav.page = Page::Guidance;
+        self.open_page(Page::Guidance);
         self.pages.guidance.project = Some(project);
     }
     /// Shows `page`; the Board shows the board itself, leaving any open Run.

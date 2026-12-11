@@ -3,12 +3,9 @@ use crate::board::Dialog;
 use crate::board::model::Scope;
 use crate::calls::CallError;
 use crate::icons;
-use crate::pages::guidance::entries;
 use crate::record::view::{segment, segments};
 use crate::shell::Page;
-use collie_desktop_protocol::generated::{
-    Forge, GuidanceItemState, Project, ProjectRepositoriesSuccessItem,
-};
+use collie_desktop_protocol::generated::{Forge, Project, ProjectRepositoriesSuccessItem};
 use rune::{El, TextEdit, Tx, col, el, row, text};
 use rune_kit::{IconButton, IconButtonVariant, Kit, Menu, MenuItem};
 use serde_json::json;
@@ -49,14 +46,30 @@ pub fn facts(project: &Project, machine: &str) -> String {
     format!("{repository}, {backlog}, runs on {machine}")
 }
 
-fn waiting(app: &App, installation: &str, project: &str) -> usize {
-    entries(&app.pages.guidance.machines, Some((installation, project)))
-        .iter()
-        .filter(|entry| entry.item.state == GuidanceItemState::Pending)
-        .count()
-}
-
 impl App {
+    /// A Repository… or Link Linear… dialog whose Project is archived, or gone, since it opened.
+    pub(crate) fn dialog_project_archived(&self) -> bool {
+        let (Some(Dialog::Repository {
+            installation,
+            project,
+            ..
+        })
+        | Some(Dialog::LinkLinear {
+            installation,
+            project,
+            ..
+        })) = &self.board.dialog
+        else {
+            return false;
+        };
+        let scope = Scope {
+            installation: installation.clone(),
+            id: project.clone(),
+        };
+        self.project_of(&scope)
+            .is_none_or(|(_, project)| project.archived)
+    }
+
     pub fn choose_repository(&mut self) {
         self.board.menu = None;
         let Some((installation, project)) = self
@@ -89,6 +102,9 @@ impl App {
     }
 
     pub fn set_repository(&mut self, repository: Option<String>) {
+        if self.dialog_project_archived() {
+            return;
+        }
         let Some(Dialog::Repository {
             installation,
             project,
@@ -122,6 +138,9 @@ impl App {
     }
 
     pub fn link_linear(&mut self) {
+        if self.dialog_project_archived() {
+            return;
+        }
         let Some(Dialog::LinkLinear { edit, .. }) = &self.board.dialog else {
             return;
         };
@@ -253,7 +272,7 @@ fn header(app: &App, k: &Kit, layer: &mut Vec<El>, installation: &str, project: 
                 .font(k.ty.body_medium)
                 .color(k.c.text_strong),
         )
-        .child(star)
+        .children((!project.archived).then_some(star))
         .child(
             text(said.clone())
                 .key("project-facts")
@@ -288,7 +307,7 @@ fn tabs(app: &App, k: &Kit, installation: &str, project: &Project) -> El {
         installation: installation.to_string(),
         id: project.id.clone(),
     };
-    let waiting = waiting(app, installation, &project.id);
+    let waiting = project.guidance_waiting.unwrap_or(0.0) as usize;
     let on = app.nav.page;
     let tab = |key: &str, said: String, label: String, page: Page| {
         let scope = scope.clone();

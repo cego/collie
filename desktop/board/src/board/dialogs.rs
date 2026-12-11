@@ -214,7 +214,7 @@ pub fn dialog(app: &App, k: &Kit, layer: &mut Vec<El>) {
                 .description("The repository this Project's backlog and suggestions read. It never limits which Tasks belong here.")
                 .open(true)
                 .fit()
-                .child(body)
+                .child(scrolled(body))
                 .on_close(close)
                 .build(collie_desktop_theme::dialog(k.dark), layer);
         }

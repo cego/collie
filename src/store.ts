@@ -1738,6 +1738,46 @@ export const migrations = (imports: {
   }),
   [PUSHES_MIGRATION]: Effect.void,
   [PROJECTIONS_MIGRATION]: projectPushesAndDispositions,
+  "58_guidance_waiting": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`
+      CREATE TABLE collie_guidance_waiting (
+        proposal TEXT PRIMARY KEY,
+        project TEXT NOT NULL
+      )
+    `;
+    yield* sql`CREATE INDEX collie_guidance_waiting_project ON collie_guidance_waiting (project)`;
+    yield* sql`
+      CREATE TRIGGER collie_guidance_proposed AFTER INSERT ON collie_proposals
+      WHEN NEW.kind = 'proposal'
+        AND json_array_length(NEW.line, '$.actions') = 1
+        AND json_extract(NEW.line, '$.actions[0].kind') = 'guidance'
+      BEGIN
+        INSERT OR IGNORE INTO collie_guidance_waiting (proposal, project)
+        VALUES (NEW.proposal, json_extract(NEW.line, '$.actions[0].project'));
+      END
+    `;
+    yield* sql`
+      CREATE TRIGGER collie_guidance_answered AFTER INSERT ON collie_proposals
+      WHEN NEW.kind IN ('confirmed', 'declined')
+      BEGIN
+        DELETE FROM collie_guidance_waiting WHERE proposal = NEW.proposal;
+      END
+    `;
+    // oxlint-disable-next-line collie/no-json-extract-in-where -- One-time migration 58 backfill.
+    yield* sql`
+      INSERT OR IGNORE INTO collie_guidance_waiting (proposal, project)
+      SELECT asked.proposal, json_extract(asked.line, '$.actions[0].project')
+      FROM collie_proposals asked
+      WHERE asked.kind = 'proposal'
+        AND json_array_length(asked.line, '$.actions') = 1
+        AND json_extract(asked.line, '$.actions[0].kind') = 'guidance'
+        AND NOT EXISTS (
+          SELECT 1 FROM collie_proposals answer
+          WHERE answer.proposal = asked.proposal AND answer.kind IN ('confirmed', 'declined')
+        )
+    `;
+  }),
 });
 
 export const migrate = (stateDir: string | undefined) =>

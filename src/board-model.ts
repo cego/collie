@@ -589,6 +589,7 @@ export const ProjectView = Schema.Struct({
   archivedAt: Schema.optionalKey(Schema.Finite),
   // WARNING: Tasks that need the operator, counted once each however many Runs or questions they carry.
   needs: Schema.Finite,
+  guidanceWaiting: Schema.optionalKey(Schema.Finite),
   linear: Schema.optionalKey(
     Schema.Struct({ name: Schema.String, url: Schema.String }).annotate({
       identifier: "ProjectLinear",
@@ -3301,6 +3302,7 @@ export function projectViews(options: {
   readonly installation: string;
   readonly projects: ReadonlyArray<ProjectFacts>;
   readonly views: ReadonlyArray<TaskView>;
+  readonly guidanceWaiting?: ReadonlyMap<string, number>;
 }) {
   const tally = new Map<string, { tasks: number; needs: number }>();
   for (const view of options.views) {
@@ -3323,8 +3325,10 @@ export function projectViews(options: {
       tasks: counted.tasks,
       needs: counted.needs,
     };
+    const waiting = options.guidanceWaiting?.get(project.id) ?? 0;
+    const asked: ProjectView = waiting === 0 ? view : { ...view, guidanceWaiting: waiting };
     const dated: ProjectView =
-      project.archivedAt === undefined ? view : { ...view, archivedAt: project.archivedAt };
+      project.archivedAt === undefined ? asked : { ...asked, archivedAt: project.archivedAt };
     const repository: ProjectView =
       project.repository === undefined || project.forge === undefined
         ? dated

@@ -754,6 +754,7 @@ fn project(app: &mut App) {
     app.machines[0].projects.push(
         serde_json::from_value(json!({"installation": installation, "id": "collie",
             "name": "Collie", "starred": true, "archived": false, "tasks": 3.0, "needs": 1.0,
+            "guidanceWaiting": 1.0,
             "repository": "github.com/cego/collie", "forge": "github",
             "linear": {"name": "Collie", "url": "https://linear.app/cego/project/collie"}}))
         .unwrap(),
@@ -787,7 +788,22 @@ fn project(app: &mut App) {
 
 fn project_about(app: &mut App) {
     project(app);
+    let harness = Harness::<App>::new();
+    app.core = Some(harness.core.clone());
     app.open_page(collie_desktop_board::shell::Page::About);
+    harness.fake.answer(
+        "capabilities",
+        Ok(json!({"files": true, "artefacts": true, "faces": true, "projectDescription": true})),
+    );
+    harness.settle(app);
+    harness.fake.answer(
+        "projectAbout",
+        Ok(json!({"project": "collie", "name": "Collie", "archived": false,
+            "description": {"text": "# Collie\n\nCollie codifies agent workflows as TypeScript modules run by one Effect program. The CLI, Desktop and Collie's tools reach the same services.\n\n## Goals\n\n- The human should not have to manage each agent.\n- Anything a human can do, an agent can do.\n\n## Links\n\n- [PRODUCT.md](https://github.com/cego/collie/blob/master/PRODUCT.md)",
+                "revision": 3, "at": "2026-12-08T10:40:00.000Z", "by": "mk"},
+            "proposals": []})),
+    );
+    harness.settle(app);
 }
 
 fn project_guidance(app: &mut App) {

@@ -4481,6 +4481,7 @@ fn an_archived_projects_page_draws_its_tabs_and_offers_none_of_its_changes() {
     );
     press(&mut runtime, "project-inst-pc-project-payments");
     assert_eq!(project_tabs(&runtime), ["Board", "About", "Guidance"]);
+    assert!(node(&runtime, "star-project").is_none(), "no Star");
     press(&mut runtime, "project-actions");
     let offered = offered_items(&runtime);
     assert!(offered.contains(&"Restore".to_string()), "{offered:?}");
@@ -4522,6 +4523,50 @@ fn an_archived_projects_page_draws_its_tabs_and_offers_none_of_its_changes() {
         "and offered for no edit"
     );
     assert_eq!(project_tabs(&runtime), ["Board", "About", "Guidance"]);
+    press(&mut runtime, "project-tab-guidance");
+    harness.fake.answer("guidance", Ok(json!([])));
+    settle(&harness, &mut runtime);
+    assert_eq!(runtime.state.nav.page, Page::Guidance);
+    assert!(
+        node(&runtime, "guidance-write").is_none(),
+        "no guidance is written into it"
+    );
+}
+
+#[test]
+fn a_repository_or_linear_dialog_left_open_closes_once_its_project_is_archived() {
+    let harness = Harness::new();
+    let projects = |archived: bool| {
+        snapshot_with(
+            &pc(),
+            Vec::new(),
+            vec![project("project-payments", "Payments", false, archived)],
+        )
+    };
+    let mut runtime = runtime_of(&harness, vec![projects(false)]);
+    press(&mut runtime, "project-inst-pc-project-payments");
+    for (offer, key) in [
+        ("Repository…", "repository-clear"),
+        ("Link Linear…", "project-linear-url"),
+    ] {
+        runtime
+            .state
+            .apply(serde_json::from_value(projects(false)).unwrap());
+        runtime.frame(1.0);
+        press(&mut runtime, "project-actions");
+        choose(&mut runtime, offer);
+        assert!(node(&runtime, key).is_some(), "{offer} opens");
+        runtime
+            .state
+            .apply(serde_json::from_value(projects(true)).unwrap());
+        runtime.frame(1.0);
+        assert!(
+            node(&runtime, key).is_none(),
+            "{offer} closes once archived"
+        );
+        assert!(runtime.state.board.dialog.is_none());
+    }
+    assert!(acts(&harness).is_empty(), "nothing was sent");
 }
 
 #[test]

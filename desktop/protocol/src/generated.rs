@@ -104,6 +104,8 @@ pub struct Project {
     #[serde(rename = "archivedAt", default, skip_serializing_if = "Option::is_none")]
     pub archived_at: Option<f64>,
     pub needs: f64,
+    #[serde(rename = "guidanceWaiting", default, skip_serializing_if = "Option::is_none")]
+    pub guidance_waiting: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub linear: Option<ProjectLinear>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
