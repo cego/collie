@@ -2,7 +2,6 @@
 //! state reads in greyscale, colour is kept for what needs attention, and healthy states are
 //! quiet grey. Ported from the redesign's `STATE` and `GLYPH` tables.
 
-use crate::board::model::{Section, section_of};
 use collie_desktop_protocol::generated::{GlyphState, State, Task};
 use rune::{Color, El, LineCap, Path, Shape, canvas};
 use rune_kit::{Kit, StateColors};
@@ -89,7 +88,7 @@ impl Status {
             Status::Parked
         } else if task.held.is_some() {
             Status::Held
-        } else if section_of(task) == Section::ReadyToShip {
+        } else if matches!(task.shipping, Some(Some(_))) {
             Status::Ready
         } else {
             match task.state {

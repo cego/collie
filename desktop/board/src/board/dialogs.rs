@@ -480,6 +480,7 @@ pub fn dialog(app: &App, k: &Kit, layer: &mut Vec<El>) {
                 .on_close(close)
                 .build(collie_desktop_theme::dialog(k.dark), layer);
         }
+        Dialog::Details { .. } => super::details::drawer(app, k, layer),
         Dialog::Check { card, detail, .. } => check_output(app, k, card, detail.as_ref(), layer),
         Dialog::Proposal {
             card,

@@ -48,6 +48,12 @@ fn detail() -> Value {
         "finishedAt":0, "findings":[], "verifications":[], "steering":[], "evidence":[]})
 }
 
+/// Chooses `label` from the card's menu.
+fn from_menu(runtime: &mut Runtime<App>, label: &str, at: &mut f64) {
+    tap_label(runtime, "Actions for Recover the build", at);
+    tap_label(runtime, label, at);
+}
+
 fn retained(harness: &Harness<App>, runtime: &mut Runtime<App>) {
     harness.fake.push(
         "runDetail",
@@ -65,8 +71,8 @@ fn a_concise_card_opens_the_helpers_actual_markdown_and_returns_to_the_same_task
     use base64::Engine;
     let harness = Harness::<App>::new();
     let mut runtime = opened(&harness, json!([ready()]));
-    assert!(said(&runtime, "Login missing"));
-    assert!(said(&runtime, "Restore the login on vm."));
+    assert!(!said(&runtime, "Login missing"));
+    assert!(!said(&runtime, "Open report"));
     assert!(
         !runtime
             .accessibility_json()
@@ -75,7 +81,7 @@ fn a_concise_card_opens_the_helpers_actual_markdown_and_returns_to_the_same_task
     );
     assert!(harness.fake.asked_of("artefactSeen").is_empty());
     let mut at = 100.0;
-    tap_label(&mut runtime, "Open report: Socket diagnosis", &mut at);
+    from_menu(&mut runtime, "Open report: Socket diagnosis", &mut at);
     assert_eq!(
         harness.fake.asked_of("runDetail"),
         [json!({"installation":"i-vm", "runId":"r-helper"})]
@@ -153,23 +159,28 @@ fn failed_preparation_keeps_the_blocker_and_legacy_reader_with_an_explicit_retry
     failed["origin"] = json!({"installation":"i-vm", "run":"r-helper", "step":"heal"});
     failed.as_object_mut().unwrap().remove("address");
     let mut runtime = opened(&harness, json!([failed]));
-    assert!(said(&runtime, "Login missing"));
-    assert!(said(&runtime, "Restore the login on vm."));
-    assert!(said(&runtime, "Retained copy denied"));
-    assert!(!said(&runtime, "Open report"));
+    assert!(
+        !said(&runtime, "Retained copy denied"),
+        "the face leaves it to Details"
+    );
+    let mut at = 100.0;
+    from_menu(&mut runtime, "Retry report preparation", &mut at);
+    assert_eq!(
+        harness.fake.asked_of("artefacts"),
+        [json!({"installation":"i-vm", "runId":"r-helper", "refresh":true})]
+    );
+    assert!(harness.fake.asked_of("artefactSeen").is_empty());
     assert!(
         !runtime
             .accessibility_json()
             .to_string()
             .contains("ECONNREFUSED")
     );
-    let mut at = 100.0;
-    tap_label(&mut runtime, "Retry report preparation", &mut at);
-    assert_eq!(
-        harness.fake.asked_of("artefacts"),
-        [json!({"installation":"i-vm", "runId":"r-helper", "refresh":true})]
-    );
-    assert!(harness.fake.asked_of("artefactSeen").is_empty());
+    from_menu(&mut runtime, "Details", &mut at);
+    assert!(said(&runtime, "Login missing"));
+    assert!(said(&runtime, "Restore the login on vm."));
+    assert!(said(&runtime, "Retained copy denied"));
+    assert!(!said(&runtime, "Open report"));
 }
 
 fn faced(harness: &Harness<App>, face: Value) -> Runtime<App> {
@@ -190,10 +201,9 @@ fn a_faces_report_opens_the_record_at_the_address_its_cards_detail_reads() {
         json!({"summary":"Healed: escalated.", "blocker":"Login missing",
             "nextAction":"Restore the login on vm.", "state":"ready", "reason":null, "title":"Socket diagnosis"}),
     );
-    assert!(said(&runtime, "Login missing"));
-    assert!(said(&runtime, "Restore the login on vm."));
+    assert!(!said(&runtime, "Login missing"));
     let mut at = 100.0;
-    tap_label(&mut runtime, "Open report: Socket diagnosis", &mut at);
+    from_menu(&mut runtime, "Open report: Socket diagnosis", &mut at);
     assert_eq!(
         harness.fake.asked_of("cardDetail"),
         [json!({"installation":"i-pc", "task":"t-parent"})]
@@ -226,14 +236,15 @@ fn a_faces_failed_report_is_retried_where_it_was_prepared() {
             "state":"failed", "reason":"Retained copy denied",
             "retries":{"installation":"i-vm", "run":"r-helper"}}),
     );
-    assert!(said(&runtime, "Retained copy denied"));
-    assert!(!said(&runtime, "Open report"));
     let mut at = 100.0;
-    tap_label(&mut runtime, "Retry report preparation", &mut at);
+    from_menu(&mut runtime, "Retry report preparation", &mut at);
     assert_eq!(
         harness.fake.asked_of("artefacts"),
         [json!({"installation":"i-vm", "runId":"r-helper", "refresh":true})]
     );
+    from_menu(&mut runtime, "Details", &mut at);
+    assert!(said(&runtime, "Retained copy denied"));
+    assert!(!said(&runtime, "Open report"));
 }
 
 #[test]
@@ -242,7 +253,7 @@ fn a_failed_read_is_unseen_and_retry_reads_again_without_reopening_the_card() {
     let harness = Harness::<App>::new();
     let mut runtime = opened(&harness, json!([ready()]));
     let mut at = 100.0;
-    tap_label(&mut runtime, "Open report: Socket diagnosis", &mut at);
+    from_menu(&mut runtime, "Open report: Socket diagnosis", &mut at);
     retained(&harness, &mut runtime);
     harness.fake.answer(
         "artefactRead",
@@ -264,7 +275,7 @@ fn an_older_report_reference_reads_its_selected_revision_before_following_a_late
     reference["address"]["size"] = json!(REPORT.len());
     let mut runtime = opened(&harness, json!([reference]));
     let mut at = 100.0;
-    tap_label(&mut runtime, "Open report: Socket diagnosis", &mut at);
+    from_menu(&mut runtime, "Open report: Socket diagnosis", &mut at);
     let mut latest = item();
     latest["revision"] = json!(2);
     latest["size"] = json!(14);
@@ -353,6 +364,7 @@ fn accepted_producer_fixture() {
             .contains(fixture["diagnosis"].as_str().unwrap())
     );
     let mut at = 100.0;
+    tap_label(&mut runtime, &format!("Actions for {name}"), &mut at);
     tap_label(
         &mut runtime,
         &format!("Open report: {}", report["title"].as_str().unwrap()),
@@ -436,7 +448,7 @@ fn shown_facts(harness: &Harness<App>, runtime: &mut Runtime<App>) {
         Ok(json!({"detail":detail(), "asOf":null, "bytes":100})),
     );
     settle(harness, runtime);
-    runtime.update(|app, _| app.show_tab("facts"));
+    runtime.update(|app, _| app.open_record_details());
     runtime.frame_at(300.0);
 }
 
@@ -447,7 +459,7 @@ fn a_faces_report_with_its_address_opens_there_without_asking_for_the_cards_deta
     face["address"] = json!({"installation":"i-pc", "run":"r-parent", "id":"a-report", "revision":3, "step":"heal"});
     let mut runtime = faced(&harness, face);
     let mut at = 100.0;
-    tap_label(&mut runtime, "Open report: Socket diagnosis", &mut at);
+    from_menu(&mut runtime, "Open report: Socket diagnosis", &mut at);
     assert!(harness.fake.asked_of("cardDetail").is_empty());
     assert_eq!(
         harness.fake.asked_of("runDetail"),
@@ -462,7 +474,7 @@ fn opened_at_its_own_report(harness: &Harness<App>) -> Runtime<App> {
     face["address"] = json!({"installation":"i-pc", "run":"r-parent", "id":"a-report", "revision":3, "step":"heal"});
     let mut runtime = faced(harness, face);
     let mut at = 100.0;
-    tap_label(&mut runtime, "Open report: Socket diagnosis", &mut at);
+    from_menu(&mut runtime, "Open report: Socket diagnosis", &mut at);
     runtime
 }
 
@@ -471,7 +483,7 @@ fn facts_of_a_record_opened_at_its_report_read_the_cards_detail_once_shown() {
     let harness = Harness::<App>::new();
     let mut runtime = opened_at_its_own_report(&harness);
     assert!(harness.fake.asked_of("cardDetail").is_empty());
-    runtime.update(|app, _| app.show_tab("facts"));
+    runtime.update(|app, _| app.open_record_details());
     settle(&harness, &mut runtime);
     let mut earlier = ready();
     earlier["title"] = json!("Earlier diagnosis");
@@ -549,7 +561,7 @@ fn a_faces_report_opens_the_revision_its_face_showed_when_a_replacement_followed
     let harness = Harness::<App>::new();
     let mut runtime = faced(&harness, faced_ready());
     let mut at = 100.0;
-    tap_label(&mut runtime, "Open report: Socket diagnosis", &mut at);
+    from_menu(&mut runtime, "Open report: Socket diagnosis", &mut at);
     let mut replacement = ready();
     replacement["summary"] = json!("Healed: the login is back.");
     replacement["address"]["id"] = json!("a-replacement");
@@ -568,7 +580,7 @@ fn a_report_read_that_lands_after_another_record_opened_leaves_that_record() {
     let harness = Harness::<App>::new();
     let mut runtime = faced(&harness, faced_ready());
     let mut at = 100.0;
-    tap_label(&mut runtime, "Open report: Socket diagnosis", &mut at);
+    from_menu(&mut runtime, "Open report: Socket diagnosis", &mut at);
     runtime.update(|app, _| app.open_card("i-pc:t-parent"));
     settle(&harness, &mut runtime);
     harness
@@ -583,8 +595,8 @@ fn the_latest_open_report_press_opens_its_report_whichever_read_lands_first() {
     let harness = Harness::<App>::new();
     let mut runtime = faced(&harness, faced_ready());
     let mut at = 100.0;
-    tap_label(&mut runtime, "Open report: Socket diagnosis", &mut at);
-    tap_label(&mut runtime, "Open report: Socket diagnosis", &mut at);
+    from_menu(&mut runtime, "Open report: Socket diagnosis", &mut at);
+    from_menu(&mut runtime, "Open report: Socket diagnosis", &mut at);
     let mut later = ready();
     later["address"]["revision"] = json!(2);
     harness

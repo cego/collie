@@ -742,9 +742,9 @@ fn a_space_typed_after_go_to_pane_from_a_cards_menu_reaches_the_pane() {
     let tree = runtime.accessibility_json();
     let item = nodes(&tree)
         .into_iter()
-        .find(|n| n["role"] == "menu-item" && n["name"] == "Go to pane")
+        .find(|n| n["role"] == "menu-item" && n["name"] == "Go to its terminals")
         .and_then(|n| n["key"].as_str().map(String::from))
-        .unwrap_or_else(|| panic!("no Go to pane in the menu: {tree:#}"));
+        .unwrap_or_else(|| panic!("no Go to its terminals in the menu: {tree:#}"));
     tap(&mut runtime, &item, &mut at);
     until(&mut runtime, &queued, pane_live);
     space_reaches_the_pane(&mut runtime, &typed, &asked, &mut at);
@@ -797,6 +797,7 @@ fn at_320_points_the_pane_names_its_agent_and_place_and_back_returns_to_the_butt
     runtime.state.nav.chat.set_open(false);
     runtime.frame_at(at);
     tap(&mut runtime, "card-t1-name", &mut at);
+    tap(&mut runtime, "fold-agents", &mut at);
     tap(&mut runtime, "overview-agent-run-1-imp-build-r1", &mut at);
     until(&mut runtime, &queued, pane_live);
     let wide = element(&runtime, "pane-machine")
@@ -888,9 +889,9 @@ fn back_from_a_pane_a_cards_go_to_pane_opened_focuses_the_control_that_opened_it
     let tree = runtime.accessibility_json();
     let item = nodes(&tree)
         .into_iter()
-        .find(|n| n["role"] == "menu-item" && n["name"] == "Go to pane")
+        .find(|n| n["role"] == "menu-item" && n["name"] == "Go to its terminals")
         .and_then(|n| n["key"].as_str().map(String::from))
-        .unwrap_or_else(|| panic!("no Go to pane in the menu: {tree:#}"));
+        .unwrap_or_else(|| panic!("no Go to its terminals in the menu: {tree:#}"));
     tap(&mut runtime, &item, &mut at);
     until(&mut runtime, &queued, pane_live);
     tap(&mut runtime, "back", &mut at);
