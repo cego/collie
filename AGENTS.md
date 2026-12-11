@@ -17,6 +17,9 @@ here are in [`src/README.md`](src/README.md).
 - **Go to pane** → [ADR-0044](docs/adr/0044-go-to-pane-opens-the-pane-in-desktop.md),
   several panes and the Task chat in core: [ADR-draft-desktop-holds-several-terminals](docs/adr/draft-desktop-holds-several-terminals.md),
   `desktop/src/bun/terminal.ts`, `test/desktop-terminal.test.ts`, `desktop/src/shared/test/terminal-input.test.ts`.
+- **Planning a Task**, its Task spec and Hand to Collie → [ADR-draft-a-task-is-planned-in-its-own-chat](docs/adr/draft-a-task-is-planned-in-its-own-chat.md),
+  `src/task-spec.ts`, `src/task-context.ts`, `src/handoff.ts`; handing its spec to Collie:
+  `src/task-hand-over.ts`, `task_start` in `src/run-actions.ts`, `test/task-hand-over.test.ts`.
 - **Placement** of a start → [ADR-0033](docs/adr/0033-a-run-started-from-the-home-is-placed-not-asked.md),
   joining a Task: [ADR-draft-a-tasks-work-is-what-its-runs-worked-on](docs/adr/draft-a-tasks-work-is-what-its-runs-worked-on.md),
   `taskWorking` in `src/engine.ts`, `test/placement.test.ts`, `src/route.ts`, `src/projects.ts`, `src/agent-start.ts`.
@@ -288,7 +291,9 @@ These tools inspect the native app without installing it or restarting the human
 4. One host owns a state directory and everything it is running
    ([ADR-0015](docs/adr/0015-one-local-host-owns-a-state-directory.md)). Mutate a Run
    through it, under a request id, and never by writing its files.
-5. Plan artefacts live in the run directory ([ADR-0002](docs/adr/0002-plan-artefacts-live-in-the-run-directory.md)).
+5. Plan artefacts live in the run directory ([ADR-0002](docs/adr/0002-plan-artefacts-live-in-the-run-directory.md)),
+   except a Task spec revision a Run is started from, written out once in the Task's folder
+   ([ADR-draft-a-task-is-planned-in-its-own-chat](docs/adr/draft-a-task-is-planned-in-its-own-chat.md)).
    Glossary and ADR changes belong in the repository. A branch's new ADR is a draft,
    `docs/adr/draft-<slug>.md`, named in text as `ADR-draft-<slug>`, and takes its number
    only when the branch lands ([`docs/internals.md`](docs/internals.md#numbering-a-branchs-adrs)).

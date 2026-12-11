@@ -32,7 +32,7 @@ import type { Asker } from "./proposals";
 import type { FrontDoor } from "./board-model";
 import { scrub } from "./redact";
 import { keepMessage } from "./attachments";
-import { paneAgainAfter } from "./syncers/panes";
+import { paneAgainAfter, retryingPane } from "./syncers/panes";
 
 // WARNING: a message may sit reserved until a later reader calls it unknown.
 export const SUBMIT_TIMEOUT_MS = 60_000;
@@ -79,6 +79,9 @@ const senderLine = (actor: Asker | undefined, at: number) => {
   return `From chat for the human, ${when}.${quote}`;
 };
 
+export const fromAnAgent = (typed: string) =>
+  /^From \S+ of \S+ on [^\n]+\. Answer with collie_do deliver to /.test(typed);
+
 export const deliveryText = (
   words: string,
   actor: Asker | undefined,
@@ -92,6 +95,24 @@ export const deliveryText = (
   );
   return heading === "" ? words : `${heading}\n${words}`;
 };
+
+export const promptTaskChat = Effect.fn("Dispatcher.promptTaskChat")(function* (
+  herdr: Pick<Herdr, "agentPrompt">,
+  terminal: string,
+  words: string,
+  actor: Asker,
+) {
+  const at = yield* Clock.currentTimeMillis;
+  const sender = actor.origin === "agent" || actor.origin === "host" ? actor : undefined;
+  return yield* retryingPane(
+    herdr.agentPrompt(terminal, deliveryText(words, sender, at)),
+    "500 millis",
+    {
+      times: 120,
+      while: (cause) => cause.code === TERMINAL_STARTING,
+    },
+  );
+});
 
 // WARNING: past about 3 lines or 800 characters Claude Code shows the text as pasted content; 700 leaves room for a resend's token.
 export const PASTE_BUDGET = { lines: 3, chars: 700 } as const;
@@ -153,7 +174,7 @@ export interface DeliveryDraft {
 // WARNING: matched by herdr's error code, never its message text.
 const AGENT_BLOCKED = "agent_blocked";
 // WARNING: core answers unavailable to a send only when nothing was typed, such as a terminal still starting.
-const TERMINAL_STARTING = "unavailable";
+export const TERMINAL_STARTING = "unavailable";
 const TRANSIENT_REFUSALS: ReadonlySet<string> = new Set([AGENT_BLOCKED, TERMINAL_STARTING]);
 
 type Refusal =

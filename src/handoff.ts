@@ -1,15 +1,32 @@
 import * as Arr from "effect/Array";
-export function askRouteTo(planner: { readonly agent: string; readonly runId: string } | null) {
-  if (!planner) {
-    return Arr.join(
-      [
-        "There is no planner live for this work. If you need a decision the plan does not",
-        "cover, make it, and record it and why under `assumptions` in your Output.",
-      ],
-      " ",
-    );
-  }
+
+export function taskChatRoute(chat: { readonly task: string; readonly terminal: string }) {
   return Arr.join(
+    [
+      `Your Task's Task chat, the conversation that planned this work, is live in core terminal \`${chat.terminal}\`.`,
+      "If you need a decision the plan does not cover, ask it there first with collie_do task_chat:",
+      `\`{"kind":"task_chat","task":"${chat.task}","text":"<your question>"}\`. Its answer comes back as a Delivery to this Run.`,
+    ],
+    " ",
+  );
+}
+
+export function askRouteTo(
+  planner: { readonly agent: string; readonly runId: string } | null,
+  chat: { readonly task: string; readonly terminal: string } | null = null,
+) {
+  if (!planner) {
+    return chat === null
+      ? Arr.join(
+          [
+            "There is no planner live for this work. If you need a decision the plan does not",
+            "cover, make it, and record it and why under `assumptions` in your Output.",
+          ],
+          " ",
+        )
+      : `${taskChatRoute(chat)} If it cannot answer, decide, and record it and why under \`assumptions\` in your Output.`;
+  }
+  const toPlanner = Arr.join(
     [
       `The planner that wrote this plan is still live as agent \`${planner.agent}\` of Run \`${planner.runId}\`.`,
       `If you need a decision the plan does not cover, ask with collie_do deliver to ${planner.runId}, agent ${planner.agent},`,
@@ -21,4 +38,5 @@ export function askRouteTo(planner: { readonly agent: string; readonly runId: st
     ],
     " ",
   );
+  return chat === null ? toPlanner : `${taskChatRoute(chat)}\n\n${toPlanner}`;
 }

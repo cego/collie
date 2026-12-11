@@ -4,7 +4,8 @@ import * as Arr from "effect/Array";
 import * as Str from "effect/String";
 import { pipe as pipe_ } from "effect/Function";
 import { withNotice } from "./redact";
-import { Clock, Effect, Option, Result, Schema, Semaphore } from "effect";
+import { Clock, Data, Effect, FileSystem, Option, Path, Result, Schema, Semaphore } from "effect";
+import { promptTaskChat } from "./dispatcher";
 import { CardRows } from "./card-rows";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import {
@@ -74,6 +75,15 @@ import { isString } from "./schema";
 import type { Filing } from "./task";
 import { FilingSchema } from "./task";
 import {
+  HAND_OVER_WORKFLOW,
+  handOverOf,
+  openDecisionsOn,
+  planDirOf,
+  planFiles,
+} from "./task-hand-over";
+import { machineHerd } from "./steering";
+import {
+  activityOf,
   adoptPlan,
   appendEvent,
   contextOf,
@@ -82,6 +92,7 @@ import {
   resolvePost,
   TaskContext,
 } from "./task-context";
+import type { TaskSpec } from "./task-context";
 import { checklistTickets } from "./task-record";
 import { criterionKey } from "./output";
 import { commitmentsOf, writeCommitment } from "./commitments";
@@ -105,6 +116,7 @@ import type { Failure, OpResult } from "./operations";
 import { Herdr, TASK_CHAT_LABEL } from "./herdr";
 import { CLAUDE_CHAT_MODEL, taskChatLaunch } from "./chat";
 import { ownCheckout, taskContext } from "./task-chat";
+import { shell } from "./inputs";
 import { readTaskContext } from "./task-record";
 import { runDir } from "./engine";
 import { Artefacts, projectOwner } from "./artefacts";
@@ -135,7 +147,9 @@ import {
   answeredBy,
   confirm as confirmProposal,
   decline as declineProposal,
+  everyProposal,
   journalOf,
+  record as recordProposal,
   read as readProposals,
   stepResults,
   stepSettled,
@@ -197,6 +211,132 @@ export const startIn = Effect.fn("RunActions.startIn")(function* (
       ? { found: { cwd: repository.path, label: named ?? "" } }
       : yield* workspaceNamed(env, named);
   return { atRoot, repository, where };
+});
+
+export const taskChatWhere = Effect.fn("RunActions.taskChatWhere")(function* (
+  env: PluginEnv,
+  named: string | undefined,
+) {
+  if (named !== undefined && Str.trim(named) === "") {
+    return { error: "the workspace is blank: name a checkout, or projects-root" };
+  }
+  const resolved = yield* startIn(env, named);
+  if ("error" in resolved) {
+    return resolved;
+  }
+  if (resolved.atRoot) {
+    return { root: (yield* projectsRoot(env)).path };
+  }
+  const where = resolved.where;
+  if (where === null || "error" in where) {
+    return where;
+  }
+  const own = yield* collieOwnRefusal(env, where.found.label, where.found.cwd);
+  if (own !== null) {
+    return { error: own };
+  }
+  const fs = yield* FileSystem.FileSystem;
+  const top = yield* shell("git", ["rev-parse", "--show-toplevel"], where.found.cwd);
+  const real = (at: string) => fs.realPath(at).pipe(Effect.orElseSucceed(() => at));
+  if (top.code !== 0 || (yield* real(Str.trim(top.stdout))) !== (yield* real(where.found.cwd))) {
+    return { error: `${named} names no checkout: ${where.found.cwd} is not a git checkout` };
+  }
+  return { source: where.found.cwd };
+});
+
+class HandOverRefused extends Data.TaggedError("HandOverRefused")<{ readonly message: string }> {}
+
+const decisionsOn = Effect.fn("RunActions.decisionsOn")(function* (env: PluginEnv, task: string) {
+  const runs = yield* listRuns(env, { _tag: "task", task }).pipe(
+    Effect.orElseSucceed(() => [] as const),
+  );
+  return openDecisionsOn(yield* everyProposal, task, runs, yield* Clock.currentTimeMillis);
+});
+
+// WARNING: asked at the door and again when carried out, since a yes can come after the spec or the Task moved.
+export const handOverReady = Effect.fn("RunActions.handOverReady")(function* (
+  env: PluginEnv,
+  action: Extract<Action, { kind: "task_start" }>,
+) {
+  if ((yield* readTask(action.task)) === null) {
+    return { error: `No Task "${action.task}" here; \`collie task list\` names them.` };
+  }
+  const spec = (yield* contextOf(action.task)).current;
+  const now = spec?.revision ?? 0;
+  if (action.revision !== now) {
+    return {
+      error: `Task ${action.task}'s spec is at revision ${now}, not ${action.revision}: read revision ${now} and hand that over`,
+    };
+  }
+  const read = handOverOf({
+    spec,
+    challenges: (yield* activityOf(action.task)).unresolved.length,
+    decisions: yield* decisionsOn(env, action.task),
+    started: null,
+  });
+  if (spec === null || read.missing.length > 0) {
+    return {
+      error: `revision ${now} of Task ${action.task}'s spec is not ready to hand over: ${Arr.join(read.missing, "; ")}`,
+    };
+  }
+  const workflow = action.workflow ?? HAND_OVER_WORKFLOW;
+  const workspace =
+    action.workspace ?? (yield* planningSource(env.stateDir, action.task)) ?? PROJECTS_ROOT_OPTION;
+  const resolved = yield* startIn(env, workspace);
+  if ("error" in resolved) {
+    return resolved;
+  }
+  const where = resolved.where;
+  if (where !== null && "error" in where) {
+    return where;
+  }
+  const saved = yield* moduleFor(where === null ? env : { ...env, cwd: where.found.cwd }, workflow);
+  if (saved === null || !("inputs" in saved)) {
+    return { error: `no Workflow ${workflow} here to build Task ${action.task}'s spec` };
+  }
+  const field = Arr.findFirst(
+    saved.inputs,
+    (one) => one.strategy === "work-source" || one.strategy === "plan-dir",
+  );
+  if (Option.isNone(field)) {
+    return {
+      error: `${workflow} takes no work source, so it cannot build from a Task spec; name a Workflow that does, such as ${HAND_OVER_WORKFLOW}`,
+    };
+  }
+  return { spec, workflow, workspace, field: field.value.name };
+});
+
+// WARNING: written once beside its place and renamed in, so no Run reads half a plan and nothing rewrites it.
+const writePlan = Effect.fn("RunActions.writePlan")(function* (
+  stateDir: string,
+  task: string,
+  spec: TaskSpec,
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const dir = planDirOf(stateDir, task, spec.revision);
+  if (yield* fs.exists(path.join(dir, "SPEC.md"))) {
+    return dir;
+  }
+  const draft = `${dir}.${yield* (yield* SecureRandom.SecureRandom).uuidV4()}`;
+  for (const [name, text] of planFiles(spec.text, spec.tickets)) {
+    const at = path.join(draft, name);
+    yield* fs.makeDirectory(path.dirname(at), { recursive: true });
+    yield* fs.writeFileString(at, text);
+  }
+  yield* fs
+    .rename(draft, dir)
+    .pipe(
+      Effect.catch((cause) =>
+        Effect.andThen(
+          fs.remove(draft, { recursive: true }),
+          fs
+            .exists(path.join(dir, "SPEC.md"))
+            .pipe(Effect.flatMap((there) => (there ? Effect.void : Effect.fail(cause)))),
+        ),
+      ),
+    );
+  return dir;
 });
 
 export const registerRunExecutors = Effect.fn("runActions.register")(function* () {
@@ -509,6 +649,7 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
       return started.ok
         ? {
             state: "applied" as const,
+            run: started.runId,
             note: withNotice(
               started.followed === undefined
                 ? `started ${started.runId}`
@@ -1854,22 +1995,119 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
       if ((yield* readTask(action.task)) === null) {
         return failed(taskMissing(action.task));
       }
+      const where = yield* taskChatWhere(env, action.workspace);
+      if (where !== null && "error" in where) {
+        return failed(where.error);
+      }
+      const { kind: _kind, ...asked } = action;
       const opened = yield* once(
         env.stateDir,
         {
           operation: "task_chat",
           request: by.requestId,
           ...by,
-          asked: { task: action.task },
+          asked,
           result: TaskChatOpened,
         },
-        openTaskChat(env, action.task),
+        openTaskChat(env, action.task, where).pipe(
+          Effect.tap((chat) =>
+            action.text === undefined
+              ? Effect.void
+              : promptTaskChat(new Herdr(env), chat.terminal, action.text, by),
+          ),
+        ),
       );
       return {
         state: "applied" as const,
         note: `${opened.terminal}; attach with ${opened.attach}`,
         task: action.task,
         chat: opened,
+      };
+    }).pipe(Effect.catch((cause) => Effect.succeed(failed(reason(cause))))),
+  );
+  // WARNING: an agent sending a plan to be built skips the human's reading of it, so its hand-over waits for their yes.
+  const handsOver = (by: Actor) =>
+    by.origin !== "agent" && (by.origin !== "chat" || by.said !== undefined);
+  registerExecutor("task_start", (action, by, env) =>
+    Effect.gen(function* () {
+      const ready = yield* handOverReady(env, action);
+      if ("error" in ready) {
+        return failed(ready.error);
+      }
+      const asked = {
+        task: action.task,
+        revision: action.revision,
+        workflow: ready.workflow,
+        workspace: ready.workspace,
+        inputs: action.inputs ?? {},
+      };
+      if (!handsOver(by)) {
+        const proposed = yield* once(
+          env.stateDir,
+          {
+            operation: "task_start",
+            request: by.requestId,
+            ...by,
+            asked,
+            result: Schema.Struct({ id: Schema.String, hash: Schema.String }),
+          },
+          Effect.gen(function* () {
+            const herd = (yield* readTask(action.task))?.herd ?? (yield* machineHerd(env));
+            const line = yield* recordProposal(herd, {
+              interpretation: `Hand Task ${action.task}'s spec revision ${action.revision} to Collie, to build with ${ready.workflow}`,
+              targets: [],
+              actions: [{ ...action, workflow: ready.workflow, workspace: ready.workspace }],
+              allowedNow: [],
+              intentVersions: {},
+              escalation: { task: action.task, revisions: {} },
+              by: actorName(by),
+            });
+            return { id: line.id, hash: line.content_hash };
+          }),
+        );
+        return {
+          state: "applied" as const,
+          note: `waiting for a human's yes on Task ${action.task}; nothing was started: collie confirm ${proposed.id} --hash ${proposed.hash}`,
+          task: action.task,
+        };
+      }
+      const started = yield* once(
+        env.stateDir,
+        {
+          operation: "task_start",
+          request: by.requestId,
+          ...by,
+          asked,
+          result: Schema.Struct({ run: Schema.String, note: Schema.String }),
+        },
+        Effect.gen(function* () {
+          const plan = yield* writePlan(env.stateDir, action.task, ready.spec);
+          const start = executorFor("start");
+          const done =
+            start === undefined
+              ? failed("executor_missing")
+              : yield* start(
+                  {
+                    kind: "start",
+                    workflow: ready.workflow,
+                    inputs: { ...action.inputs, [ready.field]: plan },
+                    workspace: ready.workspace,
+                    task: action.task,
+                  },
+                  by,
+                  env,
+                );
+          if (done.run === undefined) {
+            return yield* new HandOverRefused({ message: done.note ?? "the start was refused" });
+          }
+          return { run: done.run, note: done.note ?? `started ${done.run}` };
+        }),
+      );
+      return {
+        state: "applied" as const,
+        note: `${started.note} from spec revision ${action.revision}`,
+        task: action.task,
+        run: started.run,
       };
     }).pipe(Effect.catch((cause) => Effect.succeed(failed(reason(cause))))),
   );
@@ -3093,11 +3331,101 @@ export const createSuggested = Effect.fn("runActions.createSuggested")(function*
   }
 });
 
-const openingChat = Semaphore.makeUnsafe(1);
+const openingChats = new Map<string, Semaphore.Semaphore>();
+const openingChat = (task: string) => {
+  const known = openingChats.get(task);
+  if (known !== undefined) {
+    return known;
+  }
+  const made = Semaphore.makeUnsafe(1);
+  openingChats.set(task, made);
+  return made;
+};
+
+const sourceFile = (stateDir: string, task: string) =>
+  Effect.map(Path.Path, (path) => path.join(stateDir, "task-chats", task, "source"));
+
+export const planningSource = Effect.fn("RunActions.planningSource")(function* (
+  stateDir: string,
+  task: string,
+) {
+  const kept = yield* (yield* FileSystem.FileSystem)
+    .readFileString(yield* sourceFile(stateDir, task))
+    .pipe(Effect.orElseSucceed(() => ""));
+  return Str.trim(kept) || null;
+});
+
+// WARNING: written before the cut, so a planning checkout on disk always has its source.
+const keepSource = Effect.fn("RunActions.keepSource")(function* (
+  stateDir: string,
+  task: string,
+  source: string,
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const at = yield* sourceFile(stateDir, task);
+  yield* fs.makeDirectory((yield* Path.Path).dirname(at), { recursive: true });
+  yield* fs.writeFileString(at, source);
+});
+
+const forgetSource = (stateDir: string, task: string) =>
+  Effect.flatMap(sourceFile(stateDir, task), (at) =>
+    Effect.flatMap(FileSystem.FileSystem, (fs) => fs.remove(at, { force: true })),
+  ).pipe(Effect.ignore);
+
+const remoteGit = (args: Array<string>, cwd: string) =>
+  shell("git", args, cwd).pipe(
+    Effect.timeoutOption("2 minutes"),
+    Effect.map(Option.getOrElse(() => ({ code: 124, stdout: "", stderr: "timed out" }))),
+  );
+
+class PlanningCheckoutRefused extends Data.TaggedError("PlanningCheckoutRefused")<{
+  readonly message: string;
+}> {}
+
+// WARNING: detached, never a branch, so it is never part of the Task's work.
+const cutPlanningCheckout = Effect.fn("RunActions.cutPlanningCheckout")(function* (
+  source: string,
+  at: string,
+  task: string,
+) {
+  const remote = yield* remoteGit(["ls-remote", "--symref", "origin", "HEAD"], source);
+  const branch = /^ref: refs\/heads\/(\S+)\tHEAD$/m.exec(remote.stdout)?.[1];
+  if (remote.code !== 0 || branch === undefined) {
+    return yield* new PlanningCheckoutRefused({
+      message: `could not read origin's default branch in ${source}: ${Str.trim(remote.stderr ?? "")}`,
+    });
+  }
+  const tracking = `refs/collie/planning/${task}`;
+  const fetched = yield* remoteGit(
+    ["fetch", "--quiet", "--no-tags", "--refmap=", "origin", `+refs/heads/${branch}:${tracking}`],
+    source,
+  );
+  if (fetched.code !== 0) {
+    return yield* new PlanningCheckoutRefused({
+      message: `could not fetch origin's ${branch} in ${source}: ${Str.trim(fetched.stderr ?? "")}`,
+    });
+  }
+  const added = yield* shell(
+    "git",
+    ["worktree", "add", "--quiet", "--detach", at, tracking],
+    source,
+  );
+  yield* shell("git", ["update-ref", "-d", tracking], source);
+  if (added.code !== 0) {
+    return yield* new PlanningCheckoutRefused({
+      message: `could not cut a planning checkout of ${source}: ${Str.trim(added.stderr ?? "")}`,
+    });
+  }
+  return at;
+});
 
 // WARNING: at most one live chat per Task: core's roster is asked under the lock before a launch.
-const openTaskChat = (env: PluginEnv, task: string) =>
-  openingChat.withPermits(1)(
+const openTaskChat = (
+  env: PluginEnv,
+  task: string,
+  where: { readonly root: string } | { readonly source: string } | null,
+) =>
+  openingChat(task).withPermits(1)(
     Effect.gen(function* () {
       const herdr = new Herdr(env);
       const answer = (terminal: string) => {
@@ -3114,6 +3442,21 @@ const openTaskChat = (env: PluginEnv, task: string) =>
         return answer(live.terminal);
       }
       const runs = yield* listRuns(env, { _tag: "task", task });
+      const planning = (yield* Path.Path).join(env.stateDir, "task-chats", task, "checkout");
+      const kept =
+        where !== null && "root" in where
+          ? where.root
+          : yield* ownCheckout([...Arr.map(runs, (run) => run.worktree?.path), planning]);
+      const checkout =
+        kept ??
+        (where !== null && "source" in where
+          ? yield* Effect.andThen(
+              keepSource(env.stateDir, task, where.source),
+              cutPlanningCheckout(where.source, planning, task).pipe(
+                Effect.tapError(() => forgetSource(env.stateDir, task)),
+              ),
+            )
+          : undefined);
       const launch = yield* taskChatLaunch({
         env,
         task,
@@ -3125,7 +3468,7 @@ const openTaskChat = (env: PluginEnv, task: string) =>
           kept: undefined,
           now: yield* Clock.currentTimeMillis,
         }),
-        checkout: yield* ownCheckout(Arr.map(runs, (run) => run.worktree?.path)),
+        checkout,
       });
       const terminal = `${task}-chat`;
       yield* herdr.agentLaunch({

@@ -3278,6 +3278,38 @@ when you detach or Desktop closes, and asking for it again reattaches to the sam
 when its harness exits it is gone, and the next ask starts a fresh one. While it is live,
 the Task's card carries its terminal, harness, model and the status core reports.
 
+**A Task is planned in its chat before any Run.** Name where with `workspace`
+(`collie task chat <task> --workspace <checkout>`): a checkout's path or its directory name
+under the Projects root, or `projects-root`. A checkout gets a planning checkout, a git
+worktree of it detached at its remote default branch's head, in
+`task-chats/<task>/checkout` in the host's state directory. It is on no branch, so nothing
+in it is the Task's work until a Run builds it. `projects-root` plans at the Projects root.
+Asking again reuses the live chat and the same planning checkout. The chat keeps the plan in
+the Task spec with `task_edit_spec`, one `### NN Title` ticket per piece of work, each
+naming its `**Repo:**` and its acceptance criteria. Nothing removes planning checkouts yet:
+delete `task-chats/<task>/checkout` with `git worktree remove` from its source checkout
+when the Task no longer needs it.
+
+**A build's questions come back to the Task chat.** While a Task's chat is live, every
+agent of a Run in that Task is told, in its prompt, to ask it a question the plan does not
+cover with `collie_do task_chat` and a `text`, and that the answer comes back as a
+Delivery to its Run. Where a workflow names a live planner too (`askRoute`), the Task chat
+comes first and the planner after it; with neither live, the prompt reads as before. An
+agent's question arrives in the Task chat under its sender line, and the chat answers with
+`collie_do deliver` to that Run and agent. Words you send it yourself
+(`collie task chat <task> --text …`) arrive with no sender line. If the chat is not live,
+it is started first. A question an agent asks with its harness's own question tool is still
+a Decision on its Run.
+
+**Hand to Collie builds the spec you read.** The Task's card says what its current spec
+revision still lacks: tickets, acceptance criteria, a ticket's repository, an answer to a
+challenge or an open decision. Once nothing is missing, `collie task start <task>` (or
+asking chat to hand it over) writes that revision as a plan in the Task's folder and starts
+`implement` on it in the Task, where the Task planned unless you name a workspace. A
+revision that moved since you read it is refused, naming the current one. When an agent
+asks for the hand-over, it waits on the Task as a proposal for your yes; nothing starts
+until you give it.
+
 **Chat chooses a workflow by its description**, which `collie_workspaces` lists beside each
 one; an ad-hoc request that is none of the others is `general`, in either chat.
 
@@ -3533,7 +3565,9 @@ an older Collie recorded is not read at all; `collie run start` begins the same 
 ## Hand-offs between runs
 
 A Run knows about the long-lived agents of its **lineage** only: itself, the Run it was
-started from or whose plan it builds, and so on up. An `implement` given a plan's
+started from or whose plan it builds, and so on up. Before any of them, a Run in a Task is
+pointed at its Task's live Task chat (see
+[Talking to Collie about a Herd](#talking-to-collie-about-a-herd)). An `implement` given a plan's
 `runs/<id>/plan`, however it was started, asks that plan's planner;
 another Run's planner or implementer, however recently it was started from the same place,
 is never the one asked or handed work.

@@ -43,3 +43,14 @@ test("comparing two revisions names the requirement and the dependent ticket one
   expect(compared.removedTickets).toEqual([]);
   expect(Arr.map(revision(FIRST_SPEC, 1).tickets, (one) => one.id)).toEqual(["1", "2"]);
 });
+
+test("a ticket whose Repo is left blank names no repository and keeps its first criterion", () => {
+  const [ticket] = ticketsInSpec(
+    Arr.join(
+      ["## Tickets", "### 01 Refuse a replay", "**Repo:**", "- [ ] A replay is refused", ""],
+      "\n",
+    ),
+  );
+  expect(ticket?.repo).toBeNull();
+  expect(ticket?.criteria).toEqual(["A replay is refused"]);
+});

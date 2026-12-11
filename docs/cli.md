@@ -1607,9 +1607,10 @@ when the turn ends, and a message from any other Claude session is not used.
 "Chat about this Task" does: a fresh Claude Code agent each time, seeded from the Task
 context. Each message you send is posted to the Task as a note first, so the Task's next
 Hand-over reads it, and the agent is given the Task context again with it (the
-`chat task-turn` hook). It runs in the Task's own checkout when one of its Runs has a
-worktree on this Machine, and otherwise in a folder of its own; a Project is never a
-directory.
+`chat task-turn` hook). A message that starts with an agent's sender line is that agent's
+question, sent with `task_chat`'s `text`, and is not posted as yours. It runs in the Task's
+own checkout when one of its Runs has a worktree on this Machine, and otherwise in a folder
+of its own; a Project is never a directory.
 
 `collie task chat <id>` asks the Task's host for the Task's chat in a core terminal
 instead of this one. The host keeps at most one live per Task: it answers with the one
@@ -1624,8 +1625,65 @@ same `task_chat` action, and the host's audit records who asked. While the termi
 live, the Task's board entry carries `chat`: its terminal, harness, model and the status
 core reports for it (`working`, `blocked`, `idle`…); it is gone once the terminal ends.
 
+`--workspace` says where to plan a Task that has no Run checkout on disk, read as an agent's
+start reads it: a checkout's path, its directory name under the Projects root, or
+`projects-root`. A checkout gets a planning checkout: a git worktree of it, detached at
+the head of the branch `origin`'s HEAD names now (fetched first), in
+`task-chats/<id>/checkout` in the host's state directory. It is never on a branch, so it is
+never part of the Task's work, and the checkout it was cut from is kept beside it in
+`task-chats/<id>/source`. A checkout whose `origin` cannot be read or fetched within two
+minutes gets no planning checkout and no chat. `projects-root` runs the chat at the
+Projects root and cuts nothing. A later `task chat` reuses the live terminal and the
+planning checkout, and never cuts a second one; a Run's checkout on disk is used before
+either. A `--workspace` that is blank, or names no git checkout's top directory, is refused `invalid_input` and
+nothing is launched. The Task chat's prompt has it keep the plan in the Task spec with
+`task_edit_spec`: an Objective, a Done when, and a `## Tickets` section of `### NN Title`
+tickets, each with a `**Repo:**` line, a `**Blocked by:**` line where one applies, and
+its acceptance criteria.
+
+`--text` sends the Task chat words once it is open, starting one first when none is live,
+through core's agent prompt. An agent's words (`task_chat` with `text` through
+`collie_do`) start with its sender line, `From <agent> of <run> on <machine>. Answer with
+collie_do deliver to <run> …`; a human's, from this command, Desktop or the board, go
+as typed. The Task chat's prompt tells it that a message with a sender line is that agent's
+question, and to answer with `collie_do deliver` to its Run and agent. A chat core still
+answers `unavailable` while it starts is tried again every half second for up to a minute.
+A request id sends the text once, however often it is retried.
+
 ```sh
 collie --json task chat task-1a2b3c4d
+collie --json task chat task-1a2b3c4d --workspace collie
+collie --json task chat task-1a2b3c4d --workspace projects-root
+collie --json task chat task-1a2b3c4d --text "Split ticket 02 in two."
+```
+
+`collie task start <id> [--revision N] [--workflow W] [--input k=v…]` hands a Task's spec
+to Collie. The host writes that revision once as a plan in `task-chats/<id>/plans/<N>`: its
+`SPEC.md` and one `issues/NN-<slug>.md` per ticket, with its `**Repo:**`, `**Blocked by:**`
+and acceptance criteria. A second hand-over of the same revision reuses it. The host then
+starts the Workflow, `implement` unless `--workflow` names another, in the Task, through the
+same start `run start` takes, with its work-source Input set to that plan. `--workspace`
+places it; without one it goes where the Task planned (the checkout its planning checkout
+was cut from), else `projects-root`. `--revision` is the one you read, the current one when
+left out. The answer's `data` is `{task, revision, run}`. Each of these is refused
+`invalid_input` and starts nothing: a revision that is no longer the current one (naming the
+current one), a spec that is not ready (naming what is missing), and a Workflow with no
+work-source Input.
+
+A spec is ready when it has tickets, each with acceptance criteria and a `**Repo:**`, and
+the Task has no unanswered challenge and no open decision. The board's entry for a Task with
+no Run yet, or whose Runs were started from its spec, carries `handOver`: the current
+`revision`, its `tickets` and `criteria` counts, `missing` in plain words (empty when it is
+ready), and `started`, the Run started from that revision or `null`.
+
+Chat and agents take the same `task_start` action. An agent's, or chat's without your
+words, is not carried out: it is recorded as a proposal on the Task that never expires
+and that only a human's `collie confirm` starts. A yes given after the spec moved is refused,
+naming the current revision.
+
+```sh
+collie --json task start task-1a2b3c4d
+collie --json task start task-1a2b3c4d --revision 3 --workspace collie
 ```
 
 `tools` is the same contract native chat is given, and it is the whole of what chat can

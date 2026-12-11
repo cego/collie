@@ -43,6 +43,7 @@ import { isJsonObject } from "../schema";
 import { TOOLS, toolNamed } from "../tools";
 import { UnknownJson, answering, cliDoor, requestIdFlag, stdinText } from "./shared";
 import { mutation } from "../envelope";
+import { fromAnAgent } from "../dispatcher";
 
 // WARNING: a changed preference is pending, not a fact about the running pane.
 const status = Command.make("status", {}, () =>
@@ -317,7 +318,7 @@ const taskTurn = Command.make(
           ),
         );
         const [done] =
-          said === ""
+          said === "" || fromAnAgent(said)
             ? []
             : yield* actAsked(env, {
                 door: yield* cliDoor(env),
@@ -325,7 +326,7 @@ const taskTurn = Command.make(
                 request: yield* newRequestId(),
               });
         const kept =
-          said === ""
+          said === "" || fromAnAgent(said)
             ? undefined
             : done?.state === "applied"
               ? `posted ${done.note}`

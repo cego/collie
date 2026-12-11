@@ -11,7 +11,7 @@ import type { Criterion } from "./output";
 import type { Verification } from "./verify";
 import { orderedTickets } from "./plan";
 import type { SpecTicket } from "./task-spec";
-import { objectiveIn, doneIn, requirementsIn, ticketsInSpec } from "./task-spec";
+import { objectiveIn, doneIn, repoIn, requirementsIn, ticketsInSpec } from "./task-spec";
 import { afterMergeIn } from "./plan";
 import { readTask } from "./task";
 import { readProject } from "./project";
@@ -49,6 +49,7 @@ const TicketSchema = Schema.Struct({
   afterMerge: Schema.Array(Schema.String),
   checks: Schema.Array(Schema.String),
   text: Schema.String,
+  repo: Schema.optionalKey(Schema.NullOr(Schema.String)),
 });
 
 export const TaskSpecSchema = Schema.Struct({
@@ -157,6 +158,14 @@ export interface ContextApi {
   ) => Effect.Effect<void>;
   readonly mark: (task: string) => Effect.Effect<number>;
   readonly marksOf?: (tasks: ReadonlyArray<string>) => Effect.Effect<ReadonlyMap<string, number>>;
+  readonly readinessOf: (
+    tasks: ReadonlyArray<string>,
+  ) => Effect.Effect<ReadonlyMap<string, Readiness>>;
+}
+
+export interface Readiness {
+  readonly spec: TaskSpec | null;
+  readonly challenges: number;
 }
 
 export class TaskContext extends Context.Service<TaskContext, ContextApi>()("collie/TaskContext") {}
@@ -273,6 +282,39 @@ export const taskContextLayer = Layer.effect(TaskContext)(
               }
               return marks;
             }).pipe(Effect.orDie),
+      readinessOf: (tasks) =>
+        tasks.length === 0
+          ? Effect.succeed(new Map<string, Readiness>())
+          : Effect.gen(function* () {
+              const specs = yield* sql<{ readonly task: string; readonly record: string }>`
+                SELECT task, record FROM collie_task_specs
+                WHERE task IN ${sql.in(tasks)}
+                  AND revision = (SELECT MAX(revision) FROM collie_task_specs AS later WHERE later.task = collie_task_specs.task)
+              `;
+              const posts = yield* sql<{ readonly task: string; readonly record: string }>`
+                SELECT task, record FROM collie_task_posts WHERE task IN ${sql.in(tasks)}
+              `;
+              const latest = new Map(
+                Arr.flatMap(specs, (row) =>
+                  Option.toArray(
+                    Option.map(decodeSpec(row.record), (spec) => [row.task, spec] as const),
+                  ),
+                ),
+              );
+              const postsOf = Arr.groupBy(
+                Arr.flatMap(posts, (row) => Option.toArray(decodePost(row.record))),
+                (post) => post.task,
+              );
+              return new Map(
+                Arr.map(tasks, (task) => [
+                  task,
+                  {
+                    spec: latest.get(task) ?? null,
+                    challenges: unanswered(postsOf[task] ?? []).length,
+                  },
+                ]),
+              );
+            }).pipe(Effect.orDie),
     } satisfies ContextApi;
   }),
 );
@@ -334,6 +376,7 @@ export const adoptPlan = Effect.fn("TaskContext.adoptPlan")(function* (input: {
     id: slice.number,
     title: slice.title,
     blockedBy: slice.blockedBy,
+    repo: repoIn(byFile.get(slice.file) ?? ""),
     criteria: slice.criteria,
     afterMerge: afterMergeIn(byFile.get(slice.file) ?? ""),
     checks: slice.checks,
