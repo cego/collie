@@ -3596,7 +3596,19 @@ export const frontDoorHandlers = (
             ),
           ),
         publish: (
-          { runId, title, file, onto, pushOnly, skipCi, replaceDescription, head, branch, request },
+          {
+            runId,
+            title,
+            file,
+            onto,
+            pushOnly,
+            skipCi,
+            replaceDescription,
+            forceWithLease,
+            head,
+            branch,
+            request,
+          },
           { client },
         ) =>
           Effect.gen(function* () {
@@ -3631,7 +3643,11 @@ export const frontDoorHandlers = (
                 operation: "publish",
                 request,
                 ...whoOf(client),
-                asked: replaceDescription ? { ...asked, replaceDescription } : asked,
+                asked: {
+                  ...asked,
+                  ...(replaceDescription && { replaceDescription }),
+                  ...(forceWithLease && { forceWithLease }),
+                },
                 result: Schema.Struct({ url: Schema.String }),
               },
               Effect.gen(function* () {
@@ -3644,6 +3660,7 @@ export const frontDoorHandlers = (
                     pushOnly,
                     skipCi,
                     replaceDescription,
+                    forceWithLease,
                     branch: pin.branch,
                   })
                   .pipe(

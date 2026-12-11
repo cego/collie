@@ -1,9 +1,9 @@
 import * as Arr from "effect/Array";
 import * as Str from "effect/String";
-import { Effect, Schema } from "effect";
+import { Effect, Option, Schema } from "effect";
 import * as SqlClient from "effect/sql/SqlClient";
 import { appendRunJournal, readRunJournal, runJournal } from "./journal";
-import { PUSHES_JOURNAL, PUSHES_MIGRATION_ID } from "./run-records";
+import { PUSHES_JOURNAL, PUSHES_MIGRATION_ID, RunRecords } from "./run-records";
 import { epochMs } from "./time";
 
 export const Push = Schema.Struct({
@@ -25,6 +25,23 @@ export const recordPush = (runDir: string, line: Push) =>
   appendRunJournal(runJournal(runDir, PUSHES), PushJson, line);
 
 export const readPushes = (runDir: string) => readRunJournal(runJournal(runDir, PUSHES), PushJson);
+
+const decodePush = Schema.decodeUnknownOption(PushJson);
+
+export const lastPushOf = (runs: ReadonlyArray<string>, branch: string) =>
+  Effect.gen(function* () {
+    const byRun = yield* (yield* RunRecords).linesOf(runs, PUSHES);
+    let newest: Push | undefined;
+    for (const lines of byRun.values()) {
+      for (const line of lines) {
+        const push = Option.getOrUndefined(decodePush(line));
+        if (push?.branch === branch && (newest === undefined || push.at > newest.at)) {
+          newest = push;
+        }
+      }
+    }
+    return newest?.head ?? null;
+  });
 
 const NOBODY: ReadonlyMap<string, ReadonlySet<string>> = new Map();
 

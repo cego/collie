@@ -322,7 +322,7 @@ import type {
   StoreApi,
 } from "./store";
 import { HostRefused, RequestedBy, RunReport } from "./board-model";
-import { recordPush } from "./pushes";
+import { lastPushOf, recordPush } from "./pushes";
 import type { Disposition } from "./board-model";
 import {
   TASK_INPUT,
@@ -353,7 +353,7 @@ import {
 import { slackMessageRef } from "./slack";
 import { ConnectionId } from "./connection-model";
 import type { ConnectionReading } from "./connection-model";
-import { StartedSchema } from "./automode";
+import { StartedSchema, withoutCredentials } from "./automode";
 import type { RunAuthority, Started } from "./automode";
 import { WorktreeRecordSchema } from "./run";
 import type { WorktreeRecord } from "./run";
@@ -1174,7 +1174,7 @@ export const SDK_DECLARATIONS = `declare module "collie" {
       readonly onto?: string | undefined;
       readonly branch?: string | undefined;
     }) => Effect.Effect<MrReady>;
-    readonly publish: (options: { readonly runId: string; readonly title: string; readonly file: string; readonly onto?: string | undefined; readonly pushOnly?: boolean | undefined; readonly skipCi?: boolean | undefined; readonly replaceDescription?: boolean | undefined; readonly head?: string | undefined; readonly branch?: string | undefined }) => Effect.Effect<{ readonly url: string }, WorkflowError>;
+    readonly publish: (options: { readonly runId: string; readonly title: string; readonly file: string; readonly onto?: string | undefined; readonly pushOnly?: boolean | undefined; readonly skipCi?: boolean | undefined; readonly replaceDescription?: boolean | undefined; readonly forceWithLease?: boolean | undefined; readonly head?: string | undefined; readonly branch?: string | undefined }) => Effect.Effect<{ readonly url: string }, WorkflowError>;
     /**
      * The checkout's branch's open merge request where it merges itself once green, else null.
      * Fails, saying why, where the forge cannot be read: not knowing is not a no.
@@ -6371,10 +6371,57 @@ export const hostLayer: (options: {
               if (!asked.pushOnly && !ready.existing && !Str.trim(title)) {
                 return yield* fail("a new merge request needs --title");
               }
+              const lease = asked.forceWithLease
+                ? yield* Effect.gen(function* () {
+                    const rows =
+                      place.task === null
+                        ? yield* store.ofRuns([asked.runId])
+                        : yield* store.inTask(place.task);
+                    const remote = yield* runShell("git", ["remote", "get-url", "origin"], cwd);
+                    const origin =
+                      remote.code === 0 ? withoutCredentials(Str.trim(remote.stdout)) : null;
+                    const created = Arr.some(rows, (row) => {
+                      const made = authorityOf(
+                        Option.getOrUndefined(decodePlaced(row.checkout ?? ""))?.worktree ?? null,
+                        undefined,
+                      ).created;
+                      return made?.branch === branch && made.origin === origin;
+                    });
+                    if (!created) {
+                      return yield* fail(
+                        `no Run of this Task created ${branch} on origin, so --force-with-lease cannot publish it`,
+                      );
+                    }
+                    const protects = yield* here.forge.protects(
+                      here.project,
+                      branch,
+                      cwd,
+                      runShell,
+                    );
+                    if (protects !== false) {
+                      return yield* fail(
+                        protects
+                          ? `${branch} is protected on the forge, so --force-with-lease cannot publish it`
+                          : `whether the forge protects ${branch} could not be read, so --force-with-lease cannot publish it`,
+                      );
+                    }
+                    const expected = yield* lastPushOf(
+                      Arr.map(rows, (row) => row.run),
+                      branch,
+                    ).pipe(Effect.provideService(RunRecords, runRecords));
+                    if (expected === null) {
+                      return yield* fail(
+                        `no Run of this Task has published ${branch}, so --force-with-lease has no head to lease`,
+                      );
+                    }
+                    return expected;
+                  })
+                : null;
               const pushed = yield* runShell(
                 "git",
                 [
                   "push",
+                  ...(lease === null ? [] : [`--force-with-lease=refs/heads/${branch}:${lease}`]),
                   "origin",
                   `${head}^{commit}:refs/heads/${branch}`,
                   ...(asked.skipCi && here.forge.name === "gitlab" ? ["-o", "ci.skip"] : []),
@@ -6382,7 +6429,12 @@ export const hostLayer: (options: {
                 cwd,
               );
               if (pushed.code !== 0) {
-                return yield* fail(whatItSaid(pushed));
+                const said = whatItSaid(pushed);
+                return yield* fail(
+                  lease === null && Str.includes("non-fast-forward")(said)
+                    ? `${said}\n--force-with-lease publishes a rebased head of a branch this Run's Task created`
+                    : said,
+                );
               }
               yield* Context.get(bun, Branches).want({
                 cwd,

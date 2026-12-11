@@ -511,3 +511,217 @@ test("a publish refuses when the checkout leaves its branch while the forge is l
       }),
     ["plain.workflow.ts"],
   ));
+
+const leasing = (world: World, published: boolean) =>
+  Effect.gen(function* () {
+    const bare = `${world.home}/origin.git`;
+    const git = (args: ReadonlyArray<string>, cwd = world.project) =>
+      exec(["git", ...args], { cwd }).pipe(
+        Effect.map((done) => {
+          expect({ git: args, exit: done.exitCode, said: done.stderr }).toMatchObject({ exit: 0 });
+          return Str.trim(done.stdout);
+        }),
+      );
+    for (const args of [
+      ["init", "-b", "main"],
+      ["config", "user.name", "Tester"],
+      ["config", "user.email", "test@example.com"],
+      ["commit", "--allow-empty", "-m", "Initial"],
+      ["checkout", "-B", "main"],
+      ["init", "--bare", bare],
+      ["-C", bare, "config", "receive.advertisePushOptions", "true"],
+      ["remote", "add", "origin", bare],
+      ["remote", "add", "upstream", `https://${PROJECT.gitlab}.git`],
+      ["push", "origin", "main"],
+      ["fetch", "origin"],
+      ["remote", "set-head", "origin", "main"],
+    ]) {
+      yield* git(args);
+    }
+    const bin = yield* Effect.acquireRelease(FakeBin.make(`${world.home}/bin`), (bin) =>
+      bin.restore(),
+    );
+    const fake = yield* forgeOnPath(bin, "gitlab", {
+      installed: true,
+      loggedIn: [FORGE_HOST.gitlab, "gitlab.cego.dk"],
+      login: "mk",
+      mrs: [],
+    });
+    const env = { COLLIE_FORGE_API: yield* serveForges(fake), PATH: Bun.env.PATH! };
+    const client = yield* connect(world.state, {
+      hostEnv: {
+        ...(yield* suiteEnv),
+        HC_SOCKET: Bun.env.HC_SOCKET!,
+        HOME: world.home,
+        COLLIE_CWD: world.project,
+        ...env,
+      },
+    });
+    const start = (args: ReadonlyArray<string>, cwd = world.project) =>
+      Effect.gen(function* () {
+        const started = yield* collie(world, args, { ...env, COLLIE_CWD: cwd }, undefined, cwd);
+        expect(started.envelope.error).toBeUndefined();
+        const { runId } = yield* Schema.decodeUnknownEffect(Started)(started.envelope.data);
+        expect((yield* collie(world, ["run", "wait", runId], env)).envelope.ok).toBe(true);
+        return runId;
+      });
+    const first = yield* start([
+      "run",
+      "start",
+      "placed",
+      "--input",
+      "work=Add a picker",
+      "--input",
+      "ending=succeed",
+    ]);
+    const placed = yield* client.run({ runId: first });
+    const checkout = placed!.cwd;
+    const branch = placed!.branch!;
+    const task = placed!.task!;
+    const publish = (runId: string, request: string, ...more: Array<string>) =>
+      Effect.map(
+        collie(
+          world,
+          ["run", "publish", runId, "--push-only", "--skip-ci", ...more, "--request-id", request],
+          env,
+        ),
+        ({ envelope }) => envelope,
+      );
+    yield* git(["commit", "--allow-empty", "-m", "Add a picker"], checkout);
+    if (published) {
+      expect(yield* publish(first, "first-push")).toMatchObject({ ok: true });
+    }
+    const follow = yield* start(
+      ["run", "start", "plain", "--task", task, "--input", "note=Sort the picker"],
+      checkout,
+    );
+    return {
+      git,
+      fake,
+      env,
+      start,
+      publish,
+      checkout,
+      branch,
+      follow,
+      bare,
+      onOrigin: exec(["git", "rev-parse", "--verify", "-q", `refs/heads/${branch}`], {
+        cwd: bare,
+      }).pipe(Effect.map((done) => Str.trim(done.stdout))),
+      rebase: (message: string) =>
+        git(["commit", "--amend", "--allow-empty", "-m", message], checkout).pipe(
+          Effect.andThen(git(["rev-parse", "HEAD"], checkout)),
+        ),
+    };
+  });
+
+const LEASED = ["placed.workflow.ts", "plain.workflow.ts"];
+
+test("a follow-up Run publishes its Task's rebased branch with --force-with-lease, and without it is refused naming the flag", () =>
+  proves(
+    "collie-lease-",
+    (world) =>
+      Effect.gen(function* () {
+        const { publish, follow, onOrigin, rebase } = yield* leasing(world, true);
+        const published = yield* onOrigin;
+        const rebased = yield* rebase("Add a sorted picker");
+        const plain = yield* publish(follow, "plain");
+        expect(plain.ok).toBe(false);
+        expect(plain.error?.message).toContain("--force-with-lease");
+        expect(yield* onOrigin).toBe(published);
+        expect((yield* publish(follow, "leased", "--force-with-lease")).ok).toBe(true);
+        expect(yield* onOrigin).toBe(rebased);
+        const again = yield* rebase("Add a sorted, filtered picker");
+        expect((yield* publish(follow, "leased-again", "--force-with-lease")).ok).toBe(true);
+        expect(yield* onOrigin).toBe(again);
+      }),
+    LEASED,
+  ));
+
+test("a forced publish after a push no Run of the Task made is refused, and origin keeps that commit", () =>
+  proves(
+    "collie-lease-",
+    (world) =>
+      Effect.gen(function* () {
+        const { git, publish, follow, onOrigin, rebase, bare, branch, checkout } = yield* leasing(
+          world,
+          true,
+        );
+        const other = `${world.home}/other`;
+        yield* git(["clone", "-q", "-b", branch, bare, other]);
+        yield* git(["commit", "--allow-empty", "-m", "Someone else's fix"], other);
+        yield* git(["push", "origin", branch], other);
+        const outside = yield* onOrigin;
+        yield* git(["fetch", "origin"], checkout);
+        yield* rebase("Add a sorted picker");
+        const refused = yield* publish(follow, "leased", "--force-with-lease");
+        expect(refused.ok).toBe(false);
+        expect(refused.error?.message).toContain("stale info");
+        expect(yield* onOrigin).toBe(outside);
+      }),
+    LEASED,
+  ));
+
+test("a forced publish of a branch no Run of the Task created is refused, and nothing is pushed", () =>
+  proves(
+    "collie-lease-",
+    (world) =>
+      Effect.gen(function* () {
+        const { start, env, publish, onOrigin, rebase, checkout } = yield* leasing(world, true);
+        const created = yield* collie(
+          world,
+          ["task", "create", "--instruction", "Sort the picker"],
+          env,
+        );
+        const { task } = yield* Schema.decodeUnknownEffect(Schema.Struct({ task: Schema.String }))(
+          created.envelope.data,
+        );
+        const outsider = yield* start(
+          ["run", "start", "plain", "--task", task, "--input", "note=Sort the picker"],
+          checkout,
+        );
+        const published = yield* onOrigin;
+        yield* rebase("Add a sorted picker");
+        const refused = yield* publish(outsider, "leased", "--force-with-lease");
+        expect(refused.ok).toBe(false);
+        expect(refused.error?.message).toContain("no Run of this Task created");
+        expect(yield* onOrigin).toBe(published);
+      }),
+    LEASED,
+  ));
+
+test("a forced publish is refused, and nothing is pushed, where the forge protects the branch or cannot say", () =>
+  proves(
+    "collie-lease-",
+    (world) =>
+      Effect.gen(function* () {
+        const { fake, publish, follow, onOrigin, rebase, branch } = yield* leasing(world, true);
+        const published = yield* onOrigin;
+        yield* rebase("Add a sorted picker");
+        const model = yield* fake.model();
+        yield* fake.set({ ...model, protectedBranches: [{ name: branch }] });
+        const guarded = yield* publish(follow, "protected", "--force-with-lease");
+        expect(guarded.ok).toBe(false);
+        expect(guarded.error?.message).toContain("protected");
+        yield* fake.set({ ...model, protectionDown: true });
+        const unread = yield* publish(follow, "unread", "--force-with-lease");
+        expect(unread.ok).toBe(false);
+        expect(unread.error?.message).toContain("could not be read");
+        expect(yield* onOrigin).toBe(published);
+      }),
+    LEASED,
+  ));
+
+test("a forced publish of a branch the Task created but never published is refused, and nothing is pushed", () =>
+  proves(
+    "collie-lease-",
+    (world) =>
+      Effect.gen(function* () {
+        const { publish, follow, onOrigin } = yield* leasing(world, false);
+        const refused = yield* publish(follow, "leased", "--force-with-lease");
+        expect(refused.ok).toBe(false);
+        expect(refused.error?.message).toContain("no Run of this Task has published");
+        expect(yield* onOrigin).toBe("");
+      }),
+    LEASED,
+  ));
