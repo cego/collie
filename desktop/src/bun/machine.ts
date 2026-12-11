@@ -538,7 +538,7 @@ const Connected = Schema.fromJsonString(
   ]),
 );
 
-const machineConnect = Effect.fn("Desktop.machineConnect")(function* (
+export const machineConnect = Effect.fn("Desktop.machineConnect")(function* (
   collie: ReadonlyArray<string>,
   machine: HerdrMachine,
   waitingOnSso: WaitingOnSso,

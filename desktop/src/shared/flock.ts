@@ -30,6 +30,7 @@ import { Drawn } from "./scale";
 import { FlockSettings } from "./flock-settings";
 import { CleanupListing } from "./machine-cleanup";
 import { MachineSchedules } from "./schedules";
+import { SavedStart } from "../../../src/schedule-model";
 import { MachineUsage } from "./usage";
 import { MachineCatalogue } from "./settings-agents";
 import { MachineConnections } from "./connections";
@@ -532,6 +533,7 @@ export const DesktopRpcs = RpcGroup.make(
     success: Schema.String,
     error: ActionFailed,
   }),
+  Rpc.make("sshHosts", { success: Schema.Array(Schema.String) }),
   Rpc.make("addMachine", {
     payload: { target: Schema.String, label: Schema.String },
     success: Schema.String,
@@ -656,8 +658,11 @@ export const DesktopRpcs = RpcGroup.make(
   Rpc.make("changeSchedule", {
     payload: {
       installation: Schema.String,
-      change: Schema.Literals(["pause", "resume", "remove"]),
+      change: Schema.Literals(["add", "pause", "resume", "remove"]),
       name: Schema.String,
+      cron: Schema.optional(Schema.String),
+      tz: Schema.optional(Schema.String),
+      start: Schema.optional(SavedStart),
       request: Schema.optional(Schema.String),
     },
     success: Schema.String,

@@ -1876,7 +1876,11 @@ connection, or an older Collie refusing it — is said on the page in its own wo
 **Machines** is a page that lists every Machine Desktop reaches — this computer first, then
 core's — with how it stands, and is where Machines join the Flock. Each joins the same way:
 
-- **Add Machine** takes an SSH target and a name. It opens the Machine's shared SSH
+- **Add Machine** takes an SSH target and a name, filled in with the first `Host` in
+  `~/.ssh/config` that has no wildcard and is not a Machine yet. It first tests the
+  connection: ssh reaches the target in batch mode, and `uname` names a platform Collie has
+  a runner for. A failed test is shown with its reason, and nothing is saved or routed. Once
+  both pass, it opens the Machine's shared SSH
   connection, asks for its SSO approval where needed, onboards it, then adds it to core
   with a `via` that rides that connection. Core uses the Machine's default session and
   never logs in by itself.
@@ -4430,11 +4434,26 @@ Native chat reads and manages its own Machine's Schedules and says which Machine
 for another Machine it runs `collie --machine <machine> schedule`.
 
 In Desktop, the Machines page has a **Schedules on <machine>** section for each Machine,
-with the same facts as `collie schedule list` and the cron expression put
-in words where it is a common one ("every day at 07:00"). Each row can be paused, resumed,
-removed, or moved with **Move to…**. A Machine Desktop cannot reach says so: its Schedules
-still fire there while its host runs. One whose Collie is too old to list them asks for an
-upgrade. There is no add form: ask the Flock chat to add one.
+with the same facts as `collie schedule list` and the cron in words ("every day at 07:00",
+"every Monday and Friday at 06:30", "on day 1 of each month at 07:00") with the expression
+beside it; a cron with no such reading shows its expression alone. Each row can be paused,
+resumed, removed, or moved with **Move to…**. A Machine Desktop cannot reach says so: its
+Schedules still fire there while its host runs. One whose Collie is too old to list them asks
+for an upgrade.
+
+**New Schedule** opens filled in from the Schedule that ran last (Workflow, its Inputs and
+checks, directory, Machine, time and time zone) and says it in one line, such as "Start
+self-improve on vm every day at 07:00, in /src/collie.", with when it fires next and, in a
+quieter line, which Schedule it copied; **Create Schedule** adds it as it reads. **Change…** opens the Workflow, Machine, directory, how it repeats (Daily, Weekdays,
+Weekly or a Cron of your own) and when. There is no one-off: a Schedule is a cron. Its name is
+the Workflow's, numbered where that Machine already has one by that name. A Workflow changed
+there starts with no Inputs, so one that requires Inputs is refused by its host, which the form
+says. With no Schedule to copy it starts on this computer from the latest Task on its board,
+with that Task's Workflow and checkout, and says so; where that Workflow needs Inputs, it takes
+the first Workflow there that needs none. With no such Task it starts in this computer's
+Projects root, with the first Workflow there that needs no Inputs. Choosing another Machine takes that Machine's first such
+Workflow instead and says no next time, since its clock is not known here. A Machine with no Schedules offers **New Schedule on
+<machine>**, the same form on that Machine.
 
 **Moving** a Schedule takes three steps over the two Machines' hosts: it is added on the
 other Machine, paused, with the same start; removed from this one; then resumed there. It
