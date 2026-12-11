@@ -127,8 +127,7 @@ import type { HostServices, KeptViews, Locate, Tending } from "./engine";
 import { RequestedBy, sortBoard } from "./board-model";
 import { TaskContext } from "./task-context";
 import { workSourceOf } from "./strategies";
-import type { Readiness } from "./task-context";
-import { handOverOf, openDecisions, planDirOf, plansOf } from "./task-hand-over";
+import { handOverOf, openDecisionsOn, planDirOf, plansOf, readinessKeeper } from "./task-hand-over";
 import { CardRows, writeCards } from "./card-rows";
 import type { Written } from "./card-rows";
 import { MERGE_REQUESTS } from "./merge-requests";
@@ -340,6 +339,7 @@ import {
   LineSchema as ProposalLineSchema,
   PROPOSALS,
   proposalsOf,
+  everyProposal,
   read as readProposals,
   RecordSchema,
   reconcileStep,
@@ -1826,8 +1826,7 @@ const hostBoard = (dir: string) =>
             const chat = chatsRead.get(view.id);
             return chat === undefined ? view : { ...view, chat };
           });
-    const readinessKept = new Map<string, { readonly seq: number; readonly read: Readiness }>();
-    // WARNING: read only for a Task whose context mark moved, so a warm board asks no SQL.
+    const readinessKept = readinessKeeper();
     const withHandOvers = (
       views: ReadonlyArray<TaskView>,
       run: (id: string) => RunFacts | undefined,
@@ -1848,37 +1847,37 @@ const hostBoard = (dir: string) =>
             return view.queued === true || runs.length > 0 ? [[view.id, runs] as const] : [];
           }),
         );
-        const stale = Arr.filter(
-          views,
-          (view) =>
-            handed.has(view.id) && readinessKept.get(view.id)?.seq !== (view.contextSeq ?? 0),
+        const readinessOf = yield* readinessKept(
+          Arr.filterMap(views, (view) =>
+            handed.has(view.id)
+              ? Result.succeed({ task: view.id, seq: view.contextSeq ?? 0 })
+              : Result.failVoid,
+          ),
+          (tasks) =>
+            TaskContext.use((context) => context.readinessOf(tasks)).pipe(
+              Effect.provideContext(bun),
+            ),
         );
-        if (stale.length > 0) {
-          const read = yield* TaskContext.use((context) =>
-            context.readinessOf(Arr.map(stale, (view) => view.id)),
-          ).pipe(Effect.provideContext(bun));
-          for (const view of stale) {
-            readinessKept.set(view.id, {
-              seq: view.contextSeq ?? 0,
-              read: read.get(view.id) ?? { spec: null, challenges: 0 },
-            });
-          }
-        }
+        const proposals = yield* everyProposal.pipe(Effect.provideContext(bun));
+        const now = yield* Clock.currentTimeMillis;
         return Arr.map(views, (view) => {
           const runs = handed.get(view.id);
-          const kept = readinessKept.get(view.id);
+          const kept = readinessOf(view.id);
           if (runs === undefined || kept === undefined) {
             return view;
           }
           const plan =
-            kept.read.spec === null
-              ? null
-              : planDirOf(env.stateDir, view.id, kept.read.spec.revision);
+            kept.spec === null ? null : planDirOf(env.stateDir, view.id, kept.spec.revision);
           const started = Arr.findFirst(runs, (one) => one.source === plan);
           const handOver = handOverOf({
-            spec: kept.read.spec,
-            challenges: kept.read.challenges,
-            decisions: openDecisions(view),
+            spec: kept.spec,
+            challenges: kept.challenges,
+            decisions: openDecisionsOn(
+              proposals,
+              view.id,
+              Arr.filterMap(view.runs, (id) => Result.fromNullishOr(run(id), () => undefined)),
+              now,
+            ),
             started: Option.isSome(started) ? started.value.id : null,
           });
           return { ...view, handOver };

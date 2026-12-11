@@ -73,7 +73,13 @@ import {
 import { isString } from "./schema";
 import type { Filing } from "./task";
 import { FilingSchema } from "./task";
-import { HAND_OVER_WORKFLOW, handOverOf, planDirOf, planFiles } from "./task-hand-over";
+import {
+  HAND_OVER_WORKFLOW,
+  handOverOf,
+  openDecisionsOn,
+  planDirOf,
+  planFiles,
+} from "./task-hand-over";
 import { machineHerd } from "./steering";
 import {
   activityOf,
@@ -140,7 +146,6 @@ import {
   answeredBy,
   confirm as confirmProposal,
   decline as declineProposal,
-  escalationsFor,
   everyProposal,
   journalOf,
   record as recordProposal,
@@ -240,18 +245,11 @@ export const taskChatWhere = Effect.fn("RunActions.taskChatWhere")(function* (
 
 class HandOverRefused extends Data.TaggedError("HandOverRefused")<{ readonly message: string }> {}
 
-const openDecisionsOn = Effect.fn("RunActions.openDecisionsOn")(function* (
-  env: PluginEnv,
-  task: string,
-) {
+const decisionsOn = Effect.fn("RunActions.decisionsOn")(function* (env: PluginEnv, task: string) {
   const runs = yield* listRuns(env, { _tag: "task", task }).pipe(
     Effect.orElseSucceed(() => [] as const),
   );
-  const escalated = Arr.filter(
-    escalationsFor(yield* everyProposal, task, yield* Clock.currentTimeMillis),
-    (line) => !Arr.every(line.actions, (one) => one.kind === "task_start"),
-  );
-  return Arr.reduce(runs, escalated.length, (sum, run) => sum + run.asking.length);
+  return openDecisionsOn(yield* everyProposal, task, runs, yield* Clock.currentTimeMillis);
 });
 
 // WARNING: asked at the door and again when carried out, since a yes can come after the spec or the Task moved.
@@ -272,7 +270,7 @@ export const handOverReady = Effect.fn("RunActions.handOverReady")(function* (
   const read = handOverOf({
     spec,
     challenges: (yield* activityOf(action.task)).unresolved.length,
-    decisions: yield* openDecisionsOn(env, action.task),
+    decisions: yield* decisionsOn(env, action.task),
     started: null,
   });
   if (spec === null || read.missing.length > 0) {

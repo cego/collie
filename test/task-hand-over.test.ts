@@ -2,12 +2,20 @@ import * as Str from "effect/String";
 import * as Arr from "effect/Array";
 import * as Option from "effect/Option";
 import { expect, test } from "bun:test";
-import { Effect, FileSystem, Schema } from "effect";
+import { Effect, FileSystem, Layer, Schema } from "effect";
+import * as Reactivity from "effect/reactivity/Reactivity";
+import * as SqliteClient from "@effect/sql-sqlite-bun/SqliteClient";
 import { readAudit } from "../src/audit";
 import { connect, frontDoor, socketOf } from "../src/host";
 import type { HostClient } from "../src/host";
 import { until } from "./support/host";
-import { hostRecords } from "./support/records";
+import type { ProposalRecord } from "../src/proposals";
+import { openDecisionsOn, readinessKeeper } from "../src/task-hand-over";
+import { epochMs } from "../src/time";
+import { hostRecords, issued, registeredAt } from "./support/records";
+import { runEffect } from "./support/effect";
+import { storeLayer } from "../src/store";
+import { TaskContext, taskContextLayer } from "../src/task-context";
 import { collie, proves } from "./support/world";
 import type { World } from "./support/world";
 
@@ -92,6 +100,106 @@ const handOver = (
   request: string,
   asked: { task: string; revision: number; workflow?: string; workspace?: string },
 ) => door.act({ actions: [{ kind: "task_start" as const, ...asked }], request });
+
+const proposal = (
+  id: string,
+  waiting: Pick<ProposalRecord, "targets" | "actions"> &
+    Partial<Pick<ProposalRecord, "escalation">>,
+) => {
+  const returned: ProposalRecord = {
+    kind: "proposal",
+    id,
+    content_hash: id,
+    interpretation: id,
+    allowed_now: [],
+    created_at: "2026-12-11T00:00:00.000Z",
+    expires_at: "2026-12-11T01:00:00.000Z",
+    intent_versions: {},
+    by: "chat",
+    state: "pending",
+    ...waiting,
+  };
+  return returned;
+};
+
+test("open decisions on a Task count its Runs' questions, each Proposal waiting on its Runs once and its other escalations, but not its own hand-over", () => {
+  const now = epochMs("2026-12-11T00:30:00.000Z");
+  const asked = { name: "build", prompt: "Build it?", options: [] };
+  const runs = [
+    { id: "run-a", asking: [asked, asked] },
+    { id: "run-b", asking: [] },
+  ];
+  const note = { kind: "task_post" as const, task: "task-1", text: "Ship it" };
+  const lines = [
+    proposal("hand-over", {
+      targets: [],
+      actions: [{ kind: "task_start", task: "task-1", revision: 1 }],
+      escalation: { task: "task-1", revisions: {} },
+    }),
+    proposal("escalated", {
+      targets: [],
+      actions: [note],
+      escalation: { task: "task-1", revisions: {} },
+    }),
+    proposal("both-runs", { targets: [{ run: "run-a" }, { run: "run-b" }], actions: [note] }),
+    proposal("elsewhere", { targets: [{ run: "run-z" }], actions: [note] }),
+    proposal("other-task", {
+      targets: [],
+      actions: [note],
+      escalation: { task: "task-2", revisions: {} },
+    }),
+  ];
+  expect(openDecisionsOn(lines, "task-1", runs, now)).toBe(4);
+  expect(openDecisionsOn(lines.slice(0, 1), "task-1", [], now)).toBe(0);
+});
+
+test("the board's readiness read asks no SQL for a Task whose context mark has not moved, and one batch for those that have", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const dir = yield* fs.makeTempDirectoryScoped({ prefix: "collie-readiness-kept-" });
+      const store = storeLayer(dir).pipe(
+        Layer.provideMerge(SqliteClient.layer({ filename: `${dir}/host.db` })),
+        Layer.provideMerge(Reactivity.layer),
+      );
+      yield* Effect.gen(function* () {
+        const context = yield* TaskContext;
+        const kept = readinessKeeper();
+        const board = (marks: ReadonlyArray<{ readonly task: string; readonly seq: number }>) =>
+          issued(kept(marks, context.readinessOf));
+        const cold = yield* board([
+          { task: "task-a", seq: 0 },
+          { task: "task-b", seq: 0 },
+        ]);
+        expect(cold.statements).toBe(2);
+        expect(cold.value("task-a")).toEqual({ spec: null, challenges: 0 });
+        const warm = yield* board([
+          { task: "task-a", seq: 0 },
+          { task: "task-b", seq: 0 },
+        ]);
+        expect(warm.statements).toBe(0);
+
+        yield* context.append({
+          task: "task-a",
+          revision: 1,
+          at: "2026-12-11T00:00:00.000Z",
+          actor: "mk",
+          rationale: null,
+          text: READY,
+          tickets: [],
+          source: null,
+          digest: "d-1",
+        });
+        const moved = yield* board([
+          { task: "task-a", seq: 1 },
+          { task: "task-b", seq: 0 },
+        ]);
+        expect(moved.statements).toBe(2);
+        expect(moved.value("task-a")?.spec?.revision).toBe(1);
+        expect(moved.value("task-b")).toEqual({ spec: null, challenges: 0 });
+      }).pipe(Effect.provide(taskContextLayer.pipe(Layer.provideMerge(store))));
+    }),
+  ));
 
 test("a Task's hand-over names a ticket with no criteria and one naming no repository until a revision fixes both, and a Task with no spec has none yet", () =>
   proves(
@@ -266,6 +374,50 @@ test("a chat's task_start without the human's words waits as a Proposal on the T
         expect((yield* handOverOf(world, later))?.started).toBeNull();
       }),
     ["hand-over.workflow.ts"],
+  ));
+
+test("an agent's task_start through the agent door waits as a Proposal on the Task and starts no Run", () =>
+  proves(
+    "collie-hand-over-agent-door-",
+    (world) =>
+      Effect.gen(function* () {
+        const desk = yield* human(world);
+        yield* (yield* FileSystem.FileSystem).writeFileString(
+          `${world.home}/outputs.json`,
+          '[{"verdict":"done"}]',
+        );
+        const asking = yield* desk.start({
+          project: world.project,
+          id: "attended",
+          request: "attended-1",
+          input: { work: "refunds" },
+        });
+        yield* until(
+          () => desk.run({ runId: asking.runId }),
+          (view) => Arr.some(view?.waiting ?? [], (one) => one.answer === null),
+        );
+        const builder = Option.getOrThrow(
+          Arr.findFirst(yield* registeredAt(world.state), (entry) => entry.runId === asking.runId),
+        ).agent;
+        const agent = yield* connect(world.state);
+        yield* agent.declare({ frontDoor: "agent", from: { run: asking.runId, agent: builder } });
+
+        const task = yield* queued(desk, "Refund a duplicate charge once");
+        yield* edit(desk, task, READY, 0);
+        const [done] = yield* handOver(agent, "agent-door-1", {
+          task,
+          revision: 1,
+          workspace: world.project,
+        });
+        expect(done?.note).toContain("waiting for a human's yes");
+        const card = yield* until(
+          () => cardOf(world, task),
+          (read) => read?.decision?.kind === "proposal",
+        );
+        expect(card?.handOver).toMatchObject({ missing: [], started: null });
+        expect(card?.runs ?? []).toEqual([]);
+      }),
+    ["hand-over.workflow.ts", "attended.workflow.ts"],
   ));
 
 test("collie task start hands the current revision over and answers with the started Run, recorded as the CLI", () =>

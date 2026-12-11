@@ -1,7 +1,12 @@
 import * as Arr from "effect/Array";
 import * as Str from "effect/String";
 import { pipe as pipe_ } from "effect/Function";
-import type { HandOver, TaskView } from "./board-model";
+import { Effect, Result } from "effect";
+import type { HandOver } from "./board-model";
+import { escalationsFor, pendingFor } from "./proposals";
+import type { ProposalLine } from "./proposals";
+import type { RunFacts } from "./runs";
+import type { Readiness } from "./task-context";
 import type { SpecTicket } from "./task-spec";
 
 export const HAND_OVER_WORKFLOW = "implement";
@@ -51,15 +56,45 @@ export const handOverLine = (task: string, revision: number) =>
   `hand ${task}'s spec revision ${revision} to Collie`;
 
 // WARNING: a Task's own hand-over waiting for a yes is what readiness leads to, so it is not an open decision.
-export const openDecisions = (view: Pick<TaskView, "id" | "decision" | "questions">) => {
-  const questions =
-    view.questions?.length ?? (view.decision === null || view.decision.kind !== "question" ? 0 : 1);
-  const proposed =
-    view.decision?.kind === "proposal" &&
-    !Arr.every(view.decision.actions, (action) =>
-      pipe_(action.text, Str.startsWith(`hand ${view.id}'s spec`)),
-    );
-  return questions + (proposed ? 1 : 0);
+export const openDecisionsOn = (
+  proposals: ReadonlyArray<ProposalLine>,
+  task: string,
+  runs: ReadonlyArray<Pick<RunFacts, "id" | "asking">>,
+  now: number,
+) => {
+  const proposed = new Set([
+    ...Arr.filterMap(escalationsFor(proposals, task, now), (line) =>
+      Arr.every(line.actions, (one) => one.kind === "task_start")
+        ? Result.failVoid
+        : Result.succeed(line.id),
+    ),
+    ...Arr.flatMap(runs, (run) => Arr.map(pendingFor(proposals, run.id, now), (line) => line.id)),
+  ]);
+  return Arr.reduce(runs, proposed.size, (sum, run) => sum + run.asking.length);
+};
+
+// WARNING: read only for a Task whose context mark moved, so a warm board asks no SQL.
+export const readinessKeeper = () => {
+  const kept = new Map<string, { readonly seq: number; readonly read: Readiness }>();
+  return <E, R>(
+    marks: ReadonlyArray<{ readonly task: string; readonly seq: number }>,
+    readinessOf: (
+      tasks: ReadonlyArray<string>,
+    ) => Effect.Effect<ReadonlyMap<string, Readiness>, E, R>,
+  ) =>
+    Effect.gen(function* () {
+      const stale = Arr.filter(marks, (mark) => kept.get(mark.task)?.seq !== mark.seq);
+      if (stale.length > 0) {
+        const read = yield* readinessOf(Arr.map(stale, (mark) => mark.task));
+        for (const mark of stale) {
+          kept.set(mark.task, {
+            seq: mark.seq,
+            read: read.get(mark.task) ?? { spec: null, challenges: 0 },
+          });
+        }
+      }
+      return (task: string) => kept.get(task)?.read;
+    });
 };
 
 const slugOf = (title: string) =>
