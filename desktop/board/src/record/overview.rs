@@ -16,8 +16,8 @@ use crate::calls::CallError;
 use collie_desktop_protocol::generated::{
     ActPayloadAction, Activity, Artefact, ArtefactCollection, ArtefactsPayload, ChangeDid,
     ChangeRun, LinearProgressItemState, Post, Relation, Scope as ChatScope, ScopeKind, Task,
-    TaskChangesSuccess, TaskContextSuccess, TaskPost, TaskPostTag, TaskReview, TaskRun,
-    TaskRunEvidence, TaskRunEvidencePayload, TaskRunsSuccess,
+    TaskChangesSuccess, TaskChatSuccess, TaskChatSuccessOpenedChat, TaskContextSuccess, TaskPost,
+    TaskPostTag, TaskReview, TaskRun, TaskRunEvidence, TaskRunEvidencePayload, TaskRunsSuccess,
 };
 use rune::edit::TextEdit;
 use rune::{El, Key, KeyEvent, Tx, col, row, text};
@@ -591,6 +591,84 @@ impl App {
             .task_of_record()
             .map(|task| task.name.clone())
             .or_else(|| label_read(record));
+        let Some(core) = self.core.clone() else {
+            return self.draw_task_chat(installation, id, name);
+        };
+        core.request(
+            "taskChat",
+            json!({"installation": installation, "task": id}),
+            move |app: &mut App, answer: Result<TaskChatSuccess, CallError>| match answer {
+                Ok(TaskChatSuccess::Opened(opened)) => {
+                    app.task_chat_opened(installation, id, opened.chat)
+                }
+                Ok(TaskChatSuccess::NotOffered(_)) if app.on_task(&installation, &id) => {
+                    app.sending = None;
+                    app.draw_task_chat(installation, id, name)
+                }
+                Ok(TaskChatSuccess::NotOffered(_)) => app.sending = None,
+                Err(why) => {
+                    app.sending = None;
+                    app.warn(format!("The Task chat did not open: {why}"))
+                }
+            },
+        );
+    }
+
+    /// Shows the host's Task chat first in the Terminal tab, while its Task's record is open.
+    fn task_chat_opened(
+        &mut self,
+        installation: String,
+        task: String,
+        chat: TaskChatSuccessOpenedChat,
+    ) {
+        let terminal = chat.terminal.clone();
+        if !self.serves_task_chat(&installation, &task) {
+            self.task_chats
+                .insert((installation.clone(), task.clone()), chat);
+        }
+        let Some(record) =
+            self.record.open.as_mut().filter(|r| {
+                r.installation == installation && r.task.as_deref() == Some(task.as_str())
+            })
+        else {
+            self.sending = None;
+            return;
+        };
+        if self.terminal.is_none() {
+            record.picked = Some(terminal.clone());
+        }
+        self.open_terminal_from("overview-chat");
+        self.pick_agent(terminal);
+    }
+
+    fn on_task(&self, installation: &str, task: &str) -> bool {
+        self.record
+            .open
+            .as_ref()
+            .is_some_and(|r| r.installation == installation && r.task.as_deref() == Some(task))
+    }
+
+    fn serves_task_chat(&self, installation: &str, task: &str) -> bool {
+        self.machines
+            .iter()
+            .filter(|m| m.machine.installation == installation)
+            .flat_map(|m| &m.cards)
+            .any(|card| card.id == task && card.chat.is_some())
+    }
+
+    /// Forgets each held `task_chat` answer once the board carries that chat, so the board
+    /// alone says when it ends.
+    pub(crate) fn settle_task_chats(&mut self) {
+        let held: Vec<_> = self.task_chats.keys().cloned().collect();
+        for key in held {
+            if self.serves_task_chat(&key.0, &key.1) {
+                self.task_chats.remove(&key);
+            }
+        }
+    }
+
+    /// Today's Desktop-drawn Task chat, for a host that does not start one itself.
+    fn draw_task_chat(&mut self, installation: String, id: String, name: Option<String>) {
         let scope = ChatScope {
             installation,
             id,
@@ -781,6 +859,17 @@ pub(super) fn overview_tab(app: &App, record: &Record, k: &Kit) -> El {
             .build(k)
             .key("overview-chat"),
     );
+    if record.task.is_some() {
+        sections.push(
+            Button::new("Send to…")
+                .variant(ButtonVariant::Outline)
+                .control_size(ControlSize::Small)
+                .help("Type this Task's reference into a terminal")
+                .on_press(App::send_record_to)
+                .build(k)
+                .key("overview-send-to"),
+        );
+    }
     if task.is_some_and(|task| task.project_id.clone().flatten().is_some()) {
         sections.push(
             Button::new("Project guidance")

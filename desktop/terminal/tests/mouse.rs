@@ -54,8 +54,10 @@ fn session(bytes: &[u8]) -> Session {
         &client,
         TerminalPayload {
             installation: "inst-local".into(),
-            run_id: "run-1".into(),
+            pane: "p1".into(),
+            run_id: Some("run-1".into()),
             agent: None,
+            terminal: None,
             cols: 20,
             rows: 5,
         },

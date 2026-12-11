@@ -249,6 +249,8 @@ pub struct Task {
     pub needs: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target: Option<Target>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chat: Option<Chat>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -856,6 +858,14 @@ pub struct Target {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Chat {
+    pub terminal: String,
+    pub harness: String,
+    pub model: String,
+    pub status: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Upsert {
     #[serde(rename = "_tag")]
     pub tag: UpsertTag,
@@ -1306,10 +1316,13 @@ pub enum ActionFailedTag {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TerminalPayload {
     pub installation: String,
-    #[serde(rename = "runId")]
-    pub run_id: String,
+    pub pane: String,
+    #[serde(rename = "runId", default, skip_serializing_if = "Option::is_none")]
+    pub run_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub terminal: Option<String>,
     pub cols: i64,
     pub rows: i64,
 }
@@ -1390,6 +1403,7 @@ pub enum NoPaneTag {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TerminalSendPayload {
+    pub pane: String,
     pub command: Command,
 }
 
@@ -3647,6 +3661,40 @@ pub struct CardDetailSuccessCheck {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum TaskChatSuccess {
+    Opened(TaskChatSuccessOpened),
+    NotOffered(NotOffered),
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TaskChatSuccessOpened {
+    #[serde(rename = "_tag")]
+    pub tag: OpenedTag,
+    pub chat: TaskChatSuccessOpenedChat,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TaskChatSuccessOpenedChat {
+    pub terminal: String,
+    pub harness: String,
+    pub model: String,
+    pub attach: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct NotOffered {
+    #[serde(rename = "_tag")]
+    pub tag: NotOfferedTag,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum NotOfferedTag {
+    #[serde(rename = "NotOffered")]
+    NotOffered,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct GoToPaneSuccess {
     pub at: At,
     pub command: String,
@@ -3951,6 +3999,17 @@ pub struct SetFlockSettingsPayload {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RemoveFlockSettingPayload {
+    pub key: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RestoreFlockSettingPayload {
+    pub key: String,
+    pub setting: Setting,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CredentialsSuccess {
     pub gitlab: Option<Gitlab>,
     pub helle: bool,
@@ -3973,11 +4032,6 @@ pub struct SaveGitlabPayload {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SaveGitlabHostPayload {
     pub host: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct CheckLinearPayload {
-    pub key: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -4072,6 +4126,34 @@ pub enum Source {
     ClaudeStatusLine,
     #[serde(rename = "codex-app-server")]
     CodexAppServer,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FallbacksPayload {
+    pub live: Vec<LiveItem>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LiveItem {
+    pub installation: String,
+    pub run: String,
+    pub agents: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FallbacksSuccessItem {
+    pub profile: String,
+    pub name: String,
+    pub fallbacks: Vec<Fallback>,
+    pub problem: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Fallback {
+    pub run: String,
+    pub agent: String,
+    pub on: String,
+    pub from: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
