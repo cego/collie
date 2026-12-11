@@ -93,6 +93,19 @@ test("review comments to a role, or to the agent at work, name only who they are
     }),
   ));
 
+test("plan comments carry the plan mark to the host, so it records what was sent", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const { decoded } = yield* sent(
+        { _tag: "Deliver", runId: "r-1", agent: "plan-2", text: "Why?", plan: true },
+        applied,
+      );
+      expect(decoded).toEqual([
+        { kind: "deliver", run: "r-1", agent: "plan-2", text: "Why?", mode: "now", plan: true },
+      ]);
+    }),
+  ));
+
 test("a note on a step still names its step", () =>
   Effect.runPromise(
     Effect.gen(function* () {

@@ -309,6 +309,7 @@ export const DesktopAction = Schema.Union([
     to: Schema.optionalKey(Schema.String),
     text: Schema.String,
     shown: Schema.optionalKey(RunRevision),
+    plan: Schema.optionalKey(Schema.Boolean),
   }),
   Schema.TaggedStruct("WithdrawNote", { runId: Schema.String, note: Schema.String }),
   Schema.TaggedStruct("FollowUp", { runId: Schema.String, text: Schema.String }),

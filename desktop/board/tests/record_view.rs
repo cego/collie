@@ -1138,6 +1138,13 @@ fn the_diff_is_read_file_by_file_and_a_file_ticked_viewed_is_counted() {
     assert!(row["name"].as_str().unwrap().contains("viewed"), "{row}");
 }
 
+fn live_builder(runtime: &mut Runtime<App>) {
+    live_on_r1(
+        runtime,
+        json!([{"name": "build-1", "role": "implementer", "status": "working", "now": null, "run": "r1"}]),
+    );
+}
+
 fn with_a_draft(runtime: &mut Runtime<App>, said: &str) {
     runtime.update(|app, _| {
         let at = LineRef::new(Side::New, 2);
@@ -1158,6 +1165,7 @@ fn with_a_draft(runtime: &mut Runtime<App>, said: &str) {
 fn selected_lines_become_a_draft_sent_as_one_delivery_and_cleared_once_taken() {
     let harness = Harness::<App>::new();
     let mut runtime = diff_open(&harness);
+    live_builder(&mut runtime);
     with_a_draft(&mut runtime, "Name this better");
     let shown = keys(&runtime);
     assert!(shown.iter().any(|k| k == "draft-d1"), "{shown:?}");
@@ -1197,6 +1205,7 @@ fn selected_lines_become_a_draft_sent_as_one_delivery_and_cleared_once_taken() {
 fn a_delivery_the_host_refused_says_why_and_try_again_sends_the_same_request() {
     let harness = Harness::<App>::new();
     let mut runtime = diff_open(&harness);
+    live_builder(&mut runtime);
     with_a_draft(&mut runtime, "Again");
     tap(&mut runtime, "send-review", 700.0);
     harness
@@ -2220,4 +2229,182 @@ fn a_link_to_the_facts_tab_opens_the_task_with_details_open() {
     settle(&mut runtime, &harness, 100.0);
     assert_ne!(runtime.state.record_tab(), "facts");
     assert!(keys(&runtime).iter().any(|k| k == "details"));
+}
+
+/// Run r1's cards on Build box with `agents` live on them.
+fn live_on_r1(runtime: &mut Runtime<App>, agents: Value) {
+    runtime.update(move |app, _| {
+        for task in app
+            .machines
+            .iter_mut()
+            .filter(|machine| machine.machine.installation == "inst-build")
+            .flat_map(|machine| &mut machine.cards)
+            .filter(|task| task.run == "r1")
+        {
+            task.agents = serde_json::from_value(agents.clone()).unwrap();
+        }
+    });
+}
+
+const PLAN_SPEC: &str = "# Refunds\n\nRefuse a replayed refund.\n";
+
+/// Run r1's record open on its plan, with a planner live and the plan panel's `sent`.
+fn plan_open(harness: &Harness<App>, sent: Value) -> Runtime<App> {
+    let mut runtime = opened(harness);
+    live_on_r1(
+        &mut runtime,
+        json!([{"name": "planner-1", "role": "planner", "status": "working", "now": null, "run": "r1"}]),
+    );
+    runtime.update(|app, _| {
+        app.open_record(
+            "inst-build".into(),
+            "r1".into(),
+            "Build box".into(),
+            Some("plan"),
+        )
+    });
+    let mut plan = json!({
+        "spec": {"_tag": "Text", "text": PLAN_SPEC, "truncated": false},
+        "tickets": [
+            {"file": "01-ask.md", "title": "Ask first", "done": false},
+            {"file": "02-build.md", "title": "Then build", "done": false}
+        ]
+    });
+    if !sent.is_null() {
+        plan["sent"] = sent;
+    }
+    harness.fake.push(
+        "runDetail",
+        Ok(detail(json!({
+            "plan": plan,
+            "agents": [{"operation": "plan", "agent": "planner-1", "harness": "claude"}]
+        }))),
+    );
+    settle(&mut runtime, harness, 100.0);
+    runtime
+}
+
+fn said(runtime: &Runtime<App>, key: &str) -> String {
+    named(runtime, key)["name"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string()
+}
+
+#[test]
+fn a_sent_plan_says_who_sent_it_marks_each_changed_file_and_shows_a_revised_files_lines() {
+    let harness = Harness::<App>::new();
+    let mut runtime = plan_open(
+        &harness,
+        json!({
+            "at": "2026-11-10T09:21:00Z",
+            "by": {"name": "mk", "origin": "human"},
+            "added": ["issues/02-build.md"],
+            "revised": [{"file": "issues/01-ask.md", "sections": [
+                {"heading": "## Scope", "added": ["Refuse it twice."], "removed": ["Refuse it once."]}
+            ]}],
+            "removed": []
+        }),
+    );
+    let line = said(&runtime, "plan-sent");
+    assert!(
+        line.starts_with("Sent ") && line.ends_with(" by mk · 2 files changed"),
+        "{line}"
+    );
+    assert_eq!(said(&runtime, "plan-file-spec-md"), "Spec");
+    assert_eq!(
+        said(&runtime, "plan-file-issues-01-ask-md"),
+        "Ask first, revised"
+    );
+    assert_eq!(
+        said(&runtime, "plan-file-issues-02-build-md"),
+        "Then build, new"
+    );
+
+    tap(&mut runtime, "plan-file-issues-01-ask-md", 200.0);
+    let changes: Vec<String> = keys(&runtime)
+        .into_iter()
+        .filter(|k| k.starts_with("plan-change-"))
+        .map(|k| said(&runtime, &k))
+        .collect();
+    assert_eq!(
+        changes,
+        ["## Scope", "+ Refuse it twice.", "- Refuse it once."]
+    );
+}
+
+#[test]
+fn raw_shows_the_open_files_markdown_and_stays_chosen_across_the_tasks_tabs() {
+    let harness = Harness::<App>::new();
+    let mut runtime = plan_open(&harness, Value::Null);
+    let shown = keys(&runtime);
+    assert!(!shown.iter().any(|k| k == "plan-sent"), "{shown:?}");
+    assert_eq!(said(&runtime, "plan-file-issues-01-ask-md"), "Ask first");
+    assert!(!shown.iter().any(|k| k == "plan-raw"), "{shown:?}");
+
+    tap(&mut runtime, "plan-shown/segment1", 200.0);
+    assert_eq!(said(&runtime, "plan-raw"), PLAN_SPEC);
+    tap(&mut runtime, "tab-overview", 400.0);
+    tap(&mut runtime, "tab-plan", 600.0);
+    assert_eq!(said(&runtime, "plan-raw"), PLAN_SPEC);
+    assert!(!keys(&runtime).iter().any(|k| k == "plan-text"));
+}
+
+#[test]
+fn plan_drafts_go_as_one_delivery_marked_plan_and_diff_drafts_go_unmarked() {
+    use collie_desktop_board::record::review::{Anchor, Draft, Kind, plan_anchor};
+    let harness = Harness::<App>::new();
+    let mut runtime = plan_open(&harness, Value::Null);
+    for (quote, words) in [("Refuse", "Say how"), ("replayed", "Name the replay")] {
+        runtime.update(move |app, _| {
+            app.choose_plan_span(plan_anchor("SPEC.md", quote, None));
+            app.record.open.as_mut().unwrap().comment = TextEdit::new(words.to_string());
+            app.add_plan_comment();
+        });
+    }
+    tap(&mut runtime, "send-review", 300.0);
+    let sent = harness.fake.asked_of("act");
+    assert_eq!(sent.len(), 1);
+    let action = &sent[0]["action"];
+    assert_eq!(action["_tag"], "Deliver");
+    assert_eq!(action["plan"], true);
+    let text = action["text"].as_str().unwrap();
+    assert!(
+        text.contains("Say how") && text.contains("Name the replay"),
+        "{text}"
+    );
+    harness
+        .fake
+        .answer("act", Ok(json!("Delivered to planner-1.")));
+    settle(&mut runtime, &harness, 400.0);
+
+    runtime.update(|app, _| {
+        app.record.drafts.insert(
+            ("inst-build".to_string(), "r1".to_string()),
+            vec![Draft {
+                id: "d9".into(),
+                anchor: Anchor::Diff {
+                    path: "src/a.rs".into(),
+                    side: Side::New,
+                    first: 2,
+                    last: 2,
+                    lines: vec!["new".into()],
+                    of: None,
+                },
+                kind: Kind::Comment,
+                text: "Name this better".into(),
+            }],
+        );
+    });
+    tap(&mut runtime, "send-review", 500.0);
+    let sent = harness.fake.asked_of("act");
+    let action = &sent.last().unwrap()["action"];
+    assert_eq!(action["_tag"], "Deliver");
+    assert!(
+        action["text"]
+            .as_str()
+            .unwrap()
+            .contains("Name this better")
+    );
+    assert!(action.get("plan").is_none(), "{action}");
 }

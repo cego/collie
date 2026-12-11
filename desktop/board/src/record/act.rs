@@ -843,10 +843,15 @@ impl App {
         let revision = record.detail().and_then(|d| d.revision.clone());
         let (agent, to) = (choice.agent, choice.to);
         let text = super::review::compose(&drafts, self.many_mrs());
-        let write = actions::shown_at(
-            actions::deliver(&record.run, None, agent, to, &text),
-            revision.as_ref(),
-        );
+        let mut deliver = actions::deliver(&record.run, None, agent, to, &text);
+        if let ActPayloadAction::Deliver(d) = &mut deliver {
+            // The host records this Run's plan as sent, to show what changed since.
+            d.plan = drafts
+                .iter()
+                .any(|d| matches!(d.anchor, super::review::Anchor::Plan { run: None, .. }))
+                .then_some(true);
+        }
+        let write = actions::shown_at(deliver, revision.as_ref());
         let after = After::ClearDrafts { sent: drafts };
         self.act_in_record(record.installation.clone(), write, after);
     }

@@ -126,6 +126,7 @@ pub fn deliver(
         to,
         text: text.into(),
         shown: None,
+        plan: None,
     })
 }
 

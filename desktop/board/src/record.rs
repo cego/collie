@@ -159,6 +159,8 @@ pub struct Record {
     pub items: HashMap<String, Item>,
     /// The plan file shown on Plan.
     pub plan_file: Option<String>,
+    /// Whether Plan shows its files' markdown source rather than rendered.
+    pub raw: bool,
     /// A followed location the diff does not show, read-only.
     pub source: Option<Landing>,
     /// The agent picked on Terminal.
@@ -249,6 +251,7 @@ impl Record {
             chosen: None,
             items: HashMap::new(),
             plan_file: None,
+            raw: false,
             source: None,
             picked: None,
             split: None,

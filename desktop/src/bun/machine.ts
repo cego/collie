@@ -1782,6 +1782,9 @@ export const act = (
         if (action.step !== undefined) {
           deliver.step = action.step;
         }
+        if (action.plan !== undefined) {
+          deliver.plan = action.plan;
+        }
         return door
           .act({
             actions: [deliver],

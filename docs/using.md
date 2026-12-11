@@ -2725,6 +2725,17 @@ and the list says nobody is live on the Run to take them. Desktop never edits th
 agent does, and the Plan & chat tab shows its rewrite. An agent sends the same kind of message with
 `collie run steer --to`.
 
+The plan is read at a reading width, centred beside its list of files. **Raw**, beside
+**Rendered** above the file, shows the open file's markdown source instead, and stays chosen
+while the Task is open; comments are written on the rendered file. Sending comments on a Run's
+own plan marks the delivery, and the host keeps the plan's files as they were sent. From then
+on a line at the head of the tab says "Sent 24 Oct, 11:22 by mk · 2 files changed", the file
+list marks each file new, revised or removed since, and a revised file opens with what changed
+above it: each section's heading, then its added lines with `+` and removed lines with `-`, as
+a Task spec's revisions are compared. Where the host compared only the start of a large file,
+the comparison says so. Only the latest send is shown, and with none the tab is unchanged.
+Comments on another Run's plan, sent with a change's, do not mark the delivery.
+
 A comment box names where its words go before you send them. **Private draft** is the
 default and works as above. On a merge request's diff, **Thread** posts the words as a
 thread on those lines, as the Machine's forge login, once the merge request's threads were

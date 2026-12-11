@@ -207,6 +207,35 @@ fn planning(app: &mut App) {
     harness.settle(app);
 }
 
+/// A planning Task's plan after comments were sent: one ticket revised and one new since.
+fn plan_sent(app: &mut App) {
+    cards(app);
+    let harness = Harness::<App>::new();
+    app.core = Some(harness.core.clone());
+    app.open_card("inst-local:plan");
+    let mut shown = detail(&json!(null));
+    shown["detail"]["plan"] = json!({"spec": {"_tag": "Text", "truncated": false,
+        "text": "# Retry refunds the gateway dropped\n\nRetry each dropped refund once, then ask.\n\n## Scope\n\nOnly refunds the gateway acknowledged and then dropped.\n"},
+        "tickets": [
+            {"file": "01-find-dropped.md", "title": "Find the dropped refunds", "done": true},
+            {"file": "02-retry-once.md", "title": "Retry each one once", "done": false},
+            {"file": "03-ask-after.md", "title": "Ask a human after the retry", "done": false}
+        ],
+        "sent": {"at": "2026-11-10T09:21:00Z", "by": {"name": "mk", "origin": "human"},
+            "added": ["issues/03-ask-after.md"],
+            "revised": [{"file": "issues/02-retry-once.md", "sections": [
+                {"heading": "## What to build", "added": ["Retry once, after 30 seconds.", "Record the retry on the refund."],
+                    "removed": ["Retry until the gateway answers."]}]}],
+            "removed": ["issues/04-alert.md"]}});
+    harness.fake.push("runDetail", Ok(shown));
+    harness.settle(app);
+    app.show_plan_file("issues/02-retry-once.md".into());
+    harness.fake.answer("runFile", Ok(json!({"ref": "plan:issues/02-retry-once.md", "encoding": "utf8",
+        "content": "# 02: Retry each one once\n\n## What to build\n\nRetry once, after 30 seconds.\nRecord the retry on the refund.\n",
+        "size": 96})));
+    harness.settle(app);
+}
+
 fn usage(app: &mut App) {
     board(app);
     let harness = Harness::<App>::new();
@@ -793,6 +822,7 @@ const SCENES: &[Scene] = &[
     ("step", step),
     ("cards", cards),
     ("planning", planning),
+    ("plan-sent", plan_sent),
     ("usage", usage),
     ("machines", machines),
     ("machines-checks", machines_checks),

@@ -16,8 +16,9 @@ use crate::flow::inspector::{self, Part};
 use crate::shell::panes::{Held, Side};
 use crate::{App, flow, icons};
 use collie_desktop_protocol::generated::{
-    Agent, Category, DetailMr, EvidenceItem, Finding, GlyphState, Lane, Node, NodeRun, Review,
-    Side as FindingSide, Task, TaskChangesSuccess, Verification, VerificationResult,
+    Agent, Category, DetailMr, EvidenceItem, Finding, GlyphState, Lane, Node, NodeRun,
+    PlanFileChange, PlanSent, Review, Side as FindingSide, Task, TaskChangesSuccess, Verification,
+    VerificationResult,
 };
 use collie_desktop_terminal::view::{Link, Tab as Pane, rgb_of, terminal};
 use rune::{El, Key, KeyEvent, ScrollSpec, SurfaceFit, Transition, Tx, col, row, text};
@@ -2755,6 +2756,14 @@ impl App {
         }
     }
 
+    /// Shows the plan's files as their markdown source, or rendered, while the Task is open.
+    pub fn show_plan_raw(&mut self, raw: bool) {
+        if let Some(record) = &mut self.record.open {
+            record.raw = raw;
+            record.anchor = None;
+        }
+    }
+
     pub fn show_plan_file(&mut self, file: String) {
         if let Some(record) = &mut self.record.open {
             record.plan_file = Some(file);
@@ -2977,12 +2986,84 @@ impl App {
     }
 }
 
+/// What a plan file is since the latest send of comments on the plan.
+fn plan_change(sent: Option<&PlanSent>, path: &str) -> Option<&'static str> {
+    let sent = sent?;
+    if sent.added.iter().any(|f| f == path) {
+        Some("new")
+    } else if sent.revised.iter().any(|f| f.file == path) {
+        Some("revised")
+    } else {
+        sent.removed.iter().any(|f| f == path).then_some("removed")
+    }
+}
+
+/// "Sent 24 Oct, 11:22 by mk · 2 files changed".
+fn sent_line(sent: &PlanSent) -> String {
+    let n = sent.added.len() + sent.revised.len() + sent.removed.len();
+    format!(
+        "Sent {} by {} · {n} {} changed",
+        when_of(&sent.at, now()),
+        sent.by.name,
+        if n == 1 { "file" } else { "files" }
+    )
+}
+
+/// A revised file's lines since the send, by section, as the Task spec's revisions say them.
+fn plan_changes(change: &PlanFileChange, k: &Kit) -> El {
+    let lines = change.sections.iter().flat_map(|section| {
+        let heading = match section.heading.as_str() {
+            "" => "(intro)".to_string(),
+            said => said.to_string(),
+        };
+        std::iter::once((heading, k.c.text_strong))
+            .chain(
+                section
+                    .added
+                    .iter()
+                    .map(|l| (format!("+ {l}"), k.c.success.fg)),
+            )
+            .chain(
+                section
+                    .removed
+                    .iter()
+                    .map(|l| (format!("- {l}"), k.c.danger.fg)),
+            )
+    });
+    col()
+        .key("plan-changes")
+        .role("group")
+        .label("What changed since sent")
+        .gap(2.0)
+        .w_full()
+        .padding(12.0)
+        .radius(k.radius.sm)
+        .fill(k.c.layer_01)
+        .children(lines.enumerate().map(|(at, (said, color))| {
+            text(said)
+                .key(format!("plan-change-{at}"))
+                .font(k.ty.mono)
+                .color(color)
+                .wrap()
+                .w_full()
+        }))
+        .children(change.truncated.unwrap_or(false).then(|| {
+            text("Only the start of this file was compared.")
+                .font(k.ty.small)
+                .color(k.c.text_muted)
+        }))
+}
+
+/// The rendered plan is read at most this wide.
+const PLAN_W: f32 = 720.0;
+
 fn plan_tab(app: &App, record: &Record, k: &Kit) -> El {
     let Some(plan) = record.detail().and_then(|d| d.plan.as_ref()) else {
         return unread(record, "Reading the plan…", k);
     };
+    let sent = plan.sent.as_ref();
     let file = record.plan_file.clone().unwrap_or_else(|| "SPEC.md".into());
-    let entry = |path: String, said: String, done: Option<bool>| {
+    let entry = |path: String, title: String, done: Option<bool>| {
         let chosen = path == file;
         let open = path.clone();
         let mark = match done {
@@ -2990,10 +3071,14 @@ fn plan_tab(app: &App, record: &Record, k: &Kit) -> El {
             Some(false) => "○ ",
             None => "",
         };
+        let change = plan_change(sent, &path);
         row()
             .key(format!("plan-file-{}", slug(&path)))
             .role("button")
-            .label(said.clone())
+            .label(match change {
+                Some(change) => format!("{title}, {change}"),
+                None => title.clone(),
+            })
             .focusable(true)
             .gap(6.0)
             .center_y()
@@ -3010,7 +3095,7 @@ fn plan_tab(app: &App, record: &Record, k: &Kit) -> El {
                     .w(12.0),
             )
             .child(
-                text(said)
+                text(title)
                     .font(k.ty.small)
                     .color(if chosen {
                         k.c.text_strong
@@ -3021,8 +3106,20 @@ fn plan_tab(app: &App, record: &Record, k: &Kit) -> El {
                     .grow(1.0)
                     .min_w(0.0),
             )
+            .children(change.map(|change| text(change).font(k.ty.small).color(k.c.success.fg)))
             .checked(chosen)
     };
+    let removed = sent.into_iter().flat_map(|s| &s.removed).map(|path| {
+        text(format!("{path} · removed"))
+            .key(format!("plan-file-{}", slug(path)))
+            .label(format!("{path}, removed"))
+            .font(k.ty.small)
+            .color(k.c.danger.fg)
+            .truncate()
+            .w_full()
+            .px(8.0)
+            .py(5.0)
+    });
     let files = col()
         .key("plan-files")
         .role("group")
@@ -3040,10 +3137,18 @@ fn plan_tab(app: &App, record: &Record, k: &Kit) -> El {
             plan.tickets
                 .iter()
                 .map(|t| entry(format!("issues/{}", t.file), t.title.clone(), Some(t.done))),
-        );
+        )
+        .children(removed);
     let shown = match plan_text(record, &file) {
         None => quiet("Reading…", k),
         Some(Err(why)) => quiet(format!("{file} could not be read: {why}"), k),
+        Some(Ok(source)) if record.raw => text(source)
+            .key("plan-raw")
+            .font(k.ty.mono)
+            .color(k.c.text_base)
+            .selectable(true)
+            .wrap()
+            .w_full(),
         Some(Ok(source)) => {
             let at = file.clone();
             Markdown::new(source)
@@ -3063,18 +3168,62 @@ fn plan_tab(app: &App, record: &Record, k: &Kit) -> El {
                 })
         }
     };
+    let changes = sent
+        .and_then(|s| s.revised.iter().find(|f| f.file == file))
+        .map(|change| plan_changes(change, k));
+    let reading = col().items_center().w_full().child(
+        col()
+            .gap(12.0)
+            .w_full()
+            .max_w(PLAN_W)
+            .children(changes)
+            .child(shown),
+    );
+    let bar = row()
+        .key("plan-bar")
+        .gap(12.0)
+        .center_y()
+        .w_full()
+        .child(
+            text(file.clone())
+                .font(k.ty.mono)
+                .color(k.c.text_muted)
+                .truncate()
+                .grow(1.0)
+                .min_w(0.0),
+        )
+        .child(
+            SegmentedControl::new(&["Rendered", "Raw"], Some(usize::from(record.raw)))
+                .label("How the file is shown")
+                .on_pick(|app: &mut App, at, _| app.show_plan_raw(at == 1))
+                .build(k)
+                .key("plan-shown"),
+        );
     let composer = record
         .anchor
         .as_ref()
-        .filter(|_| record.editing.is_none())
+        .filter(|_| record.editing.is_none() && !record.raw)
         .map(|anchor| plan_composer(record, anchor, k));
     let content = col()
         .gap(8.0)
         .grow(1.0)
         .min_w(0.0)
         .min_h(0.0)
+        .children(sent.map(|sent| {
+            text(sent_line(sent))
+                .key("plan-sent")
+                .role("status")
+                .font(k.ty.small)
+                .color(k.c.text_base)
+                .w_full()
+                .px(12.0)
+                .py(8.0)
+                .radius(k.radius.sm)
+                .fill(k.c.layer_02)
+        }))
+        .child(bar)
         .children(composer)
-        .child(scrolled("plan-scroll", shown));
+        .child(scrolled("plan-scroll", reading));
     with_drafts(
         app,
         record,
