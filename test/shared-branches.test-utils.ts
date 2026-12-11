@@ -48,6 +48,9 @@ export const shop = Effect.fn("test.shop")(function* (world: World) {
   yield* git(origin, "init", "-q", "--bare", "-b", "master");
   yield* fs.makeDirectory(checkout, { recursive: true });
   yield* git(checkout, "init", "-q", "-b", "master");
+  // WARNING: Collie commits a shared branch's merges as the host's own git user, as its builder does; CI has none.
+  yield* git(checkout, "config", "user.name", "Test");
+  yield* git(checkout, "config", "user.email", "test@example.com");
   yield* git(checkout, "remote", "add", "origin", REMOTE);
   yield* git(checkout, "config", `url.${origin}.insteadOf`, REMOTE);
   yield* commit(checkout, "app.txt", "shop\n", "Start the shop");
