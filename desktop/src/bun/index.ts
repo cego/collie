@@ -101,6 +101,7 @@ import {
 import type { FlockSettings } from "../shared/flock-settings";
 import { nowIso } from "../../../src/time";
 import { changedLine } from "../../../src/schedule-model";
+import { scheduleChangeOf } from "../shared/schedules";
 import { SettingValue, settingText } from "../../../src/settings";
 import { isString } from "../../../src/schema";
 import { keepOwn } from "../shared/machine-own";
@@ -163,12 +164,14 @@ import { ksshLogin } from "./kssh";
 import { flockInSyncSaid, inSync } from "../shared/in-sync";
 import { inTerminal, launched, openTerminal } from "./terminal";
 import {
+  addedOnceTested,
   addToCore,
   doctorOn,
   NOT_STARTED,
   onboardThrough,
   onboardingSkips,
   RELEASES,
+  sshHosts,
 } from "./onboarding";
 import {
   claudeLoginThrough,
@@ -749,13 +752,13 @@ const main = Effect.gen(function* () {
       Effect.tap(recorded(job, machine.profile)),
     );
   };
-  const addToCoreAs = (job: string, target: string, label: string) =>
+  const addToCoreAs = (job: string, target: string, label: string, tested: OnboardRun) =>
     Effect.gen(function* () {
       // WARNING: adding a Machine removed earlier in this run is asking for it back.
       dropped.delete(label);
       const route = yield* open({ id: label, label, target, session: "default", enabled: true });
       yield* PubSub.publish(news, { _tag: "Routed", machine: route.machine });
-      yield* Fiber.join(yield* onboardAs(job, route, NOT_STARTED, [], undefined, target));
+      yield* Fiber.join(yield* onboardAs(job, route, tested, [], undefined, target));
     });
 
   const everyRoute = () => Arr.map([...routes.values()], ({ route }) => route);
@@ -1223,13 +1226,24 @@ const main = Effect.gen(function* () {
         if (Arr.some([target, label], (one) => Str.trim(one) === "")) {
           return yield* new ActionFailed({ reason: "a Machine needs an SSH target and a label" });
         }
+        const [to, as] = [Str.trim(target), Str.trim(label)];
         const job = yield* uuid;
-        yield* addToCoreAs(job, Str.trim(target), Str.trim(label)).pipe(
-          Effect.provide(BunServices.layer),
-          Effect.forkIn(scope),
-        );
+        const machine: KnownMachine = { profile: as, name: as, target: to, route: "ssh" };
+        yield* addedOnceTested({ collie, label: as, target: to }, tell(job, machine), (tested) =>
+          addToCoreAs(job, to, as, tested),
+        ).pipe(Effect.provide(BunServices.layer), Effect.forkIn(scope));
         return job;
       }),
+    sshHosts: () =>
+      sshHosts(
+        homedir(),
+        Arr.flatMap([...routes.values()], ({ route: { machine } }) => [
+          machine.name,
+          ...(machine.target === undefined
+            ? []
+            : [machine.target, Str.split(machine.target, "@").at(-1)!]),
+        ]),
+      ).pipe(Effect.provide(BunServices.layer)),
     credentials: () => SubscriptionRef.changes(credentials),
     flockSettings: () =>
       !flockReadable
@@ -1638,11 +1652,18 @@ const main = Effect.gen(function* () {
     cleanup: ({ profile }) => cleanupOn(doors, profile),
     sweep: ({ installation, machine, request }) =>
       sweepOn(doors, { installation, machine }, request, logged),
-    changeSchedule: ({ installation, change, name, request: again }) =>
+    changeSchedule: ({ installation, request: again, ...asked }) =>
       Effect.gen(function* () {
         const request = again ?? (yield* uuid);
+        const change = scheduleChangeOf(asked);
+        if (change === undefined) {
+          return yield* new ActionFailed({
+            request,
+            reason: "A new Schedule needs its cron and what it starts.",
+          });
+        }
         const door = yield* doorTo(doors, installation);
-        const changed = yield* changeScheduleOn(door, { change, name }, request);
+        const changed = yield* changeScheduleOn(door, change, request);
         return changedLine(changed);
       }),
     moveSchedule: ({ from, to, name, checkout, request: again }) =>

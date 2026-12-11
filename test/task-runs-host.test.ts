@@ -14,11 +14,16 @@ import {
   Effect,
   Exit,
   FileSystem,
+  Layer,
   Option,
   Scope,
   Stream,
 } from "effect";
 import * as Statement from "effect/sql/Statement";
+import * as Reactivity from "effect/reactivity/Reactivity";
+import * as SqliteClient from "@effect/sql-sqlite-bun/SqliteClient";
+import { recordsLayer } from "../src/records";
+import { storeLayer } from "../src/store";
 import { TestClock } from "effect/testing";
 import { Artefacts, ProviderReaders, WatchesCollections } from "../src/artefacts";
 import { ownerOf } from "../src/artefact-model";
@@ -32,9 +37,10 @@ import { Store } from "../src/store";
 import { newTask, writeTask } from "../src/task";
 import { readTaskRuns } from "../src/task-record";
 import { recordDisposition } from "../src/disposition";
+import { RunRecords } from "../src/run-records";
 import type { TaskRunEvidence } from "../src/task-context-model";
 import { runEffect } from "./support/effect";
-import { madeRun } from "./support/records";
+import { madeRun, wholeReadsOf } from "./support/records";
 import { until } from "./support/host";
 import { Rig } from "./support/recorder";
 import { watching } from "./support/watching";
@@ -1157,6 +1163,13 @@ test("a successor outside the Task is still named however many other words the T
     ["plain.workflow.ts"],
   ));
 
+// WARNING: a Task's Dispositions are read from host.db's projection, so the read needs SQL beside the records.
+const recordsWithSql = recordsLayer.pipe(
+  Layer.provideMerge(storeLayer()),
+  Layer.provideMerge(Layer.orDie(SqliteClient.layer({ filename: ":memory:" }))),
+  Layer.provide(Reactivity.layer),
+);
+
 test("a Task's Runs read every Run's Disposition in one statement, however many Runs it has", () =>
   runEffect(
     Effect.gen(function* () {
@@ -1182,6 +1195,7 @@ test("a Task's Runs read every Run's Disposition in one statement, however many 
         }),
       );
       let reads = 0;
+      let journalReads = 0;
       const read = yield* readTaskRuns({
         installation: "inst-pc",
         machine: "pc",
@@ -1197,17 +1211,107 @@ test("a Task's Runs read every Run's Disposition in one statement, however many 
               Str.includes("collie_run_lines")(text) &&
               params.includes("steering/disposition.jsonl")
             ) {
+              journalReads++;
+            }
+            if (Str.includes("collie_run_disposition_latest")(text)) {
               reads++;
             }
             return statement;
           }),
         ),
       );
-      expect(reads).toBe(1);
+      expect([journalReads, reads]).toEqual([0, 1]);
       expect(Arr.map(read?.record.runs ?? [], (one) => one.disposition?.kind)).toEqual([
         "abandoned",
         "abandoned",
         "abandoned",
       ]);
-    }),
+    }).pipe(Effect.provide(recordsWithSql)),
+  ));
+
+test("a Run whose latest Disposition line does not decode keeps its earlier superseded mark", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const dir = yield* fs.makeTempDirectoryScoped({ prefix: "collie-task-runs-torn-" });
+      yield* writeTask({
+        id: "task-torn",
+        workspace: "w1",
+        label: "payments | Retry the refund import",
+        cwd: "/payments",
+        created_at: "2026-11-30T10:00:00Z",
+      });
+      const [old, next] = yield* Effect.forEach(["r-old", "r-next"], (id, at) =>
+        madeRun(dir, { id, task: "task-torn", created: `2026-11-30T10:0${at}:00Z` }),
+      );
+      yield* recordDisposition(old!.dir, {
+        at: "2026-12-09T10:00:00Z",
+        by: "mk",
+        kind: "superseded",
+        ref: "r-next",
+        note: null,
+      });
+      yield* RunRecords.use((records) =>
+        records.append("r-old", "steering/disposition.jsonl", ['{"kind":"withdrawn"}']),
+      );
+      const read = yield* readTaskRuns({
+        installation: "inst-pc",
+        machine: "pc",
+        runs: Effect.succeed([old!, next!]),
+        known: () => Effect.succeed([]),
+        evidence: () => Effect.succeed([]),
+        task: "task-torn",
+      });
+      expect(
+        Arr.map(read?.record.runs ?? [], (one) => [one.run, one.disposition?.kind ?? null]),
+      ).toEqual([
+        ["r-next", null],
+        ["r-old", "superseded"],
+      ]);
+    }).pipe(Effect.provide(recordsWithSql)),
+  ));
+
+test("a Task's Runs read only each Run's latest Disposition, never its whole history", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const dir = yield* fs.makeTempDirectoryScoped({ prefix: "collie-task-runs-latest-" });
+      yield* writeTask({
+        id: "task-latest",
+        workspace: "w1",
+        label: "payments | Retry the refund import",
+        cwd: "/payments",
+        created_at: "2026-11-30T10:00:00Z",
+      });
+      const runs = yield* Effect.forEach(["r-a", "r-b"], (id, at) =>
+        madeRun(dir, { id, task: "task-latest", created: `2026-11-30T10:0${at}:00Z` }),
+      );
+      yield* Effect.forEach(runs, (run) =>
+        Effect.forEach(["abandoned", "merged"] as const, (kind, at) =>
+          recordDisposition(run.dir, {
+            at: `2026-12-09T10:0${at}:00Z`,
+            by: "mk",
+            kind,
+            ref: "none",
+            note: null,
+          }),
+        ),
+      );
+      const { value, whole } = yield* wholeReadsOf(
+        "steering/disposition.jsonl",
+        readTaskRuns({
+          installation: "inst-pc",
+          machine: "pc",
+          runs: Effect.succeed(runs),
+          known: () => Effect.succeed([]),
+          evidence: () => Effect.succeed([]),
+          task: "task-latest",
+        }),
+      );
+      expect(whole).toEqual([]);
+      expect(Arr.map(value?.record.runs ?? [], (one) => one.disposition?.kind)).toEqual([
+        "merged",
+        "merged",
+      ]);
+    }).pipe(Effect.provide(recordsWithSql)),
   ));

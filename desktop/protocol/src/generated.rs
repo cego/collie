@@ -4392,11 +4392,19 @@ pub struct ChangeSchedulePayload {
     pub change: Change,
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none", with = "crate::double_option")]
+    pub cron: Option<Option<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none", with = "crate::double_option")]
+    pub tz: Option<Option<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none", with = "crate::double_option")]
+    pub start: Option<Option<ScheduleStart>>,
+    #[serde(default, skip_serializing_if = "Option::is_none", with = "crate::double_option")]
     pub request: Option<Option<String>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum Change {
+    #[serde(rename = "add")]
+    Add,
     #[serde(rename = "pause")]
     Pause,
     #[serde(rename = "resume")]
