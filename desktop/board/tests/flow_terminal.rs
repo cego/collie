@@ -323,6 +323,54 @@ fn keys_typed_with_the_steps_pane_focused_reach_it() {
     assert_eq!(typed_after(&typed, 1), ["x"]);
 }
 
+#[test]
+fn choosing_the_steps_pane_in_the_quick_switcher_focuses_it_where_it_is() {
+    let harness = Harness::new();
+    let (mut runtime, _, typed) = live_on_flow(&harness);
+    let pane = runtime.state.step.as_ref().expect("Build's pane").id;
+    runtime.update(|app, _| app.open_switcher());
+    runtime.key(typed_key("door"));
+    runtime.frame(3.0);
+    let items: Vec<String> = runtime
+        .elements()
+        .into_iter()
+        .filter(|e| {
+            !e.exiting
+                && e.key
+                    .as_deref()
+                    .is_some_and(|k| k.starts_with("switcher-item-"))
+        })
+        .filter_map(|e| e.label)
+        .collect();
+    let at = items
+        .iter()
+        .position(|label| label == "Front door · implementer · Working")
+        .unwrap_or_else(|| panic!("the Step's pane is not listed: {items:?}"));
+    for _ in 0..at {
+        runtime.key(KeyEvent {
+            key: Key::Down,
+            mods: Mods::default(),
+        });
+        runtime.frame(3.0);
+    }
+    runtime.key(KeyEvent {
+        key: Key::Enter,
+        mods: Mods::default(),
+    });
+    runtime.frame(4.0);
+    runtime.frame(5.0);
+    assert!(runtime.state.nav.switcher.is_none(), "the switcher closed");
+    assert_eq!(runtime.state.record_tab(), "flow");
+    runtime.key(typed_key("x"));
+    runtime.frame(6.0);
+    assert_eq!(typed_after(&typed, 0), ["x"], "keys reach the Step's pane");
+    assert_eq!(
+        runtime.state.step.as_ref().map(|held| held.id),
+        Some(pane),
+        "the pane is not attached again"
+    );
+}
+
 const PLACED: &str = "\x1b[200~/srv/collie/uploads/aa/shot.png\x1b[201~";
 
 #[test]

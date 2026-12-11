@@ -843,8 +843,8 @@ pub fn view(app: &App, cx: &mut Cx<App>) -> El {
         .reduced_motion(cx.is_reduced_motion())
         .build(k);
     crate::standing::view(app, k, &mut layer);
-    titlebar::switcher(app, k, &mut layer);
     send::dialog(app, k, &mut layer);
+    titlebar::switcher(app, k, &mut layer);
     rune_kit::root(split, layer)
         .on_key(|app: &mut App, key: &rune::KeyEvent, _: &mut Tx| app.switcher_key(key))
         .on_layout_tx(|app: &mut App, [_, _, width, _], _| {

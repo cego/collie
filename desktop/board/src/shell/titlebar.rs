@@ -3,11 +3,13 @@
 //! decisions that wait.
 
 use super::Page;
+use super::panes::Side;
 use crate::board::answers::open_questions;
-use crate::board::model::{Scope, Section, project_rows, scoped, section_of};
+use crate::board::model::{Scope, Section, card_key, project_rows, scoped, section_of};
 use crate::pages::flock::{MachineRow, RowState, not_live_said};
 use crate::pages::machines::{reach, rows};
 use crate::pages::usage::{Level, WindowView, usage_page};
+use crate::record::view::agent_status;
 use crate::status::{Status, glyph};
 use crate::{App, icons, status};
 use collie_desktop_protocol::rpc::Notice;
@@ -22,7 +24,6 @@ pub struct Bell {
     pub open: bool,
 }
 
-/// The quick switcher while it is open: what is typed, and the item Enter opens.
 #[derive(Default)]
 pub struct Switcher {
     pub query: TextEdit,
@@ -34,6 +35,8 @@ enum Go {
     Page(Page),
     Project(Scope),
     Task(String),
+    Pane(Side),
+    TaskChat { installation: String, task: String },
 }
 
 struct Item {
@@ -85,6 +88,20 @@ impl App {
                 }
                 self.open_card(&key);
             }
+            Go::Pane(side) => self.focus_pane(side, tx),
+            Go::TaskChat { installation, task } => {
+                if self.nav.page != Page::Board {
+                    self.open_page(Page::Board);
+                }
+                let live = self
+                    .placed_by(&card_key(&installation, &task))
+                    .and_then(|p| p.task.chat.as_ref().map(|chat| chat.terminal.clone()));
+                self.open_card(&card_key(&installation, &task));
+                match live {
+                    Some(terminal) => self.reach_agent(terminal),
+                    None => self.chat_about_task(),
+                }
+            }
         }
     }
 
@@ -98,7 +115,7 @@ impl App {
         }
     }
 
-    fn switcher_moved(&mut self, by: isize) {
+    fn switcher_moved(&mut self, by: isize, tx: &mut Tx) {
         let count = self
             .nav
             .switcher
@@ -109,6 +126,7 @@ impl App {
                 .at
                 .saturating_add_signed(by)
                 .min(count.saturating_sub(1));
+            tx.scroll_into_view(format!("switcher-item-{}", switcher.at));
         }
     }
 
@@ -184,6 +202,7 @@ fn items(app: &App, query: &str) -> Vec<Item> {
     }));
     let query = query.trim().to_lowercase();
     if query.is_empty() {
+        all.extend(terminals(app));
         return all;
     }
     all.extend(
@@ -192,13 +211,69 @@ fn items(app: &App, query: &str) -> Vec<Item> {
             .filter(|p| !needs(p))
             .map(|p| task(p, "Tasks")),
     );
+    all.extend(terminals(app));
     all.into_iter()
         .filter(|item| item.label.to_lowercase().contains(&query))
         .collect()
 }
 
+/// Each board Task's Task chat, live ones first, then each pane drawn now; a drawn Task chat is
+/// listed once, where it is drawn.
+fn terminals(app: &App) -> Vec<Item> {
+    let drawn = app.drawn_panes();
+    let mut live = Vec::new();
+    let mut unopened = Vec::new();
+    for p in app.placed() {
+        let label = format!("{} · Task chat", p.task.name);
+        let go = Go::TaskChat {
+            installation: p.installation.to_string(),
+            task: p.task.id.clone(),
+        };
+        match &p.task.chat {
+            Some(chat)
+                if drawn
+                    .iter()
+                    .any(|d| d.installation == p.installation && d.name == chat.terminal) => {}
+            Some(chat) => {
+                let (glyph, said) = agent_status(&chat.status);
+                live.push(Item {
+                    group: "Terminals",
+                    label,
+                    detail: said.to_string(),
+                    status: Some(Status::of_step(&glyph)),
+                    go,
+                });
+            }
+            None => unopened.push(Item {
+                group: "Terminals",
+                label,
+                detail: "Not started".to_string(),
+                status: None,
+                go,
+            }),
+        }
+    }
+    let panes = drawn.into_iter().map(|pane| {
+        let state = app
+            .served_state(&pane.installation, &pane.name)
+            .unwrap_or_default();
+        let (glyph, said) = agent_status(&state);
+        Item {
+            group: "Terminals",
+            label: match pane.task {
+                Some(task) => format!("{task} · {}", pane.label),
+                None => pane.label,
+            },
+            detail: said.to_string(),
+            status: Some(Status::of_step(&glyph)),
+            go: Go::Pane(pane.side),
+        }
+    });
+    live.into_iter().chain(unopened).chain(panes).collect()
+}
+
 pub fn switcher_button(k: &Kit) -> El {
-    Button::new("Go to a page, Project or Task")
+    Button::new("Go to a page, Project, Task or terminal")
         .icon(&icons::SEARCH)
         .variant(ButtonVariant::Outline)
         .control_size(ControlSize::Small)
@@ -218,19 +293,21 @@ pub fn switcher(app: &App, k: &Kit, layer: &mut Vec<El>) {
     let input = TextInput::new(&switcher.query)
         .width(None)
         .label("Quick switcher")
-        .placeholder("Go to a page, Project or Task…")
-        .on_edit(|app: &mut App| {
-            let switcher = app.nav.switcher.get_or_insert_with(Switcher::default);
-            switcher.at = 0;
-            &mut switcher.query
+        .placeholder("Go to a page, Project, Task or terminal…")
+        .on_edit(|app: &mut App| &mut app.nav.switcher.get_or_insert_with(Switcher::default).query)
+        .on_change(|app: &mut App, tx: &mut Tx| {
+            if let Some(switcher) = &mut app.nav.switcher {
+                switcher.at = 0;
+                tx.scroll_into_view("switcher-item-0");
+            }
         })
         .on_key(|app: &mut App, key: &KeyEvent, tx: &mut Tx| match key.key {
             Key::Down => {
-                app.switcher_moved(1);
+                app.switcher_moved(1, tx);
                 true
             }
             Key::Up => {
-                app.switcher_moved(-1);
+                app.switcher_moved(-1, tx);
                 true
             }
             Key::Enter => {
@@ -241,13 +318,24 @@ pub fn switcher(app: &App, k: &Kit, layer: &mut Vec<El>) {
         })
         .build(k)
         .key("switcher-input");
-    let mut list = col().key("switcher-list").role("listbox").w_full().gap(1.0);
+    let mut list = col()
+        .key("switcher-list")
+        .role("listbox")
+        .w_full()
+        .gap(1.0)
+        .max_h(400.0)
+        .shrink()
+        .min_h(0.0)
+        .scroll(rune::ScrollSpec {
+            stick_bottom: false,
+        });
     let mut group = "";
     for (i, item) in items.into_iter().enumerate() {
         if item.group != group {
             group = item.group;
             list = list.child(
                 text(group)
+                    .key(format!("switcher-group-{group}"))
                     .font(k.ty.text_xsmall_medium)
                     .color(k.c.text_faint)
                     .px(8.0)
@@ -309,6 +397,8 @@ pub fn switcher(app: &App, k: &Kit, layer: &mut Vec<El>) {
         .child(
             col()
                 .w_full()
+                .shrink()
+                .min_h(0.0)
                 .px(12.0)
                 .pb(12.0)
                 .gap(8.0)

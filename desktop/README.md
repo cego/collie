@@ -226,6 +226,9 @@ that one; a dropped file goes to the pane under it (`drop_on`). Choosing an agen
 not drawn, and pastes `<machine>:<task id> ` into the one chosen; a Task chat is opened through
 `chat_about_task` first and typed into on its pane's first frame (`App::sending`),
 dropped when the record or its Terminal tab is left, the pane ends, or `task_chat` does not draw it.
+The quick switcher's Terminals group (`terminals` in `shell/titlebar.rs`) reads the same drawn
+panes (`App::drawn_panes`) and focuses one with `App::focus_pane`; a Task chat not drawn opens
+through `reach_agent` while the board carries it, else through `chat_about_task`.
 Pop out (`App::pop_out`) moves a pane, still attached, into a slot of `App::popped`, which grows
 as panes pop out up to `POP_OUTS` (16); a seventeenth is refused, saying so in its pane's bar. Each slot is its own Rune shared window over `App`, keyed `pane-<slot>`
 (`shell::panes::window`, opened by `pop_window` in `main.rs`). Its view (`record::view::popped`),
