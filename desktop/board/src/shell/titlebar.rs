@@ -129,7 +129,7 @@ impl App {
         }
     }
 
-    fn switcher_moved(&mut self, by: isize) {
+    fn switcher_moved(&mut self, by: isize, tx: &mut Tx) {
         let count = self
             .nav
             .switcher
@@ -141,6 +141,7 @@ impl App {
                 .saturating_add_signed(by)
                 .min(count.saturating_sub(1));
             switcher.at_for = switcher.query.text.clone();
+            tx.scroll_into_view(format!("switcher-item-{}", switcher.at));
         }
     }
 
@@ -310,11 +311,11 @@ pub fn switcher(app: &App, k: &Kit, layer: &mut Vec<El>) {
         .on_edit(|app: &mut App| &mut app.nav.switcher.get_or_insert_with(Switcher::default).query)
         .on_key(|app: &mut App, key: &KeyEvent, tx: &mut Tx| match key.key {
             Key::Down => {
-                app.switcher_moved(1);
+                app.switcher_moved(1, tx);
                 true
             }
             Key::Up => {
-                app.switcher_moved(-1);
+                app.switcher_moved(-1, tx);
                 true
             }
             Key::Enter => {
@@ -325,7 +326,17 @@ pub fn switcher(app: &App, k: &Kit, layer: &mut Vec<El>) {
         })
         .build(k)
         .key("switcher-input");
-    let mut list = col().key("switcher-list").role("listbox").w_full().gap(1.0);
+    let mut list = col()
+        .key("switcher-list")
+        .role("listbox")
+        .w_full()
+        .gap(1.0)
+        .max_h(400.0)
+        .shrink()
+        .min_h(0.0)
+        .scroll(rune::ScrollSpec {
+            stick_bottom: false,
+        });
     let mut group = "";
     for (i, item) in items.into_iter().enumerate() {
         if item.group != group {
@@ -394,6 +405,8 @@ pub fn switcher(app: &App, k: &Kit, layer: &mut Vec<El>) {
         .child(
             col()
                 .w_full()
+                .shrink()
+                .min_h(0.0)
                 .px(12.0)
                 .pb(12.0)
                 .gap(8.0)

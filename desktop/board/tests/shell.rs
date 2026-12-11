@@ -1198,6 +1198,59 @@ fn ctrl_k_lists_every_tasks_chat_live_ones_first_before_anything_is_typed() {
 }
 
 #[test]
+fn in_a_small_window_the_switcher_scrolls_its_results_to_the_chosen_task_chat() {
+    let harness = Harness::<App>::new();
+    let mut app = live_app(&harness, &[]);
+    let names = [
+        "Handle duplicate refunds",
+        "Rename the ledger",
+        "Split the invoices",
+        "Retry failed payouts",
+        "Archive old receipts",
+        "Audit the refunds",
+        "Merge customer records",
+        "Close stale disputes",
+    ];
+    app.apply(
+        serde_json::from_value(board_of(
+            names
+                .iter()
+                .enumerate()
+                .map(|(n, name)| task_card(&format!("t{n}"), name, json!({})))
+                .collect(),
+        ))
+        .unwrap(),
+    );
+    let mut runtime = runtime(app);
+    runtime.set_viewport((800.0, 480.0), 1.0);
+    runtime.frame(1.0);
+    ctrl_k(&mut runtime);
+    let last = "Close stale disputes · Task chat · Not started";
+    let mut downs = 0;
+    while !chosen(&runtime.accessibility_json(), last) {
+        downs += 1;
+        assert!(downs < 60, "the arrows never reach {last}");
+        press(&mut runtime, rune::Key::Down, rune::Mods::default());
+    }
+    for at in 2..6 {
+        runtime.frame(at as f64);
+    }
+    let rect = |key: &str| {
+        runtime
+            .elements()
+            .into_iter()
+            .find(|e| !e.exiting && e.label.as_deref() == Some(key))
+            .unwrap_or_else(|| panic!("no {key}"))
+            .rect
+    };
+    let [_, top, _, height] = rect(last);
+    assert!(
+        top >= 0.0 && top + height <= 480.0,
+        "the chosen Task chat is out of the window: top {top}, height {height}"
+    );
+}
+
+#[test]
 fn choosing_a_task_chat_not_live_takes_task_chat_before_it_is_drawn() {
     let harness = Harness::<App>::new();
     let (mut runtime, queued, log, _) = terminals_board(&harness);
