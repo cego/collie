@@ -442,6 +442,14 @@ fn escape_cancel_a_press_elsewhere_and_leaving_the_tab_or_file_each_close_the_bo
 }
 
 #[test]
+fn pressing_review_and_test_while_its_diff_is_shown_keeps_the_box() {
+    let harness = Harness::<App>::new();
+    let mut runtime = writing(&harness, &[], "half a thought");
+    press(&mut runtime, "tab-review", 400.0);
+    assert!(shown(&runtime, "diff-composer"), "the words are not lost");
+}
+
+#[test]
 fn a_press_elsewhere_keeps_a_box_with_words_typed_in_it() {
     let harness = Harness::<App>::new();
     let mut runtime = writing(&harness, &[], "half a thought");

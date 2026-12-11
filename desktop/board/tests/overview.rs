@@ -2419,3 +2419,52 @@ fn run_n_of_m_in_the_header_opens_the_flow() {
     press(&mut runtime, "record-runs");
     assert_eq!(selected_tab(&runtime).as_deref(), Some("tab-flow"));
 }
+
+#[test]
+fn a_planning_task_opens_on_plan_and_chat_with_its_overview_beside_it() {
+    let harness = Harness::new();
+    let planning = task(
+        "t-plan",
+        "Plan the refund retries",
+        "quiet",
+        json!({"phase": "planning", "planReady": true}),
+    );
+    let mut runtime = runtime_of(&harness, vec![snapshot(vec![planning])]);
+    press(&mut runtime, "card-t-plan-name");
+    let flows: Value = serde_json::from_str(include_str!("../../fixtures/flows.json")).unwrap();
+    harness.fake.push(
+        "runDetail",
+        Ok(settled("r-t-plan", json!({"flow": flows["before"]}))),
+    );
+    settle(&harness, &mut runtime);
+    assert_eq!(tab_keys(&runtime), ["tab-plan", "tab-overview"]);
+    assert_eq!(runtime.state.record_tab(), "plan");
+
+    let queued = task(
+        "t-queued",
+        "Plan the refund retries",
+        "quiet",
+        json!({"phase": "planning", "queued": true, "run": "", "runs": []}),
+    );
+    let mut runtime = runtime_of(&harness, vec![snapshot(vec![queued])]);
+    press(&mut runtime, "card-t-queued-name");
+    assert_eq!(tab_keys(&runtime), ["tab-plan", "tab-overview"]);
+    assert_eq!(runtime.state.record_tab(), "plan");
+}
+
+#[test]
+fn a_fold_open_on_one_run_closes_with_one_press_on_the_next() {
+    let harness = Harness::new();
+    let (task, _) = refunds();
+    let mut runtime = runtime_of(&harness, vec![snapshot(vec![task])]);
+    press(&mut runtime, "card-t1-name");
+    runtime.update(|app, _| app.toggle_fold("summary"));
+    runtime.update(|app, _| app.choose_run("r-implement".into()));
+    assert_eq!(
+        runtime.state.record.open.as_ref().unwrap().run,
+        "r-implement"
+    );
+    assert!(runtime.state.fold_open("summary"));
+    runtime.update(|app, _| app.toggle_fold("summary"));
+    assert!(!runtime.state.fold_open("summary"), "one press closes it");
+}

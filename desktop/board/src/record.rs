@@ -179,7 +179,6 @@ pub struct Record {
     pub at_active: bool,
     /// The evidence items opened under their rows: a check's output, a kept log, a note.
     pub expanded: Vec<String>,
-    pub park_recorded: bool,
     /// The folds open on the Task's page, kept across its tabs.
     pub folds: Vec<String>,
     /// The detail a card's face leaves out: its reports and Check tail.
@@ -242,7 +241,6 @@ impl Record {
             flow_height: 0.0,
             at_active: false,
             expanded: Vec::new(),
-            park_recorded: false,
             folds: Vec::new(),
             card: None,
             card_asked: false,
@@ -415,21 +413,28 @@ pub struct StepWork<'a> {
 
 /// What decides a record's tabs; its Flow is the last one sent, as a later record may leave it out.
 /// An ended Task's Agents is offered only while one of its agents lives or its pane is shown.
+fn planning(task: &Task) -> bool {
+    crate::board::model::column_of(task) == crate::board::model::Column::Planning
+}
+
 fn facts_of(record: &Record, live: bool, flow: bool, task: Option<&Task>) -> TabFacts {
     let chosen = record.chosen.as_deref();
     let working = task.is_none_or(|task| {
-        !is_settled(&task.state) || task.agents.iter().any(|a| a.status != agents::ENDED)
+        (!is_settled(&task.state) && !planning(task))
+            || task.agents.iter().any(|a| a.status != agents::ENDED)
     });
     let terminal = tabs::offers_terminal(live, chosen) && (working || chosen == Some("terminal"));
     let Some(detail) = record.detail() else {
         return TabFacts {
             task: record.task.is_some(),
+            planning: task.is_some_and(planning),
             terminal,
             ..TabFacts::default()
         };
     };
     TabFacts {
         task: record.task.is_some(),
+        planning: task.is_some_and(planning),
         flow,
         loaded: true,
         plan: detail.plan.is_some(),
@@ -647,7 +652,12 @@ impl App {
         let mut record = Record::new(installation.clone(), run.clone(), machine, self.opened);
         record.chosen = opening.as_ref().map(|o| o.view.clone());
         record.folds = kept.folds;
-        record.folds.extend(opening.and_then(|o| o.fold));
+        if let Some(fold) = opening
+            .and_then(|o| o.fold)
+            .filter(|f| !record.folds.contains(f))
+        {
+            record.folds.push(fold);
+        }
         record.task = task;
         record.context = kept.context;
         record.runs = kept.runs;
@@ -900,6 +910,7 @@ impl App {
         if record.run.is_empty() {
             let queued = TabFacts {
                 task: record.task.is_some(),
+                planning: self.task_of_record().is_some_and(planning),
                 ..TabFacts::default()
             };
             return tabs::record_tabs(&queued)
@@ -924,19 +935,22 @@ impl App {
             .or(record.task.is_none().then_some("flow"));
         match tabs::tab_shown(&self.record_tabs(), chosen.map(tabs::tab_of)).as_str() {
             "agents" => "terminal".into(),
-            "review" => {
-                let texts = self
-                    .tab_facts()
-                    .is_some_and(|f| f.review_text || f.findings || f.target);
-                if chosen == Some("diff") || !texts {
-                    "diff"
-                } else {
-                    "review"
-                }
-                .into()
-            }
-            shown => shown.into(),
+            "review" if chosen == Some("diff") => "diff".into(),
+            shown => self.record_view_of(shown),
         }
+    }
+
+    /// Review & test shows its diff while it has no review text to read.
+    fn record_view_of(&self, asked: &str) -> String {
+        let texts = self
+            .tab_facts()
+            .is_some_and(|f| f.review_text || f.findings || f.target);
+        if asked == "review" && !texts {
+            "diff"
+        } else {
+            asked
+        }
+        .into()
     }
 
     /// Shows `tab`, or where a tab of an earlier name went; a comment box or a draft's edit open
@@ -947,7 +961,7 @@ impl App {
             self.open_record_details();
         }
         let tab = opening.view.as_str();
-        if self.record_tab() != tab {
+        if self.record_tab() != self.record_view_of(tab) {
             self.hide_artefact();
             self.close_comment();
             self.close_diff_comment();
@@ -1007,11 +1021,12 @@ impl App {
     /// Shows `tab`; back on Diff, the file read last is scrolled to again.
     pub fn show_tab_tx(&mut self, tab: &str, tx: &mut rune::Tx) {
         let was = self.record_tab();
-        if was == "diff" && tab != "diff" {
+        let to = self.record_view_of(&tabs::opening_of(tab).view);
+        if was == "diff" && to != "diff" {
             self.diff_left();
         }
         self.show_tab(tab);
-        if tab == "diff" && was != "diff" {
+        if to == "diff" && was != "diff" {
             self.diff_returned(tx);
         }
     }
@@ -1258,12 +1273,6 @@ impl App {
             record.serial,
         );
         self.read_part(installation, run, serial, item.to_string(), Vec::new());
-    }
-
-    pub fn toggle_park_recorded(&mut self) {
-        if let Some(record) = &mut self.record.open {
-            record.park_recorded = !record.park_recorded;
-        }
     }
 
     /// Opens `item` under its Evidence row, read the first time, or closes it.

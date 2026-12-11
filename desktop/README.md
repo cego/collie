@@ -5,11 +5,13 @@ core in `src/bun/index.ts`, compiled into the release as `collie-core`.
 `core/platform.ts` carries Effect RPC over stdio and supplies the core's shell port.
 The shell speaks `DesktopRpcs`,
 subscribes to `flock`, and draws each Machine and
-its cards. Pressing a card opens its Run's record on the Terminal tab, and its Flow strip on the
-Flow tab at the Run's active Step. The Terminal tab and a working Step's Terminal part draw the pane
+its cards. Pressing a card opens its Task's record on the Overview tab (Plan & chat while the
+Task is planned), Go to pane on the Agents tab, and its Flow strip on the Flow tab at the Run's
+active Step. The Agents tab and a working Step's Terminal part draw the pane
 from the `terminal` stream through libghostty-vt, and send what the human does back
-on `terminalSend`. The record's other tabs (Flow, Summary, Plan, Review, Diff, Evidence, Log,
-Facts, the merge request) read `runDetail` and `runFile`, and its Diff tab shows the Run's diff
+on `terminalSend`. The record's other tabs (Plan & chat, Flow, Review & test, and Evidence with
+its Artefacts and Log folds) and the Overview's Summary and merge request folds read `runDetail`
+and `runFile`; the Facts are in the Details drawer. Review & test's diff shows the Run's diff
 in rune-kit's Diff, where selected lines become review comments. The board's Chat button opens
 the Flock chat, which streams turns on `say`; toasts stand at the bottom right of the page's pane,
 clear of the chat. Each Machine's saved board is drawn as soon as
@@ -105,6 +107,7 @@ cargo run -p collie-desktop-board -- --script s.json --frames N --out frames/   
 COLLIE_RUNE_SNAP_AT_START=1 cargo run -p collie-desktop-board -- --script s.json --frames N --out frames/   # the same, from the start
 cargo run -p collie-desktop-board --example scenes -- --scene record --snap record.png --theme light   # the test Flock and a record, on a fake core
 cargo run -p collie-desktop-board --example scenes -- --scene cards --snap cards.png   # one card in each state the card anatomy draws
+cargo run -p collie-desktop-board --example scenes -- --scene planning --snap planning.png   # a planning Task's page, on Plan & chat
 cargo run -p collie-desktop-chat --bin record-say -- --out x.ndjson --say 'hello'   # record a turn
 cargo run -p collie-desktop-chat --bin corpus -- <dir of .md> [--png <dir>]  # the corpus table
 cargo run --release -p collie-desktop-chat --example highlight-cost -- <dir of .md>
@@ -202,7 +205,7 @@ the work. Resizing the window or Flock chat refits the terminal without reconnec
 
 The `terminal` stream brings frames from core's attach channel; `terminalSend` carries
 input and resizes back over that channel. The view encodes mouse reports as input and
-scrolls its own history. Leaving the Terminal tab closes the attachment.
+scrolls its own history. Leaving the Agents tab closes the attachment.
 
 **Go to pane** (`board/src/shell/panes.rs`, `open_terminal` in `record.rs`) asks for the agent at
 work under its own Run, as `askedFor` does: an agent of a Run under the card's is found only
@@ -221,14 +224,14 @@ so the recording has arrived), and `TAB=flow` draws it in a Flow Step instead.
 
 **A Step's terminal on Flow** (`step_work`, `step_pane` and `sync_pane` in `record.rs`,
 `step_terminal` in `record/view.rs`): a working Step's Terminal part draws its agent's pane
-right there, under the same bar as the Terminal tab, at a steady 420 points tall, with Open in
-Terminal tab, which keeps the same pane. The part is offered as stable's `StepWork.vue` offers
+right there, under the same bar as the Agents tab, at a steady 420 points tall, with Open in
+Agents tab, which keeps the same pane. The part is offered as stable's `StepWork.vue` offers
 it: the Machine reached and the card listing the Step's agent. A Step that has finished says
 so calmly instead of drawing an empty grid. One pane is held at a time, exactly while one is
-shown, on the Terminal tab or in a Step's part: choosing another part, Step, tab or record gives
+shown, on the Agents tab or in a Step's part: choosing another part, Step, tab or record gives
 it back. Choosing another Step opens it on its own part, as stable does. The inline pane takes
 keys once it is focused (a click on it); unfocused, Flow's keys stay Flow's. Files pasted or
-dropped while it is shown are given to it as on the Terminal tab.
+dropped while it is shown are given to it as on the Agents tab.
 
 **Files given to the pane** (`board/src/shell/files.rs`): a paste carrying files or an image
 (Ctrl+Shift+V, or Ctrl+V while the clipboard holds them), or files dropped on the window
@@ -362,13 +365,14 @@ Other areas call `collie_desktop_protocol::log::event(area, what, reason, ids)`.
 
 Pressing a card, or `App::go_to_pane`, opens the Run's record and streams `runDetail` until Back;
 a later record that leaves a part out keeps the last one, as Desktop's does. A card opens it
-through its Task (`Record::task`), which adds the **Overview** tab first
+through its Task (`Record::task`), which adds the **Overview** tab first, or second after
+**Plan & chat** while the Task is planned
 (`board/src/record/overview.rs`): the Task's spec and Activity read once from `taskContext`,
 its open decisions held in a `Sitting` and answered with the board's own questionnaire form,
 its agents, its Runs and evidence read in pages from `taskRuns` (each Run named with its
 installation; a Run's evidence retried alone through `artefacts`), its Changes and Reviews read
-once from `taskChanges` (`src/task-changes.ts`, the same MR reads as the card), and the header's Run
-selector and breadcrumb. A queued Task's record has no Run and reads no `runDetail`. Another
+once from `taskChanges` (`src/task-changes.ts`, the same MR reads as the card), and the header's
+"Run N of M" and breadcrumb. A queued Task's record has no Run and reads no `runDetail`. Another
 Run opened inside the Task pushes the record left on `Records::trail`, with what it read and
 chose (`Kept`) and the control that left it; Back pops it, focuses that control again and
 reads nothing again, before it leaves for the board. A Task archived off the board opens the
@@ -387,7 +391,7 @@ report is confined by Desktop's CSP and opened in the browser from a file throug
 never drawn (D2 in ADR-0066); a video opens the same way. A
 check's output, a kept log or a handoff note opens under its row on a press, Enter or Space,
 read from `runFile` the first time, as `EvidenceText.vue` does. A record attaches its Run's pane
-only while Terminal is the tab shown, and leaves it as the tab is left.
+only while Agents is the tab shown, and leaves it as the tab is left.
 
 The Flow tab draws each lane as a map of Step cards that wraps to the record's width, with
 the status language's state marks drawn on a canvas (`board/src/status.rs`) and the Step's

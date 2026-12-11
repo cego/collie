@@ -2658,6 +2658,7 @@ fn start_queued(runtime: &mut Runtime<App>, card: &str) {
     runtime.state.back();
     redraw(runtime);
     press(runtime, &format!("{card}-name"));
+    press(runtime, "tab-overview");
     press(runtime, "overview-start-run");
 }
 

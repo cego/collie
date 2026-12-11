@@ -2013,6 +2013,26 @@ fn parked_record(harness: &Harness<App>) -> Runtime<App> {
     runtime
 }
 
+#[test]
+fn what_collie_recorded_stays_open_on_the_tasks_next_run() {
+    let harness = Harness::<App>::new();
+    let mut runtime = parked_record(&harness);
+    tap(&mut runtime, "park-recorded", 300.0);
+    runtime.update(|app, _| app.open_in_task("r-next".into(), "overview"));
+    harness.fake.push(
+        "runDetail",
+        Ok(detail(
+            json!({"park": {"cause": "ci-job-absent", "kind": "rechecks"}}),
+        )),
+    );
+    settle(&mut runtime, &harness, 400.0);
+    assert_eq!(runtime.state.record.open.as_ref().unwrap().run, "r-next");
+    assert_eq!(
+        named(&runtime, "record-park")["name"],
+        "Parked: ci-job-absent · Collie rechecks"
+    );
+}
+
 fn said_in(runtime: &Runtime<App>, key: &str) -> Vec<String> {
     within(&named(runtime, key))
         .into_iter()

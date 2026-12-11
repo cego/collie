@@ -937,53 +937,30 @@ fn parked(app: &App, record: &Record, k: &Kit) -> Option<El> {
                 .build(k)
                 .key("park-step")
         });
-    let open = record.park_recorded;
-    let chevron = if open {
-        &icons::CHEVRON_DOWN
-    } else {
-        &icons::CHEVRON_RIGHT
-    };
-    let fold = row()
-        .key("park-recorded")
-        .role("button")
-        .label("What Collie recorded")
-        .expanded(open)
-        .focusable(true)
-        .focus_ring(2.0, 0.0, k.c.border_focus)
-        .gap(6.0)
-        .h(28.0)
-        .center_y()
-        .radius(k.radius.sm)
-        .hover(k.c.surface_hover)
-        .on_press(App::toggle_park_recorded)
-        .child(
-            rune::icon(chevron, 14.0)
-                .color(k.c.icon_muted)
-                .a11y_hidden(),
-        )
-        .child(
-            text("What Collie recorded")
-                .font(k.ty.small_medium)
-                .color(k.c.text_muted)
-                .a11y_hidden(),
-        );
-    let recorded = open.then(|| {
-        let cause = recovery.park.clone().unwrap_or_default();
-        col()
-            .gap(8.0)
-            .w_full()
-            .child(
-                text(cause.clone())
-                    .key("record-park")
-                    .label(cause)
-                    .font(k.ty.small)
-                    .color(k.c.text_muted)
-                    .selectable(true)
-                    .wrap()
-                    .w_full(),
-            )
-            .children((!recovery.history.is_empty()).then(|| history(recovery.history)))
-    });
+    let recorded = fold(
+        app,
+        k,
+        "park-recorded",
+        "recorded",
+        "What Collie recorded".into(),
+        || {
+            let cause = recovery.park.clone().unwrap_or_default();
+            col()
+                .gap(8.0)
+                .w_full()
+                .child(
+                    text(cause.clone())
+                        .key("record-park")
+                        .label(cause)
+                        .font(k.ty.small)
+                        .color(k.c.text_muted)
+                        .selectable(true)
+                        .wrap()
+                        .w_full(),
+                )
+                .children((!recovery.history.is_empty()).then(|| history(recovery.history)))
+        },
+    );
     Some(
         col()
             .key("park")
@@ -1009,8 +986,7 @@ fn parked(app: &App, record: &Record, k: &Kit) -> Option<El> {
             )
             .child(tried)
             .children(step.map(|step| row().child(step)))
-            .child(fold)
-            .children(recorded),
+            .child(recorded),
     )
 }
 

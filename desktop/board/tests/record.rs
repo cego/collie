@@ -29,6 +29,7 @@ use std::collections::HashMap;
 fn everything() -> TabFacts {
     TabFacts {
         task: true,
+        planning: false,
         flow: false,
         loaded: true,
         plan: true,

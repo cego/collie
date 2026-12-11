@@ -94,7 +94,8 @@ fn step(app: &mut App) {
     app.nav.chat.set_open(true);
 }
 
-/// One card in each state the card anatomy draws: working, question, parked, proposal, Ready to ship.
+/// One card in each state the card anatomy draws: working, question, parked, proposal, planning,
+/// Ready to ship.
 fn cards(app: &mut App) {
     const NOW: f64 = 1_789_560_000_000.0;
     let card = |id: &str, name: &str, state: &str, phase: &str, more: Value| {
@@ -162,6 +163,13 @@ fn cards(app: &mut App) {
             json!({"needs": true, "decision": proposal, "branch": "release/0.119"}),
         ),
         card(
+            "plan",
+            "Retry refunds the gateway dropped",
+            "quiet",
+            "planning",
+            json!({"planReady": true, "sentence": "The plan is ready for you to read."}),
+        ),
+        card(
             "ship",
             "Desktop opens a pasted file on its Machine",
             "done",
@@ -179,10 +187,24 @@ fn cards(app: &mut App) {
             "message": {"_tag": "Snapshot", "installation": "inst-local", "build": "0.118.0",
                 "protocol": 7, "files": true, "herds": [{"id": "h1"}], "tasks": tasks, "seq": 1,
                 "projects": [{"installation": "inst-local", "id": "collie", "name": "Collie",
-                    "starred": false, "archived": false, "tasks": 5.0, "needs": 3.0}]}}),
+                    "starred": false, "archived": false, "tasks": 6.0, "needs": 3.0}]}}),
     ] {
         app.apply(serde_json::from_value(item).unwrap());
     }
+}
+
+/// A planning Task's page, opened on Plan & chat with its Overview beside it.
+fn planning(app: &mut App) {
+    cards(app);
+    let harness = Harness::<App>::new();
+    app.core = Some(harness.core.clone());
+    app.open_card("inst-local:plan");
+    let mut shown = detail(&json!(null));
+    shown["detail"]["plan"] = json!({"spec": {"_tag": "Text", "truncated": false,
+        "text": "# Retry refunds the gateway dropped\n\nRetry each dropped refund once, then ask.\n"},
+        "tickets": []});
+    harness.fake.push("runDetail", Ok(shown));
+    harness.settle(app);
 }
 
 fn schedules(app: &mut App) {
@@ -609,6 +631,7 @@ const SCENES: &[Scene] = &[
     ("asking", asking),
     ("step", step),
     ("cards", cards),
+    ("planning", planning),
     ("schedules", schedules),
     ("parked", parked),
     ("guidance", guidance),

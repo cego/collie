@@ -1612,7 +1612,7 @@ actions until their Machine is reached again.
 
 The work shows the selected Step's own **Terminal**, **Log** and **Evidence**,
 or the Slice or round picked in its list, under why it failed or its question where it
-has one. Its terminal is the same live core terminal as the Terminal tab: typing reaches
+has one. Its terminal is the same live core terminal as the Agents tab: typing reaches
 that agent, and selecting a Step of another agent switches to that agent's pane.
 Switching away releases the pane. The pane is resized once a resize of the record
 settles, not at every step of a drag. **Focus**, or Ctrl+Shift+F (Cmd+Shift+F on a Mac)
@@ -1842,7 +1842,7 @@ link card (`!42` or `#30`), the "opened" notification, chat's line for a Run and
 `collie run show`. Marking one merged or superseded records its short label, `collie!151`
 or `collie#30`.
 
-**Go to pane** opens the card's record on its **Terminal** tab. It asks the host for
+**Go to pane** opens the card's record on its **Agents** tab. It asks the host for
 the Task's live agent that is blocked waiting for you, else one working, else its newest
 live agent. Desktop attaches to that exact core terminal through this computer's
 `herdr-core connect`; a remote terminal uses `<machine>/<terminal>`. Core reaches the
@@ -2596,10 +2596,10 @@ large, collapsed, or past its file limit) says so. The Diff tab then switches be
 **Branch patch**, the Run's own diff, and the merge request at its head. Each keeps its own
 viewed ticks and drafts, and a draft on a merge request is drawn only on the head it was
 written on. While a Run has drafts, the
-Plan and Diff tabs show them in one list, where you can edit or remove each, choose who
+Plan & chat tab and Review & test's diff show them in one list, where you can edit or remove each, choose who
 gets them — **The planner** for plan comments, otherwise **The agent at work** (the agent whose step is active, else the
 builder), a role the Run has a live agent in, or one of its live agents, labelled as the
-Terminal tab labels them; a Run on a Machine whose Collie predates addressed deliveries
+Agents tab labels them; a Run on a Machine whose Collie predates addressed deliveries
 (board protocol 3, or a saved board) offers only its live agents, with the planner first
 for plan comments and otherwise the newest —
 and **Send**. Your explicit recipient choice takes precedence. Plan comments ask for revision
@@ -5057,11 +5057,11 @@ narrows it to one Project by name or as `machine:project`, and such a result nam
 See [Finding material across Runs and Machines](artefacts.md#finding-material-across-runs-and-machines)
 for stale results, owner qualification, and CLI/chat routes.
 
-The record's **Artefacts** tab brings together attachments, plan files, evidence files,
+The **Artefacts** fold under the record's **Evidence** tab brings together attachments, plan files, evidence files,
 and handoffs. Select an item to inspect its retained revision, or use **Open** and **Save**.
 Images, Markdown, and text have native previews; supported videos play inside the record.
 
-The tab distinguishes unseen material from updates to previously seen material. Old
+The fold distinguishes unseen material from updates to previously seen material. Old
 creation dates remain unknown where no trustworthy record exists. Missing sources can
 still have retained content. See [Inspecting a Run's material](artefacts.md) for receipt
 semantics, codec support, refresh limits, and the implementation's evidence mapping.
