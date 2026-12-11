@@ -296,12 +296,26 @@ pub fn recovery_of(park: Option<&Park>, recovery: Option<&[String]>, limit: usiz
     }
 }
 
-/// `parkLine` in `src/park-cause.ts`.
-pub fn park_line(park: &Park) -> String {
-    let cause = serde_json::to_value(&park.cause)
+fn cause_of(park: &Park) -> String {
+    serde_json::to_value(&park.cause)
         .ok()
         .and_then(|v| v.as_str().map(String::from))
-        .unwrap_or_default();
+        .unwrap_or_default()
+}
+
+pub fn park_title(park: &Park) -> String {
+    match cause_of(park).as_str() {
+        "unknown" => "Parked: cause unknown".into(),
+        cause => format!(
+            "Parked: {}",
+            cause.replace('-', " ").replacen("ci ", "CI ", 1)
+        ),
+    }
+}
+
+/// `parkLine` in `src/park-cause.ts`.
+pub fn park_line(park: &Park) -> String {
+    let cause = cause_of(park);
     let kind = match park.kind {
         Kind::AsksAgent => "Collie asks its agent",
         Kind::Rechecks => "Collie rechecks",
