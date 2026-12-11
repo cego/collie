@@ -1,12 +1,15 @@
 import type { Verification, VerifyEvent } from "./verify-model";
-import { Artefacts, WatchesCollections } from "./artefacts";
+import { Artefacts, WatchesCollections, projectOwner } from "./artefacts";
+import type { Owner } from "./artefacts";
 import { submitOutput } from "./output-submit";
 import { Artefact } from "./artefact-model";
 
 import { answerIntake, requestedOver } from "./review-requests";
 import * as Reactivity from "effect/reactivity/Reactivity";
 import * as Arr from "effect/Array";
+import * as Predicate from "effect/Predicate";
 import { branchMovement } from "./recovery";
+import { descriptionSources } from "./project-sources";
 import * as Str from "effect/String";
 import * as Rec from "effect/Record";
 import { pipe } from "effect/Function";
@@ -281,6 +284,7 @@ import type {
   FrontDoor,
   OfferView,
   ProjectView,
+  ProjectSuggestion,
   TaskView,
   Where,
 } from "./board-model";
@@ -326,6 +330,7 @@ import {
   actorName,
   answeredBy,
   guidanceListing,
+  projectAbout,
   journalOf,
   LineSchema as ProposalLineSchema,
   PROPOSALS,
@@ -341,11 +346,14 @@ import {
   archiveRefusal,
   carryOut,
   carryOutAsked,
+  createSuggested,
   declineEscalation,
   followUpField,
   startIn,
 } from "./run-actions";
-import { projectsRoot } from "./projects";
+import { projectRepositories, projectsRoot } from "./projects";
+import { CREATE_SUGGESTED, projectSuggestions } from "./suggestions";
+import { projectBacklog } from "./backlog";
 import { retitleGenericTasks } from "./tasknames";
 import { VerifySpecSchema } from "./verify-spec";
 import {
@@ -362,6 +370,7 @@ import {
   isStarred,
   listProjects,
   ProjectSchema,
+  readProject,
   PROJECTS,
 } from "./project";
 import { LinearAdmission, LinearClaim, LinearIndex, LinearReceipt } from "./linear-index";
@@ -369,6 +378,7 @@ import { epochMs, nowIso } from "./time";
 import { appendLog } from "./oversight";
 import { decodeVerifying, VERIFYING, verifyingOf } from "./verify";
 import { reason } from "./naming";
+import { planSent } from "./plan-sent";
 import { editString, globFiles, grepFiles, readPart, writeWhole } from "./host-files";
 import { receive, uploadsDir } from "./uploads";
 import { ownInventory, readOwnWords, SESSION_STORES } from "./own-words";
@@ -714,6 +724,7 @@ export const HostRpcs = RpcGroup.make(
       agent: Schema.optional(Schema.String),
       mode: Schema.optional(Schema.Literals(["boundary", "now", "interrupt"])),
       attachments: Schema.optional(Attachments),
+      plan: Schema.optional(Schema.Boolean),
     },
     success: Steered,
     error: Schema.Union([HostRefused, RequestConflict]),
@@ -1517,7 +1528,7 @@ const handlers = (
             registry.grant({ runId, name, command }),
           ).pipe(Effect.provideContext(bun)),
         steer: (
-          { runId, text: given, request, to, operation, agent, mode, attachments, step },
+          { runId, text: given, request, to, operation, agent, mode, attachments, step, plan },
           { client },
         ) => {
           const { text, removed } = scrub(given);
@@ -1579,8 +1590,8 @@ const handlers = (
                       "\n",
                     ),
                   ),
-                  Effect.flatMap((told) =>
-                    registry.steer({
+                  Effect.flatMap((told) => {
+                    const steered = registry.steer({
                       runId,
                       text: told,
                       request,
@@ -1590,8 +1601,22 @@ const handlers = (
                       mode,
                       actor,
                       step,
-                    }),
-                  ),
+                    });
+                    return plan === true
+                      ? Effect.flatMap(registry.view(runId), (view) =>
+                          view === null
+                            ? steered
+                            : planSent(
+                                factsOfView(dir, view),
+                                {
+                                  name: whoActed(actorOf(actor, request)),
+                                  origin: actor.origin,
+                                },
+                                steered,
+                              ),
+                        )
+                      : steered;
+                  }),
                   Effect.map(saying(removed)),
                 ),
               );
@@ -1651,8 +1676,14 @@ const ACTED_KINDS = new Set<string>([
   "project_archive",
   "project_restore",
   "project_link_linear",
+  "project_set_repository",
+  "project_suggestion_dismiss",
   "project_unlink_linear",
+  "project_describe",
+  "project_artefact_remove",
+  "project_artefact_restore",
   "linear_intake",
+  "issue_intake",
   "linear_publish",
   "linear_progress",
   "task_file",
@@ -1662,6 +1693,7 @@ const ACTED_KINDS = new Set<string>([
   "task_restore",
   "task_edit_spec",
   "task_adopt_plan",
+  "criterion_tick",
   "task_post",
   "task_decision",
   "task_challenge",
@@ -1841,6 +1873,10 @@ const hostBoard = (dir: string) =>
             archived: isArchived(one),
             archivedAt: one.archived_at === undefined ? undefined : epochMs(one.archived_at),
             linear: one.linear,
+            repository: one.repository,
+            forge: one.forge,
+            origin: one.origin,
+            described_at: one.description?.at,
           })),
           views,
         });
@@ -2003,7 +2039,13 @@ const hostBoard = (dir: string) =>
           Effect.gen(function* () {
             const views = yield* boardOf(facts, alive, moved);
             const projects = yield* projectsOf(views).pipe(Effect.provideContext(bun));
-            return { views, projects };
+            const unassigned = Arr.flatMap(views, (view) =>
+              (view.projectId ?? null) === null ? [view.id] : [],
+            );
+            const suggestions = yield* projectSuggestions(env, unassigned).pipe(
+              Effect.provideContext(bun),
+            );
+            return { views, projects, suggestions };
           });
         if (model === undefined) {
           const facts = yield* live;
@@ -2254,12 +2296,14 @@ class SharedBoard extends Context.Service<
       readonly views: ReadonlyArray<TaskView>;
       readonly alive: ReadonlyArray<AgentInfo>;
       readonly projects: ReadonlyArray<ProjectView>;
+      readonly suggestions: ReadonlyArray<ProjectSuggestion>;
     }>;
     readonly built: Stream.Stream<{
       readonly covers: number;
       readonly board: {
         readonly views: ReadonlyArray<TaskView>;
         readonly projects: ReadonlyArray<ProjectView>;
+        readonly suggestions: ReadonlyArray<ProjectSuggestion>;
       };
     }>;
     readonly noted: () => number;
@@ -2681,7 +2725,7 @@ export const frontDoorHandlers = (
       const layerScope = yield* Effect.scope;
       const checks = yield* CheckProcesses;
       const offerShared = Effect.asVoid(Effect.forkIn(userDirMoved, layerScope));
-      const hosted = yield* Effect.context<HostServices>();
+      const hosted = yield* Effect.context<HostServices | Registry>();
       const reliance = yield* Reliance;
       const facts = Option.getOrUndefined(yield* Effect.serviceOption(MovedFacts));
       const {
@@ -2700,6 +2744,19 @@ export const frontDoorHandlers = (
       } = yield* SharedBoard;
       const collecting = yield* Collecting;
       const forgeHttp = yield* ForgeHttp;
+      const failedSuggestions = new Map<string, string>();
+      const creating = yield* Semaphore.make(1);
+      const createWaiting = createSuggested(env, failedSuggestions).pipe(
+        creating.withPermits(1),
+        Effect.provideContext(bun),
+        Effect.ignore({ log: "Warn" }),
+      );
+      yield* Effect.forkScoped(
+        shared.built.pipe(
+          Stream.filter(({ board }) => board.suggestions.length > 0),
+          Stream.runForEach(() => createWaiting),
+        ),
+      );
       const first = projected();
       const head = liveHerds(herdr, env).pipe(
         Effect.map((sessions) => ({
@@ -2731,7 +2788,11 @@ export const frontDoorHandlers = (
         shared.built.pipe(
           Stream.map(({ covers, board }) => ({
             covers,
-            board: { tasks: board.views, projects: board.projects },
+            board: {
+              tasks: board.views,
+              projects: board.projects,
+              suggestions: board.suggestions,
+            },
           })),
         ),
       );
@@ -2961,6 +3022,49 @@ export const frontDoorHandlers = (
             () => new HostRefused({ reason: `no Run ${runId}` }),
           ),
         );
+      interface OwnedBy {
+        readonly facts: Owner;
+        readonly run: RunFacts | undefined;
+        readonly trail: string;
+        readonly address: { readonly owner: string; readonly run?: string };
+      }
+      // WARNING: a Project's artefacts are kept with its own audit, never in a Run's directory.
+      const ownerAsked = (asked: { readonly runId?: string; readonly project?: string }) => {
+        const { runId, project } = asked;
+        if ((runId === undefined) === (project === undefined)) {
+          return Effect.fail(
+            new HostRefused({ reason: "Name either a Run or a Project, not both or neither" }),
+          );
+        }
+        if (runId !== undefined) {
+          return Effect.map(known(runId), (view) => {
+            const run = factsOfView(env.stateDir, view);
+            const owned: OwnedBy = {
+              facts: run,
+              run,
+              trail: trail(runId),
+              address: { owner: runId, run: runId },
+            };
+            return owned;
+          });
+        }
+        return readProject(project!).pipe(
+          Effect.filterOrFail(
+            (found) => found !== null,
+            () => new HostRefused({ reason: `No Project "${project}" here.` }),
+          ),
+          Effect.map((found) => {
+            const facts = projectOwner(env.stateDir, found.id);
+            const owned: OwnedBy = {
+              facts,
+              run: undefined,
+              trail: facts.dir,
+              address: { owner: found.id },
+            };
+            return owned;
+          }),
+        );
+      };
       const mrsOfTask = (view: RunView) =>
         Effect.gen(function* () {
           const runs =
@@ -3362,6 +3466,11 @@ export const frontDoorHandlers = (
               new HostRefused({ reason: "only the host starts a Run as a Schedule" }),
             );
           }
+          if (frontDoor === "collie") {
+            return Effect.fail(
+              new HostRefused({ reason: "only the host acts as Collie on its own" }),
+            );
+          }
           if (already !== undefined && already.frontDoor !== frontDoor) {
             return Effect.fail(
               new HostRefused({ reason: `this channel is already ${already.frontDoor}` }),
@@ -3691,9 +3800,17 @@ export const frontDoorHandlers = (
             Effect.provideContext(bun),
           ),
         taskContext: ({ task, revision, before, limit, compare }) =>
-          readTaskContext({ task, revision, before, limit, compare }).pipe(
+          readTaskContext({
+            task,
+            stateDir: dir,
+            revision,
+            before,
+            limit,
+            compare,
+          }).pipe(
             Effect.mapError((cause) => new HostRefused({ reason: reason(cause) })),
             Effect.provideContext(bun),
+            Effect.provideService(Registry, registry),
           ),
         taskRuns: ({ task, before, limit }) =>
           Effect.gen(function* () {
@@ -3770,6 +3887,22 @@ export const frontDoorHandlers = (
             runs: registry.scoped({ _tag: "task", task }).pipe(Effect.map(Arr.map(shared.factsOf))),
             task,
           }).pipe(
+            Effect.mapError((cause) => new HostRefused({ reason: reason(cause) })),
+            Effect.provideContext(bun),
+          ),
+        projectRepositories: () =>
+          listProjects.pipe(
+            Effect.flatMap((projects) => projectRepositories(env, projects)),
+            Effect.mapError((cause) => new HostRefused({ reason: reason(cause) })),
+            Effect.provideContext(bun),
+          ),
+        projectSuggestions: () =>
+          projectSuggestions(env).pipe(
+            Effect.mapError((cause) => new HostRefused({ reason: reason(cause) })),
+            Effect.provideContext(bun),
+          ),
+        projectBacklog: ({ project, after }) =>
+          projectBacklog(env, project, after).pipe(
             Effect.mapError((cause) => new HostRefused({ reason: reason(cause) })),
             Effect.provideContext(bun),
           ),
@@ -3871,6 +4004,10 @@ export const frontDoorHandlers = (
                     "a Run's agent cannot set standing_direction: it reads repositories and trackers, and what it wrote there would reach every chat as the human's words",
                 });
               }
+              const createAgain = Arr.some(settings, ({ key }) => key === CREATE_SUGGESTED);
+              if (createAgain) {
+                failedSuggestions.clear();
+              }
               const trail = (yield* Path.Path).join(env.stateDir, "settings");
               const taken = yield* once(
                 trail,
@@ -3904,6 +4041,9 @@ export const frontDoorHandlers = (
               );
               yield* trimAudit(trail, SETTINGS_TRAIL).pipe(Effect.orDie);
               yield* offerShared;
+              if (createAgain) {
+                yield* Effect.forkIn(createWaiting, layerScope);
+              }
               return taken;
             }),
           ),
@@ -4171,6 +4311,23 @@ export const frontDoorHandlers = (
                 ),
           ),
         guidance: ({ project }) => guidanceListing(project),
+        projectAbout: ({ project }) =>
+          projectAbout(project).pipe(
+            Effect.filterOrFail(
+              Predicate.isNotNull,
+              () => new HostRefused({ reason: `No Project "${project}" here.` }),
+            ),
+          ),
+        projectDescriptionSources: ({ project, repository }) =>
+          descriptionSources(env, { project, repository }).pipe(
+            Effect.mapError((cause) => new HostRefused({ reason: reason(cause) })),
+            Effect.filterOrFail(
+              Predicate.isNotNull,
+              () => new HostRefused({ reason: `No Project "${project}" here.` }),
+            ),
+            Effect.map((sources) => ({ sources })),
+            Effect.provideContext(bun),
+          ),
         decline: ({ proposal, hash, request }, { client }) =>
           answeredOnce(proposal, hash, request, "declined", (file, lines) =>
             lines === null
@@ -5338,29 +5495,27 @@ export const frontDoorHandlers = (
           }).pipe(Effect.provideContext(bun));
           return followDetail(detail, changed).pipe(Stream.orDie);
         },
-        artefacts: ({ runId, refresh }) =>
-          known(runId).pipe(
-            Effect.flatMap((view) =>
-              refresh === true
-                ? artefacts.reconcile(factsOfView(env.stateDir, view))
-                : artefacts
-                    .cached(factsOfView(env.stateDir, view))
-                    .pipe(
-                      Effect.tap(() =>
-                        artefacts
-                          .schedule(factsOfView(env.stateDir, view))
-                          .pipe(Effect.forkIn(controls)),
+        artefacts: ({ runId, project, refresh }) =>
+          ownerAsked({ runId, project }).pipe(
+            Effect.flatMap(({ facts, run }) =>
+              run === undefined
+                ? Effect.map(artefacts.list(facts.id), (items) => ({
+                    items: Arr.filter(items, (item) => item.removed === undefined),
+                  }))
+                : refresh === true
+                  ? artefacts.reconcile(run)
+                  : artefacts
+                      .cached(run)
+                      .pipe(
+                        Effect.tap(() => artefacts.schedule(run).pipe(Effect.forkIn(controls))),
                       ),
-                    ),
             ),
             Effect.provideContext(bun),
           ),
         artefactSearch: (asked) => artefacts.search(asked),
-        artefactRead: ({ runId, id, revision, offset }) =>
-          known(runId).pipe(
-            Effect.flatMap((view) =>
-              artefacts.read(factsOfView(env.stateDir, view), id, revision, offset),
-            ),
+        artefactRead: ({ runId, project, id, revision, offset }) =>
+          ownerAsked({ runId, project }).pipe(
+            Effect.flatMap(({ facts }) => artefacts.read(facts, id, revision, offset)),
             Effect.provideContext(bun),
           ),
         submitOutput: ({ runId, output }, { client }) => {
@@ -5379,52 +5534,58 @@ export const frontDoorHandlers = (
                 new HostRefused({ reason: `Only an agent of ${runId} submits its Output.` }),
               );
         },
-        artefactRegister: ({ runId, request, ...input }, { client }) =>
-          known(runId).pipe(
-            Effect.flatMap((view) =>
-              artefacts.register(
-                factsOfView(env.stateDir, view),
-                installation,
-                input,
-                request,
-                actorOf(whoOf(client), request),
-              ),
+        artefactRegister: ({ runId, project, request, ...input }, { client }) =>
+          ownerAsked({ runId, project }).pipe(
+            Effect.flatMap((owner) =>
+              artefacts
+                .register(
+                  owner.facts,
+                  installation,
+                  input,
+                  request,
+                  actorOf(whoOf(client), request),
+                )
+                .pipe(
+                  Effect.tap((answer) =>
+                    answer.fresh
+                      ? recordAudit(owner.trail, {
+                          operation: "artefact-register",
+                          request,
+                          ...whoOf(client),
+                          asked: parseJson(Schema.Json, stringifyJson(input)),
+                          result: Artefact,
+                          value: answer.item,
+                        }).pipe(Effect.orDie)
+                      : Effect.void,
+                  ),
+                  Effect.map(({ item }) => ({
+                    address: { installation, ...owner.address, id: item.id },
+                    item,
+                    retained: { revision: item.revision, digest: item.digest, size: item.size },
+                  })),
+                ),
             ),
-            Effect.tap((answer) =>
-              answer.fresh
-                ? recordAudit(trail(runId), {
-                    operation: "artefact-register",
-                    request,
-                    ...whoOf(client),
-                    asked: parseJson(Schema.Json, stringifyJson(input)),
-                    result: Artefact,
-                    value: answer.item,
-                  }).pipe(Effect.orDie)
-                : Effect.void,
-            ),
-            Effect.map(({ item }) => ({
-              address: { installation, run: runId, id: item.id },
-              item,
-              retained: { revision: item.revision, digest: item.digest, size: item.size },
-            })),
             Effect.provideContext(bun),
           ),
-        artefactSeen: ({ runId, id, revision, request }, { client }) =>
-          known(runId).pipe(
-            Effect.andThen(
-              artefacts.seen(runId, id, revision, request, actorOf(whoOf(client), request)),
-            ),
-            Effect.tap((answer) =>
-              answer.fresh
-                ? recordAudit(trail(runId), {
-                    operation: "artefact-seen",
-                    request,
-                    ...whoOf(client),
-                    asked: { id, revision },
-                    result: Artefact,
-                    value: answer.item,
-                  }).pipe(Effect.orDie)
-                : Effect.void,
+        artefactSeen: ({ runId, project, id, revision, request }, { client }) =>
+          ownerAsked({ runId, project }).pipe(
+            Effect.flatMap((owner) =>
+              artefacts
+                .seen(owner.facts.id, id, revision, request, actorOf(whoOf(client), request))
+                .pipe(
+                  Effect.tap((answer) =>
+                    answer.fresh
+                      ? recordAudit(owner.trail, {
+                          operation: "artefact-seen",
+                          request,
+                          ...whoOf(client),
+                          asked: { id, revision },
+                          result: Artefact,
+                          value: answer.item,
+                        }).pipe(Effect.orDie)
+                      : Effect.void,
+                  ),
+                ),
             ),
             Effect.map((answer) => answer.item),
             Effect.provideContext(bun),

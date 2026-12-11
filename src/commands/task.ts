@@ -196,6 +196,61 @@ const intake = Command.make(
   ),
 );
 
+const intakeIssue = Command.make(
+  "intake-issue",
+  {
+    issue: Flag.String("issue").pipe(
+      Flag.withDescription(
+        "The forge issue's URL, host/path#n, or #n against the Project's repository",
+      ),
+    ),
+    project: Flag.String("project").pipe(
+      Flag.withDescription("The Project on this Machine a new Task is filed in"),
+      Flag.optional,
+    ),
+    distinct: Flag.Boolean("distinct").pipe(
+      Flag.withDescription("Take it in as a separate Task even when it already has one"),
+      Flag.withDefault(false),
+    ),
+    requestId: requestIdFlag,
+  },
+  ({ issue, project, distinct, requestId }) =>
+    mutating(
+      {
+        operation: "issue_intake",
+        run: null,
+        args: { issue, project: Option.getOrElse(project, () => ""), distinct },
+      },
+      requestId,
+      (env, id) =>
+        Effect.gen(function* () {
+          const action: Mutable<Extract<typeof ActionSchema.Encoded, { kind: "issue_intake" }>> = {
+            kind: "issue_intake",
+            issue,
+          };
+          if (Option.isSome(project)) {
+            action.project = project.value;
+          }
+          if (distinct) {
+            action.distinct = true;
+          }
+          const [done] = yield* actAsked(env, {
+            door: yield* cliDoor(env),
+            actions: [action],
+            request: id,
+          });
+          if (done === undefined || done.state !== "applied" || done.receipt === undefined) {
+            return err("operation_failed", done?.note || "The host took nothing in.");
+          }
+          return { ok: true as const, data: done.receipt, human: done.note };
+        }),
+    ),
+).pipe(
+  Command.withDescription(
+    "Open the Task a GitHub or GitLab issue was taken in as, or queue one for it with no Run",
+  ),
+);
+
 const publish = Command.make(
   "publish",
   {
@@ -505,6 +560,7 @@ export const task = Command.make("task").pipe(
     list,
     create,
     intake,
+    intakeIssue,
     publish,
     progress,
     file,

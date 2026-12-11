@@ -51,6 +51,35 @@ fn markdown<S: Host>(k: &Kit, said: &str, live: bool) -> El {
         .build(k)
 }
 
+/// Markdown drawn as the chat draws a finished message, for a page that shows a human's own.
+pub fn rendered<S: Host>(k: &Kit, said: &str) -> El {
+    markdown::<S>(k, said, false)
+}
+
+/// [`rendered`], where the links `own` takes are opened by `open`, ringed as buttons, and the
+/// rest as the chat opens them.
+pub fn rendered_owning<S: Host>(
+    k: &Kit,
+    said: &str,
+    own: fn(&str) -> bool,
+    open: fn(&mut S, &str),
+) -> El {
+    let ring = k.c.border_focus;
+    Markdown::new(crate::policy::confined_chat_keeping(said, own))
+        .style(chat_style(k))
+        .selectable(true)
+        .highlighter(Highlighter::new(colours))
+        .on_link(move |s: &mut S, url: &str| {
+            if own(url) {
+                open(s, url)
+            } else {
+                follow(s, url)
+            }
+        })
+        .link_ring(move |url| own(url).then_some((ring, 1.0)))
+        .build(k)
+}
+
 /// The log's entries, oldest first, and what stands under the last message.
 pub(crate) fn entries<S: Host>(chat: &Chat, k: &Kit) -> Vec<El> {
     let mut entries = Vec::new();

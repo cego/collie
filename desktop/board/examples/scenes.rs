@@ -94,6 +94,66 @@ fn step(app: &mut App) {
     app.nav.chat.set_open(true);
 }
 
+fn machines(app: &mut App) {
+    for line in FLOCK.lines() {
+        let item: collie_desktop_protocol::generated::FlockItem =
+            serde_json::from_str(line).unwrap();
+        app.apply(item.clone());
+        app.pages.machines.heard(&item);
+    }
+    app.open_page(collie_desktop_board::shell::Page::Machines);
+}
+
+fn schedules(app: &mut App) {
+    board(app);
+    let harness = Harness::<App>::new();
+    app.core = Some(harness.core.clone());
+    let entry = |name: &str, cron: &str, paused: bool| {
+        json!({
+            "machine": {"installation": "inst-build", "hostname": "build"}, "name": name,
+            "workflow": "self-improve", "checkout": "/src/collie", "cron": cron, "tz": "Europe/Copenhagen",
+            "paused": paused, "start": {"workflow": "self-improve", "inputs": {}, "workspace": "/src/collie", "verify": []},
+            "next": if paused { Value::Null } else { json!("2026-12-11T05:00:00.000Z") },
+            "last": {"occurrence": "2026-12-04T05:00:00.000Z", "outcome": {"kind": "run", "run": "run-1", "status": "complete"}},
+        })
+    };
+    app.open_page(collie_desktop_board::shell::Page::Schedules);
+    harness.fake.answer("schedules", Ok(json!([
+        {"installation": "inst-build", "profile": "build", "name": "Build box", "problem": null, "unreachable": false,
+            "schedules": [entry("self-improve", "0 6 * * 5", false), entry("renovate", "0 7 1 * *", true)]},
+        {"installation": "inst-local", "profile": "local", "name": "Local", "problem": null, "unreachable": false, "schedules": []},
+    ])));
+    harness.settle(app);
+    app.open_new_schedule();
+    if let Some(new) = app.pages.schedules.adding.as_mut() {
+        new.changing = std::env::var_os("SCENE_CHANGING").is_some();
+    }
+}
+
+fn parked(app: &mut App) {
+    let park = json!({"cause": "no-progress", "kind": "needs-you", "since": "2026-12-09T09:40:00Z",
+        "history": ["2026-12-09T10:05:00Z: rechecked failed — the same checks still fail",
+            "2026-12-09T09:50:00Z: resumed resumed — the Slice ran one more round"],
+        "healing": "run-83475d7c-heal-r1"});
+    for line in FLOCK.lines() {
+        let mut item: Value = serde_json::from_str(line).unwrap();
+        if let Some(tasks) = item["message"]["tasks"].as_array_mut() {
+            for task in tasks.iter_mut().filter(|task| task["run"] == "r1") {
+                task["state"] = json!("blocked");
+                task["park"] = park.clone();
+            }
+        }
+        app.apply(serde_json::from_value(item).unwrap());
+    }
+    let harness = Harness::<App>::new();
+    app.core = Some(harness.core.clone());
+    app.open_card("inst-build:b1");
+    let mut shown = detail(&json!(null));
+    shown["detail"]["park"] = park;
+    harness.fake.push("runDetail", Ok(shown));
+    harness.settle(app);
+}
+
 fn proposal(id: &str, state: &str, proposed: &str, more: Value) -> Value {
     let mut item = json!({
         "id": id, "hash": format!("h-{id}"), "project": "content", "project_name": "Content",
@@ -468,6 +528,9 @@ const SCENES: &[Scene] = &[
     ("record", record),
     ("asking", asking),
     ("step", step),
+    ("machines", machines),
+    ("schedules", schedules),
+    ("parked", parked),
     ("guidance", guidance),
     ("guidance-empty", guidance_empty),
     ("guidance-write", guidance_write),

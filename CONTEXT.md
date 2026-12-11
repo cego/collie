@@ -232,8 +232,41 @@ of it.
 
 **Project** — An operator-named scope for related **Tasks** and their **Runs**. Projects
 are peers in a flat list, and each can stand alone or draw planning context from a linked
-Linear project. [ADR-draft-a-projects-board-and-chat-share-a-scope](docs/adr/draft-a-projects-board-and-chat-share-a-scope.md)
+Linear project. It may name one repository by its forge identity, as context for its
+**Backlog**, **Suggested Projects** and description; it never bounds which Tasks it holds.
+It has a **Backlog** and carries a **Project description**. [ADR-draft-a-projects-board-and-chat-share-a-scope](docs/adr/draft-a-projects-board-and-chat-share-a-scope.md),
+[ADR-draft-a-project-names-its-repository](docs/adr/draft-a-project-names-its-repository.md)
+It keeps its own **Artefacts**, which every **Run** started in it is given by reference in its
+Task briefing. Any Actor attaches one; only a human removes one, and anyone restores it
+([ADR-draft-a-project-keeps-its-own-artefacts](docs/adr/draft-a-project-keeps-its-own-artefacts.md)).
 A Project may name **Shared branches** ([ADR-draft-tasks-merge-into-a-shared-branch](docs/adr/draft-tasks-merge-into-a-shared-branch.md)).
+
+**Backlog** — A **Project**'s open issues: its linked Linear project's, else its repository's
+open forge issues, else none. Each is shown beside the **Task** that took it in, if one did.
+Reading it takes nothing in; taking an issue in makes or opens its Task.
+
+**Suggested Project** — A derived proposal of a **Project** for a repository under the
+**Projects root** that **Unsorted** Tasks work in and no unarchived Project names, carrying
+the Linear project their issues share where no Project links it. Unsorted Tasks with no
+repository under the Projects root, whose issues share an unlinked Linear project, make a
+Linear-only one instead.
+Nothing is recorded until it is created or dismissed. A human creates or dismisses it, or an
+agent speaking for the human; under the "create them" setting, any agent may, and Collie
+creates each one no Project was ever created from or named.
+[ADR-draft-a-project-names-its-repository](docs/adr/draft-a-project-names-its-repository.md)
+
+**Unsorted** — The **Tasks** that belong to no **Project**.
+
+**Project description** — What a **Project** is, in the human's words: one markdown text
+with its revision, when it was last changed, by whom, and the prefill it came from, if any.
+The **Project chat** reads it, and every **Run** started in the Project gets it in its Task
+briefing, dated and attributed. It is context with the standing of the human's earlier
+words, never **Authority** or a **Go**. Only a human writes it; an agent's edit is a Proposal
+with one `project_description` action that waits, as **Guidance** does, for a human to accept
+it; any Actor may decline it. A write or an accept that names a revision that is no longer
+current is refused. It says what the Project is; **Guidance** is
+the approved wording for agents; the **Project handover** is the Manager's open commitments
+([ADR-draft-a-project-describes-itself](docs/adr/draft-a-project-describes-itself.md)).
 
 **Task context** — The goal, instructions, decisions, evidence and open questions shared
 by the operator and agents working on one **Task**. It can exist before the first **Run**
@@ -360,7 +393,8 @@ reached through `collie bridge` is the front door it was started as, and `deskto
 where it came from: the computer it named and the SSH client the bridge saw. Every front
 door's Actor names `from.machine` where the channel came from a **Peer**, stamped by the
 host that authenticated the link and never by a caller, and a host's own call to a peer is
-the `host` front door, which is never a human. An `agent` is never a human either;
+the `host` front door, which is never a human. What Collie does on its own by a setting, such
+as creating a **Suggested Project**, is the `collie` front door, which no channel can declare. An `agent` is never a human either;
 its `from.run` and `from.agent` name the launch or the registered pane. A chat's
 `collie_do` also names its conversation and carries the human's message from that turn,
 with the names of the **Attachments** it carried, attached by the tool host and never by
@@ -986,11 +1020,15 @@ What each is for, what it needs, and how they chain: `docs/workflows.md`.
 
 **Checks** — The commands Collie runs itself to prove one Run. Each is an executable and its arguments, bound argument for argument and run in a tree the Run owns, and nobody approves them. They are the ones given with the start (`run start --verify`, or chat's `start` with `verify`), else the project's `.collie/verify.json` as the Run's base has it, the ref a checkout for it is cut from, whatever the checkout it was started in holds (ADR-draft-a-runs-checks-are-read-where-its-checkout-starts), else the checks remembered for the checkout's remote (`~/.collie/user/verify/<host>/<path>.json`, written by `run intent remember` or chat's `remember_verification`), else `~/.collie/user/verify.json`. The first found is taken whole and kept with the Run: in its Intent's `run_verification`, or in the host's record for a workflow module's Run. Where none of those has any, the Run's own agent names them from what the repository says proves its work, before it builds, and Collie records and runs them without asking. Anyone (a human, chat, or the Run's agent) adds or withdraws a check on a live Run with `run intent verification` (chat's `set_verification`). The gate reads them at every pass. Nobody is asked to approve one, and no start is refused for want of one. A Run whose agent still names none after its gate fixes is held unproved, as a failing check is (ADR-0055). An agent may `collie verify` anything but the Run's own Checks, which only the gate runs: given one, `collie verify` answers with its latest record on the tree, or refuses and names the gate, for a human as for an agent (ADR-draft-a-runs-checks-are-run-by-its-gate). A check may be **left to CI**: its entry names, as `ci`, the merge request pipeline job that proves it. Nobody runs it locally, the gate skips it, and once the merge request is open the Run waits for that job on the merge request's head commit; a failed job is a fix round like a failed check (ADR-draft-a-check-left-to-ci-is-proved-by-its-pipeline-job). Formerly the "approved set"; code still calls them `approved`.
 
-**Artefact** — Material a Run's host retains for inspection, addressed by its owning
-installation, Run, and id. Content revisions are immutable; seen names an exact revision.
+**Artefact** — Material a host retains for inspection, owned by a Run or a **Project** and
+addressed by installation, owner, and id. A Run-owned Artefact reads as before: installation,
+Run, and id. Content revisions are immutable; seen names an exact revision.
 An Attachment remains what the Run was given, an Output remains an agent's structured
 answer, and Evidence remains proof. Listing material changes none of those meanings
-([ADR-draft-a-run-retains-its-material-by-revision](docs/adr/draft-a-run-retains-its-material-by-revision.md)).
+([ADR-draft-a-run-retains-its-material-by-revision](docs/adr/draft-a-run-retains-its-material-by-revision.md),
+[ADR-draft-a-project-keeps-its-own-artefacts](docs/adr/draft-a-project-keeps-its-own-artefacts.md)).
+A Project-owned Artefact is a snapshot taken when it is registered; it is given to the
+Project's Runs, never copied into them, and is not one of their Attachments.
 An external Artefact — a link, Claude artefact, or Site — is identified by its provider
 resource within its namespace, or by its URL; what a caller says of it is
 **caller-reported**, and only a verified provider reader makes it **provider-verified**.

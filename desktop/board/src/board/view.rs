@@ -189,11 +189,9 @@ pub fn view_in(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
         })
         .role("main")
         .label("Board")
-        .children(
-            app.flow
-                .as_ref()
-                .map(|map| flow::flow_map(map, flow_of, App::step_chosen, k)),
-        )
+        .children(app.flow.as_ref().map(|map| {
+            flow::flow_map(map, flow_of, App::step_chosen, &Default::default(), None, k)
+        }))
         .child(body);
     let scroll = smooth::<App>(scroll, "board-scroll");
     dialogs::dialog(app, k, layer);
@@ -721,7 +719,7 @@ fn pill(k: &Kit, key: &str, said: &str, tone: Option<&StateColors>, lead: Option
 }
 
 /// A card action as this board does it, or none where Desktop has no way to yet.
-fn label_of(action: &CardAction, primary: bool) -> Option<String> {
+pub(crate) fn label_of(action: &CardAction, primary: bool) -> Option<String> {
     Some(match action {
         CardAction::GoToTab => "Go to pane".into(),
         CardAction::OpenTask => "Open Task".into(),

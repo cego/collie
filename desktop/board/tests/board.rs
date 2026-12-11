@@ -1980,6 +1980,7 @@ fn cards_take_the_columns_the_boards_width_fits_at_once_never_springing_into_the
         )],
     );
     beside_the_chat.nav.chat.set_open(true);
+    beside_the_chat.nav.rail = Some(false);
     let mut runtime = runtime(beside_the_chat);
     let (board, _) = runtime.presented("board-body").expect("the board");
     runtime.frame(0.016);
@@ -2081,6 +2082,44 @@ fn a_parked_card_keeps_its_cause_and_count_with_access_to_full_legacy_recovery()
         legacy["name"],
         "Read complete legacy recovery detail; report preparing or unavailable"
     );
+}
+
+#[test]
+fn a_parked_card_shows_the_parked_glyph_and_leads_with_the_step_left() {
+    let harness = Harness::new();
+    let runtime = runtime(app(
+        &harness,
+        vec![snapshot(
+            &pc(),
+            vec![
+                task(
+                    "t1",
+                    "Waiting for CI",
+                    "blocked",
+                    json!({"park": {"cause": "ci-job-absent", "kind": "rechecks"}}),
+                ),
+                task(
+                    "t2",
+                    "Lost its login",
+                    "blocked",
+                    json!({"park": {"cause": "login-missing", "kind": "needs-you"},
+                        "offer": {"id": "retry", "title": "Retry the login", "run": "r-t2"}}),
+                ),
+                task(
+                    "t3",
+                    "Asked its agent",
+                    "blocked",
+                    json!({"park": {"cause": "unknown", "kind": "asks-agent"}}),
+                ),
+            ],
+        )],
+    ));
+    let glyph = node(&runtime, "card-t1-state").expect("its state glyph");
+    assert_eq!(glyph["name"], "Parked");
+    let step = |id: &str| node(&runtime, &format!("card-{id}-primary")).map(|n| n["name"].clone());
+    assert_eq!(step("t1"), Some(json!("Resume")));
+    assert_eq!(step("t2"), Some(json!("Retry the login")));
+    assert_eq!(step("t3"), Some(json!("Steer…")));
 }
 
 const PR400: &str = "https://github.com/cego/collie/pull/400";

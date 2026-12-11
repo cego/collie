@@ -1,5 +1,6 @@
 import * as Arr from "effect/Array";
 import * as Option from "effect/Option";
+import * as Rec from "effect/Record";
 import { expect, test } from "bun:test";
 import { Clock, Effect, Schema } from "effect";
 import * as SqliteClient from "@effect/sql-sqlite-bun/SqliteClient";
@@ -90,16 +91,19 @@ test("a Task archived before its Ending was recorded opens on the migrated datab
     (world) =>
       Effect.gen(function* () {
         yield* Effect.gen(function* () {
-          const { "53_archive_ending": _, ...before } = migrations({
-            ledgers: Effect.void,
-            tasks: Effect.void,
-            registers: Effect.void,
-            proposals: Effect.void,
-            launches: Effect.void,
-            reports: Effect.void,
-            runRecords: Effect.void,
-            mrStates: Effect.void,
-          });
+          const before = Rec.filter(
+            migrations({
+              ledgers: Effect.void,
+              tasks: Effect.void,
+              registers: Effect.void,
+              proposals: Effect.void,
+              launches: Effect.void,
+              reports: Effect.void,
+              runRecords: Effect.void,
+              mrStates: Effect.void,
+            }),
+            (_, id) => Number.parseInt(id, 10) < 53,
+          );
           yield* SqliteMigrator.run({
             loader: Migrator.fromRecord(before),
             table: "collie_migrations",

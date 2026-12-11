@@ -4,10 +4,11 @@ import * as Str from "effect/String";
 import { Effect, Schema } from "effect";
 import { Disposition } from "./board-model";
 import { appendRunJournal, readRunJournal, runJournal } from "./journal";
+import { DISPOSITION_JOURNAL, RunRecords } from "./run-records";
 
 const RecordJson = Schema.fromJsonString(Disposition);
 
-export const dispositionPath = (runDir: string) => runJournal(runDir, "steering/disposition.jsonl");
+export const dispositionPath = (runDir: string) => runJournal(runDir, DISPOSITION_JOURNAL);
 
 export const recordDisposition = Effect.fn("Disposition.record")(function* (
   runDir: string,
@@ -19,6 +20,10 @@ export const recordDisposition = Effect.fn("Disposition.record")(function* (
 export const readDispositions = Effect.fn("Disposition.read")(function* (runDir: string) {
   return yield* readRunJournal(dispositionPath(runDir), RecordJson);
 });
+
+// WARNING: each Run's last Disposition line that decodes; a warm held Run is answered without SQL.
+export const latestDispositions = (runs: ReadonlyArray<string>) =>
+  RunRecords.use((records) => records.dispositionsOf(runs));
 
 export const refWords = (ref: string) => Str.split(ref, /[\s;,]+/);
 

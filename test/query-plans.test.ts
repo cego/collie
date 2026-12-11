@@ -49,7 +49,9 @@ const assertIndexed = (
       const ok = Arr.some(
         allowedScans,
         (table) =>
-          Str.startsWith(`SCAN ${table}`)(detail) || Str.startsWith(`SCAN CONSTANT`)(detail),
+          Str.startsWith(`SCAN ${table}`)(detail) ||
+          Str.startsWith(`SCAN CONSTANT`)(detail) ||
+          /^SCAN \d+ CONSTANT ROWS$/.test(detail),
       );
       if (!ok) {
         throw new Error(`${name} performed an unindexed table scan:\n${joined}`);
@@ -248,6 +250,40 @@ test("hot host queries use indexes without unindexed scans or TEMP B-TREE sorts"
           requireSubstrings: ["collie_run_lines_kind"],
         });
 
+        const lastOfBatchPlan = yield* explain(
+          sql,
+          `WITH asked(run) AS (VALUES (?), (?))
+           SELECT run, line FROM (
+             SELECT run, (
+               SELECT line FROM collie_run_lines
+               WHERE run = asked.run AND journal = ? ORDER BY seq DESC LIMIT 1
+             ) AS line FROM asked
+           ) WHERE line IS NOT NULL`,
+          ["run-1", "run-2", "steps.jsonl"],
+        );
+        assertIndexed("RunRecords.lastOf(null) batched", lastOfBatchPlan, {
+          allowScanTables: ["asked"],
+        });
+
+        const pushesOfPlan = yield* explain(
+          sql,
+          `SELECT run, seq, at, branch, head, mr, url, opened FROM collie_run_mr_pushes
+           WHERE run IN (?, ?)
+           UNION
+           SELECT run, seq, at, branch, head, mr, url, opened FROM collie_run_push_latest
+           WHERE run IN (?, ?)
+           ORDER BY run, seq`,
+          ["run-1", "run-2", "run-1", "run-2"],
+        );
+        assertIndexed("Pushes.pushesOf", pushesOfPlan);
+
+        const dispositionsPlan = yield* explain(
+          sql,
+          `SELECT run, line FROM collie_run_disposition_latest WHERE run IN (?, ?)`,
+          ["run-1", "run-2"],
+        );
+        assertIndexed("Disposition.latestOf", dispositionsPlan);
+
         const controlsInPlan = yield* explain(
           sql,
           `SELECT run, control, key, data FROM collie_controls WHERE run IN (?, ?)`,
@@ -284,6 +320,21 @@ test("hot host queries use indexes without unindexed scans or TEMP B-TREE sorts"
           allowScanTables: ["collie_artefact_words"],
         });
 
+        const projectSearchPlan = yield* explain(
+          sql,
+          `SELECT data FROM collie_artefact_words
+           JOIN collie_artefact_slots ON collie_artefact_slots.slot = collie_artefact_words.rowid
+           JOIN collie_artefacts USING (run, id)
+           WHERE collie_artefact_words MATCH ?
+             AND NOT EXISTS (SELECT 1 FROM collie_artefacts AS gone WHERE gone.run = collie_artefact_slots.run AND gone.id = collie_artefact_slots.id AND gone.removed_at IS NOT NULL)
+           ORDER BY collie_artefact_words.rowid DESC LIMIT 20`,
+          ["all"],
+        );
+        assertIndexed("Artefacts.search(project)", projectSearchPlan, {
+          allowScanTables: ["collie_artefact_words"],
+          requireSubstrings: ["SEARCH gone"],
+        });
+
         const taskPostsMarksPlan = yield* explain(
           sql,
           `SELECT task, COALESCE(MAX(seq), 0) AS m FROM collie_task_posts WHERE task IN (?, ?) GROUP BY task`,
@@ -297,6 +348,23 @@ test("hot host queries use indexes without unindexed scans or TEMP B-TREE sorts"
           ["task-1", "task-2"],
         );
         assertIndexed("TaskContext.marksOf(specs)", taskSpecsMarksPlan);
+
+        const tickMarksPlan = yield* explain(
+          sql,
+          `SELECT task, COALESCE(MAX(seq), 0) AS m FROM collie_criterion_ticks WHERE task IN (?, ?) GROUP BY task`,
+          ["task-1", "task-2"],
+        );
+        assertIndexed("TaskContext.marksOf(ticks)", tickMarksPlan);
+
+        const latestTicksPlan = yield* explain(
+          sql,
+          `SELECT ticket, key, ticked, name, origin, at FROM collie_criterion_ticks
+           WHERE seq IN (
+             SELECT MAX(seq) FROM collie_criterion_ticks WHERE task = ? GROUP BY ticket, key
+           )`,
+          ["task-1"],
+        );
+        assertIndexed("TaskContext.ticks", latestTicksPlan);
 
         const listLiveTasksPlan = yield* explain(
           sql,
@@ -336,6 +404,19 @@ test("hot host queries use indexes without unindexed scans or TEMP B-TREE sorts"
         );
         assertIndexed("Tasks.byProject", tasksByProjectPlan, {
           requireSubstrings: ["collie_tasks_project"],
+        });
+
+        const readmeRunPlan = yield* explain(
+          sql,
+          `SELECT runs.project, runs.checkout FROM collie_tasks tasks
+           JOIN collie_runs runs ON runs.task = tasks.id
+           WHERE tasks.project_installation = ? AND tasks.project_id = ?
+           ORDER BY runs.admitted DESC, runs.run DESC LIMIT 1`,
+          ["inst-1", "proj-1"],
+        );
+        assertIndexed("ProjectSources.readme", readmeRunPlan, {
+          allowTempOrder: true,
+          requireSubstrings: ["collie_tasks_project", "collie_runs_task"],
         });
 
         const runMrsByRunPlan = yield* explain(
@@ -438,6 +519,46 @@ test("hot host queries use indexes without unindexed scans or TEMP B-TREE sorts"
         assertIndexed("RunRecords.pruneClusterExecution", clusterPrunePlan, {
           requireSubstrings: ["cluster_messages_entity_id_idx"],
         });
+        const unsortedPlan = yield* explain(
+          sql,
+          `SELECT record, collie_archive.archived_at FROM collie_tasks LEFT JOIN collie_archive ON task = id
+           WHERE collie_tasks.archived_at IS NULL AND project_id IS NULL
+           ORDER BY created_at DESC`,
+        );
+        assertIndexed("Tasks.unsorted", unsortedPlan, { requireSubstrings: ["collie_tasks_live"] });
+
+        const unsortedAmongPlan = yield* explain(
+          sql,
+          `SELECT record, collie_archive.archived_at FROM collie_tasks LEFT JOIN collie_archive ON task = id
+           WHERE id IN (?, ?) AND collie_tasks.archived_at IS NULL AND project_id IS NULL
+           ORDER BY created_at DESC`,
+          ["task-1", "task-2"],
+        );
+        assertIndexed("Tasks.unsortedAmong", unsortedAmongPlan, { allowTempOrder: true });
+
+        const checkoutsPlan = yield* explain(
+          sql,
+          `SELECT task, run, json_extract(checkout, '$.cwd') AS cwd,
+             json_extract(checkout, '$.worktree.path') AS worktree
+           FROM collie_runs WHERE task IN (?, ?) AND json_valid(checkout)`,
+          ["task-1", "task-2"],
+        );
+        assertIndexed("Tasks.checkouts", checkoutsPlan);
+
+        const dismissedPlan = yield* explain(
+          sql,
+          `SELECT key FROM collie_suggestion_dismissals WHERE key IN (?, ?)`,
+          ["repo:github.com/o/r", "linear:p"],
+        );
+        assertIndexed("Projects.dismissed", dismissedPlan);
+
+        const intakePlan = yield* explain(
+          sql,
+          `SELECT issue, installation, task FROM collie_linear_intake
+           WHERE workspace = ? AND seq = 1 AND issue IN (?, ?)`,
+          ["workspace-1", "PAY-1", "PAY-2"],
+        );
+        assertIndexed("LinearIndex.tasksOfIssues", intakePlan);
 
         const pushesBeganPlan = yield* explain(
           sql,

@@ -78,6 +78,11 @@ icon!(
     r#"<path d="M8 2.5L14 13H2L8 2.5Z" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round" fill="none"/><path d="M8 6.5V9.2" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/><circle cx="8" cy="11" r=".7" fill="currentColor"/>"#
 );
 icon!(
+    SIDEBAR,
+    "collie-sidebar",
+    r#"<rect x="2" y="3" width="12" height="10" rx="1.5" stroke="currentColor" stroke-width="1.2" fill="none"/><path d="M6 3V13" stroke="currentColor" stroke-width="1.2" fill="none"/>"#
+);
+icon!(
     PANE,
     "collie-pane",
     r#"<rect x="2" y="3" width="12" height="10" rx="1.5" stroke="currentColor" stroke-width="1.2" fill="none"/><path d="M4.5 6.5L6.5 8L4.5 9.5M8 10H11" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#
@@ -152,4 +157,14 @@ icon!(
     "collie-pop-out",
     r#"<path d="M7 3H3.5C2.95 3 2.5 3.45 2.5 4V12.5C2.5 13.05 2.95 13.5 3.5 13.5H12C12.55 13.5 13 13.05 13 12.5V9" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" fill="none"/><path d="M9.5 2.5H13.5V6.5M13.5 2.5L8 8" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#
 );
-pub use collie_desktop_chat::icons::GUIDANCE;
+pub use collie_desktop_chat::icons::{GUIDANCE, INFO};
+icon!(
+    SEARCH,
+    "collie-search",
+    r#"<circle cx="7" cy="7" r="4.3" stroke="currentColor" stroke-width="1.2" fill="none"/><path d="M10.2 10.2L13.5 13.5" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/>"#
+);
+icon!(
+    BELL,
+    "collie-bell",
+    r#"<path d="M4 11.5V7.5C4 5.3 5.8 3.5 8 3.5C10.2 3.5 12 5.3 12 7.5V11.5L13 12.5H3Z" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round" fill="none"/><path d="M6.8 14H9.2" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/>"#
+);

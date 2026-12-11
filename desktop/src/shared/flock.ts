@@ -10,6 +10,7 @@ import { AguiEvent } from "./agui";
 import {
   Artefact,
   ArtefactCollection,
+  ArtefactOwner,
   ArtefactRegistered,
   RegisterArtefact,
 } from "../../../src/artefact-model";
@@ -29,6 +30,7 @@ import { Drawn } from "./scale";
 import { FlockSettings } from "./flock-settings";
 import { CleanupListing } from "./machine-cleanup";
 import { MachineSchedules } from "./schedules";
+import { SavedStart } from "../../../src/schedule-model";
 import { MachineUsage } from "./usage";
 import { MachineCatalogue } from "./settings-agents";
 import { MachineConnections } from "./connections";
@@ -37,6 +39,7 @@ import { ProjectRef } from "../../../src/project";
 import { keepOwn, OwnReading } from "./machine-own";
 import {
   BoardMessage,
+  Capabilities,
   CardDetail,
   ChangeDiffRead,
   ChangeThreadsRead,
@@ -54,7 +57,8 @@ import {
   sortBoard,
   TaskView,
 } from "../../../src/board-model";
-import type { ProjectView } from "../../../src/board-model";
+import type { ProjectSuggestion, ProjectView } from "../../../src/board-model";
+import { DescriptionSources, ProjectAbout } from "../../../src/project-model";
 import { HostDefinitions } from "../../../src/definitions-model";
 import {
   FinishedTasksRead,
@@ -285,7 +289,7 @@ export const DesktopAction = Schema.Union([
   Schema.TaggedStruct("Confirm", {
     proposal: Schema.String,
     hash: Schema.String,
-    // WARNING: guidance only: the operator's own wording, accepted instead of the proposed one.
+    // WARNING: guidance or a project_description only: the operator's own wording, accepted instead of the proposed one.
     text: Schema.optionalKey(Schema.String),
   }),
   Schema.TaggedStruct("Decline", { proposal: Schema.String, hash: Schema.String }),
@@ -319,6 +323,14 @@ export const DesktopAction = Schema.Union([
   Schema.TaggedStruct("ProjectUnstar", { project: Schema.String }),
   Schema.TaggedStruct("ProjectArchive", { project: Schema.String }),
   Schema.TaggedStruct("ProjectRestore", { project: Schema.String }),
+  Schema.TaggedStruct("ProjectDescribe", {
+    project: Schema.String,
+    text: Schema.String,
+    base: Schema.Int,
+    source: Schema.optionalKey(Schema.String),
+  }),
+  Schema.TaggedStruct("ProjectArtefactRemove", { project: Schema.String, id: Schema.String }),
+  Schema.TaggedStruct("ProjectArtefactRestore", { project: Schema.String, id: Schema.String }),
   Schema.TaggedStruct("TaskFile", {
     filings: Schema.Array(
       Schema.Struct({
@@ -340,6 +352,12 @@ export const DesktopAction = Schema.Union([
   Schema.TaggedStruct("TaskArchive", { task: Schema.String }),
   Schema.TaggedStruct("TaskRestore", { task: Schema.String }),
   Schema.TaggedStruct("TaskPost", { task: Schema.String, text: Schema.String }),
+  Schema.TaggedStruct("CriterionTick", {
+    task: Schema.String,
+    ticket: Schema.String,
+    criterion: Schema.String,
+    ticked: Schema.Boolean,
+  }),
 ]);
 export type DesktopAction = typeof DesktopAction.Type;
 
@@ -520,6 +538,7 @@ export const DesktopRpcs = RpcGroup.make(
     success: Schema.String,
     error: ActionFailed,
   }),
+  Rpc.make("sshHosts", { success: Schema.Array(Schema.String) }),
   Rpc.make("addMachine", {
     payload: { target: Schema.String, label: Schema.String },
     success: Schema.String,
@@ -616,6 +635,21 @@ export const DesktopRpcs = RpcGroup.make(
   Rpc.make("pasteGitlab", { success: Schema.String, error: ActionFailed }),
   Rpc.make("schedules", { success: Schema.Array(MachineSchedules) }),
   Rpc.make("guidance", { success: Schema.Array(MachineGuidance) }),
+  Rpc.make("capabilities", {
+    payload: { installation: Schema.String },
+    success: Capabilities,
+    error: ActionFailed,
+  }),
+  Rpc.make("projectAbout", {
+    payload: { installation: Schema.String, project: Schema.String },
+    success: ProjectAbout,
+    error: ActionFailed,
+  }),
+  Rpc.make("projectDescriptionSources", {
+    payload: { installation: Schema.String, project: Schema.String },
+    success: DescriptionSources,
+    error: ActionFailed,
+  }),
   Rpc.make("cleanup", {
     payload: { profile: Schema.String },
     success: CleanupListing,
@@ -629,8 +663,11 @@ export const DesktopRpcs = RpcGroup.make(
   Rpc.make("changeSchedule", {
     payload: {
       installation: Schema.String,
-      change: Schema.Literals(["pause", "resume", "remove"]),
+      change: Schema.Literals(["add", "pause", "resume", "remove"]),
       name: Schema.String,
+      cron: Schema.optional(Schema.String),
+      tz: Schema.optional(Schema.String),
+      start: Schema.optional(SavedStart),
       request: Schema.optional(Schema.String),
     },
     success: Schema.String,
@@ -691,7 +728,7 @@ export const DesktopRpcs = RpcGroup.make(
   Rpc.make("artefacts", {
     payload: {
       installation: Schema.String,
-      runId: Schema.String,
+      ...ArtefactOwner,
       refresh: Schema.optional(Schema.Boolean),
     },
     success: ArtefactCollection,
@@ -705,7 +742,7 @@ export const DesktopRpcs = RpcGroup.make(
   Rpc.make("artefactRead", {
     payload: {
       installation: Schema.String,
-      runId: Schema.String,
+      ...ArtefactOwner,
       id: Schema.String,
       revision: Schema.Int,
       offset: Schema.Int,
@@ -716,7 +753,7 @@ export const DesktopRpcs = RpcGroup.make(
   Rpc.make("artefactRegister", {
     payload: {
       installation: Schema.String,
-      runId: Schema.String,
+      ...ArtefactOwner,
       request: Schema.String,
       ...RegisterArtefact.fields,
     },
@@ -726,7 +763,7 @@ export const DesktopRpcs = RpcGroup.make(
   Rpc.make("artefactImport", {
     payload: {
       installation: Schema.String,
-      runId: Schema.String,
+      ...ArtefactOwner,
       path: Schema.String,
       request: Schema.String,
     },
@@ -736,7 +773,7 @@ export const DesktopRpcs = RpcGroup.make(
   Rpc.make("artefactSeen", {
     payload: {
       installation: Schema.String,
-      runId: Schema.String,
+      ...ArtefactOwner,
       id: Schema.String,
       revision: Schema.NullOr(Schema.Int),
       request: Schema.String,
@@ -886,6 +923,7 @@ export interface FlockMachine {
   readonly tasks: ReadonlyMap<string, TaskView>;
   // WARNING: empty for a host older than Projects, which sends none.
   readonly projects: ReadonlyArray<ProjectView>;
+  readonly suggestions?: ReadonlyArray<ProjectSuggestion>;
   readonly asOf: number | null;
   readonly build: string | null;
   readonly development: string | null;
@@ -1071,6 +1109,10 @@ export const applyItem = (flock: Flock, item: FlockItem) => {
       : message._tag === "Projects"
         ? message.projects
         : (known?.projects ?? []);
+  const suggestions =
+    message._tag === "Snapshot" || message._tag === "Projects"
+      ? (message.suggestions ?? [])
+      : (known?.suggestions ?? []);
   const build = message._tag === "Snapshot" ? message.build : (known?.build ?? null);
   const development =
     message._tag === "Snapshot" ? (message.development ?? null) : (known?.development ?? null);
@@ -1086,6 +1128,7 @@ export const applyItem = (flock: Flock, item: FlockItem) => {
       herds,
       tasks,
       projects,
+      suggestions,
       asOf: null,
       build,
       development,
@@ -1223,6 +1266,8 @@ export type ChatBoard =
       readonly _tag: "Live";
       readonly herds: ReadonlyArray<Herd>;
       readonly tasks: ReadonlyArray<TaskView>;
+      readonly projects?: ReadonlyArray<ProjectView>;
+      readonly suggestions?: ReadonlyArray<ProjectSuggestion>;
       readonly protocol: number;
       readonly files: boolean;
     }
@@ -1244,17 +1289,24 @@ export const chatBoards = (flock: Flock, since: ReadonlyMap<string, number>) => 
       [...flock.machines.values()],
       (other) => other.machine.profile === profile && other.asOf === null,
     );
+    const liveBoard = (protocol: number) => {
+      const live = {
+        _tag: "Live" as const,
+        herds: known.herds,
+        tasks: [...known.tasks.values()],
+        protocol,
+        files: known.files,
+      };
+      const withProjects =
+        known.projects.length === 0 ? live : { ...live, projects: known.projects };
+      const suggestions = known.suggestions ?? [];
+      return suggestions.length === 0 ? withProjects : { ...withProjects, suggestions };
+    };
     const board: ChatBoard =
       known.asOf === null
         ? known.protocol === null
           ? waiting(profile)
-          : {
-              _tag: "Live",
-              herds: known.herds,
-              tasks: [...known.tasks.values()],
-              protocol: known.protocol,
-              files: known.files,
-            }
+          : liveBoard(known.protocol)
         : liveThere || !flock.routes.has(profile)
           ? { _tag: "Saved", at: known.asOf }
           : waiting(profile);

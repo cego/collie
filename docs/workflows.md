@@ -1066,6 +1066,13 @@ applications the Run already holds.
 If Helle refuses a give-back, the Run parks with the names of the claims still held.
 Resuming retries the give-back before the Run can end.
 
+**The stage link:** each environment Collie reads carrying the head is kept on the Run as a
+link Artefact with the role `stage`, titled with the environment's name, at the address the
+forge gives it: a GitLab environment's external URL, or the `environment_url` of a GitHub
+deployment's newest status. An environment with neither is linked with no address. Staging
+it again updates that link rather than adding one, even back to an address it had before.
+The link stays on the Run after a rollback. A Release Run leaves none.
+
 **Ends:** with `<mr> was staged at <head> for testing; stage is rolled back`, or `stage
 carries <mr> at <head>, unmerged`. A stage that fails is rolled back and proved off, its
 claims are given back, and the Run fails with `stage of <mr> at <head> failed: <why>; stage
@@ -1145,10 +1152,19 @@ the Run's `handoffs/<slug>.benchmark.json`, calibrates the base against itself w
 It reports the host's verdicts and Measurement id; see [`collie measure`](cli.md#measure).
 
 **Ends:** when the agent writes its Output. Its `summary` is the run's result and what the
-card says, as `Completed. It reported: “…”` — its status, then its claim, shown as one. A `blocked` reason fails the run with that reason. There
-is no menu, and the agent takes steering after the run has ended.
+card says, as `Completed. It reported: “…”` — its status, then its claim, shown as one. A `failed` reason, for work that went wrong, fails the run with that reason, and wins where
+`blocked` is set too.
 
-Its Flow forecasts one Step, Task, containing the generalist's work.
+A `blocked` reason is a decision, approval or action only a person can give, and the run
+asks it as a Choice, `blocked` and then `blocked-2`, `blocked-3`, … per round, with the
+blocker as its prompt. Tell the generalist your decision through the Steering entry or any
+message to it; the Choice is asked again once it has acted on it. **Resume**, recommended,
+sends the same generalist back as `task-2`, `task-3`, …, told its blocker and that what you
+said since is your decision, and its new Output ends or asks again as above. **Finish** ends
+the run complete, its result the summary followed by `Left undone:` and the blocker. The
+agent takes steering after the run has ended.
+
+Its Flow forecasts one Step, Task, containing every round of the generalist's work.
 
 Module: [`workflows/general.workflow.ts`](../workflows/general.workflow.ts), with its
 prompt in [`workflows/general.md`](../workflows/general.md).

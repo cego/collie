@@ -9,6 +9,7 @@ pub mod evidence;
 mod overview;
 pub mod reports;
 pub mod review;
+pub mod runs;
 pub mod tabs;
 pub(crate) mod view;
 pub mod when;
@@ -97,6 +98,23 @@ pub enum Form {
         /// The change it is taken on, at the head its tab showed, for an offer that ships it.
         change: Option<review::Change>,
     },
+    /// "Mark superseded by…": the Task's later Runs, one picked.
+    Supersede {
+        installation: String,
+        run: String,
+        n: usize,
+        state: String,
+        later: Vec<runs::Later>,
+        picked: usize,
+    },
+    /// "Take over in a new Run…": the offer started once confirmed.
+    TakeOver {
+        installation: String,
+        run: String,
+        n: usize,
+        state: String,
+        offer: collie_desktop_protocol::generated::Offer,
+    },
     /// A proposal waiting for a yes or a no.
     Proposal {
         installation: String,
@@ -171,6 +189,7 @@ pub struct Record {
     pub at_active: bool,
     /// The evidence items opened under their rows: a check's output, a kept log, a note.
     pub expanded: Vec<String>,
+    pub park_recorded: bool,
     /// The detail a card's face leaves out: its reports and Check tail.
     pub card: Option<CardDetailSuccess>,
     pub card_asked: bool,
@@ -235,6 +254,7 @@ impl Record {
             flow_height: 0.0,
             at_active: false,
             expanded: Vec::new(),
+            park_recorded: false,
             card: None,
             card_asked: false,
             task: None,
@@ -935,6 +955,10 @@ impl App {
                 self.read_task_runs();
                 self.read_task_changes();
             }
+            "flow" => {
+                self.read_task_runs();
+                self.read_task_changes();
+            }
             "diff" => self.read_diff(),
             "plan" => self.read_plan_file(),
             "evidence" => self.read_shots(),
@@ -1060,7 +1084,7 @@ impl App {
             .as_ref()
             .is_some_and(|held| held.agent.as_deref() == Some(agent.as_str()));
         if !same {
-            self.attach(Side::Step);
+            self.attach_pane(Side::Step);
         }
     }
 
@@ -1092,11 +1116,11 @@ impl App {
     /// agent that starts or stops work leaves the pane shown where it is, as Desktop does.
     pub fn open_terminal(&mut self) {
         if self.terminal.is_none() {
-            self.attach(Side::Shown);
+            self.attach_pane(Side::Shown);
         }
         let split = self.record.open.as_ref().is_some_and(|r| r.split.is_some());
         if split && self.beside.is_none() {
-            self.attach(Side::Beside);
+            self.attach_pane(Side::Beside);
         }
     }
 
@@ -1109,13 +1133,13 @@ impl App {
         {
             record.picked = shown;
         }
-        self.attach(Side::Shown);
+        self.attach_pane(Side::Shown);
     }
 
     pub fn reconnect_side(&mut self, side: Side) {
         match side {
             Side::Shown => self.reconnect(),
-            Side::Beside | Side::Step | Side::Popped(_) => self.attach(side),
+            Side::Beside | Side::Step | Side::Popped(_) => self.attach_pane(side),
         }
     }
 
@@ -1129,7 +1153,7 @@ impl App {
 
     /// Asks for the agent's own Run's pane, as `askedFor` does: an agent of a Run under the
     /// card's is found only under its own. Only while a pane is shown, so none is attached unseen.
-    fn attach(&mut self, side: Side) {
+    fn attach_pane(&mut self, side: Side) {
         if let Side::Popped(n) = side {
             return self.attach_popped(n);
         }
@@ -1362,7 +1386,7 @@ impl App {
             Side::Beside => record.split = Some(agent),
             Side::Shown | Side::Step | Side::Popped(_) => record.picked = Some(agent),
         }
-        self.attach(side);
+        self.attach_pane(side);
     }
 
     pub fn toggle_pane_menu(&mut self, side: Side) {
@@ -1568,7 +1592,7 @@ impl App {
         if let Some(record) = &mut self.record.open {
             record.split = Some(next);
         }
-        self.attach(Side::Beside);
+        self.attach_pane(Side::Beside);
     }
 
     /// The agent after the one shown in the Terminal tab's strip, which a split draws beside it.
@@ -1607,6 +1631,12 @@ impl App {
             record.serial,
         );
         self.read_part(installation, run, serial, item.to_string(), Vec::new());
+    }
+
+    pub fn toggle_park_recorded(&mut self) {
+        if let Some(record) = &mut self.record.open {
+            record.park_recorded = !record.park_recorded;
+        }
     }
 
     /// Opens `item` under its Evidence row, read the first time, or closes it.
