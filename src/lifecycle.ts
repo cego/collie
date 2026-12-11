@@ -1385,6 +1385,7 @@ export const steerRun: (
     readonly agent?: string;
     readonly mode?: "boundary" | "now" | "interrupt";
     readonly attachments?: ReadonlyArray<string> | undefined;
+    readonly plan?: boolean | undefined;
     readonly door: Door;
   },
 ) => Effect.Effect<OpResult, never, Client> = (env, options) =>
@@ -1403,6 +1404,7 @@ export const steerRun: (
           agent: options.agent,
           mode: options.mode,
           attachments: options.attachments,
+          plan: options.plan,
         });
         // WARNING: Only a gone agent is carried on elsewhere: a refused send to a live one may still be working the text.
         const route =

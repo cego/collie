@@ -631,7 +631,8 @@ export const CollieTools = Toolkit.make(
       "(with `post` to record a follow-up once) and " +
       "`commitment_close` to keep a Project's handover (close one only once fulfilled or " +
       "cancelled, never for its age), `task_edit_spec` to amend its plan against the " +
-      "revision you read and `task_adopt_plan` to adopt a Run's plan, and its decisions — " +
+      "revision you read, `task_adopt_plan` to adopt a Run's plan, `criterion_tick` to tick " +
+      "or untick one of its acceptance criteria, and its decisions — " +
       "`confirm` a waiting proposal by its id and the hash `collie_receipts` lists beside " +
       "it, `decline` one by the same two, `disposition` to record what became of a finished Run's " +
       "work, and `seen` to acknowledge a finished Run's report for every board. " +

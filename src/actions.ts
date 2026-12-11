@@ -50,6 +50,7 @@ export const ActionSchema = Schema.Union([
       Schema.withDecodingDefaultKey(Effect.succeed("now" as const)),
     ),
     attachments: Schema.optionalKey(Attachments),
+    plan: Schema.optionalKey(Schema.Boolean),
   }),
   Schema.Struct({
     kind: Schema.Literal("hold"),
@@ -239,6 +240,13 @@ export const ActionSchema = Schema.Union([
     task: Schema.String,
     run: Schema.String,
     rationale: Schema.optionalKey(Schema.String),
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("criterion_tick"),
+    task: Schema.NonEmptyString,
+    ticket: Schema.NonEmptyString,
+    criterion: Schema.NonEmptyString,
+    ticked: Schema.Boolean,
   }),
   Schema.Struct({
     kind: Schema.Literal("task_post"),

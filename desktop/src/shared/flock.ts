@@ -348,6 +348,12 @@ export const DesktopAction = Schema.Union([
   Schema.TaggedStruct("TaskArchive", { task: Schema.String }),
   Schema.TaggedStruct("TaskRestore", { task: Schema.String }),
   Schema.TaggedStruct("TaskPost", { task: Schema.String, text: Schema.String }),
+  Schema.TaggedStruct("CriterionTick", {
+    task: Schema.String,
+    ticket: Schema.String,
+    criterion: Schema.String,
+    ticked: Schema.Boolean,
+  }),
 ]);
 export type DesktopAction = typeof DesktopAction.Type;
 
