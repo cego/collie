@@ -134,7 +134,7 @@ export default defineWorkflow({
       ships: "release",
       confirm:
         "Release waits until the merge request is approved, green and proved at its head, then asks for your go. On it, it merges, tags the release and deploys the tag to stage where it has one; production waits for a second go.",
-      eligible: (facts) => facts.mrUrl !== null,
+      eligible: (facts) => facts.mrUrl !== null && facts.sharedTarget === undefined,
     },
     {
       id: "merge",
@@ -156,7 +156,7 @@ export default defineWorkflow({
       workflow: "stage",
       when: "succeeded",
       inputs: { mr: "merge-request" },
-      eligible: (facts) => facts.mrUrl !== null,
+      eligible: (facts) => facts.mrUrl !== null && facts.sharedTarget === undefined,
     },
     {
       id: "follow-up",

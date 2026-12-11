@@ -1,7 +1,7 @@
 // WARNING: no I/O: the board model and Desktop's types import this.
 import * as Arr from "effect/Array";
 import * as Str from "effect/String";
-import { Schema } from "effect";
+import { Option, Schema } from "effect";
 
 export const DESCRIPTION_LIMIT = 32_000;
 export const SharedBranch = Schema.Struct({
@@ -11,6 +11,26 @@ export const SharedBranch = Schema.Struct({
   by: Schema.String,
 });
 export type SharedBranch = typeof SharedBranch.Type;
+
+export const sharedNamed = (
+  projects: ReadonlyArray<{
+    readonly repository?: string | undefined;
+    readonly shared_branches?: ReadonlyArray<SharedBranch> | undefined;
+  }>,
+  repository: string | null,
+  branch: string,
+) => {
+  const named = Str.toLowerCase(repository ?? "");
+  const found: SharedBranch | null = Arr.findFirst(
+    Arr.flatMap(projects, (one) =>
+      named !== "" && Str.toLowerCase(one.repository ?? "") === named
+        ? (one.shared_branches ?? [])
+        : [],
+    ),
+    (one) => one.branch === branch,
+  ).pipe(Option.getOrNull);
+  return found;
+};
 export const SharedBranchCommit = Schema.Struct({
   sha: Schema.String,
   subject: Schema.String,

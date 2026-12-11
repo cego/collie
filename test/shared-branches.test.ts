@@ -3,98 +3,19 @@ import * as Str from "effect/String";
 import { expect, test } from "bun:test";
 import { Effect, FileSystem, Option, Schema } from "effect";
 import { readAudit } from "../src/audit";
-import { writeConfigValue } from "../src/config";
-import { connect, frontDoor, socketOf } from "../src/host";
+import { connect } from "../src/host";
 import { registerAgent } from "../src/registry";
-import { exec } from "./support/command";
 import { memoryRecords } from "./support/effect";
 import { recordsAt } from "./support/records";
 import { collie, proves } from "./support/world";
 import type { World } from "./support/world";
+import { acted, commit, created, doorAs, git, shop } from "./shared-branches.test-utils";
 
-const REMOTE = "https://github.com/cego/shop.git";
 const encode = Schema.encodeEffect(Schema.fromJsonString(Schema.Json));
-
-const git = Effect.fn("test.git")(function* (cwd: string, ...args: ReadonlyArray<string>) {
-  const ran = yield* exec(
-    ["git", "-c", "user.name=Test", "-c", "user.email=test@example.com", ...args],
-    {
-      cwd,
-    },
-  );
-  if (ran.exitCode !== 0) {
-    return yield* Effect.die(new Error(`git ${Arr.join(args, " ")} failed: ${ran.stderr}`));
-  }
-  return Str.trim(ran.stdout);
-});
-
-const commit = Effect.fn("test.commit")(function* (
-  cwd: string,
-  file: string,
-  text: string,
-  subject: string,
-) {
-  yield* (yield* FileSystem.FileSystem).writeFileString(`${cwd}/${file}`, text);
-  yield* git(cwd, "add", file);
-  yield* git(cwd, "commit", "-q", "-m", subject);
-  return yield* git(cwd, "rev-parse", "HEAD");
-});
-
-// WARNING: the checkout's origin names github.com/cego/shop, and insteadOf sends its fetches and pushes to a bare repository here.
-const shop = Effect.fn("test.shop")(function* (world: World) {
-  const fs = yield* FileSystem.FileSystem;
-  const root = `${world.home}/work`;
-  const origin = `${world.home}/origin.git`;
-  const checkout = `${root}/cego/shop`;
-  const upstream = `${world.home}/upstream`;
-  yield* writeConfigValue(world.config, "projects.root", root);
-  yield* fs.makeDirectory(origin, { recursive: true });
-  yield* git(origin, "init", "-q", "--bare", "-b", "master");
-  yield* fs.makeDirectory(checkout, { recursive: true });
-  yield* git(checkout, "init", "-q", "-b", "master");
-  yield* git(checkout, "remote", "add", "origin", REMOTE);
-  yield* git(checkout, "config", `url.${origin}.insteadOf`, REMOTE);
-  yield* commit(checkout, "app.txt", "shop\n", "Start the shop");
-  yield* git(checkout, "push", "-q", "origin", "master");
-  yield* git(world.home, "clone", "-q", origin, upstream);
-  return { checkout, origin, upstream };
-});
 
 const originHead = (origin: string, branch: string) =>
   Effect.map(git(origin, "rev-parse", `refs/heads/${branch}`), Str.trim);
 
-type Door = Effect.Success<ReturnType<typeof frontDoor>>;
-const doorAs = Effect.fn("test.doorAs")(function* (
-  world: World,
-  declaration?: Parameters<Door["declare"]>[0],
-) {
-  yield* collie(world, ["board"]);
-  const door = yield* frontDoor(socketOf(world.state));
-  if (declaration !== undefined) {
-    yield* door.declare(declaration).pipe(Effect.orDie);
-  }
-  return door;
-});
-const acted = (door: Door, action: Schema.Json, request: string) =>
-  door.act({ actions: [action], request }).pipe(
-    Effect.map(([one]) => one),
-    Effect.orDie,
-  );
-const created = Effect.fn("test.created")(function* (
-  door: Door,
-  name: string,
-  repository?: string,
-) {
-  const made = yield* acted(
-    door,
-    repository === undefined
-      ? { kind: "project_create", name }
-      : { kind: "project_create", name, repository },
-    `create-${name}`,
-  );
-  expect(made?.state).toBe("applied");
-  return made?.project ?? "";
-});
 const recordOf = (world: World, id: string) =>
   Effect.map(
     Effect.flatMap(connect(world.state), (client) => client.projects()).pipe(Effect.orDie),

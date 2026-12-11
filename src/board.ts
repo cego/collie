@@ -35,6 +35,10 @@ import { registeredForRuns } from "./registry";
 import type { AgentEntry } from "./registry";
 import { listRuns, newestFirst, settled as ended } from "./runs";
 import type { RunFacts, RunState } from "./runs";
+import { listProjects } from "./project";
+import type { ProjectRecord } from "./project";
+import { sharedNamed } from "./project-model";
+import { ontoOf } from "./strategies";
 import type { PluginEnv } from "./env";
 import { isFollowing, isQueued, listLiveTasks, membershipOf } from "./task";
 import { contextMark, contextMarks } from "./task-context";
@@ -1029,6 +1033,34 @@ interface Carried {
   readonly owner: RunFacts;
 }
 
+// WARNING: a target only the forge names is shown only when shared, since the board cannot tell the default branch without git.
+const targetOf = (
+  projects: ReadonlyArray<ProjectRecord>,
+  runs: ReadonlyArray<RunFacts>,
+  lead: Carried | undefined,
+  forge: ReadonlyMap<string, ForgeFacts>,
+  project: string | null,
+) => {
+  const onto = Option.getOrNull(
+    Arr.findFirst(
+      Arr.map(runs, (run) => ontoOf(run.settled)),
+      (one) => one !== null,
+    ),
+  );
+  const branch = (lead?.id == null ? undefined : forge.get(lead.id)?.target) || onto;
+  if (!branch) {
+    return undefined;
+  }
+  const repository =
+    (lead === undefined ? null : (readMrRef(lead.mr)?.project ?? null)) ??
+    Option.getOrUndefined(Arr.findFirst(projects, (one) => one.id === project))?.repository ??
+    null;
+  const shared = sharedNamed(projects, repository, branch);
+  const target: TaskView["target"] =
+    shared !== null ? { branch, shared: shared.name } : onto === null ? undefined : { branch };
+  return target;
+};
+
 function mrsOf(
   carried: ReadonlyArray<{ readonly run: RunFacts; readonly mr: string; readonly id: string }>,
   waves: ReadonlyArray<{ readonly run: string | null; readonly wave: number }>,
@@ -1614,6 +1646,7 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
     has: (id) => lookup!.run(id) !== undefined,
   };
   const tasks = new Map(Arr.map(opts.tasks ?? (yield* listLiveTasks), (task) => [task.id, task]));
+  const projects = yield* listProjects;
   const proposals = opts.proposals ?? (yield* everyProposal);
   const mergeFacts =
     opts.mrStates === undefined || opts.forge === undefined
@@ -2622,7 +2655,9 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
           projectId: membership === null ? null : membership.project,
           membershipSeq: membership?.seq ?? 0,
         };
-        const withSaid: TaskView = timed ? { ...bare, said: parts } : bare;
+        const target = targetOf(projects, runs, lead, forge, membership?.project?.id ?? null);
+        const targeted: TaskView = target === undefined ? bare : { ...bare, target };
+        const withSaid: TaskView = timed ? { ...targeted, said: parts } : targeted;
         const withStart: TaskView = first > 0 ? { ...withSaid, started: first } : withSaid;
         const followed: TaskView =
           task !== null && isFollowing(task) ? { ...withStart, following: true } : withStart;

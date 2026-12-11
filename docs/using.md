@@ -1345,6 +1345,15 @@ whether merging the default branch in would be clean or which files would confli
 and tries the merge without touching any checkout, so your work in the repository is never
 moved; a git older than 2.38 cannot try it and says so.
 
+A Task's work goes to a shared branch when one of its Runs was started with `onto` naming it,
+or when the forge reads its merge request as targeting it. Its card then carries the branch
+and the shared branch's name, while the merge request is open and once it merged; Desktop
+reads a merged one as **Merged in**: the work is Landed on the shared branch, and reaches the
+default branch with the shared branch's final merge request. A Task merging into the default
+branch carries no target. Its merge request offers **Merge** but not **Release** or **Stage**,
+which happen once, on the final merge request. A follow-up that asks where its work merges
+lists the default branch first, labelled as such, then the Task's Project's shared branches.
+
 ### A Project's backlog
 
 A Project's backlog is read from what it is linked to, with no setting of its own: its Linear

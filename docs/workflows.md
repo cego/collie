@@ -684,6 +684,14 @@ merge or from its tag after it, and to production on your go.
 or a set of them; and `ship`, optional: `release`, the default, or `merge` to merge it and
 stop.
 
+**On a shared branch:** a merge request whose target is one of a Project's
+[shared branches](using.md#a-projects-shared-branches), by the forge or by the `onto` of a
+Run that carries it, is not released alone. A start, from Desktop, the CLI or an agent, fails
+before it claims, stages or writes anything, saying
+`Release and Stage happen on <branch>'s final merge request`, and Implement does not offer
+**Release** on it. One such merge request in a set fails the whole set. `ship: merge` is not
+refused, so **Merge** stays offered.
+
 **A set:** `mr` takes several references, separated by spaces or commas: URLs, `mr:`
 targets, `owner/repo#n`, or `!n` in the project the start is made from. Each is resolved to
 its MR id, and one named twice is released once. A start naming one that is no merge
@@ -995,6 +1003,10 @@ plays a production job. A merge request you want released after testing is `rele
 **Inputs:** `mr`, the merge request or pull request, as `release` takes it, a set included.
 A Stage Run on a merge request joins that merge request's Task; one on a set joins the Task
 of its first.
+
+**On a shared branch:** a merge request that targets one of a Project's shared branches is
+refused as `release` refuses it, before any claim or staging, and Implement does not offer
+**Stage** on it: the shared branch is staged from its final merge request.
 
 **A set:** a set named as `release` takes one starts a Stage Run per merge request, as
 children of this one, all at once and with no Go: each claims its own Helle projects, so two
