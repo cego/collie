@@ -6,6 +6,7 @@ use super::evidence::{plan_progress, sort_evidence};
 use super::review::{
     Anchor, Change, Draft, Recorded, add_draft, edit_draft, plan_anchor, remove_draft,
 };
+use super::runs::{RunLine, later_runs, run_lines, take_over};
 use super::tabs::{self, KeyAction, KeyFacts, Landing, SummarySection, Tab, Target};
 use super::when::{now, when_of};
 use super::{Form, Item, Record};
@@ -15,12 +16,13 @@ use crate::flow::inspector::{self, Part};
 use crate::{App, flow, icons};
 use collie_desktop_protocol::generated::{
     Agent, Category, DetailMr, EvidenceItem, Finding, GlyphState, Lane, Node, NodeRun, Review,
-    Side as FindingSide, VerificationResult,
+    Side as FindingSide, TaskChangesSuccess, VerificationResult,
 };
 use collie_desktop_terminal::view::{Link, rgb_of, terminal};
 use rune::{El, Key, KeyEvent, ScrollSpec, SurfaceFit, Transition, Tx, col, row, text};
 use rune_kit::markdown::Markdown;
-use rune_kit::{Badge, Button, ButtonVariant, IconButton, Kit, TextArea, TextInput};
+use rune_kit::{Badge, Button, ButtonVariant, ControlSize, IconButton, Kit, TextArea, TextInput};
+use std::collections::HashMap;
 
 fn scrolled(key: &str, content: El) -> El {
     let scroller = col()
@@ -628,7 +630,6 @@ fn header(app: &App, record: &Record, k: &Kit) -> El {
                 .gap(3.0)
                 .grow(1.0)
                 .min_w(0.0)
-                .children(super::overview::breadcrumb(app, k))
                 .child(
                     text(title)
                         .key("record-title")
@@ -1092,7 +1093,7 @@ fn flow_tab(app: &App, record: &Record, k: &Kit) -> El {
         })
         .scroll_anchor()
         .scroll_edge_fade(16.0)
-        .child(flow::flow_map(map, super::flow_of, App::step_chosen, k));
+        .child(runs_and_map(app, record, map, k));
     rail = if inspected {
         rail.shrink().max_h(record.flow_height * 0.3)
     } else {
@@ -1118,6 +1119,179 @@ fn flow_tab(app: &App, record: &Record, k: &Kit) -> El {
         ))
         .children(inspector)
         .children(form.filter(|_| !inspected))
+}
+
+fn task_changes(record: &Record) -> Option<&TaskChangesSuccess> {
+    match &record.changes {
+        Some(Ok(Some(read))) => Some(read),
+        _ => None,
+    }
+}
+
+/// Each lane's merge requests by its Run, as the Task's changes name them.
+fn lane_labels(record: &Record) -> HashMap<String, String> {
+    let mut labels: HashMap<String, String> = HashMap::new();
+    for change in task_changes(record).map_or(&[][..], |c| c.changes.as_slice()) {
+        let runs = change.runs.iter().map(|one| &one.run);
+        let pushers = change.pushers.iter().flatten().map(|one| &one.run);
+        for run in runs.chain(pushers) {
+            let said = labels.entry(run.clone()).or_default();
+            if !said.split(", ").any(|one| one == change.label) {
+                if !said.is_empty() {
+                    said.push_str(", ");
+                }
+                said.push_str(&change.label);
+            }
+        }
+    }
+    labels
+}
+
+fn run_marks(line: &RunLine, k: &Kit) -> Vec<El> {
+    line.marks
+        .iter()
+        .map(|mark| match &mark.to {
+            Some(to) => {
+                let pick = to.clone();
+                let on = mark.on.clone();
+                Button::new(mark.said.clone())
+                    .variant(ButtonVariant::Ghost)
+                    .control_size(ControlSize::Small)
+                    .on_press(move |app: &mut App| app.follow_hand_over(pick.clone(), on.clone()))
+                    .build(k)
+                    .key(format!("mark-{to}"))
+            }
+            None => quiet(mark.said.clone(), k),
+        })
+        .collect()
+}
+
+/// The Task's Runs newest first, the open one expanded with its map and every other folded to
+/// a line that opens it; a record outside a Task, or before its Runs are read, is its map alone.
+fn runs_and_map(app: &App, record: &Record, map: &flow::FlowMap, k: &Kit) -> El {
+    let drawn = flow::flow_map(
+        map,
+        super::flow_of,
+        App::step_chosen,
+        &lane_labels(record),
+        Some(&record.run),
+        k,
+    );
+    let read = match &record.runs {
+        Some(Ok(Some(read))) if record.task.is_some() && !read.runs.is_empty() => read,
+        _ => return drawn,
+    };
+    let lines = run_lines(
+        read,
+        task_changes(record),
+        &record.run,
+        &|installation| super::overview::machine_of(app, installation),
+        now(),
+    );
+    let mut drawn = Some(drawn);
+    let card = app.task_of_record();
+    let acting = app.record_archived().is_none();
+    let run_actions = |line: &RunLine| {
+        let mut shown = Vec::new();
+        if !acting {
+            return shown;
+        }
+        if !later_runs(read, &line.run).is_empty() {
+            let pick = line.run.clone();
+            shown.push(
+                Button::new("Mark superseded by…")
+                    .variant(ButtonVariant::Ghost)
+                    .control_size(ControlSize::Small)
+                    .on_press(move |app: &mut App| app.mark_superseded(pick.clone()))
+                    .build(k)
+                    .key(format!("flow-supersede-{}", line.run)),
+            );
+        }
+        if take_over(read, &line.run, card).is_some() {
+            let pick = line.run.clone();
+            shown.push(
+                Button::new("Take over in a new Run…")
+                    .variant(ButtonVariant::Ghost)
+                    .control_size(ControlSize::Small)
+                    .on_press(move |app: &mut App| app.take_over_run(pick.clone()))
+                    .build(k)
+                    .key(format!("flow-take-over-{}", line.run)),
+            );
+        }
+        shown
+    };
+    let mut body = col().key("flow-runs").gap(8.0).w_full();
+    if !lines.iter().any(|line| line.open) {
+        body = body.child(
+            col()
+                .key(format!("flow-open-{}", record.run))
+                .role("group")
+                .label("The Run shown")
+                .expanded(true)
+                .w_full()
+                .children(drawn.take()),
+        );
+    }
+    for line in &lines {
+        let words = text(line.said.clone())
+            .font(k.ty.text_small_medium)
+            .color(k.c.text_strong)
+            .wrap()
+            .min_w(0.0);
+        let shown = if line.open {
+            col()
+                .key(format!("flow-open-{}", line.run))
+                .role("group")
+                .label(format!("Run {}", line.n))
+                .expanded(true)
+                .gap(12.0)
+                .w_full()
+                .child(
+                    row()
+                        .gap(8.0)
+                        .center_y()
+                        .wrap()
+                        .w_full()
+                        .child(words.opacity(if line.greyed { 0.55 } else { 1.0 }))
+                        .children(run_marks(line, k))
+                        .children(run_actions(line)),
+                )
+                .children(drawn.take())
+        } else {
+            let pick = line.run.clone();
+            row()
+                .key(format!("flow-fold-{}", line.run))
+                .gap(8.0)
+                .center_y()
+                .wrap()
+                .w_full()
+                .child(
+                    Button::new(line.said.clone())
+                        .variant(ButtonVariant::Ghost)
+                        .control_size(ControlSize::Small)
+                        .help(format!("Open the Steps of Run {}", line.n))
+                        .on_press(move |app: &mut App| app.choose_run(pick.clone()))
+                        .build(k)
+                        .key("open")
+                        .expanded(false)
+                        .opacity(if line.greyed { 0.55 } else { 1.0 }),
+                )
+                .children(run_marks(line, k))
+                .children(run_actions(line))
+        };
+        body = body.child(shown);
+    }
+    if read.older > 0.0 {
+        body = body.child(
+            Button::new("Older Runs")
+                .variant(ButtonVariant::Ghost)
+                .control_size(ControlSize::Small)
+                .on_press(App::older_task_runs)
+                .build(k)
+                .key("flow-runs-older"),
+        );
+    }
+    body
 }
 
 /// The selected Step's details: its state, what it is for, its actions, facts and notes.
@@ -1544,6 +1718,16 @@ pub(super) fn form_view(app: &App, record: &Record, k: &Kit) -> Option<El> {
                 .map(|change| (change, super::act::moved_from(record, change)));
             offer_form(offer.as_ref(), fields, at, cancel, k)
         }
+        Form::Supersede {
+            n,
+            state,
+            later,
+            picked,
+            ..
+        } => supersede_form(*n, state, later, *picked, cancel, k),
+        Form::TakeOver {
+            n, state, offer, ..
+        } => take_over_form(*n, state, offer, cancel, k),
         Form::Proposal { proposal, .. } => col().gap(8.0).child(markdown(&proposal.text, k)).child(
             row()
                 .gap(8.0)
@@ -1585,6 +1769,104 @@ pub(super) fn form_view(app: &App, record: &Record, k: &Kit) -> Option<El> {
         form,
         "flow-form-scroll",
     ))
+}
+
+fn form_title(said: String, k: &Kit) -> El {
+    text(said).font(k.ty.ui_medium).color(k.c.text_strong)
+}
+
+fn form_words(said: String, k: &Kit) -> El {
+    text(said)
+        .font(k.ty.text_small)
+        .color(k.c.text_base)
+        .wrap()
+        .min_w(0.0)
+}
+
+fn supersede_form(
+    n: usize,
+    state: &str,
+    later: &[super::runs::Later],
+    picked: usize,
+    cancel: El,
+    k: &Kit,
+) -> El {
+    let picks = col()
+        .key("supersede-picks")
+        .role("radiogroup")
+        .label("Superseded by")
+        .focus_group()
+        .gap(6.0)
+        .w_full()
+        .children(later.iter().enumerate().map(|(at, one)| {
+            rune_kit::RadioItem::new(one.said.clone(), at == picked)
+                .on_select(move |app: &mut App| {
+                    if let Some(Form::Supersede { picked, .. }) =
+                        app.record.open.as_mut().and_then(|r| r.form.as_mut())
+                    {
+                        *picked = at;
+                    }
+                })
+                .build(k)
+                .key(format!("supersede-pick-{}", one.run))
+        }));
+    col()
+        .gap(8.0)
+        .child(form_title(format!("Mark Run {n} superseded"), k))
+        .child(form_words(
+            format!(
+                "A Disposition sits beside a Run's status, never over it: Run {n} stays {state}. \
+                 What it owes moves to the Run picked."
+            ),
+            k,
+        ))
+        .child(picks)
+        .child(
+            row()
+                .gap(8.0)
+                .child(
+                    Button::new(format!("Mark Run {n} superseded"))
+                        .variant(ButtonVariant::Submit)
+                        .on_press(|app: &mut App| app.send_form(None))
+                        .build(k)
+                        .key("supersede-confirm"),
+                )
+                .child(cancel),
+        )
+}
+
+fn take_over_form(
+    n: usize,
+    state: &str,
+    offer: &collie_desktop_protocol::generated::Offer,
+    cancel: El,
+    k: &Kit,
+) -> El {
+    let start = offer.unavailable.is_none().then(|| {
+        Button::new("Start it and take over")
+            .variant(ButtonVariant::Submit)
+            .on_press(|app: &mut App| app.send_form(None))
+            .build(k)
+            .key("take-over-confirm")
+    });
+    col()
+        .gap(8.0)
+        .child(form_title("Take over in a new Run".into(), k))
+        .child(form_words(
+            format!(
+                "{} starts a new Run on Run {n}'s work, its branch and merge request, and marks \
+                 Run {n} superseded by it. Run {n} stays {state}.",
+                offer.title
+            ),
+            k,
+        ))
+        .children(
+            offer
+                .unavailable
+                .clone()
+                .map(|why| form_words(why, k).key("take-over-unavailable")),
+        )
+        .child(row().gap(8.0).children(start).child(cancel))
 }
 
 fn offer_form(

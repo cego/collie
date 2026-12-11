@@ -119,7 +119,7 @@ pub fn usage_due(asked_at: Option<f64>, asked_of: &[String], live: &[String], no
 }
 
 /// This computer's zone, read once.
-fn zone() -> &'static Zone {
+pub(crate) fn zone() -> &'static Zone {
     static ZONE: std::sync::OnceLock<Zone> = std::sync::OnceLock::new();
     ZONE.get_or_init(Zone::local)
 }

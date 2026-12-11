@@ -10,6 +10,7 @@ import { AguiEvent } from "./agui";
 import {
   Artefact,
   ArtefactCollection,
+  ArtefactOwner,
   ArtefactRegistered,
   RegisterArtefact,
 } from "../../../src/artefact-model";
@@ -29,6 +30,7 @@ import { Drawn } from "./scale";
 import { FlockSettings } from "./flock-settings";
 import { CleanupListing } from "./machine-cleanup";
 import { MachineSchedules } from "./schedules";
+import { SavedStart } from "../../../src/schedule-model";
 import { MachineUsage } from "./usage";
 import { MachineCatalogue } from "./settings-agents";
 import { MachineConnections } from "./connections";
@@ -327,6 +329,8 @@ export const DesktopAction = Schema.Union([
     base: Schema.Int,
     source: Schema.optionalKey(Schema.String),
   }),
+  Schema.TaggedStruct("ProjectArtefactRemove", { project: Schema.String, id: Schema.String }),
+  Schema.TaggedStruct("ProjectArtefactRestore", { project: Schema.String, id: Schema.String }),
   Schema.TaggedStruct("TaskFile", {
     filings: Schema.Array(
       Schema.Struct({
@@ -529,6 +533,7 @@ export const DesktopRpcs = RpcGroup.make(
     success: Schema.String,
     error: ActionFailed,
   }),
+  Rpc.make("sshHosts", { success: Schema.Array(Schema.String) }),
   Rpc.make("addMachine", {
     payload: { target: Schema.String, label: Schema.String },
     success: Schema.String,
@@ -653,8 +658,11 @@ export const DesktopRpcs = RpcGroup.make(
   Rpc.make("changeSchedule", {
     payload: {
       installation: Schema.String,
-      change: Schema.Literals(["pause", "resume", "remove"]),
+      change: Schema.Literals(["add", "pause", "resume", "remove"]),
       name: Schema.String,
+      cron: Schema.optional(Schema.String),
+      tz: Schema.optional(Schema.String),
+      start: Schema.optional(SavedStart),
       request: Schema.optional(Schema.String),
     },
     success: Schema.String,
@@ -715,7 +723,7 @@ export const DesktopRpcs = RpcGroup.make(
   Rpc.make("artefacts", {
     payload: {
       installation: Schema.String,
-      runId: Schema.String,
+      ...ArtefactOwner,
       refresh: Schema.optional(Schema.Boolean),
     },
     success: ArtefactCollection,
@@ -729,7 +737,7 @@ export const DesktopRpcs = RpcGroup.make(
   Rpc.make("artefactRead", {
     payload: {
       installation: Schema.String,
-      runId: Schema.String,
+      ...ArtefactOwner,
       id: Schema.String,
       revision: Schema.Int,
       offset: Schema.Int,
@@ -740,7 +748,7 @@ export const DesktopRpcs = RpcGroup.make(
   Rpc.make("artefactRegister", {
     payload: {
       installation: Schema.String,
-      runId: Schema.String,
+      ...ArtefactOwner,
       request: Schema.String,
       ...RegisterArtefact.fields,
     },
@@ -750,7 +758,7 @@ export const DesktopRpcs = RpcGroup.make(
   Rpc.make("artefactImport", {
     payload: {
       installation: Schema.String,
-      runId: Schema.String,
+      ...ArtefactOwner,
       path: Schema.String,
       request: Schema.String,
     },
@@ -760,7 +768,7 @@ export const DesktopRpcs = RpcGroup.make(
   Rpc.make("artefactSeen", {
     payload: {
       installation: Schema.String,
-      runId: Schema.String,
+      ...ArtefactOwner,
       id: Schema.String,
       revision: Schema.NullOr(Schema.Int),
       request: Schema.String,

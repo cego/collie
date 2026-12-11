@@ -2,6 +2,7 @@
 import * as Arr from "effect/Array";
 import * as Str from "effect/String";
 import { Option, Schema } from "effect";
+import { Artefact } from "./artefact-model";
 
 export const DESCRIPTION_LIMIT = 32_000;
 export const SharedBranch = Schema.Struct({
@@ -81,6 +82,7 @@ export const ProjectAbout = Schema.Struct({
   archived: Schema.Boolean,
   description: Schema.optionalKey(ProjectDescription),
   proposals: Schema.Array(DescriptionProposal),
+  artefacts: Schema.optionalKey(Schema.Array(Artefact)),
 });
 export type ProjectAbout = typeof ProjectAbout.Type;
 export const DescriptionSource = Schema.Struct({
@@ -133,11 +135,23 @@ export const describedText = (about: ProjectAbout) => {
     `  collie confirm ${one.id} --hash ${one.hash} [--text "<their wording>"], or collie decline`,
     ...Arr.map(Str.split(one.text, "\n"), (line) => `  > ${line}`),
   ]);
+  const attached = Arr.map(
+    about.artefacts ?? [],
+    (item) =>
+      `- "${item.title}" (${item.kind}, revision ${item.revision}), id ${item.id}${item.url === undefined ? "" : `: ${item.url}`}`,
+  );
   return Arr.join(
     [
       head,
       ...said,
       "",
+      ...(attached.length === 0
+        ? []
+        : [
+            `Its artefacts, given to every Run in it; read one with collie_artefacts {"project": "${about.project}", "id": "<id>", "revision": <revision>}:`,
+            ...attached,
+            "",
+          ]),
       ...(waiting.length === 0
         ? []
         : ["Description proposals waiting for the operator:", ...waiting, ""]),

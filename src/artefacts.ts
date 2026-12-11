@@ -22,7 +22,13 @@ import * as Reactivity from "effect/reactivity/Reactivity";
 import * as Arr from "effect/Array";
 import * as Str from "effect/String";
 import * as SecureRandom from "effect/crypto/SecureRandom";
-import { Artefact, RegisterArtefact, SLOTS_PER_MS } from "./artefact-model";
+import {
+  Artefact,
+  RegisterArtefact,
+  SLOTS_PER_MS,
+  isProjectOwner,
+  ownerOf,
+} from "./artefact-model";
 import type { ArtefactMatches, ArtefactSearch } from "./artefact-model";
 import { ATTACHMENT_BYTES, mediaTypeOf, sha256Hex } from "./attachments";
 import { HostRefused, PART_BYTES, RequestConflict } from "./board-model";
@@ -38,7 +44,13 @@ import { narrativeReports } from "./narrative-reports";
 const json = Schema.fromJsonString(Artefact);
 const decodeOne = Schema.decodeEffect(json);
 const encodeOne = Schema.encodeEffect(json);
-const decode = (data: string) => decodeOne(data).pipe(Effect.orDie);
+const decode = (data: string) =>
+  decodeOne(data).pipe(
+    Effect.map((item) =>
+      item.owner === undefined && item.run !== undefined ? { ...item, owner: item.run } : item,
+    ),
+    Effect.orDie,
+  );
 const encode = (item: Artefact) => encodeOne(item).pipe(Effect.orDie);
 const refused = (reason: string) => new HostRefused({ reason });
 type CopyFailure = HostRefused | PlatformError | Cause.TimeoutError;
@@ -54,8 +66,13 @@ const availabilityOf = (error: CopyFailure) =>
         : "refresh-failed";
 const ASKED = Schema.fromJsonString(RegisterArtefact);
 const JSON_TEXT = Schema.fromJsonString(Schema.Json);
-type Owner = Pick<RunFacts, "id" | "dir">;
-const blob = (run: Owner, digest: string) => `${run.dir}/.artefacts/${digest}`;
+export type Owner = Pick<RunFacts, "id" | "dir">;
+export const projectOwner: (stateDir: string, project: string) => Owner = (stateDir, project) => ({
+  id: project,
+  dir: `${stateDir}/projects/${project}`,
+});
+export const blob = (owner: Pick<Owner, "dir">, digest: string) =>
+  `${owner.dir}/.artefacts/${digest}`;
 type Collection = readonly [prefix: string, root: string, role: string];
 
 type DiscoveryListings = Map<string, ReadonlyArray<string>>;
@@ -341,10 +358,12 @@ const make = Effect.gen(function* () {
     observedAt: item.observedAt,
     availability: item.sourceAvailability,
     installation: item.installation ?? null,
+    removedAt: item.removed?.at ?? null,
   });
   const put = (item: Artefact) =>
     Effect.gen(function* () {
-      bumpList(item.run);
+      const owner = ownerOf(item);
+      bumpList(owner);
       const data = yield* encode(item);
       if (hasTypedCols) {
         const meta = metaOf(item);
@@ -352,13 +371,13 @@ const make = Effect.gen(function* () {
           UPDATE collie_artefacts
           SET data = ${data}, tracking = ${meta.tracking}, provider = ${meta.provider},
               observed_at = ${meta.observedAt}, availability = ${meta.availability},
-              installation = ${meta.installation}
-          WHERE run = ${item.run} AND id = ${item.id}
+              installation = ${meta.installation}, removed_at = ${meta.removedAt}
+          WHERE run = ${owner} AND id = ${item.id}
         `;
       } else {
-        yield* sql`UPDATE collie_artefacts SET data = ${data} WHERE run = ${item.run} AND id = ${item.id}`;
+        yield* sql`UPDATE collie_artefacts SET data = ${data} WHERE run = ${owner} AND id = ${item.id}`;
       }
-      bumpList(item.run);
+      bumpList(owner);
     }).pipe(Effect.tap(() => remember(item)));
   const notify = (run: string, topic: RecordTopic = "artefacts") =>
     Effect.sync(() => {
@@ -370,16 +389,17 @@ const make = Effect.gen(function* () {
     Arr.filter(items, (item) => item.tracking === "local" || item.provider !== undefined);
   const remember = (item: Artefact) =>
     Effect.sync(() => {
-      const items = tracked.get(item.run);
+      const items = tracked.get(ownerOf(item));
       if (items !== undefined) {
-        tracked.set(item.run, [
+        tracked.set(ownerOf(item), [
           ...Arr.filter(items, (one) => one.id !== item.id),
           ...trackedOf([item]),
         ]);
       }
     });
-  const save = (item: Artefact) =>
-    Effect.sync(() => bumpList(item.run)).pipe(
+  const save = (item: Artefact) => {
+    const owner = ownerOf(item);
+    return Effect.sync(() => bumpList(owner)).pipe(
       Effect.andThen(
         sql.withTransaction(
           Effect.gen(function* () {
@@ -387,23 +407,23 @@ const make = Effect.gen(function* () {
             if (hasTypedCols) {
               const meta = metaOf(item);
               yield* sql`
-                INSERT INTO collie_artefacts (run, id, origin, data, tracking, provider, observed_at, availability, installation)
-                VALUES (${item.run}, ${item.id}, ${item.ref}, ${data}, ${meta.tracking}, ${meta.provider}, ${meta.observedAt}, ${meta.availability}, ${meta.installation})
+                INSERT INTO collie_artefacts (run, id, origin, data, tracking, provider, observed_at, availability, installation, removed_at)
+                VALUES (${owner}, ${item.id}, ${item.ref}, ${data}, ${meta.tracking}, ${meta.provider}, ${meta.observedAt}, ${meta.availability}, ${meta.installation}, ${meta.removedAt})
                 ON CONFLICT(run, id) DO UPDATE SET
                   origin = excluded.origin, data = excluded.data,
                   tracking = excluded.tracking, provider = excluded.provider,
                   observed_at = excluded.observed_at, availability = excluded.availability,
-                  installation = excluded.installation
+                  installation = excluded.installation, removed_at = excluded.removed_at
               `;
             } else {
               yield* sql`
                 INSERT INTO collie_artefacts (run, id, origin, data)
-                VALUES (${item.run}, ${item.id}, ${item.ref}, ${data})
+                VALUES (${owner}, ${item.id}, ${item.ref}, ${data})
                 ON CONFLICT(run, id) DO UPDATE SET origin = excluded.origin, data = excluded.data
               `;
             }
             if (item.digest !== "") {
-              yield* sql`INSERT OR IGNORE INTO collie_artefact_revisions (run, id, revision, digest, size) VALUES (${item.run}, ${item.id}, ${item.revision}, ${item.digest}, ${item.size})`;
+              yield* sql`INSERT OR IGNORE INTO collie_artefact_revisions (run, id, revision, digest, size) VALUES (${owner}, ${item.id}, ${item.revision}, ${item.digest}, ${item.size})`;
             }
           }),
         ),
@@ -411,10 +431,11 @@ const make = Effect.gen(function* () {
       Effect.orDie,
       Effect.tap(() =>
         Effect.sync(() => {
-          bumpList(item.run);
+          bumpList(owner);
         }).pipe(Effect.andThen(remember(item))),
       ),
     );
+  };
   // WARNING: an external entry whose export fails leaves its hosted source's state alone.
   const failed = (prior: Artefact, error: CopyFailure) =>
     Effect.gen(function* () {
@@ -429,7 +450,7 @@ const make = Effect.gen(function* () {
         (prior.export?.availability ?? prior.sourceAvailability) !== availability ||
         prior.reason !== reason
       ) {
-        yield* notify(prior.run);
+        yield* notify(ownerOf(prior));
       }
       return item;
     });
@@ -497,7 +518,7 @@ const make = Effect.gen(function* () {
       };
       yield* put(item).pipe(Effect.orDie);
       if (item.sourceAvailability !== prior.sourceAvailability) {
-        yield* notify(prior.run);
+        yield* notify(ownerOf(prior));
       }
       return item;
     }
@@ -527,7 +548,7 @@ const make = Effect.gen(function* () {
     };
     yield* save(item);
     if (changed || prior.sourceAvailability !== "available") {
-      yield* notify(prior.run);
+      yield* notify(ownerOf(prior));
     }
     return item;
   });
@@ -642,16 +663,19 @@ const make = Effect.gen(function* () {
       jsonText(prior.metadata) === jsonText(metadata);
     const revision = prior === undefined ? 1 : prior.revision + (unchanged ? 0 : 1);
     const description = input.description ?? prior?.description;
-    const tracking =
-      input.snapshot === undefined
+    const project = isProjectOwner(run.id);
+    // WARNING: nothing follows a Project's sources; a new revision is registered on purpose.
+    const tracking = project
+      ? "snapshot"
+      : input.snapshot === undefined
         ? (prior?.tracking ?? "local")
         : input.snapshot
           ? "snapshot"
           : "local";
-    const common = {
+    const shared = {
       installation,
       id: prior?.id ?? (yield* (yield* SecureRandom.SecureRandom).uuidV4()),
-      run: run.id,
+      owner: run.id,
       ref,
       role: input.role ?? prior?.role ?? "deliverable",
       revision,
@@ -662,6 +686,7 @@ const make = Effect.gen(function* () {
       reason: input.path === undefined ? (prior?.reason ?? null) : null,
       registeredBy: prior?.registeredBy ?? actor,
     };
+    const common = project ? shared : { ...shared, run: run.id };
     const described: Fields<"description" | "metadata"> = {};
     if (description !== undefined) {
       described.description = description;
@@ -868,6 +893,7 @@ const make = Effect.gen(function* () {
       ...prior,
       id: prior?.id ?? (yield* random.uuidV4()),
       run: run.id,
+      owner: run.id,
       kind: prior?.kind ?? "file",
       role: prior?.role ?? role,
       title: prior?.title ?? name,
@@ -901,12 +927,12 @@ const make = Effect.gen(function* () {
           if (hasTypedCols) {
             const meta = metaOf(item);
             yield* sql`
-              INSERT INTO collie_artefacts (run, id, origin, data, tracking, provider, observed_at, availability, installation)
-              VALUES (${run.id}, ${item.id}, ${ref}, ${data}, ${meta.tracking}, ${meta.provider}, ${meta.observedAt}, ${meta.availability}, ${meta.installation})
+              INSERT INTO collie_artefacts (run, id, origin, data, tracking, provider, observed_at, availability, installation, removed_at)
+              VALUES (${run.id}, ${item.id}, ${ref}, ${data}, ${meta.tracking}, ${meta.provider}, ${meta.observedAt}, ${meta.availability}, ${meta.installation}, ${meta.removedAt})
               ON CONFLICT(run, origin) DO UPDATE SET
                 data = excluded.data, tracking = excluded.tracking, provider = excluded.provider,
                 observed_at = excluded.observed_at, availability = excluded.availability,
-                installation = excluded.installation
+                installation = excluded.installation, removed_at = excluded.removed_at
             `;
           } else {
             yield* sql`
@@ -1302,7 +1328,7 @@ const make = Effect.gen(function* () {
     const query = asked.query === undefined ? "" : Str.trim(asked.query);
     const facet = (letter: string, value: string) =>
       `facets : ${letter}${Buffer.from(value).toString("hex")}`;
-    const match = Arr.join(
+    const matched = Arr.join(
       [
         "facets : all",
         ...(query === ""
@@ -1311,12 +1337,18 @@ const make = Effect.gen(function* () {
               `{title description url source export_source} : "${Str.replaceAll('"', '""')(query)}" *`,
             ]),
         ...(asked.run === undefined ? [] : [facet("r", asked.run)]),
+        ...(asked.project === undefined ? [] : [facet("r", asked.project)]),
         ...(asked.kind === undefined ? [] : [facet("k", asked.kind)]),
         ...(asked.role === undefined ? [] : [facet("o", asked.role)]),
         ...(asked.unseen === true ? ["facets : unseen"] : []),
       ],
       " AND ",
     );
+    // WARNING: an older Desktop decodes run on every item, so a Project's own are sent only when asked for.
+    const match =
+      asked.project !== undefined || asked.projects === true
+        ? matched
+        : `(${matched}) NOT facets : r${Buffer.from("project-").toString("hex")}*`;
     const after = asked.after;
     const detected = after === undefined ? 0 : epochMs(after.detectedAt) || 0;
     const ms = sql`collie_artefact_words.rowid / ${SLOTS_PER_MS}`;
@@ -1326,12 +1358,16 @@ const make = Effect.gen(function* () {
         : asked.written !== true
           ? sql`collie_artefact_words.rowid < ${(detected + 1) * SLOTS_PER_MS} AND (collie_artefact_words.rowid < ${detected} * ${SLOTS_PER_MS} OR (${ms} = ${detected} AND (collie_artefact_slots.run, collie_artefact_slots.id) > (${after.run}, ${after.id})))`
           : sql`collie_artefact_words.rowid < coalesce((SELECT slot FROM collie_artefact_slots WHERE run = ${after.run} AND id = ${after.id} AND slot / ${SLOTS_PER_MS} = ${detected}), (${detected} + 1) * ${SLOTS_PER_MS})`;
-    const hits = sql`collie_artefact_words JOIN collie_artefact_slots ON collie_artefact_slots.slot = collie_artefact_words.rowid WHERE collie_artefact_words MATCH ${match} AND ${older}`;
+    const kept =
+      asked.project !== undefined || asked.projects === true
+        ? sql`NOT EXISTS (SELECT 1 FROM collie_artefacts AS gone WHERE gone.run = collie_artefact_slots.run AND gone.id = collie_artefact_slots.id AND gone.removed_at IS NOT NULL)`
+        : sql`1`;
+    const hits = sql`collie_artefact_words JOIN collie_artefact_slots ON collie_artefact_slots.slot = collie_artefact_words.rowid WHERE collie_artefact_words MATCH ${match} AND ${older} AND ${kept}`;
     const rows = yield* (
       asked.written === true
         ? sql<{
             data: string;
-          }>`SELECT data FROM collie_artefact_words JOIN collie_artefact_slots ON collie_artefact_slots.slot = collie_artefact_words.rowid JOIN collie_artefacts USING (run, id) WHERE collie_artefact_words MATCH ${match} AND ${older} ORDER BY collie_artefact_words.rowid DESC LIMIT ${limit + 1}`
+          }>`SELECT data FROM collie_artefact_words JOIN collie_artefact_slots ON collie_artefact_slots.slot = collie_artefact_words.rowid JOIN collie_artefacts USING (run, id) WHERE collie_artefact_words MATCH ${match} AND ${older} AND ${kept} ORDER BY collie_artefact_words.rowid DESC LIMIT ${limit + 1}`
         : sql<{
             data: string;
           }>`WITH edge AS (SELECT ${ms} AS ms FROM ${hits} ORDER BY collie_artefact_words.rowid DESC LIMIT 1 OFFSET ${limit}), page AS (SELECT ${ms} AS ms, run, id FROM ${hits} AND collie_artefact_words.rowid >= coalesce((SELECT ms FROM edge), 0) * ${SLOTS_PER_MS} ORDER BY ms DESC, run, id LIMIT ${limit + 1}) SELECT data FROM page JOIN collie_artefacts USING (run, id) ORDER BY page.ms DESC, page.run, page.id`
@@ -1345,28 +1381,29 @@ const make = Effect.gen(function* () {
             Effect.orDie,
           ))[0]!.held;
     const now = yield* Clock.currentTimeMillis;
-    return {
-      items: yield* Effect.forEach(Arr.take(rows, limit), (row) =>
-        decode(row.data).pipe(
-          Effect.map((item) =>
-            item.tracking === "local"
-              ? {
-                  ...item,
-                  ...refreshing.status(
-                    { key: `${item.run}:${item.id}`, observed: epochMs(item.observedAt) },
-                    now,
-                  ),
-                }
-              : item,
-          ),
+    const found = yield* Effect.forEach(Arr.take(rows, limit), (row) =>
+      decode(row.data).pipe(
+        Effect.map((item) =>
+          item.tracking === "local"
+            ? {
+                ...item,
+                ...refreshing.status(
+                  { key: `${ownerOf(item)}:${item.id}`, observed: epochMs(item.observedAt) },
+                  now,
+                ),
+              }
+            : item,
         ),
       ),
+    );
+    return {
+      items: found,
       more: rows.length > limit,
       coverage: { runs: held, indexed: held },
     } satisfies ArtefactMatches;
   });
   const read = Effect.fn("Artefacts.read")(function* (
-    run: RunFacts,
+    run: Owner,
     id: string,
     revision: number,
     offset: number,
@@ -1466,8 +1503,24 @@ const make = Effect.gen(function* () {
     }
     return answer;
   });
+  const mark = Effect.fn("Artefacts.mark")(function* (
+    owner: string,
+    id: string,
+    removed: Artefact["removed"],
+  ) {
+    const item = yield* getOne(owner, id);
+    if (item === undefined) {
+      return yield* refused(`No artefact ${id} in ${owner}`);
+    }
+    const { removed: _, ...kept } = item;
+    const next: Artefact = removed === undefined ? kept : { ...kept, removed };
+    yield* put(next).pipe(Effect.orDie);
+    yield* notify(owner);
+    return next;
+  });
   return {
     reports: narratives.reports,
+    mark: (...args: Parameters<typeof mark>) => reconciling(args[0]).withPermit(mark(...args)),
     prepareReports: (run: RunFacts) => reconciling(run.id).withPermit(narratives.reconcile(run, 8)),
     list,
     cached,

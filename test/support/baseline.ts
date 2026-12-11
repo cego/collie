@@ -18943,21 +18943,105 @@ scenario("a general Run launches one generalist on the goal and ends with its su
   ),
 );
 
-scenario("a general Run whose agent was blocked fails with the agent's reason", () =>
+const APPROVAL = "restarting the VM's host needs the operator's approval";
+const WAITING = { summary: "The upgrade is staged.", blocked: APPROVAL };
+
+scenario(
+  "a blocked general Run asks Resume or Finish instead of failing, and Resume sends the same generalist back with its blocker",
+  () =>
+    runEffect(
+      Effect.gen(function* () {
+        yield* rig.queueOutputs([WAITING, DONE]);
+        const status = yield* driven(
+          { entry: shipped("general"), runId: "r-general-blocked", input: { goal: CHORE } },
+          (run) =>
+            Effect.gen(function* () {
+              const first = yield* goAsked(run.asked, "blocked");
+              expect((yield* run.status).status).not.toBe("failed");
+              expect(optionsOf([first], "blocked")).toEqual(["Resume", "Finish"]);
+              expect(recommendedOf([first], "blocked")).toEqual({
+                recommended: "Resume",
+                shortfall: null,
+              });
+              expect(first.prompt).toContain(APPROVAL);
+              yield* run.answer("blocked", "Resume");
+              return yield* ended(run.status);
+            }),
+        );
+
+        expect(status).toMatchObject({ status: "complete", value: DONE.summary });
+        expect(yield* asked("r-general-blocked", "task-2")).toContain(APPROVAL);
+        expect(yield* launched()).toHaveLength(1);
+      }),
+    ),
+);
+
+scenario("a general Run blocked again after Resume asks a second time under a new name", () =>
   runEffect(
     Effect.gen(function* () {
-      yield* rig.queueOutputs([{ summary: "Nothing upgraded.", blocked: "the VM is down" }]);
-      const result = yield* ran({
-        entry: shipped("general"),
-        runId: "r-general-blocked",
-        input: { goal: CHORE },
-      });
+      yield* rig.queueOutputs([WAITING, WAITING, DONE]);
+      const status = yield* driven(
+        { entry: shipped("general"), runId: "r-general-blocked-2", input: { goal: CHORE } },
+        (run) =>
+          Effect.gen(function* () {
+            yield* goAsked(run.asked, "blocked");
+            yield* run.answer("blocked", "Resume");
+            yield* goAsked(run.asked, "blocked-2");
+            yield* run.answer("blocked-2", "Resume");
+            return yield* ended(run.status);
+          }),
+      );
 
-      expect(result._tag === "Failure" && result.failure).toBeInstanceOf(WorkflowError);
-      expect(reasonOf(result)).toBe("the VM is down");
+      expect(status).toMatchObject({ status: "complete", value: DONE.summary });
     }),
   ),
 );
+
+scenario("finishing a blocked general Run completes it with the blocker in its result", () =>
+  runEffect(
+    Effect.gen(function* () {
+      yield* rig.queueOutputs([WAITING]);
+      const status = yield* driven(
+        { entry: shipped("general"), runId: "r-general-finish", input: { goal: CHORE } },
+        (run) =>
+          Effect.gen(function* () {
+            yield* goAsked(run.asked, "blocked");
+            yield* run.answer("blocked", "Finish");
+            return yield* ended(run.status);
+          }),
+      );
+
+      expect(status.status).toBe("complete");
+      expect(outcomeText(status)).toContain(WAITING.summary);
+      expect(outcomeText(status)).toContain(APPROVAL);
+    }),
+  ),
+);
+
+for (const [named, output] of [
+  ["failed", { summary: "Nothing upgraded.", failed: "the VM is down" }],
+  [
+    "both blocked and failed",
+    { summary: "Nothing upgraded.", blocked: APPROVAL, failed: "the VM is down" },
+  ],
+] as const) {
+  scenario(
+    `a general Run whose agent reported ${named} fails with the failed reason and asks nothing`,
+    () =>
+      runEffect(
+        Effect.gen(function* () {
+          const runId = `r-general-failed-${named.length}`;
+          yield* rig.queueOutputs([output]);
+          const result = yield* ran({ entry: shipped("general"), runId, input: { goal: CHORE } });
+
+          expect(result._tag === "Failure" && result.failure).toBeInstanceOf(WorkflowError);
+          expect(reasonOf(result)).toBe("the VM is down");
+          expect(yield* wasAsked(runId, "task-2")).toBe(false);
+          expect(yield* questions(runId)).toEqual([]);
+        }),
+      ),
+  );
+}
 
 scenario(
   "a general Run at the Projects root is told the root is not a repository, and elsewhere is not",

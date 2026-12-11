@@ -335,6 +335,16 @@ export const ActionSchema = Schema.Union([
       }),
     ),
   }),
+  Schema.Struct({
+    kind: Schema.Literal("project_artefact_remove"),
+    project: Schema.String,
+    id: Schema.String.annotate({ description: "The Project artefact's id" }),
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("project_artefact_restore"),
+    project: Schema.String,
+    id: Schema.String.annotate({ description: "The removed Project artefact's id" }),
+  }),
   // WARNING: proposed only, never acted: it becomes the description through the operator's yes alone.
   Schema.Struct({
     kind: Schema.Literal("project_description"),
