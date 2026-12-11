@@ -1360,11 +1360,13 @@ A Task's work goes to a shared branch when one of its Runs was started with `ont
 or when the forge reads its merge request as targeting it; the `onto` decides first, so a
 Change stacked on another names the shared branch, not its blocker's branch. Its card then carries the branch
 and the shared branch's name, while the merge request is open and once it merged; Desktop
-reads a merged one as **Merged in**: the work is Landed on the shared branch, and reaches the
-default branch with the shared branch's final merge request. A Task merging into the default
-branch carries no target. Its merge request offers **Merge** but not **Release** or **Stage**,
-which happen once, on the final merge request. A follow-up that asks where its work merges
-lists the default branch first, labelled as such, then the Task's Project's shared branches.
+reads a merged one as **Merged into** the branch: the work is Landed on the shared branch, and
+reaches the default branch with the shared branch's final merge request. A Task's **Facts** in
+Desktop say where it **Merges into**: the branch and its shared branch's name, or the default
+branch. A Task merging into the default branch carries no target. Its merge request offers
+**Merge** but not **Release** or **Stage**, which happen once, on the final merge request. A
+follow-up that asks where its work merges draws **Merge into**, with the default branch first
+and chosen, then the Task's Project's shared branches; **Not set** leaves the Task's own.
 
 The [`shared-branch`](workflows.md#shared-branch) Workflow keeps a shared branch current: it
 merges the default branch in, has its builder finish any conflict, runs the Checks and pushes

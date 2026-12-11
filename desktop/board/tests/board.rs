@@ -4068,3 +4068,162 @@ fn send_to_lists_drawn_panes_then_live_task_chats_with_status_and_is_reached_by_
         [(popped.to_string(), PASTED.to_string())]
     );
 }
+
+fn onto_offer() -> Value {
+    json!([{"id": "again", "title": "Do it again", "workflow": "implement", "kind": "follow-up",
+        "primary": true, "unavailable": null, "arguments": {"type": "object", "properties": {
+            "onto": {"title": "Merge into", "default": "",
+                "description": "The branch its merge request merges into; empty is the default branch",
+                "anyOf": [
+                    {"const": "", "title": "master · the default branch"},
+                    {"const": "feature/checkout-v2", "title": "Checkout v2"}]}}}}])
+}
+
+fn segment_named<'a>(tree: &'a Value, group: &str, name: &str) -> &'a Value {
+    let group = within(tree)
+        .into_iter()
+        .find(|n| n["key"] == group)
+        .unwrap_or_else(|| panic!("no {group}"));
+    within(group)
+        .into_iter()
+        .find(|n| n["role"] == "radio-button" && n["name"] == name)
+        .unwrap_or_else(|| panic!("no {name} in {group}: {group:#}"))
+}
+
+#[test]
+fn an_onto_offer_draws_merge_into_with_the_default_branch_chosen_and_sends_the_branch_picked() {
+    let harness = Harness::new();
+    let mut runtime = offers_of(&harness, onto_offer());
+    press(&mut runtime, "offer-again");
+    let field = node(&runtime, "field-onto").expect("the Merge into choice");
+    assert_eq!(field["name"], "Merge into");
+    let tree = runtime.accessibility_json();
+    assert!(has_state(
+        segment_named(&tree, "field-onto", "master · the default branch"),
+        "checked"
+    ));
+    press(&mut runtime, "invoke");
+    assert_eq!(acts(&harness)[0]["action"]["input"], json!({"onto": ""}));
+
+    let harness = Harness::new();
+    let mut runtime = offers_of(&harness, onto_offer());
+    press(&mut runtime, "offer-again");
+    let tree = runtime.accessibility_json();
+    let shared = segment_named(&tree, "field-onto", "Checkout v2")["key"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    press_in(&mut runtime, &format!("field-onto/{shared}"));
+    press(&mut runtime, "invoke");
+    assert_eq!(
+        acts(&harness)[0]["action"]["input"],
+        json!({"onto": "feature/checkout-v2"})
+    );
+}
+
+fn names_in(runtime: &Runtime<App>, key: &str) -> Vec<String> {
+    let tree = runtime.accessibility_json();
+    within(&tree)
+        .into_iter()
+        .find(|n| n["key"] == key)
+        .map(|found| {
+            within(found)
+                .into_iter()
+                .filter_map(|n| n["name"].as_str().map(String::from))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn named_anywhere(runtime: &Runtime<App>, name: &str) -> bool {
+    let tree = runtime.accessibility_json();
+    within(&tree).into_iter().any(|n| n["name"] == name)
+}
+
+fn merges_into_of(harness: &Harness<App>, card: Value) -> (bool, Vec<String>) {
+    let mut runtime = runtime_of(harness, vec![snapshot(&pc(), vec![card])]);
+    let merged = named_anywhere(&runtime, "Merged into feature/checkout-v2");
+    runtime.update(|app, _| {
+        app.open_record("inst-pc".into(), "r-t1".into(), "Checkout".into(), None);
+        app.show_tab("facts");
+    });
+    runtime.frame(2.0);
+    (merged, names_in(&runtime, "facts-merges-into"))
+}
+
+#[test]
+fn a_task_into_a_shared_branch_reads_merged_into_it_once_merged_and_its_details_name_the_branch() {
+    let target = json!({"branch": "feature/checkout-v2", "shared": "Checkout v2"});
+    let harness = Harness::new();
+    let (merged, details) = merges_into_of(
+        &harness,
+        task(
+            "t1",
+            "Checkout",
+            "done",
+            json!({"landed": true, "unseen": true, "mr": "!12", "mrState": "merged", "target": target}),
+        ),
+    );
+    assert!(
+        merged,
+        "a merged Task into the shared branch says so on its card"
+    );
+    assert_eq!(
+        details,
+        [
+            "Merges into",
+            "feature/checkout-v2 · shared branch “Checkout v2”"
+        ]
+    );
+
+    let harness = Harness::new();
+    let (merged, details) = merges_into_of(
+        &harness,
+        task(
+            "t1",
+            "Checkout",
+            "quiet",
+            json!({"mr": "!12", "mrState": "open", "target": target}),
+        ),
+    );
+    assert!(!merged, "an open Task has merged into nothing yet");
+    assert_eq!(
+        details,
+        [
+            "Merges into",
+            "feature/checkout-v2 · shared branch “Checkout v2”"
+        ]
+    );
+}
+
+#[test]
+fn a_merged_task_with_no_target_reads_done_and_its_details_say_the_default_branch() {
+    let harness = Harness::new();
+    let mut runtime = runtime_of(
+        &harness,
+        vec![snapshot(
+            &pc(),
+            vec![task(
+                "t1",
+                "Checkout",
+                "done",
+                json!({"landed": true, "unseen": true, "mr": "!12", "mrState": "merged"}),
+            )],
+        )],
+    );
+    let tree = runtime.accessibility_json();
+    let pill = within(&tree)
+        .into_iter()
+        .find(|n| n["key"] == "card-t1-state")
+        .expect("the card's state");
+    assert_eq!(pill["name"], "Done");
+    runtime.update(|app, _| {
+        app.open_record("inst-pc".into(), "r-t1".into(), "Checkout".into(), None);
+        app.show_tab("facts");
+    });
+    runtime.frame(2.0);
+    assert_eq!(
+        names_in(&runtime, "facts-merges-into"),
+        ["Merges into", "the default branch"]
+    );
+}

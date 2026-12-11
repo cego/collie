@@ -40,6 +40,8 @@ pub struct OfferField {
     pub help: Option<String>,
     pub required: bool,
     pub control: Control,
+    /// Each enum option's own title, where its schema gives one.
+    pub titles: Vec<Option<String>>,
     /// What the form starts with, as an entry; none starts it unset.
     pub initial: Option<String>,
 }
@@ -70,9 +72,12 @@ pub fn offer_fields(arguments: Option<&Value>) -> Vec<OfferField> {
             };
             OfferField {
                 name: name.clone(),
-                label: label_of(name),
+                label: schema["title"]
+                    .as_str()
+                    .map_or_else(|| label_of(name), String::from),
                 help: schema["description"].as_str().map(String::from),
                 required: needed,
+                titles: titles_of(schema),
                 control,
                 initial,
             }
@@ -88,13 +93,8 @@ pub fn control_of(schema: &Value) -> Control {
         .as_array()
         .map(Vec::as_slice)
         .unwrap_or_default();
-    if !any_of.is_empty() && any_of.iter().all(|one| one["enum"].is_array()) {
-        return Control::Enum(
-            any_of
-                .iter()
-                .flat_map(|one| one["enum"].as_array().into_iter().flatten().cloned())
-                .collect(),
-        );
+    if !any_of.is_empty() && any_of.iter().all(|one| choice_of(one).is_some()) {
+        return Control::Enum(any_of.iter().filter_map(choice_of).flatten().collect());
     }
     let numeric = |one: &Value| matches!(one["type"].as_str(), Some("number" | "integer"));
     let has_number = any_of.iter().any(|one| one["type"] == "number");
@@ -124,6 +124,32 @@ pub fn control_of(schema: &Value) -> Control {
         "object" => Control::Json(Holds::Object),
         _ => Control::Json(Holds::Anything),
     }
+}
+
+fn choice_of(one: &Value) -> Option<Vec<Value>> {
+    match (one["enum"].as_array(), one.get("const")) {
+        (Some(options), _) => Some(options.clone()),
+        (None, Some(only)) => Some(vec![only.clone()]),
+        (None, None) => None,
+    }
+}
+
+fn titles_of(schema: &Value) -> Vec<Option<String>> {
+    if schema["enum"].is_array() {
+        return Vec::new();
+    }
+    let any_of = schema["anyOf"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    any_of
+        .iter()
+        .flat_map(|one| match (one["enum"].as_array(), one.get("const")) {
+            (Some(options), _) => vec![None; options.len()],
+            (None, Some(_)) => vec![one["title"].as_str().map(String::from)],
+            (None, None) => Vec::new(),
+        })
+        .collect()
 }
 
 fn label_of(name: &str) -> String {
@@ -189,8 +215,14 @@ pub fn offer_choices(field: &OfferField) -> Vec<(String, Option<String>)> {
             choices.push(("No".into(), Some("false".into())));
         }
         Control::Enum(options) => {
-            for entry in option_entries(options) {
-                choices.push((option_label(&entry), Some(entry)));
+            for (at, entry) in option_entries(options).into_iter().enumerate() {
+                let label = field
+                    .titles
+                    .get(at)
+                    .cloned()
+                    .flatten()
+                    .unwrap_or_else(|| option_label(&entry));
+                choices.push((label, Some(entry)));
             }
         }
         _ => return Vec::new(),

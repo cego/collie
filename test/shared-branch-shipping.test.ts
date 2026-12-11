@@ -401,7 +401,11 @@ test("a Run given onto a shared branch whose merge request the forge reads as ta
   ));
 
 const drawnOnto = Schema.decodeUnknownOption(
-  Schema.Struct({ properties: Schema.Struct({ onto: Schema.Struct({ anyOf: Schema.Json }) }) }),
+  Schema.Struct({
+    properties: Schema.Struct({
+      onto: Schema.Struct({ title: Schema.String, default: Schema.Json, anyOf: Schema.Json }),
+    }),
+  }),
 );
 const ontoChoices = (client: HostClient, runId: string) =>
   Effect.map(client.offers({ runId }), (offers) =>
@@ -411,7 +415,8 @@ const ontoChoices = (client: HostClient, runId: string) =>
           Arr.findFirst(offers, (one) => one.id === "again"),
           (again) => drawnOnto(again.arguments),
         ),
-        (drawn) => drawn.properties.onto.anyOf,
+        ({ properties: { onto } }) =>
+          onto.title === "Merge into" && onto.default === "" ? onto.anyOf : onto,
       ),
     ),
   );

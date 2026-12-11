@@ -893,7 +893,7 @@ fn card(
 
     // Its name, then how it stands and where its work is.
     let state = Status::of_task(task);
-    let said = cards::card_state_label(task);
+    let said = &cards::card_state_label(task);
     let mut status = row().key("status").w_full().gap(6.0).center_y().child(pill(
         k,
         "state",

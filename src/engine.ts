@@ -11656,7 +11656,15 @@ const makeRegistry: (
             ...offer,
             arguments: {
               ...drawn,
-              properties: { ...properties, [name]: { ...said, anyOf: yield* ontoChoices(row) } },
+              properties: {
+                ...properties,
+                [name]: {
+                  ...said,
+                  title: "Merge into",
+                  default: "",
+                  anyOf: yield* ontoChoices(row),
+                },
+              },
             },
           };
         }),

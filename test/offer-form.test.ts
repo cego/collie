@@ -191,3 +191,26 @@ test("an enum holding a string and a value that writes the same is still a choic
   expect(picked(sdk)).toEqual({ distinct: true, sent: ["1", 1, "true", true] });
   expect(picked(drawn)).toEqual({ distinct: true, sent: ["null", null, "{}", {}] });
 });
+
+test("a field's own title labels it and a choice of titled constants is a choice labelled by each title", () => {
+  const [onto] = offerFields({
+    type: "object",
+    properties: {
+      onto: {
+        title: "Merge into",
+        default: "",
+        anyOf: [
+          { const: "", title: "master · the default branch" },
+          { const: "feature/checkout-v2", title: "Checkout v2" },
+        ],
+      },
+    },
+  });
+  expect(onto!.label).toBe("Merge into");
+  expect(onto!.initial).toBe("");
+  expect(Arr.map(offerChoices(onto!), (choice) => [choice.label, choice.entry])).toEqual([
+    ["Not set", undefined],
+    ["master · the default branch", ""],
+    ["Checkout v2", "feature/checkout-v2"],
+  ]);
+});

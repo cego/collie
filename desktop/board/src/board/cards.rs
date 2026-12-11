@@ -5,7 +5,7 @@
 use super::model::{Placed, can_resume, is_settled};
 use crate::status::Status;
 use collie_desktop_protocol::generated::{
-    Action, Flow, Glyph, GlyphState, Kind, Mr, MrState, Offer, Park, State, Task,
+    Action, Flow, Glyph, GlyphState, Kind, Mr, MrState, Offer, Park, State, Target, Task,
 };
 
 /// A merge request reference: `host/group/project` (none for an old bare iid) and its number.
@@ -689,10 +689,27 @@ pub fn state_label(state: &State) -> &'static str {
     }
 }
 
-pub fn card_state_label(task: &Task) -> &'static str {
-    match Status::of_task(task) {
-        status @ (Status::Queued | Status::Parked | Status::Held | Status::Ready) => status.label(),
-        _ => state_label(&task.state),
+pub fn card_state_label(task: &Task) -> String {
+    let status = Status::of_task(task);
+    if let (Status::Done, Some(MrState::Merged), Some(target)) =
+        (status, &task.mr_state, &task.target)
+    {
+        return format!("Merged into {}", target.branch);
+    }
+    match status {
+        Status::Queued | Status::Parked | Status::Held | Status::Ready => status.label().into(),
+        _ => state_label(&task.state).into(),
+    }
+}
+
+pub fn merges_into(task: &Task) -> String {
+    match &task.target {
+        Some(Target {
+            branch,
+            shared: Some(name),
+        }) => format!("{branch} · shared branch “{name}”"),
+        Some(target) => target.branch.clone(),
+        None => "the default branch".into(),
     }
 }
 
