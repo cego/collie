@@ -142,7 +142,11 @@ pub fn dialog(app: &App, k: &Kit, layer: &mut Vec<El>) {
                 Some(_) => 1,
                 None => app.picking(),
             };
-            let moved = only.as_deref().and_then(|key| app.placed_by(key));
+            let moved = match only {
+                Some(key) => app.placed_by(key),
+                None if moving == 1 => app.board.filing.iter().find_map(|key| app.placed_by(key)),
+                None => None,
+            };
             let named = moved.as_ref().map(|card| card.task.name.clone());
             let worked_in: Vec<&str> = moved
                 .as_ref()

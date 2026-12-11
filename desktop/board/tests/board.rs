@@ -3967,6 +3967,47 @@ fn move_to_project_on_a_cards_menu_files_that_task_and_a_lost_race_names_where_i
 }
 
 #[test]
+fn move_to_project_on_the_selection_bar_for_one_card_names_it_and_marks_its_repository() {
+    let harness = Harness::new();
+    let mut runtime = runtime_of(
+        &harness,
+        vec![snapshot_with(
+            &pc(),
+            vec![
+                unsorted(task(
+                    "t-1",
+                    "Refunds",
+                    "active",
+                    json!({"mrs": [{"id": "github.com/cego/payments!7",
+                        "mr": "https://github.com/cego/payments/-/merge_requests/7",
+                        "label": "cego/payments!7", "short": "payments!7",
+                        "url": "https://github.com/cego/payments/-/merge_requests/7",
+                        "run": "r-1", "state": "open", "checks": null, "head": null,
+                        "ready": false, "disposition": null, "waitsOn": []}]}),
+                )),
+                unsorted(task("t-2", "Payouts", "active", json!({}))),
+            ],
+            vec![{
+                let mut payments = project("project-payments", "Payments", false, false);
+                payments["tasks"] = json!(2.0);
+                payments["repository"] = json!("github.com/cego/payments");
+                payments
+            }],
+        )],
+    );
+    select_for_filing(&mut runtime, "card-t-1");
+    press_named(&mut runtime, "button", "Move to Project…");
+    assert_eq!(
+        node(&runtime, "file-task").expect("the Task's name")["name"],
+        "Refunds"
+    );
+    assert_eq!(
+        node(&runtime, "file-into-inst-pc-project-payments").unwrap()["description"],
+        "2 Tasks · github.com/cego/payments · Same repo"
+    );
+}
+
+#[test]
 fn move_to_project_on_the_selection_bar_files_both_cards_in_one_action() {
     let harness = Harness::new();
     harness.fake.will_answer("act", Ok(json!("2 filed")));
