@@ -350,15 +350,15 @@ fn a_run_opened_from_activity_keeps_project_and_task_in_the_breadcrumb_and_back_
         .fake
         .answer("taskContext", Ok(context(json!([post]))));
     settle(&harness, &mut runtime);
-    let crumbs = "Payments › Handle duplicate refunds";
-    assert_eq!(name(&runtime, "record-breadcrumb"), crumbs);
+    let crumbs = "Board › Payments › Handle duplicate refunds";
+    assert_eq!(name(&runtime, "breadcrumb"), crumbs);
     press(&mut runtime, "activity-p1/activity-run");
     let shown = runtime.state.record.open.as_ref().unwrap();
     assert_eq!(shown.run, "r-implement", "the Run the entry came from");
-    assert_eq!(name(&runtime, "record-breadcrumb"), crumbs);
+    assert_eq!(name(&runtime, "breadcrumb"), crumbs);
     press(&mut runtime, "run-selector/run-r-review");
     assert_eq!(runtime.state.record.open.as_ref().unwrap().run, "r-review");
-    assert_eq!(name(&runtime, "record-breadcrumb"), crumbs);
+    assert_eq!(name(&runtime, "breadcrumb"), crumbs);
     press(&mut runtime, "back");
     assert_eq!(
         runtime.state.record.open.as_ref().unwrap().run,
@@ -366,7 +366,7 @@ fn a_run_opened_from_activity_keeps_project_and_task_in_the_breadcrumb_and_back_
     );
     press(&mut runtime, "back");
     assert_eq!(runtime.state.record_tab(), "overview");
-    assert_eq!(name(&runtime, "record-breadcrumb"), crumbs);
+    assert_eq!(name(&runtime, "breadcrumb"), crumbs);
     press(&mut runtime, "back");
     assert!(runtime.state.record.open.is_none(), "then the board");
 }
@@ -549,8 +549,8 @@ fn evidence_of_one_name_from_two_runs_opens_each_in_its_own_run_and_back_returns
     );
     assert_eq!(runtime.state.record_tab(), "artefacts");
     assert_eq!(
-        name(&runtime, "record-breadcrumb"),
-        "Payments › Handle duplicate refunds"
+        name(&runtime, "breadcrumb"),
+        "Board › Payments › Handle duplicate refunds"
     );
     harness.fake.answer(
         "artefacts",
@@ -791,7 +791,7 @@ fn a_task_whose_agents_ended_and_whose_card_left_the_board_still_opens_each_runs
         "the Task's own Runs index still lists its Runs"
     );
     assert_eq!(
-        name(&runtime, "record-breadcrumb"),
+        name(&runtime, "breadcrumb"),
         "Board › Trace payment timeouts"
     );
 
@@ -1411,6 +1411,7 @@ fn at_320_points_the_overview_keeps_every_control_inside_the_record_and_says_whe
     let mut runtime = runtime_of(&harness, vec![snapshot(vec![task])]);
     overview_read(&harness, &mut runtime, refunds_runs());
     runtime.state.nav.chat.set_open(false);
+    runtime.state.nav.rail = Some(false);
     runtime.set_viewport((592.0, 4000.0), 1.0);
     runtime.invalidate();
     runtime.frame(2.0);

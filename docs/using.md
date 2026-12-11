@@ -1243,7 +1243,7 @@ card names its Machine. An Unseen card is drawn above the collapsed Finished lis
 and an **Acknowledge** button; opening its record or pressing Acknowledge tells its Machine it
 was seen, which clears it on every Desktop and board.
 
-**Archived**, in the sidebar after Guidance, is where archived Tasks and Projects are kept;
+**Archived**, in the sidebar under the Projects, is where archived Tasks and Projects are kept;
 nothing there is deleted. **Archived Tasks** under the board's Finished list opens it on the
 Project shown. Its **Tasks** list each archived Task, newest first, with its Project, how it
 ended (Released, Merged, Superseded, Abandoned, Stopped or Finished; one archived before Endings
@@ -1262,10 +1262,18 @@ it again. Its **Projects** list each archived Project with its open Tasks and wh
 archived, **Open** to show it and **Restore**, with an **Undo**, to bring it back. The note at
 the top names the Done-days and links to the setting.
 
+The toolbar's bell lists the notifications Desktop posted since it started, newest first, with
+a dot while one is unseen; opening it clears the dot. The list is kept only in memory, so a
+restart empties it. **Choose what notifies** opens Settings at **Notifications**.
+
 ### Projects, Following and the archive
 
-The sidebar lists the **Projects** one Machine made, below the pages and above Settings,
-which stays at the foot however long the list runs. Choose one and the board shows only its
+The sidebar has **Board**, then the **Projects** one Machine made and **Archived**, then **Flock** (Machines,
+Schedules, Usage) and **Playbook** (Workflows, Guidance, Proposals, Artefacts); Settings stays at the
+foot however long the list runs. In a window narrower than 1300 points the sidebar folds to
+a rail of icons that keeps each entry's name and count; the toolbar's sidebar button unfolds
+it, or folds it at any width. Pages use the width of their pane, and a paragraph stops at
+about 76 characters. Choose a Project and the board shows only its
 Tasks, and the sidebar keeps that Project's place, its Following and its chat as you left
 them; **Board** is one press away and comes back to the whole Flock, and choosing the
 Project again returns to what you had there. Choosing a Project or **Board** closes the record
@@ -1667,11 +1675,10 @@ is up to date", "Downloading 0.35.0", the ready notice below, or why the check f
 check asked for while one runs joins it rather than downloading twice. It installs nothing until the
 tar it would install verifies against the same key, because the updater's bundle hash is
 not authentication. An update that is unsigned or does not match is thrown away and said
-so. One that verifies is announced above whichever page is open, the board, a record or
-Settings, with the chat open or not: "Collie 0.33.0 is ready", with **Restart now** and
-**Later**. The notice takes no focus. **Later** puts it away until a newer version is ready;
-meanwhile the toolbar's **Update ready** brings it back, and Settings keeps **Restart
-Collie**. While an update downloads the toolbar says so. **Restart now** is asked once
+so. One that verifies is announced by a small notice at the sidebar's foot, whichever page is
+open: "0.33.0 ready". Pressing it opens **Restart now** and **Later**. The notice takes no
+focus. **Later** puts it away until a newer version is ready; meanwhile Settings, under
+**About**, keeps **Restart Collie**. While an update downloads the toolbar says so. **Restart now** is asked once
 however often it is pressed, and a restart that did not happen says why in the notice.
 Desktop never restarts itself: an update that is ready when
 you quit is installed the next time you start Desktop. It updates itself the same way on a

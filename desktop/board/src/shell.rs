@@ -3,6 +3,7 @@
 
 mod files;
 pub mod panes;
+pub mod titlebar;
 mod usage;
 
 pub use files::shell_quoted;
@@ -13,14 +14,13 @@ use crate::board::model::{
     sort_board,
 };
 use crate::calls::CallError;
-use crate::pages::usage::Level;
-use crate::{App, board_pane, chat_pane_in, icons, pages, status};
+use crate::{App, board_pane, chat_pane_in, icons, pages};
 use collie_desktop_chat::chat::{Background, Listed};
 use collie_desktop_protocol::generated::{About, Scope as ChatScope};
 use collie_desktop_terminal::view::Keyed;
 use rune::{Cx, El, Icon, Tx, col, el, row, text};
 use rune_kit::shell::{PaneState, Sidebar, SidebarHeader, SidebarRow, SplitView, Toolbar};
-use rune_kit::{Button, ButtonVariant, ControlSize, IconButton, Kit};
+use rune_kit::{Button, ButtonVariant, ControlSize, Divider, IconButton, Kit};
 use serde_json::{Value, json};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -98,6 +98,9 @@ impl Page {
     }
 }
 
+/// Below this window width the sidebar folds to its rail until the toggle says otherwise.
+const RAIL_BELOW: f32 = 1300.0;
+const RAIL_WIDTH: f32 = 52.0;
 const CHAT_MIN: f32 = 320.0;
 const CHAT_MAX: f32 = 820.0;
 /// The window the chat leaves to the sidebar and the board: 224 and stable's `boardMin`, 480.
@@ -118,6 +121,12 @@ pub struct Nav {
     /// Where each scope's board was scrolled to, recorded as it scrolls.
     pub scroll: std::rc::Rc<std::cell::RefCell<std::collections::HashMap<String, f32>>>,
     pub sidebar: PaneState,
+    /// The sidebar folded to its icons.
+    pub rail_pane: PaneState,
+    /// Rail or full sidebar as the toggle last chose; until then the window's width decides.
+    pub rail: Option<bool>,
+    /// The window's width, once laid out.
+    pub window: Option<f32>,
     /// The Flock chat's pane, open beside the board until closed or popped out.
     pub chat: PaneState,
     /// The chat's width as settings hold it, once they have been read.
@@ -130,6 +139,10 @@ pub struct Nav {
     pub chat_window: Option<Box<dyn Fn()>>,
     /// The page Back returns to from a record opened there.
     pub returns_to: Option<Page>,
+    pub switcher: Option<titlebar::Switcher>,
+    /// The status button's popover is open.
+    pub status_open: bool,
+    pub bell: titlebar::Bell,
 }
 
 fn default_chat() -> PaneState {
@@ -145,12 +158,18 @@ impl Default for Nav {
             views: Ordered::default(),
             scroll: std::rc::Rc::new(std::cell::RefCell::new(std::collections::HashMap::new())),
             sidebar: PaneState::new(224.0).range(168.0, 360.0),
+            rail_pane: PaneState::new(RAIL_WIDTH).range(RAIL_WIDTH, RAIL_WIDTH),
+            rail: None,
+            window: None,
             chat: default_chat(),
             chat_saved: None,
             usage_asked: None,
             usage_asked_of: Vec::new(),
             chat_window: None,
             returns_to: None,
+            switcher: None,
+            status_open: false,
+            bell: titlebar::Bell::default(),
         }
     }
 }
@@ -289,6 +308,21 @@ impl App {
 
     /// Shows or hides the chat beside the board; while it is in its own window, brings that
     /// window forward instead.
+    pub fn rail(&self) -> bool {
+        self.nav
+            .rail
+            .unwrap_or_else(|| self.nav.window.is_some_and(|w| w < RAIL_BELOW))
+    }
+
+    /// The rail as a window `width` wide draws it, before a layout has reported that width.
+    pub fn rail_at(&self, width: f32) -> bool {
+        self.nav.rail.unwrap_or(width < RAIL_BELOW)
+    }
+
+    pub fn toggle_rail(&mut self) {
+        self.nav.rail = Some(!self.rail());
+    }
+
     pub fn toggle_chat(&mut self) {
         if self.chat.popped {
             if let Some(front) = &self.nav.chat_window {
@@ -353,14 +387,6 @@ impl App {
         true
     }
 
-    /// How many of the scope's Tasks wait on the human, as the board's Needs you counts them.
-    fn waits_on_you(&self) -> usize {
-        scoped(&self.machines, self.nav.scope.as_ref(), false)
-            .iter()
-            .filter(|p| section_of(p.task) == Section::NeedsYou)
-            .count()
-    }
-
     /// Takes the chat's saved width and whether its dock was open once settings are read, then
     /// saves each width a drag leaves it at.
     pub fn keep_chat_width(&mut self) {
@@ -395,30 +421,125 @@ impl App {
     }
 }
 
-fn project_row(
+type Select = std::rc::Rc<dyn Fn(&mut App, &mut Tx)>;
+
+/// One row of the sidebar, drawn in full or on its rail with the same name and count.
+struct Entry {
+    key: String,
+    name: String,
+    icon: Option<&'static Icon>,
+    detail: Option<String>,
+    badge: Option<String>,
+    selected: bool,
+    select: Select,
+}
+
+impl Entry {
+    fn full(self, k: &Kit) -> El {
+        let select = self.select;
+        let mut row = SidebarRow::new(self.name).selected(self.selected);
+        row = match self.icon {
+            Some(icon) => row.icon(icon),
+            None => row.depth(1),
+        };
+        if let Some(detail) = self.detail {
+            row = row.detail(detail);
+        }
+        if let Some(badge) = self.badge {
+            row = row.badge(badge);
+        }
+        row.on_select(move |app: &mut App, tx: &mut Tx| select(app, tx))
+            .build(k)
+            .key(self.key)
+    }
+
+    fn rail(self, k: &Kit) -> El {
+        let said: Vec<String> = [self.detail, self.badge.clone()]
+            .into_iter()
+            .flatten()
+            .collect();
+        let ink = if self.selected {
+            k.c.icon_base
+        } else {
+            k.c.icon_muted
+        };
+        let lead = match self.icon {
+            Some(icon) => rune::icon(icon, 16.0).color(ink),
+            None => el()
+                .size(18.0, 18.0)
+                .radius(4.0)
+                .fill(k.c.layer_03)
+                .center()
+                .child(
+                    text(
+                        self.name
+                            .chars()
+                            .next()
+                            .map(String::from)
+                            .unwrap_or_default(),
+                    )
+                    .font(k.ty.small_medium)
+                    .color(ink),
+                ),
+        };
+        let select = self.select;
+        let mut rail = row()
+            .key(self.key)
+            .role("listitem")
+            .label(self.name.clone())
+            .description(said.join(", "))
+            .help(self.name)
+            .w_full()
+            .h(32.0)
+            .center()
+            .radius(k.radius.md)
+            .focusable(true)
+            .focus_selected(self.selected)
+            .on_press_tx(move |app: &mut App, tx: &mut Tx| select(app, tx))
+            .child(lead.a11y_hidden());
+        rail = k.interactive(rail);
+        if self.selected {
+            rail = rail.fill(k.c.pressed);
+        }
+        if let Some(badge) = self.badge {
+            rail = rail.child(
+                row()
+                    .a11y_hidden()
+                    .absolute(20.0, 1.0)
+                    .h(14.0)
+                    .min_w(14.0)
+                    .px(3.0)
+                    .radius(7.0)
+                    .center()
+                    .fill(k.c.layer_03)
+                    .child(text(badge).font(k.ty.small_medium).color(k.c.text_muted)),
+            );
+        }
+        rail
+    }
+}
+
+fn project_entry(
     app: &App,
     row: &ProjectRow<'_>,
     needs: &std::collections::HashMap<Scope, usize>,
-    k: &Kit,
-) -> El {
+) -> Entry {
     let scope = row.scope();
     let needs = needs.get(&scope).copied().unwrap_or(0);
-    let mut built = SidebarRow::new(row.project.name.clone())
-        .depth(1)
-        .selected(app.nav.scope.as_ref() == Some(&scope));
-    if needs > 0 {
-        built = built.badge(needs.to_string());
+    Entry {
+        key: row.key(),
+        name: row.project.name.clone(),
+        icon: None,
+        // WARNING: a Machine is only worth naming where the Flock has more than one.
+        detail: (app.machines.len() > 1)
+            .then(|| machine_of(app, row.installation).map(str::to_string))
+            .flatten(),
+        badge: (needs > 0).then(|| needs.to_string()),
+        selected: app.nav.scope.as_ref() == Some(&scope),
+        select: std::rc::Rc::new(move |app: &mut App, tx: &mut Tx| {
+            app.open_scope(Some(scope.clone()), tx)
+        }),
     }
-    // WARNING: a Machine is only worth naming where the Flock has more than one.
-    if app.machines.len() > 1
-        && let Some(machine) = machine_of(app, row.installation)
-    {
-        built = built.detail(machine.to_string());
-    }
-    built
-        .on_select(move |app: &mut App, tx: &mut Tx| app.open_scope(Some(scope.clone()), tx))
-        .build(k)
-        .key(row.key())
 }
 fn machine_of<'a>(app: &'a App, installation: &str) -> Option<&'a str> {
     app.machines
@@ -531,43 +652,123 @@ fn project_controls(app: &App, k: &Kit) -> Vec<El> {
     }
     controls
 }
-fn nav_row(app: &App, page: Page, k: &Kit) -> El {
-    let mut row = SidebarRow::new(page.title())
-        .icon(page.icon())
-        .selected(app.nav.page == page);
+fn nav_entry(app: &App, page: Page) -> Entry {
     // The Board row counts what needs the human, as the board's first section does.
-    if page == Page::Board {
-        let needs = app
+    let needs = match page {
+        Page::Board => app
             .placed()
             .iter()
             .filter(|p| section_of(p.task) == Section::NeedsYou)
-            .count();
-        if needs > 0 {
-            row = row.badge(needs.to_string());
+            .count(),
+        _ => 0,
+    };
+    Entry {
+        key: page.key().to_string(),
+        name: page.title().to_string(),
+        icon: Some(page.icon()),
+        detail: None,
+        badge: (needs > 0).then(|| needs.to_string()),
+        selected: app.nav.page == page,
+        select: std::rc::Rc::new(move |app: &mut App, tx: &mut Tx| {
+            // WARNING: the Board is the whole Flock, so choosing it leaves whatever Project was open.
+            if page == Page::Board {
+                app.open_scope(None, tx);
+                return;
+            }
+            app.open_page(page);
+        }),
+    }
+}
+
+/// Board, the Projects, the Flock's pages and the Playbook's, then the update and Settings at
+/// the foot; on the rail each row keeps its name and count for the keyboard and screen readers.
+fn sidebar(app: &App, k: &Kit, side: &Kit, rail: bool, layer: &mut Vec<El>) -> El {
+    let draw = |entry: Entry| {
+        if rail {
+            entry.rail(side)
+        } else {
+            entry.full(side)
+        }
+    };
+    let group = |key: &'static str, title: &'static str| {
+        let group = col().key(key).role("group").label(title).w_full();
+        if rail {
+            group.py(4.0).child(Divider::horizontal().build(side))
+        } else {
+            group.child(SidebarHeader::new(title).build(side))
+        }
+    };
+    let mut sidebar = Sidebar::new()
+        .label("Pages")
+        .row_gap(1.0)
+        .header(signature(app, k, rail))
+        .child(draw(nav_entry(app, Page::Board)));
+    // WARNING: the rows are the list's own children, so the arrows reach them: only the heading
+    // is grouped, which is what keeps two headings from sharing a sibling key.
+    let (live, archived) = project_rows(&app.machines);
+    let needs = needs_by_project(&app.machines);
+    sidebar = sidebar.child(group("projects", "Projects"));
+    for row in &live {
+        sidebar = sidebar.child(draw(project_entry(app, row, &needs)));
+    }
+    if !archived.is_empty() {
+        sidebar = sidebar.child(group("projects-archive", "Archive"));
+        for row in &archived {
+            sidebar = sidebar.child(draw(project_entry(app, row, &needs)));
         }
     }
-    row.on_select(move |app: &mut App, tx: &mut Tx| {
-        // WARNING: the Board is the whole Flock, so choosing it leaves whatever Project was open.
-        if page == Page::Board {
-            app.open_scope(None, tx);
-            return;
+    sidebar = sidebar.child(draw(nav_entry(app, Page::Archived)));
+    for (key, title, pages) in [
+        (
+            "flock",
+            "Flock",
+            &[Page::Machines, Page::Schedules, Page::Usage][..],
+        ),
+        (
+            "playbook",
+            "Playbook",
+            &[Page::Workflows, Page::Guidance, Page::Artefacts],
+        ),
+    ] {
+        sidebar = sidebar.child(group(key, title));
+        for &page in pages {
+            sidebar = sidebar.child(draw(nav_entry(app, page)));
         }
-        app.open_page(page);
-    })
-    .build(k)
-    .key(page.key())
+    }
+    if let Some(update) = crate::updates::foot(app, k, rail, layer) {
+        sidebar = sidebar.footer(update);
+    }
+    sidebar
+        .footer(draw(nav_entry(app, Page::Settings)))
+        .build(side)
+}
+
+/// Folds the sidebar to its rail or unfolds it, whatever the window's width.
+fn rail_toggle(rail: bool, k: &Kit) -> El {
+    IconButton::new(&icons::SIDEBAR)
+        .label(if rail {
+            "Show the sidebar"
+        } else {
+            "Fold the sidebar"
+        })
+        .on_press(|app: &mut App| app.toggle_rail())
+        .build(k)
+        .key("sidebar-toggle")
 }
 
 /// Collie's mark and name over the pages.
-fn signature(app: &App, k: &Kit) -> El {
-    row()
+fn signature(app: &App, k: &Kit, rail: bool) -> El {
+    let mark = row()
         .key("signature")
         .a11y_hidden()
         .gap(8.0)
         .center_y()
-        .px(8.0)
         .pb(6.0)
-        .child(collie_desktop_theme::mark(&app.chat.logo, 24.0))
+        .child(collie_desktop_theme::mark(&app.chat.logo, 24.0));
+    if rail {
+        return mark.w_full().center();
+    }
+    mark.px(8.0)
         .child(text("collie").font(k.ty.body_medium).color(k.c.text_strong))
 }
 
@@ -586,183 +787,65 @@ fn page_pane(app: &App, k: &Kit, layer: &mut Vec<El>, cx: &Cx<App>) -> El {
     }
 }
 
-/// Each account's busiest window, in its level's tone; pressing it opens the Usage page.
-fn usage_button(app: &App, k: &Kit) -> El {
-    let entries = app.usage_entries();
-    let mut words = row().gap(6.0).center_y().a11y_hidden();
-    if entries.is_empty() {
-        words = words.child(text("Usage").font(k.ty.ui).color(k.c.text_muted));
-    }
-    for (at, entry) in entries.iter().enumerate() {
-        if at > 0 {
-            words = words.child(text("·").font(k.ty.ui).color(k.c.text_faint));
-        }
-        let (font, color) = match status::soft(k, entry.level.tone()) {
-            Some(tone) if entry.level != Level::Ok => (k.ty.ui_medium, tone.fg),
-            _ => (k.ty.ui, k.c.text_muted),
-        };
-        words = words.child(
-            text(entry.text.clone())
-                .key(format!("toolbar-usage-{}", entry.key))
-                .font(font)
-                .color(color),
-        );
-    }
-    let said: Vec<String> = entries.iter().map(|e| e.text.clone()).collect();
-    let titles: Vec<String> = entries
-        .iter()
-        .map(|e| format!("{}: {}", e.text, e.title))
-        .collect();
-    let shown = app.nav.page == Page::Usage;
-    let mut button = row()
-        .key("usage")
-        .role("button")
-        .label(if said.is_empty() {
-            "Usage".to_string()
-        } else {
-            format!("Usage: {}", said.join(", "))
-        })
-        .checked(shown)
-        .focusable(true)
-        .h(28.0)
-        .px(10.0)
-        .radius(6.0)
-        .center_y()
-        .hover(k.c.hover)
-        .on_press(move |app: &mut App| app.open_page(if shown { Page::Board } else { Page::Usage }))
-        .child(words);
-    if shown {
-        button = button.fill(k.c.pressed);
-    }
-    if !titles.is_empty() {
-        button = button.help(titles.join("\n"));
-    }
-    button
-}
-
 pub fn view(app: &App, cx: &mut Cx<App>) -> El {
     let k = collie_desktop_theme::kit(cx.system_dark());
     let side = collie_desktop_theme::sidebar(cx.system_dark());
     let mut layer = Vec::new();
-    let rows = Page::ALL[..Page::ALL.len() - 1]
-        .iter()
-        .map(|page| nav_row(app, *page, side));
-    let mut sidebar = Sidebar::new()
-        .label("Pages")
-        .row_gap(1.0)
-        .header(signature(app, k));
-    for row in rows {
-        sidebar = sidebar.child(row);
-    }
-    // WARNING: the rows are the list's own children, so the arrows reach them: only the heading
-    // is grouped, which is what keeps two headings from sharing a sibling key.
-    let (live, archived) = project_rows(&app.machines);
-    let needs = needs_by_project(&app.machines);
-    sidebar = sidebar.child(
-        col()
-            .key("projects")
-            .role("group")
-            .label("Projects")
-            .w_full()
-            .child(SidebarHeader::new("Projects").build(side)),
-    );
-    for row in &live {
-        sidebar = sidebar.child(project_row(app, row, &needs, side));
-    }
-    if !archived.is_empty() {
-        sidebar = sidebar.child(
-            col()
-                .key("projects-archive")
-                .w_full()
-                .child(SidebarHeader::new("Archive").build(side)),
-        );
-        for row in &archived {
-            sidebar = sidebar.child(project_row(app, row, &needs, side));
-        }
-    }
-    let sidebar = sidebar
-        .footer(nav_row(app, Page::Settings, side))
-        .build(side);
-    let waiting = if app.chat.popped || app.nav.chat.is_open() {
-        0
-    } else {
-        app.waits_on_you()
-    };
-    let chat_toggle = IconButton::new(&icons::CHAT)
-        .label(if app.chat.popped {
-            "Show the chat's window".to_string()
-        } else if app.nav.chat.is_open() {
-            "Hide the chat".to_string()
-        } else if waiting > 0 {
-            format!(
-                "Show the chat: {waiting} {} on you",
-                if waiting == 1 { "waits" } else { "wait" }
-            )
-        } else {
-            "Show the chat".to_string()
-        })
-        .on_press(|app: &mut App| app.toggle_chat())
-        .build(k)
-        .key("open-chat");
-    // WARNING: the count goes before the icon, so the icon stays put as the count comes and goes.
-    let chat_toggle = row()
-        .gap(2.0)
-        .center_y()
-        .children((waiting > 0).then(|| {
-            el().h(16.0)
-                .min_w(16.0)
-                .px(4.0)
-                .radius(8.0)
-                .fill(k.c.warning.bg)
-                .center()
-                .child(
-                    text(waiting.to_string())
-                        .key("open-chat-waiting")
-                        .a11y_hidden()
-                        .font(k.ty.text_xsmall_medium)
-                        .color(k.c.warning.fg),
-                )
-        }))
-        .child(chat_toggle);
+    let rail = app.rail_at(cx.window_size().0);
+    let sidebar = sidebar(app, k, side, rail, &mut layer);
     if let Some(tab) = &app.terminal {
         tab.set_scale(cx.env().scale);
     }
-    let main = match crate::updates::notice(app, k) {
-        Some(notice) => col()
-            .grow(1.0)
-            .min_h(0.0)
-            .w_full()
-            .child(notice)
-            .child(page_pane(app, k, &mut layer, cx)),
-        None => page_pane(app, k, &mut layer, cx),
-    };
+    let main = page_pane(app, k, &mut layer, cx);
     let split = SplitView::new(main)
         .sidebar(
-            &app.nav.sidebar,
-            |app: &mut App| &mut app.nav.sidebar,
+            if rail {
+                &app.nav.rail_pane
+            } else {
+                &app.nav.sidebar
+            },
+            |app: &mut App| {
+                if app.rail() {
+                    &mut app.nav.rail_pane
+                } else {
+                    &mut app.nav.sidebar
+                }
+            },
             sidebar,
         )
+        .hide_sidebar_toggle()
         .inspector(
             &app.nav.chat,
             |app: &mut App| &mut app.nav.chat,
             chat_pane_in(app, k, &mut layer),
         )
         .toolbar({
-            let mut toolbar = Toolbar::new().title(app.title());
+            let mut toolbar = Toolbar::new()
+                .leading(rail_toggle(rail, k))
+                .leading(titlebar::breadcrumb(app, k))
+                .trailing(titlebar::switcher_button(k));
             if let Some(update) = crate::updates::toolbar(app, k) {
                 toolbar = toolbar.trailing(update);
             }
             for control in project_controls(app, side) {
                 toolbar = toolbar.trailing(control);
             }
-            toolbar.trailing(usage_button(app, k)).trailing(chat_toggle)
+            toolbar
+                .trailing(titlebar::bell(app, k, &mut layer))
+                .trailing(titlebar::status_button(app, k, &mut layer))
+                .trailing(titlebar::chat_toggle(app, k))
         })
         .titlebar_inset(cx.titlebar_inset())
         .reduced_motion(cx.is_reduced_motion())
         .build(k);
     crate::standing::view(app, k, &mut layer);
+    titlebar::switcher(app, k, &mut layer);
     rune_kit::root(split, layer)
-        .on_layout_tx(|app: &mut App, [_, _, width, _], _| app.fit_chat(width))
+        .on_key(|app: &mut App, key: &rune::KeyEvent, _: &mut Tx| app.switcher_key(key))
+        .on_layout_tx(|app: &mut App, [_, _, width, _], _| {
+            app.fit_chat(width);
+            app.nav.window = Some(width);
+        })
         .on_window_focus(|app: &mut App, focused: bool, _: &mut Tx| {
             if let Some(tab) = &mut app.terminal {
                 tab.focus(focused);
@@ -783,11 +866,13 @@ pub fn view(app: &App, cx: &mut Cx<App>) -> El {
 /// the keys once Go to pane opens it. Tab still moves focus into the app, and nothing is
 /// typed into a pane under a dialog.
 pub fn on_key(app: &mut App, key: &rune::KeyEvent, tx: &mut Tx) -> bool {
-    let over = app.board.dialog.is_some()
+    let over = app.nav.switcher.is_some()
+        || app.nav.status_open
+        || app.board.dialog.is_some()
         || app.board.menu.is_some()
         || app.standing.open
         || app.pages.machines.job.is_some();
-    key.key != rune::Key::Tab && !over && app.type_into_pane(key, tx)
+    (key.key != rune::Key::Tab && !over && app.type_into_pane(key, tx)) || app.switcher_key(key)
 }
 
 impl App {

@@ -618,6 +618,7 @@ pub fn view(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
                     .wrap()
                     .grow(1.0)
                     .shrink()
+                    .max_w(super::common::MEASURE)
                     .a11y_hidden(),
             )
     };

@@ -964,10 +964,17 @@ fn section_view(app: &App, page: &Settings, shown: &Shown, k: &Kit, layer: &mut 
     } else {
         lead_of(shown.group).map(String::from)
     };
+    let group = shown.group;
     let mut out = col()
         .key(format!("settings-{}", shown.group))
         .role("group")
         .label(shown.group)
+        .on_layout_tx(move |app: &mut App, _, tx: &mut Tx| {
+            if app.pages.settings.reveal == Some(group) && app.pages.settings.flock.is_some() {
+                app.pages.settings.reveal = None;
+                tx.scroll_key_to(format!("settings-{group}"), 0.0);
+            }
+        })
         .gap(10.0)
         .w_full()
         .child(
