@@ -104,6 +104,7 @@ cargo run -p collie-desktop-board -- --snap board.png --tree board.json   # head
 cargo run -p collie-desktop-board -- --script s.json --frames N --out frames/   # headless input, after the first live board
 COLLIE_RUNE_SNAP_AT_START=1 cargo run -p collie-desktop-board -- --script s.json --frames N --out frames/   # the same, from the start
 cargo run -p collie-desktop-board --example scenes -- --scene record --snap record.png --theme light   # the test Flock and a record, on a fake core
+cargo run -p collie-desktop-board --example scenes -- --scene usage --snap usage.png --size 1180x1100   # the Usage page with one agent on a fallback
 cargo run -p collie-desktop-chat --bin record-say -- --out x.ndjson --say 'hello'   # record a turn
 cargo run -p collie-desktop-chat --bin corpus -- <dir of .md> [--png <dir>]  # the corpus table
 cargo run --release -p collie-desktop-chat --example highlight-cost -- <dir of .md>
@@ -201,31 +202,64 @@ the work. Resizing the window or Flock chat refits the terminal without reconnec
 
 The `terminal` stream brings frames from core's attach channel; `terminalSend` carries
 input and resizes back over that channel. The view encodes mouse reports as input and
-scrolls its own history. Leaving the Terminal tab closes the attachment.
+scrolls its own history. Each pane is its own attachment, named by a pane id that the
+`terminal` stream is opened with and each `terminalSend` carries, so one pane ending leaves the
+others streaming. The stream takes a Run's agent, found through the host's `focus`, or a core
+terminal by name. Leaving the Terminal tab closes its attachments.
 
 **Go to pane** (`board/src/shell/panes.rs`, `open_terminal` in `record.rs`) asks for the agent at
 work under its own Run, as `askedFor` does: an agent of a Run under the card's is found only
 there. The pane stays on the agent it opened on while agents start and stop work; picking an
 agent opens that one, and Reconnect opens the one shown again, never the agent now at work.
 Choosing a Project or Board closes the record and releases its pane. Until the core says `Opened`, what is typed waits and no
-size is sent, since `terminalSend` would reach the terminal shown before. The tab says how far
-the pane got: Connecting, Connected, No pane, Not
-connected or Disconnected with the core's reason and Reconnect; a stream that ends without a
-word says so. Only a live pane draws a cursor. The pane lands at once, with no fade or glide.
+size is sent, since `terminalSend` would reach the terminal shown before. Until the pane is live the header says how far
+it got: Connecting, No pane, Not
+connected or Disconnected with the core's reason and Reconnect; a live pane says only its agent's
+status. A stream that ends without a word says so. Only a live pane draws a cursor. The pane lands at once, with no fade or glide.
+Each pane has a one-line header: its agent's role, status (Working, Waiting on you, Idle, from
+the board), "harness · model" from the record of the agent's own Run, followed while a drawn pane shows an agent of a Run under the card's and read again when a pane is drawn after that read ended ("default" where no model is named), its
+Machine, Split, Pop out and a menu holding Reconnect. Split (`toggle_split`) draws the strip's
+next agent beside the shown one, both attached (`App::terminal` and `App::beside`, each a
+`Held` in `shell/panes.rs`); keys go to the pane last clicked, and closing the split keeps
+that one; a dropped file goes to the pane under it (`drop_on`). Choosing an agent already drawn focuses its pane and opens nothing.
+"Send to…" (`shell/send.rs`) lists the drawn panes, then each live Task chat (`TaskView.chat`)
+not drawn, and pastes `<machine>:<task id> ` into the one chosen; a Task chat is opened through
+`chat_about_task` first and typed into on its pane's first frame (`App::sending`),
+dropped when the record or its Terminal tab is left, the pane ends, or `task_chat` does not draw it.
+Pop out (`App::pop_out`) moves a pane, still attached, into a slot of `App::popped`, which grows
+as panes pop out up to `POP_OUTS` (16); a seventeenth is refused, saying so in its pane's bar. Each slot is its own Rune shared window over `App`, keyed `pane-<slot>`
+(`shell::panes::window`, opened by `pop_window` in `main.rs`). Its view (`record::view::popped`),
+keys and close read their slot from `Cx::window_key` and `Tx::window_key`, and the view draws the
+pane in the same frame as the record does. The frame keeps the label and Machine
+from the record it left, reads its status from the board, and reads harness · model from its
+agent's Run, followed for it after the record closes. Leaving the record
+leaves pop-outs attached. The record draws the next agent in the popped pane's place, or says
+where it went with Show its window; choosing a popped-out agent's tab focuses its window, and
+`attach` never opens a popped-out agent a second time. Closing the window (`pop_closed`)
+releases its pane. A pop-out takes keys, and dropped and pasted files, which `give` in
+`shell/files.rs` places on the pop-out's own Machine.
+The header stays one line: harness and model in full, then the Machine slot, which shows where input goes (`Machine › workspace`),
+cut short with the whole of it as its help. A record under 760 points (the window at 1180 with
+the Flock chat open) stacks a split and puts the strip over the panes. Under 400 points (the
+720-point minimum window with the chat open) the header line holds only the agent, its status
+glyph and the actions. Two lines under it, inside the frame, hold the status word with where input
+goes and the link's state, then harness and model (cut short first, its whole text as its help)
+and the whole Machine name.
+Each pane ends on its own, with its reason and Reconnect.
 While nothing has focus, the window's `on_key` (`shell::on_key`) types into the shown pane, as
 stable Desktop's pane takes the keys once Go to pane opens it; Tab still moves focus into the
 app, and nothing is typed into a pane under a dialog. `examples/terminal-tab.rs` draws the tab
 from a recording in each state (`STATE=connecting|ended|failed|nopane`, snapped with `--at 0.6`
-so the recording has arrived), and `TAB=flow` draws it in a Flow Step instead.
+so the recording has arrived), b1's builder and reviewer with their launches, `SPLIT=1` side by side, and `TAB=flow` draws it in a Flow Step instead.
 
 **A Step's terminal on Flow** (`step_work`, `step_pane` and `sync_pane` in `record.rs`,
 `step_terminal` in `record/view.rs`): a working Step's Terminal part draws its agent's pane
 right there, under the same bar as the Terminal tab, at a steady 420 points tall, with Open in
 Terminal tab, which keeps the same pane. The part is offered as stable's `StepWork.vue` offers
 it: the Machine reached and the card listing the Step's agent. A Step that has finished says
-so calmly instead of drawing an empty grid. One pane is held at a time, exactly while one is
-shown, on the Terminal tab or in a Step's part: choosing another part, Step, tab or record gives
-it back. Choosing another Step opens it on its own part, as stable does. The inline pane takes
+so calmly instead of drawing an empty grid. A pane is held exactly while it is drawn, on the
+Terminal tab or in a Step's part, the Step's in a slot of its own (`App::step`) so it never
+takes the Terminal tab's choice; Open in Terminal tab hands that pane over: choosing another part, Step, tab or record gives it back. Choosing another Step opens it on its own part, as stable does. The inline pane takes
 keys once it is focused (a click on it); unfocused, Flow's keys stay Flow's. Files pasted or
 dropped while it is shown are given to it as on the Terminal tab.
 

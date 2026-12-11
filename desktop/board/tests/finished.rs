@@ -322,6 +322,45 @@ fn an_archived_task_says_how_it_ended_and_why_it_was_archived() {
 }
 
 #[test]
+fn an_archived_task_merged_into_a_shared_branch_names_the_branch() {
+    let harness = Harness::new();
+    let mut runtime = runtime_of(&harness);
+    press(&mut runtime, "nav-archived");
+    harness.fake.answer("finishedTasks", Ok(page(vec![], None)));
+    let mut merged_in = ended(
+        archived("inst-pc", "t1", "Land the checkout step", 2.0, "r-1"),
+        Some("merged"),
+        Some("!45"),
+        "hand",
+    );
+    merged_in["mergedInto"] = json!({"branch": "feature/checkout-v2", "shared": "Checkout v2"});
+    harness.fake.answer(
+        "finishedTasks",
+        Ok(page(
+            vec![
+                merged_in,
+                ended(
+                    archived("inst-pc", "t2", "Rename the ledger", 3.0, "r-2"),
+                    Some("merged"),
+                    Some("!12"),
+                    "hand",
+                ),
+            ],
+            None,
+        )),
+    );
+    settle(&harness, &mut runtime);
+    assert_eq!(
+        name(&runtime, "archived-task-inst-pc-t1"),
+        "Land the checkout step · Payments · Merged into feature/checkout-v2 · !45 · archived 9 Nov, 12:00 · by hand"
+    );
+    assert_eq!(
+        name(&runtime, "archived-task-inst-pc-t2"),
+        "Rename the ledger · Unsorted · Merged · !12 · archived 8 Nov, 12:00 · by hand"
+    );
+}
+
+#[test]
 fn an_archived_task_opens_on_its_overview_and_back_returns_to_the_page() {
     let harness = Harness::new();
     let mut runtime = runtime_of(&harness);

@@ -394,7 +394,17 @@ export const readFinishedTasks = Effect.fn("FinishedTasks.read")(function* (inpu
           };
           const ended: FinishedTask =
             row.ending === null ? listed : { ...listed, ending: row.ending };
-          const merged: FinishedTask = row.mr === null ? ended : { ...ended, mr: row.mr };
+          const withMr: FinishedTask = row.mr === null ? ended : { ...ended, mr: row.mr };
+          const merged: FinishedTask =
+            row.merged_into === null
+              ? withMr
+              : {
+                  ...withMr,
+                  mergedInto:
+                    row.merged_into_shared === null
+                      ? { branch: row.merged_into }
+                      : { branch: row.merged_into, shared: row.merged_into_shared },
+                };
           return row.archived_by === "age" || row.archived_by === "hand"
             ? { ...merged, archivedBy: row.archived_by }
             : merged;

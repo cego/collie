@@ -71,6 +71,7 @@ fn a_ready_update_waits_at_the_sidebars_foot_and_later_leaves_it_to_settings() {
     runtime.state.open_page(Page::Settings);
     settle(&harness, &mut runtime);
     runtime.frame_at(at);
+    tap(&mut runtime, "settings-nav-About", &mut at);
     let tree = runtime.accessibility_json();
     let restart = within(&tree)
         .into_iter()
@@ -286,6 +287,8 @@ fn a_download_is_said_in_the_toolbar_and_a_failed_check_only_in_settings() {
     runtime.state.open_page(Page::Settings);
     settle(&harness, &mut runtime);
     runtime.frame_at(300.0);
+    let mut at = 400.0;
+    tap(&mut runtime, "settings-nav-About", &mut at);
     assert!(said(&runtime, "Could not check for updates: offline"));
 }
 

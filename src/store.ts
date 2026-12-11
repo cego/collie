@@ -870,6 +870,15 @@ export const migrations = (imports: {
       }
     }
   }),
+  "58_archive_merged_into": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const columns = yield* sql<{ readonly name: string }>`PRAGMA table_info(collie_archive)`;
+    for (const column of ["merged_into", "merged_into_shared"]) {
+      if (!Arr.some(columns, (one) => one.name === column)) {
+        yield* sql.unsafe(`ALTER TABLE collie_archive ADD COLUMN ${column} TEXT`);
+      }
+    }
+  }),
   // WARNING: the tombstone filter looks a removed artefact up by its primary key, so it needs no index of its own.
   "56_artefact_removed_at": Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;

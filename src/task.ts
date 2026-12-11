@@ -101,6 +101,8 @@ export interface ArchivedRow {
   readonly ending: string | null;
   readonly mr: string | null;
   readonly archived_by: string | null;
+  readonly merged_into: string | null;
+  readonly merged_into_shared: string | null;
 }
 
 const likeOf = (q: string) =>
@@ -279,7 +281,8 @@ export const tasksLayer = Layer.effect(Tasks)(
       archived: ({ project, q, after, limit }) =>
         sql<ArchivedRow>`
           SELECT archive.task, tasks.record, archive.archived_at, newest.run, newest.workflow,
-            archive.ending, archive.mr, archive.archived_by,
+            archive.ending, archive.mr, archive.archived_by, archive.merged_into,
+            archive.merged_into_shared,
             (SELECT count(*) FROM collie_runs WHERE task = archive.task) AS runs
           FROM collie_archive archive
           JOIN collie_tasks tasks ON tasks.id = archive.task
