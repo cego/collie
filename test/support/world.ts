@@ -15,8 +15,6 @@ import {
   Result,
 } from "effect";
 import type { PlatformServices } from "../../src/platform";
-import { currentEnv } from "../../src/env";
-import { Herdr } from "../../src/herdr";
 import { exec } from "./command";
 import { runEffect, suiteEnv } from "./effect";
 import { serveFakeHc } from "./fake-hc";
@@ -318,13 +316,3 @@ export const proves = <A, E>(
       );
     }).pipe(Effect.scoped),
   );
-
-export const blockedAtItsPrompt = (core: FakeHc) =>
-  Effect.gen(function* () {
-    const herdr = new Herdr(yield* currentEnv.pipe(Effect.orDie));
-    const [agent] = yield* until(
-      () => herdr.agentList(),
-      (all) => Arr.some(all, (one) => one.status === "idle"),
-    );
-    yield* core.report(agent!.name, "blocked");
-  });

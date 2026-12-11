@@ -24,7 +24,7 @@ import { runDir } from "../src/engine";
 import { frontDoor, ownerOf, socketOf } from "../src/host";
 import { until } from "./support/host";
 import { hostRecords, recordsAt } from "./support/records";
-import { blockedAtItsPrompt, collie, proves } from "./support/world";
+import { collie, proves } from "./support/world";
 import type { World } from "./support/world";
 import type { FakeHc } from "./support/fake-hc";
 import { stringifyJson } from "../src/json";
@@ -144,6 +144,9 @@ test.each(["working", "blocked"])(
           yield* (yield* FileSystem.FileSystem)
             .writeFileString(outputsOf(world), encode([{ writes: [], output: null, owed: true }]))
             .pipe(Effect.orDie);
+          if (status === "blocked") {
+            core.startBlocked("run-");
+          }
           const started = yield* collie(world, [
             "run",
             "start",
@@ -154,9 +157,6 @@ test.each(["working", "blocked"])(
             `gates=${gatesOf(world)}`,
           ]);
           const { runId } = yield* Schema.decodeUnknownEffect(RunId)(started.envelope.data);
-          if (status === "blocked") {
-            yield* blockedAtItsPrompt(core);
-          }
           const flow = yield* until_(
             world,
             runId,
