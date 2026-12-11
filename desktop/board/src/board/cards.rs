@@ -3,8 +3,9 @@
 //! Flow strip (`flow-strip.ts`). The TypeScript stays their owner.
 
 use super::model::{can_resume, is_settled};
+use crate::status::Status;
 use collie_desktop_protocol::generated::{
-    Action, Decision, Flow, Glyph, GlyphState, Mr, MrState, Offer, State, Task,
+    Action, Decision, Flow, Glyph, GlyphState, Kind, Mr, MrState, Offer, Park, State, Task,
 };
 
 /// A merge request reference: `host/group/project` (none for an old bare iid) and its number.
@@ -209,6 +210,7 @@ pub enum CardAction {
         named: Option<String>,
     },
     Acknowledge,
+    Archive,
 }
 
 /// The Open action's label, in the merge request's own forge's words.
@@ -330,6 +332,9 @@ pub fn card_actions(task: &Task) -> Vec<CardAction> {
     if task.unseen == Some(true) {
         actions.push(CardAction::Acknowledge);
     }
+    if archivable(task) {
+        actions.push(CardAction::Archive);
+    }
     actions
 }
 
@@ -374,7 +379,7 @@ impl MenuGroup {
             | CardAction::Hold { .. }
             | CardAction::Stop
             | CardAction::Dispose { .. } => MenuGroup::Run,
-            CardAction::Acknowledge => MenuGroup::Last,
+            CardAction::Acknowledge | CardAction::Archive => MenuGroup::Last,
         }
     }
 }
@@ -413,6 +418,42 @@ pub fn offer_notes(task: &Task) -> Vec<(String, String, Vec<String>)> {
         .collect()
 }
 
+/// The step a park leaves the human: the Task's own offer first, else what its kind asks.
+pub fn step_left(park: &Park, task: Option<&Task>) -> CardAction {
+    let offered = task.and_then(|task| {
+        task.offers
+            .as_deref()
+            .unwrap_or(task.offer.as_slice())
+            .iter()
+            .find(|offer| offer.unavailable.is_none())
+            .cloned()
+    });
+    offered.map_or(
+        match park.kind {
+            Kind::AsksAgent => CardAction::Steer,
+            Kind::Rechecks => CardAction::Resume,
+            Kind::NeedsYou => CardAction::GoToTab,
+        },
+        CardAction::Offer,
+    )
+}
+
+/// Whether a card's Task is one the host archives by hand: settled, Landed, with no merge
+/// request still open; a lone Run's card, named by its Run, has no Task to archive.
+pub fn archivable(task: &Task) -> bool {
+    let open = task.mr_state == Some(MrState::Open)
+        || task
+            .mrs
+            .iter()
+            .flatten()
+            .any(|one| one.state == Some(MrState::Open));
+    is_settled(&task.state)
+        && task.queued != Some(true)
+        && task.landed
+        && task.id != task.run
+        && !open
+}
+
 pub fn ships_by_merge(task: &Task) -> bool {
     task.shipping == Some(Some(Action::Merge))
 }
@@ -424,6 +465,9 @@ pub fn primary_action(task: &Task) -> Option<CardAction> {
     }
     if task.decision.is_some() {
         return None;
+    }
+    if let Some(Some(park)) = &task.park {
+        return Some(step_left(park, Some(task)));
     }
     if matches!(task.state, State::Active | State::Quiet) {
         return Some(CardAction::GoToTab);
@@ -603,11 +647,23 @@ pub fn card_flow(flow: Option<&Flow>) -> Option<CardFlow> {
             )
         }
     };
+    let steps: Vec<String> = glyphs
+        .iter()
+        .map(|(g, folded)| match folded {
+            Some(_) => g.title.clone(),
+            None => format!("{} {}", g.title, Status::of_step(&g.state).label()),
+        })
+        .chain(
+            flow.glyphs[end..]
+                .iter()
+                .map(|g| format!("{} {}", g.title, Status::of_step(&g.state).label())),
+        )
+        .collect();
     Some(CardFlow {
         run: glyphs,
         release: flow.glyphs[end..].to_vec(),
         label,
-        name,
+        name: format!("{name} Steps: {}.", steps.join(", ")),
     })
 }
 
@@ -624,12 +680,10 @@ pub fn state_label(state: &State) -> &'static str {
     }
 }
 
-/// A queued Task's own word: it has no Run whose state could be read.
 pub fn card_state_label(task: &Task) -> &'static str {
-    match task.state {
-        _ if task.queued == Some(true) => "Queued",
-        _ if matches!(task.shipping, Some(Some(_))) => "Ready to ship",
-        State::Blocked => "Asks you",
+    match Status::of_task(task) {
+        status @ (Status::Queued | Status::Parked | Status::Held | Status::Ready) => status.label(),
+        _ if task.state == State::Blocked => "Asks you",
         _ => state_label(&task.state),
     }
 }

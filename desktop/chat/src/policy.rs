@@ -147,16 +147,21 @@ struct Open {
 /// going to the whole URL; inline code that is only a web URL a link to it; and a link to a
 /// script URL its words alone.
 pub fn confined(src: &str) -> String {
-    confine(src, true)
+    confine(src, true, |_| false)
 }
 
 /// [`confined`] for the chat, where a `file:line` has nowhere to jump and is drawn as code,
 /// as Desktop's chat draws a `file-ref` with no jump given.
 pub fn confined_chat(src: &str) -> String {
-    confine(src, false)
+    confine(src, false, |_| false)
 }
 
-fn confine(src: &str, jumps: bool) -> String {
+/// [`confined_chat`], keeping the links `kept` says its page opens itself.
+pub fn confined_chat_keeping(src: &str, kept: fn(&str) -> bool) -> String {
+    confine(src, false, kept)
+}
+
+fn confine(src: &str, jumps: bool, kept: fn(&str) -> bool) -> String {
     let opts = Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TABLES | Options::ENABLE_TASKLISTS;
     let mut edits: Vec<(Range<usize>, String)> = Vec::new();
     let mut open: Option<Open> = None;
@@ -191,7 +196,7 @@ fn confine(src: &str, jumps: bool) -> String {
                     kind,
                     text,
                 } = link_open;
-                if scripted(&url) {
+                if scripted(&url) && !kept(&url) {
                     edits.push((range, escaped(&text)));
                 } else if WEB_URL.is_match(&url)
                     && (text == url || text == decoded(&url) || kind == LinkType::Autolink)

@@ -1967,6 +1967,7 @@ fn a_parked_runs_record_names_its_park_and_keeps_its_recovery_after_it_clears() 
         }))),
     );
     settle(&mut runtime, &harness, 200.0);
+    tap(&mut runtime, "park-recorded", 250.0);
     assert_eq!(
         named(&runtime, "record-park")["name"],
         "Parked: login-missing · needs you"
@@ -1991,6 +1992,110 @@ fn a_parked_runs_record_names_its_park_and_keeps_its_recovery_after_it_clears() 
     settle(&mut runtime, &harness, 300.0);
     assert!(!keys(&runtime).iter().any(|k| k == "record-park"));
     assert_eq!(lines(&runtime), ["rechecked cleared", "resumed resumed"]);
+}
+
+fn parked_record(harness: &Harness<App>) -> Runtime<App> {
+    let mut runtime = opened(harness);
+    runtime.update(|app, _| app.open_card("inst-build:b2"));
+    runtime.frame_at(100.0);
+    harness.fake.push(
+        "runDetail",
+        Ok(detail(json!({
+            "park": {"cause": "ci-job-absent", "kind": "rechecks",
+                "history": ["2026-12-09T10:00:00Z: rechecked failed — no CI job yet"],
+                "healing": "run-heal-1"},
+            "recovery": ["2026-12-09T10:00:00Z: rechecked failed — no CI job yet"],
+        }))),
+    );
+    settle(&mut runtime, harness, 200.0);
+    runtime
+}
+
+fn said_in(runtime: &Runtime<App>, key: &str) -> Vec<String> {
+    within(&named(runtime, key))
+        .into_iter()
+        .filter_map(|n| n["name"].as_str().map(String::from))
+        .collect()
+}
+
+#[test]
+fn a_parked_tasks_record_says_what_collie_already_tried_and_leads_with_the_step_left() {
+    let harness = Harness::<App>::new();
+    let mut runtime = parked_record(&harness);
+    assert!(
+        said_in(&runtime, "park")
+            .iter()
+            .any(|s| s == "Parked: CI job absent"),
+        "{:?}",
+        said_in(&runtime, "park")
+    );
+    let tried = said_in(&runtime, "park-tried");
+    assert!(tried.iter().any(|s| s == "Already tried"), "{tried:?}");
+    assert!(
+        tried.iter().any(|s| s == "A Heal is under way: run-heal-1"),
+        "{tried:?}"
+    );
+    assert!(
+        tried
+            .iter()
+            .any(|s| s == "2026-12-09T10:00:00Z: rechecked failed — no CI job yet"),
+        "{tried:?}"
+    );
+    let step = named(&runtime, "park-step");
+    assert_eq!(step["role"], "button");
+    assert_eq!(step["name"], "Resume");
+    let buttons: Vec<String> = within(&runtime.accessibility_json())
+        .into_iter()
+        .filter(|n| n["role"] == "button")
+        .filter_map(|n| n["name"].as_str().map(String::from))
+        .collect();
+    assert!(!buttons.iter().any(|b| b.contains("Heal")), "{buttons:?}");
+    tap(&mut runtime, "park-step", 300.0);
+    let sent: Vec<Value> = harness
+        .fake
+        .asked_of("act")
+        .into_iter()
+        .map(|a| a["action"]["_tag"].clone())
+        .collect();
+    assert_eq!(sent, [json!("Resume")]);
+}
+
+#[test]
+fn a_parked_run_that_does_not_lead_its_task_offers_no_step_its_task_would_send_elsewhere() {
+    let harness = Harness::<App>::new();
+    let mut runtime = opened(&harness);
+    let snapshot: Value = serde_json::from_str(FLOCK.lines().nth(3).unwrap()).unwrap();
+    let mut task = snapshot["message"]["tasks"][1].clone();
+    assert_eq!(task["id"], "b2");
+    task["runs"] = json!(["r1", "r9"]);
+    let upsert = json!({"machine": snapshot["machine"],
+        "message": {"_tag": "Upsert", "seq": 3, "task": task}});
+    runtime.update(move |app, _| app.apply(serde_json::from_value(upsert.clone()).unwrap()));
+    runtime.update(|app, _| {
+        app.open_record("inst-build".into(), "r9".into(), "Build box".into(), None)
+    });
+    runtime.frame_at(100.0);
+    harness.fake.push(
+        "runDetail",
+        Ok(detail(json!({
+            "park": {"cause": "ci-job-absent", "kind": "rechecks"}, "recovery": [],
+        }))),
+    );
+    settle(&mut runtime, &harness, 200.0);
+    assert!(keys(&runtime).iter().any(|k| k == "park-tried"));
+    assert!(!keys(&runtime).iter().any(|k| k == "park-step"));
+}
+
+#[test]
+fn a_parks_cause_is_read_only_once_what_collie_recorded_is_opened() {
+    let harness = Harness::<App>::new();
+    let mut runtime = parked_record(&harness);
+    let cause = "Parked: ci-job-absent · Collie rechecks";
+    let fold = named(&runtime, "park-recorded");
+    assert_eq!(fold["name"], "What Collie recorded");
+    assert!(!runtime.accessibility_json().to_string().contains(cause));
+    tap(&mut runtime, "park-recorded", 300.0);
+    assert_eq!(named(&runtime, "record-park")["name"], cause);
 }
 
 /// 05e: with one place to send them, the review comments still say where they go.

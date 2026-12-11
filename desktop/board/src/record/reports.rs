@@ -223,7 +223,8 @@ impl App {
             "artefacts",
             ArtefactsPayload {
                 installation,
-                run_id,
+                run_id: Some(Some(run_id)),
+                project: None,
                 refresh: Some(Some(true)),
             },
             |app: &mut App, result: Result<ArtefactCollection, _>| {

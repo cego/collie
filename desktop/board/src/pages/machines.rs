@@ -3,13 +3,15 @@
 //! syncing and cleaning one up. The spec is `MachinesPage.vue` and its dialogs.
 
 use super::cleanup::{self, Cleanup};
-use super::common::{Told, Tone, muted, panel, status, toasts, toned};
+use super::common::{Told, Tone, muted, panel, prefilled, status, toasts, toned};
 use super::flock::{Fold, MachineRow, RowState, route_said, settled};
 use super::in_sync::{DesktopHolds, Verdict, build_of, flock_in_sync, in_sync, syncable};
 use super::onboard;
+use crate::status::Status;
 use crate::{App, Shown};
 use collie_desktop_protocol::generated::{
-    AddMachinePayload, CredentialsSuccess, FlockItem, LostState, News, SyncNowSuccess,
+    AddMachinePayload, CredentialsSuccess, FlockItem, LostState, News, RunStep,
+    Status as StepStatus, SyncNowSuccess,
 };
 use rune::{El, TextEdit, col, el, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Dialog, Field, Kit, TextInput};
@@ -24,9 +26,38 @@ pub struct Adding {
     pub busy: bool,
     /// Why the core refused it, said in the dialog.
     pub refused: Option<String>,
+    /// The SSH config's hosts that are not Machines yet, once the core has listed them.
+    pub hosts: Option<Vec<String>>,
+    /// The fields behind the summary are open.
+    pub changing: bool,
+    /// The onboarding job testing the connection; it carries on as the onboarding once both tests pass.
+    pub job: Option<String>,
 }
 
 impl Adding {
+    fn summary(&self) -> String {
+        let [target, label] = [&self.target, &self.label].map(|edit| edit.text.trim());
+        if target.is_empty() || label.is_empty() {
+            return "Type how ssh reaches the Machine, and its label.".into();
+        }
+        format!("Add {label}, reached as {target}.")
+    }
+
+    fn source(&self) -> String {
+        let suggested = self.hosts.as_ref().and_then(|hosts| hosts.first());
+        match (suggested, self.hosts.as_ref().map_or(0, Vec::len)) {
+            (None, _) if self.hosts.is_some() => {
+                "Every host in your SSH config is a Machine already.".into()
+            }
+            (None, _) => "Reading your SSH config…".into(),
+            (Some(host), _) if self.target.text.trim() != host => "As you typed it.".into(),
+            (Some(_), 1) => "The one host in your SSH config that is not a Machine yet.".into(),
+            (Some(_), n) => {
+                format!("The first of {n} hosts in your SSH config that are not Machines yet.")
+            }
+        }
+    }
+
     /// What Add Machine sends, trimmed, once every field is filled.
     pub fn to_add(&self) -> Option<AddMachinePayload> {
         let [target, label] = [&self.target, &self.label].map(|edit| edit.text.trim().to_string());
@@ -59,6 +90,41 @@ impl Machines {
             }
         }
         self.flock.apply(item);
+        self.follow_test();
+    }
+
+    fn follow_test(&mut self) {
+        let Some(adding) = self.adding.as_mut() else {
+            return;
+        };
+        let Some(run) = adding
+            .job
+            .as_deref()
+            .and_then(|job| self.flock.job(job))
+            .map(|one| &one.run)
+        else {
+            return;
+        };
+        let passed = ["reach", "platform"].iter().all(|step| {
+            run.steps
+                .iter()
+                .any(|one| one.step == *step && one.status == StepStatus::Done)
+        });
+        if passed {
+            self.job = adding.job.take();
+            self.adding = None;
+        } else if run.ready == Some(false) {
+            adding.busy = false;
+        }
+    }
+
+    /// The connection test as it stands, step by step.
+    fn tested(&self) -> &[RunStep] {
+        self.adding
+            .as_ref()
+            .and_then(|adding| adding.job.as_deref())
+            .and_then(|job| self.flock.job(job))
+            .map_or(&[], |one| &one.run.steps)
     }
 
     /// The sidebar has opened this page.
@@ -144,11 +210,29 @@ impl App {
     pub fn open_add_machine(&mut self) {
         let mut adding = Adding::default();
         adding.target.focused = true;
+        adding.changing = true;
         self.pages.machines.adding = Some(adding);
+        let Some(core) = &self.core else { return };
+        core.request(
+            "sshHosts",
+            (),
+            |app: &mut App, hosts: Result<Vec<String>, _>| {
+                let (Some(adding), Ok(hosts)) = (app.pages.machines.adding.as_mut(), hosts) else {
+                    return;
+                };
+                if let Some(host) = hosts.first().filter(|_| adding.target.text.is_empty()) {
+                    adding.target.replace_text(host);
+                    adding.label.replace_text(host);
+                    adding.changing = false;
+                }
+                adding.hosts = Some(hosts);
+            },
+        );
     }
 
-    /// Saves the Machine typed in core, then onboards it: the dialog closes on the core's
-    /// yes and shows its onboarding, or keeps what was typed and says why not.
+    /// Has the core test the connection, then save the Machine and onboard it: the dialog
+    /// closes on the core's yes and shows its onboarding, or keeps what was typed and shows
+    /// the failed test or the refusal.
     pub fn add_machine(&mut self) {
         let Some(adding) = self.pages.machines.adding.as_mut() else {
             return;
@@ -159,20 +243,26 @@ impl App {
         let Some(core) = &self.core else { return };
         adding.busy = true;
         adding.refused = None;
-        core.request("addMachine", payload, |app: &mut App, job| {
-            let machines = &mut app.pages.machines;
-            match (job, machines.adding.as_mut()) {
-                (Ok(job), _) => {
-                    machines.adding = None;
-                    machines.job = Some(job);
+        adding.job = None;
+        core.request(
+            "addMachine",
+            payload,
+            |app: &mut App, added: Result<String, _>| {
+                let machines = &mut app.pages.machines;
+                match (added, machines.adding.as_mut()) {
+                    (Ok(job), Some(adding)) => {
+                        adding.job = Some(job);
+                        machines.follow_test();
+                    }
+                    (Ok(_), None) => {}
+                    (Err(why), Some(adding)) => {
+                        adding.busy = false;
+                        adding.refused = Some(why.0);
+                    }
+                    (Err(why), None) => told(app).say(why.0, false),
                 }
-                (Err(why), Some(adding)) => {
-                    adding.busy = false;
-                    adding.refused = Some(why.0);
-                }
-                (Err(why), None) => told(app).say(why.0, false),
-            }
-        });
+            },
+        );
     }
 
     /// Removes a route from core's list; nothing on its Machine is stopped or uninstalled.
@@ -214,21 +304,21 @@ impl App {
 
 /// How many Machines Desktop reaches now, and each it doesn't, in words: `1 of 2 Machines
 /// reached · vm is connecting`.
-pub fn reach(rows: &[MachineRow]) -> (String, Tone) {
+pub fn reach(rows: &[MachineRow]) -> (String, Status) {
     if rows.is_empty() {
-        return ("No Machines yet".into(), Tone::Quiet);
+        return ("No Machines yet".into(), Status::Quiet);
     }
     let live = rows.iter().filter(|r| r.state.is_live()).count();
     let plural = if rows.len() == 1 { "" } else { "s" };
     let mut said = vec![format!("{live} of {} Machine{plural} reached", rows.len())];
-    let mut tone = Tone::Ok;
+    let mut tone = Status::Done;
     for row in rows {
         match &row.state {
             RowState::Live => {}
             RowState::Connecting => {
                 said.push(format!("{} is connecting", row.name));
-                if tone == Tone::Ok {
-                    tone = Tone::Quiet;
+                if tone == Status::Done {
+                    tone = Status::Running;
                 }
             }
             RowState::NotLive(state) => {
@@ -237,7 +327,7 @@ pub fn reach(rows: &[MachineRow]) -> (String, Tone) {
                     row.name,
                     super::flock::not_live_said(state).to_lowercase()
                 ));
-                tone = Tone::Warn;
+                tone = Status::Unstable;
             }
         }
     }
@@ -263,12 +353,12 @@ fn small(label: &str, variant: ButtonVariant) -> Button {
         .control_size(ControlSize::Small)
 }
 
-fn verdict_word(state: &Verdict) -> (&'static str, Tone) {
+fn verdict_word(state: &Verdict) -> (&'static str, Status) {
     match state {
-        Verdict::InSync => ("In sync", Tone::Ok),
-        Verdict::Behind => ("Behind", Tone::Warn),
-        Verdict::Connecting => ("Connecting", Tone::Quiet),
-        Verdict::NotLive(state) => (super::flock::not_live_said(state), Tone::Warn),
+        Verdict::InSync => ("In sync", Status::Done),
+        Verdict::Behind => ("Behind", Status::Unstable),
+        Verdict::Connecting => ("Connecting", Status::Running),
+        Verdict::NotLive(state) => (super::flock::not_live_said(state), Status::Failed),
     }
 }
 
@@ -417,25 +507,61 @@ fn add_dialog(app: &App, k: &Kit, layer: &mut Vec<El>) {
             .adding
             .get_or_insert_with(Adding::default)
     }
+    let fields = || {
+        col()
+            .w_full()
+            .gap(12.0)
+            .child(field(
+                "SSH target",
+                &adding.target,
+                |app| &mut adding_of(app).target,
+                "add-target",
+            ))
+            .child(muted(
+                k,
+                "As ssh reaches it. Your SSH config and agent are used; Desktop stores no key.",
+            ))
+            .child(field(
+                "Label",
+                &adding.label,
+                |app| &mut adding_of(app).label,
+                "add-label",
+            ))
+    };
+    let summary = text(adding.summary())
+        .key("add-summary")
+        .color(k.c.text_strong)
+        .wrap()
+        .w_full();
+    let tested = app.pages.machines.tested();
+    let progress = if tested.is_empty() {
+        muted(
+            k,
+            if adding.busy {
+                "Testing the connection…"
+            } else {
+                "Desktop tests the connection first, then onboards it. If a test fails it stops there and changes nothing."
+            },
+        )
+    } else {
+        onboard::steps(k, "add-tested", "", tested, false, None)
+    };
     let body = col()
         .key("add-form")
         .w_full()
         .px(16.0)
         .pb(16.0)
         .gap(12.0)
-        .child(field(
-            "SSH target",
-            &adding.target,
-            |app| &mut adding_of(app).target,
-            "add-target",
+        .child(prefilled(
+            k,
+            "add-prefilled",
+            summary,
+            &adding.source(),
+            adding.changing,
+            |app: &mut App| adding_of(app).changing ^= true,
+            fields,
         ))
-        .child(muted(k, "As ssh reaches it, such as mk@vm-mk.example"))
-        .child(field(
-            "Label",
-            &adding.label,
-            |app| &mut adding_of(app).label,
-            "add-label",
-        ))
+        .child(progress)
         .children(adding.refused.as_ref().map(|why| {
             toned(k, why.clone(), Tone::Bad)
                 .key("add-refused")
@@ -445,9 +571,9 @@ fn add_dialog(app: &App, k: &Kit, layer: &mut Vec<El>) {
         .child(
             rune::row().w_full().child(el().grow(1.0)).child(
                 Button::new(if adding.busy {
-                    "Adding…"
+                    "Testing…"
                 } else {
-                    "Add Machine"
+                    "Test and onboard"
                 })
                 .variant(ButtonVariant::Contrast)
                 .disabled(adding.busy || adding.to_add().is_none())
@@ -457,7 +583,7 @@ fn add_dialog(app: &App, k: &Kit, layer: &mut Vec<El>) {
             ),
         );
     Dialog::new("add-machine", "Add Machine")
-        .description("Saves it in core, then onboards it.")
+        .description("A Machine is a computer Collie runs on. Desktop reaches it over SSH.")
         .width(480.0)
         .fit()
         .open(true)
@@ -472,7 +598,7 @@ pub fn view(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
     let holds = machines.holds(app);
     let (reached, reach_tone) = reach(&rows);
     let synced = holds.as_ref().map(|holds| in_sync_said(&rows, holds));
-    let line = |key: &str, said: String, tone: Tone, font, color| {
+    let line = |key: &str, said: String, state: Status, font, color| {
         rune::row()
             .key(key.to_string())
             .role("status")
@@ -481,10 +607,8 @@ pub fn view(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
             .gap(8.0)
             .items_start()
             .child(
-                el().mt(6.0)
-                    .size(7.0, 7.0)
-                    .radius(3.5)
-                    .fill(super::common::tone_color(k, tone))
+                el().mt(2.0)
+                    .child(crate::status::glyph(state, 14.0, k))
                     .a11y_hidden(),
             )
             .child(
@@ -505,8 +629,18 @@ pub fn view(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
         k.c.text_strong,
     ));
     if let Some((said, lagging)) = synced {
-        let tone = if lagging == 0 { Tone::Ok } else { Tone::Warn };
-        summary = summary.child(line("in-sync", said, tone, k.ty.text_small, k.c.text_muted));
+        let state = if lagging == 0 {
+            Status::Done
+        } else {
+            Status::Unstable
+        };
+        summary = summary.child(line(
+            "in-sync",
+            said,
+            state,
+            k.ty.text_small,
+            k.c.text_muted,
+        ));
     }
     let top = rune::row()
         .w_full()

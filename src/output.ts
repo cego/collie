@@ -235,7 +235,7 @@ export const CriterionSchema = Schema.Struct({
 export type Criterion = typeof CriterionSchema.Type;
 
 // WARNING: criteria compare on words, since a copy may drop formatting.
-const criterionKey = (text: string) =>
+export const criterionKey = (text: string) =>
   Str.trim(
     pipe(
       Str.toLowerCase(text),

@@ -25,30 +25,32 @@ require its complete live snapshot. An opening bridge must become ready within t
 minutes, unless it is waiting on an SSO login, and the host must then identify itself within five seconds. Failed openings
 close their scopes before a fallback or retry; the first board must match that identity.
 
-| Crate or file                | What it owns                                                                                                                                                                                                                                 |
-| ---------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `protocol/src/generated.rs`  | The Rust types of the RPCs spoken (`flock`, `syncNow`, `terminal`, `terminalSend`, `say`, `runDetail`, `runFile`), generated; never edited by hand                                                                                           |
-| `protocol/src/rpc.rs`        | Effect RPC's envelope (Request, Chunk, Exit, Ack, Interrupt) and Desktop's `Hello`, written by hand                                                                                                                                          |
-| `protocol/src/client.rs`     | The NDJSON client: requests, streams acked chunk by chunk, interrupts, the core gone                                                                                                                                                         |
-| `protocol/src/bin/roundtrip` | Decodes and re-encodes frames through the Rust types, for `test/rune-contract.test.ts`                                                                                                                                                       |
-| `board/`                     | The app, and the board in `board/src/board/`: `applyItem`'s whole fold, its phase columns, cards and Done list, alerts, actions, offers, questions, proposals                                                                                |
-| `board/src/pages/settings/`  | Settings: the Flock's settings, each checked by the core, Record timing, Connections and their tokens, About                                                                                                                                 |
-| `board/src/record/`          | An open Run's record: its tabs, the Diff tab and review comments, evidence, acting through `act`                                                                                                                                             |
-| `board/src/flow/`            | The Flow map's actions, next move and inspector, ported from Desktop's `flow-actions.ts` and `flow-inspector.ts`                                                                                                                             |
-| `board/src/updates.rs`       | Desktop's own update for the whole app: `updates` heard from the start, the ready notice above every page, Restart now and Later                                                                                                             |
-| `protocol/src/core.rs`       | Starts Desktop's main process as the core, for the app and the recorders                                                                                                                                                                     |
-| `theme/`                     | Collie's palette over OpenCode's kit for the board and chat: paper and ink surfaces, an iris accent that lightens under the pointer, a hue per state, the official embedded Collie tile, dialogs on the raised surface, an AA and a hue test |
-| `chat/`                      | The Flock chat: its state, pane, AG-UI reducer, markdown policy, highlighter and file dialog                                                                                                                                                 |
-| `terminal/`                  | Go to pane's terminal: the VT state, a renderer drawn as Ghostty draws, input as `terminal-input` maps it, settled resizes                                                                                                                   |
-| `ghostty-sys/`               | Builds libghostty-vt from `vendor/ghostty` with Zig and binds its C API with bindgen                                                                                                                                                         |
-| `vendor/ghostty`             | Ghostty, a submodule at one pinned commit                                                                                                                                                                                                    |
-| `src/bun/`                   | The TypeScript core: reaches Machines through `collie bridge`, keeps the Flock chat and settings, serves `DesktopRpcs`                                                                                                                       |
-| `src/shared/`                | RPC schemas, models and decision logic the core and `tools/rune-types.ts` share                                                                                                                                                              |
-| `test/`                      | Tests of the shared logic; the core's behaviour is covered by `test/desktop-*.test.ts` and `test/flock-*.test.ts` at the root                                                                                                                |
-| `core/`                      | The native stdio platform adapter imported by the TypeScript core                                                                                                                                                                            |
-| `fixtures/`                  | The test Flock and NDJSON transcripts of Effect's own client and server, written by `tools/rune.fixture.ts`                                                                                                                                  |
-| `fixtures/terminal/`         | `terminal` streams recorded by `core/record-terminal.ts`                                                                                                                                                                                     |
-| `fixtures/chat/`             | `say` streams recorded by `chat/src/bin/record-say.rs`                                                                                                                                                                                       |
+| Crate or file                          | What it owns                                                                                                                                                                                                                                 |
+| -------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `protocol/src/generated.rs`            | The Rust types of the RPCs spoken (`flock`, `syncNow`, `terminal`, `terminalSend`, `say`, `runDetail`, `runFile`), generated; never edited by hand                                                                                           |
+| `protocol/src/rpc.rs`                  | Effect RPC's envelope (Request, Chunk, Exit, Ack, Interrupt) and Desktop's `Hello`, written by hand                                                                                                                                          |
+| `protocol/src/client.rs`               | The NDJSON client: requests, streams acked chunk by chunk, interrupts, the core gone                                                                                                                                                         |
+| `protocol/src/bin/roundtrip`           | Decodes and re-encodes frames through the Rust types, for `test/rune-contract.test.ts`                                                                                                                                                       |
+| `board/`                               | The app, and the board in `board/src/board/`: `applyItem`'s whole fold, its phase columns, cards and Done list, alerts, actions, offers, questions, proposals                                                                                |
+| `board/src/pages/about.rs`             | A Project's About page: its description folded when long, edited in place, and the Project chat's proposed changes to it                                                                                                                     |
+| `board/src/pages/project_artefacts.rs` | A Project's artefacts on its About: attached by drop, link or Attach…, previewed with the record's preview (`Shelf::About`), removed with an Undo, and referenced from the description as `artefact:<id>`                                    |
+| `board/src/pages/settings/`            | Settings: the Flock's settings, each checked by the core, Record timing, Connections and their tokens, About                                                                                                                                 |
+| `board/src/record/`                    | An open Run's record: its tabs, the Diff tab and review comments, evidence, acting through `act`                                                                                                                                             |
+| `board/src/flow/`                      | The Flow map's actions, next move and inspector, ported from Desktop's `flow-actions.ts` and `flow-inspector.ts`                                                                                                                             |
+| `board/src/updates.rs`                 | Desktop's own update for the whole app: `updates` heard from the start, the ready notice above every page, Restart now and Later                                                                                                             |
+| `protocol/src/core.rs`                 | Starts Desktop's main process as the core, for the app and the recorders                                                                                                                                                                     |
+| `theme/`                               | Collie's palette over OpenCode's kit for the board and chat: paper and ink surfaces, an iris accent that lightens under the pointer, a hue per state, the official embedded Collie tile, dialogs on the raised surface, an AA and a hue test |
+| `chat/`                                | The Flock chat: its state, pane, AG-UI reducer, markdown policy, highlighter and file dialog                                                                                                                                                 |
+| `terminal/`                            | Go to pane's terminal: the VT state, a renderer drawn as Ghostty draws, input as `terminal-input` maps it, settled resizes                                                                                                                   |
+| `ghostty-sys/`                         | Builds libghostty-vt from `vendor/ghostty` with Zig and binds its C API with bindgen                                                                                                                                                         |
+| `vendor/ghostty`                       | Ghostty, a submodule at one pinned commit                                                                                                                                                                                                    |
+| `src/bun/`                             | The TypeScript core: reaches Machines through `collie bridge`, keeps the Flock chat and settings, serves `DesktopRpcs`                                                                                                                       |
+| `src/shared/`                          | RPC schemas, models and decision logic the core and `tools/rune-types.ts` share                                                                                                                                                              |
+| `test/`                                | Tests of the shared logic; the core's behaviour is covered by `test/desktop-*.test.ts` and `test/flock-*.test.ts` at the root                                                                                                                |
+| `core/`                                | The native stdio platform adapter imported by the TypeScript core                                                                                                                                                                            |
+| `fixtures/`                            | The test Flock and NDJSON transcripts of Effect's own client and server, written by `tools/rune.fixture.ts`                                                                                                                                  |
+| `fixtures/terminal/`                   | `terminal` streams recorded by `core/record-terminal.ts`                                                                                                                                                                                     |
+| `fixtures/chat/`                       | `say` streams recorded by `chat/src/bin/record-say.rs`                                                                                                                                                                                       |
 
 ## Machine connections
 
@@ -370,9 +372,12 @@ selector and breadcrumb. A queued Task's record has no Run and reads no `runDeta
 Run opened inside the Task pushes the record left on `Records::trail`, with what it read and
 chose (`Kept`) and the control that left it; Back pops it, focuses that control again and
 reads nothing again, before it leaves for the board. A Task archived off the board opens the
-same way from **Finished earlier** (`board/src/board/finished.rs`), which reads each Machine's
-archived Tasks a page at a time through `finishedTasks` and shows them merged newest first down
-to the newest last Task of a Machine with a page unread. Large items (a
+same way from the **Archived** page (`board/src/pages/archived.rs`, `board/tests/finished.rs`),
+which sends its search and Project as `q` and `project` in each Machine's `finishedTasks`,
+reads a page at a time and shows them merged newest first down to the newest last Task of a
+Machine with a page unread; its Restore sends `task_restore` or `project_restore` with an Undo.
+Opened from there, the record keeps the `FinishedTask` (`Record::archived`) and, while no card
+holds the Task, `App::record_archived` hides every control that acts on it. Large items (a
 plan file, a report, a shot, each file's patch) are read from `runFile`, paged as Desktop's view
 does. `board/src/flow/` ports `flow-actions.ts` and `flow-inspector.ts`: the next move, lane and
 step actions, notes, questions and proposals are sent through `act` under a request id, and a
@@ -385,7 +390,7 @@ read from `runFile` the first time, as `EvidenceText.vue` does. A record attache
 only while Terminal is the tab shown, and leaves it as the tab is left.
 
 The Flow tab draws each lane as a map of Step cards that wraps to the record's width, with
-`FlowGlyph.vue`'s state marks drawn on a canvas (`board/src/flow/glyph.rs`) and the Step's
+the status language's state marks drawn on a canvas (`board/src/status.rs`) and the Step's
 inspector beside it once there is room. A Step's open questions are answered one at a time,
 "Question k of n", each its own `Answer`. A question the board also has is answered through the
 board's questionnaire, as `FlowDecision.vue` does: Hold the Run among its options, words for the
@@ -544,11 +549,14 @@ after Back, until another card is pressed. Rune has no
 
 `board/src/pages/` ports Desktop's Machines page (`flock.rs` folds `flock` as `applyItem` does,
 `in_sync.rs`, `cleanup.rs`, `onboard.rs`, Add Machine; its header says how many Machines it
-reaches before whether they are In sync), the Workflows page (a Tree of what this computer's
-host read, a definition read under a ruled header, its metadata folded), Schedules (each
+reaches before whether they are In sync), the Workflows page (a list of what this computer's
+host read, filtered by name, each name wrapped rather than cut; a definition read under a ruled header with each
+Input a typed row, its JSON Schema and metadata folded, its Offers and, beside them where they fit, the Connections it uses,
+and Start a Run…, which opens the start dialog and leaves Task placement to the host), Schedules (each
 Machine's in its own section, next and last on this computer's clock, each row's own actions,
-Move to…; read again whenever the live Machines change, through an `on_layout` marker keyed by
-them), and Usage (one section per Subscription account, ADR-0049; a thread asks again every
+Move to…, and New Schedule, the first prefilled form: one line, a quieter line saying where its values came from, one confirm, and `common::prefilled`'s
+"Change…" over the fields; read again whenever the live Machines change, through an `on_layout` marker keyed by
+them), Archived (`archived.rs`: archived Tasks and Projects, above), and Usage (one section per Subscription account, ADR-0049; a thread asks again every
 minute while the app holds the page, as `useUsage` does). Settings draws each Machine's own as
 a table from `flock`'s `OwnRead`s, its controls in one 260 pt column, and Help me write it on
 the Standing direction. An onboarding, or Linear's setup job, shows over whichever page is open:

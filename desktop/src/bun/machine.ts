@@ -538,7 +538,7 @@ const Connected = Schema.fromJsonString(
   ]),
 );
 
-const machineConnect = Effect.fn("Desktop.machineConnect")(function* (
+export const machineConnect = Effect.fn("Desktop.machineConnect")(function* (
   collie: ReadonlyArray<string>,
   machine: HerdrMachine,
   waitingOnSso: WaitingOnSso,
@@ -1479,6 +1479,10 @@ const over = <A, R>({ machine }: Reached, call: Effect.Effect<A, Refused, R>, re
     }),
   );
 
+const ProposedGuidance = Schema.Struct({
+  proposal: Schema.Struct({ id: Schema.String, hash: Schema.String }),
+});
+
 interface Unsteered {
   readonly _tag: "Unsteered";
   readonly message: string;
@@ -1508,10 +1512,16 @@ const collieAction = (
     | Extract<DesktopAction, { _tag: "ProjectUnstar" }>
     | Extract<DesktopAction, { _tag: "ProjectArchive" }>
     | Extract<DesktopAction, { _tag: "ProjectRestore" }>
+    | Extract<DesktopAction, { _tag: "ProjectDescribe" }>
+    | Extract<DesktopAction, { _tag: "ProjectArtefactRemove" }>
+    | Extract<DesktopAction, { _tag: "ProjectArtefactRestore" }>
     | Extract<DesktopAction, { _tag: "TaskFile" }>
     | Extract<DesktopAction, { _tag: "Start" }>
     | Extract<DesktopAction, { _tag: "TaskFollow" }>
-    | Extract<DesktopAction, { _tag: "TaskUnfollow" }>,
+    | Extract<DesktopAction, { _tag: "CriterionTick" }>
+    | Extract<DesktopAction, { _tag: "TaskUnfollow" }>
+    | Extract<DesktopAction, { _tag: "TaskArchive" }>
+    | Extract<DesktopAction, { _tag: "TaskRestore" }>,
 ) => {
   const returned: Action = (() => {
     switch (action._tag) {
@@ -1525,19 +1535,44 @@ const collieAction = (
         return { kind: "project_archive", project: action.project };
       case "ProjectRestore":
         return { kind: "project_restore", project: action.project };
+      case "ProjectDescribe": {
+        const describe: Mutable<Extract<Action, { kind: "project_describe" }>> = {
+          kind: "project_describe",
+          project: action.project,
+          text: action.text,
+          base: action.base,
+        };
+        if (action.source !== undefined) {
+          describe.source = action.source;
+        }
+        return describe;
+      }
+      case "ProjectArtefactRemove":
+        return { kind: "project_artefact_remove", project: action.project, id: action.id };
+      case "ProjectArtefactRestore":
+        return { kind: "project_artefact_restore", project: action.project, id: action.id };
       case "TaskFile":
         return { kind: "task_file", filings: action.filings };
       case "Start":
-        return {
-          kind: "start",
-          workflow: action.workflow,
-          task: action.task,
-          inputs: action.input,
-        };
+        return action.task === undefined
+          ? { kind: "start", workflow: action.workflow, inputs: action.input }
+          : { kind: "start", workflow: action.workflow, task: action.task, inputs: action.input };
       case "TaskFollow":
         return { kind: "task_follow", task: action.task };
       case "TaskUnfollow":
         return { kind: "task_unfollow", task: action.task };
+      case "CriterionTick":
+        return {
+          kind: "criterion_tick",
+          task: action.task,
+          ticket: action.ticket,
+          criterion: action.criterion,
+          ticked: action.ticked,
+        };
+      case "TaskArchive":
+        return { kind: "task_archive", task: action.task };
+      case "TaskRestore":
+        return { kind: "task_restore", task: action.task };
     }
   })();
   return returned;
@@ -1554,6 +1589,8 @@ const aboutOf = (action: DesktopAction) => {
         about: action.proposal,
         what: `the decline of ${action.proposal}`,
       };
+    case "Guidance":
+      return { about: action.project, what: `guidance for ${action.project}` };
     case "Control":
       return {
         about: action.runId,
@@ -1569,6 +1606,12 @@ const aboutOf = (action: DesktopAction) => {
         about: action.project,
         what: `${pipe_(Str.replace(/^Project/, "")(action._tag), Str.toLowerCase)} ${action.project}`,
       };
+    case "ProjectDescribe":
+      return { about: action.project, what: `the description of ${action.project}` };
+    case "ProjectArtefactRemove":
+      return { about: action.project, what: `removing ${action.id} from ${action.project}` };
+    case "ProjectArtefactRestore":
+      return { about: action.project, what: `restoring ${action.id} to ${action.project}` };
     case "TaskFile":
       return {
         about: Arr.join(
@@ -1578,12 +1621,18 @@ const aboutOf = (action: DesktopAction) => {
         what: "filing a Task",
       };
     case "Start":
-      return { about: action.task, what: `starting ${action.workflow} in ${action.task}` };
+      return action.task === undefined
+        ? { about: action.workflow, what: `starting ${action.workflow}` }
+        : { about: action.task, what: `starting ${action.workflow} in ${action.task}` };
     case "TaskFollow":
     case "TaskUnfollow":
+    case "TaskArchive":
+    case "TaskRestore":
       return { about: action.task, what: `${Str.toLowerCase(action._tag)} ${action.task}` };
     case "TaskPost":
       return { about: action.task, what: `a post to ${action.task}` };
+    case "CriterionTick":
+      return { about: action.task, what: `a criterion tick on ${action.task}` };
     default:
       return {
         about: action.runId,
@@ -1661,6 +1710,29 @@ export const act = (
         return door
           .decline({ proposal: action.proposal, hash: action.hash, request })
           .pipe(Effect.as("Declined"));
+      case "Guidance":
+        return door
+          .propose({
+            herd: null,
+            interpretation: "Written by the operator",
+            actions: [{ kind: "guidance", project: action.project, text: action.text }],
+            request,
+          })
+          .pipe(
+            Effect.flatMap((outcome) => {
+              const proposed = Schema.decodeUnknownOption(ProposedGuidance)(outcome.data);
+              return outcome.ok && Option.isSome(proposed)
+                ? door
+                    .confirm({
+                      proposal: proposed.value.proposal.id,
+                      hash: proposed.value.proposal.hash,
+                      request: `${request}-confirm`,
+                      text: action.text,
+                    })
+                    .pipe(Effect.as("Guidance added"))
+                : Effect.fail(new HostRefused({ reason: outcome.human }));
+            }),
+          );
       case "Dispose":
         return door
           .dispose({
@@ -1748,8 +1820,14 @@ export const act = (
       case "ProjectUnstar":
       case "ProjectArchive":
       case "ProjectRestore":
+      case "ProjectDescribe":
+      case "ProjectArtefactRemove":
+      case "ProjectArtefactRestore":
       case "TaskFollow":
       case "TaskUnfollow":
+      case "CriterionTick":
+      case "TaskArchive":
+      case "TaskRestore":
         return door.act({ actions: [collieAction(action)], request }).pipe(
           Effect.flatMap(([done]) =>
             done?.state === "applied"
@@ -1874,11 +1952,38 @@ export const taskRunsOn = (door: Reached, task: string, before: string | undefin
 export const taskChangesOn = (door: Reached, task: string) =>
   over(door, door.desktop.taskChanges({ task }));
 
+export const projectAboutOn = (door: Reached, project: string) =>
+  over(door, door.desktop.projectAbout({ project }));
+export const projectSourcesOn = (door: Reached, project: string) =>
+  over(door, door.desktop.projectDescriptionSources({ project }));
+export const capabilitiesOn = (door: Reached) =>
+  door.desktop.capabilities().pipe(
+    Effect.catchCause((cause) => {
+      if (Cause.hasInterruptsOnly(cause)) {
+        return Effect.interrupt;
+      }
+      const failed = Cause.findErrorOption(cause);
+      const defect = Cause.findDefect(cause);
+      // WARNING: a host from before the capabilities read has none of them.
+      return Option.isNone(failed) &&
+        defect._tag === "Success" &&
+        pipe_(String(defect.success), Str.startsWith("Unknown request tag"))
+        ? Effect.succeed({ files: false, artefacts: false, faces: false })
+        : Effect.fail(
+            new ActionFailed({
+              reason: Option.isSome(failed)
+                ? `${door.machine.name}: ${failed.value.message}`
+                : Str.split(Cause.pretty(cause), "\n")[0],
+            }),
+          );
+    }),
+  );
 export const finishedTasksOn = (
   door: Reached,
   project: { readonly installation: string; readonly id: string } | undefined,
+  q: string | undefined,
   before: string | undefined,
-) => over(door, door.desktop.finishedTasks({ project, before }));
+) => over(door, door.desktop.finishedTasks({ project, q, before }));
 
 export const definitionsIn = (doors: ReadonlyMap<string, Reached>, installation: string) =>
   doorTo(doors, installation).pipe(
@@ -2043,9 +2148,19 @@ export const changeThreadsOn = (door: Reached, runId: string, mr: string) =>
 export const changeThreadWriteOn = (door: Reached, runId: string, mr: string, write: ThreadWrite) =>
   over(door, door.desktop.changeThreadWrite({ runId, mr, write }));
 
-export const artefactsOn = (door: Reached, supported: boolean, runId: string, refresh?: boolean) =>
+interface ArtefactOwned {
+  readonly runId?: string;
+  readonly project?: string;
+}
+
+export const artefactsOn = (
+  door: Reached,
+  supported: boolean,
+  owner: ArtefactOwned,
+  refresh?: boolean,
+) =>
   supported
-    ? over(door, door.desktop.artefacts({ runId, refresh }))
+    ? over(door, door.desktop.artefacts({ ...owner, refresh }))
     : Effect.fail(
         new ActionFailed({
           reason:
@@ -2117,7 +2232,7 @@ export const runOwnerOn = (
 ) => runOwner(searchSources(doors, known), named).pipe(Effect.mapError(failedAction));
 export const artefactReadOn = (
   door: Reached,
-  runId: string,
+  owner: ArtefactOwned,
   id: string,
   revision: number,
   offset: number,
@@ -2127,12 +2242,12 @@ export const artefactReadOn = (
     withArtefacts(
       door.desktop.capabilities(),
       door.desktop.board(),
-      door.desktop.artefactRead({ runId, id, revision, offset }),
+      door.desktop.artefactRead({ ...owner, id, revision, offset }),
     ),
   );
 export const artefactRegisterOn = (
   door: Reached,
-  asked: RegisterArtefact & { readonly runId: string; readonly request: string },
+  asked: RegisterArtefact & ArtefactOwned & { readonly request: string },
 ) =>
   over(
     door,
@@ -2143,9 +2258,14 @@ export const artefactRegisterOn = (
     ),
     asked.request,
   );
-export const artefactImportOn = (door: Reached, runId: string, path: string, request: string) =>
+export const artefactImportOn = (
+  door: Reached,
+  owner: ArtefactOwned,
+  path: string,
+  request: string,
+) =>
   door.machine.profile === "local"
-    ? artefactRegisterOn(door, { runId, request, path })
+    ? artefactRegisterOn(door, { ...owner, request, path })
     : over(
         door,
         withArtefacts(
@@ -2153,7 +2273,7 @@ export const artefactImportOn = (door: Reached, runId: string, path: string, req
           door.desktop.board(),
           uploadArtefact(door.desktop, path).pipe(
             Effect.flatMap((uploaded) =>
-              door.desktop.artefactRegister({ runId, request, path: uploaded, snapshot: true }),
+              door.desktop.artefactRegister({ ...owner, request, path: uploaded, snapshot: true }),
             ),
           ),
         ),
@@ -2161,7 +2281,7 @@ export const artefactImportOn = (door: Reached, runId: string, path: string, req
       );
 export const artefactSeenOn = (
   door: Reached,
-  runId: string,
+  owner: ArtefactOwned,
   id: string,
   revision: number | null,
   request: string,
@@ -2171,7 +2291,7 @@ export const artefactSeenOn = (
     withArtefacts(
       door.desktop.capabilities(),
       door.desktop.board(),
-      door.desktop.artefactSeen({ runId, id, revision, request }),
+      door.desktop.artefactSeen({ ...owner, id, revision, request }),
     ),
     request,
   );

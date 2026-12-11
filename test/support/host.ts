@@ -485,9 +485,10 @@ export const stopHost = Effect.fn("HostTest.stopHost")(function* (dir: string) {
           ),
         ),
         Effect.suspend(() => Effect.forEach([...stopped.values()], holderLives)),
-        (owner, lives) => owner === null && Arr.every(lives, (live) => !live),
+        (_, lives) => Arr.every(lives, (live) => !live),
       ),
     (gone) => gone,
+    dir,
   );
 });
 

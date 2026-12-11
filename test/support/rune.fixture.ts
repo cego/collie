@@ -90,7 +90,16 @@ export const FLOCK: ReadonlyArray<FlockItem> = [
   { _tag: "Routes", profiles: ["local", "build", "laptop", "studio"] },
   { _tag: "Routed", machine: { profile: "local", name: "Local" } },
   snapshot(local, [
-    task({ id: "t1", name: "Strapi prod seeder", herd: "h1", phase: "building" }),
+    task({
+      id: "t1",
+      name: "Strapi prod seeder",
+      herd: "h1",
+      phase: "building",
+      offers: [
+        { id: "carry-on", title: "Take over", run: "r1", takesOver: true },
+        { id: "look-again", title: "Look again", run: "r1" },
+      ],
+    }),
     task({
       id: "t2",
       name: "Fix the login redirect",
