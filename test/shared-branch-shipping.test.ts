@@ -539,38 +539,119 @@ test("shared-branch Runs on one shared branch are one Task, which offers Release
     [],
   ));
 
-test("sharedBranches names each Task merging into a shared branch with its merge request's state, the shared branch's own Task and final merge request, and is ready only when every Task is merged in and it is not behind", () =>
+const filedRun = Effect.fn("test.filedRun")(function* (
+  door: Door,
+  checkout: string,
+  project: string,
+  request: string,
+  id: string,
+  input: Readonly<Record<string, string>>,
+) {
+  const task =
+    (yield* acted(door, { kind: "create_task", instruction: request, project }, `task-${request}`))
+      ?.task ?? "";
+  const { runId } = yield* door
+    .start({ project: checkout, id, request, input, task })
+    .pipe(Effect.orDie);
+  return { task, runId };
+});
+
+test("sharedBranches names only its Project's Tasks merging into a shared branch, with their merge requests' states, and the shared branch's own Task and final merge request", () =>
   proves(
     "collie-shared-tasks-",
     (world) =>
       Effect.gen(function* () {
         const { client, door, project, checkout } = yield* sharedShop(world, [
           mrOf("7", SHARED),
-          mrOf("8", "feature/search", "merged"),
+          mrOf("8", SHARED, "merged"),
+          mrOf("9", SHARED),
         ]);
-        const [open = "", merged = ""] = yield* carried(client, door, world, ["7", "8"]);
-        const final = yield* kept(client, checkout, "keep-final", "true");
-        expect((yield* ended(client, final)).status.status).toBe("complete");
+        const other = yield* created(door, "Other");
+        const open = yield* filedRun(door, checkout, project, "carry-7", "carries", {
+          mr: mrUrl("7"),
+        });
+        const merged = yield* filedRun(door, checkout, project, "carry-8", "carries", {
+          mr: mrUrl("8"),
+        });
+        yield* filedRun(door, checkout, other, "carry-9", "carries", {
+          mr: mrUrl("9"),
+          onto: SHARED,
+        });
+        const final = yield* filedRun(door, checkout, project, "keep-final", "shared-branch", {
+          shared: SHARED,
+          final: "true",
+        });
+        expect((yield* ended(client, final.runId)).status.status).toBe("complete");
         const finalCard = yield* until(
-          () => cardOf(door, final),
+          () => cardOf(door, final.runId),
           (one) => (one?.mr ?? null) !== null,
         );
-        const taskOf = (runId: string) => Effect.map(cardOf(door, runId), (one) => one?.id);
+        const readOf = Effect.fn("test.readOf")(function* () {
+          const read = yield* door.sharedBranches({ project }).pipe(Effect.orDie);
+          return Arr.findFirst(read.branches, (one) => one.branch === SHARED).pipe(
+            Option.getOrThrow,
+          );
+        });
 
-        const read = yield* door.sharedBranches({ project }).pipe(Effect.orDie);
-        const byBranch = Rec.fromEntries(
-          Arr.map(read.branches, (one) => [one.branch, one] as const),
+        const first = yield* until(readOf, (one) => one.tasks.length >= 2);
+        expect(
+          Arr.sort(
+            first.tasks,
+            Order.mapInput(Order.String, (one: { task: string }) => one.task),
+          ),
+        ).toEqual(
+          Arr.sort(
+            [
+              { task: open.task, mr: mrUrl("7"), state: "open" as const },
+              { task: merged.task, mr: mrUrl("8"), state: "merged" as const },
+            ],
+            Order.mapInput(Order.String, (one: { task: string }) => one.task),
+          ),
         );
-        expect(byBranch[SHARED]).toMatchObject({
-          tasks: [{ task: yield* taskOf(open), mr: mrUrl("7"), state: "open" }],
-          final: { task: finalCard?.id, mr: finalCard?.mr },
-          ready: false,
-        });
-        expect(byBranch["feature/search"]).toMatchObject({
-          tasks: [{ task: yield* taskOf(merged), mr: mrUrl("8"), state: "merged" }],
-          final: null,
-          ready: true,
-        });
+        expect(first.final).toEqual({ task: finalCard?.id ?? "", mr: finalCard?.mr ?? "" });
+        expect(first.behind?.count).toBe(0);
+        expect(first.ready).toBe(false);
+      }).pipe(Effect.orDie),
+    [],
+  ));
+
+test("a shared-branch Run whose push origin refuses because its shared branch moved meanwhile ends saying to start another, and leaves origin's new head", () =>
+  proves(
+    "collie-shared-raced-",
+    (world) =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const { client, checkout, origin } = yield* sharedShop(world, []);
+        const racer = `${world.home}/racer`;
+        const race = Arr.join(
+          [
+            `git clone -q -b ${SHARED} ${origin} ${racer}`,
+            `git -C ${racer} -c user.name=Racer -c user.email=racer@example.com commit -q --allow-empty -m Race`,
+            `git -C ${racer} push -q origin ${SHARED}`,
+          ],
+          " && ",
+        );
+        const checks = yield* encode([
+          { name: "unit", executable: "sh", argv: ["-c", race], cwd: "worktree" },
+        ]).pipe(Effect.orDie);
+        yield* fs.writeFileString(`${checkout}/.collie/verify.json`, checks);
+        yield* git(checkout, "commit", "-q", "-am", "Race the shared branch in the Check");
+        yield* git(checkout, "push", "-q", "origin", "master", `master:${SHARED}`);
+        yield* moved(checkout);
+
+        const runId = yield* kept(client, checkout, "keep-raced");
+        const view = yield* until(
+          () => viewOf(client, runId),
+          (one) =>
+            one.parked !== null ||
+            (one.status.status !== "pending" && one.status.status !== "suspended"),
+        );
+
+        expect(view.status.status).toBe("failed");
+        expect(view.status.status === "failed" ? view.status.reason : "").toContain(
+          `Start shared-branch again`,
+        );
+        expect(yield* git(origin, "log", "-1", "--format=%s", SHARED)).toBe("Race");
       }).pipe(Effect.orDie),
     [],
   ));

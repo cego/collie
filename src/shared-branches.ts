@@ -138,13 +138,15 @@ const mergeTrial = Effect.fn("SharedBranches.mergeTrial")(function* (
   return failed;
 });
 
-const progressOf = (
+export const progressOf = (
   views: ReadonlyArray<TaskView>,
+  project: string,
   branch: string,
   behind: SharedBranchRead["behind"],
 ) => {
+  const members = Arr.filter(views, (view) => view.projectId?.id === project);
   const tasks = Arr.map(
-    Arr.filter(views, (view) => view.target?.branch === branch),
+    Arr.filter(members, (view) => view.target?.branch === branch),
     (view) => ({
       task: view.id,
       mr: view.mr,
@@ -156,7 +158,7 @@ const progressOf = (
             : ("open" as const),
     }),
   );
-  const own = Arr.findFirst(views, (view) => view.branch === branch).pipe(Option.getOrNull);
+  const own = Arr.findFirst(members, (view) => view.branch === branch).pipe(Option.getOrNull);
   const returned: Pick<SharedBranchRead, "tasks" | "final" | "ready"> = {
     tasks,
     final: own === null ? null : { task: own.id, mr: own.mr },
@@ -167,6 +169,7 @@ const progressOf = (
 
 const readOne = Effect.fn("SharedBranches.readOne")(function* (
   path: string,
+  project: string,
   target: string,
   base: { readonly ref: string } | { readonly why: string },
   one: SharedBranch,
@@ -176,7 +179,7 @@ const readOne = Effect.fn("SharedBranches.readOne")(function* (
   if ("why" in base || "why" in head) {
     const returned: SharedBranchRead = {
       ...one,
-      ...progressOf(views, one.branch, null),
+      ...progressOf(views, project, one.branch, null),
       target,
       behind: null,
       trial: {
@@ -201,7 +204,7 @@ const readOne = Effect.fn("SharedBranches.readOne")(function* (
   });
   const returned: SharedBranchRead = {
     ...one,
-    ...progressOf(views, one.branch, { count, commits }),
+    ...progressOf(views, project, one.branch, { count, commits }),
     target,
     behind: { count, commits },
     trial: yield* mergeTrial(path, head.ref, base.ref),
@@ -222,5 +225,7 @@ export const readSharedBranches = Effect.fn("SharedBranches.read")(function* (
   }
   const { path, target } = yield* checkoutOf(env, project);
   const base = yield* fetched(path, target);
-  return yield* Effect.forEach(shared, (one) => readOne(path, target, base, one, views));
+  return yield* Effect.forEach(shared, (one) =>
+    readOne(path, project.id, target, base, one, views),
+  );
 });

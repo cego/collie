@@ -266,11 +266,21 @@ export default defineWorkflow({
         yield* Activity.make({
           name: "push",
           success: Schema.Void,
+          error: WorkflowError,
           execute: Effect.gen(function* () {
             const pushed = yield* host
               .publish({ runId, title: "", file: "", pushOnly: true, branch, onto: target })
               .pipe(Effect.result);
             if (pushed._tag === "Failure") {
+              const now = yield* git(cwd, ["fetch", "--quiet", "origin", `refs/heads/${branch}`]);
+              if (
+                now.code === 0 &&
+                (yield* git(cwd, ["rev-parse", "FETCH_HEAD"])).out !== fetched
+              ) {
+                return yield* new WorkflowError({
+                  reason: `origin's ${branch} moved while this Run merged ${target} into it, so nothing was pushed. Start shared-branch again to merge onto its new head.`,
+                });
+              }
               return yield* parked(
                 runId,
                 `origin refused ${branch}: ${pushed.failure.reason}. Repair it, then resume ${runId}.`,
