@@ -521,8 +521,17 @@ fn undo_sends_nothing_and_gives_the_card_back_its_question_and_choices() {
         Some(before_prompt.as_str())
     );
     assert_eq!(card_choices(&runtime), before_choices);
-    assert_eq!(said(&runtime, "card-t1-answer"), "Answer…");
-    press_at(&mut runtime, "card-t1-answer", answered + 6_100.0);
+    assert!(
+        !shown(&runtime, "card-t1-answer"),
+        "a lone question's options answer it, so its form is in the menu"
+    );
+    press_at(&mut runtime, "card-t1-menu", answered + 6_100.0);
+    let item = within(&runtime.accessibility_json())
+        .into_iter()
+        .find(|n| n["role"] == "menu-item" && n["name"] == "Answer…")
+        .and_then(|n| n["key"].as_str().map(String::from))
+        .expect("Answer… in the card's menu");
+    press_at(&mut runtime, &item, answered + 6_300.0);
     assert_eq!(said(&runtime, "question-text"), before_prompt);
     assert_eq!(choices(&runtime), before_choices);
 }
@@ -544,6 +553,7 @@ fn each_held_answer_identifies_its_choice_when_two_runs_ask_what_next() {
         ),
     );
     press_at(&mut runtime, "card-t1-choice-Implement now", 100.0);
+    runtime.frame_at(1_100.0);
     press_at(&mut runtime, "card-t1-choice-Implement now", 1_200.0);
     assert_eq!(
         said(&runtime, "card-t1-receipt-r-t1-next-1"),
@@ -738,6 +748,7 @@ fn each_sent_answer_keeps_its_own_receipt_when_the_host_confirms_one() {
         ),
     );
     let answered = answer_yes(&mut runtime);
+    runtime.frame_at(answered + 400.0);
     press_at(&mut runtime, "card-t1-choice-flag", answered + 500.0);
     runtime.frame_at(answered + 6_000.0);
     assert_eq!(answers(&harness).len(), 2);

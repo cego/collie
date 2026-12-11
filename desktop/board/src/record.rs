@@ -14,6 +14,7 @@ pub mod tabs;
 pub(crate) mod view;
 pub mod when;
 
+use crate::board::model::is_settled;
 use crate::calls::{CallError, Stop};
 use crate::flow::inspector::{self, PartTab, StepLog};
 use crate::shell::panes::{Held, Out, POP_OUTS, Side, Window};
@@ -39,6 +40,7 @@ use tabs::{Landing, TabFacts};
 
 pub use diff::DiffTab;
 pub use view::view;
+pub(crate) use view::{fact, facts_tab};
 
 /// Opens a pane's terminal on the core, named for its Machine, as the `opened`th.
 pub type GoTo = Box<dyn Fn(TerminalPayload, String, u64) -> Tab>;
@@ -189,7 +191,8 @@ pub struct Record {
     pub at_active: bool,
     /// The evidence items opened under their rows: a check's output, a kept log, a note.
     pub expanded: Vec<String>,
-    pub park_recorded: bool,
+    /// The folds open on the Task's page, kept across its tabs.
+    pub folds: Vec<String>,
     /// The detail a card's face leaves out: its reports and Check tail.
     pub card: Option<CardDetailSuccess>,
     pub card_asked: bool,
@@ -221,7 +224,7 @@ impl Record {
         }
     }
 
-    fn new(installation: String, run: String, machine: String, serial: u64) -> Record {
+    pub(crate) fn new(installation: String, run: String, machine: String, serial: u64) -> Record {
         Record {
             artefacts: artefacts::Collection::default(),
             installation,
@@ -254,7 +257,7 @@ impl Record {
             flow_height: 0.0,
             at_active: false,
             expanded: Vec::new(),
-            park_recorded: false,
+            folds: Vec::new(),
             card: None,
             card_asked: false,
             task: None,
@@ -402,6 +405,7 @@ pub struct Kept {
     pub selected: Option<(String, i64)>,
     pub report_only: bool,
     pub archived: Option<collie_desktop_protocol::generated::FinishedTask>,
+    pub folds: Vec<String>,
 }
 
 /// What the Flow's inspector shows: the Step chosen, else the Run's current one; the run or
@@ -420,15 +424,34 @@ pub struct StepWork<'a> {
 }
 
 /// What decides a record's tabs; its Flow is the last one sent, as a later record may leave it out.
-fn facts_of(record: &Record, live: bool, flow: bool, mr: Option<String>) -> TabFacts {
+/// An ended Task's Agents is offered only while one of its agents lives or its pane is shown.
+fn planning(task: &Task) -> bool {
+    crate::board::model::column_of(task) == crate::board::model::Column::Planning
+}
+
+/// The Task's evidence read from `taskRuns` lists an item of this Run.
+fn task_evidence(record: &Record) -> bool {
+    matches!(&record.runs, Some(Ok(Some(read))) if read.runs.iter().any(|one| one.run == record.run && !one.evidence.is_empty()))
+}
+
+fn facts_of(record: &Record, live: bool, flow: bool, task: Option<&Task>) -> TabFacts {
+    let chosen = record.chosen.as_deref();
+    let working = task.is_none_or(|task| {
+        (!is_settled(&task.state) && !planning(task))
+            || task.agents.iter().any(|a| a.status != agents::ENDED)
+    });
+    let terminal = tabs::offers_terminal(live, chosen) && (working || chosen == Some("terminal"));
     let Some(detail) = record.detail() else {
         return TabFacts {
-            terminal: tabs::offers_terminal(live, record.chosen.as_deref()),
+            task: record.task.is_some(),
+            planning: task.is_some_and(planning),
+            terminal,
             ..TabFacts::default()
         };
     };
-    let mrs = tabs::mr_tabs_of(detail.mrs.as_ref());
     TabFacts {
+        task: record.task.is_some(),
+        planning: task.is_some_and(planning),
         flow,
         loaded: true,
         plan: detail.plan.is_some(),
@@ -436,9 +459,24 @@ fn facts_of(record: &Record, live: bool, flow: bool, mr: Option<String>) -> TabF
         findings: !detail.findings.is_empty(),
         target: matches!(&record.source, Some(Landing::Source { tab: "review", .. })),
         diff: detail.diff.as_ref().is_some_and(|d| !d.files.is_empty()),
-        terminal: tabs::offers_terminal(live, record.chosen.as_deref()),
-        mr: detail.mr.as_ref().map(|_| tabs::mr_tab(mr.as_deref())),
-        mrs,
+        checks: !detail.verifications.is_empty(),
+        evidence: chosen == Some("evidence")
+            || !detail.verifications.is_empty()
+            || !detail.evidence.is_empty()
+            || detail
+                .handoff_files
+                .clone()
+                .flatten()
+                .is_some_and(|f| !f.is_empty())
+            || matches!(detail.tail, Some(Review::Text(_)))
+            || record.artefacts.selected.is_some()
+            || record
+                .artefacts
+                .items
+                .as_ref()
+                .is_some_and(|i| !i.is_empty())
+            || task_evidence(record),
+        terminal,
         pending: detail.pending.clone().unwrap_or_default(),
     }
 }
@@ -499,6 +537,7 @@ impl App {
                 selected: record.artefacts.selected.clone(),
                 report_only: record.artefacts.report_only,
                 archived: record.archived.clone(),
+                folds: record.folds.clone(),
             },
         };
         let said = (
@@ -639,11 +678,20 @@ impl App {
         tab: Option<&str>,
         kept: Kept,
     ) {
+        let opening = tab.map(tabs::opening_of);
+        let details = opening.as_ref().is_some_and(|o| o.details);
         self.close_record();
         self.opened += 1;
         self.open_run = Some((installation.clone(), run.clone()));
         let mut record = Record::new(installation.clone(), run.clone(), machine, self.opened);
-        record.chosen = tab.map(String::from);
+        record.chosen = opening.as_ref().map(|o| o.view.clone());
+        record.folds = kept.folds;
+        if let Some(fold) = opening
+            .and_then(|o| o.fold)
+            .filter(|f| !record.folds.contains(f))
+        {
+            record.folds.push(fold);
+        }
         record.task = task;
         record.context = kept.context;
         record.runs = kept.runs;
@@ -675,6 +723,29 @@ impl App {
             self.read_card_detail();
         }
         self.tab_opened();
+        if details {
+            self.open_record_details();
+        }
+    }
+
+    /// Opens the Details drawer on the open record's Task and Run.
+    pub fn open_record_details(&mut self) {
+        let Some(record) = &self.record.open else {
+            return;
+        };
+        let (installation, machine, run) = (
+            record.installation.clone(),
+            record.machine.clone(),
+            record.run.clone(),
+        );
+        let task = self
+            .task_of_record()
+            .map(|task| task.id.clone())
+            .or_else(|| record.task.clone())
+            .unwrap_or_default();
+        let card = self.placed_at(&machine, &task).map(|p| p.key);
+        self.read_card_detail();
+        self.show_details(card, installation, machine, task, Some(run));
     }
 
     fn read_card_detail(&mut self) {
@@ -753,8 +824,19 @@ impl App {
                 }
                 self.diff_files_changed();
                 self.tab_opened();
+                self.read_catalogue_once();
             }
             Err(why) => record.ended = Some(why),
+        }
+    }
+
+    /// Evidence's presence depends on the catalogue, so it is read before its fold opens.
+    fn read_catalogue_once(&mut self) {
+        let unread = self.record.open.as_ref().is_some_and(|r| {
+            r.artefacts.items.is_none() && !r.artefacts.loading && r.artefacts.failed.is_none()
+        });
+        if unread {
+            self.read_artefacts(false);
         }
     }
 
@@ -867,55 +949,80 @@ impl App {
         (!self.record_live()).then(|| "its Machine is out of reach".to_string())
     }
 
+    fn tab_facts(&self) -> Option<TabFacts> {
+        let record = self.record.open.as_ref()?;
+        let mut facts = facts_of(
+            record,
+            self.record_live(),
+            self.flow.is_some(),
+            self.task_of_record(),
+        );
+        // A diff read whole, as `diff_read` hands one, is shown before the record says it has one.
+        facts.diff |= self.diff.is_some();
+        facts.terminal |= self.chat_tab().is_some();
+        Some(facts)
+    }
+
     pub fn record_tabs(&self) -> Vec<tabs::Tab> {
         let Some(record) = &self.record.open else {
             return Vec::new();
         };
-        let overview = record.task.is_some().then(|| tabs::Tab {
-            label: "Overview".into(),
-            value: "overview".into(),
-            loading: false,
-        });
         if record.run.is_empty() {
-            let terminal = self.chat_tab().map(|_| tabs::Tab {
-                label: "Terminal".into(),
-                value: "terminal".into(),
-                loading: false,
-            });
-            return overview.into_iter().chain(terminal).collect();
+            let queued = TabFacts {
+                task: record.task.is_some(),
+                planning: self.task_of_record().is_some_and(planning),
+                terminal: self.chat_tab().is_some(),
+                ..TabFacts::default()
+            };
+            return tabs::record_tabs(&queued)
+                .into_iter()
+                .filter(|tab| tab.value != "evidence")
+                .collect();
         }
-        let mr = self.task_of_record().and_then(|task| task.mr.clone());
-        let mut tabs = tabs::record_tabs(&facts_of(
-            record,
-            self.record_live(),
-            self.flow.is_some(),
-            mr,
-        ));
-        // A diff read whole, as `diff_read` hands one, is shown before the record says it has one.
-        if self.diff.is_some() && !tabs.iter().any(|t| t.value == "diff") {
-            let at = tabs.iter().position(|t| t.value == "log").unwrap_or(0);
-            tabs.insert(
-                at,
-                tabs::Tab {
-                    label: "Diff".into(),
-                    value: "diff".into(),
-                    loading: false,
-                },
-            );
-        }
-        tabs.splice(0..0, overview);
-        tabs
+        self.tab_facts()
+            .map(|facts| tabs::record_tabs(&facts))
+            .unwrap_or_default()
     }
 
-    /// The tab shown on the open record.
+    /// The view shown on the open record: a tab's own, or within Review & test the diff, and
+    /// within Agents the terminal. A Run opened outside its Task opens on its Flow.
     pub fn record_tab(&self) -> String {
-        let chosen = self.record.open.as_ref().and_then(|r| r.chosen.as_deref());
-        tabs::tab_shown(&self.record_tabs(), chosen)
+        let Some(record) = self.record.open.as_ref() else {
+            return "log".into();
+        };
+        let chosen = record
+            .chosen
+            .as_deref()
+            .or(record.task.is_none().then_some("flow"));
+        match tabs::tab_shown(&self.record_tabs(), chosen.map(tabs::tab_of)).as_str() {
+            "agents" => "terminal".into(),
+            "review" if chosen == Some("diff") => "diff".into(),
+            shown => self.record_view_of(shown),
+        }
     }
 
-    /// Shows `tab`; a comment box or a draft's edit open on the tab left closes, saving nothing.
+    /// Review & test shows its diff while it has no review text to read.
+    fn record_view_of(&self, asked: &str) -> String {
+        let texts = self
+            .tab_facts()
+            .is_some_and(|f| f.review_text || f.findings || f.target || f.checks);
+        if asked == "review" && !texts {
+            "diff"
+        } else {
+            asked
+        }
+        .into()
+    }
+
+    /// Shows `tab`, or where a tab of an earlier name went; a comment box or a draft's edit open
+    /// on the tab left closes, saving nothing.
     pub fn show_tab(&mut self, tab: &str) {
-        if self.record_tab() != tab {
+        let opening = tabs::opening_of(tab);
+        if opening.details {
+            self.open_record_details();
+        }
+        let tab = opening.view.as_str();
+        if self.record_tab() != self.record_view_of(tab) {
             self.hide_artefact();
             self.close_comment();
             self.close_diff_comment();
@@ -926,8 +1033,40 @@ impl App {
                 record.launched = None;
                 self.sending = None;
             }
+            if let Some(fold) = opening.fold.filter(|f| !record.folds.contains(f)) {
+                record.folds.push(fold);
+            }
         }
         self.tab_opened();
+    }
+
+    /// Opens or closes one of the page's folds; it stays as left while the Task is open.
+    pub fn toggle_fold(&mut self, fold: &str) {
+        let Some(record) = &mut self.record.open else {
+            return;
+        };
+        match record.folds.iter().position(|one| one == fold) {
+            Some(at) => {
+                record.folds.remove(at);
+                if fold == "artefacts" {
+                    self.hide_artefact();
+                }
+            }
+            None => record.folds.push(fold.into()),
+        }
+        self.tab_opened();
+    }
+
+    pub fn fold_open(&self, fold: &str) -> bool {
+        self.record
+            .open
+            .as_ref()
+            .is_some_and(|r| r.folds.iter().any(|one| one == fold))
+    }
+
+    /// Whether the record's Artefacts are on screen: Evidence, its Artefacts fold open.
+    pub fn artefacts_shown(&self) -> bool {
+        self.record_tab() == "evidence" && self.fold_open("artefacts")
     }
 
     /// Shows Terminal from `control` on the tab shown; Back returns there and focuses it.
@@ -944,11 +1083,12 @@ impl App {
     /// Shows `tab`; back on Diff, the file read last is scrolled to again.
     pub fn show_tab_tx(&mut self, tab: &str, tx: &mut rune::Tx) {
         let was = self.record_tab();
-        if was == "diff" && tab != "diff" {
+        let to = self.record_view_of(&tabs::opening_of(tab).view);
+        if was == "diff" && to != "diff" {
             self.diff_left();
         }
         self.show_tab(tab);
-        if tab == "diff" && was != "diff" {
+        if to == "diff" && was != "diff" {
             self.diff_returned(tx);
         }
     }
@@ -968,9 +1108,17 @@ impl App {
             }
             "diff" => self.read_diff(),
             "plan" => self.read_plan_file(),
-            "evidence" => self.read_shots(),
-            "artefacts" => self.read_artefacts(false),
-            "facts" => self.read_card_detail(),
+            "evidence" => {
+                self.read_shots();
+                let loaded = self
+                    .record
+                    .open
+                    .as_ref()
+                    .is_some_and(|r| r.detail().is_some());
+                if loaded && self.fold_open("artefacts") {
+                    self.read_artefacts(false);
+                }
+            }
             _ => {}
         }
     }
@@ -1722,12 +1870,6 @@ impl App {
             record.serial,
         );
         self.read_part(installation, run, serial, item.to_string(), Vec::new());
-    }
-
-    pub fn toggle_park_recorded(&mut self) {
-        if let Some(record) = &mut self.record.open {
-            record.park_recorded = !record.park_recorded;
-        }
     }
 
     /// Opens `item` under its Evidence row, read the first time, or closes it.

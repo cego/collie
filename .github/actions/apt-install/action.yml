@@ -24,6 +24,8 @@ runs:
           . /etc/os-release
           printf 'Types: deb\nURIs: http://archive.ubuntu.com/ubuntu\nSuites: %s %s-updates %s-backports\nComponents: main universe restricted multiverse\nSigned-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg\n\nTypes: deb\nURIs: http://security.ubuntu.com/ubuntu\nSuites: %s-security\nComponents: main universe restricted multiverse\nSigned-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg\n' "$VERSION_CODENAME" "$VERSION_CODENAME" "$VERSION_CODENAME" "$VERSION_CODENAME" | sudo tee /etc/apt/sources.list.d/ubuntu.sources >/dev/null
         fi
+        # packages.microsoft.com answered 403 on 2026-12-11 and failed the update; nothing installed here comes from it.
+        sudo find /etc/apt/sources.list.d -type f -exec grep -q 'packages.microsoft.com' {} ';' -delete
         sudo apt-get update
         sudo apt-get install -y -o Dir::Cache::archives="$HOME/apt-debs" $PACKAGES
         sudo chown -R "$USER" ~/apt-debs

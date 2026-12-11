@@ -352,7 +352,7 @@ fn projects(app: &App) -> Vec<(String, ProjectId)> {
     named
 }
 
-fn project_name(app: &App, id: &ProjectId) -> Option<String> {
+pub(crate) fn project_name(app: &App, id: &ProjectId) -> Option<String> {
     app.machines
         .iter()
         .filter(|shown| shown.machine.installation == id.installation)
