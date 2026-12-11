@@ -4,7 +4,7 @@ import * as Arr from "effect/Array";
 import * as Str from "effect/String";
 import { pipe as pipe_ } from "effect/Function";
 import { withNotice } from "./redact";
-import { Clock, Data, Effect, Option, Path, Result, Schema, Semaphore } from "effect";
+import { Clock, Data, Effect, FileSystem, Option, Path, Result, Schema, Semaphore } from "effect";
 import { CardRows } from "./card-rows";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import {
@@ -106,7 +106,6 @@ import { Herdr, TASK_CHAT_LABEL } from "./herdr";
 import { CLAUDE_CHAT_MODEL, taskChatLaunch } from "./chat";
 import { ownCheckout, taskContext } from "./task-chat";
 import { shell } from "./inputs";
-import { defaultStart } from "./worktree";
 import { readTaskContext } from "./task-record";
 import { runDir } from "./engine";
 import { Artefacts, projectOwner } from "./artefacts";
@@ -205,6 +204,9 @@ export const taskChatWhere = Effect.fn("RunActions.taskChatWhere")(function* (
   env: PluginEnv,
   named: string | undefined,
 ) {
+  if (named !== undefined && Str.trim(named) === "") {
+    return { error: "the workspace is blank: name a checkout, or projects-root" };
+  }
   const resolved = yield* startIn(env, named);
   if ("error" in resolved) {
     return resolved;
@@ -219,6 +221,10 @@ export const taskChatWhere = Effect.fn("RunActions.taskChatWhere")(function* (
   const own = yield* collieOwnRefusal(env, where.found.label, where.found.cwd);
   if (own !== null) {
     return { error: own };
+  }
+  const inside = yield* shell("git", ["rev-parse", "--is-inside-work-tree"], where.found.cwd);
+  if (inside.code !== 0 || Str.trim(inside.stdout) !== "true") {
+    return { error: `${named} names no checkout: ${where.found.cwd} is not a git checkout` };
   }
   return { source: where.found.cwd };
 });
@@ -1888,7 +1894,10 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
           operation: "task_chat",
           request: by.requestId,
           ...by,
-          asked: { task: action.task, workspace: action.workspace ?? null },
+          asked:
+            action.workspace === undefined
+              ? { task: action.task }
+              : { task: action.task, workspace: action.workspace },
           result: TaskChatOpened,
         },
         openTaskChat(env, action.task, where),
@@ -3121,7 +3130,35 @@ export const createSuggested = Effect.fn("runActions.createSuggested")(function*
   }
 });
 
-const openingChat = Semaphore.makeUnsafe(1);
+const openingChats = new Map<string, Semaphore.Semaphore>();
+const openingChat = (task: string) => {
+  const known = openingChats.get(task);
+  if (known !== undefined) {
+    return known;
+  }
+  const made = Semaphore.makeUnsafe(1);
+  openingChats.set(task, made);
+  return made;
+};
+
+const sourceFile = (stateDir: string, task: string) =>
+  Effect.map(Path.Path, (path) => path.join(stateDir, "task-chats", task, "source"));
+
+export const planningSource = Effect.fn("RunActions.planningSource")(function* (
+  stateDir: string,
+  task: string,
+) {
+  const kept = yield* (yield* FileSystem.FileSystem)
+    .readFileString(yield* sourceFile(stateDir, task))
+    .pipe(Effect.orElseSucceed(() => ""));
+  return Str.trim(kept) || null;
+});
+
+const remoteGit = (args: Array<string>, cwd: string) =>
+  shell("git", args, cwd).pipe(
+    Effect.timeoutOption("2 minutes"),
+    Effect.map(Option.getOrElse(() => ({ code: 124, stdout: "", stderr: "timed out" }))),
+  );
 
 class PlanningCheckoutRefused extends Data.TaggedError("PlanningCheckoutRefused")<{
   readonly message: string;
@@ -3132,17 +3169,28 @@ const cutPlanningCheckout = Effect.fn("RunActions.cutPlanningCheckout")(function
   source: string,
   at: string,
 ) {
-  const fetched = yield* shell("git", ["fetch", "--quiet", "origin"], source);
-  if (
-    fetched.code !== 0 &&
-    (yield* shell("git", ["remote", "get-url", "origin"], source)).code === 0
-  ) {
+  const remote = yield* remoteGit(["ls-remote", "--symref", "origin", "HEAD"], source);
+  const branch = /^ref: refs\/heads\/(\S+)\tHEAD$/m.exec(remote.stdout)?.[1];
+  if (remote.code !== 0 || branch === undefined) {
     return yield* new PlanningCheckoutRefused({
-      message: `could not fetch origin in ${source}: ${Str.trim(fetched.stderr ?? "")}`,
+      message: `could not read origin's default branch in ${source}: ${Str.trim(remote.stderr ?? "")}`,
     });
   }
-  const base = yield* defaultStart(source, shell);
-  const added = yield* shell("git", ["worktree", "add", "--quiet", "--detach", at, base], source);
+  const tracking = `refs/remotes/origin/${branch}`;
+  const fetched = yield* remoteGit(
+    ["fetch", "--quiet", "origin", `+refs/heads/${branch}:${tracking}`],
+    source,
+  );
+  if (fetched.code !== 0) {
+    return yield* new PlanningCheckoutRefused({
+      message: `could not fetch origin's ${branch} in ${source}: ${Str.trim(fetched.stderr ?? "")}`,
+    });
+  }
+  const added = yield* shell(
+    "git",
+    ["worktree", "add", "--quiet", "--detach", at, tracking],
+    source,
+  );
   if (added.code !== 0) {
     return yield* new PlanningCheckoutRefused({
       message: `could not cut a planning checkout of ${source}: ${Str.trim(added.stderr ?? "")}`,
@@ -3157,7 +3205,7 @@ const openTaskChat = (
   task: string,
   where: { readonly root: string } | { readonly source: string } | null,
 ) =>
-  openingChat.withPermits(1)(
+  openingChat(task).withPermits(1)(
     Effect.gen(function* () {
       const herdr = new Herdr(env);
       const answer = (terminal: string) => {
@@ -3182,7 +3230,15 @@ const openTaskChat = (
       const checkout =
         kept ??
         (where !== null && "source" in where
-          ? yield* cutPlanningCheckout(where.source, planning)
+          ? yield* cutPlanningCheckout(where.source, planning).pipe(
+              Effect.tap(() =>
+                Effect.flatMap(sourceFile(env.stateDir, task), (at) =>
+                  Effect.flatMap(FileSystem.FileSystem, (fs) =>
+                    fs.writeFileString(at, where.source),
+                  ),
+                ),
+              ),
+            )
           : undefined);
       const launch = yield* taskChatLaunch({
         env,

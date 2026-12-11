@@ -473,7 +473,7 @@ const plannedIn = Effect.fn("task.plannedIn")(function* (
   env: PluginEnv,
   named: string | undefined,
 ) {
-  if (named === undefined || named === PROJECTS_ROOT_OPTION) {
+  if (named === undefined || Str.trim(named) === "" || named === PROJECTS_ROOT_OPTION) {
     return named;
   }
   const at = (yield* Path.Path).resolve(env.cwd, named);
@@ -496,7 +496,11 @@ const chat = Command.make(
         Option.getOrUndefined((yield* root).workspace),
       );
       return yield* mutating(
-        { operation: "task_chat", run: null, args: { task } },
+        {
+          operation: "task_chat",
+          run: null,
+          args: named === undefined ? { task } : { task, workspace: named },
+        },
         requestId,
         (env, id) =>
           Effect.gen(function* () {
