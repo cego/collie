@@ -2440,7 +2440,8 @@ and while focus is elsewhere in the window, such as the Flock chat.
 Until its details arrive, a record shows a row of placeholder tabs and a placeholder body;
 a Run whose details are not on its Machine says so, and a Machine out of reach shows its
 banner. A card's record is its Task's page, which opens on **Overview** unless the board asked for a
-tab or a jump chose one; a Run's record opened outside a Task opens on **Flow** where the host
+tab or a jump chose one, or the Task is in Planning: then **Plan & chat** leads the tabs, Overview
+second, and the page opens on it; a Run's record opened outside a Task opens on **Flow** where the host
 supplies one. The page has six tabs, in order: **Overview**; **Plan & chat**, the plan with a
 button that opens the Task's chat; **Flow**; **Review & test**, the review and the diff, with a
 switch between them where the Run has both; **Evidence**, with **Artefacts** and **Log** folded
@@ -2494,7 +2495,7 @@ you leave, and one still being read then waits for Play. A jump to a finding lan
 target instead. Closing the record, or opening another Task's, forgets every place.
 Switching Runs in the same Task resets those tabs but keeps the Flow and its selection.
 
-The record's **Plan** tab renders the spec, read whole from the host where it is longer than the
+The record's **Plan & chat** tab renders the spec, read whole from the host where it is longer than the
 details carry, and lists the tickets, each expanding
 in place, read from the host when first opened. Where the spec has two headings or more, a
 contents list above it names those of levels 1 to 3, and pressing one scrolls its heading to
@@ -2574,7 +2575,7 @@ on a page load from the network, and nothing may move Desktop's window off its o
 rendered markdown is kept inside its own box. A web link in it opens in your browser, never
 in Desktop.
 
-On the **Plan** tab you can write a Review comment on what you read: select text in the spec,
+On the **Plan & chat** tab you can write a Review comment on what you read: select text in the spec,
 in an expanded ticket or in a plan file a link opened, and a comment box with **Comment**
 opens at the top of the tab. On
 the **Diff** tab, select a line or a range of lines on either side, unified or side by
@@ -2615,7 +2616,7 @@ cleared; if the host refuses, its words are shown and every draft is kept, as is
 edited while it was sending. A successful **Try again** clears the original sent drafts
 and keeps any later edits. With no live agent, Send is disabled and the list says "This
 Run has no live agent to tell". Desktop never edits the plan: the
-agent does, and the Plan tab shows its rewrite. An agent sends the same kind of message with
+agent does, and the Plan & chat tab shows its rewrite. An agent sends the same kind of message with
 `collie run steer --to`.
 
 A comment box names where its words go before you send them. **Private draft** is the

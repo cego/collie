@@ -2437,8 +2437,13 @@ fn a_planning_task_opens_on_plan_and_chat_with_its_overview_beside_it() {
         Ok(settled("r-t-plan", json!({"flow": flows["before"]}))),
     );
     settle(&harness, &mut runtime);
-    assert_eq!(tab_keys(&runtime), ["tab-plan", "tab-overview"]);
+    assert_eq!(
+        tab_keys(&runtime),
+        ["tab-plan", "tab-overview", "tab-flow", "tab-evidence"]
+    );
     assert_eq!(runtime.state.record_tab(), "plan");
+    press(&mut runtime, "record-runs");
+    assert_eq!(selected_tab(&runtime).as_deref(), Some("tab-flow"));
 
     let queued = task(
         "t-queued",

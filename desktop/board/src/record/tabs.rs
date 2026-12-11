@@ -28,7 +28,7 @@ impl Tab {
 pub struct TabFacts {
     /// The record is of a Task, which has an Overview and a Plan & chat even before it runs.
     pub task: bool,
-    /// A Task still being planned: Plan & chat leads, its Overview beside it.
+    /// A Task still being planned: Plan & chat leads, and the page opens on it.
     pub planning: bool,
     pub flow: bool,
     /// Whether the Run's details are loaded; every tab but Log and Terminal needs them.
@@ -47,16 +47,6 @@ pub struct TabFacts {
 
 /// A Task's six tabs, each left out while it has nothing to show; a Run's Log is in Evidence.
 pub fn record_tabs(facts: &TabFacts) -> Vec<Tab> {
-    if facts.planning {
-        let agents = facts.terminal.then(|| Tab::new("Agents", "agents"));
-        return [
-            Tab::new("Plan & chat", "plan"),
-            Tab::new("Overview", "overview"),
-        ]
-        .into_iter()
-        .chain(agents)
-        .collect();
-    }
     let loaded = facts.loaded;
     let coming = |parts: &[PendingItem]| loaded && parts.iter().any(|p| facts.pending.contains(p));
     let present: [(bool, Tab, &[PendingItem]); 6] = [
@@ -75,7 +65,7 @@ pub fn record_tabs(facts: &TabFacts) -> Vec<Tab> {
         (true, Tab::new("Evidence", "evidence"), &[]),
         (facts.terminal, Tab::new("Agents", "agents"), &[]),
     ];
-    present
+    let mut tabs: Vec<Tab> = present
         .into_iter()
         .filter_map(|(shown, tab, parts)| {
             if coming(parts) {
@@ -87,7 +77,11 @@ pub fn record_tabs(facts: &TabFacts) -> Vec<Tab> {
                 shown.then_some(tab)
             }
         })
-        .collect()
+        .collect();
+    if facts.planning {
+        tabs.sort_by_key(|tab| tab.value != "plan");
+    }
+    tabs
 }
 
 /// The tab that holds a view: Review & test holds the diff, Agents the terminal.
