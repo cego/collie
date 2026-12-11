@@ -869,6 +869,20 @@ A `project_create` may carry the Project's first `description`, and the `source`
 from, under the same rule: a door that speaks for the human writes it as revision 1, and an
 agent is refused with nothing created and told to create the Project without one and propose it.
 
+A Project keeps **artefacts** of its own, given to every Run in it: files and links that
+belong to the work rather than to one Run. Anyone attaches one, human or agent, through
+`collie_do`'s `artefact_register`, `artefact_seen` and `artefact_unseen` with `project`
+in place of `run`, or Desktop's `artefactRegister` with `project`; it is kept as a
+snapshot on the Machine that keeps the Project, registering the same path again with
+changed bytes is its next revision, and a Run's cleanup never removes it. `collie_artefacts`
+with `project` lists them and reads a revision by id, and `project show` and
+`collie_project` name them. `artefacts` search leaves them out unless it names the
+Project, or asks for every Project's with `projects`. Only the human removes one, with
+`collie_do`'s `project_artefact_remove` `{project, id}` from Desktop or chat carrying what
+the human said; an agent is refused with nothing changed. A removed artefact
+leaves the Project's list, search and the next Run's briefing, while its revisions still read
+by id, and anyone brings it back with `project_artefact_restore`.
+
 An agent reaches all of this through `collie_do`'s `project_create`, `project_set_repository`, `project_star`,
 `project_unstar`, `project_archive`, `project_restore`, `task_file`, `task_follow`,
 `task_unfollow`, `task_archive` and `task_restore`, which take the same ids and are carried out by the Machine that owns them. Labels come from the work and existing Task
@@ -3809,9 +3823,9 @@ So are the ones that write anything else: `confirm` (a proposal's id and content
 what became of a Run's work; `steerAbout`, which has the evaluator turn free words about a
 Run into actions and carries them out; `followUp`, which starts the follow-up the Run's
 Workflow declares; `propose`, which records what chat was asked for as a proposal and
-carries it out; `act`, which carries out the board's own actions on a Run (`stop`, `resume`,
-`release`, `hold`, `answer`, `deliver`, `followup`, `take_offer`, `start`) with no proposal, anything else
-being refused as `propose`'s; `reconcile`, which settles a proposal step nobody can account
+carries it out; `act`, which carries out board actions without a proposal, including Run
+actions (`stop`, `resume`, `release`, `hold`, `answer`, `deliver`, `followup`, `take_offer`, `start`)
+and Task actions such as `criterion_tick`; `reconcile`, which settles a proposal step nobody can account
 for; `settleDelivery`, which does the same for a message to an agent; `focus`, which
 selects a Run's newest live agent, or only the `agent` it names, and returns its core
 terminal address as `core` and `pane`, with its agent name. A Run with no live core agent
@@ -3836,6 +3850,42 @@ JSON and the host decodes them. `collie confirm`, `decline`, `steer`, `run dispo
 `run seen`, `proposal reconcile`, `run deliveries --reconcile` and `chat news --sent`, the board and
 chat's tools all go through these, so the host is the only writer of what they record
 ([ADR-0040](adr/0040-the-host-is-the-only-writer.md)).
+
+`collie act '<action-json>'` sends one board action. To tick an acceptance criterion, use
+`{"kind":"criterion_tick","task":"<task id>","ticket":"<ticket id>","criterion":"<criterion words>","ticked":true}`.
+Set `ticked` to `false` to untick it. Humans and agents use the same action, and the host
+records who acted and when. Use a ticket and criterion from the current Task checklist.
+The Task context shows the current spec's criteria or, if there is no spec, the criteria
+from the newest Run that has a plan. Each criterion shows its newest tick. The host matches
+criterion words when recording and reading ticks, ignoring changes in case or spacing.
+Checks and gates ignore ticks when evaluating proof. See
+[the acceptance criterion ADR](adr/draft-a-criterion-is-what-the-run-can-show-before-its-merge-request.md).
+
+A `deliver` action with `"plan":true` sends comments on a Run's plan. Desktop sets this
+when the drafts it sends are on the plan. Before the host hands the comments to anyone, it
+keeps every file under the Run's `plan/` as an Artefact revision, read as the Artefact
+index reads it: hidden files, paths that resolve outside `plan/`, and a `plan/` that
+resolves outside the Run are left out. This happens inside the request's own delivery, so
+only the copy of a request that delivers can keep it, and the revisions become the Run's
+record, with who sent them and when, only once the delivery is taken. An edit the recipient
+makes in reply is therefore always an edit since the send. If a plan file cannot be kept,
+such as one over the 100 MiB Artefact limit, nothing is delivered: the action fails. Marked
+sends to one Run go one at a time, so the newest send is the newest record. A replay of any
+request the Run already took, marked or not, records nothing. A marked send after every plan
+file is gone records an empty send, so the files removed before it no longer show. A `deliver` without the mark records nothing, and an older host
+ignores the field.
+
+After a marked send, the Run's plan panel in `runDetail` includes `sent`: `at`, `by`
+(`name` and `origin`), the plan files `added` and `removed` since, and the files `revised`.
+Each revised file lists its `sections`, compared as Task spec revisions are: by `#` and
+`##` heading, each line trimmed, blank lines ignored, and a line moved within its section
+unchanged. A line moved to another section reads as removed from one and added to the
+other. A plan file whose content differs from the send reads as revised. Each page of the
+record compares 256 KiB more of each side, so a file larger than the pages asked, at the
+send or now, reads as revised with `truncated` and the sections of the part compared; ask
+for another page to see further. A file's comparison is
+kept until its size, modification time, change time or inode changes. If `plan/` is gone, every sent file reads as removed and the
+panel's `spec` says the Run has no plan directory. A Run with no marked send has no `sent`.
 
 `read` answers `collie_run`, `collie_receipts`, `collie_workspaces`, `collie_handover`,
 `collie_task_changes` or `collie_change_diff` — and no other tool —

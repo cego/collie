@@ -950,6 +950,33 @@ export const asksArtefactRun = <A>(
     ),
   );
 
+export const asksArtefactOwner = <A>(
+  env: PluginEnv,
+  named: { readonly run?: string; readonly project?: string },
+  question: (
+    client: HostClient,
+    owner: { readonly runId?: string; readonly project?: string },
+  ) => Effect.Effect<A, HostFailure>,
+  door?: Door,
+) => {
+  if (named.project === undefined) {
+    return asksArtefactRun(
+      env,
+      named.run ?? "",
+      (client, runId) => question(client, { runId }),
+      door,
+    );
+  }
+  const [first, ...rest] = Str.split(named.project, ":");
+  const machine = rest.length === 0 ? undefined : first;
+  const project = rest.length === 0 ? first : Arr.join(rest, ":");
+  return asks(
+    { ...env, machine: machine === machineName() ? undefined : machine },
+    (client) => question(client, { project }),
+    door,
+  );
+};
+
 // WARNING: The first state is the current one, not a replay of what changed.
 export const watchRun: <R>(
   env: PluginEnv,
@@ -1382,6 +1409,7 @@ export const steerRun: (
     readonly agent?: string;
     readonly mode?: "boundary" | "now" | "interrupt";
     readonly attachments?: ReadonlyArray<string> | undefined;
+    readonly plan?: boolean | undefined;
     readonly door: Door;
   },
 ) => Effect.Effect<OpResult, never, Client> = (env, options) =>
@@ -1400,6 +1428,7 @@ export const steerRun: (
           agent: options.agent,
           mode: options.mode,
           attachments: options.attachments,
+          plan: options.plan,
         });
         // WARNING: Only a gone agent is carried on elsewhere: a refused send to a live one may still be working the text.
         const route =

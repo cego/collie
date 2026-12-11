@@ -21,11 +21,11 @@ pub use view::{view, view_in};
 use crate::App;
 use crate::calls::{CallError, Failure, Stop};
 use answers::{Answering, Sitting, answer_key, open_questions};
-use cards::CardAction;
+use cards::{CardAction, Disposition};
 use clicks::{BoardState, Gesture, Landed};
 use collie_desktop_protocol::generated::{
     CardDetailSuccess, CardDetailSuccessCheck, CredentialsSuccess, FlockItem, OffersSuccessItem,
-    Proposal, Question, WorkflowsSuccessItem,
+    Proposal, Question, TaskRunsSuccess, WorkflowsSuccessItem,
 };
 use questionnaire::{Does, Event, Questionnaire};
 use rune::TextEdit;
@@ -1156,11 +1156,12 @@ impl App {
             return;
         };
         let installation = card.installation.to_string();
-        let (run, name, as_of, unseen) = (
+        let (run, name, as_of, unseen, task) = (
             card.task.run.clone(),
             card.task.name.clone(),
             card.as_of,
             card.task.unseen == Some(true),
+            card.task.id.clone(),
         );
         match action {
             CardAction::OpenTask => self.open_card(key),
@@ -1240,6 +1241,13 @@ impl App {
                 );
             }
             CardAction::Dispose {
+                disposition: Disposition::Superseded,
+                r#ref,
+                ..
+            } if task != run => {
+                self.supersede_from_card(key, installation, task, run, r#ref.clone())
+            }
+            CardAction::Dispose {
                 disposition, r#ref, ..
             } => {
                 self.act(
@@ -1264,6 +1272,43 @@ impl App {
                 }
             }
         }
+    }
+
+    /// A card's Superseded opens the Task's Flow with "Mark superseded by…" for its Run where
+    /// the Task has a later one, and otherwise records it naming `fallback`, as it always has.
+    fn supersede_from_card(
+        &mut self,
+        key: &str,
+        installation: String,
+        task: String,
+        run: String,
+        fallback: String,
+    ) {
+        let Some(core) = self.core.clone() else {
+            return;
+        };
+        let key = key.to_string();
+        core.request(
+            "taskRuns",
+            json!({"installation": installation, "task": task}),
+            move |app: &mut App, read: Result<Option<TaskRunsSuccess>, CallError>| match read {
+                Ok(Some(read)) if !crate::record::runs::later_runs(&read, &run).is_empty() => {
+                    app.open_card(&key);
+                    app.show_tab("flow");
+                    if let Some(record) = app.record.open.as_mut().filter(|r| r.run == run) {
+                        record.runs = Some(Ok(Some(read)));
+                    }
+                    app.mark_superseded(run);
+                }
+                _ => {
+                    app.act(
+                        &installation,
+                        json!({"_tag": "Dispose", "runId": run, "kind": "superseded", "ref": fallback}),
+                        None,
+                    );
+                }
+            },
+        );
     }
 
     /// Attaching is the chat's: the card becomes its chip and the chat opens, for the files
