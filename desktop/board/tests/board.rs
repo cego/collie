@@ -3841,8 +3841,9 @@ fn send_board(
             .state
             .go_to_pane("inst-vm".into(), "r-t1".into(), "vm-mk".into());
         drawn_until(&mut runtime, &queued, |app| {
-            app.pane(Side::Shown)
-                .is_some_and(|held| held.link() == Link::Live)
+            app.pane(Side::Shown).is_some_and(|held| {
+                held.link() == Link::Live && held.frame().line(0).starts_with('$')
+            })
         });
         runtime.update(|app, _| app.pop_out(Side::Shown));
         runtime.update(|app, _| app.back());
