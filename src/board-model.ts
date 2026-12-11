@@ -17,7 +17,7 @@ import * as Base64Url from "effect/encoding/Base64Url";
 import * as Rpc from "effect/rpc/Rpc";
 import * as RpcGroup from "effect/rpc/RpcGroup";
 import { IntentSeedSchema } from "./intent-model";
-import { DescriptionSources, ProjectAbout } from "./project-model";
+import { DescriptionSources, ProjectAbout, SharedBranches } from "./project-model";
 import { ScheduleChange, ScheduleChanged, ScheduleListing } from "./schedule-model";
 import { Park } from "./park-cause";
 import { VerifyEvent, Pass, PrepareSchema, VerificationSchema } from "./verify-model";
@@ -1696,6 +1696,7 @@ export const Capabilities = Schema.Struct({
   projectSuggestions: Schema.optionalKey(Schema.Boolean),
   projectBacklog: Schema.optionalKey(Schema.Boolean),
   projectDescription: Schema.optionalKey(Schema.Boolean),
+  sharedBranches: Schema.optionalKey(Schema.Boolean),
 });
 export type Capabilities = typeof Capabilities.Type;
 export const OFFERED: Capabilities = {
@@ -1705,6 +1706,7 @@ export const OFFERED: Capabilities = {
   projectSuggestions: true,
   projectBacklog: true,
   projectDescription: true,
+  sharedBranches: true,
 };
 export const CapabilitiesRpc = Rpc.make("capabilities", { success: Capabilities });
 
@@ -2102,6 +2104,11 @@ export const FrontDoorRpcs = RpcGroup.make(
   }),
   Rpc.make("projectRepositories", { success: Schema.Array(ProjectRepository), error: HostRefused }),
   Rpc.make("projectSuggestions", { success: Schema.Array(ProjectSuggestion), error: HostRefused }),
+  Rpc.make("sharedBranches", {
+    payload: { project: Schema.String },
+    success: SharedBranches,
+    error: HostRefused,
+  }),
   Rpc.make("projectBacklog", {
     payload: { project: Schema.String, after: Schema.optional(Schema.String) },
     success: ProjectBacklog,

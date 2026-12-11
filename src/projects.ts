@@ -142,10 +142,21 @@ export const repositoryCheckout = Effect.fn("Projects.repositoryCheckout")(funct
   };
 });
 
+// WARNING: the configured URL too, as repositoryCheckout reads it: an insteadOf can rewrite a forge's URL to one that names no forge.
 const originOf = (checkout: string) =>
-  Effect.map(shell("git", ["-C", checkout, "remote", "get-url", "origin"]), (url) =>
-    url.code === 0 ? projectFromRemote(url.stdout) : null,
-  );
+  Effect.gen(function* () {
+    for (const args of [
+      ["remote", "get-url", "origin"],
+      ["config", "--get", "remote.origin.url"],
+    ]) {
+      const url = yield* shell("git", ["-C", checkout, ...args]);
+      const named = url.code === 0 ? projectFromRemote(url.stdout) : null;
+      if (named !== null) {
+        return named;
+      }
+    }
+    return null;
+  });
 
 const onForge = (repository: string, gitlabHost: string) => {
   const here = forgeOfProject(Str.toLowerCase(repository), gitlabHost);

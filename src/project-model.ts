@@ -4,6 +4,39 @@ import * as Str from "effect/String";
 import { Schema } from "effect";
 
 export const DESCRIPTION_LIMIT = 32_000;
+export const SharedBranch = Schema.Struct({
+  name: Schema.String,
+  branch: Schema.String,
+  created_at: Schema.String,
+  by: Schema.String,
+});
+export type SharedBranch = typeof SharedBranch.Type;
+export const SharedBranchCommit = Schema.Struct({
+  sha: Schema.String,
+  subject: Schema.String,
+  at: Schema.String,
+});
+export const SharedBranchTrial = Schema.Union([
+  Schema.Struct({ state: Schema.Literal("clean") }),
+  Schema.Struct({ state: Schema.Literal("conflicts"), files: Schema.Array(Schema.String) }),
+  Schema.Struct({ state: Schema.Literal("unavailable"), why: Schema.String }),
+]).annotate({ identifier: "SharedBranchTrial" });
+export type SharedBranchTrial = typeof SharedBranchTrial.Type;
+export const SharedBranchRead = Schema.Struct({
+  ...SharedBranch.fields,
+  target: Schema.String,
+  // WARNING: null when either branch could not be fetched; trial then says why.
+  behind: Schema.NullOr(
+    Schema.Struct({ count: Schema.Int, commits: Schema.Array(SharedBranchCommit) }),
+  ),
+  trial: SharedBranchTrial,
+}).annotate({ identifier: "SharedBranchRead" });
+export type SharedBranchRead = typeof SharedBranchRead.Type;
+export const SharedBranches = Schema.Struct({
+  project: Schema.String,
+  branches: Schema.Array(SharedBranchRead),
+}).annotate({ identifier: "SharedBranches" });
+export type SharedBranches = typeof SharedBranches.Type;
 export const ProjectDescription = Schema.Struct({
   text: Schema.String,
   revision: Schema.Int,

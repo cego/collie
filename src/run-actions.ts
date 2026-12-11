@@ -56,6 +56,7 @@ import { agentStartRefusal, CHAT_CHECKOUT_FIX } from "./agent-start";
 import { RESERVED_INPUTS } from "./sdk";
 import { forgeIdentity, PROJECTS_ROOT_OPTION, projectsRoot, repositoryCheckout } from "./projects";
 import { createsSuggested, deriveSuggestions } from "./suggestions";
+import { createSharedBranch } from "./shared-branches";
 import type { Suggested } from "./suggestions";
 import {
   fileTask,
@@ -809,6 +810,52 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
         note: done.note ?? `Updated the repository for ${done.name}`,
         project: action.project,
       };
+    }).pipe(Effect.catch(projectRefusal)),
+  );
+  registerExecutor("project_shared_branch", (action, by, env) =>
+    Effect.gen(function* () {
+      const done = yield* once(
+        env.stateDir,
+        {
+          operation: "project_shared_branch",
+          request: by.requestId,
+          ...by,
+          asked: { project: action.project, name: action.name, branch: action.branch ?? null },
+          result: Schema.NullOr(Schema.Struct({ note: Schema.String })),
+        },
+        withProjectLock(
+          action.project,
+          Effect.gen(function* () {
+            const project = yield* readProject(action.project);
+            if (project === null) {
+              return null;
+            }
+            const made = yield* createSharedBranch(env, project, action);
+            yield* writeProject({
+              ...project,
+              shared_branches: [
+                ...(project.shared_branches ?? []),
+                {
+                  name: made.name,
+                  branch: made.branch,
+                  created_at: yield* nowIso,
+                  by: actorName(by),
+                },
+              ],
+            });
+            const at = Str.slice(made.sha, 0, 12);
+            return {
+              note: made.adopted
+                ? `${project.name} shares ${made.branch}, adopted where origin has it at ${at}`
+                : `${project.name} shares ${made.branch}, pushed from ${made.target} at ${at}`,
+            };
+          }),
+        ),
+      );
+      if (done === null) {
+        return failed(`no Project ${action.project} here`);
+      }
+      return { state: "applied" as const, note: done.note, project: action.project };
     }).pipe(Effect.catch(projectRefusal)),
   );
   // WARNING: an absent key, not a present undefined: a Project's JSON refuses undefined where a time is optional.

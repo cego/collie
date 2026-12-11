@@ -710,6 +710,33 @@ checkout under it whose `origin` is on GitHub or GitLab: its `path`, `repository
 `project` (`id`, `name`) that names it, an unarchived one first, when one does.
 
 ```sh
+collie --json project shared-branch project-1a2b3c4d "Checkout v2"
+collie --json project shared-branch project-1a2b3c4d Payments --branch feature/payments
+collie --json project shared-branches project-1a2b3c4d
+```
+
+`project shared-branch <project> <name>` names a [Shared branch](../CONTEXT.md) of a Project
+with a repository, in that repository's checkout under the Projects root. Its branch is
+`--branch`, else `feature/<slug of name>` (`feature/checkout-v2`). Where origin already has
+the branch it is adopted where it stands and nothing is pushed; otherwise the default branch's
+head, freshly fetched, is pushed to it. The Project keeps it in `shared_branches` (`name`,
+`branch`, `created_at`, `by`: the Actor that named it), and the answer's `note` says whether
+it was pushed or adopted and at which commit. Any Actor may name one, `project_shared_branch`
+through `collie_do` included; it is audited under that Actor. It is refused
+`operation_failed`, with the reason and nothing pushed or recorded, for a Project with no
+repository (set one with `project repository`), a repository with no checkout under the
+Projects root, a name or branch the Project already shares, the default branch itself, a name
+git refuses as a branch, or an origin that cannot be read or refuses the push.
+`project shared-branches <project>` reads each one when asked, never on a clock: its `name`,
+`branch`, `target` (the default branch), `behind` (`count`, and the newest ten `commits`
+on the target it lacks, each `sha`, `subject`, `at`) and `trial`, a merge of the target into
+it: `clean`, `conflicts` with the `files`, or `unavailable` with `why`. It fetches into
+Collie's own refs and merges with `git merge-tree --write-tree`, so no checkout, index or HEAD
+moves; git older than 2.38 reads `unavailable`. A branch that cannot be fetched reads
+`behind: null` and says why in `trial`. `--json` returns the host's `sharedBranches` RPC
+payload as it is, and `capabilities` reports `sharedBranches: true`.
+
+```sh
 collie --json project suggestions
 collie project create --suggestion repo:github.com/cego/payments
 collie project dismiss-suggestion linear:7d1c0e52-0000-4000-8000-000000000002

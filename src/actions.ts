@@ -147,6 +147,16 @@ export const ActionSchema = Schema.Union([
     }),
     repository: Schema.NullOr(Repository),
   }),
+  Schema.Struct({
+    kind: Schema.Literal("project_shared_branch"),
+    project: Schema.String.annotate({ description: "The Project's id" }),
+    name: Schema.String.annotate({ description: "What the shared branch is called" }),
+    branch: Schema.optionalKey(
+      Schema.String.annotate({
+        description: "The branch on origin; feature/<slug of name> when left out",
+      }),
+    ),
+  }),
   ...Arr.map(
     ["project_star", "project_unstar", "project_archive", "project_restore"] as const,
     (kind) => Schema.Struct({ kind: Schema.Literal(kind), project: Schema.String }),
