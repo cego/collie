@@ -3222,6 +3222,15 @@ naming its `**Repo:**` and its acceptance criteria. Nothing removes planning che
 delete `task-chats/<task>/checkout` with `git worktree remove` from its source checkout
 when the Task no longer needs it.
 
+**Hand to Collie builds the spec you read.** The Task's card says what its current spec
+revision still lacks: tickets, acceptance criteria, a ticket's repository, an answer to a
+challenge or an open decision. Once nothing is missing, `collie task start <task>` (or
+asking chat to hand it over) writes that revision as a plan in the Task's folder and starts
+`implement` on it in the Task, where the Task planned unless you name a workspace. A
+revision that moved since you read it is refused, naming the current one. When an agent
+asks for the hand-over, it waits on the Task as a proposal for your yes; nothing starts
+until you give it.
+
 **Chat chooses a workflow by its description**, which `collie_workspaces` lists beside each
 one; an ad-hoc request that is none of the others is `general`, in either chat.
 

@@ -231,6 +231,24 @@ export const ActionSchema = Schema.Union([
     base_revision: Schema.Int,
   }),
   Schema.Struct({
+    kind: Schema.Literal("task_start"),
+    task: Schema.String,
+    // WARNING: the spec revision the caller read; a moved spec refuses it, naming the current one.
+    revision: Schema.Int,
+    workflow: Schema.optionalKey(
+      Schema.String.annotate({
+        description: "A Workflow whose launch Input is a work source; implement when left out",
+      }),
+    ),
+    inputs: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
+    workspace: Schema.optionalKey(
+      Schema.String.annotate({
+        description:
+          "Where it is placed; the checkout the Task planned in when left out, else projects-root",
+      }),
+    ),
+  }),
+  Schema.Struct({
     kind: Schema.Literal("task_adopt_plan"),
     task: Schema.String,
     run: Schema.String,

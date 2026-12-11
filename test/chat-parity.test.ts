@@ -321,6 +321,7 @@ const INVENTORY: ReadonlyArray<readonly [string, Route]> = [
   ["task archive", { route: "write", tool: "collie_do" }],
   ["task restore", { route: "write", tool: "collie_do" }],
   ["task chat", { route: "write", tool: "collie_do" }],
+  ["task start", { route: "write", tool: "collie_do" }],
   ["task post", { route: "write", tool: "collie_do" }],
   ["task amend", { route: "write", tool: "collie_do" }],
   ["act", { route: "write", tool: "collie_do" }],
@@ -1173,4 +1174,44 @@ test("a superseded line naming its own Run as <this machine>:<run> is refused as
       expect(said).toContain(`cannot name ${run.id}, the Run it is recorded on`);
       expect(yield* hostRecords(world.state, readDispositions(run.dir))).toEqual([]);
     }),
+  ));
+
+test("chat hands a ready spec over on the human's words as task start does, and without them proposes it", () =>
+  hosted(
+    "collie-parity-hand-over-",
+    ({ world, env }) =>
+      Effect.gen(function* () {
+        const host = yield* connect(world.state);
+        const handOver = (said: string | undefined, instruction: string) =>
+          Effect.gen(function* () {
+            const asker =
+              said === undefined ? { origin: "chat" as const } : { origin: "chat" as const, said };
+            const made = yield* toolNamed("collie_do")!.call(
+              { ...env, asker },
+              { actions: [{ kind: "create_task", instruction }] },
+            );
+            const task = /task-[0-9a-f]{8}/.exec(made)?.[0] ?? "";
+            const asked = yield* toolNamed("collie_do")!.call(
+              { ...env, asker },
+              {
+                actions: [
+                  { kind: "task_edit_spec", task, text: FIRST_SPEC, base_revision: 0 },
+                  { kind: "task_start", task, revision: 1, workspace: world.project },
+                ],
+              },
+            );
+            const run = /run-[0-9a-f]{8}/.exec(asked)?.[0];
+            return {
+              task,
+              asked,
+              in: run === undefined ? null : ((yield* host.run({ runId: run }))?.task ?? null),
+            };
+          });
+        const spoken = yield* handOver("hand the refund spec to Collie", "Refund once");
+        expect(spoken.in).toBe(spoken.task);
+        const unspoken = yield* handOver(undefined, "Refund twice");
+        expect(unspoken.asked).toContain("waiting for a human's yes");
+        expect(unspoken.in).toBeNull();
+      }),
+    ["hand-over.workflow.ts"],
   ));

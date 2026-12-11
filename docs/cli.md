@@ -1646,6 +1646,35 @@ collie --json task chat task-1a2b3c4d --workspace collie
 collie --json task chat task-1a2b3c4d --workspace projects-root
 ```
 
+`collie task start <id> [--revision N] [--workflow W] [--input k=v…]` hands a Task's spec
+to Collie. The host writes that revision once as a plan in `task-chats/<id>/plans/<N>`: its
+`SPEC.md` and one `issues/NN-<slug>.md` per ticket, with its `**Repo:**`, `**Blocked by:**`
+and acceptance criteria. A second hand-over of the same revision reuses it. The host then
+starts the Workflow, `implement` unless `--workflow` names another, in the Task, through the
+same start `run start` takes, with its work-source Input set to that plan. `--workspace`
+places it; without one it goes where the Task planned (the checkout its planning checkout
+was cut from), else `projects-root`. `--revision` is the one you read, the current one when
+left out. The answer's `data` is `{task, revision, run}`. Each of these is refused
+`invalid_input` and starts nothing: a revision that is no longer the current one (naming the
+current one), a spec that is not ready (naming what is missing), and a Workflow with no
+work-source Input.
+
+A spec is ready when it has tickets, each with acceptance criteria and a `**Repo:**`, and
+the Task has no unanswered challenge and no open decision. The board's entry for a Task with
+no Run yet, or whose Runs were started from its spec, carries `handOver`: the current
+`revision`, its `tickets` and `criteria` counts, `missing` in plain words (empty when it is
+ready), and `started`, the Run started from that revision or `null`.
+
+Chat and agents take the same `task_start` action. An agent's, or chat's without your
+words, is not carried out: it is recorded as a proposal on the Task that never expires
+and that only a human's `collie confirm` starts. A yes given after the spec moved is refused,
+naming the current revision.
+
+```sh
+collie --json task start task-1a2b3c4d
+collie --json task start task-1a2b3c4d --revision 3 --workspace collie
+```
+
 `tools` is the same contract native chat is given, and it is the whole of what chat can
 reach. Claude gets it over a local MCP server (`collie mcp`, which you never type) and Pi
 through a generated extension; this is the third way in.

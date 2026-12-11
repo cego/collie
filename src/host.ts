@@ -125,6 +125,10 @@ import {
 } from "./engine";
 import type { HostServices, KeptViews, Locate, Tending } from "./engine";
 import { RequestedBy, sortBoard } from "./board-model";
+import { TaskContext } from "./task-context";
+import { workSourceOf } from "./strategies";
+import type { Readiness } from "./task-context";
+import { handOverOf, openDecisions, planDirOf, plansOf } from "./task-hand-over";
 import { CardRows, writeCards } from "./card-rows";
 import type { Written } from "./card-rows";
 import { MERGE_REQUESTS } from "./merge-requests";
@@ -352,6 +356,7 @@ import {
   followUpField,
   startIn,
   taskChatWhere,
+  handOverReady,
 } from "./run-actions";
 import { projectRepositories, projectsRoot } from "./projects";
 import { CREATE_SUGGESTED, projectSuggestions } from "./suggestions";
@@ -1694,6 +1699,7 @@ const ACTED_KINDS = new Set<string>([
   "task_archive",
   "task_restore",
   "task_chat",
+  "task_start",
   "task_edit_spec",
   "task_adopt_plan",
   "criterion_tick",
@@ -1820,6 +1826,64 @@ const hostBoard = (dir: string) =>
             const chat = chatsRead.get(view.id);
             return chat === undefined ? view : { ...view, chat };
           });
+    const readinessKept = new Map<string, { readonly seq: number; readonly read: Readiness }>();
+    // WARNING: read only for a Task whose context mark moved, so a warm board asks no SQL.
+    const withHandOvers = (
+      views: ReadonlyArray<TaskView>,
+      run: (id: string) => RunFacts | undefined,
+    ) =>
+      Effect.gen(function* () {
+        const fromSpec = (view: TaskView) =>
+          Arr.filterMap(view.runs, (id) => {
+            const facts = run(id);
+            const source = facts === undefined ? undefined : workSourceOf(facts.settled)?.value;
+            return source !== undefined &&
+              Str.startsWith(`${plansOf(env.stateDir, view.id)}/`)(source)
+              ? Result.succeed({ id, source })
+              : Result.failVoid;
+          });
+        const handed = new Map(
+          Arr.flatMap(views, (view) => {
+            const runs = view.queued === true ? [] : fromSpec(view);
+            return view.queued === true || runs.length > 0 ? [[view.id, runs] as const] : [];
+          }),
+        );
+        const stale = Arr.filter(
+          views,
+          (view) =>
+            handed.has(view.id) && readinessKept.get(view.id)?.seq !== (view.contextSeq ?? 0),
+        );
+        if (stale.length > 0) {
+          const read = yield* TaskContext.use((context) =>
+            context.readinessOf(Arr.map(stale, (view) => view.id)),
+          ).pipe(Effect.provideContext(bun));
+          for (const view of stale) {
+            readinessKept.set(view.id, {
+              seq: view.contextSeq ?? 0,
+              read: read.get(view.id) ?? { spec: null, challenges: 0 },
+            });
+          }
+        }
+        return Arr.map(views, (view) => {
+          const runs = handed.get(view.id);
+          const kept = readinessKept.get(view.id);
+          if (runs === undefined || kept === undefined) {
+            return view;
+          }
+          const plan =
+            kept.read.spec === null
+              ? null
+              : planDirOf(env.stateDir, view.id, kept.read.spec.revision);
+          const started = Arr.findFirst(runs, (one) => one.source === plan);
+          const handOver = handOverOf({
+            spec: kept.read.spec,
+            challenges: kept.read.challenges,
+            decisions: openDecisions(view),
+            started: Option.isSome(started) ? started.value.id : null,
+          });
+          return { ...view, handOver };
+        });
+      });
     // WARNING: core's event stream keeps the roster; it is listed only once, for a board built before the stream's first snapshot.
     const agentsNow = Effect.suspend(() =>
       agentsRead === undefined
@@ -2107,7 +2171,7 @@ const hostBoard = (dir: string) =>
       ).pipe(Effect.provideContext(bun));
       const built = yield* listingOf(agentsNow);
       if (model === undefined) {
-        return { ...built, views: withChats(built.views) };
+        return { ...built, views: withChats(yield* withHandOvers(built.views, built.run)) };
       }
       const views = model.stamp(built.views);
       yield* project(views, moved, turns);
@@ -2126,7 +2190,7 @@ const hostBoard = (dir: string) =>
           `the Run model holds ${built.runs().length} Runs, filled in ${took} ms; ${confirmed} of ${rows.length} cards the last host left were confirmed unchanged`,
         );
       }
-      return { ...built, views: withChats(views) };
+      return { ...built, views: withChats(yield* withHandOvers(views, built.run)) };
     });
     const aliveOf = (agents: typeof agentsNow) =>
       Effect.map(agents, ({ alive }) => alive).pipe(Effect.provideContext(bun));
@@ -4463,6 +4527,15 @@ export const frontDoorHandlers = (
                             if (where !== null && "error" in where) {
                               return yield* new HostRefused({
                                 reason: `${REFUSED_INPUT}: ${where.error}`,
+                              });
+                            }
+                          } else if (action.kind === "task_start") {
+                            const ready = yield* handOverReady(askerEnv(client), action).pipe(
+                              Effect.orElseSucceed(() => null),
+                            );
+                            if (ready !== null && "error" in ready) {
+                              return yield* new HostRefused({
+                                reason: `${REFUSED_INPUT}: ${ready.error}`,
                               });
                             }
                           } else if (

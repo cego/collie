@@ -158,6 +158,14 @@ export interface ContextApi {
   ) => Effect.Effect<void>;
   readonly mark: (task: string) => Effect.Effect<number>;
   readonly marksOf?: (tasks: ReadonlyArray<string>) => Effect.Effect<ReadonlyMap<string, number>>;
+  readonly readinessOf: (
+    tasks: ReadonlyArray<string>,
+  ) => Effect.Effect<ReadonlyMap<string, Readiness>>;
+}
+
+export interface Readiness {
+  readonly spec: TaskSpec | null;
+  readonly challenges: number;
 }
 
 export class TaskContext extends Context.Service<TaskContext, ContextApi>()("collie/TaskContext") {}
@@ -273,6 +281,39 @@ export const taskContextLayer = Layer.effect(TaskContext)(
                 marks.set(row.task, (marks.get(row.task) ?? 0) + row.m);
               }
               return marks;
+            }).pipe(Effect.orDie),
+      readinessOf: (tasks) =>
+        tasks.length === 0
+          ? Effect.succeed(new Map<string, Readiness>())
+          : Effect.gen(function* () {
+              const specs = yield* sql<{ readonly task: string; readonly record: string }>`
+                SELECT task, record FROM collie_task_specs
+                WHERE task IN ${sql.in(tasks)}
+                  AND revision = (SELECT MAX(revision) FROM collie_task_specs AS later WHERE later.task = collie_task_specs.task)
+              `;
+              const posts = yield* sql<{ readonly task: string; readonly record: string }>`
+                SELECT task, record FROM collie_task_posts WHERE task IN ${sql.in(tasks)}
+              `;
+              const latest = new Map(
+                Arr.flatMap(specs, (row) =>
+                  Option.toArray(
+                    Option.map(decodeSpec(row.record), (spec) => [row.task, spec] as const),
+                  ),
+                ),
+              );
+              const postsOf = Arr.groupBy(
+                Arr.flatMap(posts, (row) => Option.toArray(decodePost(row.record))),
+                (post) => post.task,
+              );
+              return new Map(
+                Arr.map(tasks, (task) => [
+                  task,
+                  {
+                    spec: latest.get(task) ?? null,
+                    challenges: unanswered(postsOf[task] ?? []).length,
+                  },
+                ]),
+              );
             }).pipe(Effect.orDie),
     } satisfies ContextApi;
   }),

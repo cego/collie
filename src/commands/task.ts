@@ -15,6 +15,8 @@ import { callTool } from "../tools";
 import { answering, cliDoor, mutating, requestIdFlag, root } from "./shared";
 import { PROJECTS_ROOT_OPTION } from "../projects";
 import { currentEnv } from "../env";
+import { HAND_OVER_WORKFLOW } from "../task-hand-over";
+import { inputPairs } from "./run";
 
 // WARNING: a pending answer is told apart, so its request id is asked again rather than replayed.
 const unsettled = (note: string) =>
@@ -540,6 +542,85 @@ const chat = Command.make(
     "Open the Task's chat in a core terminal on its host, or find the one already live; --workspace plans in a detached planning checkout of a checkout, or at projects-root",
   ),
 );
+const start = Command.make(
+  "start",
+  {
+    task: Argument.String("task").pipe(
+      Argument.withDescription("The Task's id, as `task list` prints it"),
+    ),
+    revision: Flag.Int("revision").pipe(
+      Flag.withDescription("The spec revision you read; the current one when left out"),
+      Flag.optional,
+    ),
+    workflow: Flag.String("workflow").pipe(
+      Flag.withDescription(
+        `A Workflow whose launch Input is a work source; ${HAND_OVER_WORKFLOW} when left out`,
+      ),
+      Flag.optional,
+    ),
+    input: Flag.String("input").pipe(
+      Flag.withDescription("key=value, repeatable; the Workflow's other Inputs"),
+      Flag.atLeast(0),
+    ),
+    requestId: requestIdFlag,
+  },
+  ({ task, revision, workflow, input, requestId }) =>
+    Effect.gen(function* () {
+      const named = yield* plannedIn(
+        yield* currentEnv,
+        Option.getOrUndefined((yield* root).workspace),
+      );
+      return yield* mutating(
+        { operation: "task_start", run: null, args: { task } },
+        requestId,
+        (env, id) =>
+          Effect.gen(function* () {
+            const door = yield* cliDoor(env);
+            const read = Option.isSome(revision)
+              ? null
+              : yield* asks(env, (client) => client.taskContext({ task }), door);
+            if (read !== null && !read.ok) {
+              return read;
+            }
+            const action: Mutable<Extract<typeof ActionSchema.Encoded, { kind: "task_start" }>> = {
+              kind: "task_start",
+              task,
+              revision: Option.getOrElse(revision, () => read?.value?.current?.revision ?? 0),
+            };
+            if (Option.isSome(workflow)) {
+              action.workflow = workflow.value;
+            }
+            if (input.length > 0) {
+              action.inputs = inputPairs(input);
+            }
+            if (named !== undefined) {
+              action.workspace = named;
+            }
+            const answered = yield* asks(
+              env,
+              (client) => client.act({ actions: [action], request: id }),
+              door,
+            );
+            if (!answered.ok) {
+              return answered;
+            }
+            const [done] = answered.value;
+            if (done?.state !== "applied") {
+              return err("operation_failed", done?.note || "The host did not hand the spec over.");
+            }
+            return {
+              ok: true as const,
+              data: { task, revision: action.revision, run: done.run ?? null },
+              human: done.note,
+            };
+          }),
+      );
+    }),
+).pipe(
+  Command.withDescription(
+    "Hand a Task's ready spec revision to Collie: write it as a plan and start a Workflow on it in the Task; --workspace places it, else where the Task planned, else projects-root",
+  ),
+);
 const post = Command.make(
   "post",
   {
@@ -643,6 +724,7 @@ export const task = Command.make("task").pipe(
     shelve("task_archive", "archive", "Take a Finished Task off the board now (archive)"),
     shelve("task_restore", "restore", "Bring an archived Task back to the board (restore)"),
     chat,
+    start,
     post,
     amend,
     changes,

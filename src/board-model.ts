@@ -492,6 +492,16 @@ export const TaskChat = Schema.Struct({
 });
 export type TaskChat = typeof TaskChat.Type;
 
+export const HandOver = Schema.Struct({
+  revision: Schema.Finite,
+  tickets: Schema.Finite,
+  criteria: Schema.Finite,
+  // WARNING: ready means empty; Desktop decides nothing from the spec's own text.
+  missing: Schema.Array(Schema.String),
+  started: Schema.NullOr(Schema.String),
+});
+export type HandOver = typeof HandOver.Type;
+
 export const TaskView = Schema.Struct({
   id: Schema.String,
   name: Schema.String,
@@ -558,6 +568,8 @@ export const TaskView = Schema.Struct({
   needs: Schema.optionalKey(Schema.Boolean),
   // WARNING: present only while the Task's chat terminal is live on core.
   chat: Schema.optionalKey(TaskChat),
+  // WARNING: absent where a Task's Runs were not started from its spec, or its host is older.
+  handOver: Schema.optionalKey(HandOver),
 });
 export type TaskView = typeof TaskView.Type;
 
@@ -1540,6 +1552,7 @@ export const ActionResult = Schema.Struct({
   // WARNING: the owner-qualified Task a Linear issue opens, which may be on another Machine.
   receipt: Schema.optionalKey(Schema.Struct({ installation: Schema.String, task: Schema.String })),
   chat: Schema.optionalKey(TaskChatOpened),
+  run: Schema.optionalKey(Schema.String),
 });
 export type ActionResult = typeof ActionResult.Type;
 
