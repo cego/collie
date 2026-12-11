@@ -624,20 +624,50 @@ fn review_and_test(app: &App, record: &Record, shown: &str, k: &Kit) -> El {
             .child(part("Diff", "diff"))
     });
     let narrow = record.width > 0.0 && record.width < RAIL_BESIDE_W;
-    let mut rail = workspace_rail(app, record, k);
-    let body = if shown == "diff" {
-        with_drafts(app, record, super::diff::view(app, k), k)
-    } else {
-        let lead = if narrow { rail.take() } else { None };
-        scrolled(
-            "review-scroll",
-            col()
-                .gap(16.0)
+    let rail = workspace_rail(app, record, k);
+    let actions = workspace_actions(app, record, k);
+    let diff = (shown == "diff").then(|| with_drafts(app, record, super::diff::view(app, k), k));
+    if narrow && let Some(rail) = rail {
+        // The diff scrolls on its own, so it is given the whole view once the rail scrolls off.
+        let body = match diff {
+            Some(diff) => col()
                 .w_full()
-                .children(lead)
-                .child(review_tab(record, k)),
-        )
-    };
+                .h(if record.review_height > 0.0 {
+                    record.review_height
+                } else {
+                    600.0
+                })
+                .child(diff),
+            None => review_tab(record, k),
+        };
+        let stacked = col()
+            .gap(16.0)
+            .w_full()
+            .child(rail)
+            .children(switch)
+            .child(body);
+        return col()
+            .gap(12.0)
+            .grow(1.0)
+            .min_h(0.0)
+            .w_full()
+            .child(
+                col()
+                    .grow(1.0)
+                    .min_h(0.0)
+                    .w_full()
+                    .on_layout(|app: &mut App, rect: [f32; 4]| {
+                        if let Some(record) = &mut app.record.open
+                            && (record.review_height - rect[3]).abs() > 0.5
+                        {
+                            record.review_height = rect[3];
+                        }
+                    })
+                    .child(scrolled("review-scroll", stacked)),
+            )
+            .children(actions);
+    }
+    let body = diff.unwrap_or_else(|| scrolled("review-scroll", review_tab(record, k)));
     let main = col()
         .gap(10.0)
         .grow(1.0)
@@ -646,16 +676,8 @@ fn review_and_test(app: &App, record: &Record, shown: &str, k: &Kit) -> El {
         .w_full()
         .children(switch)
         .child(body);
-    let actions = workspace_actions(app, record, k);
     let parts = match rail {
         None => main,
-        Some(rail) if narrow => col()
-            .gap(12.0)
-            .grow(1.0)
-            .min_h(0.0)
-            .w_full()
-            .child(col().w_full().h(220.0).child(scrolled("review-rail", rail)))
-            .child(main),
         Some(rail) => row()
             .gap(16.0)
             .grow(1.0)
@@ -869,7 +891,11 @@ fn workspace_actions(app: &App, record: &Record, k: &Kit) -> Option<El> {
     let back = record.follows_up.then(|| {
         Button::new("Send back…")
             .variant(ButtonVariant::Outline)
-            .on_press(App::open_send_back)
+            .on_press_tx(|app: &mut App, tx| {
+                app.open_send_back();
+                tx.scroll_into_view("send-back-form");
+                tx.focus_when_shown("send-back-note", true);
+            })
             .build(k)
             .key("review-send-back")
     });

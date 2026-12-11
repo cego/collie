@@ -202,6 +202,8 @@ pub struct Record {
     /// The record's drawn width, which decides whether the drafts sit beside a tab or under it.
     pub width: f32,
     pub flow_height: f32,
+    /// The height Review & test's stacked parts scroll in, which a diff below its rail fills.
+    pub review_height: f32,
     /// Whether the Run's active Step is chosen on Flow once its Flow is read.
     pub at_active: bool,
     /// The evidence items opened under their rows: a check's output, a kept log, a note.
@@ -275,6 +277,7 @@ impl Record {
             entry: None,
             width: 0.0,
             flow_height: 0.0,
+            review_height: 0.0,
             at_active: false,
             expanded: Vec::new(),
             folds: Vec::new(),

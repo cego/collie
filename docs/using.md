@@ -2739,7 +2739,7 @@ criterion. Then the Checks not proved, as above, the diff and its drafts, and th
 first, naming every criterion no human ticked and every Check not proved; it is a warning, not
 a gate, and its button still releases. A host
 that sends no criteria or stage link leaves those parts out and draws the rest. Narrower than
-1400 points, the same parts stack in the same order, the gate and criteria above the diff.
+1400 points, the same parts stack in the same order and scroll as one, the gate and criteria above the diff.
 
 The plan is read at a reading width, centred beside its list of files. **Raw**, beside
 **Rendered** above the file, shows the open file's markdown source instead, and stays chosen

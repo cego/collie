@@ -2866,3 +2866,67 @@ fn releases_confirmation_names_every_criterion_no_human_ticked_and_the_unproved_
     assert_eq!(sent[0]["action"]["offer"], "release");
     assert_eq!(sent[0]["action"]["runId"], "r1");
 }
+
+/// The board pushes Task b1 again, its context now at `mark`.
+fn workspace_moved(runtime: &mut Runtime<App>, mark: f64, seq: u64) {
+    let mut line: Value = json!({
+        "machine": {"installation": "inst-build", "profile": "build", "name": "Build box", "target": "mk@build", "route": "ssh"},
+        "message": {"_tag": "Upsert", "seq": seq, "task": {"id": "b1", "name": "Refuse replayed refunds", "project": "content",
+            "state": "done", "steps": [], "sentence": "", "age": "1m", "drift": null, "held": null, "heldBy": null,
+            "decision": null, "agents": [], "children": [], "mr": MR_URL, "branch": "mk/refunds",
+            "disposition": null, "landed": false, "ended": null, "mrState": null, "checks": null, "ready": false,
+            "check": null, "reopened": null, "planReady": false, "offer": null, "run": "r1", "runs": ["r1", "r2"],
+            "at": 1789560000000u64}}
+    });
+    line["message"]["task"]["contextSeq"] = json!(mark);
+    runtime.update(|app, _| app.apply(serde_json::from_value(line).unwrap()));
+    runtime.invalidate();
+    runtime.frame(1.0);
+}
+
+#[test]
+fn a_tick_made_elsewhere_shows_on_review_and_test_and_a_mark_moved_while_reading_is_read_again() {
+    let harness = Harness::<App>::new();
+    let mut runtime = workspace_open(&harness);
+    let asked = harness.fake.asked_of("taskContext").len();
+    workspace_moved(&mut runtime, 4.0, 4);
+    assert_eq!(harness.fake.asked_of("taskContext").len(), asked + 1);
+    workspace_moved(&mut runtime, 5.0, 5);
+    harness.fake.answer("taskContext", Ok(workspace_context()));
+    settle(&mut runtime, &harness, 300.0);
+    assert_eq!(
+        harness.fake.asked_of("taskContext").len(),
+        asked + 2,
+        "the mark that moved while reading is read once more"
+    );
+    let mut ticked = workspace_context();
+    ticked["criteria"][0]["tick"] = json!({"ticked": true,
+        "by": {"name": "ana", "origin": "desktop"}, "at": "2026-12-01T12:00:00Z"});
+    harness.fake.answer("taskContext", Ok(ticked));
+    settle(&mut runtime, &harness, 400.0);
+    let criteria = names_in(&runtime, "review-criteria");
+    assert!(says(&criteria, "1 of 3 checked"), "{criteria:?}");
+}
+
+#[test]
+fn send_back_from_the_action_bar_puts_the_cursor_in_its_note() {
+    let harness = Harness::<App>::new();
+    let mut runtime = workspace_open(&harness);
+    tap(&mut runtime, "review-send-back", 300.0);
+    runtime.frame_at(500.0);
+    let focused = |node: &&Value| {
+        node["states"]
+            .as_array()
+            .is_some_and(|states| states.iter().any(|s| s == "focused"))
+    };
+    assert!(
+        within(&named(&runtime, "send-back-note"))
+            .iter()
+            .any(focused),
+        "focus is on {:?}",
+        within(&runtime.accessibility_json())
+            .into_iter()
+            .find(focused)
+            .map(|node| node["key"].clone())
+    );
+}

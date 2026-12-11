@@ -1551,6 +1551,8 @@ fn a_changes_draft_says_which_merge_request_only_where_the_task_has_several() {
         comment(&mut runtime, "Name this better.");
         runtime.frame_at(450.0);
         assert_eq!(said(&runtime, ", on !7"), on, "the tray, with {labels:?}");
+        // The Task's gate stacks above the diff here, so the tray is scrolled to.
+        runtime.update(|_, tx| tx.scroll_to_instant("review-scroll", 0.0, 10_000.0));
         press(&mut runtime, "send-review", 500.0);
         let sent = harness.fake.asked_of("act");
         let text = sent[0]["action"]["text"].as_str().unwrap();

@@ -49,8 +49,10 @@ fn focused(runtime: &Runtime<App>) -> String {
         .unwrap_or_default()
 }
 
-/// Presses `key` where it rests, once what moves has landed.
+/// Presses `key` where it rests, scrolled to and once what moves has landed.
 fn press(runtime: &mut Runtime<App>, key: &str, at: f64) {
+    let shown = key.to_string();
+    runtime.update(move |_, tx| tx.scroll_into_view(shown));
     runtime.settle_all();
     runtime.frame(0.0);
     let (x, y) = runtime
