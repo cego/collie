@@ -73,7 +73,6 @@ struct Again {
     /// The action that undoes this one, offered once it has gone well.
     undo: Option<Value>,
 }
-/// A card carried by a drag, by its key.
 pub struct MovedCard(pub String);
 /// What a pick is to be filed into: the Project's identity on the Machine that owns it.
 #[derive(Debug, Clone, PartialEq)]

@@ -549,6 +549,16 @@ fn unsorted(app: &mut App) {
 /// Move to Project opened from the first unsorted card's menu.
 fn move_to_project(app: &mut App) {
     unsorted(app);
+    for card in &mut app.machines[0].cards {
+        card.mrs = Some(vec![
+            serde_json::from_value(json!({"id": "github.com/cego/payments#12",
+                "mr": "https://github.com/cego/payments/pull/12", "label": "cego/payments#12",
+                "short": "payments#12", "url": "https://github.com/cego/payments/pull/12",
+                "run": card.run, "state": "open", "checks": null, "head": null, "ready": false,
+                "disposition": null, "waitsOn": []}))
+            .unwrap(),
+        ]);
+    }
     let key = app.placed()[0].key.clone();
     app.move_card(&key);
 }

@@ -1072,7 +1072,6 @@ fn the_unsorted_row_counts_every_machines_tasks_in_no_project() {
     assert_eq!(said[..2], ["Board", "Unsorted (2)"], "{said:?}");
 }
 
-/// Drags the card keyed `card` onto the sidebar row keyed `row` and lets go there.
 fn drag_onto(runtime: &mut Runtime<App>, card: &str, row: &str) {
     settled(runtime);
     let (x, y) = runtime.find(card).unwrap_or_else(|| panic!("no {card}"));

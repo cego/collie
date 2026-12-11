@@ -21,20 +21,24 @@ fn returns_to(app: &App, card: &str, body: El) -> El {
     }
 }
 
-/// A choice that names where it leads and says what is there.
 fn choice(
     k: &Kit,
     key: String,
     name: String,
     said: String,
+    mark: Option<(String, &str)>,
     chosen: impl Fn(&mut App) + 'static,
 ) -> El {
+    let described = match &mark {
+        Some((_, mark)) => format!("{said} · {mark}"),
+        None => said.clone(),
+    };
     k.interactive(
         col()
             .key(key)
             .role("button")
             .label(name.clone())
-            .description(said.clone())
+            .description(described)
             .focusable(true)
             .w_full()
             .px(12.0)
@@ -43,10 +47,19 @@ fn choice(
             .radius(k.radius.md)
             .on_press(chosen)
             .child(
-                text(name)
-                    .font(k.ty.ui_medium)
-                    .color(k.c.text_strong)
-                    .a11y_hidden(),
+                row()
+                    .w_full()
+                    .gap(8.0)
+                    .center_y()
+                    .child(
+                        text(name)
+                            .font(k.ty.ui_medium)
+                            .color(k.c.text_strong)
+                            .a11y_hidden()
+                            .grow(1.0)
+                            .shrink(),
+                    )
+                    .children(mark.map(|(key, mark)| super::view::pill(k, &key, mark, None, None))),
             )
             .child(
                 text(said)
@@ -129,10 +142,15 @@ pub fn dialog(app: &App, k: &Kit, layer: &mut Vec<El>) {
                 Some(_) => 1,
                 None => app.picking(),
             };
-            let named = only
-                .as_deref()
-                .and_then(|key| app.placed_by(key))
-                .map(|card| card.task.name.clone());
+            let moved = only.as_deref().and_then(|key| app.placed_by(key));
+            let named = moved.as_ref().map(|card| card.task.name.clone());
+            let worked_in: Vec<&str> = moved
+                .as_ref()
+                .and_then(|card| card.task.mrs.as_ref())
+                .into_iter()
+                .flatten()
+                .map(|mr| super::model::repository_of(&mr.id))
+                .collect();
             let mut body = col()
                 .gap(8.0)
                 .padding(16.0)
@@ -147,7 +165,6 @@ pub fn dialog(app: &App, k: &Kit, layer: &mut Vec<El>) {
                 }));
             for (target, project) in targets.iter().cloned().zip(projects) {
                 let key = format!("file-into-{}-{}", target.installation, target.id);
-                // WARNING: a Machine is named only where Projects on several share the name.
                 let shared = targets.iter().filter(|one| one.name == target.name).count() > 1;
                 let name = match app
                     .machines
@@ -162,7 +179,18 @@ pub fn dialog(app: &App, k: &Kit, layer: &mut Vec<El>) {
                 if let Some(repository) = &project.project.repository {
                     said = format!("{said} · {repository}");
                 }
-                body = body.child(choice(k, key, name, said, move |app: &mut App| {
+                let same = project
+                    .project
+                    .repository
+                    .as_deref()
+                    .is_some_and(|repository| worked_in.contains(&repository));
+                let mark = same.then(|| {
+                    (
+                        format!("file-same-repo-{}-{}", target.installation, target.id),
+                        "Same repo",
+                    )
+                });
+                body = body.child(choice(k, key, name, said, mark, move |app: &mut App| {
                     app.file_into(Some(target.clone()))
                 }));
             }
@@ -172,6 +200,7 @@ pub fn dialog(app: &App, k: &Kit, layer: &mut Vec<El>) {
                     "file-none".into(),
                     "Unsorted".into(),
                     "No Project".into(),
+                    None,
                     |app: &mut App| app.file_into(None),
                 ))
                 .child(

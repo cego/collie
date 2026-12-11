@@ -466,6 +466,12 @@ pub fn scoped<'a>(
     });
     all
 }
+/// The repository a merge request's id names, as `mrIdProject` reads it on the host.
+pub fn repository_of(mr: &str) -> &str {
+    mr.rfind(['#', '!'])
+        .filter(|at| mr[at + 1..].parse::<u64>().is_ok())
+        .map_or(mr, |at| &mr[..at])
+}
 /// Every Task its host says belongs to no Project; a host that says nothing of it cannot file it.
 pub fn unsorted(machines: &[Shown]) -> Vec<Placed<'_>> {
     let mut all = placed(machines);

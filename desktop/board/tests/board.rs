@@ -3876,7 +3876,11 @@ fn move_to_project_on_a_cards_menu_files_that_task_and_a_lost_race_names_where_i
                     "t-1",
                     "Refunds",
                     "active",
-                    json!({"membershipSeq": 3.0}),
+                    json!({"membershipSeq": 3.0, "mrs": [{"id": "github.com/cego/payments#7",
+                        "mr": "https://github.com/cego/payments/pull/7", "label": "cego/payments#7",
+                        "short": "payments#7", "url": "https://github.com/cego/payments/pull/7",
+                        "run": "r-1", "state": "open", "checks": null, "head": null, "ready": false,
+                        "disposition": null, "waitsOn": []}]}),
                 )),
                 unsorted(task("t-2", "Payouts", "active", json!({}))),
             ],
@@ -3912,8 +3916,12 @@ fn move_to_project_on_a_cards_menu_files_that_task_and_a_lost_race_names_where_i
     .collect();
     assert_eq!(
         lines,
-        ["2 Tasks · github.com/cego/payments", "1 Task", "No Project"],
-        "each choice says how big the Project is and where its work lives"
+        [
+            "2 Tasks · github.com/cego/payments · Same repo",
+            "1 Task",
+            "No Project"
+        ],
+        "each choice says how big the Project is, where its work lives and whether that is this Task's repository"
     );
     let offered: Vec<String> = [
         "file-into-inst-pc-project-payments",

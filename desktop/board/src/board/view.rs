@@ -796,7 +796,13 @@ fn dot(k: &Kit, state: &GlyphState) -> El {
 }
 
 /// A small soft pill: a card's state, or Unseen.
-fn pill(k: &Kit, key: &str, said: &str, tone: Option<&StateColors>, lead: Option<El>) -> El {
+pub(super) fn pill(
+    k: &Kit,
+    key: &str,
+    said: &str,
+    tone: Option<&StateColors>,
+    lead: Option<El>,
+) -> El {
     let (fill, ink) = match tone {
         Some(tone) => (tone.bg, tone.fg),
         None => (k.c.layer_02, k.c.text_muted),

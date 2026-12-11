@@ -438,7 +438,6 @@ struct Entry {
     badge: Option<String>,
     selected: bool,
     select: Select,
-    /// Where a card dropped on the row is moved: a Project, or none for Unsorted.
     takes: Option<Option<Target>>,
 }
 
@@ -558,7 +557,6 @@ fn project_entry(
             .flatten(),
         badge: (needs > 0).then(|| needs.to_string()),
         selected: app.nav.scope.as_ref() == Some(&scope),
-        // WARNING: an archived Project takes no work until it is restored.
         takes: (!row.project.archived).then(|| {
             Some(Target {
                 installation: row.installation.to_string(),
