@@ -361,6 +361,8 @@ import {
   writeTask,
 } from "./task";
 import { appendEvent, pinRun } from "./task-context";
+import { hostInstallation } from "./project";
+import { peersOf } from "./peers";
 import { nowIso, epochMs, isoAt } from "./time";
 import { recordWatchEvent } from "./watch-journal";
 import type { WatchEvent } from "./watch-journal";
@@ -9794,7 +9796,15 @@ const makeRegistry: (
     return task === null
       ? Effect.void
       : Effect.gen(function* () {
-          yield* pinRun({ task, run: row.run }).pipe(Effect.orElseSucceed(() => null));
+          const installation = yield* hostInstallation(placing.env.stateDir);
+          const machines = new Map(
+            Arr.map(yield* peersOf(placing.env.stateDir), (peer) => [peer.installation, peer.name]),
+          );
+          yield* pinRun({
+            task,
+            run: row.run,
+            here: installation === null ? undefined : { installation, machines },
+          }).pipe(Effect.orElseSucceed(() => null));
           yield* appendEvent({
             task,
             id: `run:${row.run}`,

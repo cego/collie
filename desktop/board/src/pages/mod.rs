@@ -1,5 +1,6 @@
 //! The pages the sidebar opens beside the Board, each with its own state.
 
+pub mod about;
 pub mod archived;
 pub mod artefacts;
 pub mod cleanup;
@@ -24,5 +25,6 @@ pub struct Pages {
     pub usage: usage::Usage,
     pub artefacts: artefacts::Artefacts,
     pub guidance: guidance::Guidance,
+    pub about: about::About,
     pub archived: archived::Archived,
 }

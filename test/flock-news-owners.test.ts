@@ -105,8 +105,10 @@ const machine: (
         return { items: Arr.filter(items, ({ key }) => !seen.has(key)), omitted: 0 };
       }),
     read: () => Effect.succeed("0 open commitments.\n- complete: true"),
+    projectAbout: ({ project }) =>
+      Effect.succeed({ project, name: project, archived: false, proposals: [] }),
   };
-  // WARNING: these chats reach a Machine only through declare and news.
+  // WARNING: these chats reach a Machine only through declare, news, a Project's handover and its description.
   return {
     name,
     installation,

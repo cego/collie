@@ -5,7 +5,9 @@ import { expect, test } from "bun:test";
 import { Effect, Schema } from "effect";
 import * as RpcGroup from "effect/rpc/RpcGroup";
 import * as RpcTest from "effect/rpc/RpcTest";
-import { act } from "../desktop/src/bun/machine";
+import { act, capabilitiesOn } from "../desktop/src/bun/machine";
+import type { Door } from "../desktop/src/bun/machine";
+import { RpcClientDefect, RpcClientError } from "effect/rpc/RpcClientError";
 import { ActionFailed } from "../desktop/src/shared/flock";
 import type { DesktopAction } from "../desktop/src/shared/flock";
 import { ActionSchema } from "../src/actions";
@@ -174,5 +176,44 @@ test("a Task post from the Overview reaches its host as the operator's words on 
       );
       expect(said).toBe("Posted");
       expect(decoded).toEqual([{ kind: "task_post", task: "t-1", text }]);
+    }),
+  ));
+
+test("an About save reaches its host as the edited description on the revision it opened on", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const text = "# Payments\n\nRefunds settle in 3 days.";
+      const { decoded } = yield* sent(
+        { _tag: "ProjectDescribe", project: "pay", text, base: 2 },
+        { kind: "project_describe", state: "applied", note: "revision 3" },
+      );
+      expect(decoded).toEqual([{ kind: "project_describe", project: "pay", text, base: 2 }]);
+    }),
+  ));
+
+const asking = (capabilities: Door["capabilities"]) => {
+  // WARNING: a capabilities read calls only `capabilities`.
+  const desktop = { capabilities } as Door;
+  return { machine, desktop };
+};
+
+test("a host too old to say its capabilities has none, and a dropped connection says it dropped", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const old = yield* capabilitiesOn(
+        asking(() => Effect.die("Unknown request tag: capabilities")),
+      );
+      expect(old).toEqual({ files: false, artefacts: false, faces: false });
+      const dropped = yield* capabilitiesOn(
+        asking(() =>
+          Effect.fail(
+            new RpcClientError({
+              reason: new RpcClientDefect({ message: "socket closed", cause: null }),
+            }),
+          ),
+        ),
+      ).pipe(Effect.flip);
+      expect(dropped).toBeInstanceOf(ActionFailed);
+      expect(dropped.reason).toContain("socket closed");
     }),
   ));

@@ -1512,6 +1512,7 @@ const collieAction = (
     | Extract<DesktopAction, { _tag: "ProjectUnstar" }>
     | Extract<DesktopAction, { _tag: "ProjectArchive" }>
     | Extract<DesktopAction, { _tag: "ProjectRestore" }>
+    | Extract<DesktopAction, { _tag: "ProjectDescribe" }>
     | Extract<DesktopAction, { _tag: "TaskFile" }>
     | Extract<DesktopAction, { _tag: "Start" }>
     | Extract<DesktopAction, { _tag: "TaskFollow" }>
@@ -1531,6 +1532,18 @@ const collieAction = (
         return { kind: "project_archive", project: action.project };
       case "ProjectRestore":
         return { kind: "project_restore", project: action.project };
+      case "ProjectDescribe": {
+        const describe: Mutable<Extract<Action, { kind: "project_describe" }>> = {
+          kind: "project_describe",
+          project: action.project,
+          text: action.text,
+          base: action.base,
+        };
+        if (action.source !== undefined) {
+          describe.source = action.source;
+        }
+        return describe;
+      }
       case "TaskFile":
         return { kind: "task_file", filings: action.filings };
       case "Start":
@@ -1578,6 +1591,8 @@ const aboutOf = (action: DesktopAction) => {
         about: action.project,
         what: `${pipe_(Str.replace(/^Project/, "")(action._tag), Str.toLowerCase)} ${action.project}`,
       };
+    case "ProjectDescribe":
+      return { about: action.project, what: `the description of ${action.project}` };
     case "TaskFile":
       return {
         about: Arr.join(
@@ -1784,6 +1799,7 @@ export const act = (
       case "ProjectUnstar":
       case "ProjectArchive":
       case "ProjectRestore":
+      case "ProjectDescribe":
       case "TaskFollow":
       case "TaskUnfollow":
       case "TaskArchive":
@@ -1912,6 +1928,32 @@ export const taskRunsOn = (door: Reached, task: string, before: string | undefin
 export const taskChangesOn = (door: Reached, task: string) =>
   over(door, door.desktop.taskChanges({ task }));
 
+export const projectAboutOn = (door: Reached, project: string) =>
+  over(door, door.desktop.projectAbout({ project }));
+export const projectSourcesOn = (door: Reached, project: string) =>
+  over(door, door.desktop.projectDescriptionSources({ project }));
+export const capabilitiesOn = (door: Reached) =>
+  door.desktop.capabilities().pipe(
+    Effect.catchCause((cause) => {
+      if (Cause.hasInterruptsOnly(cause)) {
+        return Effect.interrupt;
+      }
+      const failed = Cause.findErrorOption(cause);
+      const defect = Cause.findDefect(cause);
+      // WARNING: a host from before the capabilities read has none of them.
+      return Option.isNone(failed) &&
+        defect._tag === "Success" &&
+        pipe_(String(defect.success), Str.startsWith("Unknown request tag"))
+        ? Effect.succeed({ files: false, artefacts: false, faces: false })
+        : Effect.fail(
+            new ActionFailed({
+              reason: Option.isSome(failed)
+                ? `${door.machine.name}: ${failed.value.message}`
+                : Str.split(Cause.pretty(cause), "\n")[0],
+            }),
+          );
+    }),
+  );
 export const finishedTasksOn = (
   door: Reached,
   project: { readonly installation: string; readonly id: string } | undefined,

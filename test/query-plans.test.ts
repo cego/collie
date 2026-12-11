@@ -338,6 +338,19 @@ test("hot host queries use indexes without unindexed scans or TEMP B-TREE sorts"
           requireSubstrings: ["collie_tasks_project"],
         });
 
+        const readmeRunPlan = yield* explain(
+          sql,
+          `SELECT runs.project, runs.checkout FROM collie_tasks tasks
+           JOIN collie_runs runs ON runs.task = tasks.id
+           WHERE tasks.project_installation = ? AND tasks.project_id = ?
+           ORDER BY runs.admitted DESC, runs.run DESC LIMIT 1`,
+          ["inst-1", "proj-1"],
+        );
+        assertIndexed("ProjectSources.readme", readmeRunPlan, {
+          allowTempOrder: true,
+          requireSubstrings: ["collie_tasks_project", "collie_runs_task"],
+        });
+
         const runMrsByRunPlan = yield* explain(
           sql,
           `SELECT mr, source FROM collie_run_mrs WHERE run = ? AND source != 'push'`,

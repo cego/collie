@@ -104,6 +104,8 @@ pub struct Project {
     pub needs: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub linear: Option<ProjectLinear>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub described_at: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -2893,6 +2895,70 @@ pub struct RecordMarkPayload {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Capabilities {
+    pub files: bool,
+    pub artefacts: bool,
+    pub faces: bool,
+    #[serde(rename = "projectDescription", default, skip_serializing_if = "Option::is_none")]
+    pub project_description: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProjectAbout {
+    pub project: String,
+    pub name: String,
+    pub archived: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<Description>,
+    pub proposals: Vec<ProjectAboutProposal>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Description {
+    pub text: String,
+    pub revision: i64,
+    pub at: String,
+    pub by: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProjectAboutProposal {
+    pub id: String,
+    pub hash: String,
+    pub text: String,
+    pub base: i64,
+    pub rationale: String,
+    pub proposed_by: String,
+    pub proposed_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DescriptionSources {
+    pub sources: Vec<DescriptionSource>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DescriptionSource {
+    pub kind: DescriptionSourceKind,
+    pub name: String,
+    pub source: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum DescriptionSourceKind {
+    #[serde(rename = "linear")]
+    Linear,
+    #[serde(rename = "readme")]
+    Readme,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ActPayload {
     pub installation: String,
     pub action: ActPayloadAction,
@@ -2923,6 +2989,7 @@ pub enum ActPayloadAction {
     ProjectUnstar(ProjectUnstar),
     ProjectArchive(ProjectArchive),
     ProjectRestore(ProjectRestore),
+    ProjectDescribe(ProjectDescribe),
     TaskFile(TaskFile),
     Start(Start),
     TaskFollow(TaskFollow),
@@ -3219,6 +3286,23 @@ pub struct ProjectRestore {
 pub enum ProjectRestoreTag {
     #[serde(rename = "ProjectRestore")]
     ProjectRestore,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProjectDescribe {
+    #[serde(rename = "_tag")]
+    pub tag: ProjectDescribeTag,
+    pub project: String,
+    pub text: String,
+    pub base: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum ProjectDescribeTag {
+    #[serde(rename = "ProjectDescribe")]
+    ProjectDescribe,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

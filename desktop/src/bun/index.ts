@@ -138,6 +138,9 @@ import {
   taskRunEvidenceIn,
   taskChangesOn,
   finishedTasksOn,
+  projectAboutOn,
+  projectSourcesOn,
+  capabilitiesOn,
   endChildren,
   flockStream,
   forgetMachine,
@@ -1486,6 +1489,12 @@ const main = Effect.gen(function* () {
     taskRunEvidence: ({ installation, runs }) => taskRunEvidenceIn(doors, installation, runs),
     taskChanges: ({ installation, task }) =>
       doorTo(doors, installation).pipe(Effect.flatMap((door) => taskChangesOn(door, task))),
+    projectAbout: ({ installation, project }) =>
+      doorTo(doors, installation).pipe(Effect.flatMap((door) => projectAboutOn(door, project))),
+    projectDescriptionSources: ({ installation, project }) =>
+      doorTo(doors, installation).pipe(Effect.flatMap((door) => projectSourcesOn(door, project))),
+    capabilities: ({ installation }) =>
+      doorTo(doors, installation).pipe(Effect.flatMap(capabilitiesOn)),
     finishedTasks: ({ installation, project, q, before }) =>
       doorTo(doors, installation).pipe(
         Effect.flatMap((door) => finishedTasksOn(door, project, q, before)),

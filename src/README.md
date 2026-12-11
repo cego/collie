@@ -45,6 +45,7 @@ Desktop. `harness.ts` owns how those choices launch and reexports the shared int
 | `run.ts`                | The run directory: audit trail and resume state                                                                                       |
 | `intent.ts`             | What a Run is for, what bounds it, and what Collie may do about it without asking                                                     |
 | `intent-model.ts`       | The Intent's Schemas alone, so a browser bundle of the board can carry a start                                                        |
+| `project-model.ts`      | A Project's description and its About read: Schemas and the limit, shared with Desktop (pure)                                         |
 | `steering.ts`           | The delivery ledgers in `host.db`, one per live agent, and the Herd's model-call budget                                               |
 | `delivery-queue.ts`     | Durable messages awaiting a supported idle submission, and their receipts                                                             |
 | `dispatcher.ts`         | The only sender: one transaction per agent, reserved before the send, ordered                                                         |
