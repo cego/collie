@@ -246,6 +246,26 @@ test("Repository… and Link Linear reach the host as the Project's repository, 
     }),
   ));
 
+test("Create and move and Not now reach the host as project_create with the suggestion's key and its dismissal", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const created = yield* sent(
+        { _tag: "ProjectCreate", name: "Content", suggestion: "repo:gitlab.com/spilnu/content" },
+        { kind: "project_create", state: "applied", note: 'project-c1 "Content"' },
+      );
+      expect(created.decoded).toEqual([
+        { kind: "project_create", name: "Content", suggestion: "repo:gitlab.com/spilnu/content" },
+      ]);
+      const dismissed = yield* sent(
+        { _tag: "ProjectSuggestionDismiss", key: "repo:gitlab.com/spilnu/content" },
+        { kind: "project_suggestion_dismiss", state: "applied", note: "no longer suggested" },
+      );
+      expect(dismissed.decoded).toEqual([
+        { kind: "project_suggestion_dismiss", key: "repo:gitlab.com/spilnu/content" },
+      ]);
+    }),
+  ));
+
 const asking = (capabilities: Door["capabilities"]) => {
   // WARNING: a capabilities read calls only `capabilities`.
   const desktop = { capabilities } as Door;

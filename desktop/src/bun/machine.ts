@@ -1511,6 +1511,7 @@ const filedSaid = (filed: ActionResult["filed"]) =>
 const collieAction = (
   action:
     | Extract<DesktopAction, { _tag: "ProjectCreate" }>
+    | Extract<DesktopAction, { _tag: "ProjectSuggestionDismiss" }>
     | Extract<DesktopAction, { _tag: "ProjectStar" }>
     | Extract<DesktopAction, { _tag: "ProjectUnstar" }>
     | Extract<DesktopAction, { _tag: "ProjectArchive" }>
@@ -1531,7 +1532,11 @@ const collieAction = (
   const returned: Action = (() => {
     switch (action._tag) {
       case "ProjectCreate":
-        return { kind: "project_create", name: action.name };
+        return action.suggestion === undefined
+          ? { kind: "project_create", name: action.name }
+          : { kind: "project_create", name: action.name, suggestion: action.suggestion };
+      case "ProjectSuggestionDismiss":
+        return { kind: "project_suggestion_dismiss", key: action.key };
       case "ProjectStar":
         return { kind: "project_star", project: action.project };
       case "ProjectUnstar":
@@ -1611,6 +1616,8 @@ const aboutOf = (action: DesktopAction) => {
       };
     case "ProjectCreate":
       return { about: action.name, what: `a Project called ${action.name}` };
+    case "ProjectSuggestionDismiss":
+      return { about: action.key, what: `dismissing the suggestion ${action.key}` };
     case "ProjectStar":
     case "ProjectUnstar":
     case "ProjectArchive":
@@ -1833,6 +1840,7 @@ export const act = (
           );
       case "Start":
       case "ProjectCreate":
+      case "ProjectSuggestionDismiss":
       case "ProjectStar":
       case "ProjectUnstar":
       case "ProjectArchive":

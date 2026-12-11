@@ -18,7 +18,7 @@ use crate::board::{MovedCard, Target};
 use crate::calls::CallError;
 use crate::{App, board_pane, chat_pane_in, icons, pages};
 use collie_desktop_chat::chat::{Background, Listed};
-use collie_desktop_protocol::generated::{About, Scope as ChatScope};
+use collie_desktop_protocol::generated::{About, Scope as ChatScope, Suggestion};
 use collie_desktop_terminal::view::Keyed;
 use rune::{Cx, El, Icon, Tx, col, el, row, text};
 use rune_kit::shell::{PaneState, Sidebar, SidebarHeader, SidebarRow, SplitView, Toolbar};
@@ -40,6 +40,8 @@ pub enum Page {
     Settings,
     /// A Project's own page, opened from its board's toolbar.
     About,
+    /// A suggested Project's page, opened from its sidebar row.
+    Suggested,
 }
 
 impl Page {
@@ -60,6 +62,7 @@ impl Page {
         match self {
             Page::Board => "Board",
             Page::Unsorted => "Unsorted",
+            Page::Suggested => "Suggested Project",
             Page::Workflows => "Workflows",
             Page::Machines => "Machines",
             Page::Schedules => "Schedules",
@@ -76,6 +79,7 @@ impl Page {
         match self {
             Page::Board => "nav-board",
             Page::Unsorted => "nav-unsorted",
+            Page::Suggested => "nav-suggested",
             Page::Workflows => "nav-workflows",
             Page::Machines => "nav-machines",
             Page::Schedules => "nav-schedules",
@@ -91,7 +95,7 @@ impl Page {
     fn icon(self) -> &'static Icon {
         match self {
             Page::Board => &icons::BOARD,
-            Page::Unsorted => &icons::FOLDER,
+            Page::Unsorted | Page::Suggested => &icons::FOLDER,
             Page::Workflows => &icons::WORKFLOWS,
             Page::Machines => &icons::MACHINES,
             Page::Schedules => &icons::SCHEDULES,
@@ -146,6 +150,8 @@ pub struct Nav {
     pub chat_window: Option<Box<dyn Fn()>>,
     /// The page Back returns to from a record opened there.
     pub returns_to: Option<Page>,
+    /// The suggestion the Suggested page shows: its installation and key.
+    pub suggested: Option<(String, String)>,
     pub switcher: Option<titlebar::Switcher>,
     /// The status button's popover is open.
     pub status_open: bool,
@@ -174,6 +180,7 @@ impl Default for Nav {
             usage_asked_of: Vec::new(),
             chat_window: None,
             returns_to: None,
+            suggested: None,
             switcher: None,
             status_open: false,
             bell: titlebar::Bell::default(),
@@ -215,6 +222,18 @@ impl App {
     /// Scopes the board and its chat to `scope`, keeping what the one left had and restoring
     /// what the one entered had: its Following, its chat's openness, and where its board was scrolled.
     pub fn open_scope(&mut self, scope: Option<Scope>, tx: &mut Tx) {
+        self.enter_scope(scope);
+        let scroll = self
+            .nav
+            .scroll
+            .borrow()
+            .get(&self.view_key())
+            .copied()
+            .unwrap_or(0.0);
+        tx.scroll_to_y("board-scroll", scroll);
+    }
+    /// Opens a scope's board as `open_scope` does, leaving its scroll where it is.
+    pub(crate) fn enter_scope(&mut self, scope: Option<Scope>) {
         // WARNING: an open record and its pane belong to the scope left; its Run carries on.
         self.back();
         let leaving = self.view_key();
@@ -226,14 +245,6 @@ impl App {
         self.nav.returns_to = None;
         self.nav.chat.set_open(self.view_of().chat_open);
         self.chat_to_board();
-        let scroll = self
-            .nav
-            .scroll
-            .borrow()
-            .get(&self.view_key())
-            .copied()
-            .unwrap_or(0.0);
-        tx.scroll_to_y("board-scroll", scroll);
     }
     /// Shows the board's own chat: its Project's, or the Flock's.
     pub(crate) fn chat_to_board(&mut self) {
@@ -300,7 +311,7 @@ impl App {
         self.nav.returns_to = None;
         self.nav.page = page;
         match page {
-            Page::Board | Page::Unsorted => {}
+            Page::Board | Page::Unsorted | Page::Suggested => {}
             Page::Workflows => pages::workflows::Workflows::opened(self),
             Page::Machines => pages::machines::Machines::opened(self),
             Page::Schedules => pages::schedules::Schedules::opened(self),
@@ -440,6 +451,16 @@ struct Entry {
     selected: bool,
     select: Select,
     takes: Option<Option<Target>>,
+    /// Drawn with a dashed swatch: a Project only suggested.
+    dashed: bool,
+}
+
+fn dashed_swatch(size: f32, ink: rune::Color) -> El {
+    el().a11y_hidden()
+        .size(size, size)
+        .radius(3.0)
+        .border(1.5, ink)
+        .border_dash(2.0, 2.0)
 }
 
 /// A row that takes a dragged card, where it has a place for one.
@@ -461,6 +482,9 @@ impl Entry {
             Some(icon) => row.icon(icon),
             None => row.depth(1),
         };
+        if self.dashed {
+            row = row.avatar(dashed_swatch(12.0, k.c.text_faint));
+        }
         if let Some(detail) = self.detail {
             row = row.detail(detail);
         }
@@ -486,6 +510,7 @@ impl Entry {
         };
         let lead = match self.icon {
             Some(icon) => rune::icon(icon, 16.0).color(ink),
+            None if self.dashed => dashed_swatch(16.0, ink),
             None => el()
                 .size(18.0, 18.0)
                 .radius(4.0)
@@ -523,7 +548,7 @@ impl Entry {
         if self.selected {
             rail = rail.fill(k.c.pressed);
         }
-        if let Some(badge) = self.badge {
+        if let Some(badge) = self.badge.filter(|_| !self.dashed) {
             rail = rail.child(
                 row()
                     .a11y_hidden()
@@ -568,6 +593,23 @@ fn project_entry(
         select: std::rc::Rc::new(move |app: &mut App, tx: &mut Tx| {
             app.open_scope(Some(scope.clone()), tx)
         }),
+        dashed: false,
+    }
+}
+fn suggested_entry(app: &App, installation: &str, suggestion: &Suggestion) -> Entry {
+    let open = (installation.to_string(), suggestion.key.clone());
+    Entry {
+        key: format!("suggested-{installation}-{}", suggestion.key),
+        name: suggestion.name.clone(),
+        icon: None,
+        detail: None,
+        badge: Some("suggested".into()),
+        selected: app.nav.page == Page::Suggested && app.nav.suggested.as_ref() == Some(&open),
+        takes: None,
+        select: std::rc::Rc::new(move |app: &mut App, tx: &mut Tx| {
+            app.open_suggestion(open.clone(), tx)
+        }),
+        dashed: true,
     }
 }
 fn machine_of<'a>(app: &'a App, installation: &str) -> Option<&'a str> {
@@ -624,6 +666,7 @@ fn nav_entry(app: &App, page: Page) -> Entry {
         badge: (needs > 0).then(|| needs.to_string()),
         selected: app.nav.page == page,
         takes: (page == Page::Unsorted).then_some(None),
+        dashed: false,
         select: std::rc::Rc::new(move |app: &mut App, tx: &mut Tx| {
             // WARNING: the Board is the whole Flock, so choosing it leaves whatever Project was open.
             if page == Page::Board {
@@ -666,6 +709,9 @@ fn sidebar(app: &App, k: &Kit, side: &Kit, rail: bool, layer: &mut Vec<El>) -> E
     sidebar = sidebar.child(group("projects", "Projects"));
     for row in &live {
         sidebar = sidebar.child(draw(project_entry(app, row, &needs)));
+    }
+    for (installation, suggestion) in crate::board::model::suggestions(&app.machines) {
+        sidebar = sidebar.child(draw(suggested_entry(app, installation, suggestion)));
     }
     if !archived.is_empty() {
         sidebar = sidebar.child(group("projects-archive", "Archive"));
@@ -749,6 +795,7 @@ fn page_of(app: &App, k: &Kit, layer: &mut Vec<El>, cx: &Cx<App>) -> El {
         Page::Archived => pages::archived::view(app, k, layer),
         Page::Settings => pages::settings::view(app, k, layer),
         Page::About => pages::about::view(app, k, layer),
+        Page::Suggested => pages::suggested::view(app, k, layer),
     }
 }
 

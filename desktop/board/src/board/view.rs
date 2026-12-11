@@ -305,13 +305,6 @@ fn filing_bar(app: &App, k: &Kit) -> El {
 /// The Tasks in no Project, as cards, and what to do when there are none.
 pub fn unsorted(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
     let placed = model::unsorted(&app.machines);
-    let ids = card_ids(&placed);
-    let mrs: HashMap<String, Vec<cards::FlockMr>> = cards::flock_mrs(&placed).into_iter().collect();
-    let columns = if app.board.width > 0.0 {
-        (((app.board.width + GAP) / (CARD_MIN + GAP)).floor() as usize).max(1)
-    } else {
-        3
-    };
     let head = row()
         .w_full()
         .gap(12.0)
@@ -371,23 +364,9 @@ pub fn unsorted(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
                     .color(k.c.text_muted),
             )
     } else {
-        grid(
-            placed
-                .iter()
-                .map(|p| card(app, k, p, &ids[&p.key], mrs.get(&p.key), layer))
-                .collect(),
-            columns,
-        )
-        .on_layout(|app: &mut App, rect: [f32; 4]| {
-            if (app.board.width - rect[2]).abs() > 0.5 {
-                app.board.width = rect[2];
-            }
-        })
+        card_grid(app, k, &placed, layer)
     };
-    dialogs::dialog(app, k, layer);
-    if !app.board.notices.is_empty() {
-        layer.push(notices(app, k));
-    }
+    overlays(app, k, layer);
     crate::pages::common::page(
         "unsorted-page",
         "Unsorted",
@@ -396,10 +375,42 @@ pub fn unsorted(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
             col()
                 .w_full()
                 .gap(10.0)
+                .children(crate::pages::suggested::callouts(app, k))
                 .children((app.picking() > 0).then(|| filing_bar(app, k)))
                 .child(body),
         ],
     )
+}
+
+/// `placed` as cards in as many columns as the page's width fits.
+pub fn card_grid(app: &App, k: &Kit, placed: &[Placed<'_>], layer: &mut Vec<El>) -> El {
+    let ids = card_ids(placed);
+    let mrs: HashMap<String, Vec<cards::FlockMr>> = cards::flock_mrs(placed).into_iter().collect();
+    let columns = if app.board.width > 0.0 {
+        (((app.board.width + GAP) / (CARD_MIN + GAP)).floor() as usize).max(1)
+    } else {
+        3
+    };
+    grid(
+        placed
+            .iter()
+            .map(|p| card(app, k, p, &ids[&p.key], mrs.get(&p.key), layer))
+            .collect(),
+        columns,
+    )
+    .on_layout(|app: &mut App, rect: [f32; 4]| {
+        if (app.board.width - rect[2]).abs() > 0.5 {
+            app.board.width = rect[2];
+        }
+    })
+}
+
+/// The board's dialogs and what came of its actions, over a page that draws its cards.
+pub fn overlays(app: &App, k: &Kit, layer: &mut Vec<El>) {
+    dialogs::dialog(app, k, layer);
+    if !app.board.notices.is_empty() {
+        layer.push(notices(app, k));
+    }
 }
 
 /// The board, its overlays drawn over it alone.

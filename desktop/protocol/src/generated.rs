@@ -3115,6 +3115,7 @@ pub enum ActPayloadAction {
     FollowUp(FollowUp),
     Invoke(Invoke),
     ProjectCreate(ProjectCreate),
+    ProjectSuggestionDismiss(ProjectSuggestionDismiss),
     ProjectStar(ProjectStar),
     ProjectUnstar(ProjectUnstar),
     ProjectArchive(ProjectArchive),
@@ -3363,12 +3364,27 @@ pub struct ProjectCreate {
     #[serde(rename = "_tag")]
     pub tag: ProjectCreateTag,
     pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub suggestion: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum ProjectCreateTag {
     #[serde(rename = "ProjectCreate")]
     ProjectCreate,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProjectSuggestionDismiss {
+    #[serde(rename = "_tag")]
+    pub tag: ProjectSuggestionDismissTag,
+    pub key: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum ProjectSuggestionDismissTag {
+    #[serde(rename = "ProjectSuggestionDismiss")]
+    ProjectSuggestionDismiss,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

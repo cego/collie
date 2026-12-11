@@ -104,7 +104,7 @@ cargo run -p collie-desktop-board -- --snap board.png --tree board.json   # head
 cargo run -p collie-desktop-board -- --script s.json --frames N --out frames/   # headless input, after the first live board
 COLLIE_RUNE_SNAP_AT_START=1 cargo run -p collie-desktop-board -- --script s.json --frames N --out frames/   # the same, from the start
 cargo run -p collie-desktop-board --example scenes -- --scene record --snap record.png --theme light   # the test Flock and a record, on a fake core
-cargo run -p collie-desktop-board --example scenes -- --scene unsorted --size 1180x900 --snap u.png   # also unsorted-empty and move-to-project
+cargo run -p collie-desktop-board --example scenes -- --scene unsorted --size 1180x900 --snap u.png   # also unsorted-empty, unsorted-suggested, suggested and move-to-project
 cargo run -p collie-desktop-board --example scenes -- --scene project --size 1720x1000 --snap p.png   # a Project's page; also project-about and project-guidance
 cargo run -p collie-desktop-board --example scenes -- --scene usage --snap usage.png --size 1180x1100   # the Usage page with one agent on a fallback
 cargo run -p collie-desktop-chat --bin record-say -- --out x.ndjson --say 'hello'   # record a turn

@@ -1169,3 +1169,46 @@ fn choosing_a_project_in_the_sidebar_opens_its_page_on_the_board_tab_and_the_bre
         "the Board tab is the Project's board"
     );
 }
+
+#[test]
+fn a_machines_served_suggestions_are_suggested_rows_under_the_projects_and_an_older_host_adds_none()
+{
+    let harness = Harness::<App>::new();
+    let mut app = live_app(&harness, &[]);
+    let mut pc = board_of(vec![
+        unsorted_task("t-1", "Refunds"),
+        unsorted_task("t-2", "Ledger"),
+    ]);
+    pc["message"]["suggestions"] = json!([
+        {"key": "repo:github.com/cego/content", "name": "Content",
+            "repository": "github.com/cego/content", "forge": "github", "tasks": ["t-1"]},
+        {"key": "linear:lp-1", "name": "Ledger v2", "linear": {"id": "lp-1", "name": "Ledger v2",
+            "url": "https://linear.app/cego/project/ledger-v2"}, "tasks": ["t-2"]},
+    ]);
+    app.apply(serde_json::from_value(pc).unwrap());
+    let mut older = snapshot("p-vm-mk", "vm-mk");
+    older["message"]["tasks"] = json!([unsorted_task("t-3", "Docs")]);
+    app.apply(serde_json::from_value(older).unwrap());
+    let runtime = sized(app, 1600.0);
+    let said = sidebar_said(&runtime);
+    let projects = said
+        .iter()
+        .position(|s| s == "Projects:")
+        .expect("Projects");
+    let archived = said.iter().position(|s| s == "Archived").expect("Archived");
+    let suggested: Vec<&str> = said[projects..archived]
+        .iter()
+        .filter(|s| s.ends_with("(suggested)"))
+        .map(String::as_str)
+        .collect();
+    assert_eq!(
+        suggested,
+        ["Content (suggested)", "Ledger v2 (suggested)"],
+        "{said:?}"
+    );
+    assert_eq!(
+        said.iter().filter(|s| s.ends_with("(suggested)")).count(),
+        2,
+        "vm-mk serves none: {said:?}"
+    );
+}

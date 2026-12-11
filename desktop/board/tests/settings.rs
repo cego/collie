@@ -741,6 +741,7 @@ fn machine(name: &str) -> Shown {
         herds: Vec::new(),
         cards: Vec::new(),
         projects: Vec::new(),
+        suggestions: Vec::new(),
         as_of: None,
         build: None,
         development: None,

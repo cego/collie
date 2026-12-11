@@ -4,7 +4,7 @@
 
 use collie_desktop_protocol::generated::{
     Credential, FlockItem, Herd, Link, LostMachine, LostState, Machine, Message, Onboarding, Part,
-    Project, Reading, Run, State, Task,
+    Project, Reading, Run, State, Suggestion, Task,
 };
 use std::collections::HashMap;
 
@@ -17,6 +17,8 @@ pub struct Shown {
     pub cards: Vec<Task>,
     /// The Projects that Machine owns, as its last board said.
     pub projects: Vec<Project>,
+    /// The Projects its host suggests; a host too old to suggest serves none.
+    pub suggestions: Vec<Suggestion>,
     pub as_of: Option<f64>,
     pub build: Option<String>,
     pub development: Option<String>,
@@ -196,6 +198,7 @@ pub fn apply_item(machines: &mut Vec<Shown>, flock: &mut Flock, item: FlockItem)
                 herds: saved.herds,
                 cards: saved.tasks,
                 projects: Vec::new(),
+                suggestions: Vec::new(),
                 as_of: Some(saved.at),
                 build: saved.build.flatten(),
                 development: saved.development.flatten(),
@@ -223,6 +226,10 @@ pub fn apply_item(machines: &mut Vec<Shown>, flock: &mut Flock, item: FlockItem)
                 .position(|m| m.machine.installation == machine.installation);
             let known = at.map(|at| machines[at].clone());
             let mut cards = known.as_ref().map(|k| k.cards.clone()).unwrap_or_default();
+            let mut suggestions = known
+                .as_ref()
+                .map(|k| k.suggestions.clone())
+                .unwrap_or_default();
             let (mut herds, mut build, mut development, mut protocol, mut files, mut projects) =
                 match &known {
                     Some(k) => (
@@ -245,6 +252,7 @@ pub fn apply_item(machines: &mut Vec<Shown>, flock: &mut Flock, item: FlockItem)
                     protocol = Some(snapshot.protocol);
                     files = snapshot.files == Some(true);
                     projects = snapshot.projects.unwrap_or_default();
+                    suggestions = snapshot.suggestions.unwrap_or_default();
                 }
                 Message::Upsert(upsert) => {
                     match cards.iter_mut().find(|c| c.id == upsert.task.id) {
@@ -253,7 +261,10 @@ pub fn apply_item(machines: &mut Vec<Shown>, flock: &mut Flock, item: FlockItem)
                     }
                 }
                 Message::Remove(remove) => cards.retain(|c| c.id != remove.id),
-                Message::Projects(changed) => projects = changed.projects,
+                Message::Projects(changed) => {
+                    projects = changed.projects;
+                    suggestions = changed.suggestions.unwrap_or_default();
+                }
             }
             flock.lost.remove(&machine.profile);
             let shown = Shown {
@@ -261,6 +272,7 @@ pub fn apply_item(machines: &mut Vec<Shown>, flock: &mut Flock, item: FlockItem)
                 herds,
                 cards,
                 projects,
+                suggestions,
                 as_of: None,
                 build,
                 development,
@@ -471,6 +483,18 @@ pub fn repository_of(mr: &str) -> &str {
     mr.rfind(['#', '!'])
         .filter(|at| mr[at + 1..].parse::<u64>().is_ok())
         .map_or(mr, |at| &mr[..at])
+}
+/// Each Machine's suggested Projects, with the installation that serves it.
+pub fn suggestions(machines: &[Shown]) -> Vec<(&str, &Suggestion)> {
+    machines
+        .iter()
+        .flat_map(|shown| {
+            shown
+                .suggestions
+                .iter()
+                .map(|one| (shown.machine.installation.as_str(), one))
+        })
+        .collect()
 }
 /// Every Task its host says belongs to no Project; a host that says nothing of it cannot file it.
 pub fn unsorted(machines: &[Shown]) -> Vec<Placed<'_>> {

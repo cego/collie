@@ -852,6 +852,8 @@ impl App {
                 let tag = again.action["_tag"].as_str().unwrap_or_default();
                 let said = if tag == "ProjectArchive" {
                     format!("{said} Its open Tasks stay on the board and keep running.")
+                } else if tag == "ProjectCreate" && again.action.get("suggestion").is_some() {
+                    self.created_from_suggestion(&again.installation, &again.action, &said)
                 } else if again.plan.is_some() {
                     self.filing_lost(&again.installation, &said)
                 } else {

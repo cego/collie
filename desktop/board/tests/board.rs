@@ -4590,3 +4590,147 @@ fn a_projects_page_from_a_host_that_sends_no_repository_forge_or_origin_still_dr
     );
     assert_eq!(project_tabs(&runtime), ["Board", "About", "Guidance"]);
 }
+
+const CONTENT: &str = "repo:gitlab.com/spilnu/content";
+
+/// vm-mk's board, three Tasks in no Project, two of them suggested into Content.
+fn suggesting() -> Vec<Value> {
+    let mut board = snapshot_with(
+        &vm(),
+        vec![
+            unsorted(task("t-1", "Refunds", "active", json!({}))),
+            unsorted(task("t-2", "Payouts", "active", json!({}))),
+            unsorted(task("t-3", "Docs", "active", json!({}))),
+        ],
+        Vec::new(),
+    );
+    board["message"]["suggestions"] = json!([{"key": CONTENT, "name": "Content",
+        "repository": "gitlab.com/spilnu/content", "forge": "gitlab",
+        "linear": {"id": "lp-9", "name": "Content Q1",
+            "url": "https://linear.app/cego/project/content-q1"},
+        "tasks": ["t-2", "t-1"]}]);
+    vec![snapshot(&pc(), Vec::new()), board]
+}
+
+fn named(runtime: &Runtime<App>, key: &str) -> String {
+    node(runtime, key).unwrap_or_else(|| panic!("no {key}"))["name"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string()
+}
+
+/// Whether any node drawn says all of `words`.
+fn says(runtime: &Runtime<App>, words: &[&str]) -> bool {
+    let tree = runtime.accessibility_json();
+    within(&tree).into_iter().any(|n| {
+        n["name"]
+            .as_str()
+            .is_some_and(|name| words.iter().all(|w| name.contains(w)))
+    })
+}
+
+#[test]
+fn a_suggestions_page_says_where_it_comes_from_and_create_and_move_sends_its_key() {
+    let harness = Harness::new();
+    let mut runtime = runtime_of(&harness, suggesting());
+    press(&mut runtime, &format!("suggested-inst-vm-{CONTENT}"));
+    assert_eq!(named(&runtime, "suggested-name"), "Content");
+    let facts: Vec<String> = [
+        "suggested-repository",
+        "suggested-forge",
+        "suggested-found",
+        "suggested-linear",
+    ]
+    .iter()
+    .map(|key| named(&runtime, key))
+    .collect();
+    assert_eq!(
+        facts,
+        [
+            "gitlab.com/spilnu/content",
+            "GitLab",
+            "Under the Projects root on vm-mk",
+            "Content Q1",
+        ]
+    );
+    let mut moving = cards_in(&runtime, "suggested-tasks");
+    moving.sort();
+    assert_eq!(moving, ["Payouts", "Refunds"]);
+    assert_eq!(
+        named(&runtime, "suggested-create"),
+        "Create and move 2 Tasks"
+    );
+    press(&mut runtime, "suggested-create");
+    let sent = acts(&harness).last().cloned().expect("an act");
+    assert_eq!(sent["installation"], "inst-vm");
+    assert_eq!(
+        sent["action"],
+        json!({"_tag": "ProjectCreate", "name": "Content", "suggestion": CONTENT})
+    );
+}
+
+#[test]
+fn a_create_that_skipped_a_moved_task_names_it_and_opens_the_new_project() {
+    let harness = Harness::new();
+    harness.fake.will_answer(
+        "act",
+        Ok(json!(
+            "project-c1 \"Content\", naming gitlab.com/spilnu/content, moving 1 Task in; skipped t-2, moved elsewhere meanwhile"
+        )),
+    );
+    let mut runtime = runtime_of(&harness, suggesting());
+    press(&mut runtime, &format!("suggested-inst-vm-{CONTENT}"));
+    press(&mut runtime, "suggested-create");
+    settle(&harness, &mut runtime);
+    assert!(
+        says(&runtime, &["“Payouts”", "moved elsewhere"]),
+        "the skipped Task is named"
+    );
+    assert!(!says(&runtime, &["t-2"]), "and not by its id");
+    assert_eq!(
+        runtime.state.nav.scope,
+        Some(model::Scope {
+            installation: "inst-vm".into(),
+            id: "project-c1".into()
+        })
+    );
+    assert_eq!(runtime.state.nav.page, Page::Board);
+}
+
+#[test]
+fn not_now_on_an_unsorted_callout_dismisses_the_suggestion_by_its_key() {
+    let harness = Harness::new();
+    let mut runtime = runtime_of(&harness, suggesting());
+    press(&mut runtime, "nav-unsorted");
+    let callout = format!("suggestion-inst-vm-{CONTENT}");
+    assert_eq!(named(&runtime, &callout), "Create “Content”?");
+    assert_eq!(
+        named(&runtime, &format!("{callout}-create")),
+        "Create and move 2"
+    );
+    press(&mut runtime, &format!("{callout}-dismiss"));
+    let sent = acts(&harness).last().cloned().expect("an act");
+    assert_eq!(sent["installation"], "inst-vm");
+    assert_eq!(
+        sent["action"],
+        json!({"_tag": "ProjectSuggestionDismiss", "key": CONTENT})
+    );
+}
+
+#[test]
+fn a_projects_payload_without_suggestions_decodes_and_draws_none() {
+    let harness = Harness::new();
+    let mut runtime = runtime_of(&harness, suggesting());
+    let row = format!("suggested-inst-vm-{CONTENT}");
+    assert!(node(&runtime, &row).is_some(), "suggested at first");
+    let later = json!({"machine": vm(), "message": {"_tag": "Projects", "seq": 2,
+        "projects": [project("project-docs", "Docs", false, false)]}});
+    runtime.state.apply(serde_json::from_value(later).unwrap());
+    redraw(&mut runtime);
+    assert!(node(&runtime, &row).is_none());
+    press(&mut runtime, "nav-unsorted");
+    assert!(node(&runtime, &format!("suggestion-inst-vm-{CONTENT}")).is_none());
+    let mut listed = cards_in(&runtime, "unsorted-page");
+    listed.sort();
+    assert_eq!(listed, ["Docs", "Payouts", "Refunds"]);
+}

@@ -1338,6 +1338,16 @@ that were taken in from Linear suggest their issues' Linear project, when no Pro
 The list is worked out again when the Machine is told something, such as a Run placing a
 checkout, never on a timer.
 
+On Desktop each suggestion is a dashed row marked **suggested** under the Projects, and a
+callout above the cards on **Unsorted**, saying where it comes from and how many Tasks would
+move into it. Its row opens its page: where it comes from (the repository and its forge, found
+under the Projects root on which Machine, and its Linear project), what creating it gives (its
+own board, a place for its backlog and guidance), and **Would move in** with those Tasks'
+cards. **Create and move** makes the Project and opens its page; a Task moved elsewhere
+meanwhile is named in the notice and stays where it was moved. **Not now** dismisses the
+suggestion and leaves its Tasks on Unsorted, where they wait for a Move. A Machine whose
+Collie host is too old to suggest shows none.
+
 Accepting a suggestion makes the Project and moves its Tasks in at once; a Task you moved
 elsewhere in the meantime stays where you put it, and the answer says so. Dismissing one stops
 it being suggested. Two accepts of one suggestion at once make one Project; the later is told

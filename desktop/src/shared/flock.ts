@@ -320,7 +320,11 @@ export const DesktopAction = Schema.Union([
     head: Schema.optionalKey(Schema.String),
   }),
   // WARNING: a Project is named on the Machine the action reaches, which owns it.
-  Schema.TaggedStruct("ProjectCreate", { name: Schema.String }),
+  Schema.TaggedStruct("ProjectCreate", {
+    name: Schema.String,
+    suggestion: Schema.optionalKey(Schema.String),
+  }),
+  Schema.TaggedStruct("ProjectSuggestionDismiss", { key: Schema.String }),
   Schema.TaggedStruct("ProjectStar", { project: Schema.String }),
   Schema.TaggedStruct("ProjectUnstar", { project: Schema.String }),
   Schema.TaggedStruct("ProjectArchive", { project: Schema.String }),

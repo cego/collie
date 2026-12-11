@@ -15,6 +15,7 @@ pub mod project;
 pub mod project_artefacts;
 pub mod schedules;
 pub mod settings;
+pub mod suggested;
 pub mod usage;
 pub mod workflows;
 

@@ -687,6 +687,32 @@ fn unsorted(app: &mut App) {
     }
 }
 
+/// Unsorted with the first Machine suggesting Content for its first unsorted Task.
+fn unsorted_suggested(app: &mut App) {
+    unsorted(app);
+    app.machines[0]
+        .projects
+        .retain(|project| project.id != "content");
+    let first = app.machines[0].cards[0].id.clone();
+    app.machines[0].suggestions.push(
+        serde_json::from_value(
+            json!({"key": "repo:gitlab.com/spilnu/content", "name": "Content",
+            "repository": "gitlab.com/spilnu/content", "forge": "gitlab", "tasks": [first]}),
+        )
+        .unwrap(),
+    );
+}
+
+/// The Content suggestion's own page.
+fn suggested(app: &mut App) {
+    unsorted_suggested(app);
+    app.nav.suggested = Some((
+        app.machines[0].machine.installation.clone(),
+        "repo:gitlab.com/spilnu/content".into(),
+    ));
+    app.nav.page = collie_desktop_board::shell::Page::Suggested;
+}
+
 /// Move to Project opened from the first unsorted card's menu.
 fn move_to_project(app: &mut App) {
     unsorted(app);
@@ -739,6 +765,8 @@ const SCENES: &[Scene] = &[
     ("artefacts", artefacts),
     ("unsorted", unsorted),
     ("unsorted-empty", unsorted_empty),
+    ("unsorted-suggested", unsorted_suggested),
+    ("suggested", suggested),
     ("move-to-project", move_to_project),
     ("project", project),
     ("project-about", project_about),
