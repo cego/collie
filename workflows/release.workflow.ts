@@ -176,17 +176,26 @@ export const Answered = Schema.Struct({
   }),
 });
 
-export const Tagged = Schema.Struct({
+const namesItsTag = Schema.makeFilter(
+  (said: { readonly verdict: "clean" | "findings"; readonly tag: string }) =>
+    said.verdict === "findings" ||
+    Str.trim(said.tag) !== "" ||
+    'a "clean" verdict names the tag pushed to origin; with no tag pushed, report "findings"',
+);
+
+const taggedFields = {
   ...verdict,
   tag: Schema.String.annotate({ description: "the tag pushed to origin" }),
   version: Schema.optionalKey(Schema.String),
   pipeline_url: Schema.optionalKey(Schema.String).annotate({
     description: "the URL of the tag's pipeline or workflow run",
   }),
-});
+};
+
+export const Tagged = Schema.Struct(taggedFields).check(namesItsTag);
 
 export const Staged = Schema.Struct({
-  ...Tagged.fields,
+  ...taggedFields,
   stage_jobs: Schema.optionalKey(Schema.Array(Schema.String)).annotate({
     description:
       "the stage deploy and stage check jobs of the tag's pipeline you played or checked",
@@ -197,7 +206,7 @@ export const Staged = Schema.Struct({
     description:
       "each production job of the tag's pipeline left waiting for somebody to start it, with its URL",
   }),
-});
+}).check(namesItsTag);
 
 export const Played = Schema.Struct({
   ...verdict,
@@ -1932,6 +1941,8 @@ export default defineWorkflow({
       }
 
       const released = `${mr} merged at ${landed.sha}`;
+      const unreleased = (findings: ReadonlyArray<Finding> = []) =>
+        `${released}, but nothing was released: ${formatFindings(findings)}`;
       const giveBack = landed.slugs.length === 0 ? Effect.void : host.release(runId);
       if (mergeOnly) {
         yield* giveBack;
@@ -1967,6 +1978,9 @@ export default defineWorkflow({
               instructions: steps.tag,
               output: Tagged,
             });
+            if (tagged.verdict === "findings") {
+              return yield* fail(unreleased(tagged.findings));
+            }
             const read = yield* Activity.make({
               name: "read-tag",
               success: TagReadSchema,
@@ -2004,6 +2018,9 @@ export default defineWorkflow({
             instructions: tagStages ? steps.stage : steps.tagTested,
             output: Staged,
           });
+          if (staged.verdict === "findings" && Str.trim(staged.tag) === "") {
+            return yield* fail(unreleased(staged.findings));
+          }
           const pipeline = staged.pipeline_url || null;
           // WARNING: a tag that is not proved leaves shared work half-done, so the claim stays with this Run for Release again.
           const read = yield* Activity.make({
