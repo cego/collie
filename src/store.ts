@@ -1741,14 +1741,14 @@ export const migrations = (imports: {
   "58_guidance_waiting": Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     yield* sql`
-      CREATE TABLE collie_guidance_waiting (
+      CREATE TABLE IF NOT EXISTS collie_guidance_waiting (
         proposal TEXT PRIMARY KEY,
         project TEXT NOT NULL
       )
     `;
-    yield* sql`CREATE INDEX collie_guidance_waiting_project ON collie_guidance_waiting (project)`;
+    yield* sql`CREATE INDEX IF NOT EXISTS collie_guidance_waiting_project ON collie_guidance_waiting (project)`;
     yield* sql`
-      CREATE TRIGGER collie_guidance_proposed AFTER INSERT ON collie_proposals
+      CREATE TRIGGER IF NOT EXISTS collie_guidance_proposed AFTER INSERT ON collie_proposals
       WHEN NEW.kind = 'proposal'
         AND json_array_length(NEW.line, '$.actions') = 1
         AND json_extract(NEW.line, '$.actions[0].kind') = 'guidance'
@@ -1758,7 +1758,7 @@ export const migrations = (imports: {
       END
     `;
     yield* sql`
-      CREATE TRIGGER collie_guidance_answered AFTER INSERT ON collie_proposals
+      CREATE TRIGGER IF NOT EXISTS collie_guidance_answered AFTER INSERT ON collie_proposals
       WHEN NEW.kind IN ('confirmed', 'declined')
       BEGIN
         DELETE FROM collie_guidance_waiting WHERE proposal = NEW.proposal;
