@@ -653,10 +653,35 @@ export const PlanTicket = Schema.Struct({
 });
 export type PlanTicket = typeof PlanTicket.Type;
 
+export const PlanFileChange = Schema.Struct({
+  file: Schema.String,
+  sections: Schema.Array(
+    Schema.Struct({
+      heading: Schema.String,
+      added: Schema.Array(Schema.String),
+      removed: Schema.Array(Schema.String),
+    }),
+  ),
+  truncated: Schema.optionalKey(Schema.Boolean),
+}).annotate({ identifier: "PlanFileChange" });
+export type PlanFileChange = typeof PlanFileChange.Type;
+
+export const PlanSent = Schema.Struct({
+  at: Schema.String,
+  by: Schema.Struct({ name: Schema.String, origin: Schema.String }).annotate({
+    identifier: "ActedBy",
+  }),
+  added: Schema.Array(Schema.String),
+  revised: Schema.Array(PlanFileChange),
+  removed: Schema.Array(Schema.String),
+}).annotate({ identifier: "PlanSent" });
+export type PlanSent = typeof PlanSent.Type;
+
 export const PlanPanel = Schema.Struct({
   spec: Panel,
   specStamp: Schema.optional(Schema.String),
   tickets: Schema.Array(PlanTicket),
+  sent: Schema.optionalKey(PlanSent),
 });
 export type PlanPanel = typeof PlanPanel.Type;
 
