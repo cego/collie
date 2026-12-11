@@ -649,7 +649,19 @@ test("a forced publish after a push no Run of the Task made is refused, and orig
         );
         const other = `${world.home}/other`;
         yield* git(["clone", "-q", "-b", branch, bare, other]);
-        yield* git(["commit", "--allow-empty", "-m", "Someone else's fix"], other);
+        yield* git(
+          [
+            "-c",
+            "user.name=Other",
+            "-c",
+            "user.email=other@example.com",
+            "commit",
+            "--allow-empty",
+            "-m",
+            "Someone else's fix",
+          ],
+          other,
+        );
         yield* git(["push", "origin", branch], other);
         const outside = yield* onOrigin;
         yield* git(["fetch", "origin"], checkout);
