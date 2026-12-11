@@ -10,7 +10,7 @@ import { connect, frontDoor, socketOf } from "../src/host";
 import type { HostClient } from "../src/host";
 import { until } from "./support/host";
 import type { ProposalRecord } from "../src/proposals";
-import { openDecisionsOn, readinessKeeper } from "../src/task-hand-over";
+import { openDecisionsOn, readinessKeeper, withHandOvers } from "../src/task-hand-over";
 import { epochMs } from "../src/time";
 import { hostRecords, issued, registeredAt } from "./support/records";
 import { runEffect } from "./support/effect";
@@ -197,6 +197,49 @@ test("the board's readiness read asks no SQL for a Task whose context mark has n
         expect(moved.statements).toBe(2);
         expect(moved.value("task-a")?.spec?.revision).toBe(1);
         expect(moved.value("task-b")).toEqual({ spec: null, challenges: 0 });
+      }).pipe(Effect.provide(taskContextLayer.pipe(Layer.provideMerge(store))));
+    }),
+  ));
+
+test("the board's hand-over step reads its proposals from the build, so a warm board asks no SQL for it", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const dir = yield* fs.makeTempDirectoryScoped({ prefix: "collie-hand-overs-" });
+      const store = storeLayer(dir).pipe(
+        Layer.provideMerge(SqliteClient.layer({ filename: `${dir}/host.db` })),
+        Layer.provideMerge(Reactivity.layer),
+      );
+      yield* Effect.gen(function* () {
+        const context = yield* TaskContext;
+        const kept = readinessKeeper();
+        const escalated = proposal("escalated", {
+          targets: [],
+          actions: [{ kind: "task_post", task: "task-a", text: "Ship it" }],
+          escalation: { task: "task-a", revisions: {} },
+        });
+        const board = () =>
+          issued(
+            withHandOvers({
+              stateDir: dir,
+              views: [
+                { id: "task-a", runs: [], queued: true, contextSeq: 0 },
+                { id: "task-b", runs: [], queued: false },
+              ],
+              run: () => undefined,
+              proposals: [escalated],
+              now: epochMs("2026-12-11T00:30:00.000Z"),
+              kept,
+              readinessOf: context.readinessOf,
+            }),
+          );
+        const cold = yield* board();
+        expect(cold.statements).toBe(2);
+        expect(Arr.map(cold.value, (view) => view.handOver?.missing ?? null)).toEqual([
+          ["no spec yet", "1 open decision on the Task"],
+          null,
+        ]);
+        expect((yield* board()).statements).toBe(0);
       }).pipe(Effect.provide(taskContextLayer.pipe(Layer.provideMerge(store))));
     }),
   ));

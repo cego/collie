@@ -126,8 +126,7 @@ import {
 import type { HostServices, KeptViews, Locate, Tending } from "./engine";
 import { RequestedBy, sortBoard } from "./board-model";
 import { TaskContext } from "./task-context";
-import { workSourceOf } from "./strategies";
-import { handOverOf, openDecisionsOn, planDirOf, plansOf, readinessKeeper } from "./task-hand-over";
+import { readinessKeeper, withHandOvers } from "./task-hand-over";
 import { CardRows, writeCards } from "./card-rows";
 import type { Written } from "./card-rows";
 import { MERGE_REQUESTS } from "./merge-requests";
@@ -1827,62 +1826,25 @@ const hostBoard = (dir: string) =>
             return chat === undefined ? view : { ...view, chat };
           });
     const readinessKept = readinessKeeper();
-    const withHandOvers = (
+    let boardProposals: ReadonlyArray<ProposalLine> = [];
+    const handOversOn = (
       views: ReadonlyArray<TaskView>,
       run: (id: string) => RunFacts | undefined,
     ) =>
-      Effect.gen(function* () {
-        const fromSpec = (view: TaskView) =>
-          Arr.filterMap(view.runs, (id) => {
-            const facts = run(id);
-            const source = facts === undefined ? undefined : workSourceOf(facts.settled)?.value;
-            return source !== undefined &&
-              Str.startsWith(`${plansOf(env.stateDir, view.id)}/`)(source)
-              ? Result.succeed({ id, source })
-              : Result.failVoid;
-          });
-        const handed = new Map(
-          Arr.flatMap(views, (view) => {
-            const runs = view.queued === true ? [] : fromSpec(view);
-            return view.queued === true || runs.length > 0 ? [[view.id, runs] as const] : [];
-          }),
-        );
-        const readinessOf = yield* readinessKept(
-          Arr.filterMap(views, (view) =>
-            handed.has(view.id)
-              ? Result.succeed({ task: view.id, seq: view.contextSeq ?? 0 })
-              : Result.failVoid,
-          ),
-          (tasks) =>
+      Effect.flatMap(Clock.currentTimeMillis, (now) =>
+        withHandOvers({
+          stateDir: env.stateDir,
+          views,
+          run,
+          proposals: boardProposals,
+          now,
+          kept: readinessKept,
+          readinessOf: (tasks) =>
             TaskContext.use((context) => context.readinessOf(tasks)).pipe(
               Effect.provideContext(bun),
             ),
-        );
-        const proposals = yield* everyProposal.pipe(Effect.provideContext(bun));
-        const now = yield* Clock.currentTimeMillis;
-        return Arr.map(views, (view) => {
-          const runs = handed.get(view.id);
-          const kept = readinessOf(view.id);
-          if (runs === undefined || kept === undefined) {
-            return view;
-          }
-          const plan =
-            kept.spec === null ? null : planDirOf(env.stateDir, view.id, kept.spec.revision);
-          const started = Arr.findFirst(runs, (one) => one.source === plan);
-          const handOver = handOverOf({
-            spec: kept.spec,
-            challenges: kept.challenges,
-            decisions: openDecisionsOn(
-              proposals,
-              view.id,
-              Arr.filterMap(view.runs, (id) => Result.fromNullishOr(run(id), () => undefined)),
-              now,
-            ),
-            started: Option.isSome(started) ? started.value.id : null,
-          });
-          return { ...view, handOver };
-        });
-      });
+        }),
+      );
     // WARNING: core's event stream keeps the roster; it is listed only once, for a board built before the stream's first snapshot.
     const agentsNow = Effect.suspend(() =>
       agentsRead === undefined
@@ -2039,8 +2001,10 @@ const hostBoard = (dir: string) =>
         const refused = yield* hostRefuses;
         soonest = Infinity;
         const defaults = yield* loadDefaults(env.userDir);
+        boardProposals = yield* everyProposal;
         return yield* buildBoard({
           env,
+          proposals: boardProposals,
           runs: facts,
           alive,
           collecting: new Set(yield* checks.collecting),
@@ -2170,7 +2134,7 @@ const hostBoard = (dir: string) =>
       ).pipe(Effect.provideContext(bun));
       const built = yield* listingOf(agentsNow);
       if (model === undefined) {
-        return { ...built, views: withChats(yield* withHandOvers(built.views, built.run)) };
+        return { ...built, views: withChats(yield* handOversOn(built.views, built.run)) };
       }
       const views = model.stamp(built.views);
       yield* project(views, moved, turns);
@@ -2189,7 +2153,7 @@ const hostBoard = (dir: string) =>
           `the Run model holds ${built.runs().length} Runs, filled in ${took} ms; ${confirmed} of ${rows.length} cards the last host left were confirmed unchanged`,
         );
       }
-      return { ...built, views: withChats(yield* withHandOvers(views, built.run)) };
+      return { ...built, views: withChats(yield* handOversOn(views, built.run)) };
     });
     const aliveOf = (agents: typeof agentsNow) =>
       Effect.map(agents, ({ alive }) => alive).pipe(Effect.provideContext(bun));
