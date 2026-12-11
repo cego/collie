@@ -1607,9 +1607,10 @@ when the turn ends, and a message from any other Claude session is not used.
 "Chat about this Task" does: a fresh Claude Code agent each time, seeded from the Task
 context. Each message you send is posted to the Task as a note first, so the Task's next
 Hand-over reads it, and the agent is given the Task context again with it (the
-`chat task-turn` hook). It runs in the Task's own checkout when one of its Runs has a
-worktree on this Machine, and otherwise in a folder of its own; a Project is never a
-directory.
+`chat task-turn` hook). A message that starts with an agent's sender line is that agent's
+question, sent with `task_chat`'s `text`, and is not posted as yours. It runs in the Task's
+own checkout when one of its Runs has a worktree on this Machine, and otherwise in a folder
+of its own; a Project is never a directory.
 
 `collie task chat <id>` asks the Task's host for the Task's chat in a core terminal
 instead of this one. The host keeps at most one live per Task: it answers with the one
@@ -1645,8 +1646,9 @@ through core's agent prompt. An agent's words (`task_chat` with `text` through
 `collie_do`) start with its sender line, `From <agent> of <run> on <machine>. Answer with
 collie_do deliver to <run> …`; a human's, from this command, Desktop or the board, go
 as typed. The Task chat's prompt tells it that a message with a sender line is that agent's
-question, and to answer with `collie_do deliver` to its Run and agent. A request id sends
-the text once, however often it is retried.
+question, and to answer with `collie_do deliver` to its Run and agent. A chat core still
+answers `unavailable` while it starts is tried again every half second for up to a minute.
+A request id sends the text once, however often it is retried.
 
 ```sh
 collie --json task chat task-1a2b3c4d

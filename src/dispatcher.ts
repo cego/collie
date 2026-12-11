@@ -79,6 +79,9 @@ const senderLine = (actor: Asker | undefined, at: number) => {
   return `From chat for the human, ${when}.${quote}`;
 };
 
+export const fromAnAgent = (typed: string) =>
+  /^From \S+ of \S+ on [^\n]+\. Answer with collie_do deliver to /.test(typed);
+
 export const deliveryText = (
   words: string,
   actor: Asker | undefined,
@@ -153,7 +156,7 @@ export interface DeliveryDraft {
 // WARNING: matched by herdr's error code, never its message text.
 const AGENT_BLOCKED = "agent_blocked";
 // WARNING: core answers unavailable to a send only when nothing was typed, such as a terminal still starting.
-const TERMINAL_STARTING = "unavailable";
+export const TERMINAL_STARTING = "unavailable";
 const TRANSIENT_REFUSALS: ReadonlySet<string> = new Set([AGENT_BLOCKED, TERMINAL_STARTING]);
 
 type Refusal =

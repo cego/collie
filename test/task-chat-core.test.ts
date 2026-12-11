@@ -745,13 +745,14 @@ test("collie task chat --text from a human sends the live Task chat the text alo
     [],
   ));
 
-test("task_chat with text for a Task with no live chat launches one, then sends it the text", () =>
+test("task_chat with text for a Task with no live chat launches one, waits out core's unavailable while it starts, then sends it the text", () =>
   proves(
     "collie-task-chat-cold-text-",
     (world, core) =>
       Effect.gen(function* () {
         yield* connect(world.state, { hostEnv: hostEnvOf(world, core) });
         const task = yield* created(world, "Start talking");
+        core.refuseOnce("terminal.send", "unavailable", "the terminal is still starting");
         const door = yield* frontDoor(socketOf(world.state));
         const [done] = yield* door.act({
           actions: [{ kind: "task_chat" as const, task, text: "Where do refunds live?" }],
@@ -764,8 +765,12 @@ test("task_chat with text for a Task with no live chat launches one, then sends 
           calls,
           (call) => call.cmd === "terminal.send" && call.params?.terminal === terminal,
         );
+        expect(done?.state).toBe("applied");
         expect(yield* launchesFor(core, task)).toHaveLength(1);
-        expect(yield* sentTo(core, terminal)).toEqual(["Where do refunds live?"]);
+        expect(yield* sentTo(core, terminal)).toEqual([
+          "Where do refunds live?",
+          "Where do refunds live?",
+        ]);
         expect(Option.getOrThrow(launched)).toBeLessThan(Option.getOrThrow(sent));
       }),
     [],
