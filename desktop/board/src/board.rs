@@ -159,6 +159,18 @@ pub enum Dialog {
     NewProject {
         edit: TextEdit,
     },
+    Repository {
+        installation: String,
+        project: String,
+        read: Option<
+            Result<Vec<collie_desktop_protocol::generated::ProjectRepositoriesSuccessItem>, String>,
+        >,
+    },
+    LinkLinear {
+        installation: String,
+        project: String,
+        edit: TextEdit,
+    },
     /// Moves the picked cards, or only the card whose menu opened it.
     FileTasks {
         only: Option<String>,

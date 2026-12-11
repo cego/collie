@@ -131,7 +131,7 @@ fn facts(rows: impl IntoIterator<Item = El>) -> El {
 
 /// A track of segments, as rune-kit's SegmentedControl draws one, its segments as wide as
 /// their words.
-pub(super) fn segments(k: &Kit) -> El {
+pub(crate) fn segments(k: &Kit) -> El {
     row()
         .h(32.0)
         .padding(2.0)
@@ -146,7 +146,7 @@ pub(super) fn segments(k: &Kit) -> El {
         })
 }
 
-pub(super) fn segment(said: String, chosen: bool, k: &Kit) -> El {
+pub(crate) fn segment(said: String, chosen: bool, k: &Kit) -> El {
     let seg = row()
         .h(28.0)
         .px(12.0)

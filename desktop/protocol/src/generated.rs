@@ -3117,6 +3117,8 @@ pub enum ActPayloadAction {
     ProjectUnstar(ProjectUnstar),
     ProjectArchive(ProjectArchive),
     ProjectRestore(ProjectRestore),
+    ProjectSetRepository(ProjectSetRepository),
+    ProjectLinkLinear(ProjectLinkLinear),
     ProjectDescribe(ProjectDescribe),
     ProjectArtefactRemove(ProjectArtefactRemove),
     ProjectArtefactRestore(ProjectArtefactRestore),
@@ -3417,6 +3419,34 @@ pub struct ProjectRestore {
 pub enum ProjectRestoreTag {
     #[serde(rename = "ProjectRestore")]
     ProjectRestore,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProjectSetRepository {
+    #[serde(rename = "_tag")]
+    pub tag: ProjectSetRepositoryTag,
+    pub project: String,
+    pub repository: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum ProjectSetRepositoryTag {
+    #[serde(rename = "ProjectSetRepository")]
+    ProjectSetRepository,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProjectLinkLinear {
+    #[serde(rename = "_tag")]
+    pub tag: ProjectLinkLinearTag,
+    pub project: String,
+    pub linear: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum ProjectLinkLinearTag {
+    #[serde(rename = "ProjectLinkLinear")]
+    ProjectLinkLinear,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -4431,6 +4461,21 @@ pub enum GuidanceItemState {
     Accepted,
     #[serde(rename = "rejected")]
     Rejected,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProjectRepositoriesSuccessItem {
+    pub path: String,
+    pub repository: String,
+    pub forge: Forge,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<ProjectRepositoriesSuccessItemProject>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProjectRepositoriesSuccessItemProject {
+    pub id: String,
+    pub name: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

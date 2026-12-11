@@ -54,6 +54,7 @@ import {
   RunFile,
   RunRevision,
   Startable,
+  ProjectRepository,
   sortBoard,
   TaskChatOpened,
   TaskView,
@@ -324,6 +325,11 @@ export const DesktopAction = Schema.Union([
   Schema.TaggedStruct("ProjectUnstar", { project: Schema.String }),
   Schema.TaggedStruct("ProjectArchive", { project: Schema.String }),
   Schema.TaggedStruct("ProjectRestore", { project: Schema.String }),
+  Schema.TaggedStruct("ProjectSetRepository", {
+    project: Schema.String,
+    repository: Schema.NullOr(Schema.String),
+  }),
+  Schema.TaggedStruct("ProjectLinkLinear", { project: Schema.String, linear: Schema.String }),
   Schema.TaggedStruct("ProjectDescribe", {
     project: Schema.String,
     text: Schema.String,
@@ -695,6 +701,11 @@ export const DesktopRpcs = RpcGroup.make(
   Rpc.make("projectDescriptionSources", {
     payload: { installation: Schema.String, project: Schema.String },
     success: DescriptionSources,
+    error: ActionFailed,
+  }),
+  Rpc.make("projectRepositories", {
+    payload: { installation: Schema.String },
+    success: Schema.Array(ProjectRepository),
     error: ActionFailed,
   }),
   Rpc.make("cleanup", {

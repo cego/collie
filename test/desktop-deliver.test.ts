@@ -211,6 +211,41 @@ test("About's Remove and its Undo reach the host as the Project artefact's remov
     }),
   ));
 
+test("Repository… and Link Linear reach the host as the Project's repository, cleared with null, and its Linear link", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const set = yield* sent(
+        { _tag: "ProjectSetRepository", project: "pay", repository: "github.com/cego/payments" },
+        { kind: "project_set_repository", state: "applied", note: "set" },
+      );
+      expect(set.decoded).toEqual([
+        { kind: "project_set_repository", project: "pay", repository: "github.com/cego/payments" },
+      ]);
+      const cleared = yield* sent(
+        { _tag: "ProjectSetRepository", project: "pay", repository: null },
+        { kind: "project_set_repository", state: "applied", note: "cleared" },
+      );
+      expect(cleared.decoded).toEqual([
+        { kind: "project_set_repository", project: "pay", repository: null },
+      ]);
+      const linked = yield* sent(
+        {
+          _tag: "ProjectLinkLinear",
+          project: "pay",
+          linear: "https://linear.app/cego/project/pay-1a2b",
+        },
+        { kind: "project_link_linear", state: "applied", note: "linked" },
+      );
+      expect(linked.decoded).toEqual([
+        {
+          kind: "project_link_linear",
+          project: "pay",
+          linear: "https://linear.app/cego/project/pay-1a2b",
+        },
+      ]);
+    }),
+  ));
+
 const asking = (capabilities: Door["capabilities"]) => {
   // WARNING: a capabilities read calls only `capabilities`.
   const desktop = { capabilities } as Door;

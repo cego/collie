@@ -1278,10 +1278,21 @@ Tasks, and the sidebar keeps that Project's place, its Following and its chat as
 them; **Board** is one press away and comes back to the whole Flock, and choosing the
 Project again returns to what you had there. Choosing a Project or **Board** closes the record
 that was open and gives its terminal back; its Run carries on.
-A Project's toolbar carries the controls for that Project, beside the Following switch:
-**New Project** names one on this computer, **Star** moves it to the top of the list without
-changing what is filed into it, and **Archive** puts it away, with no question asked; its
-notice says its open Tasks stay on the board and keep running, and its **Undo** restores it. An archived Project is listed
+**New Project**, in the toolbar beside the Following switch, names one on this computer.
+
+Each Project has a page, and its sidebar row opens it on its **Board** tab. Its header names
+the Project and says what it is tied to: its repository and forge, where its backlog comes from
+(its Linear project, its repository's issues, or nothing) and the Machine that keeps it. **Star**,
+beside the name, moves it to the top of the list without changing what is filed into it. The
+header's menu offers **Repository…**, which lists the checkouts under that Machine's Projects
+root with a GitHub or GitLab origin, says which another Project already names, and sets the one
+you choose, or **No repository** to clear it; **Link Linear…**, which takes a Linear project's
+URL; the Linear project itself when one is linked; and **Archive**, which puts the Project away
+with no question asked: its notice says its open Tasks stay on the board and keep running, and
+its **Undo** restores it. The tabs are **Board**, the Project's Tasks and its chat; **About**,
+below; and **Guidance**, this Project's guidance alone, proposals first, the tab counting those
+waiting for your answer. An archived Project's page is still read in full, but offers only
+**Restore**: no repository, Linear link or description can be changed until it is back. An archived Project is listed
 apart, under **Archive**, until **Restore** brings it back — the same Project, with the same
 Tasks and Runs. Archiving is not deleting: its Runs keep going, and anything waiting on you
 stays in **Needs you** on the global board, so putting the Project away never hides a
@@ -1362,7 +1373,7 @@ agree among themselves on a forge issue's Task.
 
 ### A Project's About page
 
-**About** in a Project's toolbar opens what the Project is, in your words: its
+**About**, a tab of a Project's page, is what the Project is, in your words: its
 [description](cli.md#projects), drawn as the Flock chat draws markdown, with who last changed
 it and when. The Project Manager and every Run started in the Project read it, and the page
 says so. A description of more than 22 blocks — a heading, a paragraph and each item of a list

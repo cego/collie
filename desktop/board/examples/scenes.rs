@@ -740,7 +740,61 @@ const SCENES: &[Scene] = &[
     ("unsorted", unsorted),
     ("unsorted-empty", unsorted_empty),
     ("move-to-project", move_to_project),
+    ("project", project),
+    ("project-about", project_about),
+    ("project-guidance", project_guidance),
 ];
+
+/// The Collie Project's page on its Board tab, its Tasks filed into it and one proposal waiting.
+fn project(app: &mut App) {
+    board(app);
+    let harness = Harness::<App>::new();
+    app.core = Some(harness.core.clone());
+    let installation = app.machines[0].machine.installation.clone();
+    app.machines[0].projects.push(
+        serde_json::from_value(json!({"installation": installation, "id": "collie",
+            "name": "Collie", "starred": true, "archived": false, "tasks": 3.0, "needs": 1.0,
+            "repository": "github.com/cego/collie", "forge": "github",
+            "linear": {"name": "Collie", "url": "https://linear.app/cego/project/collie"}}))
+        .unwrap(),
+    );
+    let scope = json!({"installation": installation, "id": "collie"});
+    for card in &mut app.machines[0].cards {
+        card.project_id = Some(Some(serde_json::from_value(scope.clone()).unwrap()));
+    }
+    app.nav.scope = Some(collie_desktop_board::board::model::Scope {
+        installation: installation.clone(),
+        id: "collie".into(),
+    });
+    app.read_guidance();
+    harness.fake.answer(
+        "guidance",
+        Ok(
+            json!([{"installation": installation, "profile": "local", "name": "Local",
+            "guidance": [
+                proposal("g1", "pending",
+                    "Run the Strapi seeder against prod only from a tagged release.",
+                    json!({"project": "collie", "project_name": "Collie"})),
+                proposal("g2", "accepted", "Seed prod only from a tagged release.",
+                    json!({"project": "collie", "project_name": "Collie", "approver": "mk",
+                        "answered_at": "2026-12-08T10:40:00.000Z"})),
+            ],
+            "problem": null, "unreachable": false}]),
+        ),
+    );
+    harness.settle(app);
+}
+
+fn project_about(app: &mut App) {
+    project(app);
+    app.open_page(collie_desktop_board::shell::Page::About);
+}
+
+fn project_guidance(app: &mut App) {
+    project(app);
+    app.nav.page = collie_desktop_board::shell::Page::Guidance;
+    app.pages.guidance.project = app.nav.scope.clone();
+}
 
 fn main() {
     rune::App::new(AppSpec {

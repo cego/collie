@@ -90,6 +90,12 @@ fn project_name_edit(app: &mut App) -> &mut TextEdit {
         _ => unreachable!("a new project dialog is open"),
     }
 }
+fn linear_edit(app: &mut App) -> &mut TextEdit {
+    match &mut app.board.dialog {
+        Some(Dialog::LinkLinear { edit, .. }) => edit,
+        _ => unreachable!("a Link Linear dialog is open"),
+    }
+}
 fn words_edit(app: &mut App) -> &mut TextEdit {
     match &mut app.board.dialog {
         Some(Dialog::Words { edit, .. }) => edit,
@@ -129,6 +135,117 @@ pub fn dialog(app: &App, k: &Kit, layer: &mut Vec<El>) {
                     ),
                 );
             Modal::new("new-project", "New Project".to_string())
+                .open(true)
+                .fit()
+                .child(body)
+                .on_close(close)
+                .build(collie_desktop_theme::dialog(k.dark), layer);
+        }
+        Dialog::Repository { project, read, .. } => {
+            let current = app
+                .scoped_project()
+                .filter(|(_, shown)| &shown.id == project)
+                .and_then(|(_, shown)| shown.repository.clone());
+            let mut body = col().gap(8.0).padding(16.0).pt(0.0);
+            match read {
+                None => {
+                    body = body.child(
+                        text("Reading the checkouts under this Machine's Projects root…")
+                            .key("repository-reading")
+                            .font(k.ty.small)
+                            .color(k.c.text_muted),
+                    )
+                }
+                Some(Err(why)) => {
+                    body = body.child(
+                        text(why.clone())
+                            .key("repository-refused")
+                            .role("alert")
+                            .font(k.ty.small)
+                            .color(k.c.danger.fg)
+                            .wrap()
+                            .w_full(),
+                    )
+                }
+                Some(Ok(checkouts)) => {
+                    if checkouts.is_empty() {
+                        body = body.child(
+                            text("No checkout under this Machine's Projects root has a GitHub or GitLab origin.")
+                                .key("repository-none")
+                                .font(k.ty.small)
+                                .color(k.c.text_muted)
+                                .wrap()
+                                .w_full(),
+                        );
+                    }
+                    for (at, checkout) in checkouts.iter().enumerate() {
+                        let mut said = format!(
+                            "{} · {}",
+                            checkout.path,
+                            crate::pages::project::forge_name(&checkout.forge)
+                        );
+                        if let Some(named) = checkout.project.as_ref().filter(|p| &p.id != project)
+                        {
+                            said = format!("{said} · {} names it", named.name);
+                        }
+                        let mark = (current.as_deref() == Some(checkout.repository.as_str()))
+                            .then(|| ("repository-current".to_string(), "Current"));
+                        let chosen = checkout.repository.clone();
+                        body = body.child(choice(
+                            k,
+                            format!("repository-{at}"),
+                            checkout.repository.clone(),
+                            said,
+                            mark,
+                            move |app: &mut App| app.set_repository(Some(chosen.clone())),
+                        ));
+                    }
+                }
+            }
+            body = body.child(choice(
+                k,
+                "repository-clear".into(),
+                "No repository".into(),
+                "Clear it; the backlog then comes from Linear or nothing".into(),
+                None,
+                |app: &mut App| app.set_repository(None),
+            ));
+            Modal::new("project-repository", "Repository".to_string())
+                .description("The repository this Project's backlog and suggestions read. It never limits which Tasks belong here.")
+                .open(true)
+                .fit()
+                .child(body)
+                .on_close(close)
+                .build(collie_desktop_theme::dialog(k.dark), layer);
+        }
+        Dialog::LinkLinear { edit, .. } => {
+            let empty = edit.text.trim().is_empty();
+            let body = col()
+                .gap(12.0)
+                .padding(16.0)
+                .pt(0.0)
+                .child(
+                    TextInput::new(edit)
+                        .label("Linear project")
+                        .placeholder("https://linear.app/…/project/…")
+                        .width(None)
+                        .on_edit(linear_edit)
+                        .on_submit(|app: &mut App, _: &mut rune::Tx| app.link_linear())
+                        .build(k)
+                        .key("project-linear-url"),
+                )
+                .child(
+                    row().w_full().justify_end().child(
+                        Button::new("Link")
+                            .variant(ButtonVariant::Contrast)
+                            .disabled(empty)
+                            .on_press(App::link_linear)
+                            .build(k)
+                            .key("project-link"),
+                    ),
+                );
+            Modal::new("project-link-linear", "Link Linear".to_string())
+                .description("Its backlog is then this Linear project's open issues.")
                 .open(true)
                 .fit()
                 .child(body)

@@ -101,6 +101,8 @@ pub struct Guidance {
     pub machines: Vec<GuidanceSuccessItem>,
     pub listed: bool,
     asks: u64,
+    /// A read is on its way, so opening the page waits for it rather than asking again.
+    reading: bool,
     /// The one Project shown, when opened from that Project; every Project's otherwise.
     pub project: Option<Scope>,
     pub editing: Option<Editing>,
@@ -111,7 +113,7 @@ pub struct Guidance {
 impl Guidance {
     pub fn opened(app: &mut App) {
         app.pages.guidance.project = None;
-        app.read_guidance();
+        app.read_guidance_once();
     }
 }
 
@@ -157,11 +159,18 @@ enum Answer {
 }
 
 impl App {
+    pub(crate) fn read_guidance_once(&mut self) {
+        if !self.pages.guidance.reading {
+            self.read_guidance();
+        }
+    }
+
     /// Asks each connected Machine's host for its guidance records; an older ask never wins.
     pub fn read_guidance(&mut self) {
         let Some(core) = &self.core else { return };
         let state = &mut self.pages.guidance;
         state.asks += 1;
+        state.reading = true;
         let ask = state.asks;
         core.request(
             "guidance",
@@ -171,6 +180,7 @@ impl App {
                 if state.asks != ask {
                     return;
                 }
+                state.reading = false;
                 match listed {
                     Ok(machines) => {
                         state.machines = machines;

@@ -1124,3 +1124,48 @@ fn a_card_dragged_onto_a_project_or_unsorted_is_filed_there_and_nowhere_else() {
         ]
     );
 }
+
+#[test]
+fn choosing_a_project_in_the_sidebar_opens_its_page_on_the_board_tab_and_the_breadcrumb_names_it() {
+    let harness = Harness::<App>::new();
+    let mut app = live_app(&harness, &[]);
+    app.apply(
+        serde_json::from_value(board_of(vec![task_card(
+            "t1",
+            "Handle duplicate refunds",
+            in_payments(),
+        )]))
+        .unwrap(),
+    );
+    let mut runtime = runtime(app);
+    tap(&mut runtime, "project-inst-mk-pc-project-payments", 100.0);
+    assert_eq!(label_of(&runtime, "breadcrumb"), "Board › Payments");
+    assert_eq!(label_of(&runtime, "project-name"), "Payments");
+    let tree = runtime.accessibility_json();
+    let chosen: Vec<(&str, bool)> = [
+        "project-tab-board",
+        "project-tab-about",
+        "project-tab-guidance",
+    ]
+    .into_iter()
+    .map(|key| {
+        let tab = keyed(&tree, key).unwrap_or_else(|| panic!("no {key}"));
+        let selected = tab["states"]
+            .as_array()
+            .is_some_and(|states| states.iter().any(|s| s == "selected"));
+        (key, selected)
+    })
+    .collect();
+    assert_eq!(
+        chosen,
+        [
+            ("project-tab-board", true),
+            ("project-tab-about", false),
+            ("project-tab-guidance", false),
+        ]
+    );
+    assert!(
+        element(&runtime, "card-t1").is_some(),
+        "the Board tab is the Project's board"
+    );
+}

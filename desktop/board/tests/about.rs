@@ -80,7 +80,7 @@ fn opened(harness: &Harness<App>, read: Value) -> (Runtime<App>, f64) {
     runtime.update(|app, tx| app.open_scope(Some(scope("pay")), tx));
     let mut at = 2000.0;
     runtime.frame_at(at);
-    tap(&mut runtime, "project-about", &mut at);
+    tap(&mut runtime, "project-tab-about", &mut at);
     harness.fake.answer("capabilities", Ok(capable()));
     settle(harness, &mut runtime);
     harness.fake.answer("projectAbout", Ok(read));
@@ -140,7 +140,7 @@ fn blocks(items: usize) -> String {
 }
 
 #[test]
-fn the_scoped_boards_toolbar_opens_about_for_that_project() {
+fn the_project_pages_about_tab_opens_about_for_that_project() {
     let harness = Harness::<App>::new();
     let (runtime, _) = opened(&harness, about(json!({})));
     assert_eq!(runtime.state.nav.page, Page::About);
@@ -940,7 +940,7 @@ fn listing(harness: &Harness<App>, read: Value, items: Vec<Value>) -> (Runtime<A
     runtime.update(|app, tx| app.open_scope(Some(scope("pay")), tx));
     let mut at = 2000.0;
     runtime.frame_at(at);
-    tap(&mut runtime, "project-about", &mut at);
+    tap(&mut runtime, "project-tab-about", &mut at);
     let mut listed = capable();
     listed["projectArtefacts"] = json!(true);
     harness.fake.answer("capabilities", Ok(listed));

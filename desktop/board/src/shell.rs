@@ -234,6 +234,9 @@ impl App {
             .copied()
             .unwrap_or(0.0);
         tx.scroll_to_y("board-scroll", scroll);
+        if self.nav.scope.is_some() {
+            self.read_guidance_once();
+        }
     }
     /// Shows the board's own chat: its Project's, or the Flock's.
     pub(crate) fn chat_to_board(&mut self) {
@@ -289,7 +292,7 @@ impl App {
     /// Opens `project`'s Guidance, the board and its chat scoped to it.
     pub fn open_guidance(&mut self, project: Scope, tx: &mut Tx) {
         self.open_scope(Some(project.clone()), tx);
-        self.open_page(Page::Guidance);
+        self.nav.page = Page::Guidance;
         self.pages.guidance.project = Some(project);
     }
     /// Shows `page`; the Board shows the board itself, leaving any open Run.
@@ -576,8 +579,7 @@ fn machine_of<'a>(app: &'a App, installation: &str) -> Option<&'a str> {
         .find(|shown| shown.machine.installation == installation)
         .map(|shown| shown.machine.name.as_str())
 }
-/// What the board's toolbar offers of the scope it is in: Following everywhere, and the Project's
-/// own star and archive where one is selected.
+/// What the board's toolbar offers of the scope it is in; a Project's own actions are on its page.
 fn project_controls(app: &App, k: &Kit) -> Vec<El> {
     let mut controls = vec![
         Button::new("Following")
@@ -604,81 +606,6 @@ fn project_controls(app: &App, k: &Kit) -> Vec<El> {
             .build(k)
             .key("new-project"),
     );
-    let Some((installation, project)) = app.scoped_project() else {
-        return controls;
-    };
-    let (installation, project) = (installation.to_string(), project.id.clone());
-    let owner = installation.clone();
-    let starred = app
-        .scoped_project()
-        .is_some_and(|(_, project)| project.starred);
-    let archived = app
-        .scoped_project()
-        .is_some_and(|(_, project)| project.archived);
-    controls.push(
-        Button::new(if starred { "Unstar" } else { "Star" })
-            .icon(&icons::STAR)
-            .variant(ButtonVariant::Ghost)
-            .control_size(ControlSize::Small)
-            .expanded(starred)
-            .help("Move this Project to the top of the Projects list")
-            .on_press({
-                let project = project.clone();
-                move |app: &mut App| {
-                    app.change_project(
-                        owner.clone(),
-                        project.clone(),
-                        if starred { "unstar" } else { "star" },
-                    )
-                }
-            })
-            .build(k)
-            .key("star-project"),
-    );
-    controls.push(
-        Button::new(if archived { "Restore" } else { "Archive" })
-            .icon(&icons::ARCHIVE)
-            .variant(ButtonVariant::Ghost)
-            .control_size(ControlSize::Small)
-            .help("Put this Project away; its work stays on the global Board")
-            .on_press({
-                let installation = installation.clone();
-                let project = project.clone();
-                move |app: &mut App| {
-                    app.change_project(
-                        installation.clone(),
-                        project.clone(),
-                        if archived { "restore" } else { "archive" },
-                    )
-                }
-            })
-            .build(k)
-            .key("archive-project"),
-    );
-    controls.push(
-        Button::new("About")
-            .icon(&icons::INFO)
-            .variant(ButtonVariant::Ghost)
-            .control_size(ControlSize::Small)
-            .help("What this Project is, in your words; its Manager and Runs read it")
-            .on_press(|app: &mut App| app.open_page(Page::About))
-            .build(k)
-            .key("project-about"),
-    );
-    if let Some(linear) = app
-        .scoped_project()
-        .and_then(|(_, project)| project.linear.clone())
-    {
-        controls.push(
-            Button::new(format!("{} in Linear", linear.name))
-                .variant(ButtonVariant::Ghost)
-                .control_size(ControlSize::Small)
-                .help("Open the Linear project this Project is linked to")
-                .on_press(move |app: &mut App| app.open_link(linear.url.clone()))
-                .build(k)
-                .key("project-linear"),
-        );
-    }
     controls
 }
 fn nav_entry(app: &App, page: Page) -> Entry {
@@ -805,6 +732,14 @@ fn signature(app: &App, k: &Kit, rail: bool) -> El {
 }
 
 fn page_pane(app: &App, k: &Kit, layer: &mut Vec<El>, cx: &Cx<App>) -> El {
+    let page = page_of(app, k, layer, cx);
+    if app.nav.page != Page::Board && pages::project::shown(app).is_some() {
+        crate::board::dialog(app, k, layer);
+    }
+    pages::project::view(app, k, layer, page)
+}
+
+fn page_of(app: &App, k: &Kit, layer: &mut Vec<El>, cx: &Cx<App>) -> El {
     match app.nav.page {
         Page::Board => board_pane(app, k, layer),
         Page::Unsorted => crate::board::view::unsorted(app, k, layer),
