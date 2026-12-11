@@ -102,7 +102,7 @@ impl App {
                 }
                 self.open_card(&key);
             }
-            Go::Pane(side) => self.focus_pane(side),
+            Go::Pane(side) => self.focus_pane(side, tx),
             Go::TaskChat { installation, task } => {
                 if self.nav.page != Page::Board {
                     self.open_page(Page::Board);
@@ -215,7 +215,7 @@ fn items(app: &App, query: &str) -> Vec<Item> {
     }));
     let query = query.trim().to_lowercase();
     if query.is_empty() {
-        all.extend(terminals(app, false));
+        all.extend(terminals(app));
         return all;
     }
     all.extend(
@@ -224,15 +224,15 @@ fn items(app: &App, query: &str) -> Vec<Item> {
             .filter(|p| !needs(p))
             .map(|p| task(p, "Tasks")),
     );
-    all.extend(terminals(app, true));
+    all.extend(terminals(app));
     all.into_iter()
         .filter(|item| item.label.to_lowercase().contains(&query))
         .collect()
 }
 
-/// Each board Task's Task chat, live ones first and the rest only once typed for, then each
-/// pane drawn now; a drawn Task chat is listed once, where it is drawn.
-fn terminals(app: &App, typed: bool) -> Vec<Item> {
+/// Each board Task's Task chat, live ones first, then each pane drawn now; a drawn Task chat is
+/// listed once, where it is drawn.
+fn terminals(app: &App) -> Vec<Item> {
     let drawn = app.drawn_panes();
     let mut live = Vec::new();
     let mut unopened = Vec::new();
@@ -257,14 +257,13 @@ fn terminals(app: &App, typed: bool) -> Vec<Item> {
                     go,
                 });
             }
-            None if typed => unopened.push(Item {
+            None => unopened.push(Item {
                 group: "Terminals",
                 label,
                 detail: "Not started".to_string(),
                 status: None,
                 go,
             }),
-            None => {}
         }
     }
     let panes = drawn.into_iter().map(|pane| {

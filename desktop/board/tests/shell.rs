@@ -1179,6 +1179,25 @@ fn ctrl_k_lists_a_tasks_live_chat_under_terminals_with_its_status_and_enter_draw
 }
 
 #[test]
+fn ctrl_k_lists_every_tasks_chat_live_ones_first_before_anything_is_typed() {
+    let harness = Harness::<App>::new();
+    let (mut runtime, _, _, _) = terminals_board(&harness);
+    ctrl_k(&mut runtime);
+    let said = switcher_said(&runtime);
+    let terminals = said
+        .iter()
+        .position(|s| s == "Terminals")
+        .unwrap_or_else(|| panic!("no Terminals group: {said:?}"));
+    assert_eq!(
+        said[terminals + 1..],
+        [
+            "Handle duplicate refunds · Task chat · Waiting on you",
+            "Rename the ledger · Task chat · Not started",
+        ]
+    );
+}
+
+#[test]
 fn choosing_a_task_chat_not_live_takes_task_chat_before_it_is_drawn() {
     let harness = Harness::<App>::new();
     let (mut runtime, queued, log, _) = terminals_board(&harness);

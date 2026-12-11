@@ -4,7 +4,7 @@
 use crate::App;
 use crate::board::model::card_key;
 use crate::shell::panes::Side;
-use rune::{El, col};
+use rune::{El, Tx, col};
 use rune_kit::{Button, ButtonVariant, Dialog as Modal, Kit};
 
 /// Where a reference can be sent.
@@ -108,11 +108,17 @@ impl App {
     }
 
     /// Focuses the pane on `side` where it is drawn.
-    pub(crate) fn focus_pane(&mut self, side: Side) {
+    pub(crate) fn focus_pane(&mut self, side: Side, tx: &mut Tx) {
         match side {
             Side::Shown | Side::Beside => self.focus_side(side),
             Side::Popped(n) => self.show_pop_out(n),
-            Side::Step => {}
+            Side::Step => {
+                // A Step's grid takes keys only while it holds the window's focus.
+                tx.focus("terminal-grid", false);
+                if let Some(held) = self.pane_mut(side) {
+                    held.focus(true);
+                }
+            }
         }
     }
 
@@ -156,7 +162,7 @@ impl App {
     }
 
     /// Types the reference into the chosen terminal and shows it.
-    pub fn send_reference(&mut self, to: To) {
+    pub fn send_reference(&mut self, to: To, tx: &mut Tx) {
         let Some(text) = self.send_to.take().map(|reference| format!("{reference} ")) else {
             return;
         };
@@ -165,7 +171,7 @@ impl App {
                 if let Some(held) = self.pane_mut(side) {
                     held.paste(&text);
                 }
-                self.focus_pane(side);
+                self.focus_pane(side, tx);
             }
             To::Chat { installation, task } => {
                 let terminal = self
@@ -208,7 +214,7 @@ pub fn dialog(app: &App, k: &Kit, layer: &mut Vec<El>) {
             Button::new(label)
                 .variant(ButtonVariant::Ghost)
                 .expanded(true)
-                .on_press(move |app: &mut App| app.send_reference(to.clone()))
+                .on_press_tx(move |app: &mut App, tx: &mut Tx| app.send_reference(to.clone(), tx))
                 .build(k)
                 .key(key)
         }));
