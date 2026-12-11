@@ -241,6 +241,15 @@ A Project may name **Shared branches** ([ADR-draft-tasks-merge-into-a-shared-bra
 **Backlog** — A **Project**'s open issues: its linked Linear project's, else its repository's
 open forge issues, else none. Each is shown beside the **Task** that took it in, if one did.
 Reading it takes nothing in; taking an issue in makes or opens its Task.
+Each Linear row carries whether its issue is finished, waiting, or not judged, and why
+([ADR-draft-a-finished-issue-is-moved-on-the-humans-confirmation](docs/adr/draft-a-finished-issue-is-moved-on-the-humans-confirmation.md)).
+
+**Finished issue** — A **Project**'s open Linear issue whose **Task**'s merge requests, those
+not closed unmerged and at least one, are all in production (or, where the repository has no
+production environment, in a release tag), with no **Run** of the Task going. Collie proposes
+moving it to its team's completed state, and only a human's yes moves it: the operator, or
+chat carrying their words. A move can be undone while the issue is still in the state Collie
+set. [ADR-draft-a-finished-issue-is-moved-on-the-humans-confirmation](docs/adr/draft-a-finished-issue-is-moved-on-the-humans-confirmation.md)
 
 **Suggested Project** — A derived proposal of a **Project** for a repository under the
 **Projects root** that **Unsorted** Tasks work in and no unarchived Project names, carrying

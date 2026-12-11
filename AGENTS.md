@@ -80,6 +80,9 @@ here are in [`src/README.md`](src/README.md).
   `describe` in `src/run-actions.ts`, `proposeDescription` in `src/operations.ts`,
   `projectAbout` in `src/proposals.ts`, `renderBriefing` in `src/task-context.ts`,
   `projectFocus` in `desktop/src/bun/flock-tools.ts`, `test/project-description.test.ts`.
+- **Backlog, finished Linear issues** → [ADR-draft-a-project-names-its-repository](docs/adr/draft-a-project-names-its-repository.md),
+  [ADR-draft-a-finished-issue-is-moved-on-the-humans-confirmation](docs/adr/draft-a-finished-issue-is-moved-on-the-humans-confirmation.md),
+  `src/backlog.ts`, `src/linear.ts`, `src/proposals.ts`, `productionWait` in `src/forge/forge.ts`.
 - **Usage, fallbacks** → [ADR-0049](docs/adr/0049-work-goes-to-an-agent-with-usage-left.md),
   [`docs/using.md`](docs/using.md#usage), `src/usage-model.ts`, `src/usage.ts`, `src/commands/usage.ts`,
   `resolveWithRoom` in `src/harness.ts`, `choose` in `src/agents.ts`, `test/usage-model.test.ts`,
