@@ -727,12 +727,7 @@ fn sidebar(app: &App, k: &Kit, side: &Kit, rail: bool, layer: &mut Vec<El>) -> E
         (
             "playbook",
             "Playbook",
-            &[
-                Page::Workflows,
-                Page::Guidance,
-                Page::Proposals,
-                Page::Artefacts,
-            ],
+            &[Page::Workflows, Page::Guidance, Page::Artefacts],
         ),
     ] {
         sidebar = sidebar.child(group(key, title));
