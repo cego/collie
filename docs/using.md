@@ -659,7 +659,7 @@ goal is the instruction exactly as it was given, and **Start a Run…** offers t
 its **Checkout** can start — `projects-root`
 unless you name a path or a repository under the Projects root, and the list is read
 for whichever checkout you name. A Workflow that asks for
-Inputs has a field for each one, the instruction filling its goal, and **Start in Task**
+Inputs has a field for each one, optional ones left out unless you set them, the instruction filling its goal, and **Start in Task**
 gives the Task its first Run on them there. It offers nothing that needs a Run, and once
 its Run starts it is an ordinary card.
 
@@ -670,6 +670,12 @@ older base is refused with the current revision, and the draft stays in the edit
 reconcile. **Overview** reads the objective and **Done when** from the current revision, and
 two revisions can be compared to see what one added: the requirement, the ticket that proves
 it and the reason recorded with it. An earlier revision's view is still its own tickets.
+A Run in a Project is briefed with the Project's
+[description](cli.md#projects), the human's own context, as it stood when the Run was admitted,
+with who wrote it and when; it is context, not an instruction. When another Machine keeps
+the Project, the briefing names that Machine and has the Run read it there with
+`collie_project` instead. A Project's chat reads the description whole on its first turn and
+whenever its revision changes, and otherwise only its revision line.
 Each Run keeps the revision and the briefing it was admitted with, so an amendment never
 rewrites what a Run was asked to do; a Run still working is told of the amendment at its
 next decision. **Activity** sits at the bottom of the record: comments, decisions,
@@ -738,7 +744,13 @@ why a person is needed when it could not. A Run with a Decision, Hold or Stop, a
 person can act on such as a missing login, a Heal's own park, and an implement Run on the
 Slice path go to you at once.
 `collie settings set recovery.heal false` sends every such park to you at once. A card keeps its latest two recovery actions, and the record's
-**recovery** section keeps the latest 20, including after the Run moves on. A park that needs
+**recovery** section keeps the latest 20, including after the Run moves on. In Desktop a
+parked card's main button is the step the park leaves you: the Task's own offer, else
+**Resume** for a park Collie rechecks, **Steer…** for one that asks its agent, and **Go to
+pane** for one that needs you. Its record, headed by the park's cause (such as **Parked: no
+progress**), lists **Already tried** (a Heal under way, then the
+park's rechecks, resumes and Heals) above that button, shown only on the record of the Run that leads its Task, with the park line and the full
+recovery folded under **What Collie recorded**. A park that needs
 you is notified once per cause. You can turn automatic resume off with
 `collie settings set recovery.resume false`; rechecks continue. See
 [Stop and resume](cli.md#stop-and-resume) for the rechecks and their limits. A Run watching a
@@ -804,17 +816,42 @@ counts the week's endings while the fold counts the rest. **Finished** is work t
 — everything it owes is settled: each merge request merged on its forge, recorded merged,
 abandoned, or superseded while closed or by a Run of another Task; a plan with a
 disposition; or nothing to file at all — as one line, `3 finished today,
-1 failed`, until you click it open; anything older than a day is behind `older…`, which
+1 failed`, until you click it open; anything older than its Done-days is behind `older…`, which
 reads it from this checkout's history rather than carding every Run Collie has ever kept.
-The day counts from when the Task's Runs last worked: opening a record, or recording what
-became of the work, is not work, so a month-old Task marked abandoned today goes straight
-behind `older…`.
+The Done-days are **Days in Done** under Settings' Board (`board.done_days`): a whole number
+of days, at least 1, and 1 by default. They count from when the Task's Runs last worked:
+opening a record, or recording what became of the work, is not work, so a month-old Task
+marked abandoned today goes straight behind `older…`. Lowering the setting immediately
+archives every Seen Finished Task older than the new limit. Unseen Tasks stay until you see
+them. Raising the setting keeps Tasks still in Done for longer. Archived Tasks stay archived.
 Only landed work goes behind `older…`: a Task that still owes a merge request stays on the
 board however old it is. Going behind it archives the Task, once: the host does not work its
 card out again until a steer to one of its agents, a resume, a Follow-up, or a new Run on its
 branch or merge request puts it back on the board. The forge is not polled about an archived
 Task's merge request; when you open its detail and the read finds it reopened, the Task is
 back on the board.
+You can archive a Finished Task by hand before its Done-days pass, with `collie task archive
+<task>` or by asking a chat, and bring it back with `collie task restore <task>`. Archive is
+refused for a Task that still owes a merge request or has a Run going, asking or newly joined,
+and the refusal names that merge request or Run, so it never hides open work; an Unseen Task can be
+archived. A restored Task stays in Done its full Done-days from the restore. Only a Run's agent
+is refused archiving a Task or a Project: it reads repositories and trackers, and an
+instruction planted there must not take work out of your sight. A chat acting on your word
+archives as you do, and anyone, a Run's agent included, can restore.
+In Desktop, **Archive** in the menu of a Finished card whose Task landed and owes no open
+merge request archives it now instead of after its Done-days, and its notice's **Undo**
+restores it; a refusal is shown with the host's reason.
+When a Task is archived, by its Done-days or by hand, its host records how it ended, from its
+last card, as the first of these that holds: **Released**, a merge request it carries is in
+production; **Merged**, one is merged or on stage, or a Run recorded it merged; **Superseded**
+or **Abandoned**, what it owed was settled that way; **Stopped**, its leading Run was stopped
+with nothing to land; **Finished**, anything else, such as a review, an investigation or a plan
+with a disposition. So a Task whose merge request merged and whose last Run was stopped reads
+Merged. Beside it go the leading merge request's short reference, such as `api!42`, and whether
+its Done-days or a hand archived it. A restore keeps the record until the next archive replaces
+it. A Task archived before Endings were recorded shows none, and none is guessed. The archive
+can be searched: a word matches a Task's label, its merge request reference or its Ending, in
+any case, across the Flock or within one Project, newest first a page at a time.
 An **Unseen** card — a Run that ended by itself with a report and nothing to land, which
 nobody has opened since — is drawn above that line, marked `● unseen`, and still counted in
 it, however old: it does not go behind `older…` until it is seen. Its sentence states how the Run ended and then quotes the report as the Run's own:
@@ -914,7 +951,7 @@ waiting on you. 1 ready to release, 2 waiting on you. 4 working, 1 gone quiet.` 
 middle counts being this week's endings, the older ones sitting behind the fold — amber while anything needs
 you and muted otherwise. After it, each Subscription's busiest window in a few characters —
 `claude 31% · chatgpt 2%`, naming the model where a model's own window is the busiest
-(`claude Opus out`) — amber at 90% or more and `out` once one is Exhausted; see [Usage](#usage). Beside it, a search field matching a task's name, its project, its branch
+(`claude Opus out`) — amber from 70%, red from 85% and `out` once one is Exhausted; see [Usage](#usage). Beside it, a search field matching a task's name, its project, its branch
 and what its agents are called and are doing, and **New run**.
 
 ```
@@ -958,12 +995,28 @@ does not, with the proposal's id and hash beside **Confirm** — your yes is con
 payload, and nothing else on the card can give it. **Decline** declines it. Either way the
 card leaves Needs you and the header recounts.
 
+A Choice's options sit on its card, and one click answers it. Desktop holds an answer given
+on a card for five seconds: the card says what you answered, with its own **Undo**, and the
+answer is sent only when that window closes, so the host never gets an answer you took back.
+Undo puts that question back as it was. An answer held while the Choice is answered
+elsewhere is dropped. An answer still held when
+Desktop quits is not sent, and the question stays open. The record's question form,
+`collie run answer` and the chat send at once, and Release keeps its confirmation.
+
 The sentence is the step's own words where its workflow gives it a `summary`
 (the module says what it is doing), and the step kind's own verb where it does not. A
 step id never reaches it.
 
-A glyph says where the Task is: ✓ done, ● working, ◆ waiting on you, ○ not yet, ✗ failed,
-■ stopped. A card whose state is worth interrupting you for carries a coloured edge — amber
+Each state has its own glyph shape, so you can read the board in greyscale.
+Done uses a disc with a tick, working a ring with a fixed arc, and needs you a diamond with "!".
+Failed uses a disc with a cross, and ready to ship a disc with an up arrow.
+Parked uses a rounded square with a pause, held a ring with a pause, and stopped a ring with a square.
+Queued uses a clock, waiting an hourglass, and not started a plain ring.
+A Step that never ran uses a struck-through ring. Quiet uses a dashed ring, and abandoned a door with an exit arrow.
+
+A card's Flow strip announces each displayed glyph's state for a screen reader and counts any
+folded Done Steps. Healthy states are grey. Colour is kept for what needs you.
+A card whose state is worth interrupting you for carries a coloured edge — amber
 for a question or a gate, red for a proposal or a failure, purple for one that has gone
 quiet. A [plan that spans repositories](workflows.md#plans-that-span-repositories) is one
 card, whose sentence names the wave and which repository is next.
@@ -1044,7 +1097,12 @@ board; its agent list says what each agent is doing.
 
 ### Workflows, Settings and what came before
 
-**Workflows** is every workflow with its layer, inputs, decisions and whatever validation says is wrong with it — workflows only, because a persona is instructions rather than something to run; `collie --json workflow list` prints the same. **Settings** is the defaults and remembered values in `config.json`, and whether the harness is trusted here. The defaults are every setting
+**Workflows** lists the Workflows and Personas Desktop reads from the Flock. Each Input row
+shows its type, whether it is required, what infers it, and what values it allows. The JSON
+Schema is one press deeper. You can filter the list by name and read a Workflow's Offers and
+Connections. **Start a Run…** opens the start form, and Collie [places the Run in a Task](#tasks-one-record-per-piece-of-work).
+
+**Settings** is the defaults and remembered values in `config.json`, and whether the harness is trusted here. The defaults are every setting
 `src/settings.ts` lists — `proactive`, `models.<harness>` and `notifications.<kind>` among
 them — and once a Desktop shares them with its Flock each says "shared with the Flock by" that Desktop's computer: an edit here then reaches every Machine.
 
@@ -1182,13 +1240,24 @@ card names its Machine. An Unseen card is drawn above the collapsed Finished lis
 and an **Acknowledge** button; opening its record or pressing Acknowledge tells its Machine it
 was seen, which clears it on every Desktop and board.
 
-**Finished earlier**, at the foot of the board, lists the Tasks archived off it — a day after
-they landed — in the Flock or in the Project shown, newest first, each with its Project, its
-Machine, its workflow, how many Runs it had and when it was archived. Nothing is read until it
-is opened; then each Machine is asked for one page, and **Older** asks only the Machine whose
-next page could hold the next Task. A Machine that cannot answer says so under the list, with
-**Retry** for it alone. Pressing a Task opens its newest Run's record on the Task's Overview,
-with that Run's Flow, plan, diff, review, evidence and log; Back returns to the list as it was.
+**Archived**, in the sidebar after Guidance, is where archived Tasks and Projects are kept;
+nothing there is deleted. **Archived Tasks** under the board's Finished list opens it on the
+Project shown. Its **Tasks** list each archived Task, newest first, with its Project, how it
+ended (Released, Merged, Superseded, Abandoned, Stopped or Finished; one archived before Endings
+were recorded says _not recorded_), its merge request, when it was archived, and whether it
+went after its Done-days in Done or by hand. A search, sent when you press Enter, and a Project
+chosen from the list, archived Projects included, go to every Machine, each asked for one page;
+**Older** asks only the Machine whose next page could hold the next Task. A Machine that cannot
+answer says so, with **Retry** for it alone. Pressing a Task opens its newest Run's record on
+the Task's Overview, with that Run's Flow, plan, diff, review, evidence and log; Back, or
+**Archived** in its breadcrumb, returns to the page as it was. An archived Task's record is
+read-only in Desktop: it offers no steer, answer, review, offer, ship or stop, and a note above
+its tabs says how it ended and when and how it was archived, with **Restore to Done**. A steer
+from the CLI still reaches it and brings it back, as any finished Run takes steering
+([ADR-0041](adr/0041-a-finished-run-still-takes-steering.md)). **Restore** puts a Task back in Done, and its notice's **Undo** archives
+it again. Its **Projects** list each archived Project with its open Tasks and when it was
+archived, **Open** to show it and **Restore**, with an **Undo**, to bring it back. The note at
+the top names the Done-days and links to the setting.
 
 ### Projects, Following and the archive
 
@@ -1200,7 +1269,8 @@ Project again returns to what you had there. Choosing a Project or **Board** clo
 that was open and gives its terminal back; its Run carries on.
 A Project's toolbar carries the controls for that Project, beside the Following switch:
 **New Project** names one on this computer, **Star** moves it to the top of the list without
-changing what is filed into it, and **Archive** puts it away. An archived Project is listed
+changing what is filed into it, and **Archive** puts it away, with no question asked; its
+notice says its open Tasks stay on the board and keep running, and its **Undo** restores it. An archived Project is listed
 apart, under **Archive**, until **Restore** brings it back — the same Project, with the same
 Tasks and Runs. Archiving is not deleting: its Runs keep going, and anything waiting on you
 stays in **Needs you** on the global board, so putting the Project away never hides a
@@ -1218,6 +1288,108 @@ out of the Project they are in. Filing a Task into another Project moves it ther
 questions, and the board it left no longer shows it. Two operators moving the same Task at once
 cannot undo each other: the move names the membership it saw, and the one that is stale is
 refused with the membership that won.
+
+### Suggested Projects
+
+A Machine suggests a Project for unsorted Tasks that clearly belong together; `collie project
+suggestions` and chat's board read list them. Nothing is made or moved until you accept one. A Task's repository is the
+`origin` of the checkouts it worked in: its own and each of its Runs'. A repository is
+suggested when its Tasks worked in a checkout under the [Projects root](../CONTEXT.md)
+and no unarchived Project names it; it is called after the repository's last path segment,
+`cego/payments` as **Payments**. When every Linear issue among those Tasks is in one Linear
+project no Project links yet, the suggestion takes that project's name and links it. A
+checkout counts by its working tree's real path, symlinks resolved, and a linked worktree by the
+primary checkout Git names for it; a linked worktree whose primary keeps its Git metadata elsewhere
+(`--separate-git-dir`) is not suggested and waits for a Move. An `origin` added
+to it later is read once another Run is recorded there. A Task that worked in two repositories
+is not suggested. Tasks with no repository under the root
+that were taken in from Linear suggest their issues' Linear project, when no Project links it.
+The list is worked out again when the Machine is told something, such as a Run placing a
+checkout, never on a timer.
+
+Accepting a suggestion makes the Project and moves its Tasks in at once; a Task you moved
+elsewhere in the meantime stays where you put it, and the answer says so. Dismissing one stops
+it being suggested. Two accepts of one suggestion at once make one Project; the later is told
+it is no longer suggested. While the setting is "ask me", only you accept or dismiss one, whether on
+Desktop, at a terminal or in chat; an agent asking is told the setting asks you. Chat reads the
+suggestions, with the keys its actions take, in its board read. An issue taken
+in from Linear keeps its Linear project from then on, for suggestions; Tasks taken in earlier
+are not read again.
+
+The Suggested Projects setting, in Settings' Board group, has two choices. **Ask me**, the
+default, leaves every suggestion waiting for you, as above. **Create them** has Collie create
+each new suggestion itself, as the Actor `collie`, whenever the list is worked out again, and
+move its Tasks in; the Project records it was made automatically. Choosing it while suggestions
+wait creates them then, and any agent may then create or dismiss one too. Collie creates a
+suggestion only once: never one that a Project, archived ones included, was created from or
+names. So Undo sticks: archive the Project and move its Tasks back to Unsorted, and the archived
+Project still names the repository, so the suggestion comes back for you to accept or dismiss
+but Collie leaves it alone. The same holds once a Project made from a suggestion is given
+another repository. The setting is shared by every paired Machine; the latest change wins.
+
+### A Project's backlog
+
+A Project's backlog is read from what it is linked to, with no setting of its own: its Linear
+project's open issues when it has one, else the open issues of its repository on GitHub or
+GitLab, else nothing, with what to link. Desktop's Backlog tab, `collie project backlog` and
+`collie_backlog` in chat show the same rows, each with the Task it was taken in as. Reading
+takes nothing in. Linear is read with the Machine's own key (below), and a repository with the
+Machine's `gh` or `glab` sign-in; a missing key or a forge that refuses says why and what to do.
+
+`collie task intake-issue --issue '#12' --project <id>`, or `issue_intake` in chat, takes a
+repository's issue in as a Task of the Project, as `linear_intake` does for Linear. The same
+issue again opens its Task on this Machine unless `--distinct`; unlike Linear, Machines do not
+agree among themselves on a forge issue's Task.
+
+### A Project's About page
+
+**About** in a Project's toolbar opens what the Project is, in your words: its
+[description](cli.md#projects), drawn as the Flock chat draws markdown, with who last changed
+it and when. The Project Manager and every Run started in the Project read it, and the page
+says so. A description of more than 22 blocks — a heading, a paragraph and each item of a list
+count as one each — shows its first 13 and **Show all — N more lines**; **Show less** folds it
+again. Nothing is ever hidden for good.
+
+When a Project has no description, About offers to start one from what its host can read,
+beside **Write a description**: **Use the Linear project's description** when the Project is
+linked to a Linear project, which takes that project's overview, or its one-line summary
+when the overview is empty, read with the host's own Linear key; and **Use README.md from
+<repo>**, which takes `README.md` from the checkout of the Project's repository under the
+[Projects root](../CONTEXT.md) on its host, whichever checkout its Runs worked in. A Project
+that names no repository, or whose repository has no checkout there, has no README offer and
+says why. New Project offers the chosen repository's `README.md` the same way before the
+Project exists, and a Project created with that description keeps its source and author, as
+a save from About does. A source that cannot be read is listed with
+why, such as no Linear key on the Machine, a key for another workspace, a Linear project that
+is gone, or no `README.md` in the checkout. The editor's footer offers the same while you
+write. Taking one fills the editor and says "Filled from <source>. Nothing is saved until you
+save."; reading the sources and filling the editor write nothing. A save from a source names
+it, and a tag such as "from README.md" stands beside the author line until the next save,
+which drops it. An agent reads the same sources with `collie_project` and `"sources": true`.
+
+**Edit**, or **Write a description** when there is none, opens the text in place, with
+**Write** and **Preview**. **Ctrl+Enter** or **Save** saves it, and **Cancel** discards it and
+sends nothing. A save names the revision the editor opened on, so a save made after someone
+else changed the description is refused. Your text stays in the editor, and the page names who
+changed it and when; saving again writes over their change.
+
+When the Project chat proposes a change, About shows it above the description as the lines it
+removes and adds, with its reason. **Accept** takes it as proposed, **Edit first…** opens the
+editor on the proposed text and saving accepts it in your words, and **Dismiss** declines it.
+The proposal itself never changes the description. A proposal made against an older revision
+is refused when you accept it. If you had edited it first, your words stay in the editor, and
+saving again writes them as the description; the proposal stays open until you answer it.
+If the proposal was answered elsewhere while you edited it, your words stay in the editor to
+copy, and it no longer offers to save them.
+A proposal's lines are compared one by one up to a size; a larger rewrite is shown as all its
+old lines removed and all its new ones added.
+
+An archived Project's About is read-only: the description is still shown, with no Edit and no
+answers to a proposal, even when the Project is archived while About is open, whether the host's
+read or the board says so first; an unsaved edit
+waits there and comes back when the Project is restored. A Machine whose Collie host does not keep descriptions says
+"Upgrade this Machine's Collie host to use About" instead of an empty page; one that cannot be
+reached says why instead.
 
 ### A Project's Linear project
 
@@ -1281,23 +1453,25 @@ reads the Linear MCP server that agents use, as before.
 
 A Project's **Manager**, or any agent, can propose an instruction for a Project: guidance,
 with the rationale for it and the Task it came out of. Nothing becomes guidance until you
-accept it. **Proposals** in the sidebar lists each one: **Accept** keeps its wording,
-**Edit and accept** opens the wording for you to change and accepts yours instead, and
-**Reject** says no. Each answer names the proposal's exact contents, so a proposal that
+accept it. **Guidance** in the sidebar lists the proposals waiting for your answer first,
+each with its rationale and its Task: **Accept as it is** keeps its wording, **In my words…**
+opens the wording for you to change and accepts yours instead, and **Reject** says no. Each answer names the proposal's exact contents, so a proposal that
 changed since you read it is refused, and a proposal already answered cannot be answered
-again, so a second accept never replaces the wording you chose. **Guidance** lists what you
-accepted, in the words you accepted, with what was proposed when you changed it, the
-rationale, who proposed it, the Task, and who approved it when.
+again, so a second accept never replaces the wording you chose. Below them, **Approved** lists
+what you accepted, in the words you accepted, with what was proposed when you changed it, the
+rationale, who proposed it, the Task, and who approved it when. **Write guidance…** adds
+your own instruction to a Project, the one the page or board is open on unless you pick
+another; it is proposed and accepted in your words at once.
 
-Both pages show the open Project's own, or, from the whole Flock, every Project's grouped by
-Project, archived ones too: a proposal from a Project you archived still waits here for your
-answer. The same records are `collie project guidance` on a terminal and `collie_guidance` in
+The sidebar's Guidance is every Project's, with each card naming its Project, archived ones
+too: a proposal from a Project you archived still waits here for your answer. The same records are `collie project guidance` on a terminal and `collie_guidance` in
 chat; `collie confirm <id> --hash <hash> --text "<your wording>"` accepts one in your words,
 and `collie decline` rejects it.
 
 A Task's **Overview** has **Project guidance**, which opens the Guidance of the Project the Task
 is in when you press it, so a Task you moved to another Project opens its new Project's. A
-Project chat's header has the same shortcut for its own Project.
+Project chat's header has the same shortcut for its own Project. Either shows that Project's
+guidance only.
 
 **Following** narrows the board in the scope you are in — the whole Flock or one Project —
 to the Tasks you follow. Following is your interest, not a decision: a followed Task stays
@@ -1639,8 +1813,8 @@ holds ids and kinds only, never an answer's value, a message's text or a file: a
 that quotes one has it replaced by `…`. Past
 1 MiB it starts again, keeping the last as `actions.log.1`.
 
-**Workflows** is a read-only page of every Workflow and Persona the Flock has, in its
-shipped and user Layers. It is one view for the whole Flock, since every In sync Machine
+**Workflows** lets you read the Flock's Workflows and Personas and start a Run. It shows
+the shipped and user Layers. It is one view for the whole Flock, since every In sync Machine
 has the same definitions: it reads this computer's Machine where that is connected, else
 the first connected Machine, names the Machine it read under its title, and reads again
 each time it opens. A list down its left side has the Workflows, each marked where it would
@@ -1650,8 +1824,8 @@ start of its description. The rest of the page shows the one chosen. A Workflow 
 Inputs, what it offers next, its result and failure schemas, the options the host settles,
 its metadata and each of its files: the module highlighted and its Markdown rendered. A
 Persona shows its instructions rendered. A read that failed — no Machine connected, a renewed
-connection, or an older Collie refusing it — is said on the page in its own words. Nothing
-on it starts, edits or checks anything: Runs are started from the Flock chat.
+connection, or an older Collie refusing it — is said on the page in its own words. Choose
+**Start a Run…** to open the start form on the Machine that supplied the Workflow definition.
 
 **Machines** is a page that lists every Machine Desktop reaches — this computer first, then
 core's — with how it stands, and is where Machines join the Flock. Each joins the same way:
@@ -1737,7 +1911,7 @@ still connecting left out.
 
 Beside **Machines**, the header names each **Subscription** and account in use across the
 Flock with its busiest window, as in `Claude 72% · ChatGPT 2%`, naming the model where it is
-a model's own (`Claude Opus out`): amber at 90% or above, red
+a model's own (`Claude Opus out`): amber from 70%, red from 85%,
 and "out" once it is **Exhausted**. Hovering an entry gives its account, when that window
 resets and which Machine read it how long ago, and clicking it opens **Usage**, or closes
 it when it is open; with nothing read the button says just "Usage". Machines
@@ -2405,6 +2579,16 @@ what it read and its earlier messages stay in its own chat. A Manager answers an
 nothing. The Flock chat acts on the answers with its own tools. Only the Flock chat asks;
 a Project's or a Task's chat is refused.
 
+The Flock chat is your overseer: it answers, decides and routes, and does no work itself,
+so it is free to talk while the work runs. It reads files but has no tool that writes or
+edits one and no shell, on any harness. Asked for real work, it makes a Task with
+`create_task` and starts a Workflow on it, and the Task reports to the conversation that owns
+its News: its Project's chat, or the Flock chat for a Task in no Project. Asked about a
+Project, it asks that Project's Manager with `collie_ask_managers` and says the answer came
+from there. When it needs your choice, it asks with the option it recommends first, labelled
+"(Recommended)", and each option's evidence in its description. A Project's or a Task's chat
+keeps every tool below.
+
 A Project chat's Manager acts on its own only on the Tasks in its Project now. The Project
 chat names its Project with each request it sends a Machine. When the Manager acts without
 your words, as in a turn the Flock chat asked of it, the Machine checks each Task the action
@@ -2413,11 +2597,12 @@ Project, or never in this one, is refused with "not in this Project", and nothin
 you say in a Project chat carries your own authority, so the Manager can still act anywhere you
 ask it to.
 
-It reaches files as you could, and asks first for none of it. On this computer it has
-Claude Code's own Read, Glob, Grep, Write, Edit and Bash, naming files by absolute path: its
+It reaches files as you could, and asks first for none of it. On this computer a Project's
+or a Task's chat has Claude Code's own Read, Glob, Grep, Write, Edit and Bash, and the Flock
+chat only Read, Glob and Grep, naming files by absolute path: its
 working directory is Desktop's state directory, where Claude Code keeps the transcript. On
-every Machine it has `collie_read`, `collie_glob`, `collie_grep`, `collie_write` and
-`collie_edit`, which take the arguments Claude Code's tools of those names take, with a path
+every Machine a Project's or a Task's chat has `collie_read`, `collie_glob`, `collie_grep`,
+`collie_write` and `collie_edit`, and the Flock chat only the first three; they take the arguments Claude Code's tools of those names take, with a path
 written `vm-mk:/var/log/app.log`. That Machine's host answers each over the chat's channel,
 never ssh around it. A read gives numbered lines, from at most the first 8 MB and 2000
 characters of each line; an image as the image where it is at most 2000 px on its long
@@ -2508,7 +2693,7 @@ Desktop starts `pi --mode rpc` on its login PATH, with Collie's system prompt an
 Explicit system and append sources exclude your `SYSTEM.md` and `APPEND_SYSTEM.md` files.
 None of your Pi extensions, skills, prompt templates or context files loads. Its own
 `read`, `bash`, `edit`, `write`, `grep`, `find` and `ls` tools reach this computer without
-asking first. Pi missing from PATH is said in the chat.
+asking first; the Flock chat's Pi is given only `read`, `grep`, `find` and `ls`. Pi missing from PATH is said in the chat.
 
 On Pi the chat has your MCP servers too: those in Pi's own `~/.pi/agent/mcp.json`, and the
 user-scope servers Claude Code has in `~/.claude.json`, which Desktop gives Pi when each
@@ -2547,8 +2732,12 @@ for another reason is reported as `<server>: could not connect: <Codex's error>`
 it, since the server is not in Codex's own config; a server Codex's config has is Codex's to report.
 Its threads run with no approval prompts and
 no sandbox, so its shell and file edits reach this computer without asking first, as on the
-other harnesses, and Collie's system prompt goes in as developer instructions. Collie's tools,
-the five Machine file tools and AskUserQuestion reach it through the same loopback MCP endpoint
+other harnesses, and Collie's system prompt goes in as developer instructions. The Flock
+chat's thread instead runs in Codex's `read-only` sandbox with `features.shell_tool = false`:
+with no shell it still views a local image with Codex's own `view_image`, reads other files
+only on a Machine, through `collie_read`, `collie_glob` and `collie_grep`, and cannot read a
+PDF by the path Desktop lists. Collie's tools,
+the Machine file tools and AskUserQuestion reach it through the same loopback MCP endpoint
 as Pi's, under the private server name `collie_desktop`, given to each thread with the others, with the token in the child's
 environment and the 24-hour tool timeout. Unset, the model is Codex's own configured one, at
 its own effort; a set model runs at `medium` or the effort set, as on Claude Code, passed with
@@ -2561,9 +2750,9 @@ ends the session with what it printed. A question Codex's App Server asks the cl
 such as an elicitation, is refused, so the turn goes on.
 
 What Codex cannot take is said here rather than dropped: it has no PDF input, so a PDF goes by
-the path Desktop lists in the message, which Codex reads with its shell; claude.ai connectors
-do not reach it; and nothing stops its
-shell reading your agents' session stores (`~/.claude/projects`, `~/.codex/sessions` and the
+the path Desktop lists in the message, which a Project or Task chat's Codex reads with its
+shell and the Flock chat's cannot; claude.ai connectors do not reach it; and nothing stops a
+Project or Task chat's shell reading your agents' session stores (`~/.claude/projects`, `~/.codex/sessions` and the
 like), which Claude Code's and Pi's chats refuse. Codex could refuse them only with its
 sandbox, which needs user namespaces this computer may not give it.
 
@@ -2580,7 +2769,7 @@ Before a session opens, Desktop checks a saved explicit effort against the model
 it obtained. If a choice saved before that read is unsupported, the message is refused
 with the available levels; the saved choice stays set for you to change or clear.
 
-Pi reaches Collie's tools, the five Machine file tools and AskUserQuestion through one
+Pi reaches Collie's tools, the Machine file tools and AskUserQuestion through one
 streamable-HTTP MCP endpoint on `127.0.0.1`, started on its first session. A random bearer
 token protects every request. Only the child process's environment carries the token;
 the generated extension reads it there. A private MCP server name keeps your Pi MCP
@@ -2653,7 +2842,9 @@ directory's `attachments/`. The model is handed your words, then a block of Desk
 listing each file's name, type, size and the path of that copy, then each image as an image,
 each PDF up to 4 MB as a document on Claude, and each UTF-8 text up to 100 KB as text headed with its
 name; Pi receives PDFs by the listing alone. Anything else, or anything larger, is in the listing alone, so the model can read it
-there. An image whose long edge is over 2000 px is scaled to 2000 px first, and never up, and the
+there with its file tools or shell. The Flock chat's Codex cannot open an attachment by its bare
+path; it reads the lines of a text too large to inline with `collie_read` while Desktop's own
+Machine is connected. An image whose long edge is over 2000 px is scaled to 2000 px first, and never up, and the
 original is what a Run gets. The message shows its chips at once, and again when the
 conversation is read back after a restart; a copy Desktop no longer has shows its name alone. An image
 whose size Desktop cannot read, or that is still over 2000 px, goes by the listing alone.
@@ -2689,17 +2880,25 @@ whole address. A markdown link keeps its words. Long addresses, paths and ids wr
 the message, so nothing in the chat scrolls sideways at any width; only a code block, a
 table or a diagram scrolls, within itself. The record's markdown wraps the same way.
 
-News reaches it from every Herd on every Machine as one batch: what matters most first —
+Each conversation hears its own News. A Project's chat hears its Project's items; the Flock
+chat hears every other item, and says why it came there: no Project owns it, its Project is
+archived, or its Project is not reachable from here (no board Desktop holds lists it). A
+Task's chat hears none. Each item names its Machine, Run and Task. Desktop keeps a chat for
+every unarchived Project from the start, and its harness starts only with its first turn, so
+a Project's chat nobody has opened still hears and speaks first. News reaches a chat from
+every Herd on every Machine as one batch: what matters most first —
 decisions, then consequential outcomes, then what is worth trying, then the routine — and
 by time within each, a screen's worth, saying per Machine what it left out ("and 7 older
 items on vm-mk"). Desktop looks a few seconds after a board changes, and every two minutes
-regardless. When the chat is idle, a decision or a consequential outcome starts a turn of
-Desktop's own: it shows as **Desktop**, never as you, so anything Collie does in it
+regardless. When the chat is idle and **Flock chat speaks first** is on, a decision or a
+consequential outcome starts a turn of Desktop's own, in the Flock chat or a Project's alike:
+it shows as **Desktop**, never as you, so anything Collie does in it
 carries no words of yours, and its usage is written to `flock-usage.jsonl` beside the
 session (data, never a limit). Nobody is there to click in it, so a choice it needs is
 asked in its reply and you answer in your next message. News arriving mid-turn waits for
-that turn to end; what is worth trying and routine News waits for your next message and
-goes with it as context. An item counts as read once the model has it, so a turn that
+that turn to end. What is worth trying and routine News starts a turn only while that
+conversation's last turn ended under five minutes ago, when its prompt cache is still warm;
+otherwise it waits for your next message and goes with it as context. An item counts as read once the model has it, so a turn that
 fails first (a usage limit, an outage) leaves it waiting; Desktop tries again at the next
 two-minute look. A Machine whose host does not answer a News look within ten seconds is
 said to be unread rather than holding up the rest.
@@ -2773,12 +2972,14 @@ can read what you typed, on this computer and on each connected Machine:
 Before any text is read, Desktop only counts: which stores it found, where, and how many
 sessions each holds. The text itself is released only on your click in Desktop's own dialog:
 a Machine's host gives it to Desktop's door alone and refuses every other (a chat's tools,
-a Run's agent, the CLI) without a word of it. No chat has a tool that reads it, and the Flock
-chat's file tools are refused those stores and `~/.claude/history.jsonl` and
+a Run's agent, the CLI) without a word of it. No chat has a tool that reads it, and a chat's
+file tools are refused those stores and `~/.claude/history.jsonl` and
 `~/.codex/history.jsonl`: `collie_read`, `collie_glob` and `collie_grep` on every Machine,
-and its own file tools and shell on this computer, where a file's path leads into one, through
-`~`, `.` or a link, a grep starts above one, or a shell command names one. Other tools, such
-as `collie_direction`, may mention a store freely. A shell command that reaches one without
+and, on Claude Code and Pi, its own file tools on this computer and a Project or Task chat's
+shell, where a file's path leads into one, through `~`, `.` or a link, a grep starts above one,
+or a shell command names one; the Flock chat has no shell, and a Codex chat's shell is not
+guarded at all, as the Codex paragraph above says. Other tools, such
+as `collie_direction`, may mention a store freely. A Claude Code or Pi shell command that reaches one without
 naming it, such as `grep -r` over your home, is not caught: only an OS sandbox around the
 shell could catch it.
 
@@ -2812,7 +3013,17 @@ chat into its own window, which follows the same conversation (between turns: a 
 the chat leaves would take its turn with it) and opens no board of its own, so no Machine is
 reached again for it; **Put back**, or closing
 that window, returns it beside the board. **Hide the chat** folds the panel away, and the
-chat button in the board's header brings it back.
+chat button in the board's header brings it back. Whether the panel is open is kept in
+Desktop's `settings.json` as `chatOpen`, so the next start shows it as you left it; a new
+install starts with it closed. Each Project and the Flock keep their own open or closed
+panel while Desktop runs; one you have not visited yet follows `chatOpen`. While it is closed, the chat button carries how many of the
+page's Tasks wait on you, and nothing when none do.
+
+One line above the message box says **Free to type**, or what the chat is doing, then
+**N working** and **N wait on you**: the Tasks of the chat's scope in the board's Working and
+Needs you sections, every Machine's in the Flock chat and only its Project's in a Project's
+chat. Each count opens the list of those Tasks, and choosing one opens its record. The line
+is the same in the chat's own window.
 
 Drag the edge between the board and the chat to make the chat wider or narrower; the
 board's cards re-lay out for the width left them. With the edge focused, ← widens the chat
@@ -3581,6 +3792,12 @@ evidence — may go unchanged, with no agent of it working and no check running,
 reads `…but silent for 9m` and takes the quiet edge. Five minutes by default. Nothing is
 nudged and nothing is given up on — it is shown, so a hung run is visible before you notice
 by accident.
+
+`board.done_days` ("Days in Done", under Settings' Board) is how many whole days a Finished
+Task stays on the board after its Runs last worked, before it is archived: at least 1, and 1
+by default. It is written `"board": { "done_days": 3 }` in `config.json`, and typed in days.
+Lowering it immediately archives Seen Finished Tasks older than the new limit. Unseen Tasks
+stay until you see them. Raising it leaves archived Tasks archived.
 
 `run_model` ("Run model", under Settings' Board) is whether the host keeps every Run in
 memory and serves the board from that [Run model](../CONTEXT.md). On by default; `false`
@@ -4432,11 +4649,18 @@ or is still running, and never sweeps twice.
 Every removal is judged again at the moment it is made, never forced, and recorded in the
 state directory's `cleanup.jsonl` with when, what, how big, why and who asked, for 30 days.
 Anything a sweep cannot judge is kept, with the reason.
-A Run's checkout or a worktree the host last kept is not judged again while its git
-directory, `HEAD`, the commit `HEAD` names, index and lock file are unchanged, for up to 30
-minutes, so it may stay up to 30 minutes after it could go; one judged removable is always
-judged afresh, and one kept only because of another checkout is kept no longer than that one
-([#754](https://github.com/cego/collie/issues/754)).
+The host can remember that it kept a Run's checkout or a worktree while its Git directory,
+`HEAD`, the commit `HEAD` names, index, and lock file stay unchanged. It can remember a build
+cache while those checkout details and the Live Run working there stay the same. It can
+remember a Task while its Run records and references stay unchanged. Each sweep checks
+which terminals are open and judges a Task again when all terminals that kept it have
+closed.
+
+The host spreads these rechecks over 30 minutes. A kept item may stay up to 30 minutes
+after it could go. Of the items first kept in one sweep, a later sweep rechecks at most half
+(or the one, when only one was kept) and leaves the rest to the next sweep, so in a crowd an
+item can stay a sweep or more past those 30 minutes. A checkout kept because of another checkout is kept no longer than that
+one ([#754](https://github.com/cego/collie/issues/754)).
 
 ## Short of memory
 

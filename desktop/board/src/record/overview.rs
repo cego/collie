@@ -16,7 +16,7 @@ use collie_desktop_protocol::generated::{
     ActPayloadAction, Activity, Artefact, ArtefactCollection, ArtefactsPayload, ChangeRun,
     LinearProgressItemState, Post, Relation, Scope as ChatScope, ScopeKind, Task,
     TaskChangesSuccess, TaskContextSuccess, TaskPost, TaskPostTag, TaskReview, TaskRun,
-    TaskRunsSuccess,
+    TaskRunEvidence, TaskRunEvidencePayload, TaskRunsSuccess,
 };
 use rune::edit::TextEdit;
 use rune::{El, Key, KeyEvent, Tx, col, row, text};
@@ -194,11 +194,19 @@ impl App {
         );
     }
 
-    /// Reads the Task's Runs and the evidence each holds from its host, once per opening.
+    /// Reads the Task's Runs once per opening and follows evidence for the pages shown.
     pub(super) fn read_task_runs(&mut self) {
-        let Some(record) = self.overview_of().filter(|r| r.runs.is_none()) else {
+        let Some(record) = self.overview_of() else {
             return;
         };
+        if let Some(read) = &record.runs {
+            if let Ok(Some(page)) = read
+                && record.evidence_follows.is_empty()
+            {
+                self.follow_run_evidence(page.runs.iter().map(|one| one.run.clone()).collect());
+            }
+            return;
+        }
         let (Some(core), Some(task)) = (self.core.clone(), record.task.clone()) else {
             return;
         };
@@ -207,8 +215,14 @@ impl App {
             "taskRuns",
             json!({"installation": record.installation, "task": task}),
             move |app: &mut App, read: Result<Option<TaskRunsSuccess>, CallError>| {
-                if let Some(record) = app.record.open.as_mut().filter(|r| r.serial == serial) {
+                if let Some(record) = app
+                    .record
+                    .open
+                    .as_mut()
+                    .filter(|r| r.serial == serial && r.runs.is_none())
+                {
                     record.runs = Some(read.map_err(|failed| failed.0));
+                    app.read_task_runs();
                 }
             },
         );
@@ -290,6 +304,7 @@ impl App {
     /// Reads the Task's Runs again, and nothing else the Overview shows.
     pub fn retry_task_runs(&mut self) {
         if let Some(record) = &mut self.record.open {
+            record.stop_evidence();
             record.runs = None;
         }
         self.read_task_runs();
@@ -309,23 +324,63 @@ impl App {
             return;
         };
         let serial = record.serial;
+        let before = last.run.clone();
         core.request(
             "taskRuns",
-            json!({"installation": record.installation, "task": task, "before": last.run}),
+            json!({"installation": record.installation, "task": task, "before": before}),
             move |app: &mut App, read: Result<Option<TaskRunsSuccess>, CallError>| {
                 let Some(record) = app.record.open.as_mut().filter(|r| r.serial == serial) else {
                     return;
                 };
                 match (read, &mut record.runs) {
-                    (Ok(Some(more)), Some(Ok(Some(shown)))) => {
+                    (Ok(Some(more)), Some(Ok(Some(shown))))
+                        if shown.runs.last().is_some_and(|one| one.run == before) =>
+                    {
+                        let runs = more.runs.iter().map(|one| one.run.clone()).collect();
                         shown.runs.extend(more.runs);
                         shown.older = more.older;
+                        app.follow_run_evidence(runs);
                     }
                     (Ok(_), _) => {}
                     (Err(failed), _) => app.warn(failed.0),
                 }
             },
         );
+    }
+
+    fn follow_run_evidence(&mut self, runs: Vec<String>) {
+        let (Some(core), Some(record)) = (self.core.clone(), self.record.open.as_mut()) else {
+            return;
+        };
+        let serial = record.serial;
+        for page in runs.chunks(100) {
+            let stop = core.stream(
+                "taskRunEvidence",
+                TaskRunEvidencePayload {
+                    installation: record.installation.clone(),
+                    runs: page.to_vec(),
+                },
+                move |app: &mut App, read: Result<Vec<TaskRunEvidence>, CallError>| {
+                    let (Ok(updates), Some(Ok(Some(shown)))) = (
+                        read,
+                        app.record
+                            .open
+                            .as_mut()
+                            .filter(|r| r.serial == serial)
+                            .and_then(|r| r.runs.as_mut()),
+                    ) else {
+                        return;
+                    };
+                    for update in updates {
+                        if let Some(one) = shown.runs.iter_mut().find(|one| one.run == update.run) {
+                            one.evidence = update.evidence;
+                            one.unavailable = None;
+                        }
+                    }
+                },
+            );
+            record.evidence_follows.push(stop);
+        }
     }
 
     /// Reads one Run's evidence again from its own host, leaving the other Runs as read.
@@ -556,9 +611,11 @@ fn runs_read(record: &Record) -> Vec<String> {
 /// no longer lists the Task.
 pub(super) fn breadcrumb(app: &App, k: &Kit) -> Option<El> {
     let task = app.task_of_record();
-    let name = match task {
-        Some(task) => task.name.clone(),
-        None => label_read(app.record.open.as_ref()?)?,
+    let archived = app.record_archived();
+    let name = match (task, archived) {
+        (Some(task), _) => task.name.clone(),
+        (None, Some(archived)) => archived.label.clone(),
+        (None, None) => label_read(app.record.open.as_ref()?)?,
     };
     let (said, scope) = match task.and_then(|task| project_of(app, task)) {
         Some((name, scope)) => (name, Some(scope)),
@@ -575,14 +632,18 @@ pub(super) fn breadcrumb(app: &App, k: &Kit) -> Option<El> {
         row()
             .key("record-breadcrumb")
             .role("navigation")
-            .label(format!("{said} › {name}"))
+            .label(match archived {
+                Some(_) => format!("Archived › {name}"),
+                None => format!("{said} › {name}"),
+            })
             .gap(2.0)
             .center_y()
             .min_w(0.0)
-            .child(
-                crumb(said, "crumb-project")
+            .child(match archived {
+                Some(_) => crumb("Archived".into(), "crumb-project").on_press(App::back),
+                None => crumb(said, "crumb-project")
                     .on_press_tx(move |app: &mut App, tx| app.open_crumb(scope.clone(), tx)),
-            )
+            })
             .child(
                 text("›")
                     .font(k.ty.text_xsmall)
@@ -714,7 +775,7 @@ pub(super) fn overview_tab(app: &App, record: &Record, k: &Kit) -> El {
     sections.extend(changes(app, record, k));
     sections.extend(reviews(app, record, k));
     sections.extend(evidence(app, record, k));
-    sections.extend(activity(record, task, k));
+    sections.extend(activity(record, task, app.record_archived().is_some(), k));
     super::view::ruled(
         col().key("overview").w_full().max_w(super::view::READING_W),
         sections,
@@ -799,6 +860,7 @@ fn linear(record: &Record, task: Option<&Task>, k: &Kit) -> Option<El> {
 /// Each open decision, with where it comes from and its own questionnaire; one another actor
 /// settled stays, saying what was settled.
 fn decisions(app: &App, record: &Record, k: &Kit) -> Option<El> {
+    app.record_archived().is_none().then_some(())?;
     let sitting = record.sitting.as_ref().filter(|s| !s.entries.is_empty())?;
     let each = sitting.entries.iter().map(|entry| {
         let question = &entry.question;
@@ -827,6 +889,7 @@ fn decisions(app: &App, record: &Record, k: &Kit) -> Option<El> {
                 &record.installation,
                 &record.machine,
                 question,
+                false,
             ))
     });
     Some(section("overview-decisions", "Open decisions", k, each))
@@ -1328,7 +1391,7 @@ fn posts_of(record: &Record) -> Vec<&Post> {
 }
 
 /// The Task's Activity in order, each entry opening the Run it came from, then the composer.
-fn activity(record: &Record, task: Option<&Task>, k: &Kit) -> Option<El> {
+fn activity(record: &Record, task: Option<&Task>, read_only: bool, k: &Kit) -> Option<El> {
     record.task.as_ref()?;
     let posts = posts_of(record);
     let older = match &record.live.earlier {
@@ -1382,7 +1445,11 @@ fn activity(record: &Record, task: Option<&Task>, k: &Kit) -> Option<El> {
         k,
         [
             col().gap(6.0).w_full().children(earlier).children(rows),
-            composer(record, task, k),
+            if read_only {
+                col()
+            } else {
+                composer(record, task, k)
+            },
         ],
     ))
 }

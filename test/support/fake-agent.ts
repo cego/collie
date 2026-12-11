@@ -18,7 +18,7 @@ const Scripted = Schema.Struct({
   writes: Schema.Array(Schema.Struct({ path: Schema.String, text: Schema.String })),
   sh: Schema.optionalKey(Schema.String),
   output: QueuedOutputJson,
-  status: Schema.optionalKey(Schema.Literals(["idle", "working"])),
+  status: Schema.optionalKey(Schema.Literals(["idle", "working", "blocked"])),
   owed: Schema.optionalKey(Schema.Boolean),
 });
 const encodeJson = flow(Schema.encodeResult(Schema.fromJsonString(Schema.Any)), Result.getOrThrow);

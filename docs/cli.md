@@ -330,6 +330,7 @@ collie --json run start <workflow> --inputs-json '{"goal":"ship it"}'
 | `--inputs-json`   | Every input at once, as one JSON object.                                    |
 | `--decide s=t`    | Refused: a Run asks its questions when it reaches them.                     |
 | `--task <id>`     | Continue that Task instead of starting a new one, as `task list` prints it. |
+| `--onto <branch>` | The branch its merge request merges into, as `--input onto=`; see below.    |
 | `--title <t>`     | What a new Task is called, instead of a name inferred from the work.        |
 | `--verify <json>` | Repeatable. A check Collie may run to prove it, as one `verify.json` entry. |
 | `--harness <h>`   | The harness this Run's agents run on, over the workflow's own preference.   |
@@ -597,6 +598,27 @@ A create answered once answers the same Task after its Project is archived, and 
 request naming another Project is refused, so neither a retry nor a reuse files a second
 Task.
 
+`--onto <branch>` on `run start` or `task create` names the branch the work merges into,
+in place of the default branch, for a Workflow that takes one (`plan` and `implement`).
+The Run's branch is cut from the target branch's head on origin. Integration merges it, the
+review reads the diff against it and its merge request targets it. A Task created with
+`--onto` gives it to every Run started into it that names none, and the same Task asked of
+a Project onto another branch is a Task of its own. A recovery or child start that names
+no target inherits the preceding Run's target, including one read from its merge request
+after its checkout has been removed. A replayed child invocation keeps the target it was
+admitted with. A plan with a named target reads its approved checks from that branch on
+origin and passes them to its chained build. A child whose target differs from the one its
+parent was admitted for, such as a build whose plan learned its target from a merge
+request, reads that branch's checks instead, keeping any of its parent's it does not name.
+
+Admission requires an exact branch name that origin lists, even in a checkout that tracks
+only the default branch. If the branch is missing or origin cannot be read, the refusal
+names the branch. Admission is refused if the forge cannot supply an inherited target.
+A Run without `onto` uses the target of its merge request when it has one. A target reads
+whichever is newer of Collie's own fetch and `origin/<branch>`, so a plain `git fetch`
+counts. Integration
+waits as `remote-unavailable` while the forge cannot supply that target.
+
 `task list` gives the Task id, label and its Runs. Historical `workspace` fields remain
 readable; no external workspace is created.
 
@@ -650,6 +672,95 @@ collie --json project restore --project project-1a2b3c4d
 belongs to one. `archive` puts a Project away without touching its work: its Runs carry on,
 its Tasks stay on the global board, and an open question among them is still visible there.
 `restore` brings the same Project back, with its id, so nothing is re-filed.
+
+A Project may name one repository. It never bounds which Tasks the Project takes: it is what
+a Project's backlog, suggestions and README read.
+
+```sh
+collie --json project create --name Collie --repository https://github.com/cego/collie.git
+collie --json project create --name Payments --repository git@gitlab.example.com:cego/payments.git --linear https://linear.app/cego/project/payments-v2-3f2a1b9c8d7e
+collie --json project repository --project project-1a2b3c4d github.com/cego/collie
+collie --json project repository --project project-1a2b3c4d ~/work/collie
+collie --json project repository --project project-1a2b3c4d --clear
+collie --json project repositories
+```
+
+A repository is given as an HTTPS or SSH remote URL, as `host/path`, or as the path of a
+checkout (absolute, `~/`, or relative to where you run the command), which is read through
+its `origin` remote. If `..` follows a symlink, it refers to the target's parent directory.
+The forge identity uses the lower-case host and path. Collie drops the
+URL's port and the `.git` suffix, so `https://GitHub.com/Cego/Collie.git` and
+`git@github.com:cego/collie` are both `github.com/cego/collie`. Use HTTPS URLs with an
+empty username and SSH URLs with an optional login name. Collie refuses remote URLs with
+passwords, query strings, or fragments. Collie reads `host/path` and SSH shorthand
+(`host:path` or `user@host:path`) as remote names even when a local directory has that
+name. Prefix an ambiguous checkout path with `./`, as in `./github.com:local-checkout`.
+You can retry a remote from any working directory. Retry a relative checkout path from the
+same working directory, even if the checkout has moved.
+A host that is neither GitHub nor GitLab (`github.com`, a
+host with `gitlab` in its name, or the configured GitLab host) is refused `operation_failed`
+with that reason, and nothing changes. The board's Project carries `repository` and its `forge`
+(`github` or `gitlab`).
+`project create --linear` links the Linear project in the same operation, by the same checks as
+`link-linear`: a Linear project that cannot be linked, or a repository that is refused, creates no
+Project. `project repository` names a repository, or another one, and `--clear` names none;
+give one or the other.
+`project repositories` walks the [Projects root](../CONTEXT.md) when asked and lists each
+checkout under it whose `origin` is on GitHub or GitLab: its `path`, `repository`, `forge`, and the
+`project` (`id`, `name`) that names it, an unarchived one first, when one does.
+
+```sh
+collie --json project suggestions
+collie project create --suggestion repo:github.com/cego/payments
+collie project dismiss-suggestion linear:7d1c0e52-0000-4000-8000-000000000002
+```
+
+`project suggestions` lists the Projects this Machine suggests from its unsorted Tasks
+(see [Suggested Projects](using.md#suggested-projects)): each one's `key`, `name`, `tasks`, and
+its `repository` and `forge` or `linear` (`id`, `name`, `url`) when it has them. The key is
+`repo:<host/path>` or `linear:<Linear project id>`. The board's Projects payload carries the
+same list as `suggestions`, sent again whenever it changes, and `capabilities` reports
+`projectSuggestions: true`.
+`project create --suggestion <key>` makes the Project with the suggestion's name, repository
+and Linear project (`--name`, `--repository` and `--linear` override them) and moves the
+suggestion's Tasks in during the same operation, each against the membership the host read.
+A Task moved elsewhere meanwhile stays there and the answer names it as skipped. The Project
+keeps `origin` (`suggestion`, `by`, `auto`, `moved`: the Tasks it took in), and the
+board's Project carries it. `project dismiss-suggestion <key>` stops suggesting that key; the
+dismissal is kept with who asked and when. A key no longer suggested is refused
+`operation_failed` by both, and nothing changes. Creates and dismissals of one key are carried
+out one at a time, so of two at once only the first acts. Chat's `collie_herd` lists the
+suggestions after the board's cards.
+While the Suggested Projects setting (`projects.create_suggested`) is "ask me", both are
+carried out only for the human: Desktop, the CLI on a terminal, or chat carrying the human's
+words. An agent, or the CLI in a script, is refused `operation_failed` with that reason. Under
+"create them" any Actor may, and the host creates each new suggestion itself as `collie`, with
+`auto: true`, unless a Project was ever created from its key or names its repository or Linear
+project.
+
+```sh
+collie --json project backlog --project project-1a2b3c4d
+collie --json project backlog --project project-1a2b3c4d --after <next>
+collie --json task intake-issue --issue '#12' --project project-1a2b3c4d
+collie --json task intake-issue --issue https://github.com/cego/collie/issues/12 --distinct
+```
+
+`project backlog` reads a Project's backlog on the host that keeps it (see
+[A Project's backlog](using.md#a-projects-backlog)). It answers `source`: `{kind: "linear",
+name, url}` for a linked Linear project, else `{kind: "issues", repository, forge, url}` for its
+repository's open issues, else `null`. Each of its `items` has `ref` (`PAY-12` or `#12`),
+`title`, `state`, `url`, `assignee` when Linear names one, and `task` (`installation`, `id`,
+`name`) once it was taken in. `next` is the cursor for `--after`, or `null`; Linear pages by 50
+and a repository's open issues come in one page. When the source cannot be read, or there is
+none, `unreadable` carries the `reason` and the `fix`, and `items` is empty. `capabilities`
+reports `projectBacklog: true`, and chat reads the same answer with `collie_backlog`.
+`task intake-issue` takes a GitHub or GitLab issue in, as `task intake` does a Linear one: by
+its URL, `host/path#n`, or `#n` against `--project`'s repository. It reads the issue, queues a
+Task with no Run whose instruction is its reference, title and URL, files it in `--project`,
+and answers its `installation` and `task`. The same issue again opens the Task it already has
+on this Machine; `--distinct` makes a separate one, and the first stays the one the backlog
+shows. An issue the forge does not give is refused `operation_failed` with its reason, and
+nothing is queued.
 File or move a Task with `task file`, which names the Project and the Machine that owns it:
 
 ```sh
@@ -676,13 +787,91 @@ that entry again and leaves the ones that landed where they are.
 `task follow --task <id>` keeps a Task in the Following filter of both the global board and
 its Project's board; `task unfollow` drops it. Following is the operator's interest, not a
 decision: a followed Task stays in whichever section its state puts it in.
+`task archive <id>` takes a Finished Task off the board now rather than after its Done-days,
+and `task restore <id>` brings an archived Task back; each undoes the other:
+
+```sh
+collie --json task archive task-1a2b3c4d
+collie --json task restore task-1a2b3c4d
+```
+
+Archive takes only a Task the board draws under **Finished**: one that has landed, with no Run
+going or asking. Any other Task is refused `operation_failed` with what it still owes or is
+doing, such as the merge request still open, the Run asking, or a Run that joined, was
+steered or whose agent changed state since the board last drew it, and stays on the board, so archiving never hides open work. A Flock chat
+finds an archived Task by its bare id on the Machine that has it, so it can restore it. An Unseen Task can be archived. Archiving an archived Task, or restoring
+one still on the board, changes nothing and succeeds. A restored Task is worked out again from
+its facts and, if it is still Finished, stays its Done-days counted from the restore.
+A Run's agent is refused `task_archive` and `project_archive` through whatever it uses,
+`collie_do`, a proposal it carries out, or this CLI: it reads repositories and trackers, and an instruction planted there
+could take work out of your sight before you saw it. Every other front door, a chat acting on
+your word included, can archive, and every front door, a Run's agent too, can restore.
 `task changes --task <id>` lists a Task's merge requests, each once with every Run that opened
 or targeted it (a Run that did both is listed under both), the Runs whose bare number names no
 repository, and each review report with the revision it recorded. It reads the Machine that
 owns the Task; agents and chat read the same through `collie_task_changes`.
-An agent reaches all of this through `collie_do`'s `project_create`, `project_star`,
-`project_unstar`, `project_archive`, `project_restore`, `task_file`, `task_follow` and
-`task_unfollow`, which take the same ids and are carried out by the Machine that owns them. Labels come from the work and existing Task
+
+Each Run beside a merge request also says what it did to it, in `did`
+([ADR-draft-a-run-records-what-it-did-to-each-merge-request](adr/draft-a-run-records-what-it-did-to-each-merge-request.md)):
+
+- `opened` with `heads` means the push journal records that the Run opened the merge
+  request. When a Run has no push journal entries, Collie infers `opened` from the Run's
+  legacy `merge-request` record. That record can also come from updating an existing
+  merge request. An inferred `opened` has no `heads`.
+- `pushed`: it pushed to a merge request it did not open. A full publish onto an existing
+  merge request is a push, though its `relation` still reads `opened`;
+- `none`: it was given the merge request and pushed nothing to it;
+- `not-recorded`: it was admitted before its host began recording pushes and has no push
+  record, so Collie cannot know whether it pushed.
+
+`heads` lists each head the Run pushed there, with its time, oldest first. A push is recorded
+when a publish's `git push` succeeds — `run publish`, `--push-only` included, or a
+Workflow's own publish: one line in the Run's records with the merge request's id (none while
+the branch has no merge request), the branch, the head, the time and whether that publish
+opened the merge request. A failed push records nothing, and no older Run's pushes are
+filled in. A Run that pushed to a merge request no record of it names is listed in that
+merge request's `pushers`, with `did: opened` where its own publish opened it, and a
+merge request Runs only pushed to is listed with no `runs`. Collie resolves the publish ref
+before screening commit messages and uses that commit for the push and its journal entry.
+The text agents read uses `did` to show `opened it`, `pushed it` with short heads,
+`no change`, or `pushes not recorded`. If `did` is absent, the text uses `relation`.
+
+A Project's **description** is the human's own context for it, in markdown, at most 32,000
+characters. `project describe` writes the whole text, from `--text` or `--file`, and an
+empty text clears it; `project show` reads it with its revision, who wrote it (the Actor's name, such as
+`human:<request>` or `chat:<request>`) and when, and
+the proposals to change it that wait for you:
+
+```sh
+collie project describe --project project-1a2b3c4d --file payments.md
+collie project describe --project project-1a2b3c4d --file payments.md --base 3
+collie --json project show --project project-1a2b3c4d
+```
+
+Each write is the next revision. `--base` names the revision you read, and a write over a
+newer one is refused with that revision, its author and its time, so neither writer's text is
+lost. Only a door that speaks for the human writes it: a terminal, Desktop, or chat carrying
+what the human just said. An agent, and a script whose standard input is not a terminal, is
+refused with nothing written, and told to propose the whole new text instead, through
+`collie_propose` and one `project_description` action naming the Project, the text and the
+revision it read as `base`, with its reason as the interpretation. That proposal waits for
+the operator alone: `collie confirm <id> --hash <hash>` writes it, `--text` writes your own
+wording instead, and `collie decline` writes nothing. A proposal whose `base` the description
+has since moved past is refused `stale_base`, and one whose text, or your wording, is over the
+limit is refused `too_long`; either stays pending, and nothing is written. An empty `--text`
+clears the description. A `project_describe` may name the prefill its text came from as
+`source`, `readme:<repo>` or `linear:<project>`, as Desktop's About does; the next write
+without one clears it. An agent reads the description with `collie_project`, naming a Project
+another Machine keeps as `<machine>:<project>`; a Project's chat writes and proposes it on the
+Machine that keeps the Project.
+
+A `project_create` may carry the Project's first `description`, and the `source` it came
+from, under the same rule: a door that speaks for the human writes it as revision 1, and an
+agent is refused with nothing created and told to create the Project without one and propose it.
+
+An agent reaches all of this through `collie_do`'s `project_create`, `project_set_repository`, `project_star`,
+`project_unstar`, `project_archive`, `project_restore`, `task_file`, `task_follow`,
+`task_unfollow`, `task_archive` and `task_restore`, which take the same ids and are carried out by the Machine that owns them. Labels come from the work and existing Task
 labels, and do not decide membership. A label you change is left alone.
 
 An agent's commands retain their Run's Task scope, with related Runs reachable through
@@ -730,13 +919,13 @@ Examples:
 collie run start review --input target=https://gitlab.example.com/acme/app/-/merge_requests/2 --input plan= --input proves=
 collie run start review --input target=https://github.com/acme/app/pull/30 --input plan= --input proves=
 collie run start review --input target=worktree --input plan= --input proves=
-collie run start implement --input plan=ENG-123 --input recovery= --input then=
-collie run start plan --input goal="one registry" --input then= --input workspace=projects-root
+collie run start implement --input plan=ENG-123 --input recovery= --input onto= --input then=
+collie run start plan --input goal="one registry" --input then= --input onto= --input workspace=projects-root
 ```
 
-`plan` takes `goal` and `then`. `then=implement` builds the plan as soon as its tickets are
+`plan` takes `goal`, `then` and `onto`. `then=implement` builds the plan as soon as its tickets are
 written, with nothing asked of anyone; empty, its end menu is asked
-([`plan`](workflows.md#plan)). `implement` takes `plan`, `recovery`, and `then`. Leave
+([`plan`](workflows.md#plan)). `implement` takes `plan`, `recovery`, `onto`, and `then`. Leave
 `recovery=` empty for new work; an explicit follow-up supplies the finished Run it recovers.
 `then=release` releases
 its merge request on a human's go, `finish` ends at the merge request, and empty asks
@@ -1042,6 +1231,7 @@ Task of its own; a Repo run of a fan-out is its parent's `children` rather than 
 | `projectId`, `membershipSeq` | The Project the Task is filed into, qualified by the installation that owns it, or `null`; and the version of that membership a `task file --expected` names. `project` above stays the display label.                    |
 | `following`                  | `true` where the operator follows the Task, so it is in the Following filter of its board. Absent from an older host.                                                                                                     |
 | `run`, `runs[]`              | The Run a card acts on, and every Run of the Task.                                                                                                                                                                        |
+| `phase`, `needs`             | Where the Task is in the loop (`planning`, `building`, `review`, `done`, [ADR-draft-the-board-is-the-loop](adr/draft-the-board-is-the-loop.md) D2); `needs` is `true` in Needs you. Absent from an older host.            |
 | `flow`                       | The card's **Flow** strip: `glyphs`, the leading Run's then the Release row's, `release`, how many are the Release row's, and `current`, or `null`.                                                                       |
 
 A fan-out finds its plan from its work source even where the kind was never recorded with
@@ -1416,7 +1606,7 @@ through a generated extension; this is the third way in.
 | `collie_herd`         | Every run in the Herd, bounded, saying how many it left out, and each merge request of a card with several, with its state, readiness and wait                                                                                                                                                        |
 | `collie_run`          | One run: its goal, constraints, the Choice it waits on and how to answer it, its answers with who and when, its result, the Runs it started, its merge request and branch, plan, findings, disposition, last log lines, cards and open drift, and Ready to release for each merge request of its Task |
 | `collie_workspaces`   | The workspaces this session has (the Home marked as no checkout), the Tasks whose workspace is open, the Projects root, and each workflow with its Inputs                                                                                                                                             |
-| `collie_task_changes` | One Task's merge requests with the Runs that opened or targeted each, and every review report with its verdict, findings and the revision it recorded                                                                                                                                                 |
+| `collie_task_changes` | One Task's merge requests with the Runs that opened, targeted or pushed to each, and every review report with its verdict, findings and the revision it recorded                                                                                                                                      |
 | `collie_change_diff`  | One merge request's exact diff as its forge has it: a page of its files, or one file's patch by line                                                                                                                                                                                                  |
 | `collie_receipts`     | What one run waits on the human for — its Choice and proposals — and what state each message to its agents actually reached                                                                                                                                                                           |
 | `collie_definitions`  | The Workflows and Personas there are; one resolved and checked, or one Persona's body                                                                                                                                                                                                                 |
@@ -1580,6 +1770,31 @@ worktree that branch already has — and updates the parent's merge request rath
 opening another. `--input` is only what is left to say, under whatever name the follow-up's
 workflow gives it (`plan` for implement); the board's **Follow up** asks for those words and
 sends them there.
+
+To take over a Run's work in a new Run, start the follow-up that hands over the Run's own
+directory, then record the old Run superseded by the new one:
+
+```sh
+collie --json run action <run-id> follow-up --input plan="carry on from where it stopped"
+collie --json run disposition <run-id> --as superseded --ref <new-run-id>
+```
+
+The new Run publishes onto the same merge request, so `task changes` reads it as a push there
+and no second merge request is opened. The old Run's status stays what it was.
+
+What makes a follow-up a take-over is its inputs, never its Workflow's name: a follow-up offer
+with an input filled by the `run-dir` strategy (ADR-0019), which hands the new Run the old
+one's directory, carries `takesOver: true` in the host's offers and on the board's.
+
+A Task's Run list (the host's `taskRuns`) carries, on each Run with
+a Disposition, its latest line as `disposition`: `kind`, `ref`, `at`, `by` and `note`, and
+for a `superseded` line that names a Run this host has, the first such Run as `successor`, with the successor's
+Machine name as `machine` when the line was verified against another Machine. A Run that
+another of the Task's Runs here names in its latest `superseded` line lists those Runs in
+`takesOverFrom`. Both are read from the Dispositions of every Run of the Task, not only the
+page asked for, so a Run names its successor whichever page each is on. Only the latest line
+counts: a later `merged` on the old Run replaces its `superseded` one, and the new Run then
+no longer lists it.
 
 ## What became of the work
 
@@ -2737,7 +2952,11 @@ was given: `workflow fork` and a user persona fork always read the directory the
 whatever `--workspace` names. A local path that has gone, or that is no longer a
 directory, is refused before its receipt is looked up, for a Schedule's `--workspace` and
 for the directory a fork runs in, so neither replays the answer it was given while the
-directory was there. A `run publish` counts the branch its Run's checkout is on and that
+directory was there. `project create` and `project repository` count a repository argument
+as typed. A relative checkout path also counts the working directory as given, including
+the spelling of `COLLIE_CWD`. A relative `COLLIE_CWD` is anchored to the directory that
+launched the CLI. These requests replay their recorded results even if the checkout moves.
+A `run publish` counts the branch its Run's checkout is on and that
 branch's commit, and pushes that commit even if the checkout moves on meanwhile, so a push
 after a new commit is another request and takes a new id. A publish whose commit cannot be
 read pushes nothing, nor does one whose checkout has switched to another branch since. A
@@ -2776,6 +2995,10 @@ to every Machine: the latest edit of a key wins
 anything else in `config.json` are not settings and are refused. `agent_profile` takes its
 JSON as one quoted argument and is refused as a whole where any part of it is
 ([What Collie's agents get](using.md#what-collies-agents-get)).
+
+`collie settings set board.done_days 3` keeps Seen Finished Tasks in Done for three days.
+The setting accepts whole days of at least 1 and defaults to 1. See
+[Days in Done](using.md#the-control-plane) for how edits affect Tasks already in Done.
 
 ## Cleaning up
 
@@ -3438,9 +3661,13 @@ directory's `profiles/`. Then it prints the `--top` SQL statements by the time t
 run, each with its calls, the rows it returned and the innermost span that issued it: a sampled
 stack ends in the run loop, so this names the reads the functions above were doing and the
 traced function that drove them. The same SQL from two spans is two entries; one run outside
-any span is listed under `(no span)`. `data` under `--json` is `{ "path",
+any span is listed under `(no span)`. Last it prints the `--top` spans by the main thread's CPU the host's scheduler used inside `turn`
+running their fibers, each with that CPU time and its share of the main thread's: the time goes
+to the innermost span running as it is used, a fiber in no span's to `(no span)`, and a turn's
+work outside any fiber to none. Only turns inside the window are counted. `data` under `--json` is `{ "path",
 "windowMs", "cpu": { "processMs", "mainThreadMs" }, "functions": [{ "name", "location",
-"selfMs", "share" }], "statements": [{ "sql", "span", "calls", "rows", "ms" }] }`. A window over 10
+"selfMs", "share" }], "statements": [{ "sql", "span", "calls", "rows", "ms" }], "turns": [{ "span",
+"ms", "share" }] }`. A window over 10
 minutes, or a `--for` that is not a duration, is `invalid_input`; a second profile asked for while
 one runs is `invalid_state`. Neither refusal stops the profile running. The client, here or through
 `--machine`, waits for the window and a minute more, since a host ranking a long profile answers

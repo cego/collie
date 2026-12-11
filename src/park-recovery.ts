@@ -5,6 +5,7 @@ import * as Str from "effect/String";
 import { Clock, Config, Duration, Effect, Schema } from "effect";
 import { outageRounds } from "./syncers/outages";
 import type { RunView } from "./engine";
+import type { RegistryApi } from "./engine";
 import type { PluginEnv } from "./env";
 import { configValue, readConfig } from "./config";
 import { appendMetric, readMetrics, recoveriesIn } from "./metrics";
@@ -15,6 +16,9 @@ import type { ParkCause } from "./park-cause";
 import type { Herdr } from "./herdr";
 import type { NotificationKind } from "./notify";
 import { HealOutput, healOn, healerFor } from "./heal";
+
+const encodeEventJson = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
+const decodeHealOutput = Schema.decodeUnknownOption(HealOutput);
 import { knownIn, pendingIn, report } from "./heal-report";
 import type { HostApi } from "./sdk";
 import manifest from "../package.json";
@@ -95,6 +99,7 @@ export const recoverParks = <E, R>(opts: {
   readonly views: Effect.Effect<ReadonlyArray<RunView>, E, R>;
   readonly reconnects: Effect.Effect<number>;
   readonly panels: MrPanels;
+  readonly targetBranch?: RegistryApi["targetBranch"];
   readonly resume: (
     view: RunView,
     request: string,
@@ -169,7 +174,7 @@ export const recoverParks = <E, R>(opts: {
               const key = `${view.runId}:${view.park.id ?? view.created}:${view.park.since ?? ""}`;
               present.add(key);
               const now = yield* Clock.currentTimeMillis;
-              const event = yield* Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown))([
+              const event = yield* encodeEventJson([
                 reconnects,
                 forge.get(mrId(view.mr ?? "") ?? "") ?? null,
                 opts.panels.get(mrId(view.mr ?? "") ?? "")?.panel ?? null,
@@ -201,6 +206,7 @@ export const recoverParks = <E, R>(opts: {
                 view,
                 opts.env.stateDir,
                 opts.herdr,
+                opts.targetBranch?.(view.runId, view.cwd),
               );
               failed ||= error;
               const line: Metric = {
@@ -432,9 +438,7 @@ export const healParks = <E, R, E2, R2>(opts: {
             );
             continue;
           }
-          const output = Option.getOrNull(
-            Schema.decodeUnknownOption(HealOutput)(heal.status.value),
-          );
+          const output = Option.getOrNull(decodeHealOutput(heal.status.value));
           const finding: Types.Mutable<Pick<Metric, "finding" | "diagnosisComplete">> = {};
           if (output !== null) {
             finding.finding = output.finding;

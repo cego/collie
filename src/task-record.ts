@@ -5,6 +5,10 @@ import * as Str from "effect/String";
 import { Cause, Effect, Exit } from "effect";
 import type { Schema } from "effect";
 import type { Artefact } from "./artefact-model";
+import type { Disposition } from "./board-model";
+import { latest, readDispositions, refRuns } from "./disposition";
+import { MAX_LIMIT } from "./run-list";
+import { readAhead, RunRecords, runOfDir } from "./run-records";
 import { newestFirst } from "./runs";
 import type { RunFacts } from "./runs";
 import { compareSpecs, doneIn, objectiveIn } from "./task-spec";
@@ -156,10 +160,30 @@ export const readTaskContext = Effect.fn("TaskContext.read")(function* (input: {
 });
 
 const NOT_EVIDENCE = new Set(["input", "handoff"]);
+export const taskEvidence = (items: ReadonlyArray<Artefact>) =>
+  Arr.filter(items, (item) => !NOT_EVIDENCE.has(item.role));
+
+const successorOf = (line: Disposition, machine: string, known: ReadonlySet<string>) => {
+  if (line.successor !== undefined) {
+    return { run: line.successor.run, machine: line.successor.machine.name };
+  }
+  const run = Arr.findFirst(refRuns(line.ref, machine), (word) => known.has(word));
+  return Option.isSome(run) ? { run: run.value } : undefined;
+};
+
+const dispositionView = (line: Disposition, machine: string, known: ReadonlySet<string>) => {
+  const successor = line.kind === "superseded" ? successorOf(line, machine, known) : undefined;
+  const { kind, ref, at, by, note } = line;
+  return successor === undefined
+    ? { kind, ref, at, by, note }
+    : { kind, ref, at, by, note, successor };
+};
 
 export const readTaskRuns = Effect.fn("TaskRuns.read")(function* <E, R>(input: {
   readonly installation: string;
+  readonly machine: string;
   readonly runs: Effect.Effect<ReadonlyArray<RunFacts>>;
+  readonly known: (runs: ReadonlyArray<string>) => Effect.Effect<ReadonlyArray<string>>;
   readonly evidence: (run: RunFacts) => Effect.Effect<ReadonlyArray<Artefact>, E, R>;
   readonly task: string;
   readonly before?: string | undefined;
@@ -178,34 +202,92 @@ export const readTaskRuns = Effect.fn("TaskRuns.read")(function* <E, R>(input: {
           () => runs.length - 1,
         ) + 1;
   const page = Arr.take(Arr.drop(runs, from), Math.min(Math.max(input.limit ?? 20, 1), 100));
-  const read = yield* Effect.forEach(
-    page,
+  const records = yield* RunRecords;
+  // WARNING: read for every Run of the Task, so a Run on another page still names its successor.
+  const dispositions = Effect.forEach(
+    runs,
     (run) =>
-      Effect.exit(input.evidence(run)).pipe(
-        Effect.map((evidence) => ({
-          installation: input.installation,
-          run: run.id,
-          workflow: run.workflow,
-          state: run.state,
-          created: run.created,
-          finished: run.finished,
-          evidence: Exit.isSuccess(evidence)
-            ? Arr.filter(evidence.value, (item) => !NOT_EVIDENCE.has(item.role))
-            : [],
-          unavailable: Exit.isSuccess(evidence)
-            ? null
-            : Str.split(Str.trim(Cause.pretty(evidence.cause)), "\n")[0],
-          ...(run.worktree !== null && { checkout: run.worktree.path }),
-        })),
+      readDispositions(run.dir).pipe(
+        Effect.orElseSucceed(() => []),
+        Effect.map((lines) => [run.id, latest(lines)] as const),
       ),
     { concurrency: 4 },
+  ).pipe(
+    Effect.provideService(
+      RunRecords,
+      readAhead(
+        records,
+        Arr.map(runs, (run) => runOfDir(run.dir)),
+      ),
+    ),
+    Effect.flatMap((latests) => {
+      const ours = new Set(Arr.map(runs, (run) => run.id));
+      const named = new Set(
+        Arr.flatMap(latests, ([, line]) =>
+          line?.kind === "superseded" && line.successor === undefined
+            ? Arr.filter(refRuns(line.ref, input.machine), (word) => !ours.has(word))
+            : [],
+        ),
+      );
+      return Effect.map(
+        Effect.map(
+          Effect.forEach(Arr.chunksOf([...named], MAX_LIMIT), input.known, { concurrency: 1 }),
+          Arr.flatten,
+        ),
+        (found) => {
+          const known = new Set([...ours, ...found]);
+          return Arr.map(
+            latests,
+            ([run, line]) =>
+              [
+                run,
+                line === null ? undefined : dispositionView(line, input.machine, known),
+              ] as const,
+          );
+        },
+      );
+    }),
   );
-  return {
+  const [evidenced, lines] = yield* Effect.all(
+    [
+      Effect.forEach(page, (run) => Effect.exit(input.evidence(run)), { concurrency: 4 }),
+      dispositions,
+    ],
+    { concurrency: 2 },
+  );
+  const disposed = new Map(lines);
+  const takesOverFrom = new Map<string, Array<string>>();
+  for (const run of runs) {
+    const successor = disposed.get(run.id)?.successor;
+    if (successor !== undefined && successor.machine === undefined) {
+      takesOverFrom.set(successor.run, [...(takesOverFrom.get(successor.run) ?? []), run.id]);
+    }
+  }
+  const read = Arr.map(page, (run, at) => {
+    const evidence = evidenced[at]!;
+    return {
+      installation: input.installation,
+      run: run.id,
+      workflow: run.workflow,
+      state: run.state,
+      created: run.created,
+      finished: run.finished,
+      evidence: Exit.isSuccess(evidence) ? taskEvidence(evidence.value) : [],
+      unavailable: Exit.isSuccess(evidence)
+        ? null
+        : Str.split(Str.trim(Cause.pretty(evidence.cause)), "\n")[0],
+      ...(run.worktree !== null && { checkout: run.worktree.path }),
+      ...(disposed.get(run.id) !== undefined && { disposition: disposed.get(run.id)! }),
+      ...(takesOverFrom.has(run.id) && { takesOverFrom: takesOverFrom.get(run.id)! }),
+    };
+  });
+  const record: TaskRunsRead = {
     task: task.id,
     runs: read,
     older: runs.length - from - page.length,
     unreadable: null,
-  } satisfies TaskRunsRead;
+  };
+  return { record, page };
 });
 
 const cursorOf = (before: string | undefined) =>
@@ -216,9 +298,12 @@ const cursorOf = (before: string | undefined) =>
     ),
   );
 
+type FinishedTask = FinishedTasksRead["tasks"][number];
+
 export const readFinishedTasks = Effect.fn("FinishedTasks.read")(function* (input: {
   readonly installation: string;
   readonly project?: { readonly installation: string; readonly id: string } | undefined;
+  readonly q?: string | undefined;
   readonly before?: string | undefined;
   readonly limit?: number | undefined;
 }) {
@@ -226,6 +311,7 @@ export const readFinishedTasks = Effect.fn("FinishedTasks.read")(function* (inpu
   const rows = yield* Tasks.use((tasks) =>
     tasks.archived({
       project: input.project,
+      q: input.q === undefined || Str.trim(input.q) === "" ? undefined : Str.trim(input.q),
       after: Option.getOrUndefined(cursorOf(input.before)),
       limit: limit + 1,
     }),
@@ -235,16 +321,24 @@ export const readFinishedTasks = Effect.fn("FinishedTasks.read")(function* (inpu
   return {
     tasks: Arr.flatMap(page, (row) =>
       Option.toArray(
-        Option.map(decodeTaskOption(row.record), (task) => ({
-          installation: input.installation,
-          task: row.task,
-          label: task.label,
-          projectId: task.project ?? null,
-          archivedAt: row.archived_at,
-          run: row.run,
-          runs: row.runs,
-          workflow: row.workflow,
-        })),
+        Option.map(decodeTaskOption(row.record), (task) => {
+          const listed: FinishedTask = {
+            installation: input.installation,
+            task: row.task,
+            label: task.label,
+            projectId: task.project ?? null,
+            archivedAt: row.archived_at,
+            run: row.run,
+            runs: row.runs,
+            workflow: row.workflow,
+          };
+          const ended: FinishedTask =
+            row.ending === null ? listed : { ...listed, ending: row.ending };
+          const merged: FinishedTask = row.mr === null ? ended : { ...ended, mr: row.mr };
+          return row.archived_by === "age" || row.archived_by === "hand"
+            ? { ...merged, archivedBy: row.archived_by }
+            : merged;
+        }),
       ),
     ),
     next: rows.length > limit && last !== undefined ? `${last.archived_at}:${last.task}` : null,
