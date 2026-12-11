@@ -221,7 +221,7 @@ describe("Each setting explains itself", () => {
       "review.follow_through",
       "review.intake_machine",
     ],
-    Board: ["board_quiet_ms", "board.done_days", "run_model"],
+    Board: ["board_quiet_ms", "board.done_days", "projects.create_suggested", "run_model"],
     Chat: ["flock_chat.proactive", "machine_rule", "standing_direction", "proactive"],
     Notifications: [
       "slack.notification_channel",
