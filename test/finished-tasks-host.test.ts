@@ -90,7 +90,11 @@ test("a Task archived before its Ending was recorded opens on the migrated datab
     (world) =>
       Effect.gen(function* () {
         yield* Effect.gen(function* () {
-          const { "53_archive_ending": _, ...before } = migrations({
+          const {
+            "53_archive_ending": _,
+            "54_suggestion_dismissals": _dismissals,
+            ...before
+          } = migrations({
             ledgers: Effect.void,
             tasks: Effect.void,
             registers: Effect.void,

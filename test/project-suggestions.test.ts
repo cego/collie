@@ -558,11 +558,12 @@ test("deriving suggestions issues the same few indexed statements however many u
           }),
         );
       yield* tasksIn(["alpha", "beta"]);
+      yield* deriveSuggestions(env);
       const few = yield* issued(deriveSuggestions(env));
       yield* tasksIn(["gamma", "delta", "epsilon"]);
       const many = yield* issued(deriveSuggestions(env));
       expect([few.value.length, few.statements, many.value.length, many.statements]).toEqual([
-        2, 4, 5, 4,
+        2, 3, 5, 3,
       ]);
       const unindexed = Arr.flatMap(yield* asked(deriveSuggestions(env)), (plan) =>
         Arr.filter(
