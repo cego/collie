@@ -6687,3 +6687,244 @@ fn a_host_without_project_backlog_says_to_upgrade_and_is_not_asked() {
     ));
     assert!(harness.fake.asked_of("projectBacklog").is_empty());
 }
+
+const README: &str = "# Content\n\nSpilnu's articles and the pages around them.";
+const LEDGER_README: &str = "# Ledger\n\nBooks every payment.";
+
+/// This computer's board: one Task in no Project, suggested into Content when `suggested`.
+fn new_project_board(suggested: bool) -> Vec<Value> {
+    let mut board = snapshot_with(
+        &pc(),
+        vec![unsorted(task("t-1", "Articles", "active", json!({})))],
+        vec![project("project-payments", "Payments", false, false)],
+    );
+    if suggested {
+        board["message"]["suggestions"] = json!([{"key": CONTENT, "name": "Content",
+            "repository": "gitlab.com/spilnu/content", "forge": "gitlab", "tasks": ["t-1"]}]);
+    }
+    vec![board]
+}
+
+fn readme(repository: &str, text: &str) -> Value {
+    json!({"sources": [{"kind": "readme", "name": "README.md",
+        "source": format!("readme:{repository}"), "text": text}]})
+}
+
+fn checkouts() -> Value {
+    json!([
+        {"path": "/home/mk/projects/content", "repository": "gitlab.com/spilnu/content",
+            "forge": "gitlab"},
+        {"path": "/home/mk/projects/ledger", "repository": "github.com/cego/ledger",
+            "forge": "github"},
+    ])
+}
+
+/// Opens New Project and answers its README read of the suggestion's repository.
+fn open_new_project(harness: &Harness<App>, runtime: &mut Runtime<App>) {
+    press(runtime, "new-project");
+    harness.fake.answer(
+        "projectDescriptionSources",
+        Ok(readme("gitlab.com/spilnu/content", README)),
+    );
+    settle(harness, runtime);
+}
+
+fn change_new_project(harness: &Harness<App>, runtime: &mut Runtime<App>) {
+    press(runtime, "new-project-suggested-change");
+    harness.fake.answer("projectRepositories", Ok(checkouts()));
+    settle(harness, runtime);
+}
+
+/// What the field keyed `key` holds, as its editor tells it.
+fn field_value(runtime: &Runtime<App>, key: &str) -> Value {
+    let field = node(runtime, key).unwrap_or_else(|| panic!("no {key}"));
+    within(&field)
+        .into_iter()
+        .find_map(|n| n.get("value").filter(|v| v.is_string()).cloned())
+        .unwrap_or(Value::Null)
+}
+
+fn created(harness: &Harness<App>) -> Value {
+    let sent: Vec<Value> = acts(harness)
+        .into_iter()
+        .filter(|one| one["action"]["_tag"] == "ProjectCreate")
+        .collect();
+    assert_eq!(sent.len(), 1, "one project_create: {sent:?}");
+    assert_eq!(sent[0]["installation"], "inst-pc");
+    sent[0]["action"].clone()
+}
+
+#[test]
+fn new_project_offers_the_top_suggestion_as_one_sentence_and_create_sends_its_key_and_readme() {
+    let harness = Harness::new();
+    harness.fake.will_answer(
+        "act",
+        Ok(json!(
+            "project-c1 \"Content\", naming gitlab.com/spilnu/content, moving 1 Task in"
+        )),
+    );
+    let mut runtime = runtime_of(&harness, new_project_board(true));
+    open_new_project(&harness, &mut runtime);
+    assert_eq!(
+        harness.fake.asked_of("projectDescriptionSources"),
+        [json!({"installation": "inst-pc", "repository": "gitlab.com/spilnu/content"})]
+    );
+    assert_eq!(
+        named(&runtime, "new-project-summary"),
+        "Create Content for the repo spilnu/content, its backlog its issues. 1 unsorted Task \
+         moves in. Its description starts from README.md."
+    );
+    assert!(
+        node(&runtime, "new-project-name").is_none(),
+        "its fields wait behind Change"
+    );
+    press(&mut runtime, "create-project");
+    assert_eq!(
+        created(&harness),
+        json!({"_tag": "ProjectCreate", "name": "Content", "suggestion": CONTENT,
+            "description": README, "source": "readme:gitlab.com/spilnu/content"})
+    );
+    settle(&harness, &mut runtime);
+    assert!(
+        runtime.state.board.dialog.is_none(),
+        "it closes once created"
+    );
+    assert_eq!(
+        runtime.state.nav.scope,
+        Some(model::Scope {
+            installation: "inst-pc".into(),
+            id: "project-c1".into()
+        })
+    );
+}
+
+#[test]
+fn change_lists_the_checkouts_and_another_repository_brings_its_readme_and_no_suggestion_key() {
+    let harness = Harness::new();
+    let mut runtime = runtime_of(&harness, new_project_board(true));
+    open_new_project(&harness, &mut runtime);
+    change_new_project(&harness, &mut runtime);
+    assert_eq!(
+        harness.fake.asked_of("projectRepositories"),
+        [json!({"installation": "inst-pc"})]
+    );
+    press(&mut runtime, "new-project-repository-trigger");
+    let tree = runtime.accessibility_json();
+    let listed: Vec<&str> = within(&tree)
+        .into_iter()
+        .filter(|n| n["role"] == "list-box-option")
+        .filter_map(|n| n["name"].as_str())
+        .collect();
+    assert_eq!(
+        listed,
+        [
+            "Choose later",
+            "gitlab.com/spilnu/content",
+            "github.com/cego/ledger"
+        ]
+    );
+    let ledger = support::path_of(&runtime, "new-project-repository-content/option2")
+        .expect("the ledger checkout's option");
+    press(&mut runtime, &ledger);
+    assert_eq!(
+        harness.fake.asked_of("projectDescriptionSources").last(),
+        Some(&json!({"installation": "inst-pc", "repository": "github.com/cego/ledger"}))
+    );
+    harness.fake.answer(
+        "projectDescriptionSources",
+        Ok(readme("github.com/cego/ledger", LEDGER_README)),
+    );
+    settle(&harness, &mut runtime);
+    assert_eq!(
+        field_value(&runtime, "new-project-description"),
+        LEDGER_README
+    );
+    assert_eq!(named(&runtime, "new-project-readme"), "from README.md");
+    type_key(
+        &mut runtime,
+        "new-project-linear",
+        "https://linear.app/cego/project/ledger-1a2b",
+    );
+    press(&mut runtime, "create-project");
+    assert_eq!(
+        created(&harness),
+        json!({"_tag": "ProjectCreate", "name": "Ledger",
+            "repository": "github.com/cego/ledger",
+            "linear": "https://linear.app/cego/project/ledger-1a2b",
+            "description": LEDGER_README, "source": "readme:github.com/cego/ledger"})
+    );
+}
+
+#[test]
+fn a_prefilled_description_edited_by_hand_is_sent_with_no_source() {
+    let harness = Harness::new();
+    let mut runtime = runtime_of(&harness, new_project_board(true));
+    open_new_project(&harness, &mut runtime);
+    change_new_project(&harness, &mut runtime);
+    type_key(&mut runtime, "new-project-description", " Ours.");
+    assert!(
+        node(&runtime, "new-project-readme").is_none(),
+        "no longer README.md's"
+    );
+    press(&mut runtime, "create-project");
+    let action = created(&harness);
+    assert_eq!(
+        action["suggestion"], CONTENT,
+        "still the suggestion's repository"
+    );
+    assert!(action["description"].as_str().unwrap().contains("Ours."));
+    assert_ne!(action["description"], README);
+    assert!(action.get("source").is_none(), "{action}");
+}
+
+#[test]
+fn with_nothing_suggested_new_project_opens_its_fields_and_says_so() {
+    let harness = Harness::new();
+    let mut runtime = runtime_of(&harness, new_project_board(false));
+    press(&mut runtime, "new-project");
+    harness.fake.answer("projectRepositories", Ok(checkouts()));
+    settle(&harness, &mut runtime);
+    assert!(node(&runtime, "new-project-suggested-change").is_none());
+    for field in [
+        "new-project-name",
+        "new-project-repository",
+        "new-project-linear",
+        "new-project-description",
+    ] {
+        assert!(node(&runtime, field).is_some(), "no {field}");
+    }
+    assert!(named(&runtime, "new-project-none").starts_with("Nothing to suggest"));
+    assert!(
+        harness
+            .fake
+            .asked_of("projectDescriptionSources")
+            .is_empty()
+    );
+    type_key(&mut runtime, "new-project-name", "Docs");
+    press(&mut runtime, "create-project");
+    assert_eq!(
+        created(&harness),
+        json!({"_tag": "ProjectCreate", "name": "Docs"})
+    );
+}
+
+#[test]
+fn a_create_the_host_refuses_keeps_new_project_open_with_its_reason() {
+    let harness = Harness::new();
+    let mut runtime = runtime_of(&harness, new_project_board(false));
+    press(&mut runtime, "new-project");
+    harness.fake.answer("projectRepositories", Ok(checkouts()));
+    settle(&harness, &mut runtime);
+    type_key(&mut runtime, "new-project-name", "Docs");
+    type_key(&mut runtime, "new-project-linear", "nope-404");
+    press(&mut runtime, "create-project");
+    let why = "No Linear project matches nope-404.";
+    assert!(harness.fake.refuse("act", why));
+    settle(&harness, &mut runtime);
+    assert!(matches!(
+        runtime.state.board.dialog,
+        Some(Dialog::NewProject { .. })
+    ));
+    assert_eq!(named(&runtime, "new-project-refused"), why);
+    assert_eq!(field_value(&runtime, "new-project-name"), "Docs");
+}

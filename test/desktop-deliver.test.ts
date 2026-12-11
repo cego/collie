@@ -5,7 +5,7 @@ import { expect, test } from "bun:test";
 import { Effect, Schema } from "effect";
 import * as RpcGroup from "effect/rpc/RpcGroup";
 import * as RpcTest from "effect/rpc/RpcTest";
-import { act, capabilitiesOn } from "../desktop/src/bun/machine";
+import { act, capabilitiesOn, projectSourcesOn } from "../desktop/src/bun/machine";
 import type { Door } from "../desktop/src/bun/machine";
 import { RpcClientDefect, RpcClientError } from "effect/rpc/RpcClientError";
 import { ActionFailed } from "../desktop/src/shared/flock";
@@ -263,6 +263,61 @@ test("Create and move and Not now reach the host as project_create with the sugg
       expect(dismissed.decoded).toEqual([
         { kind: "project_suggestion_dismiss", key: "repo:gitlab.com/spilnu/content" },
       ]);
+    }),
+  ));
+
+test("New Project's Create reaches the host as one project_create with its fields and the README source", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const fields = {
+        name: "Ledger",
+        repository: "github.com/cego/ledger",
+        linear: "https://linear.app/cego/project/ledger-1a2b",
+        description: "# Ledger\n\nBooks every payment.",
+        source: "readme:github.com/cego/ledger",
+      };
+      const created = yield* sent(
+        { _tag: "ProjectCreate", ...fields },
+        { kind: "project_create", state: "applied", note: 'project-l1 "Ledger"' },
+      );
+      expect(created.decoded).toEqual([{ kind: "project_create", ...fields }]);
+      const suggested = yield* sent(
+        {
+          _tag: "ProjectCreate",
+          name: "Content",
+          suggestion: "repo:gitlab.com/spilnu/content",
+          description: "Edited by hand",
+        },
+        { kind: "project_create", state: "applied", note: 'project-c1 "Content"' },
+      );
+      expect(suggested.decoded).toEqual([
+        {
+          kind: "project_create",
+          name: "Content",
+          suggestion: "repo:gitlab.com/spilnu/content",
+          description: "Edited by hand",
+        },
+      ]);
+    }),
+  ));
+
+test("New Project reads the README of the repository chosen, with no Project yet", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const asked: Array<Parameters<Door["projectDescriptionSources"]>[0]> = [];
+      const fake: Partial<Door> = {
+        // WARNING: a README read never asks to discard the reply.
+        projectDescriptionSources: ((payload: Parameters<Door["projectDescriptionSources"]>[0]) =>
+          Effect.sync(() => {
+            asked.push(payload);
+            return { sources: [] };
+          })) as Door["projectDescriptionSources"],
+      };
+      // WARNING: a README read calls only `projectDescriptionSources`.
+      const desktop = fake as Door;
+      yield* projectSourcesOn({ machine, desktop }, { repository: "github.com/cego/ledger" });
+      yield* projectSourcesOn({ machine, desktop }, { project: "project-pay" });
+      expect(asked).toEqual([{ repository: "github.com/cego/ledger" }, { project: "project-pay" }]);
     }),
   ));
 

@@ -9,6 +9,7 @@ pub mod clicks;
 mod details;
 mod dialogs;
 pub mod model;
+mod new_project;
 pub mod offer_form;
 pub mod questionnaire;
 mod receipts;
@@ -160,9 +161,7 @@ pub enum Dialog {
         read: u64,
         read_for: Option<collie_desktop_protocol::generated::Check>,
     },
-    NewProject {
-        edit: TextEdit,
-    },
+    NewProject(Box<new_project::NewProject>),
     Repository {
         installation: String,
         project: String,
@@ -1012,6 +1011,9 @@ impl App {
             Ok(said) => {
                 self.tried(&again.tried, &again.request, Some(Ok(())));
                 let tag = again.action["_tag"].as_str().unwrap_or_default();
+                if tag == "ProjectCreate" {
+                    self.new_project_answered(Ok(&said));
+                }
                 let said = if tag == "ProjectArchive" {
                     format!("{said} Its open Tasks stay on the board and keep running.")
                 } else if tag == "ProjectCreate" && again.action.get("suggestion").is_some() {
@@ -1043,6 +1045,11 @@ impl App {
             }
             Err(failed) => {
                 self.tried(&again.tried, &again.request, Some(Err(failed.clone())));
+                if again.action["_tag"] == "ProjectCreate"
+                    && self.new_project_answered(Err(&failed.said))
+                {
+                    return;
+                }
                 let said = if again.plan.is_some() {
                     self.filing_lost(&again.installation, &failed.said)
                 } else {
@@ -1755,31 +1762,6 @@ impl App {
     }
 
     /// Sends a Steer's or a Follow-up's words, once there are some.
-    /// Asks for a name for a new Project on this computer.
-    pub fn new_project(&mut self) {
-        self.board.dialog = Some(Dialog::NewProject {
-            edit: focused_edit(),
-        });
-    }
-    pub fn create_project(&mut self) {
-        let Some(Dialog::NewProject { edit }) = &self.board.dialog else {
-            return;
-        };
-        let name = edit.text.trim().to_string();
-        let Some(installation) = self.local_installation().map(str::to_string) else {
-            self.warn("No Machine of this Flock is this computer".into());
-            return;
-        };
-        if name.is_empty() {
-            return;
-        }
-        self.board.dialog = None;
-        self.act(
-            &installation,
-            json!({"_tag": "ProjectCreate", "name": name}),
-            None,
-        );
-    }
     /// Stars or unstars a Project, or archives and restores it, on the Machine that owns it.
     pub fn change_project(&mut self, installation: String, project: String, change: &str) {
         let action = |tag: &str| json!({"_tag": tag, "project": project});

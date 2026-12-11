@@ -1168,7 +1168,8 @@ pub(crate) fn card_menu(
             let moved = key.clone();
             items.insert(
                 1,
-                MenuItem::new("Move to Project…").on_select(move |app: &mut App| app.move_card(&moved)),
+                MenuItem::new("Move to Project…")
+                    .on_select(move |app: &mut App| app.move_card(&moved)),
             );
             let send = key.clone();
             items.insert(

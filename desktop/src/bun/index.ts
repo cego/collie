@@ -1486,8 +1486,8 @@ const main = Effect.gen(function* () {
       doorTo(doors, installation).pipe(Effect.flatMap((door) => taskChangesOn(door, task))),
     projectAbout: ({ installation, project }) =>
       doorTo(doors, installation).pipe(Effect.flatMap((door) => projectAboutOn(door, project))),
-    projectDescriptionSources: ({ installation, project }) =>
-      doorTo(doors, installation).pipe(Effect.flatMap((door) => projectSourcesOn(door, project))),
+    projectDescriptionSources: ({ installation, ...about }) =>
+      doorTo(doors, installation).pipe(Effect.flatMap((door) => projectSourcesOn(door, about))),
     projectRepositories: ({ installation }) =>
       doorTo(doors, installation).pipe(Effect.flatMap(projectRepositoriesOn)),
     projectBacklog: ({ installation, project, after }) =>

@@ -324,6 +324,10 @@ export const DesktopAction = Schema.Union([
   Schema.TaggedStruct("ProjectCreate", {
     name: Schema.String,
     suggestion: Schema.optionalKey(Schema.String),
+    repository: Schema.optionalKey(Schema.String),
+    linear: Schema.optionalKey(Schema.String),
+    description: Schema.optionalKey(Schema.String),
+    source: Schema.optionalKey(Schema.String),
   }),
   Schema.TaggedStruct("ProjectSuggestionDismiss", { key: Schema.String }),
   Schema.TaggedStruct("LinearIntake", { issue: Schema.String, project: Schema.String }),
@@ -708,7 +712,11 @@ export const DesktopRpcs = RpcGroup.make(
     error: ActionFailed,
   }),
   Rpc.make("projectDescriptionSources", {
-    payload: { installation: Schema.String, project: Schema.String },
+    payload: {
+      installation: Schema.String,
+      project: Schema.optionalKey(Schema.String),
+      repository: Schema.optionalKey(Schema.String),
+    },
     success: DescriptionSources,
     error: ActionFailed,
   }),

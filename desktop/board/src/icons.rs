@@ -173,3 +173,8 @@ icon!(
     "collie-folder",
     r#"<path d="M2.5 4.5C2.5 3.9 2.9 3.5 3.5 3.5H6.3L7.8 5H12.5C13.1 5 13.5 5.4 13.5 6V12C13.5 12.6 13.1 13 12.5 13H3.5C2.9 13 2.5 12.6 2.5 12Z" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round" fill="none"/>"#
 );
+icon!(
+    FILE,
+    "collie-file",
+    r#"<path d="M4 2.5H9.5L12.5 5.5V13C12.5 13.3 12.3 13.5 12 13.5H4C3.7 13.5 3.5 13.3 3.5 13V3C3.5 2.7 3.7 2.5 4 2.5Z" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round" fill="none"/><path d="M9.5 2.5V5.5H12.5" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round" fill="none"/>"#
+);

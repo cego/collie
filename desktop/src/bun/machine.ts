@@ -1533,10 +1533,10 @@ const collieAction = (
 ) => {
   const returned: Action = (() => {
     switch (action._tag) {
-      case "ProjectCreate":
-        return action.suggestion === undefined
-          ? { kind: "project_create", name: action.name }
-          : { kind: "project_create", name: action.name, suggestion: action.suggestion };
+      case "ProjectCreate": {
+        const { _tag, ...fields } = action;
+        return { kind: "project_create", ...fields };
+      }
       case "ProjectSuggestionDismiss":
         return { kind: "project_suggestion_dismiss", key: action.key };
       case "LinearIntake":
@@ -2025,8 +2025,10 @@ export const taskChangesOn = (door: Reached, task: string) =>
 
 export const projectAboutOn = (door: Reached, project: string) =>
   over(door, door.desktop.projectAbout({ project }));
-export const projectSourcesOn = (door: Reached, project: string) =>
-  over(door, door.desktop.projectDescriptionSources({ project }));
+export const projectSourcesOn = (
+  door: Reached,
+  about: { readonly project?: string; readonly repository?: string },
+) => over(door, door.desktop.projectDescriptionSources(about));
 export const projectRepositoriesOn = (door: Reached) =>
   over(door, door.desktop.projectRepositories());
 export const projectBacklogOn = (door: Reached, project: string, after: string | undefined) =>

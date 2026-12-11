@@ -890,7 +890,60 @@ const SCENES: &[Scene] = &[
     ("project-backlog-unreadable", project_backlog_unreadable),
     ("settings-board", settings_board),
     ("receipt", receipt),
+    ("new-project", new_project),
+    ("new-project-changed", new_project_changed),
 ];
+
+fn readme_of(repository: &str, text: &str) -> Value {
+    json!({"sources": [{"kind": "readme", "name": "README.md",
+        "source": format!("readme:{repository}"), "text": text}]})
+}
+
+/// New Project on this computer, prefilled from the Content suggestion and its README.
+fn new_project_on(app: &mut App) -> Harness<App> {
+    unsorted_suggested(app);
+    let harness = Harness::<App>::new();
+    app.core = Some(harness.core.clone());
+    app.new_project();
+    harness.fake.answer(
+        "projectDescriptionSources",
+        Ok(readme_of(
+            "gitlab.com/spilnu/content",
+            "# Content\n\nSpilnu's articles, landing pages and the CMS that publishes them.",
+        )),
+    );
+    harness.settle(app);
+    harness
+}
+
+fn new_project(app: &mut App) {
+    new_project_on(app);
+}
+
+/// New Project after "Change, or make a different Project…", another checkout chosen.
+fn new_project_changed(app: &mut App) {
+    let harness = new_project_on(app);
+    app.toggle_new_project();
+    harness.fake.answer(
+        "projectRepositories",
+        Ok(json!([
+            {"path": "/home/mk/projects/content", "repository": "gitlab.com/spilnu/content",
+                "forge": "gitlab"},
+            {"path": "/home/mk/projects/ledger", "repository": "github.com/cego/ledger",
+                "forge": "github"},
+        ])),
+    );
+    harness.settle(app);
+    app.choose_new_project_repository(Some("github.com/cego/ledger".into()));
+    harness.fake.answer(
+        "projectDescriptionSources",
+        Ok(readme_of(
+            "github.com/cego/ledger",
+            "# Ledger\n\nBooks every payment and settles it against the bank each night.",
+        )),
+    );
+    harness.settle(app);
+}
 
 fn settings_board(app: &mut App) {
     settings(app);

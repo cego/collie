@@ -644,8 +644,7 @@ fn machine_of<'a>(app: &'a App, installation: &str) -> Option<&'a str> {
 }
 /// What the board's toolbar offers of the scope it is in; a Project's own actions are on its page.
 fn project_controls(app: &App, k: &Kit) -> Vec<El> {
-    let mut controls = Vec::new();
-    controls.push(
+    vec![
         Button::new("New Project")
             .icon(&icons::PLUS)
             .variant(ButtonVariant::Ghost)
@@ -655,8 +654,7 @@ fn project_controls(app: &App, k: &Kit) -> Vec<El> {
             .on_press(|app: &mut App| app.new_project())
             .build(k)
             .key("new-project"),
-    );
-    controls
+    ]
 }
 fn nav_entry(app: &App, page: Page) -> Entry {
     // The Board row counts the Tasks that need the human.

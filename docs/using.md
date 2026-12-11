@@ -1298,7 +1298,21 @@ Tasks, and the sidebar keeps that Project's place, its Following and its chat as
 them; **Board** is one press away and comes back to the whole Flock, and choosing the
 Project again returns to what you had there. Choosing a Project or **Board** closes the record
 that was open and gives its terminal back; its Run carries on.
-**New Project**, in the toolbar beside the Following switch, names one on this computer.
+**New Project**, in the toolbar beside the Following switch and on **Unsorted**, creates one on
+this computer in one step. When this computer suggests a Project (below), it opens on the first
+suggestion as one sentence and **Create Project**: "Create Content for the repo spilnu/content, its
+backlog its issues. 1 unsorted Task moves in. Its description starts from README.md." Create
+makes that Project from the suggestion, moves its Tasks in, starts its description from its
+repository's `README.md`, and opens the new Project's page. **Change, or make a different
+Project…** opens the fields behind the sentence, and the sentence follows them: **Name**;
+**Repository**, picked from the checkouts under this computer's Projects root, or **Choose later**;
+**Linear project**, a pasted URL; and **Description**, optional, filled from the chosen repository's
+`README.md` and marked "from README.md" while it is that text. Choosing another repository reads
+its `README.md` into Description and names the Project after it, keeping a name or description
+you typed; it is then a Project of its own, and the suggestion's Tasks stay on Unsorted. A description you
+edit is saved as yours, with no README source. With nothing suggested, the fields are open, with
+a line saying there is nothing to suggest. If the host refuses, such as for a Linear project it
+cannot find, the dialog stays open with its reason.
 
 Each Project has a page, and its sidebar row opens it on its **Board** tab. Its header names
 the Project and says what it is tied to: its repository and forge, where its backlog comes from

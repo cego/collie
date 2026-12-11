@@ -324,6 +324,21 @@ pub fn prefilled(
     toggle: impl Fn(&mut App) + 'static,
     fields: impl FnOnce() -> El,
 ) -> El {
+    prefilled_as(k, key, summary, from, "Change…", open, toggle, fields)
+}
+
+/// `prefilled` with its own label for "Change…".
+#[allow(clippy::too_many_arguments)]
+pub fn prefilled_as(
+    k: &Kit,
+    key: &str,
+    summary: El,
+    from: &str,
+    change: &str,
+    open: bool,
+    toggle: impl Fn(&mut App) + 'static,
+    fields: impl FnOnce() -> El,
+) -> El {
     col()
         .key(key.to_string())
         .w_full()
@@ -332,7 +347,7 @@ pub fn prefilled(
         .child(muted(k, from.to_string()).key(format!("{key}-from")))
         .child(
             row().child(
-                rune_kit::Button::new("Change…")
+                rune_kit::Button::new(change.to_string())
                     .icon(if open {
                         &crate::icons::CHEVRON_DOWN
                     } else {
