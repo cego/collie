@@ -1937,12 +1937,27 @@ listings. The button stays disabled until then.
 
 The page opens with one line saying whether the whole Flock is **In sync** with Desktop
 ("Every Machine is in sync with Desktop 0.35.0"), or naming each Machine that isn't and what
-it lags on. Each Machine's row shows the Collie it runs — "Collie 0.35.0", "development build
-0.35.0+abc1234", or "Build not known yet" for one never seen live — and one state: **In
-sync**, **Behind**, **Connecting**, or why it isn't live (**Out of reach**, **Waiting for
-SSO**, **Needs an SSH login**, **Collie isn't installed**, **Update Desktop**) with what it said, and **Check for
-updates** where it needs a newer Desktop. A live Machine is behind on its
-version when it runs a release older than Desktop's, which the row says with both versions;
+it lags on. Beside it are **Check for updates**, **Clean up…** and **Add Machine**; when a
+Machine needs fixing, the page's main button is that fix: **Check for updates** where a
+Machine needs a newer Desktop, otherwise **Sync <name> now** or **Onboard <name>** for the
+first Machine that one press fixes. A Machine out of reach gets none, since no one press fixes it.
+
+Each Machine's card heads with its state: **In sync**, **Behind**, **Connecting**, or why it
+isn't live (**Out of reach**, **Waiting for SSO**, **Needs an SSH login**, **Collie isn't
+installed**, **Update Desktop**). Under it, each thing wrong is one row in plain words, such
+as "Out of reach. Desktop shows what it last had and keeps trying." A direct link that fell
+back to SSH is one of them: it works, but is slower. What is fine is one grey line, "All
+fine: reached, Collie 0.35.0, direct link, …", which also names what the Machine did not
+report, such as "Projects root not reported". While a Machine isn't live, everything but its
+reach is unknown.
+
+**All checks and sync, onboard, remove** opens every check with the reason its Machine
+reported, and the Machine's actions: **Sync now**, **Onboard again** and **Remove** (this
+computer cannot be removed). The checks are the Collie it runs — "Collie 0.35.0",
+"development build 0.35.0+abc1234", or "Build not known yet" for one never seen live — its
+link, its settings, definitions, credentials, harnesses and projects root, and onboarding.
+A live Machine is behind on its
+version when it runs a release older than Desktop's, which the check says with both versions;
 never on a development checkout, and never while Desktop itself isn't a release. It is
 behind on settings when its last settings sync failed, with the host's reason; behind on
 definitions when its last sync of the user Layer's shared definitions failed, with the host's
@@ -1951,10 +1966,10 @@ development checkout, which nothing upgrades, says it is updated by hand; behind
 credentials for each credential Desktop holds that it lacks, with why the last give failed
 where one did, though never on one its onboarding skipped, which Desktop gives only when the
 token is saved or renewed; and behind on onboarding when `collie doctor` doesn't find it onboarded, and
-the row lists the missing steps with their fixes. A part not known yet, such as a first sync
+the card lists the missing steps with their fixes. A part not known yet, such as a first sync
 not finished or doctor not having answered, is not counted, and a credential Desktop holds
 none of is no Machine's to lack: the summary says "Desktop has no GitLab token to give"
-instead. **Sync now** on a Machine behind on its version, settings, definitions or credentials does what
+instead. **Sync now**, there for a Machine behind on its version, settings, definitions or credentials, does what
 connecting would: behind on its version, it reopens the Machine's connection, which asks the
 upgrade again and then syncs and gives on the new one; otherwise it syncs its settings and
 its definitions, gives it what it lacks, and renews all three channels even at the same version.
@@ -2015,8 +2030,8 @@ that Machine skips it too.
 
 ### Connections
 
-**Settings → Every Machine → Connections** shows GitLab, GitHub, Linear, Helle and Slack.
-Each card names its account and the Machines that can reach it. The index counts cards that need you.
+**Settings → Connections** shows GitLab, GitHub, Linear, Helle and Slack.
+Each card names its account and the Machines that can reach it. The nav counts cards that need you.
 **Details** lists each Machine's reading and fix, plus the workflows that declare the Connection.
 The **With it** and **Without it** text comes from those declarations; a **needs** row says **Does not start**.
 **Refresh** reads the Machines again after a login finishes.
@@ -2165,7 +2180,9 @@ scope's rule once:
   **Board**, **Chat** and **Notifications**. Agents is split into **Who does the work**,
   **What agents may do**, **Context and patience**, and **Advanced**, which is collapsed and
   holds `models.<harness>`, `agent_profile` and `claude_subagents`. Runs keeps **Release
-  approvals** apart, and the ten notification switches sit in a two-column grid. Chat holds
+  approvals** apart. Notifications groups its ten switches by kind, **Needs you**,
+  **Outcomes** and **Collie acted for you**, each group with a switch that turns all of it,
+  above **Post notifications to**. Chat holds
   the Flock chat's **Machine rule** (`machine_rule`) and **Flock chat speaks first**
   (`flock_chat.proactive`) beside each Machine's **Native chat speaks first**
   (`proactive`), so every Desktop routes work the same way.
@@ -2184,15 +2201,31 @@ scope's rule once:
   mid-step is told to carry on. Explicitly ended agents stay ended. `worktrees_directory`
   is each Machine's own too: where new checkouts go, `~/.collie/worktrees` unless set.
 
-  A value never configured says **Not set**. A Machine out of reach keeps its last values
+  A value never configured says **Not set**, and a `projects.root` the Machine does not
+  report says **Not reported**. A Machine out of reach keeps its last values
   and says when they were read, including after Desktop reopens. A host without this read
   says **Not known** and names its Collie version; its paired link and board keep working.
 
-A left index lists the sections by scope, each with how many of its settings are set; a
-search runs over each setting's name, key and description, beside **Only what is set**.
-The header says how the Flock's settings sync: "In sync with all 4 Machines", "In sync with
+A nav at the left shows one section at a time: Agents, Runs, Board, Chat, Notifications and
+Connections, then Each Machine's own and About under **Elsewhere**, each group with how many
+of its settings you set. The nav narrows when the page is under 1000 points wide and moves
+above the settings under 680, as with the Flock chat docked in a small window; a row's control
+then goes under its words. A section's heading says "2 set by you · 18 in all"; with **Only what
+is set** on and none set, it says nothing in it is set. A dot marks a row you set. The search
+at the top of the nav runs over every setting's name, key and description in every section,
+and says "2 settings match “quiet”", or "No setting matches" with **Clear the search**.
+The page's top says how the Flock's settings sync: "In sync with all 4 Machines", "In sync with
 3 of 4 · old-mini out of reach", or "Showing the Flock's settings as last read" while they
-cannot be read.
+cannot be read. In sync, that is one grey line. When something stops the sync, a panel under
+it says what in one sentence. A key in the Flock's settings that Collie has retired
+(`agent_sessions`, `inline_plan`, `slice_path`) makes every Machine refuse the settings, so
+the panel names it and offers **Remove <key>**, then **Undo**, which puts the same entry back.
+A key this Desktop doesn't know but Collie hasn't retired may be a newer Collie's, so the panel
+names it and says to update this Desktop, with nothing to remove. Otherwise it gives the first
+Machine's reason as that Machine sent it. **What the Machines reported** folds away each
+Machine's report and **Try the sync now**, which runs Sync now on every live Machine. The
+Machines page shows the same panel once, under its top line. While the panel is there, the
+cards leave out the settings problem and the page's main button leaves settings to the panel.
 
 Under **Agents › Who does the work**, harness, model, and effort use the Flock chat's
 pickers. Settings merges the catalogues read on your Machines. Each model and effort says
@@ -2214,22 +2247,23 @@ Flock, where Collie reads one. The first entry with usage left runs the step; an
 waits for the reset. These controls write the existing `harness`, `model`, `effort`, and
 `fallbacks` settings.
 
-Each setting has a plain name with its config key in small print, a sentence or two on what
-it changes (what 0 or unset means where that matters), a control that fits it, its default, and
-the same refusals as the CLI. A choice of six options or fewer is a row of radio buttons, so
+Each setting has a plain name, a sentence or two on what it changes (what 0 or unset means
+where that matters), a control that fits it, and the same refusals as the CLI. Its config key,
+its default and its last edit wait behind its **Details**. A choice of six options or fewer is a row of radio buttons, so
 every option shows; a boolean is a switch; a number carries its unit in its field; JSON, the
 Machine rule and the Standing direction are typed over several lines. Durations — `quiet_ms`, `idle_close_ms`,
 `handoff_timeout_ms` and `board_quiet_ms` — are shown and typed in minutes, decimals where a
 value is not a whole number of them, and still stored in milliseconds, so `config.json` and
 `collie settings` are unchanged. A choice or a switch is saved when it changes; text is saved
-on **Set**, Enter, or Ctrl+Enter over several lines, and Esc puts it back. **Reset to
-default**, shown while a setting is set, unsets it. A refusal is said on the row itself,
+on **Set**, Enter, or Ctrl+Enter over several lines, and Esc puts it back. **Reset**,
+shown only while a setting is set, unsets it. A refusal is said on the row itself,
 never in a toast, and the field is marked invalid. What a value brings about is stated
 there and never asked to be confirmed: bypassing tool permissions, compaction or the quiet
 nudge at 0, a Pi model not written provider/model, and another GitLab host, which forgets
 the token.
 
-A set row says whose edit it is: "Last edit: vm-build · 28 Oct, 09:05". After a save it says
+A set row's Details say whose edit it is: "Last edit: vm-build · 28 Oct, 09:05", and an
+unset row's say "Not set: uses the default". After a save it says
 how far the edit reached, after a fresh exchange with connected Machines: "Given to all 4 Machines", or
 "Given to 3 of 4 · old-mini gets it when it connects". While the Flock's settings cannot be
 read, an edit to them is not sent, and the row says "Not set: the Flock's settings could not
@@ -2253,7 +2287,7 @@ with Desktop closed. Desktop also takes edits when it sees a Machine or Settings
 Each key is decided by whichever edit was made last, wherever it was made
 ([ADR-0043](adr/0043-a-shared-setting-is-its-latest-edit.md)); on the first sync a key set
 on one Machine only is taken from it, and a key set differently on several takes the latest,
-with the row saying "Taken from vm-gpu over a different value at the first sync" until the
+with the row's Details saying "Taken from vm-gpu over a different value at the first sync" until the
 key is next edited. A Machine on a Collie from before a key was added refuses the Flock's
 settings until it is upgraded, and Machines says it is behind on settings. A value a Machine holds that
 its setting refuses, written into its file by hand, is not taken. What stays each Machine's own

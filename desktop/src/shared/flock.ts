@@ -27,7 +27,7 @@ import {
   HeldConversation,
 } from "./chat-view";
 import { Drawn } from "./scale";
-import { FlockSettings } from "./flock-settings";
+import { FlockSetting, FlockSettings } from "./flock-settings";
 import { CleanupListing } from "./machine-cleanup";
 import { MachineSchedules } from "./schedules";
 import { SavedStart } from "../../../src/schedule-model";
@@ -548,6 +548,16 @@ export const DesktopRpcs = RpcGroup.make(
   }),
   Rpc.make("setFlockSettings", {
     payload: { changes: Schema.Array(Schema.Struct({ key: Schema.String, value: Schema.String })) },
+    success: Schema.String,
+    error: ActionFailed,
+  }),
+  Rpc.make("removeFlockSetting", {
+    payload: { key: Schema.String },
+    success: FlockSetting,
+    error: ActionFailed,
+  }),
+  Rpc.make("restoreFlockSetting", {
+    payload: { key: Schema.String, setting: FlockSetting },
     success: Schema.String,
     error: ActionFailed,
   }),

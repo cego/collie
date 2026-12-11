@@ -130,6 +130,7 @@ impl App {
         let settings = &mut self.pages.settings;
         settings.query = rune::TextEdit::new("");
         settings.only_set = false;
+        settings.section = "Notifications".into();
         settings.reveal = Some("Notifications");
     }
 

@@ -1,4 +1,4 @@
-//! The board and an open record from the test Flock on a fake core, for headless snapshots that
+//! The board, an open record, the Machines page and Settings from the test Flock on a fake core, for headless snapshots that
 //! change nothing live: `cargo run -p collie-desktop-board --example scenes -- --scene record
 //! --snap record.png --theme light`.
 
@@ -95,13 +95,96 @@ fn step(app: &mut App) {
 }
 
 fn machines(app: &mut App) {
-    for line in FLOCK.lines() {
+    let pc = json!({ "profile": "local", "name": "mk-pc" });
+    let vm = json!({ "profile": "p-vm", "name": "vm-mk", "target": "mk@vm-mk" });
+    let snapshot = |installation: &str, machine: &Value| {
+        json!({
+        "machine": { "installation": installation, "profile": machine["profile"], "name": machine["name"] },
+        "message": { "_tag": "Snapshot", "installation": installation, "build": "1.32.0",
+            "protocol": 5, "herds": [], "tasks": [], "seq": 0 } })
+    };
+    let own = |machine: &Value, values: Value| {
+        json!({ "_tag": "OwnRead", "machine": machine,
+        "reading": { "values": values, "at": 1.0, "problem": null, "unsupported": false } })
+    };
+    let link = json!({ "installation": "i-vm", "name": "vm-mk", "dials": "out", "url": null,
+        "state": "live", "since": null, "failure": null, "transport": "ssh",
+        "direct": "wss://vm-mk:4100 refused the connection" });
+    for item in [
+        json!({ "_tag": "Routed", "machine": pc }),
+        json!({ "_tag": "Routed", "machine": vm }),
+        snapshot("i-pc", &pc),
+        snapshot("i-vm", &vm),
+        json!({ "_tag": "Synced", "part": "settings", "machine": pc, "failed": null }),
+        json!({ "_tag": "Synced", "part": "settings", "machine": vm, "failed": null }),
+        json!({ "_tag": "Doctored", "machine": pc, "run": { "steps": [], "ready": true, "reason": null, "at": 1 } }),
+        json!({ "_tag": "Doctored", "machine": vm, "run": { "steps": [], "ready": true, "reason": null, "at": 1 } }),
+        json!({ "_tag": "Linked", "machine": vm, "link": link }),
+        own(
+            &pc,
+            json!({ "projectsRoot": "/home/mk/work", "harnesses": ["claude", "codex"], "remembered": [] }),
+        ),
+        own(&vm, json!({ "harnesses": ["claude"], "remembered": [] })),
+    ] {
         let item: collie_desktop_protocol::generated::FlockItem =
-            serde_json::from_str(line).unwrap();
+            serde_json::from_value(item).unwrap();
         app.apply(item.clone());
         app.pages.machines.heard(&item);
     }
+    let harness = Harness::<App>::new();
+    app.core = Some(harness.core.clone());
     app.open_page(collie_desktop_board::shell::Page::Machines);
+    harness.fake.push(
+        "updates",
+        Ok(json!({ "version": "1.32.0", "news": { "_tag": "Checking" } })),
+    );
+    harness.fake.push(
+        "credentials",
+        Ok(json!({ "gitlab": null, "helle": false, "linear": false,
+        "host": "gitlab.example.com", "tokenPage": "https://gitlab.example.com/new" })),
+    );
+    harness.settle(app);
+}
+
+fn machines_checks(app: &mut App) {
+    machines(app);
+    app.pages.machines.checks.insert("p-vm".into());
+}
+
+fn settings(app: &mut App) {
+    board(app);
+    let harness = Harness::<App>::new();
+    app.core = Some(harness.core.clone());
+    harness.fake.will_answer("catalogues", Ok(json!([])));
+    harness
+        .fake
+        .will_answer("connectionReadings", Ok(json!([])));
+    harness.fake.will_answer("slackUserChannels", Ok(json!([])));
+    app.open_page(collie_desktop_board::shell::Page::Settings);
+    let edit = |value: Value| json!({ "value": value, "at": "2026-12-09T09:30:00.000Z", "from": "vm-mk", "differed": false });
+    harness.fake.push(
+        "flockSettings",
+        Ok(json!({ "settings": {
+            "trust": edit(json!("never")),
+            "quiet_ms": edit(json!(900000)),
+            "notifications.run-done": edit(json!(false)),
+        }, "synced": [] })),
+    );
+    harness.fake.push("settings", Ok(json!({})));
+    harness.fake.push(
+        "credentials",
+        Ok(json!({ "gitlab": null, "helle": false, "linear": false,
+        "host": "gitlab.example.com", "tokenPage": "https://gitlab.example.com/new" })),
+    );
+    harness.fake.push(
+        "updates",
+        Ok(json!({ "version": "1.32.0", "news": { "_tag": "UpToDate", "version": "1.32.0" } })),
+    );
+    harness.fake.push(
+        "slackUser",
+        Ok(json!({ "signedIn": null, "trouble": null })),
+    );
+    harness.settle(app);
 }
 
 fn schedules(app: &mut App) {
@@ -521,6 +604,16 @@ fn guidance_write(app: &mut App) {
     }
 }
 
+fn settings_chat_closed(app: &mut App) {
+    settings(app);
+    app.nav.chat.set_open(false);
+}
+
+fn settings_notifications(app: &mut App) {
+    settings(app);
+    app.pages.settings.section = "Notifications".into();
+}
+
 type Scene = (&'static str, fn(&mut App));
 
 const SCENES: &[Scene] = &[
@@ -529,6 +622,10 @@ const SCENES: &[Scene] = &[
     ("asking", asking),
     ("step", step),
     ("machines", machines),
+    ("machines-checks", machines_checks),
+    ("settings", settings),
+    ("settings-chat-closed", settings_chat_closed),
+    ("settings-notifications", settings_notifications),
     ("schedules", schedules),
     ("parked", parked),
     ("guidance", guidance),
