@@ -1394,9 +1394,11 @@ repository's issues. The table lists each open issue's **Issue**, **Title**, **S
 **Task**: the Task it was taken in as on this Machine, which opens on a press, or "None yet" with
 **New Task**, which takes the issue in as a Task of the Project (`linear_intake` for Linear,
 `issue_intake` for an issue) and then shows the Task the host made. Scrolling to the end of a
-long Linear backlog reads its next page. A backlog that cannot be read says why and the fix, a
-Project with neither a Linear project nor a repository offers **Repository…** and **Link
-Linear…**, and an archived Project's backlog offers no New Task. A Machine whose Collie host is
+long Linear backlog reads its next page; one that fails says why, with **Try again**. A
+Refresh that fails says why and keeps the last read on screen as stale. A backlog that cannot be
+read says why and the fix, a Linear one with **Sign in to Linear**, which opens Settings'
+Connections; a Project with neither a Linear project nor a repository offers **Repository…** and
+**Link Linear…**; and an archived Project's backlog offers no New Task. A Machine whose Collie host is
 too old to read backlogs says "Upgrade this Machine's Collie host to see its backlog".
 
 `collie task intake-issue --issue '#12' --project <id>`, or `issue_intake` in chat, takes a

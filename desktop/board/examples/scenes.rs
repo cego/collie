@@ -773,6 +773,7 @@ const SCENES: &[Scene] = &[
     ("project-guidance", project_guidance),
     ("project-backlog", project_backlog),
     ("project-backlog-linear", project_backlog_linear),
+    ("project-backlog-unreadable", project_backlog_unreadable),
     ("settings-board", settings_board),
     ("receipt", receipt),
 ];
@@ -883,7 +884,12 @@ fn project_about(app: &mut App) {
 
 /// The Project's Backlog tab, its host answering `items` from `source`; each `Some(i)` links
 /// the board's i-th card.
-fn backlog_scene(app: &mut App, source: Value, items: &[(&str, &str, &str, Option<usize>)]) {
+fn backlog_scene(
+    app: &mut App,
+    source: Value,
+    items: &[(&str, &str, &str, Option<usize>)],
+    unreadable: Option<Value>,
+) {
     let harness = Harness::<App>::new();
     app.core = Some(harness.core.clone());
     app.open_page(collie_desktop_board::shell::Page::Backlog);
@@ -905,10 +911,11 @@ fn backlog_scene(app: &mut App, source: Value, items: &[(&str, &str, &str, Optio
             item
         })
         .collect();
-    harness.fake.answer(
-        "projectBacklog",
-        Ok(json!({"source": source, "items": items, "next": null})),
-    );
+    let mut read = json!({"source": source, "items": items, "next": null});
+    if let Some(unreadable) = unreadable {
+        read["unreadable"] = unreadable;
+    }
+    harness.fake.answer("projectBacklog", Ok(read));
     harness.settle(app);
 }
 
@@ -952,6 +959,7 @@ fn project_backlog(app: &mut App) {
                 None,
             ),
         ],
+        None,
     );
 }
 
@@ -988,6 +996,7 @@ fn project_backlog_linear(app: &mut App) {
                 Some(2),
             ),
         ],
+        None,
     );
 }
 
@@ -1005,4 +1014,19 @@ fn main() {
         ..AppSpec::new("Collie", (1280.0, 860.0), App::default, view)
     })
     .run();
+}
+
+/// Collie's Linear backlog on a Machine that has no Linear key.
+fn project_backlog_unreadable(app: &mut App) {
+    project(app);
+    backlog_scene(
+        app,
+        json!({"kind": "linear", "name": "Collie",
+            "url": "https://linear.app/cego/project/collie"}),
+        &[],
+        Some(
+            json!({"reason": "no LINEAR_API_KEY in ~/.config/collie/linear.env",
+            "fix": "sign in to Linear in Settings, or set LINEAR_API_KEY in ~/.config/collie/linear.env"}),
+        ),
+    );
 }

@@ -6,6 +6,7 @@ use crate::App;
 use crate::board::model::{self, Scope};
 use crate::calls::CallError;
 use crate::pages::project::forge_name;
+use crate::shell::Page;
 use collie_desktop_protocol::generated::{
     ActPayload, ActPayloadAction, BacklogItem, Capabilities, IssueIntake, IssueIntakeTag,
     LinearIntake, LinearIntakeTag, ProjectBacklogSuccess, ProjectBacklogSuccessSource as Source,
@@ -34,6 +35,8 @@ pub struct Backlog {
     /// The issues sent to be taken in, by ref, until the host answers.
     pub taking: HashSet<String>,
     pub refused: Option<String>,
+    /// Why the page after the shown ones could not be read.
+    more_failed: Option<String>,
 }
 
 impl Backlog {
@@ -81,6 +84,8 @@ impl App {
         let state = &mut self.pages.backlog;
         if after.is_none() {
             state.reads += 1;
+        } else {
+            state.more_failed = None;
         }
         state.reading = true;
         let reads = state.reads;
@@ -105,8 +110,10 @@ impl App {
                     (Ok(page), None) => {
                         state.read = Some(page);
                         state.failed = None;
+                        state.more_failed = None;
                     }
-                    (Err(why), _) => state.failed = Some(why.0),
+                    (Err(why), Some(_)) => state.more_failed = Some(why.0),
+                    (Err(why), None) => state.failed = Some(why.0),
                 }
             },
         );
@@ -168,6 +175,14 @@ impl App {
                 }
             },
         );
+    }
+
+    fn sign_in_to_linear(&mut self) {
+        self.open_page(Page::Settings);
+        let settings = &mut self.pages.settings;
+        settings.query = rune::TextEdit::new("");
+        settings.only_set = false;
+        settings.section = "Connections".into();
     }
 
     fn backlog_archived(&self) -> bool {
@@ -310,7 +325,28 @@ fn table(k: &Kit, read: &ProjectBacklogSuccess, state: &Backlog, archived: bool)
             state.taking.contains(&item.r#ref),
         )
     }));
-    if read.next.is_some() {
+    if let (Some(next), Some(why)) = (&read.next, &state.more_failed) {
+        let said = format!("Collie could not read more: {why}");
+        let next = next.clone();
+        part.push(
+            row()
+                .gap(8.0)
+                .center_y()
+                .child(
+                    toned(k, said.clone(), Tone::Bad)
+                        .key("backlog-more-failed")
+                        .label(said),
+                )
+                .child(
+                    Button::new("Try again")
+                        .variant(ButtonVariant::Outline)
+                        .control_size(ControlSize::Small)
+                        .on_press(move |app: &mut App| app.read_backlog(Some(next.clone())))
+                        .build(k)
+                        .key("backlog-more-again"),
+                ),
+        );
+    } else if read.next.is_some() {
         part.push(
             row()
                 .key("backlog-more")
@@ -364,6 +400,8 @@ fn head(k: &Kit, read: &ProjectBacklogSuccess, archived: bool) -> El {
     let source = read.source.as_ref();
     let said = title(source);
     let link = matches!(source, Some(Source::Issues(_))) && !archived;
+    let sign_in =
+        matches!(source, Some(Source::Linear(_))) && read.unreadable.is_some() && !archived;
     let note = note(source);
     row()
         .w_full()
@@ -384,6 +422,15 @@ fn head(k: &Kit, read: &ProjectBacklogSuccess, archived: bool) -> El {
                 )
                 .children((!note.is_empty()).then(|| muted(k, note))),
         )
+        .children(sign_in.then(|| {
+            Button::new("Sign in to Linear")
+                .variant(ButtonVariant::Contrast)
+                .control_size(ControlSize::Small)
+                .help("Give Desktop a Linear key in Settings")
+                .on_press(|app: &mut App| app.sign_in_to_linear())
+                .build(k)
+                .key("backlog-sign-in-linear")
+        }))
         .children(link.then(|| {
             Button::new("Link a Linear project")
                 .variant(ButtonVariant::Outline)
@@ -423,6 +470,16 @@ pub fn view(app: &App, k: &Kit, _layer: &mut Vec<El>) -> El {
         ),
         (_, Some(read)) => {
             children.push(head(k, read, archived));
+            if let Some(why) = &state.failed {
+                let said = format!(
+                    "Collie could not read the backlog again: {why}. What is shown is from the last read."
+                );
+                children.push(
+                    toned(k, said.clone(), Tone::Bad)
+                        .key("backlog-stale")
+                        .label(said),
+                );
+            }
             if let Some(why) = &state.refused {
                 children.push(toned(k, why.clone(), Tone::Bad).key("backlog-refused"));
             }

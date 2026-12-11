@@ -5298,6 +5298,131 @@ fn an_unreadable_or_missing_backlog_says_its_fix_and_an_archived_project_offers_
 }
 
 #[test]
+fn an_unreadable_linear_backlog_offers_sign_in_to_linear_in_settings() {
+    let harness = Harness::new();
+    let mut runtime = backlog_of(
+        &harness,
+        vec![backlog_payments(json!({"linear": {"name": "Payments v2",
+            "url": "https://linear.app/cego/project/payments-v2-1a2b"}}))],
+        Vec::new(),
+        true,
+    );
+    answer_backlog(
+        &harness,
+        &mut runtime,
+        json!({"source": {"kind": "linear", "name": "Payments v2",
+                "url": "https://linear.app/cego/project/payments-v2-1a2b"},
+            "items": [], "next": null,
+            "unreadable": {"reason": "no LINEAR_API_KEY in ~/.collie/linear.env",
+                "fix": "give this Machine a Linear key"}}),
+    );
+    press(&mut runtime, "backlog-sign-in-linear");
+    assert_eq!(runtime.state.nav.page, Page::Settings);
+    assert_eq!(runtime.state.pages.settings.section, "Connections");
+
+    let harness = Harness::new();
+    let mut runtime = backlog_of(
+        &harness,
+        vec![backlog_payments(
+            json!({"repository": "github.com/cego/payments", "forge": "github"}),
+        )],
+        Vec::new(),
+        true,
+    );
+    answer_backlog(
+        &harness,
+        &mut runtime,
+        json!({"source": {"kind": "issues", "repository": "github.com/cego/payments",
+                "forge": "github", "url": "https://github.com/cego/payments/issues"},
+            "items": [], "next": null,
+            "unreadable": {"reason": "gh is not signed in", "fix": "gh auth login"}}),
+    );
+    assert!(
+        node(&runtime, "backlog-sign-in-linear").is_none(),
+        "an issues backlog needs no Linear sign-in"
+    );
+}
+
+#[test]
+fn a_failed_next_page_or_refresh_says_so_and_can_be_asked_again() {
+    let harness = Harness::new();
+    let mut runtime = backlog_of(
+        &harness,
+        vec![backlog_payments(json!({"linear": {"name": "Payments v2",
+            "url": "https://linear.app/cego/project/payments-v2-1a2b"}}))],
+        Vec::new(),
+        true,
+    );
+    let source = json!({"kind": "linear", "name": "Payments v2",
+        "url": "https://linear.app/cego/project/payments-v2-1a2b"});
+    answer_backlog(
+        &harness,
+        &mut runtime,
+        json!({"source": source, "items": [issue("PAY-1", "One", "Todo", None)], "next": "c-1"}),
+    );
+    assert!(harness.fake.answer(
+        "projectBacklog",
+        Err(CallError("Linear did not answer".into()))
+    ));
+    settle(&harness, &mut runtime);
+    runtime.settle_all();
+    runtime.frame(1.0);
+    assert!(
+        node(&runtime, "backlog-more").is_none(),
+        "no endless Reading more…"
+    );
+    let again = node(&runtime, "backlog-more-failed").expect("the failed page is said");
+    assert!(
+        again["name"]
+            .as_str()
+            .unwrap()
+            .contains("Linear did not answer"),
+        "{again}"
+    );
+    let asked = harness.fake.asked_of("projectBacklog").len();
+    press(&mut runtime, "backlog-more-again");
+    assert_eq!(
+        harness.fake.asked_of("projectBacklog")[asked..],
+        [json!({"installation": "inst-pc", "project": "project-payments", "after": "c-1"})]
+    );
+    answer_backlog(
+        &harness,
+        &mut runtime,
+        json!({"source": source, "items": [issue("PAY-2", "Two", "Todo", None)], "next": null}),
+    );
+    assert!(node(&runtime, "backlog-more-failed").is_none());
+
+    press(&mut runtime, "backlog-refresh");
+    assert!(harness.fake.answer(
+        "projectBacklog",
+        Err(CallError("Collie on mk-pc is busy".into()))
+    ));
+    settle(&harness, &mut runtime);
+    runtime.settle_all();
+    runtime.frame(1.0);
+    let stale = node(&runtime, "backlog-stale").expect("a failed Refresh is said");
+    assert!(
+        stale["name"]
+            .as_str()
+            .unwrap()
+            .contains("Collie on mk-pc is busy"),
+        "{stale}"
+    );
+    assert_eq!(
+        backlog_rows(&runtime),
+        ["PAY-1 One, Todo, None yet", "PAY-2 Two, Todo, None yet"],
+        "the last read stays, marked as stale"
+    );
+    press(&mut runtime, "backlog-refresh");
+    answer_backlog(
+        &harness,
+        &mut runtime,
+        json!({"source": source, "items": [issue("PAY-3", "Three", "Todo", None)], "next": null}),
+    );
+    assert!(node(&runtime, "backlog-stale").is_none());
+}
+
+#[test]
 fn a_host_without_project_backlog_says_to_upgrade_and_is_not_asked() {
     let harness = Harness::new();
     let mut runtime = backlog_of(
