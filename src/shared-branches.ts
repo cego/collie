@@ -1,6 +1,8 @@
 import * as Arr from "effect/Array";
 import * as Str from "effect/String";
 import { Effect, Option } from "effect";
+import { LANDED_STATES } from "./board-model";
+import type { TaskView } from "./board-model";
 import type { PluginEnv } from "./env";
 import { defaultBase } from "./inputs";
 import { fetchOriginBranch, shell, whatItSaid } from "./mr";
@@ -136,16 +138,45 @@ const mergeTrial = Effect.fn("SharedBranches.mergeTrial")(function* (
   return failed;
 });
 
+const progressOf = (
+  views: ReadonlyArray<TaskView>,
+  branch: string,
+  behind: SharedBranchRead["behind"],
+) => {
+  const tasks = Arr.map(
+    Arr.filter(views, (view) => view.target?.branch === branch),
+    (view) => ({
+      task: view.id,
+      mr: view.mr,
+      state:
+        view.mr === null
+          ? ("none" as const)
+          : view.mrState !== null && LANDED_STATES.has(view.mrState)
+            ? ("merged" as const)
+            : ("open" as const),
+    }),
+  );
+  const own = Arr.findFirst(views, (view) => view.branch === branch).pipe(Option.getOrNull);
+  const returned: Pick<SharedBranchRead, "tasks" | "final" | "ready"> = {
+    tasks,
+    final: own === null ? null : { task: own.id, mr: own.mr },
+    ready: behind?.count === 0 && Arr.every(tasks, (one) => one.state === "merged"),
+  };
+  return returned;
+};
+
 const readOne = Effect.fn("SharedBranches.readOne")(function* (
   path: string,
   target: string,
   base: { readonly ref: string } | { readonly why: string },
   one: SharedBranch,
+  views: ReadonlyArray<TaskView>,
 ) {
   const head = yield* fetched(path, one.branch);
   if ("why" in base || "why" in head) {
     const returned: SharedBranchRead = {
       ...one,
+      ...progressOf(views, one.branch, null),
       target,
       behind: null,
       trial: {
@@ -170,6 +201,7 @@ const readOne = Effect.fn("SharedBranches.readOne")(function* (
   });
   const returned: SharedBranchRead = {
     ...one,
+    ...progressOf(views, one.branch, { count, commits }),
     target,
     behind: { count, commits },
     trial: yield* mergeTrial(path, head.ref, base.ref),
@@ -181,6 +213,7 @@ const readOne = Effect.fn("SharedBranches.readOne")(function* (
 export const readSharedBranches = Effect.fn("SharedBranches.read")(function* (
   env: PluginEnv,
   project: ProjectRecord,
+  views: ReadonlyArray<TaskView>,
 ) {
   const shared = project.shared_branches ?? [];
   if (shared.length === 0) {
@@ -189,5 +222,5 @@ export const readSharedBranches = Effect.fn("SharedBranches.read")(function* (
   }
   const { path, target } = yield* checkoutOf(env, project);
   const base = yield* fetched(path, target);
-  return yield* Effect.forEach(shared, (one) => readOne(path, target, base, one));
+  return yield* Effect.forEach(shared, (one) => readOne(path, target, base, one, views));
 });

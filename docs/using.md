@@ -1366,6 +1366,11 @@ branch carries no target. Its merge request offers **Merge** but not **Release**
 which happen once, on the final merge request. A follow-up that asks where its work merges
 lists the default branch first, labelled as such, then the Task's Project's shared branches.
 
+The [`shared-branch`](workflows.md#shared-branch) Workflow keeps a shared branch current: it
+merges the default branch in, has its builder finish any conflict, runs the Checks and pushes
+without force. Started with `final`, it opens the shared branch's final merge request, which
+you release, merge or stage from its Task as any other.
+
 ### A Project's backlog
 
 A Project's backlog is read from what it is linked to, with no setting of its own: its Linear

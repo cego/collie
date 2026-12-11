@@ -367,7 +367,12 @@ test("the provisioned toolchain typechecks every module against the declarations
     Effect.gen(function* () {
       const { wf, state } = yield* workspace("collie-engine-toolchain-");
       const fs = yield* FileSystem.FileSystem;
-      for (const name of ["heal.workflow.ts", "heal.md"]) {
+      for (const name of [
+        "heal.workflow.ts",
+        "heal.md",
+        "shared-branch.workflow.ts",
+        "shared-branch.md",
+      ]) {
         yield* fs.copyFile(`${root}workflows/${name}`, `${wf}/${name}`).pipe(Effect.orDie);
       }
       const host = yield* openHost(state);
@@ -419,6 +424,7 @@ test("the provisioned toolchain typechecks every module against the declarations
         "general",
         "tune-up",
         "heal",
+        "shared-branch",
       ];
       const checked = yield* host.ask({
         op: "checks",

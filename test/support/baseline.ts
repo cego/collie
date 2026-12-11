@@ -144,6 +144,7 @@ const UNRELATED = {
   stage: "try-it-out",
   "tune-up": "make-haste",
   heal: "mend-it",
+  "shared-branch": "keep-in-step",
 } as const;
 type Shipped = keyof typeof UNRELATED;
 
@@ -599,6 +600,7 @@ const undeclaredWork = () =>
           "self-improve",
           "tune-up",
           "heal",
+          "shared-branch",
         ] as const,
         shipped,
       ),
@@ -5966,6 +5968,156 @@ for (const then of ["", "release"] as const) {
       ),
   );
 }
+
+const KEPT = "feature/checkout-v2";
+// WARNING: the Run is placed on the shared branch by the host; here the checkout is put there by hand.
+const keptCurrent = (runId: string, unit = "true") =>
+  Effect.gen(function* () {
+    const bin = yield* FakeBin.make(`${rig.root}/bin`);
+    const forge = yield* noGitlabMrs(bin);
+    const { git, moveMaster } = yield* withOrigin();
+    const fs = yield* FileSystem.FileSystem;
+    const origin = `${rig.root}/origin.git`;
+    const upstream = `${rig.root}/upstream`;
+    yield* git(rig.projectDir, "remote", "add", "upstream", `https://${PROJECT.gitlab}.git`);
+    yield* git(upstream, "checkout", "-q", "-b", KEPT);
+    yield* fs.writeFileString(`${upstream}/feature.txt`, "merged in\n");
+    yield* git(upstream, "add", "feature.txt");
+    yield* git(upstream, "commit", "-qm", "A Task merged in");
+    yield* git(upstream, "push", "-q", "origin", KEPT);
+    yield* git(upstream, "checkout", "-q", "master");
+    const before = yield* git(origin, "rev-parse", KEPT);
+    yield* git(rig.projectDir, "fetch", "-q", "origin");
+    yield* git(rig.projectDir, "checkout", "-q", "-B", KEPT, `origin/${KEPT}`);
+    yield* freeze(runId, [{ name: "unit", executable: unit, argv: [], cwd: rig.projectDir }]);
+    return { bin, forge, git, moveMaster, origin, before };
+  });
+
+scenario(
+  "shared-branch merges the moved default branch into the shared branch and pushes the merge commit to origin without force",
+  () =>
+    runEffect(
+      Effect.gen(function* () {
+        const runId = "r-shared-current";
+        const { bin, git, moveMaster, origin, before } = yield* keptCurrent(runId);
+        const master = yield* moveMaster("upstream.txt", "theirs\n");
+
+        const result = yield* ran({
+          entry: shipped("shared-branch"),
+          runId,
+          input: { shared: KEPT },
+        });
+        yield* bin.restore();
+
+        expect(result._tag).toBe("Success");
+        const head = yield* git(origin, "rev-parse", KEPT);
+        expect(
+          Str.split(yield* git(origin, "rev-list", "--parents", "-n", "1", head), " ").slice(1),
+        ).toEqual([before, master]);
+        const kept = yield* exec(["git", "merge-base", "--is-ancestor", before, head], {
+          cwd: origin,
+        });
+        expect(kept.exitCode).toBe(0);
+      }),
+    ),
+);
+
+scenario(
+  "shared-branch hands a conflict with the default branch to its builder, and origin's shared branch moves only once the builder commits and its Checks pass",
+  () =>
+    runEffect(
+      Effect.gen(function* () {
+        const runId = "r-shared-conflict";
+        const fs = yield* FileSystem.FileSystem;
+        const { bin, git, moveMaster, origin, before } = yield* keptCurrent(runId);
+        const master = yield* moveMaster("feature.txt", "theirs\n");
+        yield* rig.queueOutputs(byHand([null]));
+        const running = yield* Effect.forkChild(
+          ran({ entry: shipped("shared-branch"), runId, input: { shared: KEPT } }),
+        );
+        const agents = `${dir}/agents/${runId}`;
+        yield* until(
+          () => fs.readFileString(`${agents}/agents.log`).pipe(Effect.orElseSucceed(() => "")),
+          (said) => pipe(said, Str.includes(": launched for merge\n")),
+        );
+
+        expect(yield* asked(runId, "merge")).toContain("conflicts in: feature.txt");
+        expect(yield* git(origin, "rev-parse", KEPT)).toBe(before);
+        yield* fs.writeFileString(`${rig.projectDir}/feature.txt`, "merged in, and theirs\n");
+        yield* git(rig.projectDir, "add", "feature.txt");
+        yield* git(rig.projectDir, "commit", "-q", "--no-edit");
+        yield* fs.writeFileString(`${agents}/merge.json`, asJson({ summary: "kept both" }));
+        const result = yield* Fiber.join(running);
+        yield* bin.restore();
+
+        expect(result._tag).toBe("Success");
+        const head = yield* git(origin, "rev-parse", KEPT);
+        expect(
+          Str.split(yield* git(origin, "rev-list", "--parents", "-n", "1", head), " ").slice(1),
+        ).toEqual([before, master]);
+        expect(yield* git(origin, "show", `${head}:feature.txt`)).toBe("merged in, and theirs");
+      }),
+    ),
+);
+
+scenario(
+  "shared-branch whose Check fails on the merge ends failed and leaves origin's shared branch where it was",
+  () =>
+    runEffect(
+      Effect.gen(function* () {
+        const runId = "r-shared-red";
+        const { bin, git, moveMaster, origin, before } = yield* keptCurrent(runId, "false");
+        yield* moveMaster("upstream.txt", "theirs\n");
+
+        const result = yield* ran({
+          entry: shipped("shared-branch"),
+          runId,
+          input: { shared: KEPT },
+        });
+        yield* bin.restore();
+
+        expect(result._tag).toBe("Failure");
+        expect(String(result._tag === "Failure" ? result.failure : "")).toContain(
+          `Nothing was pushed to ${KEPT}`,
+        );
+        expect(yield* git(origin, "rev-parse", KEPT)).toBe(before);
+      }),
+    ),
+);
+
+scenario(
+  "shared-branch with final opens one merge request from the shared branch onto master, a second final Run finds it, and neither merges it",
+  () =>
+    runEffect(
+      Effect.gen(function* () {
+        const { bin, forge, moveMaster } = yield* keptCurrent("r-shared-final");
+        yield* moveMaster("upstream.txt", "theirs\n");
+        yield* freeze("r-shared-final-again", [
+          { name: "unit", executable: "true", argv: [], cwd: rig.projectDir },
+        ]);
+
+        const first = yield* ran({
+          entry: shipped("shared-branch"),
+          runId: "r-shared-final",
+          input: { shared: KEPT, final: "true" },
+        });
+        const again = yield* ran({
+          entry: shipped("shared-branch"),
+          runId: "r-shared-final-again",
+          input: { shared: KEPT, final: "true" },
+        });
+        yield* bin.restore();
+
+        const finals = Arr.filter((yield* forge.model()).mrs, (one) => one.sourceBranch === KEPT);
+        expect(Arr.map(finals, (one) => [one.targetBranch, one.state])).toEqual([
+          ["master", "open"],
+        ]);
+        const url = `https://${PROJECT.gitlab}/-/merge_requests/${finals[0]?.iid}`;
+        expect(said(first)).toContain(url);
+        expect(said(again)).toContain(url);
+      }),
+    ),
+);
 
 scenario(
   "implement told at launch to finish takes Finish over the recommended Release, and never asks what next",

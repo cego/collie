@@ -51,6 +51,19 @@ export const SharedBranchRead = Schema.Struct({
     Schema.Struct({ count: Schema.Int, commits: Schema.Array(SharedBranchCommit) }),
   ),
   trial: SharedBranchTrial,
+  tasks: Schema.Array(
+    Schema.Struct({
+      task: Schema.String,
+      mr: Schema.NullOr(Schema.String),
+      state: Schema.Literals(["merged", "open", "none"]),
+    }).annotate({ identifier: "SharedBranchTask" }),
+  ),
+  final: Schema.NullOr(
+    Schema.Struct({ task: Schema.String, mr: Schema.NullOr(Schema.String) }).annotate({
+      identifier: "SharedBranchFinal",
+    }),
+  ),
+  ready: Schema.Boolean,
 }).annotate({ identifier: "SharedBranchRead" });
 export type SharedBranchRead = typeof SharedBranchRead.Type;
 export const SharedBranches = Schema.Struct({

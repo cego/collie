@@ -196,7 +196,10 @@ here are in [`src/README.md`](src/README.md).
   [`docs/workflows.md`](docs/workflows.md#stage), `workflows/stage.workflow.ts`,
   `workflows/stage.gitlab.md`, `workflows/stage.github.md`, and the claims and staging both
   share, `workflows/staging.ts`; `test/stage-content.test.ts`.
-- **Shared branches, a Run's target branch** → [ADR-draft-tasks-merge-into-a-shared-branch](docs/adr/draft-tasks-merge-into-a-shared-branch.md).
+- **Shared branches, a Run's target branch** → [ADR-draft-tasks-merge-into-a-shared-branch](docs/adr/draft-tasks-merge-into-a-shared-branch.md),
+  [`docs/workflows.md`](docs/workflows.md#shared-branch), `workflows/shared-branch.workflow.ts`,
+  `workflows/shared-branch.md`, `src/shared-branches.ts`, `test/shared-branch-shipping.test.ts`,
+  `test/support/baseline.ts`.
 - **Rallies, checks as proof** → [ADR-0023](docs/adr/0023-a-rally-is-a-loop-and-a-claim-is-not-proof.md),
   [ADR-0055](docs/adr/0055-a-run-never-asks-to-run-its-checks.md),
   [`docs/sdk.md`](docs/sdk.md#reviewing-and-fixing-until-it-converges), `settleRound`, `test/rally.test.ts`.

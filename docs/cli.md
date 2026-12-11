@@ -730,7 +730,11 @@ git refuses as a branch, or an origin that cannot be read or refuses the push.
 `project shared-branches <project>` reads each one when asked, never on a clock: its `name`,
 `branch`, `target` (the default branch), `behind` (`count`, and the newest ten `commits`
 on the target it lacks, each `sha`, `subject`, `at`) and `trial`, a merge of the target into
-it: `clean`, `conflicts` with the `files`, or `unavailable` with `why`. It fetches into
+it: `clean`, `conflicts` with the `files`, or `unavailable` with `why`; `tasks`, each Task whose
+work goes to the branch, with its `task`, `mr` and `state` (`merged`, `open` or `none` when it
+has no merge request yet); `final`, the `task` and `mr` of the shared branch's own Task, the
+one [`shared-branch`](workflows.md#shared-branch) Runs form, or `null`; and `ready`, true once
+every Task is merged in and `behind` counts zero. It fetches into
 Collie's own refs and merges with `git merge-tree --write-tree`, so no checkout, index or HEAD
 moves; git older than 2.38 reads `unavailable`. A branch that cannot be fetched reads
 `behind: null` and says why in `trial`. `--json` returns the host's `sharedBranches` RPC

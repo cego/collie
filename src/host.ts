@@ -3904,7 +3904,10 @@ export const frontDoorHandlers = (
             if (Option.isNone(found)) {
               return yield* Effect.fail(`No Project "${project}" here.`);
             }
-            return { project, branches: yield* readSharedBranches(env, found.value) };
+            return {
+              project,
+              branches: yield* readSharedBranches(env, found.value, (yield* shared.latest).views),
+            };
           }).pipe(
             Effect.mapError((cause) => new HostRefused({ reason: reason(cause) })),
             Effect.provideContext(bun),

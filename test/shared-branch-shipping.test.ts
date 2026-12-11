@@ -32,6 +32,8 @@ const mrOf = (iid: string, targetBranch: string, state: FakeMr["state"] = "open"
   return made;
 };
 
+const UNIT = '[{"name":"unit","executable":"true","argv":[],"cwd":"worktree"}]';
+
 const CARRIES = `import implement from "${import.meta.dir}/../workflows/implement.workflow.ts";
 import { Host, Run, defineWorkflow } from "collie";
 import { Effect, Schema } from "effect";
@@ -62,12 +64,21 @@ const sharedShop = Effect.fn("test.sharedShop")(function* (
   world: World,
   mrs: ReadonlyArray<FakeMr>,
 ) {
-  const { checkout } = yield* shop(world);
+  const { checkout, origin } = yield* shop(world);
   const fs = yield* FileSystem.FileSystem;
+  yield* fs.makeDirectory(`${checkout}/.collie`, { recursive: true });
+  yield* fs.writeFileString(`${checkout}/.collie/verify.json`, UNIT);
+  yield* git(checkout, "add", ".collie/verify.json");
+  yield* git(checkout, "commit", "-q", "-m", "Name the shop's Checks");
+  yield* git(checkout, "push", "-q", "origin", "master");
+  // WARNING: insteadOf rewrites origin's URL as git reads it, so the forge project is named by an upstream it does not rewrite.
+  yield* git(checkout, "remote", "add", "upstream", "git@github.com:cego/shop.git");
+  yield* fs.makeDirectory(`${world.config}/verify/github.com/cego`, { recursive: true });
+  yield* fs.writeFileString(`${world.config}/verify/github.com/cego/shop.json`, UNIT);
   yield* fs.writeFileString(`${world.user}/carries.workflow.ts`, CARRIES);
   yield* fs.makeDirectory(`${world.home}/.config/helle`, { recursive: true });
   yield* fs.writeFileString(`${world.home}/.config/helle/env`, "HELLE_API_TOKEN=fixture-token\n");
-  for (const shipped of ["release", "stage"]) {
+  for (const shipped of ["release", "stage", "shared-branch"]) {
     yield* fs.writeFileString(
       `${world.user}/${shipped}.workflow.ts`,
       `export { default } from "${import.meta.dir}/../workflows/${shipped}.workflow.ts";\n`,
@@ -101,7 +112,7 @@ const sharedShop = Effect.fn("test.sharedShop")(function* (
         ?.state,
     ).toBe("applied");
   }
-  return { door, project, forge, checkout, client: yield* connect(world.state) };
+  return { door, project, forge, checkout, origin, client: yield* connect(world.state) };
 });
 
 const boardMessage = Schema.decodeUnknownEffect(Schema.fromJsonString(BoardMessage));
@@ -437,6 +448,129 @@ test("the onto offer argument lists the default branch first, then the Task's Pr
         expect(yield* ontoChoices(client, alone)).toEqual([
           { const: "", title: "master · the default branch" },
         ]);
+      }).pipe(Effect.orDie),
+    [],
+  ));
+
+const kept = (client: HostClient, checkout: string, request: string, final?: "true") =>
+  Effect.map(
+    client.start({
+      project: checkout,
+      id: "shared-branch",
+      request,
+      taskLabel: `Keep ${SHARED} current`,
+      input: final === undefined ? { shared: SHARED } : { shared: SHARED, final },
+    }),
+    ({ runId }) => runId,
+  );
+const viewOf = (client: HostClient, runId: string) =>
+  client.run({ runId }).pipe(
+    Effect.orDie,
+    Effect.filterOrElse(Predicate.isNotNull, () => Effect.die(new Error(`no Run ${runId}`))),
+  );
+const ended = (client: HostClient, runId: string) =>
+  until(
+    () => viewOf(client, runId),
+    (view) => view.status.status !== "pending" && view.status.status !== "suspended",
+  );
+const moved = Effect.fn("test.moved")(function* (checkout: string) {
+  yield* (yield* FileSystem.FileSystem).writeFileString(`${checkout}/moved.txt`, "moved\n");
+  yield* git(checkout, "add", "moved.txt");
+  yield* git(checkout, "commit", "-q", "-m", "Move master on");
+  yield* git(checkout, "push", "-q", "origin", "master");
+});
+
+const PROTECTED = "GitLab: You are not allowed to push code to protected branches on this project.";
+
+test("a shared-branch Run whose push origin refuses as a protected branch parks for a human with the forge's reason, and origin's shared branch stays where it was", () =>
+  proves(
+    "collie-shared-protected-",
+    (world) =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const { client, checkout, origin } = yield* sharedShop(world, []);
+        yield* moved(checkout);
+        const before = yield* git(origin, "rev-parse", SHARED);
+        yield* fs.writeFileString(
+          `${origin}/hooks/pre-receive`,
+          `#!/bin/sh\necho "${PROTECTED}" >&2\nexit 1\n`,
+        );
+        yield* fs.chmod(`${origin}/hooks/pre-receive`, 0o755);
+
+        const runId = yield* kept(client, checkout, "keep-protected");
+        const view = yield* until(
+          () => viewOf(client, runId),
+          (one) => one.parked !== null,
+        );
+
+        expect(view.parked).toContain(PROTECTED);
+        expect(view.park?.kind).toBe("needs-you");
+        expect(yield* git(origin, "rev-parse", SHARED)).toBe(before);
+      }).pipe(Effect.orDie),
+    [],
+  ));
+
+test("shared-branch Runs on one shared branch are one Task, which offers Release, Merge and Stage on the final merge request and is not Landed while it is open", () =>
+  proves(
+    "collie-shared-final-",
+    (world) =>
+      Effect.gen(function* () {
+        const { client, door, checkout, forge } = yield* sharedShop(world, []);
+        yield* moved(checkout);
+
+        const current = yield* kept(client, checkout, "keep-current");
+        expect((yield* ended(client, current)).status.status).toBe("complete");
+        const final = yield* kept(client, checkout, "keep-final", "true");
+        expect((yield* ended(client, final)).status.status).toBe("complete");
+
+        const opened = Arr.filter((yield* forge.model()).mrs, (one) => one.sourceBranch === SHARED);
+        expect(Arr.map(opened, (one) => [one.targetBranch, one.state])).toEqual([
+          ["master", "open"],
+        ]);
+        const card = yield* until(
+          () => cardOf(door, final),
+          (one) => (one?.mrState ?? null) !== null,
+        );
+        expect(card?.runs).toEqual(expect.arrayContaining([current, final]));
+        expect(card?.mr).toBe(mrUrl(opened[0]?.iid ?? ""));
+        expect(card?.landed).toBe(false);
+        expect(yield* shipping(client, final)).toEqual({ release: true, merge: true, stage: true });
+      }).pipe(Effect.orDie),
+    [],
+  ));
+
+test("sharedBranches names each Task merging into a shared branch with its merge request's state, the shared branch's own Task and final merge request, and is ready only when every Task is merged in and it is not behind", () =>
+  proves(
+    "collie-shared-tasks-",
+    (world) =>
+      Effect.gen(function* () {
+        const { client, door, project, checkout } = yield* sharedShop(world, [
+          mrOf("7", SHARED),
+          mrOf("8", "feature/search", "merged"),
+        ]);
+        const [open = "", merged = ""] = yield* carried(client, door, world, ["7", "8"]);
+        const final = yield* kept(client, checkout, "keep-final", "true");
+        expect((yield* ended(client, final)).status.status).toBe("complete");
+        const finalCard = yield* until(
+          () => cardOf(door, final),
+          (one) => (one?.mr ?? null) !== null,
+        );
+        const taskOf = (runId: string) => Effect.map(cardOf(door, runId), (one) => one?.id);
+
+        const read = yield* door.sharedBranches({ project }).pipe(Effect.orDie);
+        const byBranch = Rec.fromEntries(
+          Arr.map(read.branches, (one) => [one.branch, one] as const),
+        );
+        expect(byBranch[SHARED]).toMatchObject({
+          tasks: [{ task: yield* taskOf(open), mr: mrUrl("7"), state: "open" }],
+          final: { task: finalCard?.id, mr: finalCard?.mr },
+          ready: false,
+        });
+        expect(byBranch["feature/search"]).toMatchObject({
+          tasks: [{ task: yield* taskOf(merged), mr: mrUrl("8"), state: "merged" }],
+          final: null,
+          ready: true,
+        });
       }).pipe(Effect.orDie),
     [],
   ));

@@ -1,6 +1,6 @@
 # Workflows
 
-Collie ships twelve workflows. This page is the "which one do I want" level: what each is
+Collie ships thirteen workflows. This page is the "which one do I want" level: what each is
 for, what it needs from you, and how they chain. The files under
 [`workflows/`](../workflows) are canonical for step-by-step behavior: each is a TypeScript
 module with its Markdown beside it as content ([the SDK](sdk.md)). Any of them is a fork
@@ -1117,6 +1117,34 @@ Module: [`workflows/stage.workflow.ts`](../workflows/stage.workflow.ts), with it
 [`workflows/stage.github.md`](../workflows/stage.github.md); the claims and the staging are
 [`workflows/staging.ts`](../workflows/staging.ts), shared with `release`. Why:
 [ADR-draft-an-open-merge-request-is-staged-by-a-run-of-its-own](adr/draft-an-open-merge-request-is-staged-by-a-run-of-its-own.md).
+
+## `shared-branch`
+
+**For:** a Project's [shared branch](using.md#a-projects-shared-branches) kept current with
+the default branch, and, when its work is ready, its final merge request onto the default
+branch. It never merges, releases or stages.
+
+**Inputs:** `shared`, the shared branch, and `final`, `true` to also open the final merge
+request. The input is `shared` because `branch` is the host's own option.
+
+**Checkout:** the shared branch itself, at origin's head, never a branch of its own: every
+`shared-branch` Run on one shared branch is placed there, so together they are one Task. A
+shared branch origin does not have is refused before the Run is placed.
+
+**What happens:** Collie fetches the shared branch and merges the default branch into it with
+a merge commit, so the shared branch's history is kept and nothing is rebased. A conflict goes
+to the builder, who finishes the merge and commits it; Collie checks that the merge is
+finished and still carries the default branch's head. The Run's Checks run on the result, and
+any that fails ends the Run with nothing pushed. Collie then pushes the shared branch without
+force. A push origin refuses, such as a protected branch, parks the Run for you with what the
+forge said; resume it once that is repaired. A shared branch already current pushes nothing.
+
+**With `final`:** it opens the shared branch's merge request onto the default branch, or finds
+the one already open and opens no other. The Task then offers **Release**, **Merge** and
+**Stage** on it, as `implement` does, and is not Landed while it is open. `collie project
+shared-branches` names, for each shared branch, the Tasks merging into it with their merge
+requests' states, this Task and its merge request, and whether it is ready: every Task merged
+in and nothing behind the default branch.
 
 ## `architecture`
 
