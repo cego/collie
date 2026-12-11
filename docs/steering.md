@@ -41,6 +41,11 @@ prompt tells its agent that a line starting `From the human` is the human's own 
 one starting `From chat for the human` quotes the human, and one from an agent is that
 agent's words.
 
+A Task chat belongs to no Run, so words sent to it with `task_chat`'s `text` are not a
+Delivery: they go through core's agent prompt with no `collie-delivery:` token and no
+ledger. An agent's (the `agent` or `host` door) start with the agent's line above, so the
+chat answers with `collie_do deliver` to that Run; anyone else's go as typed.
+
 ### The paste budget
 
 Claude Code shows its model a typed message of more than about three lines or 800

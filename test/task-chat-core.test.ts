@@ -4,7 +4,7 @@ import * as Rec from "effect/Record";
 import * as Str from "effect/String";
 import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
-import { Effect, FileSystem, Schema, Stream, SubscriptionRef } from "effect";
+import { Effect, FileSystem, Result, Schema, Stream, SubscriptionRef } from "effect";
 import { readAudit } from "../src/audit";
 import type { TaskView } from "../src/board-model";
 import { connect, frontDoor, socketOf } from "../src/host";
@@ -32,6 +32,18 @@ const Logged = Schema.fromJsonString(
   }),
 );
 
+const Sent = Schema.fromJsonString(
+  Schema.Struct({
+    cmd: Schema.String,
+    params: Schema.optionalKey(
+      Schema.Struct({
+        terminal: Schema.optionalKey(Schema.String),
+        text: Schema.optionalKey(Schema.String),
+      }),
+    ),
+  }),
+);
+
 const Opened = Schema.Struct({
   terminal: Schema.String,
   attach: Schema.String,
@@ -52,6 +64,22 @@ const launchesFor = (core: FakeHc, task: string) =>
       (call) => call.cmd === "terminal.run" && Rec.values(call.params?.labels ?? {}).includes(task),
     );
   });
+
+const coreCalls = (core: FakeHc) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const text = yield* fs.readFileString(core.logPath).pipe(Effect.orElseSucceed(() => ""));
+    return Arr.filterMap(Str.split(text, "\n"), (line) => Schema.decodeResult(Sent)(line));
+  });
+
+const sentTo = (core: FakeHc, terminal: string) =>
+  Effect.map(coreCalls(core), (calls) =>
+    Arr.filterMap(calls, (call) =>
+      call.cmd === "terminal.send" && call.params?.terminal === terminal
+        ? Result.succeed(call.params.text ?? "")
+        : Result.failVoid,
+    ),
+  );
 
 const created = (world: World, label: string) =>
   Effect.gen(function* () {
@@ -483,6 +511,8 @@ test("the Task chat's prompt has it keep the plan with task_edit_spec in the tic
         expect(prompt).toContain("task_edit_spec");
         expect(prompt).toContain("## Tickets");
         expect(prompt).toContain("**Repo:**");
+        expect(prompt).toContain("A message that starts with a sender line");
+        expect(prompt).toContain("collie_do deliver");
 
         const spec = [
           "# Refunds",
@@ -598,6 +628,145 @@ test("a stalled fetch for one Task's planning checkout does not hold up another 
         );
         const opened = yield* chatOf(world, other, "chat-other", "projects-root");
         expect(opened?.terminal).toBe(`${other}-chat`);
+      }),
+    [],
+  ));
+
+const agentOf = (world: World, runId: string) =>
+  Effect.map(
+    until(
+      () => registeredAt(world.state),
+      (entries) => Arr.some(entries, (entry) => entry.runId === runId),
+    ),
+    (registered) =>
+      Option.getOrThrow(Arr.findFirst(registered, (entry) => entry.runId === runId)).agent,
+  );
+
+test("a Run in a Task whose Task chat is live is told to ask it with task_chat; a Run in a Task without one is told as before", () =>
+  proves(
+    "collie-task-chat-handoff-",
+    (world, core) =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        yield* connect(world.state, { hostEnv: hostEnvOf(world, core) });
+        const chatting = yield* created(world, "Build with a chat");
+        const quiet = yield* created(world, "Build without one");
+        const opened = yield* chatOf(world, chatting, "chat-1");
+        const door = yield* frontDoor(socketOf(world.state));
+        const promptOf = (task: string, request: string) =>
+          Effect.gen(function* () {
+            const { runId } = yield* door.start({
+              project: world.project,
+              id: "attended",
+              request,
+              input: { work: "identity" },
+              task,
+            });
+            const path = `${world.state}/agents/${runId}/build.prompt.md`;
+            yield* until(
+              () => fs.exists(path),
+              (seen) => seen,
+            );
+            return yield* fs.readFileString(path);
+          });
+        const told = yield* promptOf(chatting, "start-chatting");
+        expect(told).toContain(`collie_do task_chat`);
+        expect(told).toContain(`"task":"${chatting}"`);
+        expect(told).toContain(opened?.terminal ?? "no terminal");
+        const asIs = yield* promptOf(quiet, "start-quiet");
+        expect(asIs).not.toContain("task_chat");
+        expect(asIs).not.toContain("Task chat");
+      }),
+    ["attended.workflow.ts"],
+  ));
+
+test("an agent's task_chat with text sends the Task chat one prompt: its sender line, then the text", () =>
+  proves(
+    "collie-task-chat-agent-text-",
+    (world, core) =>
+      Effect.gen(function* () {
+        const hostEnv = hostEnvOf(world, core);
+        yield* connect(world.state, { hostEnv });
+        const task = yield* created(world, "Answer the builder");
+        const opened = yield* chatOf(world, task, "board-chat");
+        const start = yield* collie(
+          world,
+          ["run", "start", "attended", "--input", "work=identity"],
+          hostEnv,
+        );
+        const { runId } = yield* Schema.decodeUnknownEffect(
+          Schema.Struct({ runId: Schema.String }),
+        )(start.envelope.data);
+        const agent = yield* agentOf(world, runId);
+        const question = "Should a replayed refund be refused or ignored?";
+        yield* collie(
+          world,
+          [
+            "tools",
+            "call",
+            "collie_do",
+            "--input",
+            stringifyJson({
+              actions: [{ kind: "task_chat", task, text: question }],
+              request_id: "agent-asks",
+            }),
+          ],
+          { ...hostEnv, COLLIE_RUN: runId, COLLIE_AGENT: agent },
+        );
+        const sent = yield* sentTo(core, opened?.terminal ?? "no terminal");
+        expect(sent).toHaveLength(1);
+        expect(sent[0]).toStartWith(`From ${agent} of ${runId} on `);
+        expect(sent[0]).toContain(`collie_do deliver to ${runId}`);
+        expect(sent[0]).toEndWith(`\n${question}`);
+        expect(yield* launchesFor(core, task)).toHaveLength(1);
+      }),
+    ["attended.workflow.ts"],
+  ));
+
+test("collie task chat --text from a human sends the live Task chat the text alone", () =>
+  proves(
+    "collie-task-chat-human-text-",
+    (world, core) =>
+      Effect.gen(function* () {
+        const hostEnv = hostEnvOf(world, core);
+        yield* connect(world.state, { hostEnv });
+        const task = yield* created(world, "Hear the human");
+        const opened = yield* chatOf(world, task, "board-chat");
+        const asked = yield* collie(
+          world,
+          ["task", "chat", task, "--text", "Split ticket 02 in two."],
+          hostEnv,
+        );
+        expect(asked.envelope.ok).toBe(true);
+        expect(yield* sentTo(core, opened?.terminal ?? "no terminal")).toEqual([
+          "Split ticket 02 in two.",
+        ]);
+      }),
+    [],
+  ));
+
+test("task_chat with text for a Task with no live chat launches one, then sends it the text", () =>
+  proves(
+    "collie-task-chat-cold-text-",
+    (world, core) =>
+      Effect.gen(function* () {
+        yield* connect(world.state, { hostEnv: hostEnvOf(world, core) });
+        const task = yield* created(world, "Start talking");
+        const door = yield* frontDoor(socketOf(world.state));
+        const [done] = yield* door.act({
+          actions: [{ kind: "task_chat" as const, task, text: "Where do refunds live?" }],
+          request: "cold-text",
+        });
+        const terminal = done?.chat?.terminal ?? "no terminal";
+        const calls = yield* coreCalls(core);
+        const launched = Arr.findFirstIndex(calls, (call) => call.cmd === "terminal.run");
+        const sent = Arr.findFirstIndex(
+          calls,
+          (call) => call.cmd === "terminal.send" && call.params?.terminal === terminal,
+        );
+        expect(yield* launchesFor(core, task)).toHaveLength(1);
+        expect(yield* sentTo(core, terminal)).toEqual(["Where do refunds live?"]);
+        expect(Option.getOrThrow(launched)).toBeLessThan(Option.getOrThrow(sent));
       }),
     [],
   ));

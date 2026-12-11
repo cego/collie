@@ -502,6 +502,9 @@ const PLAN_IN_SPEC = `Keep this Task's plan in its Task spec, never only in this
 **Blocked by:** <the tickets it waits on, where one does>
 - [ ] <an acceptance criterion>`;
 
+const BUILD_QUESTIONS =
+  "A message that starts with a sender line (`From <agent> of <run> on <machine>.`) is that agent's question from building this Task's work, not the human's words. Answer it with collie_do deliver to that Run and agent, as its sender line says.";
+
 export const taskChatLaunch = Effect.fn("Chat.taskChatLaunch")(function* (opts: {
   readonly env: PluginEnv;
   readonly task: string;
@@ -523,7 +526,7 @@ export const taskChatLaunch = Effect.fn("Chat.taskChatLaunch")(function* (opts: 
     tools: [],
     news: path.join(own, "news.jsonl"),
     mcpConfig: mcpConfig(self, serverEnv),
-    atLaunch: `${PLAN_IN_SPEC}\n\n${opts.context}`,
+    atLaunch: `${PLAN_IN_SPEC}\n\n${BUILD_QUESTIONS}\n\n${opts.context}`,
     settings: taskChatSettings(self, serverEnv, task),
   });
   const session = yield* (yield* SecureRandom.SecureRandom).uuidV4();

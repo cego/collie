@@ -650,7 +650,7 @@ export const CollieTools = Toolkit.make(
       "revision you read, `task_adopt_plan` to adopt a Run's plan, `criterion_tick` to tick " +
       "or untick one of its acceptance criteria, `task_chat` to open a Task's chat in a core " +
       "terminal (or name the one already live; `workspace` plans it in a detached checkout or " +
-      "at `projects-root`), `task_start` to hand a ready spec revision to Collie (a Workflow whose " +
+      "at `projects-root`; `text` sends it your words under your sender line, as a question from your build), `task_start` to hand a ready spec revision to Collie (a Workflow whose " +
       "work source it fills with that revision's plan; yours waits for a human's yes on the " +
       "Task), and its decisions — " +
       "`confirm` a waiting proposal by its id and the hash `collie_receipts` lists beside " +

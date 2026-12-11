@@ -1640,10 +1640,19 @@ nothing is launched. The Task chat's prompt has it keep the plan in the Task spe
 tickets, each with a `**Repo:**` line, a `**Blocked by:**` line where one applies, and
 its acceptance criteria.
 
+`--text` sends the Task chat words once it is open, starting one first when none is live,
+through core's agent prompt. An agent's words (`task_chat` with `text` through
+`collie_do`) start with its sender line, `From <agent> of <run> on <machine>. Answer with
+collie_do deliver to <run> …`; a human's, from this command, Desktop or the board, go
+as typed. The Task chat's prompt tells it that a message with a sender line is that agent's
+question, and to answer with `collie_do deliver` to its Run and agent. A request id sends
+the text once, however often it is retried.
+
 ```sh
 collie --json task chat task-1a2b3c4d
 collie --json task chat task-1a2b3c4d --workspace collie
 collie --json task chat task-1a2b3c4d --workspace projects-root
+collie --json task chat task-1a2b3c4d --text "Split ticket 02 in two."
 ```
 
 `collie task start <id> [--revision N] [--workflow W] [--input k=v…]` hands a Task's spec

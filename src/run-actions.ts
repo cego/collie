@@ -5,6 +5,7 @@ import * as Str from "effect/String";
 import { pipe as pipe_ } from "effect/Function";
 import { withNotice } from "./redact";
 import { Clock, Data, Effect, FileSystem, Option, Path, Result, Schema, Semaphore } from "effect";
+import { deliveryText } from "./dispatcher";
 import { CardRows } from "./card-rows";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import {
@@ -1998,19 +1999,32 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
       if (where !== null && "error" in where) {
         return failed(where.error);
       }
+      const { kind: _kind, ...asked } = action;
       const opened = yield* once(
         env.stateDir,
         {
           operation: "task_chat",
           request: by.requestId,
           ...by,
-          asked:
-            action.workspace === undefined
-              ? { task: action.task }
-              : { task: action.task, workspace: action.workspace },
+          asked,
           result: TaskChatOpened,
         },
-        openTaskChat(env, action.task, where),
+        openTaskChat(env, action.task, where).pipe(
+          Effect.tap((chat) =>
+            action.text === undefined
+              ? Effect.void
+              : Effect.flatMap(Clock.currentTimeMillis, (at) =>
+                  new Herdr(env).agentPrompt(
+                    chat.terminal,
+                    deliveryText(
+                      action.text ?? "",
+                      by.origin === "agent" || by.origin === "host" ? by : undefined,
+                      at,
+                    ),
+                  ),
+                ),
+          ),
+        ),
       );
       return {
         state: "applied" as const,

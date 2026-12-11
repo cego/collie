@@ -3222,6 +3222,17 @@ naming its `**Repo:**` and its acceptance criteria. Nothing removes planning che
 delete `task-chats/<task>/checkout` with `git worktree remove` from its source checkout
 when the Task no longer needs it.
 
+**A build's questions come back to the Task chat.** While a Task's chat is live, every
+agent of a Run in that Task is told, in its prompt, to ask it a question the plan does not
+cover with `collie_do task_chat` and a `text`, and that the answer comes back as a
+Delivery to its Run. Where a workflow names a live planner too (`askRoute`), the Task chat
+comes first and the planner after it; with neither live, the prompt reads as before. An
+agent's question arrives in the Task chat under its sender line, and the chat answers with
+`collie_do deliver` to that Run and agent. Words you send it yourself
+(`collie task chat <task> --text …`) arrive with no sender line. If the chat is not live,
+it is started first. A question an agent asks with its harness's own question tool is still
+a Decision on its Run.
+
 **Hand to Collie builds the spec you read.** The Task's card says what its current spec
 revision still lacks: tickets, acceptance criteria, a ticket's repository, an answer to a
 challenge or an open decision. Once nothing is missing, `collie task start <task>` (or
@@ -3486,7 +3497,9 @@ an older Collie recorded is not read at all; `collie run start` begins the same 
 ## Hand-offs between runs
 
 A Run knows about the long-lived agents of its **lineage** only: itself, the Run it was
-started from or whose plan it builds, and so on up. An `implement` given a plan's
+started from or whose plan it builds, and so on up. Before any of them, a Run in a Task is
+pointed at its Task's live Task chat (see
+[Talking to Collie about a Herd](#talking-to-collie-about-a-herd)). An `implement` given a plan's
 `runs/<id>/plan`, however it was started, asks that plan's planner;
 another Run's planner or implementer, however recently it was started from the same place,
 is never the one asked or handed work.

@@ -3,7 +3,7 @@ import * as Option from "effect/Option";
 import * as Str from "effect/String";
 import { Effect, FileSystem, Path } from "effect";
 import type { Mutable } from "effect/Types";
-import type { ActionSchema } from "../actions";
+import type { Action, ActionSchema } from "../actions";
 import { Argument, Command, Flag } from "effect/cli";
 import { listRuns } from "../runs";
 import { actAsked, asks, hostTasks } from "../lifecycle";
@@ -483,25 +483,41 @@ const plannedIn = Effect.fn("task.plannedIn")(function* (
     ? at
     : named;
 });
+type TaskChatAction = Mutable<Extract<Action, { readonly kind: "task_chat" }>>;
 const chat = Command.make(
   "chat",
   {
     task: Argument.String("task").pipe(
       Argument.withDescription("The Task's id, as `task list` prints it"),
     ),
+    text: Flag.String("text").pipe(
+      Flag.withDescription("Words to send the Task chat, after it is opened if none is live"),
+      Flag.optional,
+    ),
     requestId: requestIdFlag,
   },
-  ({ task, requestId }) =>
+  ({ task, text, requestId }) =>
     Effect.gen(function* () {
       const named = yield* plannedIn(
         yield* currentEnv,
         Option.getOrUndefined((yield* root).workspace),
       );
+      const asked: TaskChatAction = {
+        kind: "task_chat",
+        task,
+      };
+      if (named !== undefined) {
+        asked.workspace = named;
+      }
+      if (Option.isSome(text)) {
+        asked.text = text.value;
+      }
+      const { kind: _kind, ...args } = asked;
       return yield* mutating(
         {
           operation: "task_chat",
           run: null,
-          args: named === undefined ? { task } : { task, workspace: named },
+          args,
         },
         requestId,
         (env, id) =>
@@ -510,11 +526,7 @@ const chat = Command.make(
               env,
               (client) =>
                 client.act({
-                  actions: [
-                    named === undefined
-                      ? { kind: "task_chat", task }
-                      : { kind: "task_chat", task, workspace: named },
-                  ],
+                  actions: [asked],
                   request: id,
                 }),
               yield* cliDoor(env),
@@ -539,7 +551,7 @@ const chat = Command.make(
     }),
 ).pipe(
   Command.withDescription(
-    "Open the Task's chat in a core terminal on its host, or find the one already live; --workspace plans in a detached planning checkout of a checkout, or at projects-root",
+    "Open the Task's chat in a core terminal on its host, or find the one already live; --workspace plans in a detached planning checkout of a checkout, or at projects-root; --text sends it words",
   ),
 );
 const start = Command.make(
