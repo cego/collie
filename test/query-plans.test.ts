@@ -451,6 +451,46 @@ test("hot host queries use indexes without unindexed scans or TEMP B-TREE sorts"
         assertIndexed("RunRecords.pruneClusterExecution", clusterPrunePlan, {
           requireSubstrings: ["cluster_messages_entity_id_idx"],
         });
+        const unsortedPlan = yield* explain(
+          sql,
+          `SELECT record, collie_archive.archived_at FROM collie_tasks LEFT JOIN collie_archive ON task = id
+           WHERE collie_tasks.archived_at IS NULL AND project_id IS NULL
+           ORDER BY created_at DESC`,
+        );
+        assertIndexed("Tasks.unsorted", unsortedPlan, { requireSubstrings: ["collie_tasks_live"] });
+
+        const unsortedAmongPlan = yield* explain(
+          sql,
+          `SELECT record, collie_archive.archived_at FROM collie_tasks LEFT JOIN collie_archive ON task = id
+           WHERE id IN (?, ?) AND collie_tasks.archived_at IS NULL AND project_id IS NULL
+           ORDER BY created_at DESC`,
+          ["task-1", "task-2"],
+        );
+        assertIndexed("Tasks.unsortedAmong", unsortedAmongPlan, { allowTempOrder: true });
+
+        const checkoutsPlan = yield* explain(
+          sql,
+          `SELECT task, run, json_extract(checkout, '$.cwd') AS cwd,
+             json_extract(checkout, '$.worktree.path') AS worktree
+           FROM collie_runs WHERE task IN (?, ?) AND json_valid(checkout)`,
+          ["task-1", "task-2"],
+        );
+        assertIndexed("Tasks.checkouts", checkoutsPlan);
+
+        const dismissedPlan = yield* explain(
+          sql,
+          `SELECT key FROM collie_suggestion_dismissals WHERE key IN (?, ?)`,
+          ["repo:github.com/o/r", "linear:p"],
+        );
+        assertIndexed("Projects.dismissed", dismissedPlan);
+
+        const intakePlan = yield* explain(
+          sql,
+          `SELECT issue, installation, task FROM collie_linear_intake
+           WHERE workspace = ? AND seq = 1 AND issue IN (?, ?)`,
+          ["workspace-1", "PAY-1", "PAY-2"],
+        );
+        assertIndexed("LinearIndex.tasksOfIssues", intakePlan);
 
         const pushesBeganPlan = yield* explain(
           sql,

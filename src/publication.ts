@@ -215,13 +215,18 @@ export const publishBoard = <R>(options: {
       if (snapshot?.key !== key) {
         snapshot = {
           key,
-          publication: publication({
-            _tag: "Snapshot",
-            ...head,
-            projects: board.projects,
-            tasks: board.tasks,
-            seq,
-          }),
+          publication: publication(
+            board.suggestions === undefined
+              ? { _tag: "Snapshot", ...head, projects: board.projects, tasks: board.tasks, seq }
+              : {
+                  _tag: "Snapshot",
+                  ...head,
+                  projects: board.projects,
+                  suggestions: board.suggestions,
+                  tasks: board.tasks,
+                  seq,
+                },
+          ),
         };
       }
       return snapshot.publication;

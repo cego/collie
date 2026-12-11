@@ -55,7 +55,7 @@ import {
   sortBoard,
   TaskView,
 } from "../../../src/board-model";
-import type { ProjectView } from "../../../src/board-model";
+import type { ProjectSuggestion, ProjectView } from "../../../src/board-model";
 import { DescriptionSources, ProjectAbout } from "../../../src/project-model";
 import { HostDefinitions } from "../../../src/definitions-model";
 import {
@@ -904,6 +904,7 @@ export interface FlockMachine {
   readonly tasks: ReadonlyMap<string, TaskView>;
   // WARNING: empty for a host older than Projects, which sends none.
   readonly projects: ReadonlyArray<ProjectView>;
+  readonly suggestions?: ReadonlyArray<ProjectSuggestion>;
   readonly asOf: number | null;
   readonly build: string | null;
   readonly development: string | null;
@@ -1089,6 +1090,10 @@ export const applyItem = (flock: Flock, item: FlockItem) => {
       : message._tag === "Projects"
         ? message.projects
         : (known?.projects ?? []);
+  const suggestions =
+    message._tag === "Snapshot" || message._tag === "Projects"
+      ? (message.suggestions ?? [])
+      : (known?.suggestions ?? []);
   const build = message._tag === "Snapshot" ? message.build : (known?.build ?? null);
   const development =
     message._tag === "Snapshot" ? (message.development ?? null) : (known?.development ?? null);
@@ -1104,6 +1109,7 @@ export const applyItem = (flock: Flock, item: FlockItem) => {
       herds,
       tasks,
       projects,
+      suggestions,
       asOf: null,
       build,
       development,
@@ -1241,6 +1247,8 @@ export type ChatBoard =
       readonly _tag: "Live";
       readonly herds: ReadonlyArray<Herd>;
       readonly tasks: ReadonlyArray<TaskView>;
+      readonly projects?: ReadonlyArray<ProjectView>;
+      readonly suggestions?: ReadonlyArray<ProjectSuggestion>;
       readonly protocol: number;
       readonly files: boolean;
     }
@@ -1262,17 +1270,24 @@ export const chatBoards = (flock: Flock, since: ReadonlyMap<string, number>) => 
       [...flock.machines.values()],
       (other) => other.machine.profile === profile && other.asOf === null,
     );
+    const liveBoard = (protocol: number) => {
+      const live = {
+        _tag: "Live" as const,
+        herds: known.herds,
+        tasks: [...known.tasks.values()],
+        protocol,
+        files: known.files,
+      };
+      const withProjects =
+        known.projects.length === 0 ? live : { ...live, projects: known.projects };
+      const suggestions = known.suggestions ?? [];
+      return suggestions.length === 0 ? withProjects : { ...withProjects, suggestions };
+    };
     const board: ChatBoard =
       known.asOf === null
         ? known.protocol === null
           ? waiting(profile)
-          : {
-              _tag: "Live",
-              herds: known.herds,
-              tasks: [...known.tasks.values()],
-              protocol: known.protocol,
-              files: known.files,
-            }
+          : liveBoard(known.protocol)
         : liveThere || !flock.routes.has(profile)
           ? { _tag: "Saved", at: known.asOf }
           : waiting(profile);

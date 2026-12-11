@@ -283,6 +283,7 @@ import type {
   FrontDoor,
   OfferView,
   ProjectView,
+  ProjectSuggestion,
   TaskView,
   Where,
 } from "./board-model";
@@ -344,11 +345,14 @@ import {
   archiveRefusal,
   carryOut,
   carryOutAsked,
+  createSuggested,
   declineEscalation,
   followUpField,
   startIn,
 } from "./run-actions";
-import { projectsRoot } from "./projects";
+import { projectRepositories, projectsRoot } from "./projects";
+import { CREATE_SUGGESTED, projectSuggestions } from "./suggestions";
+import { projectBacklog } from "./backlog";
 import { retitleGenericTasks } from "./tasknames";
 import { VerifySpecSchema } from "./verify-spec";
 import {
@@ -1654,9 +1658,12 @@ const ACTED_KINDS = new Set<string>([
   "project_archive",
   "project_restore",
   "project_link_linear",
+  "project_set_repository",
+  "project_suggestion_dismiss",
   "project_unlink_linear",
   "project_describe",
   "linear_intake",
+  "issue_intake",
   "linear_publish",
   "linear_progress",
   "task_file",
@@ -1845,6 +1852,9 @@ const hostBoard = (dir: string) =>
             archived: isArchived(one),
             archivedAt: one.archived_at === undefined ? undefined : epochMs(one.archived_at),
             linear: one.linear,
+            repository: one.repository,
+            forge: one.forge,
+            origin: one.origin,
             described_at: one.description?.at,
           })),
           views,
@@ -2008,7 +2018,13 @@ const hostBoard = (dir: string) =>
           Effect.gen(function* () {
             const views = yield* boardOf(facts, alive, moved);
             const projects = yield* projectsOf(views).pipe(Effect.provideContext(bun));
-            return { views, projects };
+            const unassigned = Arr.flatMap(views, (view) =>
+              (view.projectId ?? null) === null ? [view.id] : [],
+            );
+            const suggestions = yield* projectSuggestions(env, unassigned).pipe(
+              Effect.provideContext(bun),
+            );
+            return { views, projects, suggestions };
           });
         if (model === undefined) {
           const facts = yield* live;
@@ -2259,12 +2275,14 @@ class SharedBoard extends Context.Service<
       readonly views: ReadonlyArray<TaskView>;
       readonly alive: ReadonlyArray<AgentInfo>;
       readonly projects: ReadonlyArray<ProjectView>;
+      readonly suggestions: ReadonlyArray<ProjectSuggestion>;
     }>;
     readonly built: Stream.Stream<{
       readonly covers: number;
       readonly board: {
         readonly views: ReadonlyArray<TaskView>;
         readonly projects: ReadonlyArray<ProjectView>;
+        readonly suggestions: ReadonlyArray<ProjectSuggestion>;
       };
     }>;
     readonly noted: () => number;
@@ -2705,6 +2723,19 @@ export const frontDoorHandlers = (
       } = yield* SharedBoard;
       const collecting = yield* Collecting;
       const forgeHttp = yield* ForgeHttp;
+      const failedSuggestions = new Map<string, string>();
+      const creating = yield* Semaphore.make(1);
+      const createWaiting = createSuggested(env, failedSuggestions).pipe(
+        creating.withPermits(1),
+        Effect.provideContext(bun),
+        Effect.ignore({ log: "Warn" }),
+      );
+      yield* Effect.forkScoped(
+        shared.built.pipe(
+          Stream.filter(({ board }) => board.suggestions.length > 0),
+          Stream.runForEach(() => createWaiting),
+        ),
+      );
       const first = projected();
       const head = liveHerds(herdr, env).pipe(
         Effect.map((sessions) => ({
@@ -2736,7 +2767,11 @@ export const frontDoorHandlers = (
         shared.built.pipe(
           Stream.map(({ covers, board }) => ({
             covers,
-            board: { tasks: board.views, projects: board.projects },
+            board: {
+              tasks: board.views,
+              projects: board.projects,
+              suggestions: board.suggestions,
+            },
           })),
         ),
       );
@@ -3367,6 +3402,11 @@ export const frontDoorHandlers = (
               new HostRefused({ reason: "only the host starts a Run as a Schedule" }),
             );
           }
+          if (frontDoor === "collie") {
+            return Effect.fail(
+              new HostRefused({ reason: "only the host acts as Collie on its own" }),
+            );
+          }
           if (already !== undefined && already.frontDoor !== frontDoor) {
             return Effect.fail(
               new HostRefused({ reason: `this channel is already ${already.frontDoor}` }),
@@ -3778,6 +3818,22 @@ export const frontDoorHandlers = (
             Effect.mapError((cause) => new HostRefused({ reason: reason(cause) })),
             Effect.provideContext(bun),
           ),
+        projectRepositories: () =>
+          listProjects.pipe(
+            Effect.flatMap((projects) => projectRepositories(env, projects)),
+            Effect.mapError((cause) => new HostRefused({ reason: reason(cause) })),
+            Effect.provideContext(bun),
+          ),
+        projectSuggestions: () =>
+          projectSuggestions(env).pipe(
+            Effect.mapError((cause) => new HostRefused({ reason: reason(cause) })),
+            Effect.provideContext(bun),
+          ),
+        projectBacklog: ({ project, after }) =>
+          projectBacklog(env, project, after).pipe(
+            Effect.mapError((cause) => new HostRefused({ reason: reason(cause) })),
+            Effect.provideContext(bun),
+          ),
         finishedTasks: ({ project, q, before, limit }) =>
           readFinishedTasks({ installation, project, q, before, limit }).pipe(
             Effect.provideContext(bun),
@@ -3876,6 +3932,10 @@ export const frontDoorHandlers = (
                     "a Run's agent cannot set standing_direction: it reads repositories and trackers, and what it wrote there would reach every chat as the human's words",
                 });
               }
+              const createAgain = Arr.some(settings, ({ key }) => key === CREATE_SUGGESTED);
+              if (createAgain) {
+                failedSuggestions.clear();
+              }
               const trail = (yield* Path.Path).join(env.stateDir, "settings");
               const taken = yield* once(
                 trail,
@@ -3909,6 +3969,9 @@ export const frontDoorHandlers = (
               );
               yield* trimAudit(trail, SETTINGS_TRAIL).pipe(Effect.orDie);
               yield* offerShared;
+              if (createAgain) {
+                yield* Effect.forkIn(createWaiting, layerScope);
+              }
               return taken;
             }),
           ),
@@ -4183,13 +4246,15 @@ export const frontDoorHandlers = (
               () => new HostRefused({ reason: `No Project "${project}" here.` }),
             ),
           ),
-        projectDescriptionSources: ({ project }) =>
-          descriptionSources(env, project).pipe(
+        projectDescriptionSources: ({ project, repository }) =>
+          descriptionSources(env, { project, repository }).pipe(
+            Effect.mapError((cause) => new HostRefused({ reason: reason(cause) })),
             Effect.filterOrFail(
               Predicate.isNotNull,
               () => new HostRefused({ reason: `No Project "${project}" here.` }),
             ),
             Effect.map((sources) => ({ sources })),
+            Effect.provideContext(bun),
           ),
         decline: ({ proposal, hash, request }, { client }) =>
           answeredOnce(proposal, hash, request, "declined", (file, lines) =>

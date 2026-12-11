@@ -235,7 +235,7 @@ const issueRefOf = (typed: string) => {
 const ISSUE_INTAKE = `query IssueIntake($id: ID!, $team: String!, $number: Float!) {
   organization { id name urlKey }
   issues(first: 2, filter: { or: [{ id: { eq: $id } }, { team: { key: { eq: $team } }, number: { eq: $number } }] }) {
-    nodes { id identifier title url }
+    nodes { id identifier title url project { id name url } }
   }
 }`;
 
@@ -258,6 +258,11 @@ export const resolveLinearIssue = Effect.fn("Linear.resolveIssue")(function* (
             identifier: Schema.String,
             title: Schema.String,
             url: Schema.String,
+            project: Schema.optionalKey(
+              Schema.NullOr(
+                Schema.Struct({ id: Schema.String, name: Schema.String, url: Schema.String }),
+              ),
+            ),
           }),
         ),
       }),

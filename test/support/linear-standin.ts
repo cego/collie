@@ -1,5 +1,6 @@
 import * as Arr from "effect/Array";
 import * as Str from "effect/String";
+import * as Option from "effect/Option";
 import { pipe } from "effect/Function";
 import { Schema } from "effect";
 
@@ -182,11 +183,16 @@ const answer = (linear: LinearStandIn, request: Request, body: typeof Asked.Type
       data: {
         organization: linear.organization,
         issues: {
-          nodes: Arr.map(nodes, ({ id, identifier, title, url }) => ({
+          nodes: Arr.map(nodes, ({ id, identifier, title, url, project }) => ({
             id,
             identifier,
             title,
             url,
+            project: pipe(
+              Arr.findFirst(linear.projects, (one) => one.id === project),
+              Option.map(({ id, name, url }) => ({ id, name, url })),
+              Option.getOrNull,
+            ),
           })),
         },
       },
