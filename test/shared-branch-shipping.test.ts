@@ -348,6 +348,33 @@ test("a Task's card names the shared branch its merge request targets while open
     [],
   ));
 
+test("a Run given onto a shared branch whose merge request the forge reads as targeting its blocker's branch names the shared branch on its card and offers neither Release nor Stage", () =>
+  proves(
+    "collie-shared-onto-card-",
+    (world) =>
+      Effect.gen(function* () {
+        const { client, door, checkout } = yield* sharedShop(world, [mrOf("7", "mk/blocker")]);
+        const { runId } = yield* client.start({
+          project: checkout,
+          id: "carries",
+          request: "carry-onto",
+          input: { mr: mrUrl("7"), onto: SHARED },
+        });
+        const card = yield* until(
+          () => cardOf(door, runId),
+          (seen) => (seen?.mrState ?? null) !== null,
+        );
+
+        expect(card?.target).toEqual({ branch: SHARED, shared: "Checkout v2" });
+        expect(yield* shipping(client, runId)).toEqual({
+          release: false,
+          merge: true,
+          stage: false,
+        });
+      }).pipe(Effect.orDie),
+    [],
+  ));
+
 const drawnOnto = Schema.decodeUnknownOption(
   Schema.Struct({ properties: Schema.Struct({ onto: Schema.Struct({ anyOf: Schema.Json }) }) }),
 );

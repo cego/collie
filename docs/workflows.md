@@ -229,6 +229,12 @@ request is open and its checks left to CI are settled, the Run asks **What next?
   failed for any other reason is offered again.
 - **Finish** ends the Run with the merge request URL.
 
+Where the merge request targets one of a Project's
+[shared branches](using.md#a-projects-shared-branches), with `then` empty or `release`,
+the Run asks instead `<merge request> merges into <branch>: Release and Stage happen on
+<branch>'s final merge request. What next?` with **Merge**, which starts a `release` child
+with `ship: merge`, and **Finish**.
+
 `then=finish` ends at the merge request and `then=release` starts the release, without
 asking. A merge request set to merge itself once green is not asked about: the Run ends at
 it. `then` has no `stage` value: an unattended Run never starts a Stage child.
@@ -688,8 +694,8 @@ stop.
 [shared branches](using.md#a-projects-shared-branches), by the forge or by the `onto` of a
 Run that carries it, is not released alone. A start, from Desktop, the CLI or an agent, fails
 before it claims, stages or writes anything, saying
-`Release and Stage happen on <branch>'s final merge request`, and Implement does not offer
-**Release** on it. One such merge request in a set fails the whole set. `ship: merge` is not
+`Release and Stage happen on <branch>'s final merge request`, and Implement offers neither
+**Release** nor **Stage** on it, as a follow-up or at **What next?**. One such merge request in a set fails the whole set. `ship: merge` is not
 refused, so **Merge** stays offered.
 
 **A set:** `mr` takes several references, separated by spaces or commas: URLs, `mr:`
@@ -1006,7 +1012,7 @@ of its first.
 
 **On a shared branch:** a merge request that targets one of a Project's shared branches is
 refused as `release` refuses it, before any claim or staging, and Implement does not offer
-**Stage** on it: the shared branch is staged from its final merge request.
+**Stage** on it, as a follow-up or at **What next?**: the shared branch is staged from its final merge request.
 
 **A set:** a set named as `release` takes one starts a Stage Run per merge request, as
 children of this one, all at once and with no Go: each claims its own Helle projects, so two

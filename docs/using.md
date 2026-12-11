@@ -1346,7 +1346,8 @@ and tries the merge without touching any checkout, so your work in the repositor
 moved; a git older than 2.38 cannot try it and says so.
 
 A Task's work goes to a shared branch when one of its Runs was started with `onto` naming it,
-or when the forge reads its merge request as targeting it. Its card then carries the branch
+or when the forge reads its merge request as targeting it; the `onto` decides first, so a
+Change stacked on another names the shared branch, not its blocker's branch. Its card then carries the branch
 and the shared branch's name, while the merge request is open and once it merged; Desktop
 reads a merged one as **Merged in**: the work is Landed on the shared branch, and reaches the
 default branch with the shared branch's final merge request. A Task merging into the default

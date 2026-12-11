@@ -1047,7 +1047,7 @@ const targetOf = (
       (one) => one !== null,
     ),
   );
-  const branch = (lead?.id == null ? undefined : forge.get(lead.id)?.target) || onto;
+  const branch = onto ?? (lead?.id == null ? undefined : forge.get(lead.id)?.target);
   if (!branch) {
     return undefined;
   }

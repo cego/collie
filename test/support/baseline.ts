@@ -7,6 +7,7 @@ import * as Arr from "effect/Array";
 import { RunRecords } from "../../src/run-records";
 import { FEATURES_FILE, recordFeatures } from "../../src/run-features";
 import { nowIso } from "../../src/time";
+import { writeProject } from "../../src/project";
 import * as Str from "effect/String";
 import { pipe } from "effect/Function";
 import * as Rec from "effect/Record";
@@ -5890,6 +5891,81 @@ scenario(
       }),
     ),
 );
+
+const SHARED_BRANCH = "feature/checkout-v2";
+const deliveredShared = (runId: string) =>
+  Effect.gen(function* () {
+    const bin = yield* FakeBin.make(`${rig.root}/bin`);
+    const forge = yield* noGitlabMrs(bin);
+    yield* repository();
+    yield* exec(["git", "push", "-q", "origin", `HEAD:${SHARED_BRANCH}`], { cwd: rig.projectDir });
+    yield* workBranch();
+    yield* session(
+      writeProject({
+        id: "project-shop",
+        name: "Shop",
+        created_at: "2026-12-11T00:00:00.000Z",
+        repository: PROJECT.gitlab,
+        shared_branches: [
+          {
+            name: "Checkout v2",
+            branch: SHARED_BRANCH,
+            created_at: "2026-12-11T00:00:00.000Z",
+            by: "mk",
+          },
+        ],
+      }),
+    );
+    const plan = yield* planOf([{ file: "01-only.md", title: "the only one", checks: "unit" }]);
+    yield* approve(runId, ["unit"]);
+    yield* rig.queueOutputs([
+      slicedAs("made the only one"),
+      CLEAN_SYNTHESIS,
+      deliveredAs(forge, "passed", SLICES_OPENED, "", "yes", {
+        name: "gitlab",
+        mr: { targetBranch: SHARED_BRANCH },
+      }),
+    ]);
+    return { bin, plan };
+  });
+
+for (const then of ["", "release"] as const) {
+  scenario(
+    `implement then=${then || "empty"} on a merge request into a Project's shared branch asks Merge or Finish, saying Release and Stage wait for its final merge request, and Merge starts the release with ship merge`,
+    () =>
+      runEffect(
+        Effect.gen(function* () {
+          const runId = `r-impl-shared-${then || "ask"}`;
+          const { bin, plan } = yield* deliveredShared(runId);
+          // oxlint-disable-next-line unicorn/no-thenable -- implement's Input is named `then`
+          const input = { plan, then };
+          const rows = yield* parked({
+            entry: shipped("implement"),
+            runId,
+            input,
+            decision: "next",
+          });
+          expect(optionsOf(rows, "next")).toEqual(["Merge", "Finish"]);
+          expect(
+            Option.getOrUndefined(Arr.findFirst(rows, (row) => row.decision === "next"))?.prompt,
+          ).toContain(`Release and Stage happen on ${SHARED_BRANCH}'s final merge request`);
+
+          yield* answered({
+            entry: shipped("implement"),
+            runId,
+            input,
+            decision: "next",
+            value: "Merge",
+          });
+          yield* bin.restore();
+
+          expect(started).toEqual([
+            { invocation: "release", workflow: "release", input: { mr: SLICES_MR, ship: "merge" } },
+          ]);
+        }),
+      ),
+  );
+}
 
 scenario(
   "implement told at launch to finish takes Finish over the recommended Release, and never asks what next",

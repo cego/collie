@@ -43,6 +43,7 @@ const RELEASE = "Release";
 const STAGE = "Stage";
 const CHECK_STAGE = "Check Stage again";
 const FINISH = "Finish";
+const MERGE = "Merge";
 
 const next = step({
   id: "next",
@@ -312,6 +313,33 @@ const releasing = (delivered: {
         yield* forecast(delivery);
         return mr;
       }
+    }
+    const shared = yield* Activity.make({
+      name: "shared-target",
+      success: Schema.NullOr(Schema.String),
+      execute: Effect.map(host.sharedTarget(mr, delivered.cwd), (one) => one?.branch ?? null),
+    });
+    if (shared !== null) {
+      const chosen = yield* next(
+        ask({
+          name: "next",
+          prompt: `${mr} merges into ${shared}: Release and Stage happen on ${shared}'s final merge request. What next?`,
+          options: [{ id: MERGE, recommended: true }, FINISH],
+        }),
+        { round: 1 },
+      );
+      if (chosen !== MERGE) {
+        return mr;
+      }
+      const children = yield* Children;
+      const child = yield* children.start({
+        invocation: "release",
+        workflow: "release",
+        input: { mr, ship: "merge" },
+      });
+      return `${mr}; ${String(yield* children.result(child))}`;
+    }
+    if (delivered.then === "") {
       let stageFailed = "";
       let failedStage = "";
       const stageRefusal = (name: string) =>
