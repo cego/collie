@@ -1235,18 +1235,41 @@ fn in_a_small_window_the_switcher_scrolls_its_results_to_the_chosen_task_chat() 
     for at in 2..6 {
         runtime.frame(at as f64);
     }
-    let rect = |key: &str| {
-        runtime
-            .elements()
-            .into_iter()
-            .find(|e| !e.exiting && e.label.as_deref() == Some(key))
-            .unwrap_or_else(|| panic!("no {key}"))
-            .rect
-    };
-    let [_, top, _, height] = rect(last);
+    assert_in_results(&runtime, |e| e.label.as_deref() == Some(last));
+
+    type_in(&mut runtime, "a");
+    for at in 6..10 {
+        runtime.frame(at as f64);
+    }
+    let first = runtime
+        .elements()
+        .into_iter()
+        .find(|e| !e.exiting && e.key.as_deref() == Some("switcher-item-0"))
+        .and_then(|e| e.label)
+        .expect("a result for “a”");
     assert!(
-        top >= 0.0 && top + height <= 480.0,
-        "the chosen Task chat is out of the window: top {top}, height {height}"
+        chosen(&runtime.accessibility_json(), &first),
+        "a new query chooses its first result"
+    );
+    assert_in_results(&runtime, |e| e.key.as_deref() == Some("switcher-item-0"));
+}
+
+/// Asserts the element `is` finds lies within the switcher's visible results.
+fn assert_in_results(runtime: &Runtime<App>, is: impl Fn(&rune::ElementInfo) -> bool) {
+    let elements = runtime.elements();
+    let live = || elements.iter().filter(|e| !e.exiting);
+    let [_, list_top, _, list_height] = live()
+        .find(|e| e.key.as_deref() == Some("switcher-list"))
+        .expect("the results")
+        .rect;
+    let found = live().find(|e| is(e)).expect("the chosen result");
+    let [_, top, _, height] = found.rect;
+    assert!(
+        top >= list_top && top + height <= list_top + list_height,
+        "{:?} at {top}..{} is outside the results at {list_top}..{}",
+        found.label,
+        top + height,
+        list_top + list_height
     );
 }
 

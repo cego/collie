@@ -309,6 +309,11 @@ pub fn switcher(app: &App, k: &Kit, layer: &mut Vec<El>) {
         .label("Quick switcher")
         .placeholder("Go to a page, Project, Task or terminal…")
         .on_edit(|app: &mut App| &mut app.nav.switcher.get_or_insert_with(Switcher::default).query)
+        .on_change(|app: &mut App, tx: &mut Tx| {
+            if let Some(switcher) = &app.nav.switcher {
+                tx.scroll_into_view(format!("switcher-item-{}", switcher.chosen()));
+            }
+        })
         .on_key(|app: &mut App, key: &KeyEvent, tx: &mut Tx| match key.key {
             Key::Down => {
                 app.switcher_moved(1, tx);

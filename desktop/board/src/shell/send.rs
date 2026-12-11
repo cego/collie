@@ -107,7 +107,6 @@ impl App {
             .map(|task| task.name.clone())
     }
 
-    /// Focuses the pane on `side` where it is drawn.
     pub(crate) fn focus_pane(&mut self, side: Side, tx: &mut Tx) {
         match side {
             Side::Shown | Side::Beside => self.focus_side(side),
