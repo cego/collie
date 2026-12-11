@@ -201,6 +201,7 @@ export const staging = <R1, R2>(options: {
   readonly runId: string;
   readonly cwd: string;
   readonly jobs: ReadonlyArray<string>;
+  readonly links?: boolean;
   readonly stage: (
     name: string,
     head: string,
@@ -231,7 +232,7 @@ export const staging = <R1, R2>(options: {
         const read = yield* Activity.make({
           name: `${name}.read`,
           success: StageReadSchema,
-          execute: host.readStage({ runId, cwd, head, jobs }),
+          execute: host.readStage({ runId, cwd, head, jobs, links: options.links ?? false }),
         });
         const named = read.environments;
         if (named === undefined) {

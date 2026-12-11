@@ -19,6 +19,11 @@ runs:
         PACKAGES: ${{ inputs.packages }}
       run: |
         mkdir -p ~/apt-debs/partial
+        # The ubuntu-26.04 image 20261207 ships with no Ubuntu archive in its apt sources.
+        if ! grep -rqs 'ubuntu.com/ubuntu' /etc/apt/sources.list /etc/apt/sources.list.d /etc/apt/apt-mirrors.txt; then
+          . /etc/os-release
+          printf 'Types: deb\nURIs: http://archive.ubuntu.com/ubuntu\nSuites: %s %s-updates %s-backports\nComponents: main universe restricted multiverse\nSigned-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg\n\nTypes: deb\nURIs: http://security.ubuntu.com/ubuntu\nSuites: %s-security\nComponents: main universe restricted multiverse\nSigned-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg\n' "$VERSION_CODENAME" "$VERSION_CODENAME" "$VERSION_CODENAME" "$VERSION_CODENAME" | sudo tee /etc/apt/sources.list.d/ubuntu.sources >/dev/null
+        fi
         sudo apt-get update
         sudo apt-get install -y -o Dir::Cache::archives="$HOME/apt-debs" $PACKAGES
         sudo chown -R "$USER" ~/apt-debs

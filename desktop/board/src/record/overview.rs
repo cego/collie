@@ -394,7 +394,8 @@ impl App {
             "artefacts",
             ArtefactsPayload {
                 installation,
-                run_id: run,
+                run_id: Some(Some(run)),
+                project: None,
                 refresh: Some(Some(true)),
             },
             move |app: &mut App, read: Result<ArtefactCollection, CallError>| {

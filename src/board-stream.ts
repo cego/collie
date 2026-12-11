@@ -1,6 +1,12 @@
 import * as Arr from "effect/Array";
 import { Cause, Clock, Effect, Option, PubSub, Stream, SubscriptionRef } from "effect";
-import type { BoardMessage, BoardSnapshot, ProjectView, TaskView } from "./board-model";
+import type {
+  BoardMessage,
+  BoardSnapshot,
+  ProjectSuggestion,
+  ProjectView,
+  TaskView,
+} from "./board-model";
 import { recordMarks } from "./record-marks";
 import { Foreground } from "./foreground";
 import { stringifyJson } from "./json";
@@ -133,9 +139,10 @@ export const shareBoard = <A, E, R, R2>(options: {
 export interface Board {
   readonly tasks: ReadonlyArray<TaskView>;
   readonly projects: ReadonlyArray<ProjectView>;
+  readonly suggestions?: ReadonlyArray<ProjectSuggestion>;
 }
 
-export type BoardHead = Omit<BoardSnapshot, "_tag" | "tasks" | "seq" | "projects">;
+export type BoardHead = Omit<BoardSnapshot, "_tag" | "tasks" | "seq" | "projects" | "suggestions">;
 
 export const boardDiff = () => {
   let seq = 0;
@@ -162,8 +169,8 @@ export const boardDiff = () => {
     told = now;
     return out;
   };
-  return ({ tasks, projects }: Board) => {
-    const said = stringifyJson(projects);
+  return ({ tasks, projects, suggestions }: Board) => {
+    const said = stringifyJson([projects, suggestions ?? []]);
     const projectsMoved = said !== toldProjects;
     toldProjects = said;
     if (told === null) {
@@ -172,7 +179,8 @@ export const boardDiff = () => {
     }
     const changes = changesTo(tasks);
     if (projectsMoved) {
-      changes.push({ _tag: "Projects", seq: ++seq, projects });
+      const changed: BoardMessage = { _tag: "Projects", seq: ++seq, projects };
+      changes.push(suggestions === undefined ? changed : { ...changed, suggestions });
     }
     return { seq, changes };
   };
@@ -191,14 +199,18 @@ export const boardMessages = <R>(options: {
           if (changes !== null) {
             return Stream.fromIterable(changes);
           }
-          const snapshot: BoardMessage = {
+          const snapshot: BoardSnapshot = {
             _tag: "Snapshot",
             ...options.head,
             projects: board.projects,
             tasks: board.tasks,
             seq,
           };
-          return Stream.make(snapshot);
+          return Stream.make(
+            board.suggestions === undefined
+              ? snapshot
+              : { ...snapshot, suggestions: board.suggestions },
+          );
         }),
       );
     }),
