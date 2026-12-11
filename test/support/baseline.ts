@@ -14283,6 +14283,43 @@ for (const name of ["gitlab", "github"] as const) {
   );
 
   scenario(
+    `release on ${name}: a tag agent reporting findings with no tag fails with its findings and reads no tag on origin`,
+    () =>
+      runEffect(
+        Effect.gen(function* () {
+          const { bin, merged } = yield* releasable(name, {}, false);
+          claimed.length = 0;
+          const runId = `r-tag-findings-${name}`;
+          yield* rig.queueOutputs([
+            PACKAGED,
+            {
+              verdict: "findings",
+              tag: "",
+              findings: [{ severity: "blocker", title: "no merged commit carries every merge" }],
+            },
+          ]);
+          const status = yield* driven(
+            { entry: shipped("release"), runId, input: { mr: target }, host: releaseHost() },
+            (run) =>
+              Effect.gen(function* () {
+                yield* goAsked(run.asked, "go-1");
+                yield* run.answer("go-1", "Release");
+                return yield* ended(run.status);
+              }),
+          );
+          yield* bin.restore();
+          const failure = outcomeText(status);
+          expect(failure).toBe(
+            `${mr} merged at ${merged}, but nothing was released: - [blocker] no merged commit carries every merge`,
+          );
+          expect(failure).not.toContain("is not on origin");
+          expect(failure).not.toContain("but  is");
+          expect(claimed).toEqual([`claim ${runId}`]);
+        }),
+      ),
+  );
+
+  scenario(
     `release on ${name}: a merge request whose landing Run succeeded fails at the start, naming that Run`,
     () =>
       runEffect(
@@ -16567,6 +16604,82 @@ for (const name of ["gitlab", "github"] as const) {
           expect(yield* clearance(runId, "rollback")).toBe(
             `Cleared for this step: rolling ${url}'s stage back to the newest release production carries, never a production job.`,
           );
+          expect(claimed).toEqual([`claim ${runId}`, `release ${runId}`]);
+        }),
+      ),
+  );
+
+  scenario(
+    `release on ${name}: a stage agent reporting findings with no tag fails with its findings and sends nothing to production`,
+    () =>
+      runEffect(
+        Effect.gen(function* () {
+          const { bin, merged } = yield* stageable(name);
+          claimed.length = 0;
+          const runId = `r-app-findings-${name}`;
+          yield* rig.queueOutputs([
+            APP_ASSESSED,
+            {
+              verdict: "findings",
+              tag: " ",
+              findings: [{ severity: "blocker", title: "the tag pipeline would not start" }],
+            },
+          ]);
+          const status = yield* driven(options(runId), (run) =>
+            Effect.gen(function* () {
+              yield* goAsked(run.asked, "go-1");
+              yield* run.answer("go-1", "Merge, tag and stage");
+              const end = yield* ended(run.status);
+              expect(Arr.map(yield* run.asked, (row) => row.decision)).not.toContain("production");
+              return end;
+            }),
+          );
+          yield* bin.restore();
+          expect(outcomeText(status)).toBe(
+            `${mr} merged at ${merged}, but nothing was released: - [blocker] the tag pipeline would not start`,
+          );
+          expect(yield* clearance(runId, "production")).toBe("");
+          expect(yield* clearance(runId, "rollback")).toBe("");
+        }),
+      ),
+  );
+
+  scenario(
+    `release on ${name}: a stage agent that pushed its tag and reports findings is still read, rolled back and gives the claim back`,
+    () =>
+      runEffect(
+        Effect.gen(function* () {
+          const { bin, forge, base, merged, model } = yield* stageable(name, {
+            "e2e-stage": "failed",
+          });
+          claimed.length = 0;
+          const runId = `r-app-tagged-findings-${name}`;
+          yield* rig.queueOutputs([
+            APP_ASSESSED,
+            {
+              ...stagedTag(name),
+              verdict: "findings",
+              findings: [{ severity: "blocker", title: "e2e-stage failed on stage" }],
+            },
+            {
+              writes: [forge.holding({ ...model, environments: deploys(base, base) })],
+              output: { verdict: "clean", stage: "v1.1.0" },
+            },
+          ]);
+          const status = yield* driven(options(runId), (run) =>
+            Effect.gen(function* () {
+              yield* goAsked(run.asked, "go-1");
+              yield* run.answer("go-1", "Merge, tag and stage");
+              const end = yield* ended(run.status);
+              expect(Arr.map(yield* run.asked, (row) => row.decision)).not.toContain("production");
+              return end;
+            }),
+          );
+          yield* bin.restore();
+          expect(outcomeText(status)).toBe(
+            `${mr} merged at ${merged}, but stage failed after the merge: \`e2e-stage\` failed on v1.2.0's pipeline at ${PIPELINE_OF[name]}. Stage is back on what production carries, nothing went to production, and the merge stands: the fix is a new merge request`,
+          );
+          expect(yield* asked(runId, "rollback")).toContain("`e2e-stage` failed");
           expect(claimed).toEqual([`claim ${runId}`, `release ${runId}`]);
         }),
       ),

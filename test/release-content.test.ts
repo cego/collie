@@ -5,7 +5,7 @@ import * as Arr from "effect/Array";
 import { expect, test } from "bun:test";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
-import { Checked, RELEASE_CLEARS, RELEASE_ON } from "../workflows/release.workflow";
+import { Checked, RELEASE_CLEARS, RELEASE_ON, Staged, Tagged } from "../workflows/release.workflow";
 import { contentOf } from "../src/sdk";
 import onGitlab from "../workflows/release.gitlab.md" with { type: "text" };
 import onGithub from "../workflows/release.github.md" with { type: "text" };
@@ -194,4 +194,17 @@ test("checks a release recorded before it knew of conflicts decode on replay as 
     Effect.runSync(Schema.decodeEffect(Checked)(value));
   expect(decode(recorded)).toEqual({ ...recorded, conflicting: false });
   expect(decode({ ...recorded, conflicting: true }).conflicting).toBe(true);
+});
+
+test("a tag or stage Output refuses a clean verdict that names no tag, and takes findings without one", () => {
+  for (const contract of [Tagged, Staged]) {
+    const decodes = (value: unknown) =>
+      Schema.decodeUnknownExit(contract)(value)._tag === "Success";
+    expect([
+      decodes({ verdict: "clean", tag: "" }),
+      decodes({ verdict: "clean", tag: "  " }),
+      decodes({ verdict: "findings", tag: "" }),
+      decodes({ verdict: "clean", tag: "v1.2.0" }),
+    ]).toEqual([false, false, true, true]);
+  }
 });
