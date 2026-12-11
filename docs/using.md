@@ -1290,9 +1290,10 @@ you choose, or **No repository** to clear it; **Link Linear…**, which takes a 
 URL; the Linear project itself when one is linked; and **Archive**, which puts the Project away
 with no question asked: its notice says its open Tasks stay on the board and keep running, and
 its **Undo** restores it. The tabs are **Board**, the Project's Tasks and its chat; **About**,
-below; and **Guidance**, this Project's guidance alone, proposals first, the tab counting those
-waiting for your answer. An archived Project's page is still read in full, but offers only
-**Restore**: no star, repository, Linear link, description or new guidance until it is back,
+below; **Backlog**, below; and **Guidance**, this Project's guidance alone, proposals first, the
+tab counting those waiting for your answer. An archived Project's page is still read in full, but
+offers only **Restore**: no star, repository, Linear link, description, new guidance or New Task
+until it is back,
 and a Repository… or Link Linear… dialog left open closes when the Project is archived. An archived Project is listed
 apart, under **Archive**, until **Restore** brings it back — the same Project, with the same
 Tasks and Runs. Archiving is not deleting: its Runs keep going, and anything waiting on you
@@ -1385,6 +1386,18 @@ GitLab, else nothing, with what to link. Desktop's Backlog tab, `collie project 
 `collie_backlog` in chat show the same rows, each with the Task it was taken in as. Reading
 takes nothing in. Linear is read with the Machine's own key (below), and a repository with the
 Machine's `gh` or `glab` sign-in; a missing key or a forge that refuses says why and what to do.
+
+Desktop's **Backlog** tab is read from the Project's Machine when it opens. Its title names the
+source, such as "Linear · Payments v2" or "GitHub issues · github.com/cego/payments", with
+**Refresh**, which reads it again, and **Link a Linear project** while the backlog comes from the
+repository's issues. The table lists each open issue's **Issue**, **Title**, **State** and
+**Task**: the Task it was taken in as on this Machine, which opens on a press, or "None yet" with
+**New Task**, which takes the issue in as a Task of the Project (`linear_intake` for Linear,
+`issue_intake` for an issue) and then shows the Task the host made. Scrolling to the end of a
+long Linear backlog reads its next page. A backlog that cannot be read says why and the fix, a
+Project with neither a Linear project nor a repository offers **Repository…** and **Link
+Linear…**, and an archived Project's backlog offers no New Task. A Machine whose Collie host is
+too old to read backlogs says "Upgrade this Machine's Collie host to see its backlog".
 
 `collie task intake-issue --issue '#12' --project <id>`, or `issue_intake` in chat, takes a
 repository's issue in as a Task of the Project, as `linear_intake` does for Linear. The same

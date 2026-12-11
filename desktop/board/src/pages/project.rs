@@ -18,7 +18,7 @@ pub fn shown(app: &App) -> Option<(&str, &Project)> {
     let scope = app.nav.scope.as_ref()?;
     let here = match app.nav.page {
         Page::Board => app.record.open.is_none(),
-        Page::About => true,
+        Page::About | Page::Backlog => true,
         Page::Guidance => app.pages.guidance.project.as_ref() == Some(scope),
         _ => false,
     };
@@ -344,7 +344,7 @@ fn tabs(app: &App, k: &Kit, installation: &str, project: &Project) -> El {
             .role("tab")
             .label(label)
             .on_press_tx(move |app: &mut App, tx: &mut Tx| match page {
-                Page::About => app.open_page(Page::About),
+                Page::About | Page::Backlog => app.open_page(page),
                 Page::Guidance => app.open_guidance(scope.clone(), tx),
                 _ => app.open_scope(Some(scope.clone()), tx),
             })
@@ -367,6 +367,12 @@ fn tabs(app: &App, k: &Kit, installation: &str, project: &Project) -> El {
             .focus_group()
             .child(tab("board", "Board".into(), "Board".into(), Page::Board))
             .child(tab("about", "About".into(), "About".into(), Page::About))
+            .child(tab(
+                "backlog",
+                "Backlog".into(),
+                "Backlog".into(),
+                Page::Backlog,
+            ))
             .child(tab("guidance", guidance.0, guidance.1, Page::Guidance)),
     )
 }

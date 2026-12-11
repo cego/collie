@@ -42,6 +42,8 @@ pub enum Page {
     About,
     /// A suggested Project's page, opened from its sidebar row.
     Suggested,
+    /// A Project's backlog, a tab of its page.
+    Backlog,
 }
 
 impl Page {
@@ -72,6 +74,7 @@ impl Page {
             Page::Archived => "Archived",
             Page::Settings => "Settings",
             Page::About => "About",
+            Page::Backlog => "Backlog",
         }
     }
 
@@ -89,6 +92,7 @@ impl Page {
             Page::Archived => "nav-archived",
             Page::Settings => "nav-settings",
             Page::About => "nav-about",
+            Page::Backlog => "nav-backlog",
         }
     }
 
@@ -105,6 +109,7 @@ impl Page {
             Page::Archived => &icons::ARCHIVE,
             Page::Settings => &icons::SETTINGS,
             Page::About => &icons::INFO,
+            Page::Backlog => &icons::INFO,
         }
     }
 }
@@ -291,7 +296,7 @@ impl App {
                 Some((_, project)) => format!("{} {}", project.name, self.nav.page.title()),
                 None => self.nav.page.title().to_string(),
             },
-            (Page::About, Some((_, project))) => {
+            (Page::About | Page::Backlog, Some((_, project))) => {
                 format!("{} {}", project.name, self.nav.page.title())
             }
             (page, _) => page.title().to_string(),
@@ -312,6 +317,7 @@ impl App {
         self.nav.page = page;
         match page {
             Page::Board | Page::Unsorted | Page::Suggested => {}
+            Page::Backlog => pages::backlog::Backlog::opened(self),
             Page::Workflows => pages::workflows::Workflows::opened(self),
             Page::Machines => pages::machines::Machines::opened(self),
             Page::Schedules => pages::schedules::Schedules::opened(self),
@@ -796,6 +802,7 @@ fn page_of(app: &App, k: &Kit, layer: &mut Vec<El>, cx: &Cx<App>) -> El {
         Page::Settings => pages::settings::view(app, k, layer),
         Page::About => pages::about::view(app, k, layer),
         Page::Suggested => pages::suggested::view(app, k, layer),
+        Page::Backlog => pages::backlog::view(app, k, layer),
     }
 }
 

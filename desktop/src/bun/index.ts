@@ -144,6 +144,7 @@ import {
   projectAboutOn,
   projectSourcesOn,
   projectRepositoriesOn,
+  projectBacklogOn,
   capabilitiesOn,
   endChildren,
   flockStream,
@@ -1489,6 +1490,10 @@ const main = Effect.gen(function* () {
       doorTo(doors, installation).pipe(Effect.flatMap((door) => projectSourcesOn(door, project))),
     projectRepositories: ({ installation }) =>
       doorTo(doors, installation).pipe(Effect.flatMap(projectRepositoriesOn)),
+    projectBacklog: ({ installation, project, after }) =>
+      doorTo(doors, installation).pipe(
+        Effect.flatMap((door) => projectBacklogOn(door, project, after)),
+      ),
     capabilities: ({ installation }) =>
       doorTo(doors, installation).pipe(Effect.flatMap(capabilitiesOn)),
     finishedTasks: ({ installation, project, q, before }) =>

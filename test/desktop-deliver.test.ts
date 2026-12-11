@@ -266,6 +266,27 @@ test("Create and move and Not now reach the host as project_create with the sugg
     }),
   ));
 
+test("New Task on a backlog row reaches the host as the intake of its issue into the Project", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const linear = yield* sent(
+        { _tag: "LinearIntake", issue: "PAY-12", project: "project-pay" },
+        { kind: "linear_intake", state: "applied", note: "PAY-12 is taken in as Task t-9" },
+      );
+      expect(linear.decoded).toEqual([
+        { kind: "linear_intake", issue: "PAY-12", project: "project-pay" },
+      ]);
+      expect(linear.said).toBe("PAY-12 is taken in as Task t-9");
+      const issue = yield* sent(
+        { _tag: "IssueIntake", issue: "#12", project: "project-pay" },
+        { kind: "issue_intake", state: "applied", note: "#12 is taken in as Task t-10" },
+      );
+      expect(issue.decoded).toEqual([
+        { kind: "issue_intake", issue: "#12", project: "project-pay" },
+      ]);
+    }),
+  ));
+
 const asking = (capabilities: Door["capabilities"]) => {
   // WARNING: a capabilities read calls only `capabilities`.
   const desktop = { capabilities } as Door;

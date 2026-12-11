@@ -771,6 +771,8 @@ const SCENES: &[Scene] = &[
     ("project", project),
     ("project-about", project_about),
     ("project-guidance", project_guidance),
+    ("project-backlog", project_backlog),
+    ("project-backlog-linear", project_backlog_linear),
     ("settings-board", settings_board),
     ("receipt", receipt),
 ];
@@ -877,6 +879,116 @@ fn project_about(app: &mut App) {
             "proposals": []})),
     );
     harness.settle(app);
+}
+
+/// The Project's Backlog tab, its host answering `items` from `source`; each `Some(i)` links
+/// the board's i-th card.
+fn backlog_scene(app: &mut App, source: Value, items: &[(&str, &str, &str, Option<usize>)]) {
+    let harness = Harness::<App>::new();
+    app.core = Some(harness.core.clone());
+    app.open_page(collie_desktop_board::shell::Page::Backlog);
+    harness.fake.answer(
+        "capabilities",
+        Ok(json!({"files": true, "artefacts": true, "faces": true, "projectBacklog": true})),
+    );
+    harness.settle(app);
+    let shown = &app.machines[0];
+    let items: Vec<Value> = items
+        .iter()
+        .map(|(r#ref, title, state, card)| {
+            let mut item = json!({"ref": r#ref, "title": title, "state": state,
+                "url": format!("https://example.test/{ref}")});
+            if let Some(card) = card.and_then(|i| shown.cards.get(i)) {
+                item["task"] = json!({"installation": shown.machine.installation,
+                    "id": card.id, "name": card.name});
+            }
+            item
+        })
+        .collect();
+    harness.fake.answer(
+        "projectBacklog",
+        Ok(json!({"source": source, "items": items, "next": null})),
+    );
+    harness.settle(app);
+}
+
+/// Collie's backlog from its repository's GitHub issues, with no Linear project linked.
+fn project_backlog(app: &mut App) {
+    project(app);
+    if let Some(collie) = app.machines[0]
+        .projects
+        .iter_mut()
+        .find(|p| p.id == "collie")
+    {
+        collie.linear = None;
+    }
+    backlog_scene(
+        app,
+        json!({"kind": "issues", "repository": "github.com/cego/collie", "forge": "github",
+            "url": "https://github.com/cego/collie/issues"}),
+        &[
+            (
+                "#740",
+                "Prove the revised benchmark on identical trees",
+                "Open",
+                Some(0),
+            ),
+            (
+                "#743",
+                "Restart test polls for eight seconds",
+                "Open",
+                Some(1),
+            ),
+            (
+                "#746",
+                "Host restart keeps the caller's environment; long profiles finish",
+                "Open",
+                None,
+            ),
+            (
+                "#751",
+                "Say which Machine a backlog row was taken in on",
+                "Open",
+                None,
+            ),
+        ],
+    );
+}
+
+/// A backlog from a linked Linear project.
+fn project_backlog_linear(app: &mut App) {
+    project(app);
+    backlog_scene(
+        app,
+        json!({"kind": "linear", "name": "Collie",
+            "url": "https://linear.app/cego/project/collie"}),
+        &[
+            (
+                "PRO-87",
+                "Preview a signup promotion's terms on the UK sites",
+                "In Review",
+                Some(0),
+            ),
+            (
+                "FRO-1047",
+                "Remove the bottom text on Spilnu /bingo",
+                "Todo",
+                None,
+            ),
+            (
+                "FRO-990",
+                "Load chat emoji data on picker open and apply the blocked list",
+                "Backlog",
+                None,
+            ),
+            (
+                "FRO-1042",
+                "Pin the Spilnu landing heading to A, include crawlers in DK A/B tests",
+                "In Progress",
+                Some(2),
+            ),
+        ],
+    );
 }
 
 fn project_guidance(app: &mut App) {

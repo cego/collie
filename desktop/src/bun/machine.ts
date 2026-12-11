@@ -1512,6 +1512,8 @@ const collieAction = (
   action:
     | Extract<DesktopAction, { _tag: "ProjectCreate" }>
     | Extract<DesktopAction, { _tag: "ProjectSuggestionDismiss" }>
+    | Extract<DesktopAction, { _tag: "LinearIntake" }>
+    | Extract<DesktopAction, { _tag: "IssueIntake" }>
     | Extract<DesktopAction, { _tag: "ProjectStar" }>
     | Extract<DesktopAction, { _tag: "ProjectUnstar" }>
     | Extract<DesktopAction, { _tag: "ProjectArchive" }>
@@ -1537,6 +1539,10 @@ const collieAction = (
           : { kind: "project_create", name: action.name, suggestion: action.suggestion };
       case "ProjectSuggestionDismiss":
         return { kind: "project_suggestion_dismiss", key: action.key };
+      case "LinearIntake":
+        return { kind: "linear_intake", issue: action.issue, project: action.project };
+      case "IssueIntake":
+        return { kind: "issue_intake", issue: action.issue, project: action.project };
       case "ProjectStar":
         return { kind: "project_star", project: action.project };
       case "ProjectUnstar":
@@ -1618,6 +1624,12 @@ const aboutOf = (action: DesktopAction) => {
       return { about: action.name, what: `a Project called ${action.name}` };
     case "ProjectSuggestionDismiss":
       return { about: action.key, what: `dismissing the suggestion ${action.key}` };
+    case "LinearIntake":
+    case "IssueIntake":
+      return {
+        about: action.issue,
+        what: `taking ${action.issue} in as a Task of ${action.project}`,
+      };
     case "ProjectStar":
     case "ProjectUnstar":
     case "ProjectArchive":
@@ -1841,6 +1853,8 @@ export const act = (
       case "Start":
       case "ProjectCreate":
       case "ProjectSuggestionDismiss":
+      case "LinearIntake":
+      case "IssueIntake":
       case "ProjectStar":
       case "ProjectUnstar":
       case "ProjectArchive":
@@ -2015,6 +2029,8 @@ export const projectSourcesOn = (door: Reached, project: string) =>
   over(door, door.desktop.projectDescriptionSources({ project }));
 export const projectRepositoriesOn = (door: Reached) =>
   over(door, door.desktop.projectRepositories());
+export const projectBacklogOn = (door: Reached, project: string, after: string | undefined) =>
+  over(door, door.desktop.projectBacklog(after === undefined ? { project } : { project, after }));
 export const capabilitiesOn = (door: Reached) =>
   door.desktop.capabilities().pipe(
     Effect.catchCause((cause) => {

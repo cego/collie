@@ -625,7 +625,11 @@ export type ProjectRepository = typeof ProjectRepository.Type;
 export const ProjectBacklog = Schema.Struct({
   source: Schema.NullOr(
     Schema.Union([
-      Schema.Struct({ kind: Schema.Literal("linear"), name: Schema.String, url: Schema.String }),
+      Schema.Struct({
+        kind: Schema.Literal("linear"),
+        name: Schema.String,
+        url: Schema.String,
+      }),
       Schema.Struct({
         kind: Schema.Literal("issues"),
         repository: Schema.String,
@@ -642,12 +646,20 @@ export const ProjectBacklog = Schema.Struct({
       url: Schema.String,
       assignee: Schema.optionalKey(Schema.String),
       task: Schema.optionalKey(
-        Schema.Struct({ installation: Schema.String, id: Schema.String, name: Schema.String }),
+        Schema.Struct({
+          installation: Schema.String,
+          id: Schema.String,
+          name: Schema.String,
+        }).annotate({ identifier: "BacklogTask" }),
       ),
-    }),
+    }).annotate({ identifier: "BacklogItem" }),
   ),
   next: Schema.NullOr(Schema.String),
-  unreadable: Schema.optionalKey(Schema.Struct({ reason: Schema.String, fix: Schema.String })),
+  unreadable: Schema.optionalKey(
+    Schema.Struct({ reason: Schema.String, fix: Schema.String }).annotate({
+      identifier: "BacklogUnreadable",
+    }),
+  ),
 });
 export type ProjectBacklog = typeof ProjectBacklog.Type;
 

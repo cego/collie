@@ -4480,7 +4480,10 @@ fn an_archived_projects_page_draws_its_tabs_and_offers_none_of_its_changes() {
         )],
     );
     press(&mut runtime, "project-inst-pc-project-payments");
-    assert_eq!(project_tabs(&runtime), ["Board", "About", "Guidance"]);
+    assert_eq!(
+        project_tabs(&runtime),
+        ["Board", "About", "Backlog", "Guidance"]
+    );
     assert!(node(&runtime, "star-project").is_none(), "no Star");
     press(&mut runtime, "project-actions");
     let offered = offered_items(&runtime);
@@ -4522,7 +4525,10 @@ fn an_archived_projects_page_draws_its_tabs_and_offers_none_of_its_changes() {
         node(&runtime, "about-edit").is_none(),
         "and offered for no edit"
     );
-    assert_eq!(project_tabs(&runtime), ["Board", "About", "Guidance"]);
+    assert_eq!(
+        project_tabs(&runtime),
+        ["Board", "About", "Backlog", "Guidance"]
+    );
     press(&mut runtime, "project-tab-guidance");
     harness.fake.answer("guidance", Ok(json!([])));
     settle(&harness, &mut runtime);
@@ -4588,7 +4594,10 @@ fn a_projects_page_from_a_host_that_sends_no_repository_forge_or_origin_still_dr
         node(&runtime, "project-facts").expect("its facts")["name"],
         "No repository, no backlog, runs on mk-pc"
     );
-    assert_eq!(project_tabs(&runtime), ["Board", "About", "Guidance"]);
+    assert_eq!(
+        project_tabs(&runtime),
+        ["Board", "About", "Backlog", "Guidance"]
+    );
 }
 
 const CONTENT: &str = "repo:gitlab.com/spilnu/content";
@@ -4974,4 +4983,336 @@ fn undo_on_one_receipt_leaves_the_other_and_its_undo() {
     settle(&harness, &mut runtime);
     assert_eq!(receipts_drawn(&runtime), 1, "the other receipt stays");
     assert!(says(&runtime, &["Undo"]), "with its Undo");
+}
+
+fn backlog_payments(more: Value) -> Value {
+    let mut payments = project("project-payments", "Payments", false, false);
+    for (key, value) in more.as_object().into_iter().flatten() {
+        payments[key] = value.clone();
+    }
+    payments
+}
+
+/// A Project's Backlog tab opened on a host that says whether it reads backlogs.
+fn backlog_of(
+    harness: &Harness<App>,
+    projects: Vec<Value>,
+    tasks: Vec<Value>,
+    capable: bool,
+) -> Runtime<App> {
+    let mut runtime = runtime_of(harness, vec![snapshot_with(&pc(), tasks, projects)]);
+    press(&mut runtime, "project-inst-pc-project-payments");
+    press(&mut runtime, "project-tab-backlog");
+    let mut capabilities = json!({"files": true, "artefacts": true, "faces": true});
+    if capable {
+        capabilities["projectBacklog"] = json!(true);
+    }
+    harness.fake.answer("capabilities", Ok(capabilities));
+    settle(harness, &mut runtime);
+    runtime
+}
+
+fn answer_backlog(harness: &Harness<App>, runtime: &mut Runtime<App>, read: Value) {
+    assert!(
+        harness.fake.answer("projectBacklog", Ok(read)),
+        "no projectBacklog asked"
+    );
+    settle(harness, runtime);
+    runtime.settle_all();
+    runtime.frame(1.0);
+}
+
+/// Each backlog row as it is said: issue, title, state and its Task.
+fn backlog_rows(runtime: &Runtime<App>) -> Vec<String> {
+    let tree = runtime.accessibility_json();
+    within(&tree)
+        .into_iter()
+        .filter(|n| n["role"] == "row")
+        .filter(|n| {
+            n["key"]
+                .as_str()
+                .is_some_and(|key| key.starts_with("backlog-row-"))
+        })
+        .filter_map(|n| n["name"].as_str().map(String::from))
+        .collect()
+}
+
+fn issue(r#ref: &str, title: &str, state: &str, task: Option<(&str, &str)>) -> Value {
+    let mut item = json!({"ref": r#ref, "title": title, "state": state,
+        "url": format!("https://example.test/{ref}")});
+    if let Some((id, name)) = task {
+        item["task"] = json!({"installation": "inst-pc", "id": id, "name": name});
+    }
+    item
+}
+
+#[test]
+fn the_backlog_tab_reads_its_linear_project_and_links_each_issue_to_its_task() {
+    let harness = Harness::new();
+    let mut runtime = backlog_of(
+        &harness,
+        vec![backlog_payments(json!({"linear": {"name": "Payments v2",
+            "url": "https://linear.app/cego/project/payments-v2-1a2b"}}))],
+        vec![in_payments(
+            task("t-2", "PAY-11 Refunds", "active", json!({})),
+            false,
+        )],
+        true,
+    );
+    assert_eq!(runtime.state.nav.page, Page::Backlog);
+    assert_eq!(
+        project_tabs(&runtime),
+        ["Board", "About", "Backlog", "Guidance"]
+    );
+    assert_eq!(
+        harness.fake.asked_of("projectBacklog"),
+        [json!({"installation": "inst-pc", "project": "project-payments"})]
+    );
+    answer_backlog(
+        &harness,
+        &mut runtime,
+        json!({"source": {"kind": "linear", "name": "Payments v2",
+                "url": "https://linear.app/cego/project/payments-v2-1a2b"},
+            "items": [issue("PAY-11", "Refunds", "In Progress", Some(("t-2", "PAY-11 Refunds"))),
+                issue("PAY-12", "Payouts", "Todo", None)],
+            "next": null}),
+    );
+    assert_eq!(
+        node(&runtime, "backlog-source").unwrap()["name"],
+        "Linear · Payments v2"
+    );
+    assert_eq!(
+        backlog_rows(&runtime),
+        [
+            "PAY-11 Refunds, In Progress, Task PAY-11 Refunds",
+            "PAY-12 Payouts, Todo, None yet"
+        ]
+    );
+    assert!(
+        node(&runtime, "backlog-new-PAY-11").is_none(),
+        "a taken-in issue offers no New Task"
+    );
+    press(&mut runtime, "backlog-task-PAY-11");
+    let open = runtime.state.record.open.as_ref().expect("the Task opens");
+    assert_eq!(
+        (open.installation.as_str(), open.task.as_deref()),
+        ("inst-pc", Some("t-2"))
+    );
+}
+
+#[test]
+fn new_task_on_a_backlog_row_takes_its_issue_in_and_the_row_then_links_the_task() {
+    let harness = Harness::new();
+    let mut ledger = project("project-ledger", "Ledger", false, false);
+    ledger["linear"] =
+        json!({"name": "Ledger v2", "url": "https://linear.app/cego/project/ledger-v2"});
+    let mut runtime = backlog_of(
+        &harness,
+        vec![
+            backlog_payments(json!({"repository": "github.com/cego/payments", "forge": "github"})),
+            ledger,
+        ],
+        Vec::new(),
+        true,
+    );
+    answer_backlog(
+        &harness,
+        &mut runtime,
+        json!({"source": {"kind": "issues", "repository": "github.com/cego/payments",
+                "forge": "github", "url": "https://github.com/cego/payments/issues"},
+            "items": [issue("#12", "Payouts", "Open", None)], "next": null}),
+    );
+    assert_eq!(
+        node(&runtime, "backlog-source").unwrap()["name"],
+        "GitHub issues · github.com/cego/payments"
+    );
+    press(&mut runtime, "backlog-new-#12");
+    assert_eq!(
+        acts(&harness).last().unwrap()["action"],
+        json!({"_tag": "IssueIntake", "issue": "#12", "project": "project-payments"})
+    );
+    assert!(
+        harness
+            .fake
+            .answer("act", Ok(json!("#12 is taken in as Task t-9")))
+    );
+    settle(&harness, &mut runtime);
+    assert_eq!(
+        harness.fake.asked_of("projectBacklog").len(),
+        2,
+        "the backlog is read again once the host answers"
+    );
+    answer_backlog(
+        &harness,
+        &mut runtime,
+        json!({"source": {"kind": "issues", "repository": "github.com/cego/payments",
+                "forge": "github", "url": "https://github.com/cego/payments/issues"},
+            "items": [issue("#12", "Payouts", "Open", Some(("t-9", "#12 Payouts")))],
+            "next": null}),
+    );
+    assert_eq!(
+        backlog_rows(&runtime),
+        ["#12 Payouts, Open, Task #12 Payouts"]
+    );
+
+    press(&mut runtime, "project-inst-pc-project-ledger");
+    press(&mut runtime, "project-tab-backlog");
+    harness.fake.answer(
+        "capabilities",
+        Ok(json!({"files": true, "artefacts": true, "faces": true, "projectBacklog": true})),
+    );
+    settle(&harness, &mut runtime);
+    answer_backlog(
+        &harness,
+        &mut runtime,
+        json!({"source": {"kind": "linear", "name": "Ledger v2",
+                "url": "https://linear.app/cego/project/ledger-v2"},
+            "items": [issue("LED-3", "Close the month", "Todo", None)], "next": null}),
+    );
+    press(&mut runtime, "backlog-new-LED-3");
+    assert_eq!(
+        acts(&harness).last().unwrap()["action"],
+        json!({"_tag": "LinearIntake", "issue": "LED-3", "project": "project-ledger"})
+    );
+}
+
+#[test]
+fn refresh_reads_the_backlog_again_and_its_end_asks_for_the_next_page() {
+    let harness = Harness::new();
+    let mut runtime = backlog_of(
+        &harness,
+        vec![backlog_payments(json!({"linear": {"name": "Payments v2",
+            "url": "https://linear.app/cego/project/payments-v2-1a2b"}}))],
+        Vec::new(),
+        true,
+    );
+    let source = json!({"kind": "linear", "name": "Payments v2",
+        "url": "https://linear.app/cego/project/payments-v2-1a2b"});
+    answer_backlog(
+        &harness,
+        &mut runtime,
+        json!({"source": source, "items": [issue("PAY-1", "One", "Todo", None)], "next": "c-1"}),
+    );
+    assert_eq!(
+        harness.fake.asked_of("projectBacklog").last().unwrap(),
+        &json!({"installation": "inst-pc", "project": "project-payments", "after": "c-1"}),
+        "the end of the table asks for the next page"
+    );
+    answer_backlog(
+        &harness,
+        &mut runtime,
+        json!({"source": source, "items": [issue("PAY-2", "Two", "Todo", None)], "next": null}),
+    );
+    assert_eq!(
+        backlog_rows(&runtime),
+        ["PAY-1 One, Todo, None yet", "PAY-2 Two, Todo, None yet"]
+    );
+    let asked = harness.fake.asked_of("projectBacklog").len();
+    press(&mut runtime, "backlog-refresh");
+    assert_eq!(
+        harness.fake.asked_of("projectBacklog")[asked..],
+        [json!({"installation": "inst-pc", "project": "project-payments"})]
+    );
+    answer_backlog(
+        &harness,
+        &mut runtime,
+        json!({"source": source, "items": [issue("PAY-3", "Three", "Todo", None)], "next": null}),
+    );
+    assert_eq!(backlog_rows(&runtime), ["PAY-3 Three, Todo, None yet"]);
+}
+
+#[test]
+fn an_unreadable_or_missing_backlog_says_its_fix_and_an_archived_project_offers_no_new_task() {
+    let harness = Harness::new();
+    let mut runtime = backlog_of(
+        &harness,
+        vec![backlog_payments(json!({"linear": {"name": "Payments v2",
+            "url": "https://linear.app/cego/project/payments-v2-1a2b"}}))],
+        Vec::new(),
+        true,
+    );
+    answer_backlog(
+        &harness,
+        &mut runtime,
+        json!({"source": {"kind": "linear", "name": "Payments v2",
+                "url": "https://linear.app/cego/project/payments-v2-1a2b"},
+            "items": [], "next": null,
+            "unreadable": {"reason": "this Machine has no Linear key", "fix": "sign in to Linear"}}),
+    );
+    let unreadable = node(&runtime, "backlog-unreadable").expect("the reason is drawn");
+    assert_eq!(
+        unreadable["name"],
+        "Collie could not read it: this Machine has no Linear key. Fix: sign in to Linear"
+    );
+    assert!(backlog_rows(&runtime).is_empty());
+
+    let harness = Harness::new();
+    let mut runtime = backlog_of(
+        &harness,
+        vec![backlog_payments(json!({}))],
+        Vec::new(),
+        true,
+    );
+    answer_backlog(
+        &harness,
+        &mut runtime,
+        json!({"source": null, "items": [], "next": null,
+            "unreadable": {"reason": "no source", "fix": "none"}}),
+    );
+    let empty = node(&runtime, "backlog-empty").expect("the empty state is drawn");
+    let said = empty["name"].as_str().unwrap();
+    assert!(said.contains("give the Project a repository"), "{said}");
+    assert!(said.contains("link a Linear project"), "{said}");
+    assert!(
+        node(&runtime, "backlog-repository").is_some(),
+        "Repository… is offered"
+    );
+    assert!(
+        node(&runtime, "backlog-link-linear").is_some(),
+        "Link Linear… is offered"
+    );
+
+    let harness = Harness::new();
+    let mut runtime = backlog_of(
+        &harness,
+        vec![backlog_payments(
+            json!({"archived": true, "repository": "github.com/cego/payments",
+            "forge": "github"}),
+        )],
+        Vec::new(),
+        true,
+    );
+    answer_backlog(
+        &harness,
+        &mut runtime,
+        json!({"source": {"kind": "issues", "repository": "github.com/cego/payments",
+                "forge": "github", "url": "https://github.com/cego/payments/issues"},
+            "items": [issue("#12", "Payouts", "Open", None)], "next": null}),
+    );
+    assert_eq!(backlog_rows(&runtime), ["#12 Payouts, Open, None yet"]);
+    assert!(node(&runtime, "backlog-new-#12").is_none(), "no New Task");
+    assert!(
+        node(&runtime, "backlog-link-linear").is_none(),
+        "no Link Linear"
+    );
+}
+
+#[test]
+fn a_host_without_project_backlog_says_to_upgrade_and_is_not_asked() {
+    let harness = Harness::new();
+    let mut runtime = backlog_of(
+        &harness,
+        vec![backlog_payments(
+            json!({"repository": "github.com/cego/payments", "forge": "github"}),
+        )],
+        Vec::new(),
+        false,
+    );
+    runtime.settle_all();
+    runtime.frame(1.0);
+    assert!(support::said(
+        &runtime,
+        "Upgrade this Machine's Collie host to see its backlog"
+    ));
+    assert!(harness.fake.asked_of("projectBacklog").is_empty());
 }

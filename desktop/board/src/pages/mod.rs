@@ -3,6 +3,7 @@
 pub mod about;
 pub mod archived;
 pub mod artefacts;
+pub mod backlog;
 pub mod cleanup;
 pub mod clock;
 pub mod common;
@@ -30,4 +31,5 @@ pub struct Pages {
     pub guidance: guidance::Guidance,
     pub about: about::About,
     pub archived: archived::Archived,
+    pub backlog: backlog::Backlog,
 }
