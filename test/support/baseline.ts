@@ -11335,42 +11335,22 @@ scenario(
 );
 
 scenario(
-  "release of app!12 and api!7, where api!7 targets app!12's branch, starts app!12's Release Run first and api!7's only once app!12's merged it",
+  "release of app!12 and api!7, where api!7 targets a branch only app!12's repository has, leaves api!7 out and still releases and tags app!12",
   () =>
     runEffect(
       Effect.gen(function* () {
         const app = member("app", "12", "app-schema");
         const api = member("api", "7", "api-schema", "app-schema");
-        const { bin, merged } = yield* setOnForge([app, api]);
-        const appReleased = yield* Deferred.make<void>();
-        childWaits.set(app.invocation("release"), appReleased);
+        const { bin } = yield* tagsOnlySet([app, api], [app]);
         const status = yield* driven(
           { entry: shipped("release"), runId: "r-set", input: { mr: `${api.ref}, ${app.ref}` } },
-          (run) =>
-            Effect.gen(function* () {
-              yield* until(
-                () => Effect.sync(() => started),
-                (now) => now.length > 0,
-              );
-              expect(started).toEqual([startedChild(app, "release")]);
-              yield* merged(app);
-              yield* merged(api);
-              yield* Deferred.succeed(appReleased, undefined);
-              return yield* ended(run.status);
-            }),
+          (run) => ended(run.status),
         );
         yield* bin.restore();
-        expect(new Set(started)).toEqual(
-          new Set([
-            startedChild(app, "release"),
-            startedChild(api, "release"),
-            startedTag(app),
-            startedTag(api),
-          ]),
-        );
-        expect(status.status).toBe("complete");
+        expect(new Set(started)).toEqual(new Set([startedChild(app, "release"), startedTag(app)]));
+        expect(status.status).toBe("failed");
         expect(outcomeText(status)).toContain(
-          `2 released, 0 failed, 0 not started: ${app.url} released: done; ${api.url} released: done`,
+          `1 released, 0 failed, 0 not started, 1 left out: ${app.url} released: done; ${api.url} left out: it lands on app-schema, and the set tags main`,
         );
       }),
     ),
