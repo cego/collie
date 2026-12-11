@@ -4,7 +4,7 @@ import * as Arr from "effect/Array";
 import * as Str from "effect/String";
 import { pipe as pipe_ } from "effect/Function";
 import { withNotice } from "./redact";
-import { Clock, Effect, Option, Result, Schema } from "effect";
+import { Clock, Effect, Option, Result, Schema, Semaphore } from "effect";
 import { CardRows } from "./card-rows";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import {
@@ -102,7 +102,10 @@ import { machineName, peersOf } from "./peers";
 import { connectPeer } from "./host";
 import { clearOverride, collieOwnRefusal, err, workspaceNamed } from "./operations";
 import type { Failure, OpResult } from "./operations";
-import { Herdr } from "./herdr";
+import { Herdr, TASK_CHAT_LABEL } from "./herdr";
+import { CLAUDE_CHAT_MODEL, taskChatLaunch } from "./chat";
+import { ownCheckout, taskContext } from "./task-chat";
+import { readTaskContext } from "./task-record";
 import { runDir } from "./engine";
 import { Artefacts, projectOwner } from "./artefacts";
 import {
@@ -142,7 +145,7 @@ import {
 } from "./proposals";
 import type { Actor, ProposalRecord } from "./proposals";
 import type { Action } from "./actions";
-import { ProposalRefused, RequestConflict, stillOwes } from "./board-model";
+import { ProposalRefused, RequestConflict, stillOwes, TaskChatOpened } from "./board-model";
 import { DESCRIPTION_LIMIT } from "./project-model";
 import type { ProjectDescription } from "./project-model";
 import { Store } from "./store";
@@ -1846,6 +1849,30 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
       return { state: "applied" as const, note: `${task.label} restored`, task: task.id };
     }),
   );
+  registerExecutor("task_chat", (action, by, env) =>
+    Effect.gen(function* () {
+      if ((yield* readTask(action.task)) === null) {
+        return failed(taskMissing(action.task));
+      }
+      const opened = yield* once(
+        env.stateDir,
+        {
+          operation: "task_chat",
+          request: by.requestId,
+          ...by,
+          asked: { task: action.task },
+          result: TaskChatOpened,
+        },
+        openTaskChat(env, action.task),
+      );
+      return {
+        state: "applied" as const,
+        note: `${opened.terminal}; attach with ${opened.attach}`,
+        task: action.task,
+        chat: opened,
+      };
+    }).pipe(Effect.catch((cause) => Effect.succeed(failed(reason(cause))))),
+  );
   // WARNING: an amendment reaches agents already at work only at their next boundary; none is interrupted.
   const tellWorkingAgents = (env: PluginEnv, by: Actor, task: string, revision: number) =>
     Effect.gen(function* () {
@@ -3066,6 +3093,52 @@ export const createSuggested = Effect.fn("runActions.createSuggested")(function*
   }
 });
 
+const openingChat = Semaphore.makeUnsafe(1);
+
+// WARNING: at most one live chat per Task: core's roster is asked under the lock before a launch.
+const openTaskChat = (env: PluginEnv, task: string) =>
+  openingChat.withPermits(1)(
+    Effect.gen(function* () {
+      const herdr = new Herdr(env);
+      const answer = (terminal: string) => {
+        const returned: TaskChatOpened = {
+          terminal,
+          harness: "claude",
+          model: CLAUDE_CHAT_MODEL,
+          attach: `hc attach ${terminal}`,
+        };
+        return returned;
+      };
+      const live = yield* herdr.taskChat(task);
+      if (live !== undefined) {
+        return answer(live.terminal);
+      }
+      const runs = yield* listRuns(env, { _tag: "task", task });
+      const launch = yield* taskChatLaunch({
+        env,
+        task,
+        context: taskContext({
+          id: task,
+          machine: undefined,
+          task: yield* CardRows.use((rows) => rows.viewOf(task)),
+          read: yield* readTaskContext({ task, stateDir: env.stateDir }),
+          kept: undefined,
+          now: yield* Clock.currentTimeMillis,
+        }),
+        checkout: yield* ownCheckout(Arr.map(runs, (run) => run.worktree?.path)),
+      });
+      const terminal = `${task}-chat`;
+      yield* herdr.agentLaunch({
+        name: terminal,
+        argv: ["claude", ...launch.args],
+        cwd: launch.cwd,
+        env: launch.serverEnv,
+        labels: { [TASK_CHAT_LABEL]: task, harness: "claude", model: CLAUDE_CHAT_MODEL },
+      });
+      return answer(terminal);
+    }),
+  );
+
 // WARNING: carried out without a proposal, because the human already asked for it.
 export const carryOutAsked = Effect.fn("runActions.carryOutAsked")(function* (
   env: PluginEnv,
@@ -3080,6 +3153,7 @@ export const carryOutAsked = Effect.fn("runActions.carryOutAsked")(function* (
     task?: string;
     project?: string;
     filed?: ReadonlyArray<Filing>;
+    chat?: TaskChatOpened;
   }> = [];
   for (const [index, action] of actions.entries()) {
     const executor = executorFor(action.kind);

@@ -165,8 +165,10 @@ fn a_cards_record_reaches_its_pane_only_on_terminal_and_back_leaves_it_for_the_b
         [(
             TerminalPayload {
                 installation: "inst-build".into(),
-                run_id: "r1".into(),
+                pane: "2".into(),
+                run_id: Some("r1".into()),
                 agent: None,
+                terminal: None,
                 cols: 100,
                 rows: 30,
             },

@@ -423,6 +423,7 @@ impl App {
             self.route_returned();
         }
         self.keep_focus(seen);
+        self.settle_task_chats();
         self.settle_answers();
         self.read_credentials();
         let notices = self.board.flock.notices.len();

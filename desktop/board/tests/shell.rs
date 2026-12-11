@@ -20,6 +20,7 @@ fn runtime(app: App) -> Runtime<App> {
             scale: 1.0,
         },
     );
+    runtime.on_key = Some(collie_desktop_board::shell::on_key);
     runtime.frame(0.0);
     runtime
 }
@@ -50,6 +51,19 @@ fn each_sidebar_row_opens_its_page_and_the_toolbar_names_it() {
         });
         assert!(named, "nothing but the sidebar row says {}", page.title());
     }
+}
+
+/// Taps `key` without letting what moves land first, as a popover's surface is pressed.
+fn tap_in_place(runtime: &mut Runtime<App>, key: &str, at: f64) {
+    runtime.invalidate();
+    runtime.frame_at(at);
+    let (x, y) = runtime.find(key).unwrap_or_else(|| panic!("no {key}"));
+    runtime.pointer_move(x, y);
+    runtime.frame_at(at + 16.0);
+    runtime.pointer_down(x, y);
+    runtime.frame_at(at + 50.0);
+    runtime.pointer_up(x, y);
+    runtime.frame_at(at + 100.0);
 }
 
 #[test]
@@ -161,12 +175,13 @@ fn the_chats_width_is_taken_from_settings_and_saved_once_a_drag_lets_go() {
 #[test]
 fn the_windows_focus_reaches_an_open_terminal_and_its_scale_is_the_displays() {
     let mut app = App::default();
-    app.terminal = Some(collie_desktop_terminal::view::Tab::new(
-        None,
-        "laptop".into(),
-        80,
-        24,
-    ));
+    app.terminal = Some(collie_desktop_board::shell::panes::Held {
+        run: None,
+        id: 0,
+        agent: None,
+        said: None,
+        tab: collie_desktop_terminal::view::Tab::new(None, "laptop".into(), 80, 24),
+    });
     let mut runtime = Runtime::new(
         app,
         view,
@@ -229,7 +244,7 @@ fn texts(runtime: &Runtime<App>, prefix: &str) -> Vec<String> {
 }
 
 #[test]
-fn the_toolbar_says_each_accounts_busiest_window_and_opens_the_usage_page() {
+fn the_status_button_says_each_accounts_busiest_window_and_links_to_the_usage_page() {
     let harness = Harness::<App>::new();
     let mut app = live_app(&harness, &["mk-pc", "vm-mk"]);
     app.ask_usage_when_due(NOW);
@@ -274,14 +289,12 @@ fn the_toolbar_says_each_accounts_busiest_window_and_opens_the_usage_page() {
         texts(&runtime, "toolbar-usage-"),
         ["Claude 72%", "ChatGPT out"]
     );
-    let usage = runtime
-        .elements()
-        .iter()
-        .find(|e| e.key.as_deref() == Some("usage"))
-        .map(|e| e.label.clone())
-        .expect("the toolbar's Usage");
-    assert_eq!(usage.as_deref(), Some("Usage: Claude 72%, ChatGPT out"));
-    tap(&mut runtime, "usage", 100.0);
+    assert_eq!(
+        label_of(&runtime, "status"),
+        "Flock: 2 of 2 Machines reached. Usage: Claude 72%, ChatGPT out"
+    );
+    tap(&mut runtime, "status", 100.0);
+    tap_in_place(&mut runtime, "status-usage", 600.0);
     assert_eq!(runtime.state.nav.page, Page::Usage);
 }
 
@@ -463,6 +476,360 @@ fn within_bounds(node: &Value, key: &str) -> Option<f64> {
         .find_map(|child| within_bounds(child, key))
 }
 
+fn task_card(id: &str, name: &str, more: Value) -> Value {
+    let mut task = json!({
+        "id": id, "name": name, "project": "content", "state": "active", "steps": [],
+        "sentence": format!("{name} is under way."), "age": "5m", "drift": null, "held": null,
+        "heldBy": null, "decision": null, "agents": [], "children": [], "mr": null,
+        "branch": null, "disposition": null, "landed": false, "ended": null, "mrState": null,
+        "planReady": false, "offer": null, "run": format!("r-{id}"), "runs": [format!("r-{id}")],
+        "at": NOW,
+    });
+    for (key, value) in more.as_object().into_iter().flatten() {
+        task[key] = value.clone();
+    }
+    task
+}
+
+/// mk-pc's board: `tasks` and the Payments Project.
+fn board_of(tasks: Vec<Value>) -> Value {
+    let mut board = snapshot("p-mk-pc", "mk-pc");
+    board["message"]["tasks"] = json!(tasks);
+    board["message"]["projects"] = json!([{"installation": "inst-mk-pc", "id": "project-payments",
+        "name": "Payments", "starred": false, "archived": false, "tasks": 1.0, "needs": 0.0}]);
+    board
+}
+
+fn in_payments() -> Value {
+    json!({"projectId": {"installation": "inst-mk-pc", "id": "project-payments"}})
+}
+
+fn element(runtime: &Runtime<App>, key: &str) -> Option<rune::ElementInfo> {
+    runtime
+        .elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some(key) && !e.exiting)
+}
+
+fn label_of(runtime: &Runtime<App>, key: &str) -> String {
+    element(runtime, key)
+        .and_then(|e| e.label.or(e.text))
+        .unwrap_or_else(|| panic!("no {key}"))
+}
+
+fn press(runtime: &mut Runtime<App>, key: rune::Key, mods: rune::Mods) {
+    runtime.key(rune::KeyEvent { key, mods });
+    runtime.frame(1.0);
+}
+
+fn ctrl_k(runtime: &mut Runtime<App>) {
+    let mods = rune::Mods {
+        ctrl: true,
+        cmd: true,
+        ..rune::Mods::default()
+    };
+    press(runtime, rune::Key::Command('k'), mods);
+}
+
+#[test]
+fn an_open_task_is_named_once_in_the_breadcrumb_and_its_project_crumb_shows_the_project() {
+    let harness = Harness::<App>::new();
+    let mut app = live_app(&harness, &[]);
+    app.apply(
+        serde_json::from_value(board_of(vec![task_card(
+            "t1",
+            "Handle duplicate refunds",
+            in_payments(),
+        )]))
+        .unwrap(),
+    );
+    let mut runtime = runtime(app);
+    assert_eq!(label_of(&runtime, "breadcrumb"), "Board");
+    tap(&mut runtime, "card-t1-name", 100.0);
+    assert_eq!(
+        label_of(&runtime, "breadcrumb"),
+        "Board › Payments › Handle duplicate refunds"
+    );
+    let toolbar = element(&runtime, "toolbar").expect("the title bar");
+    assert_eq!(toolbar.label, None, "the title bar has no title of its own");
+    tap(&mut runtime, "crumb-project", 600.0);
+    assert!(runtime.state.record.open.is_none());
+    assert_eq!(
+        runtime.state.nav.scope.as_ref().map(|s| s.id.as_str()),
+        Some("project-payments")
+    );
+    assert_eq!(label_of(&runtime, "breadcrumb"), "Board › Payments");
+}
+
+#[test]
+fn ctrl_k_finds_a_task_or_a_page_by_part_of_its_name_and_enter_opens_it() {
+    let harness = Harness::<App>::new();
+    let mut app = live_app(&harness, &[]);
+    app.apply(
+        serde_json::from_value(board_of(vec![
+            task_card("t1", "Handle duplicate refunds", in_payments()),
+            task_card("t2", "Rename the ledger", json!({})),
+        ]))
+        .unwrap(),
+    );
+    let mut runtime = runtime(app);
+    ctrl_k(&mut runtime);
+    assert!(
+        element(&runtime, "switcher-input").is_some(),
+        "the switcher is open"
+    );
+    press(
+        &mut runtime,
+        rune::Key::Text("dupl".into()),
+        rune::Mods::default(),
+    );
+    press(&mut runtime, rune::Key::Enter, rune::Mods::default());
+    let open = runtime
+        .state
+        .record
+        .open
+        .as_ref()
+        .expect("a record is open");
+    assert_eq!(open.run, "r-t1");
+    assert!(
+        element(&runtime, "switcher-input").is_none(),
+        "the switcher closed"
+    );
+
+    ctrl_k(&mut runtime);
+    press(
+        &mut runtime,
+        rune::Key::Text("usag".into()),
+        rune::Mods::default(),
+    );
+    press(&mut runtime, rune::Key::Enter, rune::Mods::default());
+    assert_eq!(runtime.state.nav.page, Page::Usage);
+}
+
+fn weekly(used: f64) -> Value {
+    json!({"kind": "weekly", "label": "Weekly", "model": null, "usedPercent": used,
+        "resetsAt": "2026-10-10T08:00:00Z", "reached": false})
+}
+
+#[test]
+fn the_status_button_says_what_is_unreached_and_the_busiest_usage_and_opens_their_detail() {
+    let harness = Harness::<App>::new();
+    let mut app = live_app(&harness, &["mk-pc", "vm-mk"]);
+    let lost = json!({"_tag": "Lost", "machine": {"profile": "p-vm-mk", "name": "vm-mk"},
+        "state": "unreachable", "reason": "ssh: connection refused", "at": 5});
+    app.apply(serde_json::from_value(lost).unwrap());
+    app.pages.usage.machines = serde_json::from_value(json!([usage_of(
+        "mk-pc",
+        vec![reading(
+            "claude",
+            "org:acct",
+            "me@example.com",
+            vec![window(40.0, false), weekly(90.0)],
+            "2026-10-08T07:57:00Z"
+        )]
+    )]))
+    .unwrap();
+    let mut runtime = runtime(app);
+    assert_eq!(texts(&runtime, "toolbar-usage-"), ["Claude 90%"]);
+    assert_eq!(
+        label_of(&runtime, "status"),
+        "Flock: 1 of 2 Machines reached · vm-mk: out of reach. Usage: Claude 90%"
+    );
+    assert_eq!(label_of(&runtime, "status-dot-p-vm-mk"), "vm-mk: Failed");
+    assert_eq!(label_of(&runtime, "status-dot-p-mk-pc"), "mk-pc: Done");
+
+    tap(&mut runtime, "status", 100.0);
+    assert_eq!(
+        label_of(&runtime, "status-machine-p-mk-pc"),
+        "mk-pc: reached"
+    );
+    assert_eq!(
+        label_of(&runtime, "status-machine-p-vm-mk"),
+        "vm-mk: out of reach"
+    );
+    let windows: Vec<String> = runtime
+        .elements()
+        .iter()
+        .filter(|e| e.role == "progressbar" && e.path.contains("status-detail"))
+        .filter_map(|e| e.label.clone())
+        .collect();
+    assert_eq!(windows, ["Session: 40%", "Weekly: 90%"]);
+    assert!(
+        element(&runtime, "status-usage").is_some(),
+        "a link to Usage"
+    );
+    tap_in_place(&mut runtime, "status-machines", 700.0);
+    assert_eq!(runtime.state.nav.page, Page::Machines);
+    assert!(
+        element(&runtime, "status-machines").is_none(),
+        "the popover closed"
+    );
+}
+
+fn sized(app: App, width: f32) -> Runtime<App> {
+    let mut runtime = Runtime::new(
+        app,
+        view,
+        (width, 900.0),
+        Env {
+            system_dark: true,
+            scale: 1.0,
+        },
+    );
+    runtime.on_key = Some(collie_desktop_board::shell::on_key);
+    settled(&mut runtime);
+    runtime
+}
+
+fn settled(runtime: &mut Runtime<App>) {
+    for _ in 0..3 {
+        runtime.settle_all();
+        runtime.frame(0.0);
+    }
+}
+
+/// The sidebar as a screen reader walks it: each group's name with a colon, then each row's
+/// name and, in brackets, the count it says.
+fn sidebar_said(runtime: &Runtime<App>) -> Vec<String> {
+    let tree = runtime.accessibility_json();
+    let mut said = Vec::new();
+    for part in ["sidebar-list", "sidebar-footer"] {
+        let part = keyed(&tree, part).unwrap_or_else(|| panic!("no {part}"));
+        for entry in part["children"].as_array().into_iter().flatten() {
+            let label = entry["name"].as_str().unwrap_or_default();
+            let count = entry["description"].as_str().unwrap_or_default();
+            said.push(match (entry["role"].as_str(), count) {
+                (Some("group"), _) => format!("{label}:"),
+                (_, "") => label.to_string(),
+                _ => format!("{label} ({count})"),
+            });
+        }
+    }
+    said
+}
+
+fn sidebar_width(runtime: &Runtime<App>) -> f64 {
+    within_bounds(&runtime.accessibility_json(), "sidebar-list").expect("the sidebar")
+}
+
+#[test]
+fn the_sidebar_groups_its_pages_under_flock_and_playbook() {
+    let runtime = sized(App::default(), 1600.0);
+    assert_eq!(
+        sidebar_said(&runtime),
+        [
+            "Board",
+            "Projects:",
+            "Archived",
+            "Flock:",
+            "Machines",
+            "Schedules",
+            "Usage",
+            "Playbook:",
+            "Workflows",
+            "Guidance",
+            "Artefacts",
+            "Settings",
+        ]
+    );
+}
+
+#[test]
+fn below_1300_points_the_sidebar_is_a_rail_that_says_what_it_did_and_the_toggle_unfolds_it() {
+    let mut runtime = sized(support::busy_board(), 1600.0);
+    let rows = |said: Vec<String>| -> Vec<String> {
+        said.into_iter().filter(|s| !s.ends_with(':')).collect()
+    };
+    let full = sidebar_said(&runtime);
+    assert!(full.contains(&"Board (1)".to_string()), "{full:?}");
+    assert!(sidebar_width(&runtime) > 160.0);
+
+    runtime.set_viewport((1200.0, 900.0), 1.0);
+    settled(&mut runtime);
+    assert!(sidebar_width(&runtime) < 60.0, "a rail");
+    assert_eq!(rows(sidebar_said(&runtime)), rows(full.clone()));
+
+    tap(&mut runtime, "sidebar-toggle", 100.0);
+    settled(&mut runtime);
+    assert!(sidebar_width(&runtime) > 160.0, "the full sidebar at 1200");
+    assert_eq!(sidebar_said(&runtime), full);
+}
+
+#[test]
+fn a_page_uses_the_width_of_a_wide_window() {
+    let harness = Harness::<App>::new();
+    let mut runtime = sized(support::flock_app(&harness), 1720.0);
+    runtime.update(|app, _| app.open_page(Page::Machines));
+    settled(&mut runtime);
+    let tree = runtime.accessibility_json();
+    let page = keyed(&tree, "machines-page").expect("the Machines page");
+    let content = within_bounds(page, "page-content").expect("its content");
+    assert!(content > 920.0, "{content}");
+    let prose: Vec<_> = runtime
+        .elements()
+        .into_iter()
+        .filter(|e| {
+            e.path.contains("machines-page")
+                && (e.path.contains("reach") || e.path.contains("in-sync"))
+                && e.text.as_deref().is_some_and(|t| !t.is_empty())
+        })
+        .collect();
+    assert!(!prose.is_empty(), "the page says how its Machines are");
+    for line in prose {
+        assert!(
+            line.rect[2] <= 680.0,
+            "prose keeps a reading measure: {:?} is {} wide",
+            line.text,
+            line.rect[2]
+        );
+    }
+}
+
+#[test]
+fn the_chat_toggle_counts_the_decisions_that_wait() {
+    let harness = Harness::<App>::new();
+    let mut app = live_app(&harness, &[]);
+    let asks = |run: &str| {
+        json!({"state": "blocked", "decision": {"kind": "question", "run": run, "id": "approve",
+            "step": "implement", "topic": "the path", "text": "Ship it?", "agent": null,
+            "options": [{"id": "yes", "title": "Yes", "subtitle": null}]}})
+    };
+    app.apply(
+        serde_json::from_value(board_of(vec![
+            task_card("t1", "Handle duplicate refunds", {
+                let mut more = asks("r-t1");
+                more["projectId"] = in_payments()["projectId"].clone();
+                more
+            }),
+            task_card("t2", "Rename the ledger", asks("r-t2")),
+            task_card("t3", "Tidy the docs", json!({})),
+        ]))
+        .unwrap(),
+    );
+    let mut runtime = runtime(app);
+    assert_eq!(texts(&runtime, "chat-decisions"), ["2"]);
+    assert!(
+        label_of(&runtime, "open-chat").ends_with("2 decisions wait"),
+        "{}",
+        label_of(&runtime, "open-chat")
+    );
+    runtime.update(|app, tx| {
+        app.open_scope(
+            Some(collie_desktop_board::board::model::Scope {
+                installation: "inst-mk-pc".into(),
+                id: "project-payments".into(),
+            }),
+            tx,
+        )
+    });
+    runtime.frame(0.0);
+    assert_eq!(
+        texts(&runtime, "chat-decisions"),
+        ["1"],
+        "a Project's toggle counts its own"
+    );
+}
+
 #[test]
 fn the_chat_dock_starts_closed_unless_settings_say_it_was_left_open() {
     let mut app = App::default();
@@ -512,37 +879,6 @@ fn opening_and_closing_the_dock_is_saved_for_the_next_start() {
         harness.fake.asked_of("setSettings"),
         [json!({ "chatOpen": true }), json!({ "chatOpen": false })]
     );
-}
-
-#[test]
-fn the_closed_chat_toggle_carries_what_waits_on_you_in_the_pages_scope() {
-    let mut runtime = runtime(support::busy_board());
-    let toggle = |runtime: &Runtime<App>| {
-        let elements = runtime.elements();
-        let label = |key: &str| {
-            elements
-                .iter()
-                .find(|e| e.key.as_deref() == Some(key) && !e.exiting)
-                .map(|e| e.label.clone().or(e.text.clone()).unwrap_or_default())
-        };
-        (label("open-chat").unwrap(), label("open-chat-waiting"))
-    };
-    assert_eq!(
-        toggle(&runtime),
-        ("Show the chat: 1 waits on you".into(), Some("1".into()))
-    );
-    runtime.update(|app, tx| {
-        app.open_scope(
-            Some(collie_desktop_board::board::model::Scope {
-                installation: "inst-pc".into(),
-                id: "ledger".into(),
-            }),
-            tx,
-        );
-    });
-    runtime.settle_all();
-    runtime.frame(0.0);
-    assert_eq!(toggle(&runtime), ("Show the chat".into(), None));
 }
 
 fn payments() -> collie_desktop_board::board::model::Scope {

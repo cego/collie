@@ -20,9 +20,8 @@ pub use shell::view;
 
 use collie_desktop_chat::host::{Done, Each, Ended, Stop};
 use collie_desktop_chat::{Chat, Host};
-use collie_desktop_protocol::generated::{About, AguiEvent};
+use collie_desktop_protocol::generated::{About, AguiEvent, TaskChatSuccessOpenedChat};
 pub use collie_desktop_protocol::log;
-use collie_desktop_terminal::view::Tab;
 use rune::{El, col};
 use rune_kit::Kit;
 use serde_json::Value;
@@ -35,12 +34,24 @@ pub struct App {
     pub machines: Vec<Shown>,
     /// Why the board stopped hearing from the core, once it has.
     pub ended: Option<String>,
-    pub terminal: Option<Tab>,
+    /// The Terminal tab's shown pane.
+    pub terminal: Option<shell::panes::Held>,
+    pub beside: Option<shell::panes::Held>,
+    /// A working Flow Step's pane, drawn in its Terminal part.
+    pub step: Option<shell::panes::Held>,
+    pub popped: Vec<Option<shell::panes::Held>>,
+    pub pop_outs: Vec<Option<shell::panes::Out>>,
+    pub pop_window: Option<shell::panes::PopWindow>,
     /// Counts the terminals opened, so a closed one's late frames are dropped.
     pub opened: u64,
     /// Counts Open report presses, so only the latest one's read opens its report.
     pub report_presses: u64,
     pub go_to: Option<GoTo>,
+    /// The Task chats each host answered `task_chat` with, by installation and Task.
+    pub task_chats: std::collections::HashMap<(String, String), TaskChatSuccessOpenedChat>,
+    /// The reference "Send to…" offers, while its list is open.
+    pub send_to: Option<String>,
+    pub sending: Option<shell::send::Sending>,
     pub chat: Chat,
     pub nav: shell::Nav,
     pub pages: pages::Pages,
@@ -55,6 +66,9 @@ pub struct App {
     pub kept_diff: Option<DiffTab>,
     pub flow: Option<flow::FlowMap>,
     stop_record: Option<Box<dyn FnOnce()>>,
+    /// The record streams read for each drawn pane's own Run, by Run, each with its own serial.
+    launch_reads: std::collections::HashMap<String, (u64, calls::Stop)>,
+    launch_read_serial: u64,
     /// The open Run's record, and each Run's review comment drafts and viewed files.
     pub record: record::Records,
     pub timing: std::cell::RefCell<timing::Timing>,

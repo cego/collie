@@ -27,7 +27,7 @@ import {
   HeldConversation,
 } from "./chat-view";
 import { Drawn } from "./scale";
-import { FlockSettings } from "./flock-settings";
+import { FlockSetting, FlockSettings } from "./flock-settings";
 import { CleanupListing } from "./machine-cleanup";
 import { MachineSchedules } from "./schedules";
 import { SavedStart } from "../../../src/schedule-model";
@@ -55,6 +55,7 @@ import {
   RunRevision,
   Startable,
   sortBoard,
+  TaskChatOpened,
   TaskView,
 } from "../../../src/board-model";
 import type { ProjectSuggestion, ProjectView } from "../../../src/board-model";
@@ -373,6 +374,26 @@ export const MachineGuidance = Schema.Struct({
 });
 export type MachineGuidance = typeof MachineGuidance.Type;
 
+export const FellBack = Schema.Struct({
+  run: Schema.String,
+  agent: Schema.String,
+  on: Schema.String,
+  from: Schema.String,
+});
+
+export const LiveAgents = Schema.Struct({
+  installation: Schema.String,
+  run: Schema.String,
+  agents: Schema.Array(Schema.String),
+});
+
+export const MachineFallbacks = Schema.Struct({
+  profile: Schema.String,
+  name: Schema.String,
+  fallbacks: Schema.Array(FellBack),
+  problem: Schema.NullOr(Schema.String),
+});
+
 export class ActionFailed extends Schema.TaggedError<
   ActionFailed,
   { readonly brand: unique symbol }
@@ -472,6 +493,13 @@ export const KeptRecord = Schema.Struct({
 });
 export type KeptRecord = typeof KeptRecord.Type;
 
+// WARNING: a host older than task_chat refuses it as an unknown kind, and Desktop then draws the Task chat itself.
+export const TaskChatAnswer = Schema.Union([
+  Schema.TaggedStruct("Opened", { chat: TaskChatOpened }),
+  Schema.TaggedStruct("NotOffered", {}),
+]);
+export type TaskChatAnswer = typeof TaskChatAnswer.Type;
+
 export const DesktopRpcs = RpcGroup.make(
   Rpc.make("flock", { success: FlockItem, stream: true }),
   Rpc.make("act", {
@@ -494,6 +522,11 @@ export const DesktopRpcs = RpcGroup.make(
     success: Schema.NullOr(CardDetail),
     error: ActionFailed,
   }),
+  Rpc.make("taskChat", {
+    payload: { installation: Schema.String, task: Schema.String },
+    success: TaskChatAnswer,
+    error: ActionFailed,
+  }),
   Rpc.make("goToPane", {
     payload: { installation: Schema.String, runId: Schema.String },
     success: WentToPane,
@@ -502,8 +535,10 @@ export const DesktopRpcs = RpcGroup.make(
   Rpc.make("terminal", {
     payload: {
       installation: Schema.String,
-      runId: Schema.String,
+      pane: Schema.String,
+      runId: Schema.optionalKey(Schema.String),
       agent: Schema.optionalKey(Schema.String),
+      terminal: Schema.optionalKey(Schema.String),
       cols: Schema.Int,
       rows: Schema.Int,
     },
@@ -512,7 +547,10 @@ export const DesktopRpcs = RpcGroup.make(
     stream: true,
   }),
   // WARNING: never recorded anywhere.
-  Rpc.make("terminalSend", { payload: { command: TerminalCommand }, error: ActionFailed }),
+  Rpc.make("terminalSend", {
+    payload: { pane: Schema.String, command: TerminalCommand },
+    error: ActionFailed,
+  }),
   Rpc.make("openLink", { payload: { url: Schema.String } }),
   Rpc.make("definitions", {
     payload: { installation: Schema.String },
@@ -548,6 +586,16 @@ export const DesktopRpcs = RpcGroup.make(
   }),
   Rpc.make("setFlockSettings", {
     payload: { changes: Schema.Array(Schema.Struct({ key: Schema.String, value: Schema.String })) },
+    success: Schema.String,
+    error: ActionFailed,
+  }),
+  Rpc.make("removeFlockSetting", {
+    payload: { key: Schema.String },
+    success: FlockSetting,
+    error: ActionFailed,
+  }),
+  Rpc.make("restoreFlockSetting", {
+    payload: { key: Schema.String, setting: FlockSetting },
     success: Schema.String,
     error: ActionFailed,
   }),
@@ -606,6 +654,10 @@ export const DesktopRpcs = RpcGroup.make(
     error: ActionFailed,
   }),
   Rpc.make("usage", { success: Schema.Array(MachineUsage) }),
+  Rpc.make("fallbacks", {
+    payload: { live: Schema.Array(LiveAgents) },
+    success: Schema.Array(MachineFallbacks),
+  }),
   Rpc.make("catalogues", { success: Schema.Array(MachineCatalogue) }),
   Rpc.make("connectionReadings", { success: Schema.Array(MachineConnections) }),
   Rpc.make("reuseConnection", {

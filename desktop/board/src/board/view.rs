@@ -1030,6 +1030,11 @@ pub(crate) fn card_menu(
                 })
                 .on_select(move |app: &mut App| app.select_for_filing(&pick)),
             );
+            let send = key.clone();
+            items.insert(
+                0,
+                MenuItem::new("Send to…").on_select(move |app: &mut App| app.send_card_to(&send)),
+            );
             items.append(&mut report_rest);
             if let Some(linear) = &task.linear {
                 let url = linear.url.clone();
