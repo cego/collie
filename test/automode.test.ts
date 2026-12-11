@@ -31,7 +31,7 @@ const SESSION = {
 };
 
 const made = (forge: MrForge, branch: string) => ({
-  created: { branch, checkout: SESSION.cwd, repository: SESSION.cwd, origin: ORIGIN[forge] },
+  created: [{ branch, checkout: SESSION.cwd, repository: SESSION.cwd, origin: ORIGIN[forge] }],
 });
 
 const blockFor = (
@@ -141,12 +141,14 @@ test("an origin's embedded credentials never reach the block", () =>
       const { block } = yield* blockFor(
         "gitlab",
         {
-          created: {
-            branch: "me/new-work",
-            checkout: SESSION.cwd,
-            repository: SESSION.cwd,
-            origin: "https://gitlab.example.com/group/app.git",
-          },
+          created: [
+            {
+              branch: "me/new-work",
+              checkout: SESSION.cwd,
+              repository: SESSION.cwd,
+              origin: "https://gitlab.example.com/group/app.git",
+            },
+          ],
         },
         { origin: `https://oauth2:${token}@gitlab.example.com/group/app.git` },
       );
@@ -182,7 +184,7 @@ test("a created branch a GitLab wildcard rule or a GitHub ruleset matches gets n
 test("a branch the Run was given, as a review's fix agent works on, gets no history allowance and asks no forge", () =>
   runEffect(
     Effect.gen(function* () {
-      const { block, calls } = yield* blockFor("gitlab", { created: null });
+      const { block, calls } = yield* blockFor("gitlab", { created: [] });
       expect(Arr.some(block.allow, (one) => pipe_(one, Str.startsWith(HISTORY)))).toBe(false);
       expect(block.environment[2]).toContain("which this Run was given and did not create");
       expect(Arr.filter(calls, (call) => pipe_(call, Str.startsWith("glab")))).toEqual([]);
@@ -201,12 +203,14 @@ test("a branch of the same name in another repository than the Run's checkout ge
   runEffect(
     Effect.gen(function* () {
       const elsewhere = {
-        created: {
-          branch: "me/new-work",
-          checkout: "/work/other",
-          repository: "/work/other",
-          origin: ORIGIN.gitlab,
-        },
+        created: [
+          {
+            branch: "me/new-work",
+            checkout: "/work/other",
+            repository: "/work/other",
+            origin: ORIGIN.gitlab,
+          },
+        ],
       };
       const { block } = yield* blockFor("gitlab", elsewhere);
       expect(Arr.some(block.allow, (one) => pipe_(one, Str.startsWith(HISTORY)))).toBe(false);
@@ -220,17 +224,44 @@ test("a subdirectory of the Run's checkout keeps the history allowance", () =>
       const { block } = yield* blockFor(
         "gitlab",
         {
-          created: {
-            branch: "me/new-work",
-            checkout: "/work",
-            repository: "/work",
-            origin: ORIGIN.gitlab,
-          },
+          created: [
+            {
+              branch: "me/new-work",
+              checkout: "/work",
+              repository: "/work",
+              origin: ORIGIN.gitlab,
+            },
+          ],
         },
         {},
         { "/work/app": "/work" },
       );
       expect(Arr.some(block.allow, (one) => pipe_(one, Str.startsWith(HISTORY)))).toBe(true);
+    }),
+  ));
+
+test("a Task's same-named branch recorded first in another repository does not hide the one this checkout's clone created", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const { block } = yield* blockFor("gitlab", {
+        created: [
+          {
+            branch: "me/new-work",
+            checkout: "/work/api",
+            repository: "/work/api",
+            origin: "git@gitlab.example.com:group/api.git",
+          },
+          {
+            branch: "me/new-work",
+            checkout: "/work/other",
+            repository: "/work/other",
+            origin: ORIGIN.gitlab,
+          },
+          made("gitlab", "me/new-work").created[0]!,
+        ],
+      });
+      expect(Arr.some(block.allow, (one) => pipe_(one, Str.startsWith(HISTORY)))).toBe(true);
+      expect(block.environment[2]).toContain("which this Run's Task created.");
     }),
   ));
 
@@ -252,7 +283,7 @@ test("a roaming Run's checkout is detached at the default branch and gets no his
     Effect.gen(function* () {
       const { block } = yield* blockFor(
         "gitlab",
-        { created: null, roaming: true },
+        { created: [], roaming: true },
         { branch: "HEAD" },
       );
       expect(block.environment[2]).toContain("detached at the default branch");
@@ -288,12 +319,14 @@ const taskBranch = Effect.gen(function* () {
   yield* git(root, "clone", "--quiet", clone, `${root}/other`);
   yield* git(`${root}/other`, "checkout", "--quiet", "-b", "me/new-work");
   const authority: RunAuthority = {
-    created: {
-      branch: "me/new-work",
-      checkout: `${root}/first`,
-      repository: clone,
-      origin: ORIGIN.gitlab,
-    },
+    created: [
+      {
+        branch: "me/new-work",
+        checkout: `${root}/first`,
+        repository: clone,
+        origin: ORIGIN.gitlab,
+      },
+    ],
     roaming: false,
     started: null,
   };

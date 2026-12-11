@@ -4100,7 +4100,8 @@ and your own lists still apply. Collie never writes `soft_deny` or `hard_deny`, 
 
 **"The Run's Task created the branch"** is recorded when a Run's checkout is placed: the
 branch was neither a local branch nor on `origin` before. A follow-up Run placed on that
-branch has its Task's record. A checkout that already existed, a branch given outside the
+branch has every record its Task holds for a branch of that name, and its launch takes the
+one on its own checkout's origin and clone. A checkout that already existed, a branch given outside the
 Task, such as another person's merge request under review, a roaming checkout, and a Run
 recorded before this was kept never created one.
 

@@ -599,11 +599,12 @@ export const SDK_DECLARATIONS = `declare module "collie" {
     };
     /** What a Claude agent's auto mode is told this Run authorises: the branch it made, and who started it. */
     readonly authority: {
-      readonly created: {
+      readonly created: ReadonlyArray<{
         readonly branch: string;
         readonly checkout: string;
+        readonly repository: string;
         readonly origin: string;
-      } | null;
+      }>;
       readonly roaming: boolean;
       readonly started: { readonly door: "board" | "desktop" | "cli-tty" | "chat"; readonly words: string } | null;
     };
@@ -6393,14 +6394,10 @@ export const hostLayer: (options: {
                     const remote = yield* runShell("git", ["remote", "get-url", "origin"], cwd);
                     const origin =
                       remote.code === 0 ? withoutCredentials(Str.trim(remote.stdout)) : null;
-                    const created = Arr.some(rows, (row) => {
-                      const made = authorityOf(
-                        Option.getOrUndefined(decodePlaced(row.checkout ?? ""))?.worktree ?? null,
-                        undefined,
-                        row.project,
-                      ).created;
-                      return made?.branch === branch && made.origin === origin;
-                    });
+                    const created = Arr.some(
+                      createdIn(rows, branch),
+                      (made) => made.origin === origin,
+                    );
                     if (!created) {
                       return yield* fail(
                         `no Run of this Task created ${branch} on origin, so --force-with-lease cannot publish it`,
@@ -8273,16 +8270,32 @@ const authorityOf: (
 ) => RunAuthority = (worktree, started, repository) => ({
   created:
     worktree?.created_branch === true && worktree.created_on !== null
-      ? {
-          branch: worktree.branch,
-          checkout: worktree.path,
-          repository,
-          origin: worktree.created_on,
-        }
-      : null,
+      ? [
+          {
+            branch: worktree.branch,
+            checkout: worktree.path,
+            repository,
+            origin: worktree.created_on,
+          },
+        ]
+      : [],
   roaming: worktree !== null && worktree.branch === "",
   started: started ?? null,
 });
+
+const createdIn = (rows: ReadonlyArray<RunRow>, branch: string) =>
+  Arr.filter(
+    Arr.flatMap(
+      rows,
+      (row) =>
+        authorityOf(
+          Option.getOrUndefined(decodePlaced(row.checkout ?? ""))?.worktree ?? null,
+          undefined,
+          row.project,
+        ).created,
+    ),
+    (made) => made.branch === branch,
+  );
 
 const taskAuthority = (
   store: StoreApi,
@@ -8290,24 +8303,9 @@ const taskAuthority = (
   task: string | null,
   branch: string | null,
 ) =>
-  own.created !== null || own.roaming || task === null || branch === null
+  own.created.length > 0 || own.roaming || task === null || branch === null
     ? Effect.succeed(own)
-    : Effect.map(store.inTask(task), (runs) => ({
-        ...own,
-        created:
-          Arr.findFirst(
-            Arr.map(
-              runs,
-              (run) =>
-                authorityOf(
-                  Option.getOrUndefined(decodePlaced(run.checkout ?? ""))?.worktree ?? null,
-                  undefined,
-                  run.project,
-                ).created,
-            ),
-            (created) => created?.branch === branch,
-          ).pipe(Option.getOrNull) ?? null,
-      }));
+    : Effect.map(store.inTask(task), (runs) => ({ ...own, created: createdIn(runs, branch) }));
 
 const unplaced = (row: RunRow) => row.checkout === null && row.placing !== null;
 

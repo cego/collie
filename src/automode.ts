@@ -45,7 +45,7 @@ export interface CreatedBranch {
 }
 
 export interface RunAuthority {
-  readonly created: CreatedBranch | null;
+  readonly created: ReadonlyArray<CreatedBranch>;
   readonly roaming: boolean;
   readonly started: Started | null;
 }
@@ -93,17 +93,21 @@ export const autoModeFacts = <R>(
     const url = remote.code === 0 ? Str.trim(remote.stdout) || null : null;
     const head = yield* run("git", ["symbolic-ref", "--quiet", "--short", "HEAD"], session.cwd);
     const branch = head.code === 0 ? Str.trim(head.stdout) || null : null;
-    const created =
-      !own.roaming &&
-      own.created !== null &&
-      branch === own.created.branch &&
-      url !== null &&
-      withoutCredentials(url) === own.created.origin &&
-      (yield* sameRepository(session.cwd, own.created, run));
+    const candidates = own.roaming
+      ? []
+      : Arr.filter(
+          own.created,
+          (made) =>
+            made.branch === branch && url !== null && made.origin === withoutCredentials(url),
+        );
+    const created = Arr.some(
+      yield* Effect.forEach(candidates, (made) => sameRepository(session.cwd, made, run)),
+      (same) => same,
+    );
     const project = url === null ? null : projectFromRemote(url);
     const forge = project === null ? null : forgeOfHost(Str.split(project, "/")[0], gitlabHost);
     const protects =
-      created && project !== null && forge !== null
+      created && branch !== null && project !== null && forge !== null
         ? yield* FORGES[forge].protects(project, branch, session.cwd, run)
         : null;
     return {
