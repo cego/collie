@@ -1266,8 +1266,9 @@ allows, and `null` where the forge cannot say. Both forges are read over HTTP wi
 CLI's login. GitLab reads the project's default branch and every page of its protected
 branches, matching their wildcards; GitHub reads the default branch, the rules active for
 the name (`rules/branches/<name>`), and the classic protection rules' patterns through
-GraphQL. A Claude agent's launch reads it for the branch its Run created,
-and only `false` gives the agent the history allowance
+GraphQL. A Claude agent's launch reads it for the branch its Run's Task created, and only
+`false` gives the agent the history allowance, whose one way to push rewritten history is
+`collie run publish --force-with-lease`; that publish reads it again before pushing
 ([What a Claude agent's auto mode is told](using.md#what-a-claude-agents-auto-mode-is-told)).
 
 Three operations carry a merge request through its review and merge. Collie decides on

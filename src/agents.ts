@@ -5772,7 +5772,7 @@ const encodeSettings = flow(
   Result.getOrThrow,
 );
 
-const NO_AUTHORITY: RunAuthority = { created: null, roaming: false, started: null };
+const NO_AUTHORITY: RunAuthority = { created: [], roaming: false, started: null };
 
 // WARNING: Claude reads every ancestor's instruction files, and a clone's @AGENTS.md import would be asked about in each new worktree, so they are excluded.
 const withoutCollieInstructions: (
