@@ -670,6 +670,12 @@ older base is refused with the current revision, and the draft stays in the edit
 reconcile. **Overview** reads the objective and **Done when** from the current revision, and
 two revisions can be compared to see what one added: the requirement, the ticket that proves
 it and the reason recorded with it. An earlier revision's view is still its own tickets.
+A Run in a Project is briefed with the Project's
+[description](cli.md#projects), the human's own context, as it stood when the Run was admitted,
+with who wrote it and when; it is context, not an instruction. When another Machine keeps
+the Project, the briefing names that Machine and has the Run read it there with
+`collie_project` instead. A Project's chat reads the description whole on its first turn and
+whenever its revision changes, and otherwise only its revision line.
 Each Run keeps the revision and the briefing it was admitted with, so an amendment never
 rewrites what a Run was asked to do; a Run still working is told of the amendment at its
 next decision. **Activity** sits at the bottom of the record: comments, decisions,
@@ -738,7 +744,13 @@ why a person is needed when it could not. A Run with a Decision, Hold or Stop, a
 person can act on such as a missing login, a Heal's own park, and an implement Run on the
 Slice path go to you at once.
 `collie settings set recovery.heal false` sends every such park to you at once. A card keeps its latest two recovery actions, and the record's
-**recovery** section keeps the latest 20, including after the Run moves on. A park that needs
+**recovery** section keeps the latest 20, including after the Run moves on. In Desktop a
+parked card's main button is the step the park leaves you: the Task's own offer, else
+**Resume** for a park Collie rechecks, **Steer…** for one that asks its agent, and **Go to
+pane** for one that needs you. Its record, headed by the park's cause (such as **Parked: no
+progress**), lists **Already tried** (a Heal under way, then the
+park's rechecks, resumes and Heals) above that button, shown only on the record of the Run that leads its Task, with the park line and the full
+recovery folded under **What Collie recorded**. A park that needs
 you is notified once per cause. You can turn automatic resume off with
 `collie settings set recovery.resume false`; rechecks continue. See
 [Stop and resume](cli.md#stop-and-resume) for the rechecks and their limits. A Run watching a
@@ -1276,6 +1288,52 @@ out of the Project they are in. Filing a Task into another Project moves it ther
 questions, and the board it left no longer shows it. Two operators moving the same Task at once
 cannot undo each other: the move names the membership it saw, and the one that is stale is
 refused with the membership that won.
+
+### A Project's About page
+
+**About** in a Project's toolbar opens what the Project is, in your words: its
+[description](cli.md#projects), drawn as the Flock chat draws markdown, with who last changed
+it and when. The Project Manager and every Run started in the Project read it, and the page
+says so. A description of more than 22 blocks — a heading, a paragraph and each item of a list
+count as one each — shows its first 13 and **Show all — N more lines**; **Show less** folds it
+again. Nothing is ever hidden for good.
+
+When a Project has no description, About offers to start one from what its host can read,
+beside **Write a description**: **Use the Linear project's description** when the Project is
+linked to a Linear project, which takes that project's overview, or its one-line summary
+when the overview is empty, read with the host's own Linear key; and **Use README.md from
+<repo>**, which takes `README.md` from the checkout of the Project's most recent Run on its
+host. A Project with no Run has no README offer. A source that cannot be read is listed with
+why, such as no Linear key on the Machine, a key for another workspace, a Linear project that
+is gone, or no `README.md` in the checkout. The editor's footer offers the same while you
+write. Taking one fills the editor and says "Filled from <source>. Nothing is saved until you
+save."; reading the sources and filling the editor write nothing. A save from a source names
+it, and a tag such as "from README.md" stands beside the author line until the next save,
+which drops it. An agent reads the same sources with `collie_project` and `"sources": true`.
+
+**Edit**, or **Write a description** when there is none, opens the text in place, with
+**Write** and **Preview**. **Ctrl+Enter** or **Save** saves it, and **Cancel** discards it and
+sends nothing. A save names the revision the editor opened on, so a save made after someone
+else changed the description is refused. Your text stays in the editor, and the page names who
+changed it and when; saving again writes over their change.
+
+When the Project chat proposes a change, About shows it above the description as the lines it
+removes and adds, with its reason. **Accept** takes it as proposed, **Edit first…** opens the
+editor on the proposed text and saving accepts it in your words, and **Dismiss** declines it.
+The proposal itself never changes the description. A proposal made against an older revision
+is refused when you accept it. If you had edited it first, your words stay in the editor, and
+saving again writes them as the description; the proposal stays open until you answer it.
+If the proposal was answered elsewhere while you edited it, your words stay in the editor to
+copy, and it no longer offers to save them.
+A proposal's lines are compared one by one up to a size; a larger rewrite is shown as all its
+old lines removed and all its new ones added.
+
+An archived Project's About is read-only: the description is still shown, with no Edit and no
+answers to a proposal, even when the Project is archived while About is open, whether the host's
+read or the board says so first; an unsaved edit
+waits there and comes back when the Project is restored. A Machine whose Collie host does not keep descriptions says
+"Upgrade this Machine's Collie host to use About" instead of an empty page; one that cannot be
+reached says why instead.
 
 ### A Project's Linear project
 

@@ -6,7 +6,9 @@ import { Artefact } from "./artefact-model";
 import { answerIntake, requestedOver } from "./review-requests";
 import * as Reactivity from "effect/reactivity/Reactivity";
 import * as Arr from "effect/Array";
+import * as Predicate from "effect/Predicate";
 import { branchMovement } from "./recovery";
+import { descriptionSources } from "./project-sources";
 import * as Str from "effect/String";
 import * as Rec from "effect/Record";
 import { pipe } from "effect/Function";
@@ -327,6 +329,7 @@ import {
   actorName,
   answeredBy,
   guidanceListing,
+  projectAbout,
   journalOf,
   LineSchema as ProposalLineSchema,
   PROPOSALS,
@@ -1653,6 +1656,7 @@ const ACTED_KINDS = new Set<string>([
   "project_restore",
   "project_link_linear",
   "project_unlink_linear",
+  "project_describe",
   "linear_intake",
   "linear_publish",
   "linear_progress",
@@ -1861,6 +1865,7 @@ const hostBoard = (dir: string) =>
             archived: isArchived(one),
             archivedAt: one.archived_at === undefined ? undefined : epochMs(one.archived_at),
             linear: one.linear,
+            described_at: one.description?.at,
           })),
           views,
         });
@@ -4199,6 +4204,21 @@ export const frontDoorHandlers = (
                 ),
           ),
         guidance: ({ project }) => guidanceListing(project),
+        projectAbout: ({ project }) =>
+          projectAbout(project).pipe(
+            Effect.filterOrFail(
+              Predicate.isNotNull,
+              () => new HostRefused({ reason: `No Project "${project}" here.` }),
+            ),
+          ),
+        projectDescriptionSources: ({ project }) =>
+          descriptionSources(env, project).pipe(
+            Effect.filterOrFail(
+              Predicate.isNotNull,
+              () => new HostRefused({ reason: `No Project "${project}" here.` }),
+            ),
+            Effect.map((sources) => ({ sources })),
+          ),
         decline: ({ proposal, hash, request }, { client }) =>
           answeredOnce(proposal, hash, request, "declined", (file, lines) =>
             lines === null

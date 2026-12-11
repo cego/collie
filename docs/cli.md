@@ -746,6 +746,36 @@ merge request Runs only pushed to is listed with no `runs`. Collie resolves the 
 before screening commit messages and uses that commit for the push and its journal entry.
 The text agents read uses `did` to show `opened it`, `pushed it` with short heads,
 `no change`, or `pushes not recorded`. If `did` is absent, the text uses `relation`.
+
+A Project's **description** is the human's own context for it, in markdown, at most 32,000
+characters. `project describe` writes the whole text, from `--text` or `--file`, and an
+empty text clears it; `project show` reads it with its revision, who wrote it (the Actor's name, such as
+`human:<request>` or `chat:<request>`) and when, and
+the proposals to change it that wait for you:
+
+```sh
+collie project describe --project project-1a2b3c4d --file payments.md
+collie project describe --project project-1a2b3c4d --file payments.md --base 3
+collie --json project show --project project-1a2b3c4d
+```
+
+Each write is the next revision. `--base` names the revision you read, and a write over a
+newer one is refused with that revision, its author and its time, so neither writer's text is
+lost. Only a door that speaks for the human writes it: a terminal, Desktop, or chat carrying
+what the human just said. An agent, and a script whose standard input is not a terminal, is
+refused with nothing written, and told to propose the whole new text instead, through
+`collie_propose` and one `project_description` action naming the Project, the text and the
+revision it read as `base`, with its reason as the interpretation. That proposal waits for
+the operator alone: `collie confirm <id> --hash <hash>` writes it, `--text` writes your own
+wording instead, and `collie decline` writes nothing. A proposal whose `base` the description
+has since moved past is refused `stale_base`, and one whose text, or your wording, is over the
+limit is refused `too_long`; either stays pending, and nothing is written. An empty `--text`
+clears the description. A `project_describe` may name the prefill its text came from as
+`source`, `readme:<repo>` or `linear:<project>`, as Desktop's About does; the next write
+without one clears it. An agent reads the description with `collie_project`, naming a Project
+another Machine keeps as `<machine>:<project>`; a Project's chat writes and proposes it on the
+Machine that keeps the Project.
+
 An agent reaches all of this through `collie_do`'s `project_create`, `project_star`,
 `project_unstar`, `project_archive`, `project_restore`, `task_file`, `task_follow`,
 `task_unfollow`, `task_archive`, `task_restore` and `task_chat`, which take the same ids and are carried out by the Machine that owns them. Labels come from the work and existing Task

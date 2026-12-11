@@ -240,6 +240,28 @@ export const ActionSchema = Schema.Union([
     ),
   }),
   Schema.Struct({
+    kind: Schema.Literal("project_describe"),
+    project: Schema.String,
+    text: Schema.String.annotate({ description: "The whole markdown text; empty clears it" }),
+    base: Schema.optionalKey(
+      Schema.Int.annotate({
+        description: "The revision this text replaces; a moved one is refused",
+      }),
+    ),
+    source: Schema.optionalKey(
+      Schema.String.annotate({
+        description: "The prefill it came from, as readme:<repo> or linear:<project>",
+      }),
+    ),
+  }),
+  // WARNING: proposed only, never acted: it becomes the description through the operator's yes alone.
+  Schema.Struct({
+    kind: Schema.Literal("project_description"),
+    project: Schema.String,
+    text: Schema.String,
+    base: Schema.Int.annotate({ description: "The description's revision this text replaces" }),
+  }),
+  Schema.Struct({
     kind: Schema.Literal("commitment_close"),
     project: Schema.String,
     commitment: Schema.String,

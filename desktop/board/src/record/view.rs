@@ -507,7 +507,7 @@ pub fn view(app: &App, k: &Kit, layer: &mut Vec<El>) -> Option<El> {
             .child(header(app, record, k))
             .children(standing(app, record, k))
             .children(notice(app, k))
-            .children(parked(record, k))
+            .children(parked(app, record, k))
             .children(archived_note(app, k))
             .child(tab_bar(&tabs, &shown, k))
             .child(panel.child(body)),
@@ -668,26 +668,11 @@ fn unread(record: &Record, reading: &str, k: &Kit) -> El {
     }
 }
 
-fn parked(record: &Record, k: &Kit) -> Option<El> {
+fn parked(app: &App, record: &Record, k: &Kit) -> Option<El> {
     let detail = record.detail()?;
-    let recovery = super::tabs::recovery_of(
-        detail.park.as_ref().and_then(Option::as_ref),
-        detail.recovery.as_deref(),
-        20,
-    );
-    if recovery.park.is_none() && recovery.history.is_empty() {
-        return None;
-    }
-    let park = recovery.park.map(|park| {
-        text(park.clone())
-            .key("record-park")
-            .label(park)
-            .font(k.ty.small)
-            .color(k.c.text_muted)
-            .wrap()
-            .w_full()
-    });
-    let history = (!recovery.history.is_empty()).then(|| {
+    let park = detail.park.as_ref().and_then(Option::as_ref);
+    let recovery = super::tabs::recovery_of(park, detail.recovery.as_deref(), 20);
+    let history = |lines: Vec<String>| {
         col()
             .gap(4.0)
             .w_full()
@@ -700,10 +685,126 @@ fn parked(record: &Record, k: &Kit) -> Option<El> {
             .child(crate::board::view::recovery_list(
                 k,
                 "record-recovery".into(),
-                recovery.history,
+                lines,
             ))
+    };
+    let Some(park) = park else {
+        return (!recovery.history.is_empty()).then(|| history(recovery.history));
+    };
+    let tried: Vec<String> = park
+        .healing
+        .iter()
+        .map(|heal| format!("A Heal is under way: {heal}"))
+        .chain(
+            park.history
+                .clone()
+                .unwrap_or_else(|| recovery.history.clone()),
+        )
+        .collect();
+    let tried = col()
+        .key("park-tried")
+        .role("group")
+        .label("Already tried")
+        .gap(4.0)
+        .w_full()
+        .child(
+            text("Already tried")
+                .role("heading")
+                .font(k.ty.small_medium)
+                .color(k.c.text_base),
+        )
+        .child(if tried.is_empty() {
+            quiet("Nothing yet: Collie has not tried anything on its own.", k)
+        } else {
+            crate::board::view::recovery_list(k, "park-tried-list".into(), tried)
+        });
+    let task = app.task_of_record().filter(|task| task.run == record.run);
+    let step = cards::step_left(park, task);
+    let step = task
+        .zip(crate::board::view::label_of(&step, true))
+        .map(|(task, label)| {
+            let card = crate::board::model::card_key(&record.installation, &task.id);
+            Button::new(label)
+                .variant(ButtonVariant::Submit)
+                .on_press(move |app: &mut App| app.do_action(&card, &step))
+                .build(k)
+                .key("park-step")
+        });
+    let open = record.park_recorded;
+    let chevron = if open {
+        &icons::CHEVRON_DOWN
+    } else {
+        &icons::CHEVRON_RIGHT
+    };
+    let fold = row()
+        .key("park-recorded")
+        .role("button")
+        .label("What Collie recorded")
+        .expanded(open)
+        .focusable(true)
+        .focus_ring(2.0, 0.0, k.c.border_focus)
+        .gap(6.0)
+        .h(28.0)
+        .center_y()
+        .radius(k.radius.sm)
+        .hover(k.c.surface_hover)
+        .on_press(App::toggle_park_recorded)
+        .child(
+            rune::icon(chevron, 14.0)
+                .color(k.c.icon_muted)
+                .a11y_hidden(),
+        )
+        .child(
+            text("What Collie recorded")
+                .font(k.ty.small_medium)
+                .color(k.c.text_muted)
+                .a11y_hidden(),
+        );
+    let recorded = open.then(|| {
+        let cause = recovery.park.clone().unwrap_or_default();
+        col()
+            .gap(8.0)
+            .w_full()
+            .child(
+                text(cause.clone())
+                    .key("record-park")
+                    .label(cause)
+                    .font(k.ty.small)
+                    .color(k.c.text_muted)
+                    .selectable(true)
+                    .wrap()
+                    .w_full(),
+            )
+            .children((!recovery.history.is_empty()).then(|| history(recovery.history)))
     });
-    Some(col().gap(8.0).w_full().children(park).children(history))
+    Some(
+        col()
+            .key("park")
+            .role("group")
+            .label("Parked")
+            .gap(10.0)
+            .padding(14.0)
+            .w_full()
+            .radius(k.radius.md)
+            .fill(k.c.warning.bg)
+            .border(1.0, k.c.warning.border)
+            .child(
+                row()
+                    .gap(8.0)
+                    .center_y()
+                    .child(crate::status::glyph(crate::status::Status::Parked, 14.0, k))
+                    .child(
+                        text(super::tabs::park_title(park))
+                            .role("heading")
+                            .font(k.ty.text_small_medium)
+                            .color(k.c.text_strong),
+                    ),
+            )
+            .child(tried)
+            .children(step.map(|step| row().child(step)))
+            .child(fold)
+            .children(recorded),
+    )
 }
 
 /// Whether the record is current: still reading, no longer coming, or from a Machine out of

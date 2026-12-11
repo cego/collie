@@ -286,9 +286,11 @@ test("a Run's agent is refused archiving a Task or a Project, by act or by the e
         workflow: "implement",
         at: "2026-11-04T09:00:00.000Z",
       });
-      const chat = yield* host.door;
+      // WARNING: one host has one board, so both doors share its handlers: a board per door is a second writer of the card rows the archive reads.
+      const handlers = yield* host.doorHandlers;
+      const chat = yield* host.doorOver(handlers);
       yield* chat.declare({ frontDoor: "chat", conversation: "flock@mk-pc", said: "put it away" });
-      const agent = yield* host.door;
+      const agent = yield* host.doorOver(handlers);
       yield* agent.declare({ frontDoor: "agent", from: { agent: "build-1" } });
       const project =
         (yield* acted(chat, { kind: "project_create", name: "Payments" }, "project-1"))?.project ??

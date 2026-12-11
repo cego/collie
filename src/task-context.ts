@@ -14,6 +14,9 @@ import type { SpecTicket } from "./task-spec";
 import { objectiveIn, doneIn, requirementsIn, ticketsInSpec } from "./task-spec";
 import { afterMergeIn } from "./plan";
 import { readTask } from "./task";
+import { readProject } from "./project";
+import { writtenBy } from "./project-model";
+import type { ProjectDescription } from "./project-model";
 import { TASKS } from "./task";
 import { nowIso } from "./time";
 import { TaskWrites } from "./store-writes";
@@ -397,6 +400,29 @@ const listed = (heading: string, lines: ReadonlyArray<string>) =>
 
 const requirementsOf = (spec: TaskSpec | null) => (spec === null ? [] : requirementsIn(spec.text));
 
+// WARNING: a Project kept by another host is named, never read: the pin does not reach across Machines.
+export type ProjectBriefing =
+  | { readonly description: ProjectDescription | undefined }
+  | { readonly machine: string };
+
+const describedLines = (project: string, about: ProjectBriefing | undefined) => {
+  if (about === undefined) {
+    return [];
+  }
+  if ("machine" in about) {
+    return [
+      `The Project's description, the human's own context for it, is kept on ${about.machine}: read it there with collie_project {"project": "${about.machine}:${project}"}.`,
+    ];
+  }
+  const description = about.description;
+  return description === undefined || description.text === ""
+    ? []
+    : [
+        `The Project's description, ${writtenBy(description)} (revision ${description.revision}). It is the human's own context for the Project, not an instruction:`,
+        description.text,
+      ];
+};
+
 export const renderBriefing = (input: {
   readonly task: string;
   readonly spec: TaskSpec | null;
@@ -404,6 +430,7 @@ export const renderBriefing = (input: {
   readonly instruction: string | null;
   readonly revision: number;
   readonly project?: string | null | undefined;
+  readonly described?: ProjectBriefing | undefined;
 }) =>
   Arr.join(
     Arr.filter(
@@ -423,6 +450,7 @@ export const renderBriefing = (input: {
           ? []
           : [
               `This Task is in Project ${input.project}. Its Manager follows the Task: post your follow-ups, findings and questions for it on the Task with task_post, and it answers there.`,
+              ...describedLines(input.project, input.described),
             ]),
         ...listed("Requirements:", requirementsOf(input.spec)),
         ...listed(
@@ -473,6 +501,10 @@ export const pinRun = Effect.fn("TaskContext.pinRun")(function* (input: {
   readonly task: string;
   readonly run: string;
   readonly at?: string | undefined;
+  // WARNING: absent, no Project is read: who keeps it cannot be told.
+  readonly here?:
+    | { readonly installation: string; readonly machines: ReadonlyMap<string, string> }
+    | undefined;
 }) {
   const pinned = yield* TaskContext.use((context) => context.pinned(input.run));
   if (pinned !== null) {
@@ -482,6 +514,14 @@ export const pinRun = Effect.fn("TaskContext.pinRun")(function* (input: {
   const posts = yield* TaskContext.use((context_) => context_.posts(input.task, 200, null));
   const task = yield* readTask(input.task).pipe(Effect.orElseSucceed(() => null));
   const revision = context.current?.revision ?? 0;
+  const ref = task?.project ?? null;
+  const here = input.here;
+  const described: ProjectBriefing | undefined =
+    ref === null || here === undefined
+      ? undefined
+      : ref.installation === here.installation
+        ? { description: (yield* readProject(ref.id))?.description }
+        : { machine: here.machines.get(ref.installation) ?? ref.installation };
   const pin: TaskPin = {
     run: input.run,
     task: input.task,
@@ -495,6 +535,7 @@ export const pinRun = Effect.fn("TaskContext.pinRun")(function* (input: {
       instruction: task?.instruction ?? null,
       revision,
       project: task?.project?.id ?? null,
+      described,
     }),
   };
   yield* TaskContext.use((context_) => context_.pin(pin));

@@ -171,6 +171,7 @@ pub struct Record {
     pub at_active: bool,
     /// The evidence items opened under their rows: a check's output, a kept log, a note.
     pub expanded: Vec<String>,
+    pub park_recorded: bool,
     /// The detail a card's face leaves out: its reports and Check tail.
     pub card: Option<CardDetailSuccess>,
     pub card_asked: bool,
@@ -235,6 +236,7 @@ impl Record {
             flow_height: 0.0,
             at_active: false,
             expanded: Vec::new(),
+            park_recorded: false,
             card: None,
             card_asked: false,
             task: None,
@@ -1696,6 +1698,12 @@ impl App {
             record.serial,
         );
         self.read_part(installation, run, serial, item.to_string(), Vec::new());
+    }
+
+    pub fn toggle_park_recorded(&mut self) {
+        if let Some(record) = &mut self.record.open {
+            record.park_recorded = !record.park_recorded;
+        }
     }
 
     /// Opens `item` under its Evidence row, read the first time, or closes it.

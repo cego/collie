@@ -416,6 +416,7 @@ impl App {
         self.board.told = notices;
         self.settle_dialog();
         self.settle_check();
+        self.about_heard();
         // A record closes when its card leaves the Flock, except a Task's whose Machine is still
         // listed: an archived Task's host still holds its records.
         if let (Some(_), Some(key)) = (&self.open_run, self.board.opened.clone())

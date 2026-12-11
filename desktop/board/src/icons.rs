@@ -152,4 +152,4 @@ icon!(
     "collie-pop-out",
     r#"<path d="M7 3H3.5C2.95 3 2.5 3.45 2.5 4V12.5C2.5 13.05 2.95 13.5 3.5 13.5H12C12.55 13.5 13 13.05 13 12.5V9" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" fill="none"/><path d="M9.5 2.5H13.5V6.5M13.5 2.5L8 8" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#
 );
-pub use collie_desktop_chat::icons::GUIDANCE;
+pub use collie_desktop_chat::icons::{GUIDANCE, INFO};

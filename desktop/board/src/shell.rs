@@ -35,6 +35,8 @@ pub enum Page {
     Guidance,
     Archived,
     Settings,
+    /// A Project's own page, opened from its board's toolbar.
+    About,
 }
 
 impl Page {
@@ -61,6 +63,7 @@ impl Page {
             Page::Guidance => "Guidance",
             Page::Archived => "Archived",
             Page::Settings => "Settings",
+            Page::About => "About",
         }
     }
 
@@ -75,6 +78,7 @@ impl Page {
             Page::Guidance => "nav-guidance",
             Page::Archived => "nav-archived",
             Page::Settings => "nav-settings",
+            Page::About => "nav-about",
         }
     }
 
@@ -89,6 +93,7 @@ impl Page {
             Page::Guidance => &icons::GUIDANCE,
             Page::Archived => &icons::ARCHIVE,
             Page::Settings => &icons::SETTINGS,
+            Page::About => &icons::INFO,
         }
     }
 }
@@ -249,6 +254,9 @@ impl App {
                 Some((_, project)) => format!("{} {}", project.name, self.nav.page.title()),
                 None => self.nav.page.title().to_string(),
             },
+            (Page::About, Some((_, project))) => {
+                format!("{} {}", project.name, self.nav.page.title())
+            }
             (page, _) => page.title().to_string(),
         }
     }
@@ -275,6 +283,7 @@ impl App {
             Page::Guidance => pages::guidance::Guidance::opened(self),
             Page::Archived => pages::archived::Archived::opened(self),
             Page::Settings => pages::settings::Settings::opened(self),
+            Page::About => pages::about::About::opened(self),
         }
     }
 
@@ -496,6 +505,16 @@ fn project_controls(app: &App, k: &Kit) -> Vec<El> {
             .build(k)
             .key("archive-project"),
     );
+    controls.push(
+        Button::new("About")
+            .icon(&icons::INFO)
+            .variant(ButtonVariant::Ghost)
+            .control_size(ControlSize::Small)
+            .help("What this Project is, in your words; its Manager and Runs read it")
+            .on_press(|app: &mut App| app.open_page(Page::About))
+            .build(k)
+            .key("project-about"),
+    );
     if let Some(linear) = app
         .scoped_project()
         .and_then(|(_, project)| project.linear.clone())
@@ -563,6 +582,7 @@ fn page_pane(app: &App, k: &Kit, layer: &mut Vec<El>, cx: &Cx<App>) -> El {
         Page::Guidance => pages::guidance::view(app, k, layer),
         Page::Archived => pages::archived::view(app, k, layer),
         Page::Settings => pages::settings::view(app, k, layer),
+        Page::About => pages::about::view(app, k, layer),
     }
 }
 
