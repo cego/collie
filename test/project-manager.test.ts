@@ -179,6 +179,84 @@ test("manager_set refuses an agent no harness carries and leaves the override as
     [],
   ));
 
+test("a Manager starts with the operator's agent profile, and a secret file not held at 0600 stops its launch", () =>
+  proves(
+    "collie-manager-profile-",
+    (world, core) =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        yield* connect(world.state, { hostEnv: hostEnvOf(world, core) });
+        const project = yield* projectNamed(world, "Profiled");
+        const secret = `${world.home}/manager-token`;
+        yield* fs.writeFileString(secret, "s3cret\n");
+        yield* fs.chmod(secret, 0o644);
+        yield* writeConfigValue(
+          world.config,
+          "agent_profile",
+          stringifyJson({
+            "*": {
+              env: { MANAGER_TOKEN: { file: secret } },
+              claude: { disableClaudeAiConnectors: true },
+            },
+          }),
+        );
+        const refused = yield* open(world, project, "open-1");
+        expect(refused?.state).toBe("failed");
+        expect(refused?.note).toContain("not 0600");
+        expect(yield* launchesOf(core, project)).toHaveLength(0);
+
+        yield* fs.chmod(secret, 0o600);
+        expect((yield* open(world, project, "open-2"))?.state).toBe("applied");
+        const launch = yield* lastLaunch(core, project, 1);
+        expect(launch.env?.MANAGER_TOKEN).toBe("s3cret");
+        const settings = yield* fs.readFileString(flagOf(launch.argv ?? [], "--settings") ?? "");
+        expect(settings).toContain('"disableClaudeAiConnectors":true');
+      }),
+    [],
+  ));
+
+test("a Manager whose agent_profile is not JSON is not started", () =>
+  proves(
+    "collie-manager-bad-profile-",
+    (world, core) =>
+      Effect.gen(function* () {
+        yield* connect(world.state, { hostEnv: hostEnvOf(world, core) });
+        const project = yield* projectNamed(world, "Unreadable");
+        yield* writeConfigValue(world.config, "agent_profile", "{not json");
+        const refused = yield* open(world, project, "open-1");
+        expect(refused?.state).toBe("failed");
+        expect(refused?.note).toContain("agent_profile is not JSON");
+        expect(yield* launchesOf(core, project)).toHaveLength(0);
+      }),
+    [],
+  ));
+
+const OpencodeConfig = Schema.fromJsonString(
+  Schema.Struct({ plugin: Schema.Array(Schema.String) }),
+);
+
+test("an OpenCode Manager carries Collie's status reporter, since OpenCode reports no state to core itself", () =>
+  proves(
+    "collie-manager-opencode-",
+    (world, core) =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        yield* connect(world.state, { hostEnv: hostEnvOf(world, core) });
+        const project = yield* projectNamed(world, "Reported");
+        yield* writeConfigValue(world.config, "manager.agent", "opencode/gpt-5.5");
+        yield* open(world, project, "open-1");
+        const launch = yield* lastLaunch(core, project, 1);
+        const { plugin } = yield* Schema.decodeUnknownEffect(OpencodeConfig)(
+          launch.env?.OPENCODE_CONFIG_CONTENT,
+        );
+        const reporter = Arr.findFirst(plugin, Str.startsWith("file://"));
+        expect(Option.isSome(reporter)).toBe(true);
+        const source = yield* fs.readFileString(Str.slice(7)(Option.getOrElse(reporter, () => "")));
+        expect(source).toContain("]7501;state=");
+      }),
+    [],
+  ));
+
 const projectsDrawn = (world: World) =>
   Effect.gen(function* () {
     const door = yield* frontDoor(socketOf(world.state));
@@ -247,13 +325,21 @@ const asManager = (
     );
   });
 
-test("the Manager's own Collie calls act within its Project only, and cannot archive it, while a human archives it and ends its terminal", () =>
+const managed = (world: World, core: FakeHc) =>
+  Effect.gen(function* () {
+    yield* connect(world.state, { hostEnv: hostEnvOf(world, core) });
+    const project = yield* projectNamed(world, "Kept");
+    const terminal = (yield* open(world, project, "open-1"))?.manager?.terminal ?? "";
+    const launch = yield* lastLaunch(core, project, 1);
+    return { project, terminal, launch };
+  });
+
+test("the Manager's own Collie calls act within its Project only", () =>
   proves(
     "collie-manager-authority-",
     (world, core) =>
       Effect.gen(function* () {
-        yield* connect(world.state, { hostEnv: hostEnvOf(world, core) });
-        const project = yield* projectNamed(world, "Kept");
+        const { project, launch } = yield* managed(world, core);
         const elsewhere = yield* projectNamed(world, "Elsewhere");
         const taskIn = (name: string, where: string) =>
           Effect.map(
@@ -262,8 +348,6 @@ test("the Manager's own Collie calls act within its Project only, and cannot arc
           );
         const own = yield* taskIn("Own work", project);
         const other = yield* taskIn("Other work", elsewhere);
-        const terminal = (yield* open(world, project, "open-1"))?.manager?.terminal ?? "";
-        const launch = yield* lastLaunch(core, project, 1);
 
         const posted = yield* asManager(world, core, launch, {
           actions: [
@@ -274,7 +358,16 @@ test("the Manager's own Collie calls act within its Project only, and cannot arc
         });
         expect(posted.text).toContain("task_post: applied");
         expect(posted.text).toContain(`${other} is not in this Project`);
+      }),
+    [],
+  ));
 
+test("the Manager cannot archive its Project, while a human archives it and ends its terminal", () =>
+  proves(
+    "collie-manager-archive-",
+    (world, core) =>
+      Effect.gen(function* () {
+        const { project, terminal, launch } = yield* managed(world, core);
         const archived = yield* asManager(world, core, launch, {
           actions: [{ kind: "project_archive", project }],
           request_id: "m-3",
@@ -317,7 +410,7 @@ const Listed = Schema.Struct({
   ),
 });
 
-test("collie project manager opens the Manager and says how to attach, and --set edits its override", () =>
+test("collie project manager opens the Manager and says how to attach", () =>
   proves(
     "collie-manager-cli-",
     (world, core) =>
@@ -325,19 +418,25 @@ test("collie project manager opens the Manager and says how to attach, and --set
         const hostEnv = hostEnvOf(world, core);
         yield* connect(world.state, { hostEnv });
         const project = yield* projectNamed(world, "From a shell");
-        const projectWhen = yield* projectsDrawn(world);
         const opened = yield* collie(world, ["project", "manager", project], hostEnv);
         expect(opened.envelope.ok).toBe(true);
         const said = yield* Schema.decodeUnknownEffect(Opened)(opened.envelope.data);
         expect(said.terminal).toBe(`collie-manager-${project}`);
         expect(said.attach).toBe(`hc attach collie-manager-${project}`);
+      }),
+    [],
+  ));
 
-        const overrideOf = Effect.gen(function* () {
-          const listed = yield* collie(world, ["project", "list"], hostEnv);
-          const { projects } = yield* Schema.decodeUnknownEffect(Listed)(listed.envelope.data);
-          return Option.getOrUndefined(Arr.findFirst(projects, (one) => one.id === project))
-            ?.manager;
-        });
+test("collie project manager --set edits the Project's override", () =>
+  proves(
+    "collie-manager-cli-set-",
+    (world, core) =>
+      Effect.gen(function* () {
+        const hostEnv = hostEnvOf(world, core);
+        yield* connect(world.state, { hostEnv });
+        const project = yield* projectNamed(world, "Set from a shell");
+        yield* open(world, project, "open-1");
+        const projectWhen = yield* projectsDrawn(world);
         const set = yield* collie(
           world,
           [
@@ -352,10 +451,27 @@ test("collie project manager opens the Manager and says how to attach, and --set
           hostEnv,
         );
         expect(set.envelope.ok).toBe(true);
-        expect(yield* overrideOf).toEqual({
-          agent: "codex/gpt-5.5",
-          fallbacks: ["claude/sonnet", "pi"],
-        });
+        const listed = yield* collie(world, ["project", "list"], hostEnv);
+        const { projects } = yield* Schema.decodeUnknownEffect(Listed)(listed.envelope.data);
+        expect(
+          Option.getOrUndefined(Arr.findFirst(projects, (one) => one.id === project))?.manager,
+        ).toEqual({ agent: "codex/gpt-5.5", fallbacks: ["claude/sonnet", "pi"] });
+        yield* projectWhen((one) => one?.manager?.overridden === true, project);
+      }),
+    [],
+  ));
+
+test("collie project manager --set default drops the Project's override", () =>
+  proves(
+    "collie-manager-cli-default-",
+    (world, core) =>
+      Effect.gen(function* () {
+        const hostEnv = hostEnvOf(world, core);
+        yield* connect(world.state, { hostEnv });
+        const project = yield* projectNamed(world, "Reset from a shell");
+        yield* open(world, project, "open-1");
+        yield* act(world, { kind: "manager_set", project, agent: "codex/gpt-5.5" }, "set-1");
+        const projectWhen = yield* projectsDrawn(world);
         yield* projectWhen((one) => one?.manager?.overridden === true, project);
         const cleared = yield* collie(
           world,

@@ -459,7 +459,7 @@ type ManagerAsked = Omit<Extract<Action, { kind: "manager_set" }>, "kind" | "pro
 const managerSet = (said: ReadonlyArray<string>) => {
   let asked: ManagerAsked = {};
   for (const one of said) {
-    const [key = "", ...rest] = Str.split(one, "=");
+    const [key, ...rest] = Str.split(one, "=");
     const value = Str.trim(Arr.join(rest, "="));
     if (one === "default") {
       asked = { ...asked, default: true };

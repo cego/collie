@@ -1,6 +1,6 @@
 import * as Arr from "effect/Array";
 import * as Str from "effect/String";
-import { Effect, FileSystem, Path, Semaphore } from "effect";
+import { Effect, FileSystem, Path, Schema, Semaphore } from "effect";
 import type { ManagerOpened, ProjectView } from "./board-model";
 import { mcpConfig, piExtension } from "./chat";
 import { configValue, readConfig } from "./config";
@@ -8,17 +8,34 @@ import type { PluginEnv } from "./env";
 import type { YamlMap, YamlValue } from "./yaml";
 import { selfCommand } from "./env";
 import { DEFAULT_MODEL } from "./harness-choice";
-import { HARNESSES, isPermissionMode, permissionsAsWritten, startArgs } from "./harness";
+import {
+  HARNESSES,
+  isPermissionMode,
+  opencodeReporter,
+  permissionsAsWritten,
+  startArgs,
+} from "./harness";
+import { stringifyJson } from "./json";
 import { Herdr, MANAGER_LABEL } from "./herdr";
 import type { ManagerTerminal } from "./herdr";
-import { envValues, parseProfile, roleProfile } from "./profile";
+import {
+  envFileProblems,
+  envValues,
+  mergeClaudeSettings,
+  parseProfile,
+  roleProfile,
+} from "./profile";
 import { hostInstallation } from "./project";
 import type { ProjectRecord } from "./project";
 import type { Asker } from "./proposals";
 import { isString } from "./schema";
+import type { JsonObject } from "./schema";
 import { MANAGER_AGENT, MANAGER_EFFORT } from "./settings";
 import { TOOLS } from "./tools";
 import shipped from "../prompts/manager.md" with { type: "text" };
+
+const OperatorsSettings = Schema.fromJsonString(Schema.JsonObject);
+const isJsonArray = Schema.is(Schema.Array(Schema.Json));
 
 export const managerTerminal = (project: string) => `collie-manager-${project}`;
 
@@ -48,7 +65,7 @@ export const managerAgent = Effect.fn("Manager.agent")(function* (
     project.manager?.agent ?? textOf(configValue(raw, "manager.agent")) ?? MANAGER_AGENT;
   const effort =
     project.manager?.effort ?? textOf(configValue(raw, "manager.effort")) ?? MANAGER_EFFORT;
-  const [harness = "claude", ...rest] = Str.split(agent, "/");
+  const [harness, ...rest] = Str.split(agent, "/");
   const model = rest.length === 0 ? DEFAULT_MODEL : Arr.join(rest, "/");
   return { harness, model, effort, raw };
 });
@@ -141,12 +158,50 @@ export const openManager = (env: PluginEnv, project: ProjectRecord) =>
           ),
         );
       }
-      const mcp = adapter.mcp({ command: self, env: serverEnv, config, extension, effort });
+      const profiled = parseProfile(isString(raw.agent_profile) ? raw.agent_profile : "");
+      if ("refused" in profiled) {
+        return yield* Effect.fail(`${profiled.refused} in ${env.userDir}/config.json`);
+      }
+      const profile = roleProfile(profiled.profile, "manager");
+      const unreadable = yield* envFileProblems(profile.env ?? {}, env.home);
+      if (unreadable.length > 0) {
+        return yield* Effect.fail(
+          `agent_profile for the Manager: ${Arr.join(unreadable, "; ")}. Hold each value in a file of this Machine with mode 0600`,
+        );
+      }
+      const profileEnv = yield* envValues(profile.env ?? {}, env.home);
+      const settingsArgs: Array<string> = [];
+      if (adapter.id === "claude") {
+        const settings = path.join(own, "settings.json");
+        yield* fs.writeFileString(
+          settings,
+          stringifyJson(mergeClaudeSettings({}, profile.claude ?? {})),
+        );
+        settingsArgs.push("--settings", settings);
+      }
+      let reported: JsonObject | undefined = undefined;
+      if (adapter.id === "opencode") {
+        const settings = yield* Schema.decodeEffect(OperatorsSettings)(
+          env.raw.OPENCODE_CONFIG_CONTENT ?? "{}",
+        );
+        const reporter = path.join(own, "status.js");
+        yield* fs.writeFileString(
+          reporter,
+          opencodeReporter({ sessionFile: path.join(own, "session"), tty: "/dev/tty" }),
+        );
+        const plugins = isJsonArray(settings.plugin) ? settings.plugin : [];
+        reported = { ...settings, plugin: [...plugins, `file://${reporter}`] };
+      }
+      const mcp = adapter.mcp({
+        command: self,
+        env: serverEnv,
+        config,
+        extension,
+        effort,
+        settings: reported,
+      });
       const written = permissionsAsWritten(raw.permissions);
       const permissions = isPermissionMode(written) ? written : "auto";
-      const profiled = parseProfile(isString(raw.agent_profile) ? raw.agent_profile : "");
-      const profile = "profile" in profiled ? roleProfile(profiled.profile, "manager") : {};
-      const profileEnv = yield* envValues(profile.env ?? {}, env.home);
       const trust = raw.trust === "never" ? undefined : adapter.trust?.(env.home, env.stateDir);
       if (trust !== undefined) {
         yield* trust.state(cwd).pipe(
@@ -164,6 +219,7 @@ export const openManager = (env: PluginEnv, project: ProjectRecord) =>
         argv: [
           adapter.kind,
           ...startArgs(adapter, model_, prompt, effort, permissions),
+          ...settingsArgs,
           ...mcp.args,
         ],
         cwd,
