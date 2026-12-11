@@ -3058,6 +3058,41 @@ const outsideAuthority = Effect.fn("runActions.outsideAuthority")(function* (
   return null;
 });
 
+export const createSuggested = Effect.fn("runActions.createSuggested")(function* (
+  env: PluginEnv,
+  failed: Map<string, string>,
+) {
+  if (!(yield* createsSuggested(env))) {
+    return;
+  }
+  const projects = yield* listProjects;
+  const ever = new Set(
+    Arr.flatMap(projects, (one) => [
+      ...(one.origin === undefined ? [] : [one.origin.suggestion]),
+      ...(one.repository === undefined ? [] : [`repo:${one.repository}`]),
+      ...(one.linear === undefined ? [] : [`linear:${one.linear.id}`]),
+    ]),
+  );
+  for (const one of yield* deriveSuggestions(env)) {
+    const key = one.suggestion.key;
+    const seen = Arr.join([one.suggestion.linear?.id ?? "", ...one.suggestion.tasks], " ");
+    if (ever.has(key) || failed.get(key) === seen) {
+      continue;
+    }
+    const [result] = yield* carryOutAsked(env, [{ kind: "project_create", suggestion: key }], {
+      origin: "collie",
+      requestId: `suggested-${key}`,
+    });
+    if (result?.state === "applied") {
+      failed.delete(key);
+    } else {
+      // WARNING: held until the suggestion or the setting changes, so a failing create is not retried on every board build.
+      failed.set(key, seen);
+      yield* Effect.logWarning(`Collie did not create suggested Project ${key}: ${result?.note}`);
+    }
+  }
+});
+
 const openingChat = Semaphore.makeUnsafe(1);
 
 // WARNING: at most one live chat per Task: core's roster is asked under the lock before a launch.
@@ -3103,41 +3138,6 @@ const openTaskChat = (env: PluginEnv, task: string) =>
       return answer(terminal);
     }),
   );
-
-export const createSuggested = Effect.fn("runActions.createSuggested")(function* (
-  env: PluginEnv,
-  failed: Map<string, string>,
-) {
-  if (!(yield* createsSuggested(env))) {
-    return;
-  }
-  const projects = yield* listProjects;
-  const ever = new Set(
-    Arr.flatMap(projects, (one) => [
-      ...(one.origin === undefined ? [] : [one.origin.suggestion]),
-      ...(one.repository === undefined ? [] : [`repo:${one.repository}`]),
-      ...(one.linear === undefined ? [] : [`linear:${one.linear.id}`]),
-    ]),
-  );
-  for (const one of yield* deriveSuggestions(env)) {
-    const key = one.suggestion.key;
-    const seen = Arr.join([one.suggestion.linear?.id ?? "", ...one.suggestion.tasks], " ");
-    if (ever.has(key) || failed.get(key) === seen) {
-      continue;
-    }
-    const [result] = yield* carryOutAsked(env, [{ kind: "project_create", suggestion: key }], {
-      origin: "collie",
-      requestId: `suggested-${key}`,
-    });
-    if (result?.state === "applied") {
-      failed.delete(key);
-    } else {
-      // WARNING: held until the suggestion or the setting changes, so a failing create is not retried on every board build.
-      failed.set(key, seen);
-      yield* Effect.logWarning(`Collie did not create suggested Project ${key}: ${result?.note}`);
-    }
-  }
-});
 
 // WARNING: carried out without a proposal, because the human already asked for it.
 export const carryOutAsked = Effect.fn("runActions.carryOutAsked")(function* (

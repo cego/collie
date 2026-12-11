@@ -113,6 +113,8 @@ import {
   offersOn,
   cardDetailOn,
   usageOn,
+  fallbacksOn,
+  launchesOn,
   cataloguesOn,
   machineOwnOn,
   schedulesOn,
@@ -529,6 +531,7 @@ const main = Effect.gen(function* () {
       return yield* settingsSync.edit(changes, yield* nowIso);
     });
   const editFlock = (key: string, typed: string) => editFlockSettings([{ key, value: typed }]);
+  const readableFlock = Effect.suspend(() => (flockReadable ? Effect.void : unreadableFlock));
   const boards = `${Utils.paths.userData}/machines`;
   const ownDirectory = `${Utils.paths.userData}/machine-own`;
   const ownReadings = new Map(
@@ -1270,6 +1273,12 @@ const main = Effect.gen(function* () {
           return `${key} is ${now === "" ? "unset" : `now ${now}`}; connected Machines are given it now, the rest when they connect`;
         }),
       ),
+    removeFlockSetting: ({ key }) => readableFlock.pipe(Effect.andThen(settingsSync.remove(key))),
+    restoreFlockSetting: ({ key, setting }) =>
+      readableFlock.pipe(
+        Effect.andThen(settingsSync.restore(key, setting)),
+        Effect.as(`${key} is back in the Flock's settings`),
+      ),
     setFlockSettings: ({ changes }) =>
       editFlockSettings(changes).pipe(
         Effect.as("Agent choice saved; connected Machines are given it together"),
@@ -1495,6 +1504,17 @@ const main = Effect.gen(function* () {
       Effect.forEach(doors.values(), (door) => usageOn(door.machine, door.desktop), {
         concurrency: "unbounded",
       }),
+    fallbacks: ({ live }) =>
+      Effect.forEach(
+        doors.entries(),
+        ([installation, door]) =>
+          fallbacksOn(
+            door.machine,
+            launchesOn(door.record),
+            Arr.filter(live, (one) => one.installation === installation),
+          ),
+        { concurrency: "unbounded" },
+      ),
     schedules: () =>
       Effect.forEach(
         doors.entries(),

@@ -3988,6 +3988,17 @@ pub struct SetFlockSettingsPayload {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RemoveFlockSettingPayload {
+    pub key: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RestoreFlockSettingPayload {
+    pub key: String,
+    pub setting: Setting,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CredentialsSuccess {
     pub gitlab: Option<Gitlab>,
     pub helle: bool,
@@ -4010,11 +4021,6 @@ pub struct SaveGitlabPayload {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SaveGitlabHostPayload {
     pub host: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct CheckLinearPayload {
-    pub key: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -4109,6 +4115,34 @@ pub enum Source {
     ClaudeStatusLine,
     #[serde(rename = "codex-app-server")]
     CodexAppServer,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FallbacksPayload {
+    pub live: Vec<LiveItem>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LiveItem {
+    pub installation: String,
+    pub run: String,
+    pub agents: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FallbacksSuccessItem {
+    pub profile: String,
+    pub name: String,
+    pub fallbacks: Vec<Fallback>,
+    pub problem: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Fallback {
+    pub run: String,
+    pub agent: String,
+    pub on: String,
+    pub from: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
