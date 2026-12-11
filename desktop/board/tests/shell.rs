@@ -725,7 +725,6 @@ fn the_sidebar_groups_its_pages_under_flock_and_playbook() {
             "Playbook:",
             "Workflows",
             "Guidance",
-            "Proposals",
             "Artefacts",
             "Settings",
         ]
