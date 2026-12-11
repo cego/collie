@@ -733,6 +733,7 @@ fn at_320_points_the_pane_names_its_agent_and_place_and_back_returns_to_the_butt
     runtime.state.nav.chat.set_open(false);
     runtime.frame_at(at);
     tap(&mut runtime, "card-t1-name", &mut at);
+    tap(&mut runtime, "fold-agents", &mut at);
     tap(&mut runtime, "overview-agent-run-1-imp-build-r1", &mut at);
     until(&mut runtime, &queued, pane_live);
     let wide = element(&runtime, "terminal-where")

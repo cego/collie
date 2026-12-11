@@ -11,7 +11,7 @@ use crate::status::{self, Status};
 use crate::{App, flow, icons};
 use collie_desktop_chat::attachments::iso_of;
 use collie_desktop_chat::glide::smooth;
-use collie_desktop_protocol::generated::{Decision, GlyphState, LostState, ProjectId, State};
+use collie_desktop_protocol::generated::{Decision, GlyphState, LostState, ProjectId, State, Task};
 use rune::{Color, El, Icon, Key, LiveRegion, col, el, icon, row, text};
 use rune_kit::{
     Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit, Loader, Menu, MenuItem,
@@ -762,7 +762,7 @@ fn column_heading(k: &Kit, column: Column, count: usize, needs: usize) -> El {
 }
 
 /// A fold's own title, quieter than a section's.
-fn fold_title(k: &Kit, title: &str) -> El {
+pub(crate) fn fold_title(k: &Kit, title: &str) -> El {
     text(title.to_string())
         .font(k.ty.small_medium)
         .color(k.c.text_muted)
@@ -786,7 +786,7 @@ fn archived(app: &App, k: &Kit) -> El {
 }
 
 /// A row that opens and closes what follows it, with a chevron that says which.
-fn disclosure(
+pub(crate) fn disclosure(
     k: &Kit,
     key: &str,
     title: El,
@@ -903,17 +903,19 @@ fn small_button(label: String, variant: ButtonVariant) -> Button {
         .control_size(ControlSize::Small)
 }
 
-fn card(app: &App, k: &Kit, p: &Placed<'_>, id: &str, layer: &mut Vec<El>) -> El {
+/// A Task's actions in the card menu's groups, its open state kept as `menu_key`; the Task's
+/// page draws the same menu in its header.
+pub(crate) fn card_menu(
+    app: &App,
+    k: &Kit,
+    p: &Placed<'_>,
+    id: &str,
+    menu_key: String,
+    layer: &mut Vec<El>,
+) -> El {
     let task = p.task;
     let key = p.key.clone();
     let live = p.as_of.is_none();
-    let selected = app
-        .chat
-        .about
-        .as_ref()
-        .is_some_and(|about| about.machine == p.machine && about.task == task.id);
-    let c = &k.c;
-
     let notes = cards::offer_notes(task);
     let noted = |action: &CardAction| {
         matches!(action, CardAction::Offer(offer)
@@ -926,22 +928,19 @@ fn card(app: &App, k: &Kit, p: &Placed<'_>, id: &str, layer: &mut Vec<El>) -> El
         .filter(|a| !noted(a))
         .filter_map(|a| label_of(&a, false).map(|l| (a, l)))
         .collect();
-    let open = app.board.menu.as_deref() == Some(key.as_str());
+    let open = app.board.menu.as_deref() == Some(menu_key.as_str());
     let trigger = IconButton::new(&icons::MORE)
         .variant(IconButtonVariant::GhostMuted)
         .control_size(ControlSize::Small)
         .label(format!("Actions for {}", task.name))
         .help("Actions")
         .expanded(open)
-        .on_press({
-            let key = key.clone();
-            move |app: &mut App| {
-                app.board.menu = if app.board.menu.as_deref() == Some(key.as_str()) {
-                    None
-                } else {
-                    app.watch_done_days();
-                    Some(key.clone())
-                }
+        .on_press(move |app: &mut App| {
+            app.board.menu = if app.board.menu.as_deref() == Some(menu_key.as_str()) {
+                None
+            } else {
+                app.watch_done_days();
+                Some(menu_key.clone())
             }
         })
         .build(k)
@@ -1068,15 +1067,82 @@ fn card(app: &App, k: &Kit, p: &Placed<'_>, id: &str, layer: &mut Vec<El>) -> El
             menu = menu.item(item);
         }
     }
-    let menu = menu.build(k, layer);
+    menu.build(k, layer)
+}
 
+/// A Task's state chip: Needs you and why, washed amber, else its state in its own tone.
+pub(crate) fn state_chip(k: &Kit, task: &Task, id: &str) -> El {
     let needs = needs_you(task);
     let state = Status::of_task(task);
-    let chip_said = if needs {
+    let said = if needs {
         format!("Needs you · {}", cards::needs_why(task))
     } else {
         cards::card_state_label(task).to_string()
     };
+    pill(
+        k,
+        "state",
+        &said,
+        if needs {
+            Some(&k.c.warning)
+        } else {
+            status::soft(k, state.tone())
+        },
+        Some(
+            status::glyph(state, 12.0, k)
+                .key(format!("{id}-state"))
+                .label(state.label()),
+        ),
+    )
+    .role("status")
+    .label(said)
+    .shrink()
+}
+
+/// A Flow strip's glyphs: the Run's, done Steps folded past ten, then the release's.
+pub(crate) fn flow_glyphs(k: &Kit, strip: &cards::CardFlow, id: &str) -> El {
+    let c = &k.c;
+    row()
+        .gap(2.0)
+        .center_y()
+        .a11y_hidden()
+        .children(strip.run.iter().enumerate().map(|(at, (g, folded))| {
+            let glyph = dot(k, &g.state).key(format!("{id}-flow-{at}"));
+            match folded {
+                Some(n) => row()
+                    .gap(3.0)
+                    .center_y()
+                    .child(glyph)
+                    .child(text(format!("{n}")).font(k.ty.small).color(c.text_faint)),
+                None => glyph.help(g.title.clone()),
+            }
+        }))
+        .children((!strip.release.is_empty()).then(|| {
+            let after = strip.run.len();
+            row().gap(2.0).ml(6.0).center_y().children(
+                strip
+                    .release
+                    .iter()
+                    .enumerate()
+                    .map(|(at, g)| dot(k, &g.state).key(format!("{id}-flow-{}", after + at))),
+            )
+        }))
+}
+
+fn card(app: &App, k: &Kit, p: &Placed<'_>, id: &str, layer: &mut Vec<El>) -> El {
+    let task = p.task;
+    let key = p.key.clone();
+    let live = p.as_of.is_none();
+    let selected = app
+        .chat
+        .about
+        .as_ref()
+        .is_some_and(|about| about.machine == p.machine && about.task == task.id);
+    let c = &k.c;
+
+    let menu = card_menu(app, k, p, id, key.clone(), layer);
+
+    let needs = needs_you(task);
     let project = task
         .project_id
         .as_ref()
@@ -1087,26 +1153,7 @@ fn card(app: &App, k: &Kit, p: &Placed<'_>, id: &str, layer: &mut Vec<El>) -> El
         .w_full()
         .gap(8.0)
         .center_y()
-        .child(
-            pill(
-                k,
-                "state",
-                &chip_said,
-                if needs {
-                    Some(&c.warning)
-                } else {
-                    status::soft(k, state.tone())
-                },
-                Some(
-                    status::glyph(state, 12.0, k)
-                        .key(format!("{id}-state"))
-                        .label(state.label()),
-                ),
-            )
-            .role("status")
-            .label(chip_said.clone())
-            .shrink(),
-        )
+        .child(state_chip(k, task, id))
         .child(
             row()
                 .key("project")
@@ -1393,30 +1440,7 @@ fn card(app: &App, k: &Kit, p: &Placed<'_>, id: &str, layer: &mut Vec<El>) -> El
         .gaps(8.0, 0.0)
         .center_y();
     if let Some(strip) = cards::card_flow(task.flow.as_ref()) {
-        let glyphs =
-            row()
-                .gap(2.0)
-                .center_y()
-                .a11y_hidden()
-                .children(strip.run.iter().enumerate().map(|(at, (g, folded))| {
-                    let glyph = dot(k, &g.state).key(format!("{id}-flow-{at}"));
-                    match folded {
-                        Some(n) => row()
-                            .gap(3.0)
-                            .center_y()
-                            .child(glyph)
-                            .child(text(format!("{n}")).font(k.ty.small).color(c.text_faint)),
-                        None => glyph.help(g.title.clone()),
-                    }
-                }))
-                .children((!strip.release.is_empty()).then(|| {
-                    let after = strip.run.len();
-                    row().gap(2.0).ml(6.0).center_y().children(
-                        strip.release.iter().enumerate().map(|(at, g)| {
-                            dot(k, &g.state).key(format!("{id}-flow-{}", after + at))
-                        }),
-                    )
-                }));
+        let glyphs = flow_glyphs(k, &strip, id);
         let open = key.clone();
         footer = footer.child(
             row()

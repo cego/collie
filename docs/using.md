@@ -2428,46 +2428,61 @@ board.
 open page, and with no page open Escape lets the selected card go, wherever the focus is in
 the window. Escape typed in a field, such as the Log search, stays with the field.
 
-In an open record, `[` and `]` move to the previous and next tab, passing over Terminal and
-stopping at the first and last, and on **Diff** `j` and `k` move to the next and previous file:
+In an open record, `[` and `]` move to the previous and next tab, passing over Agents and
+stopping at the first and last, and on the diff `j` and `k` move to the next and previous file:
 its header scrolls to the top and the tree highlights it, as a click on its row does, without
 opening or closing it. The keys go by the character typed, so `[` and `]` typed with Alt or
 AltGr, as on Nordic layouts, work too, while Ctrl or Meta with them, or an uppercase `J` or
 `K`, does nothing. They also do nothing while focus is in a field, a Review comment box
-included; while a dialog, menu or popover is open; on Terminal, whose pane takes the keys;
+included; while a dialog, menu or popover is open; on Agents, whose pane takes the keys;
 and while focus is elsewhere in the window, such as the Flock chat.
 
 Until its details arrive, a record shows a row of placeholder tabs and a placeholder body;
 a Run whose details are not on its Machine says so, and a Machine out of reach shows its
-banner. A card's record opens on its Task's **Overview**, unless the board asked for a tab
-or a jump chose one; a record opened another way opens on **Flow** where the host supplies
-one. **Overview** gives the goal and **Done when** from the Task's current spec, or the
-instruction the Task was queued with; how the Task stands now; each open decision with the
-Workflow, Run, Machine and agent it comes from, answered in place as the question dialog
-answers it; the agents it can reach, each opening its own pane on **Terminal**; its current
-Run with its Workflow, state and Machine, and "N earlier Runs", which opens **Flow**, where every
-Run is listed; its
-**Evidence**, every artefact its Runs hold, each named with its kind, revision, Run and
-Machine and opening on that Run's **Artefacts** with it chosen; its **Changes**, each merge
+banner. A card's record is its Task's page, which opens on **Overview** unless the board asked for a
+tab or a jump chose one; a Run's record opened outside a Task opens on **Flow** where the host
+supplies one. The page has six tabs, in order: **Overview**; **Plan & chat**, the plan with a
+button that opens the Task's chat; **Flow**; **Review & test**, the review and the diff, with a
+switch between them where the Run has both; **Evidence**, with **Artefacts** and **Log** folded
+under it; and **Agents**, the live pane. A tab with nothing to show is left out: a queued Task
+has only Overview and Plan & chat, and an ended Task with no live agent has no Agents. A tab
+asked for by an older name opens where it went: Summary and a merge request's tab on Overview
+with that fold open, Diff on Review & test, Artefacts and Log on Evidence with that fold open,
+Terminal on Agents, and Facts on Overview with **Details** open. Every fold opens in place and
+stays open across tabs and the Task's Runs while the Task is open.
+
+The header gives the Task's state, its title, its next move as one button, **Steer…** while
+the Task works outside Planning, **Details**, and a menu with the card menu's actions; an
+archived Task, read only, shows none of them. Below the title, a line names its Phase, its
+Project, its Machine where it is not this computer, and "Run N of M", which opens **Flow**.
+
+**Overview** puts what needs you first: each open decision with the Workflow, Run, Machine and
+agent it comes from, answered in place as the question dialog answers it. Then **Now**: how
+the Task stands, its Flow strip, which opens **Flow**, and one line saying how many of its
+checks are proved by each check's latest attempt and naming those that are not, which opens
+**Evidence**. Then its **Changes**, each merge
 request once by its repository and number, with every Run that opened it, pushed to it or was
-pointed at it, each choosing that Run: on its **MR** tab where the Run records just one merge
-request, and on its first tab where it records none or several. Where its host keeps the push ledger, each Run says what it did there:
+pointed at it, each choosing that Run: on its Overview with that merge request's fold open where the Run records just one, and on its first tab where it records none or several. Under each, a fold holds the merge request's own panel from this Run's record. Where its host keeps the push ledger, each Run says what it did there:
 "opened" or "pushed" with the number of heads it pushed, "no change", or "pushes not recorded"
 for a Run from before the ledger, and a superseded Run is marked "superseded by Run N" beside
 it, the Task's older Runs being read in for that without asking; an older host's Runs say
-"opened" or "targeted", and a bare number whose repository is not recorded left on its own Run; its **Reviews**, every reviewer's report and the synthesis apart, each with its
+"opened" or "targeted", and a bare number whose repository is not recorded left on its own Run. Then the goal and **Done when** from the Task's current
+spec, or the instruction the Task was queued with, quietly; its **Evidence**, every artefact its Runs hold, each named with its kind, revision, Run and
+Machine and opening that Run's **Evidence** with **Artefacts** open and it chosen; and its **Reviews**, every reviewer's report and the synthesis apart, each with its
 verdict, findings, the revision it recorded (never the merge request's current head) and its
-merge request, opening that Run's **Review**. Under a report, each finding its reviewer placed
+merge request, opening that Run's **Review & test**. Under a report, each finding its reviewer placed
 on a file and line of a merge request at a recorded head opens straight in that Run's Diff
-there, as its **Review** tab does, and **Back** returns to it on the Overview; and its Activity, each entry linking the Run it
-came from. When a Run's evidence, the Task's Runs or its changes cannot be read, its
+there, as its **Review & test** tab does, and **Back** returns to it on the Overview.
+Last come its folds: **Summary**; **Activity**, each entry linking the Run it came from, with
+the composer that posts to the Task; "Task chat and N agents", whose agents each open their own
+pane on **Agents**; and "N earlier Runs", the Task's other Runs. When a Run's evidence, the
+Task's Runs or its changes cannot be read, its
 **Retry** reads that source again and nothing else. **Back** returns to the record before,
 with the tab, the artefact and the control you left it from. An answer goes to the Run and
 decision it was given on, and one another actor gave first stays on its question saying
 what was settled while the others stay answerable. Above the title, the Task's Project and
 the Task name the record: the Project opens its board, the Task returns to the Overview.
-Where the Task has several Runs, the header has a selector for them; a Run opened there, from
-the Overview or from Activity keeps the Task. **Summary** gives the
+A Run opened from the Overview or from Activity keeps the Task. The **Summary** fold gives the
 Run's status; why it needs attention, in the board's words, unless nothing needs it; its
 outcome — what kind it is, what it still has to prove, what is in its way, what to do next
 and what it delivered; and the Inputs it was given, each with whether it was given or inferred. A section

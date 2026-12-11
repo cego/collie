@@ -25,7 +25,7 @@ fn artefacts_are_a_native_record_tab_with_a_named_refresh_control() {
     runtime.update(|app, _| app.open_card("inst-build:b2"));
     harness.fake.push("runDetail", Ok(detail(json!({}))));
     settle(&mut runtime, &harness, 100.0);
-    assert!(keys(&runtime).contains(&"tab-artefacts".to_string()));
+    assert!(keys(&runtime).contains(&"tab-evidence".to_string()));
     runtime.update(|app, _| app.show_tab("artefacts"));
     harness.fake.answer("artefacts", Ok(json!({"items": []})));
     settle(&mut runtime, &harness, 200.0);
@@ -139,7 +139,7 @@ fn returning_to_the_artefacts_tab_reloads_paused_and_drops_the_hidden_preview_ca
         vec![artefact("a1", "note.txt", "text/plain", b"note", 1)],
     );
     runtime.update(|app, _| app.select_artefact("a1"));
-    runtime.update(|app, _| app.show_tab("evidence"));
+    runtime.update(|app, _| app.show_tab("overview"));
     harness.fake.answer(
         "artefactRead",
         Ok(json!({"ref":"artefact:a1:1","encoding":"base64","size":4,"content":"bm90ZQ=="})),
@@ -509,7 +509,7 @@ fn an_older_host_keeps_legacy_record_tabs_and_explains_the_catalogue_upgrade() {
     );
     runtime.update(|app, _| app.show_tab("summary"));
     runtime.frame_at(300.0);
-    assert!(keys(&runtime).contains(&"tab-summary".into()));
+    assert!(keys(&runtime).contains(&"tab-overview".into()));
     assert!(keys(&runtime).contains(&"tab-evidence".into()));
     assert!(harness.fake.asked_of("artefactSeen").is_empty());
 }
@@ -993,7 +993,10 @@ fn a_card_opens_its_tasks_overview_first_never_its_terminal_streaming_until_back
         .filter(|k| k.starts_with("tab-"))
         .cloned()
         .collect();
-    assert_eq!(tabs, ["tab-overview", "tab-log", "tab-terminal"]);
+    assert_eq!(
+        tabs,
+        ["tab-overview", "tab-plan", "tab-evidence", "tab-agents"]
+    );
 
     harness.fake.push("runDetail", Ok(with_diff()));
     settle(&mut runtime, &harness, 1000.0);
@@ -1005,12 +1008,10 @@ fn a_card_opens_its_tasks_overview_first_never_its_terminal_streaming_until_back
         tabs,
         [
             "tab-overview",
-            "tab-summary",
-            "tab-diff",
+            "tab-plan",
+            "tab-review",
             "tab-evidence",
-            "tab-artefacts",
-            "tab-log",
-            "tab-terminal"
+            "tab-agents"
         ]
     );
     let states = named(&runtime, "tab-overview")["states"].clone();
@@ -1062,7 +1063,8 @@ fn a_record_shows_flow_first_and_the_summary_of_what_it_says() {
         !shown.iter().any(|k| k == "terminal-grid"),
         "no terminal is opened unasked"
     );
-    tap(&mut runtime, "tab-summary", 200.0);
+    tap(&mut runtime, "tab-overview", 200.0);
+    tap(&mut runtime, "fold-summary", 250.0);
     let inputs = named(&runtime, "summary-inputs");
     assert_eq!(inputs["name"], "Inputs");
     tap(&mut runtime, "tab-flow", 300.0);

@@ -6,18 +6,19 @@ use super::act::After;
 use super::agents::agent_tabs;
 use super::review::{Change, Recorded};
 use super::runs::run_lines;
-use super::view::{quiet, recorded_at, section, segment, segments};
+use super::view::{fold, quiet, recorded_at, section};
 use super::when::{now, when_of};
 use crate::App;
 use crate::board::answers::{Now, Sitting, open_questions, source_of};
-use crate::board::cards::card_state_label;
+use crate::board::cards::{self, card_state_label};
 use crate::board::model::Scope;
 use crate::calls::CallError;
 use collie_desktop_protocol::generated::{
-    ActPayloadAction, Activity, Artefact, ArtefactCollection, ArtefactsPayload, ChangeDid,
-    ChangeRun, LinearProgressItemState, Post, Relation, Scope as ChatScope, ScopeKind, Task,
-    TaskChangesSuccess, TaskContextSuccess, TaskPost, TaskPostTag, TaskReview, TaskRun,
-    TaskRunEvidence, TaskRunEvidencePayload, TaskRunsSuccess,
+    ActPayloadAction, Activity, Agent, Artefact, ArtefactCollection, ArtefactsPayload, ChangeDid,
+    ChangeRun, DetailMr, Expect, LinearProgressItemState, Post, Relation, Scope as ChatScope,
+    ScopeKind, Task, TaskChangesSuccess, TaskContextSuccess, TaskPost, TaskPostTag, TaskReview,
+    TaskRun, TaskRunEvidence, TaskRunEvidencePayload, TaskRunsSuccess, Verification,
+    VerificationResult,
 };
 use rune::edit::TextEdit;
 use rune::{El, Key, KeyEvent, Tx, col, row, text};
@@ -681,14 +682,6 @@ fn label_read(record: &Record) -> Option<String> {
     }
 }
 
-/// The Task's Runs from its own index, for a Task the board no longer lists.
-fn runs_read(record: &Record) -> Vec<String> {
-    match &record.runs {
-        Some(Ok(Some(read))) => read.runs.iter().map(|one| one.run.clone()).collect(),
-        _ => Vec::new(),
-    }
-}
-
 /// Project, then Task: the Task's own Project, or the Board where it has none or the board
 /// no longer lists the Task.
 pub(super) fn breadcrumb(app: &App, k: &Kit) -> Option<El> {
@@ -736,34 +729,6 @@ pub(super) fn breadcrumb(app: &App, k: &Kit) -> Option<El> {
     )
 }
 
-/// The Task's Runs as a compact selector, where it has more than one.
-pub(super) fn run_selector(app: &App, record: &Record, k: &Kit) -> Option<El> {
-    record.task.as_ref()?;
-    let listed = match app.task_of_record() {
-        Some(task) => task.runs.clone(),
-        None => runs_read(record),
-    };
-    if listed.len() < 2 {
-        return None;
-    }
-    let runs = listed.iter().map(|run| {
-        let pick = run.clone();
-        segment(run.clone(), *run == record.run, k)
-            .on_press(move |app: &mut App| app.choose_run(pick.clone()))
-            .key(format!("run-{run}"))
-            .role("tab")
-            .label(format!("Run {run}"))
-    });
-    Some(
-        segments(k)
-            .key("run-selector")
-            .role("tablist")
-            .label("Runs of this Task")
-            .focus_group()
-            .children(runs),
-    )
-}
-
 pub(super) fn overview_tab(app: &App, record: &Record, k: &Kit) -> El {
     let task = app.task_of_record();
     let read = record.context.as_ref();
@@ -777,7 +742,6 @@ pub(super) fn overview_tab(app: &App, record: &Record, k: &Kit) -> El {
             task.filter(|t| t.queued == Some(true))
                 .map(|t| t.sentence.clone())
         });
-    let mut sections = Vec::new();
     let mut said = Vec::new();
     match (goal, read) {
         (Some(goal), _) => said.push(super::view::markdown(&goal, k).key("overview-objective")),
@@ -797,32 +761,12 @@ pub(super) fn overview_tab(app: &App, record: &Record, k: &Kit) -> El {
                 .child(super::view::markdown(&done, k)),
         );
     }
+    let mut sections = Vec::new();
+    sections.extend(decisions(app, record, k));
+    sections.extend(task.map(|task| standing(record, task, k)));
+    sections.extend(changes(app, record, k));
     sections.push(section("overview-goal", "Goal", k, said));
-    if let Some(task) = task {
-        sections.push(section(
-            "overview-state",
-            "Now",
-            k,
-            [
-                text(format!("{} · {}", card_state_label(task), task.sentence))
-                    .key("overview-state-said")
-                    .font(k.ty.text_small)
-                    .color(k.c.text_base)
-                    .wrap()
-                    .w_full(),
-            ],
-        ));
-    }
     sections.extend(linear(record, task, k));
-    // Also for a Task the board no longer lists: why it was done is asked after.
-    sections.push(
-        Button::new("Chat about this Task")
-            .variant(ButtonVariant::Outline)
-            .control_size(ControlSize::Small)
-            .on_press(App::chat_about_task)
-            .build(k)
-            .key("overview-chat"),
-    );
     if task.is_some_and(|task| task.project_id.clone().flatten().is_some()) {
         sections.push(
             Button::new("Project guidance")
@@ -833,9 +777,6 @@ pub(super) fn overview_tab(app: &App, record: &Record, k: &Kit) -> El {
                 .build(k)
                 .key("overview-guidance"),
         );
-    }
-    if let Some(decisions) = decisions(app, record, k) {
-        sections.push(decisions);
     }
     if record.run.is_empty() && task.is_some_and(|t| t.queued == Some(true)) {
         sections.push(section(
@@ -852,16 +793,133 @@ pub(super) fn overview_tab(app: &App, record: &Record, k: &Kit) -> El {
             ],
         ));
     }
-    sections.extend(task.and_then(|task| agents(task, k)));
-    sections.extend(runs(app, record, task, k));
-    sections.extend(changes(app, record, k));
     sections.extend(reviews(app, record, k));
     sections.extend(evidence(app, record, k));
-    sections.extend(activity(record, task, app.record_archived().is_some(), k));
+    if record.detail().is_some() {
+        sections.push(fold(
+            app,
+            k,
+            "fold-summary",
+            "summary",
+            "Summary".into(),
+            || super::view::summary_tab(app, record, k),
+        ));
+    }
+    if let Some(activity) = activity(record, task, app.record_archived().is_some(), k) {
+        sections.push(fold(
+            app,
+            k,
+            "fold-activity",
+            "activity",
+            "Activity".into(),
+            || activity,
+        ));
+    }
+    let live = task.map_or(0, |task| live_agents(task).len());
+    let chat = match live {
+        0 => "Task chat".to_string(),
+        1 => "Task chat and 1 agent".to_string(),
+        n => format!("Task chat and {n} agents"),
+    };
+    sections.push(fold(app, k, "fold-agents", "agents", chat, || {
+        // Also for a Task the board no longer lists: why it was done is asked after.
+        col()
+            .gap(10.0)
+            .w_full()
+            .child(
+                Button::new("Chat about this Task")
+                    .variant(ButtonVariant::Outline)
+                    .control_size(ControlSize::Small)
+                    .on_press(App::chat_about_task)
+                    .build(k)
+                    .key("overview-chat"),
+            )
+            .children(task.and_then(|task| agents(task, k)))
+    }));
+    sections.extend(runs(app, record, task, k));
     super::view::ruled(
         col().key("overview").w_full().max_w(super::view::READING_W),
         sections,
         k,
+    )
+}
+
+fn standing(record: &Record, task: &Task, k: &Kit) -> El {
+    let mut body = vec![
+        text(format!("{} · {}", card_state_label(task), task.sentence))
+            .key("overview-state-said")
+            .font(k.ty.text_small)
+            .color(k.c.text_base)
+            .wrap()
+            .w_full(),
+    ];
+    if let Some(strip) = cards::card_flow(task.flow.as_ref()) {
+        body.push(
+            row()
+                .key("overview-flow")
+                .role("button")
+                .label(format!("{}. Open the Flow", strip.name))
+                .focusable(true)
+                .focus_ring(2.0, 0.0, k.c.border_focus)
+                .gap(8.0)
+                .h(26.0)
+                .px(6.0)
+                .radius(6.0)
+                .center_y()
+                .hover(k.c.hover)
+                .on_press(|app: &mut App| app.show_tab("flow"))
+                .child(crate::board::view::flow_glyphs(k, &strip, "overview"))
+                .child(
+                    text(strip.label)
+                        .font(k.ty.text_small)
+                        .color(k.c.text_muted)
+                        .truncate()
+                        .shrink()
+                        .a11y_hidden(),
+                ),
+        );
+    }
+    body.extend(checks_line(record, k));
+    section("overview-state", "Now", k, body)
+}
+
+/// The Run's checks in one line: how many proved, by each check's latest attempt.
+fn checks_line(record: &Record, k: &Kit) -> Option<El> {
+    let mut latest: Vec<&Verification> = Vec::new();
+    for one in &record.detail()?.verifications {
+        latest.retain(|kept| kept.name != one.name);
+        latest.push(one);
+    }
+    if latest.is_empty() {
+        return None;
+    }
+    let proved = |one: &&Verification| {
+        matches!(
+            (&one.result, &one.expect),
+            (VerificationResult::Pass, Expect::Pass) | (VerificationResult::Fail, Expect::Fail)
+        )
+    };
+    let open: Vec<&str> = latest
+        .iter()
+        .filter(|one| !proved(one))
+        .map(|one| one.name.as_str())
+        .collect();
+    let mut said = format!(
+        "{} of {} checks proved",
+        latest.len() - open.len(),
+        latest.len()
+    );
+    if !open.is_empty() {
+        said = format!("{said}; not proved: {}", open.join(", "));
+    }
+    Some(
+        Button::new(said)
+            .variant(ButtonVariant::Ghost)
+            .control_size(ControlSize::Small)
+            .help("Open Evidence")
+            .on_press(|app: &mut App| app.show_tab("evidence"))
+            .build(k)
+            .key("overview-checks"),
     )
 }
 
@@ -978,13 +1036,16 @@ fn decisions(app: &App, record: &Record, k: &Kit) -> Option<El> {
 }
 
 /// The Task's live agents, each opening its own pane.
-fn agents(task: &Task, k: &Kit) -> Option<El> {
-    let live: Vec<_> = task
-        .agents
+fn live_agents(task: &Task) -> Vec<Agent> {
+    task.agents
         .iter()
         .filter(|agent| agent.status != super::agents::ENDED)
         .cloned()
-        .collect();
+        .collect()
+}
+
+fn agents(task: &Task, k: &Kit) -> Option<El> {
+    let live = live_agents(task);
     if live.is_empty() {
         return None;
     }
@@ -1050,7 +1111,7 @@ fn runs(app: &App, record: &Record, task: Option<&Task>, k: &Kit) -> Option<El> 
     let earlier =
         listed.len().saturating_sub(1) + index.map_or(0, |read| read.older.max(0.0) as usize);
     let detail = record.detail();
-    let rows = listed.iter().filter(|run| **run == current).map(|run| {
+    let row_of = |run: &String| {
         let shown = *run == record.run;
         let asks = task
             .map(|task| {
@@ -1085,21 +1146,33 @@ fn runs(app: &App, record: &Record, task: Option<&Task>, k: &Kit) -> Option<El> 
             .on_press(move |app: &mut App| app.choose_run(pick.clone()))
             .build(k)
             .key(format!("overview-run-{run}"))
-    });
-    let mut body = vec![col().gap(4.0).w_full().children(rows)];
-    if earlier > 0 {
-        body.push(
-            Button::new(match earlier {
-                1 => "1 earlier Run".to_string(),
-                n => format!("{n} earlier Runs"),
-            })
+    };
+    let mut body = vec![
+        col()
+            .gap(4.0)
+            .w_full()
+            .children(listed.iter().filter(|run| **run == current).map(row_of)),
+    ];
+    let older = index.is_some_and(|read| read.older > 0.0).then(|| {
+        Button::new("Older Runs")
             .variant(ButtonVariant::Ghost)
             .control_size(ControlSize::Small)
-            .help("Open the Flow, which lists every Run of the Task")
-            .on_press(|app: &mut App| app.show_tab("flow"))
+            .on_press(App::older_task_runs)
             .build(k)
-            .key("overview-runs-earlier"),
-        );
+            .key("overview-runs-older")
+    });
+    if earlier > 0 {
+        let said = match earlier {
+            1 => "1 earlier Run".to_string(),
+            n => format!("{n} earlier Runs"),
+        };
+        body.push(fold(app, k, "overview-runs-earlier", "runs", said, || {
+            col()
+                .gap(4.0)
+                .w_full()
+                .children(listed.iter().filter(|run| **run != current).map(row_of))
+                .children(older)
+        }));
     }
     let why = match &record.runs {
         Some(Err(why)) => Some(why.clone()),
@@ -1113,16 +1186,6 @@ fn runs(app: &App, record: &Record, task: Option<&Task>, k: &Kit) -> Option<El> 
             App::retry_task_runs,
             k,
         ));
-    }
-    if index.is_some_and(|read| read.older > 0.0) {
-        body.push(
-            Button::new("Older Runs")
-                .variant(ButtonVariant::Ghost)
-                .control_size(ControlSize::Small)
-                .on_press(App::older_task_runs)
-                .build(k)
-                .key("overview-runs-older"),
-        );
     }
     Some(section("overview-runs", "Runs", k, body))
 }
@@ -1193,10 +1256,68 @@ fn did_said(did: &ChangeDid, heads: usize) -> String {
 
 /// Each distinct merge request, by its repository and number, with every Run that opened, pushed
 /// to or targeted it; a bare number no repository resolves stays on its own Run.
-fn changes(app: &App, record: &Record, k: &Kit) -> Option<El> {
+/// Each merge request panel the Run's record holds: its old tab's value, its URL and its label.
+fn mr_panels(record: &Record) -> Vec<(String, Option<String>, String)> {
+    let Some(detail) = record.detail() else {
+        return Vec::new();
+    };
+    let url = |panel: Option<&DetailMr>| match panel {
+        Some(DetailMr::Details(mr)) => Some(mr.url.clone()),
+        _ => None,
+    };
+    match detail.mrs.as_ref().filter(|mrs| mrs.len() >= 2) {
+        Some(mrs) => super::tabs::mr_tabs_of(Some(mrs))
+            .into_iter()
+            .zip(mrs)
+            .map(|(tab, one)| (tab.value, url(one.panel.as_ref()), tab.label))
+            .collect(),
+        None => detail
+            .mr
+            .as_ref()
+            .map(|panel| {
+                let label = super::tabs::mr_tab(url(Some(panel)).as_deref());
+                ("mr".to_string(), url(Some(panel)), label)
+            })
+            .into_iter()
+            .collect(),
+    }
+}
+
+fn mr_fold(app: &App, record: &Record, value: &str, label: String, k: &Kit) -> El {
+    let key = format!("fold-{}", keyed(value));
+    fold(app, k, &key, value, label, || {
+        super::view::mr_tab(record, value, k)
+    })
+}
+
+fn changes(app: &App, record: &Record, k: &Kit) -> Vec<El> {
+    let panels = mr_panels(record);
+    let unmatched = |read: Option<&TaskChangesSuccess>| {
+        panels
+            .iter()
+            .filter(move |(_, url, _)| {
+                !read.is_some_and(|read| {
+                    read.changes
+                        .iter()
+                        .any(|c| c.url.is_some() && c.url == *url)
+                })
+            })
+            .map(|(value, _, label)| mr_fold(app, record, value, format!("{label} details"), k))
+            .collect::<Vec<_>>()
+    };
     let read = match changes_read(record, k, "overview-changes", "Changes") {
         Ok(read) => read,
-        Err(shown) => return shown.map(|el| *el),
+        Err(shown) => {
+            let folds = (!panels.is_empty()).then(|| {
+                section(
+                    "overview-mrs",
+                    "Merge requests",
+                    k,
+                    [col().gap(8.0).w_full().children(unmatched(None))],
+                )
+            });
+            return shown.map(|el| *el).into_iter().chain(folds).collect();
+        }
     };
     let superseded: Vec<(String, String)> = match &record.runs {
         Some(Ok(Some(read))) => run_lines(read, None, &record.run, &|i| machine_of(app, i), now())
@@ -1277,8 +1398,17 @@ fn changes(app: &App, record: &Record, k: &Kit) -> Option<El> {
                     .selectable(true),
                 )
                 .children(runs)
+                .children(
+                    panels
+                        .iter()
+                        .filter(|(_, url, _)| url.is_some() && *url == change.url)
+                        .map(|(value, _, _)| {
+                            mr_fold(app, record, value, format!("{} details", change.label), k)
+                        }),
+                )
         })
         .collect();
+    rows.extend(unmatched(Some(read)));
     rows.extend(read.unresolved.iter().map(|one| {
         run_button(
             &one.installation,
@@ -1304,12 +1434,12 @@ fn changes(app: &App, record: &Record, k: &Kit) -> Option<El> {
             k,
         ));
     }
-    Some(section(
+    vec![section(
         "overview-changes",
         "Changes",
         k,
         [col().gap(8.0).w_full().children(rows)],
-    ))
+    )]
 }
 
 /// Each review report under its own Run, with the revision it recorded and the change it was

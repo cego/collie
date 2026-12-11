@@ -211,7 +211,7 @@ impl Host for App {
 
 /// The Board page's pane: the open Run, else the board.
 pub fn board_pane(board: &App, k: &Kit, layer: &mut Vec<El>) -> El {
-    match record::view(board, k) {
+    match record::view(board, k, layer) {
         Some(record) => {
             // WARNING: a Task's Overview opens the board's dialogs too, such as a queued Task's start.
             board::dialog(board, k, layer);

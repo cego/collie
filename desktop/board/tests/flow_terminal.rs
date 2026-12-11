@@ -207,7 +207,7 @@ fn leaving_the_part_the_step_or_the_record_gives_the_pane_back() {
         "Build's own takes it again"
     );
 
-    tap(&mut runtime, "tab-summary", &mut at);
+    tap(&mut runtime, "tab-overview", &mut at);
     assert!(runtime.state.terminal.is_none(), "another tab leaves it");
     tap(&mut runtime, "tab-flow", &mut at);
     assert!(runtime.state.terminal.is_some());

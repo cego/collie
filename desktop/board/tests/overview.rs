@@ -352,11 +352,14 @@ fn a_run_opened_from_activity_keeps_project_and_task_in_the_breadcrumb_and_back_
     settle(&harness, &mut runtime);
     let crumbs = "Payments › Handle duplicate refunds";
     assert_eq!(name(&runtime, "record-breadcrumb"), crumbs);
+    press(&mut runtime, "fold-activity");
     press(&mut runtime, "activity-p1/activity-run");
     let shown = runtime.state.record.open.as_ref().unwrap();
     assert_eq!(shown.run, "r-implement", "the Run the entry came from");
     assert_eq!(name(&runtime, "record-breadcrumb"), crumbs);
-    press(&mut runtime, "run-selector/run-r-review");
+    press(&mut runtime, "tab-overview");
+    press(&mut runtime, "overview-runs-earlier");
+    press(&mut runtime, "overview-run-r-review");
     assert_eq!(runtime.state.record.open.as_ref().unwrap().run, "r-review");
     assert_eq!(name(&runtime, "record-breadcrumb"), crumbs);
     press(&mut runtime, "back");
@@ -383,6 +386,7 @@ fn an_agent_on_the_overview_opens_its_own_pane_whichever_run_it_works_for() {
         Tab::new(None, machine, 100, 30)
     }));
     press(&mut runtime, "card-t1-name");
+    press(&mut runtime, "fold-agents");
     press(&mut runtime, "overview-agent-r-implement-build-r1");
     assert_eq!(runtime.state.record_tab(), "terminal");
     let asked = asked.lock().unwrap();
@@ -547,7 +551,8 @@ fn evidence_of_one_name_from_two_runs_opens_each_in_its_own_run_and_back_returns
         ),
         ("inst-pc", "r-review", "mk-pc")
     );
-    assert_eq!(runtime.state.record_tab(), "artefacts");
+    assert_eq!(runtime.state.record_tab(), "evidence");
+    assert!(runtime.state.fold_open("artefacts"));
     assert_eq!(
         name(&runtime, "record-breadcrumb"),
         "Payments › Handle duplicate refunds"
@@ -566,7 +571,7 @@ fn evidence_of_one_name_from_two_runs_opens_each_in_its_own_run_and_back_returns
         "the review Run's own audit, at the revision the Task listed"
     );
 
-    press(&mut runtime, "run-selector/run-r-implement");
+    runtime.update(|app, _| app.open_in_task("r-implement".into(), "artefacts"));
     harness.fake.push("runDetail", Ok(detail("r-implement")));
     settle(&harness, &mut runtime);
     harness.fake.answer("artefacts", Ok(json!({"items": []})));
@@ -574,7 +579,7 @@ fn evidence_of_one_name_from_two_runs_opens_each_in_its_own_run_and_back_returns
     press(&mut runtime, "back");
     harness.fake.push("runDetail", Ok(detail("r-review")));
     settle(&harness, &mut runtime);
-    assert_eq!(runtime.state.record_tab(), "artefacts");
+    assert_eq!(runtime.state.record_tab(), "evidence");
     assert_eq!(
         runtime
             .state
@@ -691,6 +696,7 @@ fn older_runs_page_in_after_those_shown() {
     first["runs"] = json!([first["runs"][0].clone()]);
     first["older"] = json!(1.0);
     overview_read(&harness, &mut runtime, first);
+    press(&mut runtime, "overview-runs-earlier");
     press(&mut runtime, "overview-runs-older");
     assert_eq!(
         harness.fake.asked_of("taskRuns").last().unwrap(),
@@ -796,22 +802,17 @@ fn a_task_whose_agents_ended_and_whose_card_left_the_board_still_opens_each_runs
     );
 
     press(&mut runtime, "overview-run-r-trace");
-    assert_eq!(runtime.state.record_tab(), "summary");
+    assert_eq!(runtime.state.record_tab(), "overview");
+    assert!(runtime.state.fold_open("summary"));
     let tabs = tab_keys(&runtime);
-    for tab in [
-        "tab-flow",
-        "tab-plan",
-        "tab-diff",
-        "tab-evidence",
-        "tab-log",
-    ] {
+    for tab in ["tab-flow", "tab-plan", "tab-review", "tab-evidence"] {
         assert!(tabs.iter().any(|t| t == tab), "no {tab} in {tabs:?}");
     }
     assert!(
-        !tabs.iter().any(|t| t == "tab-mr"),
-        "no merge request is made up: {tabs:?}"
+        node(&runtime, "fold-mr").is_none(),
+        "no merge request is made up"
     );
-    press(&mut runtime, "tab-diff");
+    press(&mut runtime, "tab-review");
     assert_eq!(
         harness.fake.asked_of("runFile").last().unwrap(),
         &json!({"installation": "inst-pc", "runId": "r-trace", "ref": "diff:timeouts.md",
@@ -819,7 +820,9 @@ fn a_task_whose_agents_ended_and_whose_card_left_the_board_still_opens_each_runs
         "the branch patch is read from its own Run"
     );
 
-    press(&mut runtime, "run-selector/run-r-plan-review");
+    press(&mut runtime, "tab-overview");
+    press(&mut runtime, "overview-runs-earlier");
+    press(&mut runtime, "overview-run-r-plan-review");
     harness.fake.push(
         "runDetail",
         Ok(settled(
@@ -909,6 +912,7 @@ fn an_amendment_and_a_post_made_elsewhere_show_on_the_open_overview_in_order() {
     harness.fake.answer("taskContext", Ok(amended.clone()));
     settle(&harness, &mut runtime);
     assert!(said_in(&runtime, "overview-objective").contains("A replayed refund is refused."));
+    press(&mut runtime, "fold-activity");
     assert_eq!(
         activity_keys(&runtime),
         ["activity-p1", "activity-p2", "activity-p3"]
@@ -934,6 +938,7 @@ fn earlier_activity_pages_in_before_the_first_entry_shown_and_stays_through_a_li
     newest["activity"]["older"] = json!(3.0);
     harness.fake.answer("taskContext", Ok(newest));
     settle(&harness, &mut runtime);
+    press(&mut runtime, "fold-activity");
     assert_eq!(name(&runtime, "activity-earlier"), "Show 3 earlier");
     press(&mut runtime, "activity-earlier");
     assert_eq!(
@@ -985,6 +990,7 @@ fn the_composer_posts_to_the_task_on_ctrl_enter_and_keeps_the_words_until_its_ho
     press(&mut runtime, "card-t1-name");
     harness.fake.answer("taskContext", Ok(context(json!([]))));
     settle(&harness, &mut runtime);
+    press(&mut runtime, "fold-activity");
     assert_eq!(
         name(&runtime, "overview-post-to"),
         "Posts to Handle duplicate refunds"
@@ -1046,6 +1052,7 @@ fn a_tasks_overview_opens_its_own_chat_beside_it_and_the_board_brings_its_own_ba
     runtime.state.open_chat();
     press(&mut runtime, "card-t1-name");
     let before = harness.fake.asked_of("transcript").len();
+    press(&mut runtime, "fold-agents");
     press(&mut runtime, "overview-chat");
     let refunds = json!({"installation": "inst-pc", "id": "t1", "kind": "task"});
     assert_eq!(
@@ -1095,6 +1102,7 @@ fn a_task_whose_card_left_the_board_still_opens_its_chat_under_the_name_its_host
     );
     runtime.invalidate();
     runtime.frame(1.0);
+    press(&mut runtime, "fold-agents");
     press(&mut runtime, "overview-chat");
     assert_eq!(
         runtime.state.chat.scope.as_ref().map(|s| json!(s)),
@@ -1244,8 +1252,9 @@ fn payments_shows_two_same_numbered_changes_apart_with_their_runs_and_each_revie
     let shown = runtime.state.record.open.as_ref().unwrap();
     assert_eq!(
         (shown.run.as_str(), shown.chosen.as_deref()),
-        ("r-implement", Some("mr"))
+        ("r-implement", Some("overview"))
     );
+    assert!(runtime.state.fold_open("mr"), "with its merge request open");
 }
 
 #[test]
@@ -1411,6 +1420,10 @@ fn at_320_points_the_overview_keeps_every_control_inside_the_record_and_says_whe
     let mut runtime = runtime_of(&harness, vec![snapshot(vec![task])]);
     overview_read(&harness, &mut runtime, refunds_runs());
     runtime.state.nav.chat.set_open(false);
+    runtime.update(|app, _| {
+        app.toggle_fold("activity");
+        app.toggle_fold("agents");
+    });
     runtime.set_viewport((592.0, 4000.0), 1.0);
     runtime.invalidate();
     runtime.frame(2.0);
@@ -1976,7 +1989,7 @@ fn an_older_host_without_the_ledger_draws_todays_opened_and_targeted_words() {
 }
 
 #[test]
-fn the_overview_shows_the_current_run_and_folds_the_earlier_ones_into_the_flow() {
+fn the_overview_shows_the_current_run_and_folds_the_earlier_ones_away() {
     let harness = Harness::new();
     let mut runtime = oxlint_overview(&harness, oxlint("changes"));
     assert!(node(&runtime, "overview-runs/overview-run-r11").is_some());
@@ -1991,8 +2004,7 @@ fn the_overview_shows_the_current_run_and_folds_the_earlier_ones_into_the_flow()
     );
 
     press(&mut runtime, "overview-runs-earlier");
-    assert_eq!(runtime.state.record_tab(), "flow");
-    assert_eq!(keys_starting(&runtime, "flow-fold-").len(), 10);
+    assert_eq!(keys_starting(&runtime, "overview-run-r").len(), 11);
 }
 
 /// oxlint's first eight Runs, Run 8 the newest.
@@ -2223,4 +2235,187 @@ fn the_cards_superseded_for_the_tasks_newest_run_is_recorded_as_before() {
         (&json!("Dispose"), &json!("r11"), &json!("superseded"))
     );
     assert!(keys_starting(&runtime, "supersede-pick-").is_empty());
+}
+
+/// The key of the tab shown.
+fn selected_tab(runtime: &Runtime<App>) -> Option<String> {
+    within(&runtime.accessibility_json())
+        .into_iter()
+        .filter(|n| n["key"].as_str().is_some_and(|k| k.starts_with("tab-")))
+        .find(|n| {
+            n["states"]
+                .as_array()
+                .is_some_and(|s| s.iter().any(|s| s == "selected" || s == "checked"))
+        })
+        .and_then(|n| n["key"].as_str().map(String::from))
+}
+
+/// The refunds Task's running Run as its host reads it: a plan, a review, a diff and its checks.
+fn refunds_read() -> Value {
+    let mut read = own_flow("r-review");
+    let more = json!({
+        "plan": {"spec": {"_tag": "Text", "text": "# Refunds\n", "truncated": false}, "tickets": []},
+        "review": {"_tag": "Text", "text": "Nothing blocking.", "truncated": false},
+        "diff": {"base": "abc", "live": false, "files": [
+            {"path": "refunds.rs", "status": "modified", "added": 1, "removed": 0}]},
+        "verifications": [
+            {"id": "v1", "name": "typecheck", "result": "pass", "expect": "pass", "exit": 0,
+                "at": "2026-11-11T11:00:00Z", "by": "collie"},
+            {"id": "v2", "name": "tests", "result": "unstable", "expect": "pass", "exit": 1,
+                "at": "2026-11-11T11:00:00Z", "by": "collie"},
+        ],
+    });
+    for (key, value) in more.as_object().into_iter().flatten() {
+        read["detail"][key] = value.clone();
+    }
+    read
+}
+
+/// The refunds Task opened from its card: its live agents, its merge request and its Run read.
+fn running_refunds(harness: &Harness<App>) -> Runtime<App> {
+    let (mut task, _) = refunds();
+    task["mr"] = json!("https://gitlab.example/pay/api/-/merge_requests/7");
+    let mut runtime = runtime_of(harness, vec![snapshot(vec![task])]);
+    press(&mut runtime, "card-t1-name");
+    harness.fake.answer("taskContext", Ok(context(json!([]))));
+    harness.fake.answer("taskRuns", Ok(refunds_runs()));
+    harness.fake.push("runDetail", Ok(refunds_read()));
+    settle(harness, &mut runtime);
+    runtime
+}
+
+#[test]
+fn a_running_task_opens_on_its_six_tabs_in_order() {
+    let harness = Harness::new();
+    let runtime = running_refunds(&harness);
+    assert_eq!(
+        tab_keys(&runtime),
+        [
+            "tab-overview",
+            "tab-plan",
+            "tab-flow",
+            "tab-review",
+            "tab-evidence",
+            "tab-agents"
+        ]
+    );
+    let names: Vec<String> = tab_keys(&runtime)
+        .iter()
+        .map(|key| name(&runtime, key))
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "Overview",
+            "Plan & chat",
+            "Flow",
+            "Review & test",
+            "Evidence",
+            "Agents"
+        ]
+    );
+}
+
+#[test]
+fn an_ended_task_with_no_live_agent_has_no_agents_tab_and_a_queued_one_only_overview_and_plan() {
+    let harness = Harness::new();
+    let mut runtime = runtime_of(&harness, vec![snapshot(vec![traced()])]);
+    press(&mut runtime, "card-t2-name");
+    harness
+        .fake
+        .push("runDetail", Ok(settled("r-trace", json!({}))));
+    settle(&harness, &mut runtime);
+    assert_eq!(
+        tab_keys(&runtime),
+        ["tab-overview", "tab-plan", "tab-evidence"]
+    );
+
+    let queued = task(
+        "t-queued",
+        "Say a duplicate arrives twice",
+        "quiet",
+        json!({"queued": true, "run": "", "runs": []}),
+    );
+    let mut runtime = runtime_of(&harness, vec![snapshot(vec![queued])]);
+    press(&mut runtime, "card-t-queued-name");
+    assert_eq!(tab_keys(&runtime), ["tab-overview", "tab-plan"]);
+}
+
+#[test]
+fn an_open_question_is_the_overviews_first_part_and_its_recommended_option_answers_it_once() {
+    let harness = Harness::new();
+    let (mut task, _) = refunds();
+    task["decision"]["options"][1]["recommended"] = json!(true);
+    task["questions"] = json!([task["decision"]]);
+    let mut runtime = runtime_of(&harness, vec![snapshot(vec![task])]);
+    press(&mut runtime, "card-t1-name");
+    let overview = node(&runtime, "overview").expect("the Overview is shown");
+    let first = within(&overview)
+        .into_iter()
+        .filter_map(|n| n["key"].as_str())
+        .find(|k| k.starts_with("overview-"))
+        .map(String::from);
+    assert_eq!(first.as_deref(), Some("overview-decisions"));
+    press(&mut runtime, "decision-r-implement-approve/option-1");
+    press(&mut runtime, "decision-r-implement-approve/submit-answer");
+    assert_eq!(
+        answers(&harness),
+        [json!({"_tag": "Answer", "runId": "r-implement", "decision": "approve", "value": "no"})]
+    );
+}
+
+#[test]
+fn each_old_tab_opens_the_tab_that_now_holds_it_and_facts_opens_details() {
+    let harness = Harness::new();
+    let mut runtime = running_refunds(&harness);
+    for (old, now) in [
+        ("summary", "tab-overview"),
+        ("plan", "tab-plan"),
+        ("review", "tab-review"),
+        ("diff", "tab-review"),
+        ("artefacts", "tab-evidence"),
+        ("log", "tab-evidence"),
+        ("terminal", "tab-agents"),
+        ("mr", "tab-overview"),
+        ("facts", "tab-overview"),
+    ] {
+        runtime.update(|app, _| {
+            app.open_record(
+                "inst-pc".into(),
+                "r-review".into(),
+                "mk-pc".into(),
+                Some(old),
+            )
+        });
+        harness.fake.push("runDetail", Ok(refunds_read()));
+        settle(&harness, &mut runtime);
+        if old == "facts" {
+            assert_eq!(runtime.state.record_tab(), "overview");
+            break;
+        }
+        assert_eq!(selected_tab(&runtime).as_deref(), Some(now), "{old}");
+    }
+    assert!(node(&runtime, "details").is_some(), "facts opens Details");
+}
+
+#[test]
+fn an_open_fold_stays_open_across_a_change_of_tab() {
+    let harness = Harness::new();
+    let mut runtime = running_refunds(&harness);
+    press(&mut runtime, "fold-activity");
+    assert!(has_state(&runtime, "fold-activity", "expanded"));
+    press(&mut runtime, "tab-flow");
+    press(&mut runtime, "tab-overview");
+    assert!(has_state(&runtime, "fold-activity", "expanded"));
+    assert!(node(&runtime, "overview-activity").is_some());
+}
+
+#[test]
+fn run_n_of_m_in_the_header_opens_the_flow() {
+    let harness = Harness::new();
+    let mut runtime = oxlint_flow(&harness, "r3", own_flow("r3"));
+    press(&mut runtime, "tab-overview");
+    assert_eq!(name(&runtime, "record-runs"), "Run 3 of 11");
+    press(&mut runtime, "record-runs");
+    assert_eq!(selected_tab(&runtime).as_deref(), Some("tab-flow"));
 }
