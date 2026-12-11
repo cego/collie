@@ -6,11 +6,12 @@ use super::overview::{decision, read_of};
 use super::view::{fold, heading, markdown, quiet, section};
 use crate::App;
 use crate::board::answers::open_questions;
+use crate::board::view::proposed;
 use collie_desktop_protocol::generated::{
-    Decision, HandOver, Proposal, Task, TaskContextSuccessCurrent, TaskContextSuccessCurrentTicket,
+    Decision, HandOver, Task, TaskContextSuccessCurrent, TaskContextSuccessCurrentTicket,
 };
 use rune::{El, col, row, text};
-use rune_kit::{Button, ButtonVariant, ControlSize, Kit};
+use rune_kit::Kit;
 
 /// `run_plan` is the Run's own plan, drawn where the Task keeps no spec.
 pub(super) fn panel(app: &App, record: &Record, run_plan: Option<El>, k: &Kit) -> El {
@@ -34,49 +35,18 @@ fn decisions(app: &App, record: &Record, task: &Task, k: &Kit) -> Option<El> {
         .into_iter()
         .map(|question| decision(app, record, question, k))
         .collect();
-    if let Some(Decision::Proposal(proposal)) = &task.decision {
-        let card = format!("{}:{}", record.installation, task.id);
-        each.push(proposed(proposal, card, k));
+    if let Some(Decision::Proposal(proposal)) = &task.decision
+        && let Some(placed) = app.placed_at(&record.machine, &task.id)
+    {
+        each.push(proposed(
+            proposal,
+            placed.key,
+            "plan",
+            placed.as_of.is_none(),
+            k,
+        ));
     }
     (!each.is_empty()).then(|| section("plan-decisions", "Needs you", k, each))
-}
-
-fn proposed(proposal: &Proposal, card: String, k: &Kit) -> El {
-    let actions = proposal.actions.iter().map(|action| {
-        let said = if action.allowed {
-            action.text.clone()
-        } else {
-            format!("{} — needs your yes", action.text)
-        };
-        quiet(said, k)
-    });
-    col()
-        .key("plan-proposal")
-        .role("group")
-        .label(proposal.text.clone())
-        .gap(8.0)
-        .padding(12.0)
-        .w_full()
-        .radius(k.radius.lg)
-        .border(1.0, k.c.border_weak)
-        .child(
-            text(proposal.text.clone())
-                .font(k.ty.ui)
-                .color(k.c.text_base)
-                .wrap()
-                .w_full(),
-        )
-        .children(actions)
-        .child(
-            row().child(
-                Button::new("Review…")
-                    .variant(ButtonVariant::Contrast)
-                    .control_size(ControlSize::Small)
-                    .on_press(move |app: &mut App| app.review(&card))
-                    .build(k)
-                    .key("plan-proposal-review"),
-            ),
-        )
 }
 
 fn spec(app: &App, record: &Record, run_plan: Option<El>, k: &Kit) -> El {

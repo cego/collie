@@ -333,10 +333,10 @@ fn an_agents_hand_over_waits_beside_the_task_chat_and_is_confirmed_there_once() 
     let proposed = planning(json!({"decision": proposal, "needs": true}));
     let mut runtime = opened(&harness, proposed, three_tickets());
     assert!(
-        said_in(&runtime, "plan-decisions/plan-proposal")
+        said_in(&runtime, "plan-decisions/proposal")
             .contains("Hand spec revision 3 of this Task to Collie.")
     );
-    press(&mut runtime, "plan-proposal/plan-proposal-review");
+    press(&mut runtime, "plan-decisions/proposal/plan-review");
     runtime.frame(1.0);
     runtime.frame(2.0);
     press(&mut runtime, "confirm");
@@ -344,4 +344,26 @@ fn an_agents_hand_over_waits_beside_the_task_chat_and_is_confirmed_there_once() 
         acts(&harness, "Confirm"),
         [json!({"_tag": "Confirm", "proposal": "esc-7", "hash": "h-3"})]
     );
+}
+
+#[test]
+fn a_hand_over_on_a_machine_out_of_reach_cannot_be_confirmed_from_beside_the_task_chat() {
+    let harness = Harness::new();
+    let proposal = json!({"kind": "proposal", "id": "esc-7", "hash": "h-3",
+        "text": "Hand spec revision 3 of this Task to Collie.",
+        "actions": [{"text": "Start implement from spec revision 3", "allowed": false}]});
+    let proposed = planning(json!({"decision": proposal, "needs": true}));
+    let mut runtime = opened(&harness, proposed, three_tickets());
+    runtime.update(|app, _| app.machines.iter_mut().for_each(|m| m.as_of = Some(1.0)));
+    runtime.frame(1.0);
+    let review = node(&runtime, "plan-decisions/proposal/plan-review").expect("its Review…");
+    assert!(
+        review["states"]
+            .as_array()
+            .is_some_and(|s| s.iter().any(|one| one == "disabled")),
+        "{review}"
+    );
+    press(&mut runtime, "plan-decisions/proposal/plan-review");
+    assert!(node(&runtime, "confirm").is_none(), "no dialog opens");
+    assert!(acts(&harness, "Confirm").is_empty());
 }

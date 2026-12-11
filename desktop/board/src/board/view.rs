@@ -11,7 +11,9 @@ use crate::status::{self, Status};
 use crate::{App, flow, icons};
 use collie_desktop_chat::attachments::iso_of;
 use collie_desktop_chat::glide::smooth;
-use collie_desktop_protocol::generated::{Decision, GlyphState, LostState, ProjectId, State, Task};
+use collie_desktop_protocol::generated::{
+    Decision, GlyphState, LostState, ProjectId, Proposal, State, Task,
+};
 use rune::{Color, El, Icon, Key, LiveRegion, col, el, icon, row, text};
 use rune_kit::{
     Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit, Loader, Menu, MenuItem,
@@ -909,6 +911,56 @@ pub(crate) fn recovery_list(k: &Kit, key: String, lines: Vec<String>) -> El {
         }))
 }
 
+/// A Task's Proposal with its Review…, as its card and the Task's Plan & chat panel draw it.
+pub(crate) fn proposed(proposal: &Proposal, key: String, id: &str, live: bool, k: &Kit) -> El {
+    let c = &k.c;
+    let actions = proposal.actions.iter().enumerate().map(|(at, action)| {
+        let said = format!("{} {}", if action.allowed { "✓" } else { "?" }, action.text);
+        text(said.clone())
+            .key(format!("proposal-action-{at}"))
+            .label(format!(
+                "{}, {}",
+                action.text,
+                if action.allowed {
+                    "allowed now"
+                } else {
+                    "needs your yes"
+                }
+            ))
+            .font(k.ty.small)
+            .color(if action.allowed {
+                c.text_muted
+            } else {
+                c.text_base
+            })
+            .truncate()
+            .help_when_truncated(said)
+            .w_full()
+    });
+    col()
+        .key("proposal")
+        .gap(8.0)
+        .w_full()
+        .child(
+            text(proposal.text.clone())
+                .font(k.ty.ui_medium)
+                .color(c.text_base)
+                .wrap()
+                .max_lines(2)
+                .w_full(),
+        )
+        .children(actions)
+        .child(
+            row().child(
+                small_button("Review…".into(), ButtonVariant::Contrast)
+                    .disabled(!live)
+                    .on_press(move |app: &mut App| app.review(&key))
+                    .build(k)
+                    .key(format!("{id}-review")),
+            ),
+        )
+}
+
 fn small_button(label: String, variant: ButtonVariant) -> Button {
     Button::new(label)
         .variant(variant)
@@ -1372,43 +1424,7 @@ fn card(app: &App, k: &Kit, p: &Placed<'_>, id: &str, layer: &mut Vec<El>) -> El
         card = card.child(block);
     }
     if let Some(Decision::Proposal(proposal)) = &task.decision {
-        let key = key.clone();
-        let actions = proposal.actions.iter().enumerate().map(|(at, action)| {
-            let said = format!("{} {}", if action.allowed { "✓" } else { "?" }, action.text);
-            text(said.clone())
-                .key(format!("proposal-action-{at}"))
-                .label(format!(
-                    "{}, {}",
-                    action.text,
-                    if action.allowed {
-                        "allowed now"
-                    } else {
-                        "needs your yes"
-                    }
-                ))
-                .font(k.ty.small)
-                .color(if action.allowed {
-                    c.text_muted
-                } else {
-                    c.text_base
-                })
-                .truncate()
-                .help_when_truncated(said)
-                .w_full()
-        });
-        card = card.child(
-            asks("proposal", Some(proposal.text.clone()))
-                .children(actions)
-                .child(
-                    row().child(
-                        small_button("Review…".into(), ButtonVariant::Contrast)
-                            .disabled(!live)
-                            .on_press(move |app: &mut App| app.review(&key))
-                            .build(k)
-                            .key(format!("{id}-review")),
-                    ),
-                ),
-        );
+        card = card.child(proposed(proposal, key.clone(), id, live, k));
     } else if !questioned {
         card = card.child(
             text(narrative.clone())
