@@ -591,7 +591,7 @@ export const MANAGER_ROTATIONS = [
 export type ManagerRotation = (typeof MANAGER_ROTATIONS)[number];
 const ManagerRotated = Schema.Struct({
   at: Schema.String,
-  cause: Schema.Literals(MANAGER_ROTATIONS),
+  cause: Schema.Literals(MANAGER_ROTATIONS).annotate({ identifier: "ManagerRotation" }),
 }).annotate({ identifier: "ManagerRotated" });
 export type ManagerWokenBy = (typeof MANAGER_WOKEN_BY)[number];
 export const ProjectView = Schema.Struct({
@@ -621,10 +621,15 @@ export const ProjectView = Schema.Struct({
       harness: Schema.String,
       model: Schema.String,
       effort: Schema.String,
-      state: Schema.Literals(["asleep", "woken", "working", "waiting"]),
+      state: Schema.Literals(["asleep", "woken", "working", "waiting"]).annotate({
+        identifier: "ManagerState",
+      }),
       overridden: Schema.Boolean,
       woke: Schema.optionalKey(
-        Schema.Struct({ at: Schema.String, by: Schema.Literals(MANAGER_WOKEN_BY) }).annotate({
+        Schema.Struct({
+          at: Schema.String,
+          by: Schema.Literals(MANAGER_WOKEN_BY).annotate({ identifier: "ManagerWokenBy" }),
+        }).annotate({
           identifier: "ManagerWoke",
         }),
       ),

@@ -146,7 +146,7 @@ pub struct ProjectManager {
     pub harness: String,
     pub model: String,
     pub effort: String,
-    pub state: State,
+    pub state: ManagerState,
     pub overridden: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub woke: Option<ManagerWoke>,
@@ -161,7 +161,7 @@ pub struct ProjectManager {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub enum State {
+pub enum ManagerState {
     #[serde(rename = "asleep")]
     Asleep,
     #[serde(rename = "woken")]
@@ -175,11 +175,11 @@ pub enum State {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ManagerWoke {
     pub at: String,
-    pub by: By,
+    pub by: ManagerWokenBy,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub enum By {
+pub enum ManagerWokenBy {
     #[serde(rename = "news")]
     News,
     #[serde(rename = "turn")]
@@ -203,11 +203,11 @@ pub struct ManagerFallback {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ManagerRotated {
     pub at: String,
-    pub cause: Cause,
+    pub cause: ManagerRotation,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub enum Cause {
+pub enum ManagerRotation {
     #[serde(rename = "started")]
     Started,
     #[serde(rename = "size")]
@@ -249,7 +249,7 @@ pub struct Task {
     pub project: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub herd: Option<String>,
-    pub state: TaskState,
+    pub state: State,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub narratives: Option<Vec<Narrative>>,
     #[serde(rename = "latestReport", default, skip_serializing_if = "Option::is_none")]
@@ -336,7 +336,7 @@ pub struct Task {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub enum TaskState {
+pub enum State {
     #[serde(rename = "blocked")]
     Blocked,
     #[serde(rename = "active")]
@@ -457,7 +457,7 @@ pub struct SaidItem {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Park {
-    pub cause: ParkCause,
+    pub cause: Cause,
     pub kind: Kind,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
@@ -470,7 +470,7 @@ pub struct Park {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub enum ParkCause {
+pub enum Cause {
     #[serde(rename = "output-absent")]
     OutputAbsent,
     #[serde(rename = "idle-budget")]
@@ -2288,7 +2288,7 @@ pub struct Verification {
     pub expect: Expect,
     pub exit: i64,
     pub at: String,
-    pub by: VerificationBy,
+    pub by: By,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -2329,7 +2329,7 @@ pub enum Expect {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub enum VerificationBy {
+pub enum By {
     #[serde(rename = "agent")]
     Agent,
     #[serde(rename = "collie")]
