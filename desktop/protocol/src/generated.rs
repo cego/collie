@@ -5524,6 +5524,8 @@ pub struct FinishedTask {
     pub mr: Option<String>,
     #[serde(rename = "archivedBy", default, skip_serializing_if = "Option::is_none")]
     pub archived_by: Option<ArchivedBy>,
+    #[serde(rename = "mergedInto", default, skip_serializing_if = "Option::is_none")]
+    pub merged_into: Option<Target>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

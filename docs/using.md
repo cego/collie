@@ -850,7 +850,10 @@ production; **Merged**, one is merged or on stage, or a Run recorded it merged; 
 or **Abandoned**, what it owed was settled that way; **Stopped**, its leading Run was stopped
 with nothing to land; **Finished**, anything else, such as a review, an investigation or a plan
 with a disposition. So a Task whose merge request merged and whose last Run was stopped reads
-Merged. Beside it go the leading merge request's short reference, such as `api!42`, and whether
+Merged. A Task whose merge request merged into a branch other than the default branch, such as a
+shared branch, records that branch with its Ending and reads **Merged into `feature/checkout-v2`**:
+its work has not reached the default branch yet. A Task archived before that branch was recorded
+reads plain Merged. Beside it go the leading merge request's short reference, such as `api!42`, and whether
 its Done-days or a hand archived it. A restore keeps the record until the next archive replaces
 it. A Task archived before Endings were recorded shows none, and none is guessed. The archive
 can be searched: a word matches a Task's label, its merge request reference or its Ending, in
@@ -1246,7 +1249,7 @@ was seen, which clears it on every Desktop and board.
 **Archived**, in the sidebar under the Projects, is where archived Tasks and Projects are kept;
 nothing there is deleted. **Archived Tasks** under the board's Finished list opens it on the
 Project shown. Its **Tasks** list each archived Task, newest first, with its Project, how it
-ended (Released, Merged, Superseded, Abandoned, Stopped or Finished; one archived before Endings
+ended (Released, Merged, Merged into a shared branch's name such as `feature/checkout-v2`, Superseded, Abandoned, Stopped or Finished; one archived before Endings
 were recorded says _not recorded_), its merge request, when it was archived, and whether it
 went after its Done-days in Done or by hand. A search, sent when you press Enter, and a Project
 chosen from the list, archived Projects included, go to every Machine, each asked for one page;
