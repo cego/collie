@@ -222,8 +222,10 @@ export const taskChatWhere = Effect.fn("RunActions.taskChatWhere")(function* (
   if (own !== null) {
     return { error: own };
   }
-  const inside = yield* shell("git", ["rev-parse", "--is-inside-work-tree"], where.found.cwd);
-  if (inside.code !== 0 || Str.trim(inside.stdout) !== "true") {
+  const fs = yield* FileSystem.FileSystem;
+  const top = yield* shell("git", ["rev-parse", "--show-toplevel"], where.found.cwd);
+  const real = (at: string) => fs.realPath(at).pipe(Effect.orElseSucceed(() => at));
+  if (top.code !== 0 || (yield* real(Str.trim(top.stdout))) !== (yield* real(where.found.cwd))) {
     return { error: `${named} names no checkout: ${where.found.cwd} is not a git checkout` };
   }
   return { source: where.found.cwd };
@@ -3154,6 +3156,23 @@ export const planningSource = Effect.fn("RunActions.planningSource")(function* (
   return Str.trim(kept) || null;
 });
 
+// WARNING: written before the cut, so a planning checkout on disk always has its source.
+const keepSource = Effect.fn("RunActions.keepSource")(function* (
+  stateDir: string,
+  task: string,
+  source: string,
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const at = yield* sourceFile(stateDir, task);
+  yield* fs.makeDirectory((yield* Path.Path).dirname(at), { recursive: true });
+  yield* fs.writeFileString(at, source);
+});
+
+const forgetSource = (stateDir: string, task: string) =>
+  Effect.flatMap(sourceFile(stateDir, task), (at) =>
+    Effect.flatMap(FileSystem.FileSystem, (fs) => fs.remove(at, { force: true })),
+  ).pipe(Effect.ignore);
+
 const remoteGit = (args: Array<string>, cwd: string) =>
   shell("git", args, cwd).pipe(
     Effect.timeoutOption("2 minutes"),
@@ -3168,6 +3187,7 @@ class PlanningCheckoutRefused extends Data.TaggedError("PlanningCheckoutRefused"
 const cutPlanningCheckout = Effect.fn("RunActions.cutPlanningCheckout")(function* (
   source: string,
   at: string,
+  task: string,
 ) {
   const remote = yield* remoteGit(["ls-remote", "--symref", "origin", "HEAD"], source);
   const branch = /^ref: refs\/heads\/(\S+)\tHEAD$/m.exec(remote.stdout)?.[1];
@@ -3176,9 +3196,9 @@ const cutPlanningCheckout = Effect.fn("RunActions.cutPlanningCheckout")(function
       message: `could not read origin's default branch in ${source}: ${Str.trim(remote.stderr ?? "")}`,
     });
   }
-  const tracking = `refs/remotes/origin/${branch}`;
+  const tracking = `refs/collie/planning/${task}`;
   const fetched = yield* remoteGit(
-    ["fetch", "--quiet", "origin", `+refs/heads/${branch}:${tracking}`],
+    ["fetch", "--quiet", "--no-tags", "--refmap=", "origin", `+refs/heads/${branch}:${tracking}`],
     source,
   );
   if (fetched.code !== 0) {
@@ -3191,6 +3211,7 @@ const cutPlanningCheckout = Effect.fn("RunActions.cutPlanningCheckout")(function
     ["worktree", "add", "--quiet", "--detach", at, tracking],
     source,
   );
+  yield* shell("git", ["update-ref", "-d", tracking], source);
   if (added.code !== 0) {
     return yield* new PlanningCheckoutRefused({
       message: `could not cut a planning checkout of ${source}: ${Str.trim(added.stderr ?? "")}`,
@@ -3230,13 +3251,10 @@ const openTaskChat = (
       const checkout =
         kept ??
         (where !== null && "source" in where
-          ? yield* cutPlanningCheckout(where.source, planning).pipe(
-              Effect.tap(() =>
-                Effect.flatMap(sourceFile(env.stateDir, task), (at) =>
-                  Effect.flatMap(FileSystem.FileSystem, (fs) =>
-                    fs.writeFileString(at, where.source),
-                  ),
-                ),
+          ? yield* Effect.andThen(
+              keepSource(env.stateDir, task, where.source),
+              cutPlanningCheckout(where.source, planning, task).pipe(
+                Effect.tapError(() => forgetSource(env.stateDir, task)),
               ),
             )
           : undefined);

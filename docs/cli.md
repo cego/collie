@@ -1634,7 +1634,7 @@ never part of the Task's work, and the checkout it was cut from is kept beside i
 minutes gets no planning checkout and no chat. `projects-root` runs the chat at the
 Projects root and cuts nothing. A later `task chat` reuses the live terminal and the
 planning checkout, and never cuts a second one; a Run's checkout on disk is used before
-either. A `--workspace` that is blank or names no git checkout is refused `invalid_input` and
+either. A `--workspace` that is blank, or names no git checkout's top directory, is refused `invalid_input` and
 nothing is launched. The Task chat's prompt has it keep the plan in the Task spec with
 `task_edit_spec`: an Objective, a Done when, and a `## Tickets` section of `### NN Title`
 tickets, each with a `**Repo:**` line, a `**Blocked by:**` line where one applies, and

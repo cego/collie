@@ -361,10 +361,10 @@ test("task_chat with a checkout's name plans in one detached worktree of it, cut
         yield* git(app, "push", "--quiet", "origin", "master");
         yield* git(app, "remote", "set-head", "origin", "master");
         yield* git(world.home, "clone", "--quiet", origin, elsewhere);
-        yield* git(elsewhere, "checkout", "--quiet", "-b", "trunk");
         yield* git(elsewhere, "commit", "--quiet", "--allow-empty", "-m", "pushed later");
-        yield* git(elsewhere, "push", "--quiet", "origin", "trunk");
-        yield* git(origin, "symbolic-ref", "HEAD", "refs/heads/trunk");
+        yield* git(origin, "update-ref", "-d", "refs/heads/master");
+        yield* git(elsewhere, "push", "--quiet", "origin", "HEAD:refs/heads/master/current");
+        yield* git(origin, "symbolic-ref", "HEAD", "refs/heads/master/current");
         const latest = yield* git(elsewhere, "rev-parse", "HEAD");
         yield* git(app, "commit", "--quiet", "--allow-empty", "-m", "local only");
         yield* git(app, "worktree", "add", "--quiet", "--detach", linked);
@@ -378,6 +378,14 @@ test("task_chat with a checkout's name plans in one detached worktree of it, cut
         expect(second?.terminal).toBe(first?.terminal ?? "no terminal");
         const fromLinked = yield* created(world, "Plan from a linked worktree");
         yield* chatOf(world, fromLinked, "chat-3", linked);
+        const obstructed = yield* created(world, "Plan past a failed write");
+        yield* fs.makeDirectory(`${world.state}/task-chats/${obstructed}/source`, {
+          recursive: true,
+        });
+        expect(yield* chatOf(world, obstructed, "chat-5", "app")).toBeUndefined();
+        yield* fs.remove(`${world.state}/task-chats/${obstructed}/source`, { recursive: true });
+        yield* chatOf(world, obstructed, "chat-6", "app");
+        expect(yield* planningSource(world.state, obstructed)).toBe(app);
         const unpushed = yield* created(world, "Plan with no remote");
         expect(yield* chatOf(world, unpushed, "chat-4", "loose")).toBeUndefined();
 
@@ -442,7 +450,11 @@ test("task_chat with a workspace that names no checkout is invalid_input and lau
         expect(asked.envelope.error?.code).toBe("invalid_input");
         expect(asked.envelope.error?.message).toContain("no-such-checkout");
         yield* (yield* FileSystem.FileSystem).makeDirectory(`${world.home}/notes`);
-        for (const named of ["notes", "", " "]) {
+        yield* (yield* FileSystem.FileSystem).makeDirectory(`${world.home}/repo/inner`, {
+          recursive: true,
+        });
+        yield* git(`${world.home}/repo`, "init", "--quiet", "-b", "master");
+        for (const named of ["notes", `${world.home}/repo/inner`, "", " "]) {
           const refused = yield* collie(
             world,
             ["task", "chat", task, "--workspace", named],
