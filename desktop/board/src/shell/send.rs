@@ -94,7 +94,6 @@ impl App {
         record_sides.chain(popped).collect()
     }
 
-    /// The name of the board's Task whose Task chat or agent is `name` on `installation`.
     fn task_drawing(&self, installation: &str, name: &str) -> Option<String> {
         self.machines
             .iter()

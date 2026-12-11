@@ -1119,7 +1119,6 @@ fn chosen(node: &Value, name: &str) -> bool {
             .any(|child| chosen(child, name))
 }
 
-/// Moves the switcher's choice down to the item named `name` and presses Enter.
 fn choose_item(runtime: &mut Runtime<App>, name: &str) {
     let mut downs = 0;
     while !chosen(&runtime.accessibility_json(), name) {
@@ -1252,9 +1251,24 @@ fn in_a_small_window_the_switcher_scrolls_its_results_to_the_chosen_task_chat() 
         "a new query chooses its first result"
     );
     assert_in_results(&runtime, |e| e.key.as_deref() == Some("switcher-item-0"));
+
+    press(&mut runtime, rune::Key::Backspace, rune::Mods::default());
+    for at in 10..14 {
+        runtime.frame(at as f64);
+    }
+    let first = runtime
+        .elements()
+        .into_iter()
+        .find(|e| !e.exiting && e.key.as_deref() == Some("switcher-item-0"))
+        .and_then(|e| e.label)
+        .expect("a result with nothing typed");
+    assert!(
+        chosen(&runtime.accessibility_json(), &first),
+        "undoing an edit chooses the first result, not the one the arrows left"
+    );
+    assert_in_results(&runtime, |e| e.key.as_deref() == Some("switcher-item-0"));
 }
 
-/// Asserts the element `is` finds lies within the switcher's visible results.
 fn assert_in_results(runtime: &Runtime<App>, is: impl Fn(&rune::ElementInfo) -> bool) {
     let elements = runtime.elements();
     let live = || elements.iter().filter(|e| !e.exiting);

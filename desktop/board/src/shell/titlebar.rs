@@ -24,24 +24,10 @@ pub struct Bell {
     pub open: bool,
 }
 
-/// The quick switcher while it is open: what is typed, and the item Enter opens, chosen for
-/// the query `at_for`.
 #[derive(Default)]
 pub struct Switcher {
     pub query: TextEdit,
     pub at: usize,
-    at_for: String,
-}
-
-impl Switcher {
-    /// The item chosen: the first once the query has changed since the arrows moved.
-    fn chosen(&self) -> usize {
-        if self.at_for == self.query.text {
-            self.at
-        } else {
-            0
-        }
-    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -124,7 +110,7 @@ impl App {
             return;
         };
         let items = items(self, &switcher.query.text);
-        if let Some(item) = items.into_iter().nth(switcher.chosen()) {
+        if let Some(item) = items.into_iter().nth(switcher.at) {
             self.go(item.go, tx);
         }
     }
@@ -137,10 +123,9 @@ impl App {
             .map_or(0, |s| items(self, &s.query.text).len());
         if let Some(switcher) = &mut self.nav.switcher {
             switcher.at = switcher
-                .chosen()
+                .at
                 .saturating_add_signed(by)
                 .min(count.saturating_sub(1));
-            switcher.at_for = switcher.query.text.clone();
             tx.scroll_into_view(format!("switcher-item-{}", switcher.at));
         }
     }
@@ -303,15 +288,16 @@ pub fn switcher(app: &App, k: &Kit, layer: &mut Vec<El>) {
     };
     let items = items(app, &switcher.query.text);
     let empty = items.is_empty();
-    let at = switcher.chosen().min(items.len().saturating_sub(1));
+    let at = switcher.at.min(items.len().saturating_sub(1));
     let input = TextInput::new(&switcher.query)
         .width(None)
         .label("Quick switcher")
         .placeholder("Go to a page, Project, Task or terminal…")
         .on_edit(|app: &mut App| &mut app.nav.switcher.get_or_insert_with(Switcher::default).query)
         .on_change(|app: &mut App, tx: &mut Tx| {
-            if let Some(switcher) = &app.nav.switcher {
-                tx.scroll_into_view(format!("switcher-item-{}", switcher.chosen()));
+            if let Some(switcher) = &mut app.nav.switcher {
+                switcher.at = 0;
+                tx.scroll_into_view("switcher-item-0");
             }
         })
         .on_key(|app: &mut App, key: &KeyEvent, tx: &mut Tx| match key.key {
