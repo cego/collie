@@ -19,6 +19,28 @@ use support::clock::FrameAt;
 const FLOCK: &str = include_str!("../../fixtures/flock.ndjson");
 
 #[test]
+fn a_run_whose_catalogue_is_all_it_has_keeps_evidence_without_opening_the_fold() {
+    let harness = Harness::<App>::new();
+    let mut runtime = opened(&harness);
+    runtime.update(|app, _| app.open_card("inst-build:b2"));
+    let no_log = json!({"tail": {"_tag": "None", "reason": "no log"}});
+    harness.fake.push("runDetail", Ok(detail(no_log)));
+    settle(&mut runtime, &harness, 100.0);
+    assert!(!keys(&runtime).contains(&"tab-evidence".to_string()));
+    assert_eq!(
+        harness.fake.asked_of("artefacts").len(),
+        1,
+        "the catalogue is read"
+    );
+    harness.fake.answer(
+        "artefacts",
+        Ok(json!({"items": [artefact("a1", "note.txt", "text/plain", b"one", 1)]})),
+    );
+    settle(&mut runtime, &harness, 200.0);
+    assert!(keys(&runtime).contains(&"tab-evidence".to_string()));
+}
+
+#[test]
 fn artefacts_are_a_native_record_tab_with_a_named_refresh_control() {
     let harness = Harness::<App>::new();
     let mut runtime = opened(&harness);

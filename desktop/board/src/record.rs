@@ -455,7 +455,7 @@ fn facts_of(record: &Record, live: bool, flow: bool, task: Option<&Task>) -> Tab
                 .clone()
                 .flatten()
                 .is_some_and(|f| !f.is_empty())
-            || detail.tail.is_some()
+            || matches!(detail.tail, Some(Review::Text(_)))
             || record.artefacts.selected.is_some()
             || record
                 .artefacts
@@ -807,8 +807,19 @@ impl App {
                 }
                 self.diff_files_changed();
                 self.tab_opened();
+                self.read_catalogue_once();
             }
             Err(why) => record.ended = Some(why),
+        }
+    }
+
+    /// Evidence's presence depends on the catalogue, so it is read before its fold opens.
+    fn read_catalogue_once(&mut self) {
+        let unread = self.record.open.as_ref().is_some_and(|r| {
+            r.artefacts.items.is_none() && !r.artefacts.loading && r.artefacts.failed.is_none()
+        });
+        if unread {
+            self.read_artefacts(false);
         }
     }
 

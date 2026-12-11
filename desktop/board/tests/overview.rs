@@ -2436,7 +2436,8 @@ fn a_planning_task_opens_on_plan_and_chat_with_its_overview_beside_it() {
         "runDetail",
         Ok(settled(
             "r-t-plan",
-            json!({"flow": flows["before"], "evidence": [], "tail": null}),
+            json!({"flow": flows["before"], "evidence": [],
+                "tail": {"_tag": "None", "reason": "no log"}}),
         )),
     );
     settle(&harness, &mut runtime);
