@@ -379,7 +379,7 @@ import { epochMs, nowIso } from "./time";
 import { appendLog } from "./oversight";
 import { decodeVerifying, VERIFYING, verifyingOf } from "./verify";
 import { reason } from "./naming";
-import { planSent } from "./plan-sent";
+import { planOwnerOf, planSent } from "./plan-sent";
 import { editString, globFiles, grepFiles, readPart, writeWhole } from "./host-files";
 import { receive, uploadsDir } from "./uploads";
 import { ownInventory, readOwnWords, SESSION_STORES } from "./own-words";
@@ -1604,18 +1604,22 @@ const handlers = (
                       step,
                     });
                     return plan === true
-                      ? Effect.flatMap(registry.view(runId), (view) =>
-                          view === null
-                            ? steered
-                            : planSent(
-                                factsOfView(dir, view),
-                                {
-                                  name: whoActed(actorOf(actor, request)),
-                                  origin: actor.origin,
-                                },
-                                steered,
-                              ),
-                        )
+                      ? Effect.gen(function* () {
+                          const view = yield* registry.view(runId);
+                          if (view === null) {
+                            return yield* steered;
+                          }
+                          const owner = (yield* planOwnerOf(factsOfView(dir, view))) ?? view.runId;
+                          const planned = owner === view.runId ? view : yield* registry.view(owner);
+                          return yield* planSent(
+                            factsOfView(dir, planned ?? view),
+                            {
+                              name: whoActed(actorOf(actor, request)),
+                              origin: actor.origin,
+                            },
+                            steered,
+                          );
+                        })
                       : steered;
                   }),
                   Effect.map(saying(removed)),

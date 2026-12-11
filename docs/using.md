@@ -2727,10 +2727,12 @@ agent does, and the Plan & chat tab shows its rewrite. An agent sends the same k
 
 The plan is read at a reading width, centred beside its list of files. **Raw**, beside
 **Rendered** above the file, shows the open file's markdown source instead, and stays chosen
-while the Task is open; comments are written on the rendered file. Sending comments on a Run's
-own plan marks the delivery, and the host keeps the plan's files as they were sent. From then
-on a line at the head of the tab says "Sent 24 Oct, 11:22 by mk · 2 files changed", the file
-list marks each file new, revised or removed since, and a revised file opens with what changed
+while the Task is open, on any of its Runs; comments are written on the rendered file. Sending
+comments on the plan a Run shows marks the delivery, and the host keeps the plan's files as they
+were sent, on the Run whose plan it is: the Run itself, or the planning Run whose plan another
+Run was started from. From then on a line at the head of the tab says "Sent 24 Oct, 11:22 by mk
+· 2 files changed", the file list marks each file new, revised or removed since, listing too any
+file beside the spec and tickets that changed, and a revised file opens with what changed
 above it: each section's heading, then its added lines with `+` and removed lines with `-`, as
 a Task spec's revisions are compared. Where the host compared only the start of a large file,
 the comparison says so. Only the latest send is shown, and with none the tab is unchanged.

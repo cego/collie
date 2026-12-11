@@ -451,3 +451,37 @@ test("an edit that keeps a plan file's size and mtime still reads as revised", (
       }).pipe(Effect.orDie),
     ["stepped.workflow.ts"],
   ));
+
+test("a Run built from another Run's plan records its marked send on that Run and reads it from there", () =>
+  proves(
+    "collie-plan-sent-",
+    (world) =>
+      Effect.gen(function* () {
+        const owner = yield* planned(world, "owner");
+        const gates = `${world.home}/gates-builder`;
+        yield* (yield* FileSystem.FileSystem).makeDirectory(gates, { recursive: true });
+        const { envelope } = yield* collie(world, [
+          "run",
+          "start",
+          "builds-from-plan",
+          "--input",
+          `gates=${gates}`,
+          "--input",
+          `work=${owner.plan}`,
+        ]);
+        const { runId } = yield* Schema.decodeUnknownEffect(
+          Schema.Struct({ runId: Schema.String }),
+        )(envelope.data);
+        const door = yield* desktop(world);
+        yield* sent(door, runId, "send-from-builder", true);
+        yield* revised(world, owner.plan);
+        const [own, built] = yield* Effect.all([
+          planPanel(door, owner.runId),
+          planPanel(door, runId),
+        ]);
+        expect(own?.sent?.added).toEqual(["issues/03-c.md"]);
+        expect(built?.sent).toEqual(own?.sent);
+        yield* stopHost(world.state);
+      }).pipe(Effect.orDie),
+    ["stepped.workflow.ts", "builds-from-plan.workflow.ts"],
+  ));

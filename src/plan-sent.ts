@@ -7,8 +7,10 @@ import { HostRefused } from "./board-model";
 import type { PlanFileChange, PlanSent } from "./board-model";
 import type { Steered } from "./delivery-queue";
 import { reason } from "./naming";
+import { PLAN_DIR, planDirOf } from "./run-detail";
 import { RunRecords } from "./run-records";
 import type { RunFacts } from "./runs";
+import { planRunOf } from "./strategies";
 import { sectionChanges } from "./task-spec";
 import { nowIso } from "./time";
 
@@ -51,6 +53,14 @@ const sentOf = (run: RunFacts) =>
   RunRecords.use((records) => records.fact(run.id, PLAN_SENT)).pipe(
     Effect.map((kept) => (kept === null ? Option.none() : Schema.decodeOption(Sent)(kept))),
   );
+
+export const planOwnerOf = Effect.fn("PlanSent.owner")(function* (run: RunFacts) {
+  const dir = yield* planDirOf(run).pipe(Effect.orElseSucceed(() => null));
+  if (dir === null) {
+    return null;
+  }
+  return dir === (yield* Path.Path).join(run.dir, PLAN_DIR) ? run.id : planRunOf(dir);
+});
 
 export const planSent = <E, R>(
   run: RunFacts,

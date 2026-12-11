@@ -427,6 +427,8 @@ pub struct Kept {
     pub report_only: bool,
     pub archived: Option<collie_desktop_protocol::generated::FinishedTask>,
     pub folds: Vec<String>,
+    /// Whether the plan's files are shown as their markdown source.
+    pub raw: bool,
 }
 
 /// What the Flow's inspector shows: the Step chosen, else the Run's current one; the run or
@@ -559,6 +561,7 @@ impl App {
                 report_only: record.artefacts.report_only,
                 archived: record.archived.clone(),
                 folds: record.folds.clone(),
+                raw: record.raw,
             },
         };
         let said = (
@@ -616,13 +619,14 @@ impl App {
             }
             return;
         };
+        let raw = self.record.open.as_ref().map_or(left.kept.raw, |r| r.raw);
         self.open_record_in(
             left.installation,
             left.run,
             left.machine,
             Some(left.task),
             Some(&left.tab),
-            left.kept,
+            Kept { raw, ..left.kept },
         );
         if let Some(key) = left.focus {
             tx.focus_when_shown(key, true);
@@ -707,6 +711,7 @@ impl App {
         let mut record = Record::new(installation.clone(), run.clone(), machine, self.opened);
         record.chosen = opening.as_ref().map(|o| o.view.clone());
         record.folds = kept.folds;
+        record.raw = kept.raw;
         if let Some(fold) = opening
             .and_then(|o| o.fold)
             .filter(|f| !record.folds.contains(f))
@@ -837,6 +842,14 @@ impl App {
         };
         match heard {
             Ok(kept) => {
+                let (was, now) = (
+                    plan_stamps(record.detail()),
+                    plan_stamps(kept.detail.as_ref()),
+                );
+                record.items.retain(|item, _| {
+                    item.strip_prefix("plan:")
+                        .is_none_or(|file| was.get(file) == now.get(file))
+                });
                 record.artefacts.dirty = true;
                 let flow = kept.detail.as_ref().and_then(|d| d.flow.clone().flatten());
                 record.kept = Some(kept);
@@ -1991,6 +2004,23 @@ impl App {
         }
         self.opened_aside(item);
     }
+}
+
+/// Each plan file's stamp as a record gives it, past which a copy of the file read is stale.
+fn plan_stamps(detail: Option<&Detail>) -> HashMap<String, String> {
+    let Some(plan) = detail.and_then(|d| d.plan.as_ref()) else {
+        return HashMap::new();
+    };
+    let revised = plan.sent.iter().flat_map(|s| &s.revised);
+    let tickets = plan.tickets.iter();
+    revised
+        .map(|c| (c.file.clone(), format!("{:?}", c.sections)))
+        .chain(std::iter::once((
+            "SPEC.md".into(),
+            format!("{:?}", plan.spec_stamp),
+        )))
+        .chain(tickets.map(|t| (format!("issues/{}", t.file), format!("{:?}", t.stamp))))
+        .collect()
 }
 
 /// What the parts read so far come to: the whole item or why not, or its bytes to read on from.

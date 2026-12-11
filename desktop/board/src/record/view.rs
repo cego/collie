@@ -3109,6 +3109,19 @@ fn plan_tab(app: &App, record: &Record, k: &Kit) -> El {
             .children(change.map(|change| text(change).font(k.ty.small).color(k.c.success.fg)))
             .checked(chosen)
     };
+    let listed = |path: &str| {
+        path == "SPEC.md"
+            || plan
+                .tickets
+                .iter()
+                .any(|t| path == format!("issues/{}", t.file))
+    };
+    let unlisted: Vec<String> = sent
+        .into_iter()
+        .flat_map(|s| s.added.iter().chain(s.revised.iter().map(|c| &c.file)))
+        .filter(|path| !listed(path))
+        .cloned()
+        .collect();
     let removed = sent.into_iter().flat_map(|s| &s.removed).map(|path| {
         text(format!("{path} · removed"))
             .key(format!("plan-file-{}", slug(path)))
@@ -3137,6 +3150,11 @@ fn plan_tab(app: &App, record: &Record, k: &Kit) -> El {
             plan.tickets
                 .iter()
                 .map(|t| entry(format!("issues/{}", t.file), t.title.clone(), Some(t.done))),
+        )
+        .children(
+            unlisted
+                .into_iter()
+                .map(|path| entry(path.clone(), path, None)),
         )
         .children(removed);
     let shown = match plan_text(record, &file) {

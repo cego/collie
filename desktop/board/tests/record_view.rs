@@ -2408,3 +2408,107 @@ fn plan_drafts_go_as_one_delivery_marked_plan_and_diff_drafts_go_unmarked() {
     );
     assert!(action.get("plan").is_none(), "{action}");
 }
+
+#[test]
+fn every_file_the_sent_line_counts_has_a_row_and_a_revised_one_opens_on_its_lines() {
+    let harness = Harness::<App>::new();
+    let mut runtime = plan_open(
+        &harness,
+        json!({
+            "at": "2026-11-10T09:21:00Z",
+            "by": {"name": "mk", "origin": "human"},
+            "added": ["NOTES.md"],
+            "revised": [{"file": "DESIGN.md", "sections": [
+                {"heading": "## Layout", "added": ["Two columns."], "removed": ["One column."]}
+            ]}],
+            "removed": []
+        }),
+    );
+    assert_eq!(said(&runtime, "plan-file-notes-md"), "NOTES.md, new");
+    assert_eq!(said(&runtime, "plan-file-design-md"), "DESIGN.md, revised");
+
+    tap(&mut runtime, "plan-file-design-md", 200.0);
+    assert_eq!(harness.fake.asked_of("runFile")[0]["ref"], "plan:DESIGN.md");
+    let changes: Vec<String> = keys(&runtime)
+        .into_iter()
+        .filter(|k| k.starts_with("plan-change-"))
+        .map(|k| said(&runtime, &k))
+        .collect();
+    assert_eq!(changes, ["## Layout", "+ Two columns.", "- One column."]);
+}
+
+#[test]
+fn a_ticket_rewritten_while_it_is_open_is_read_again_and_shown_as_revised() {
+    let harness = Harness::<App>::new();
+    let mut runtime = plan_open(&harness, Value::Null);
+    tap(&mut runtime, "plan-shown/segment1", 200.0);
+    tap(&mut runtime, "plan-file-issues-01-ask-md", 300.0);
+    harness.fake.answer(
+        "runFile",
+        Ok(json!({"ref": "plan:issues/01-ask.md", "encoding": "utf8", "content": "# Ask first\n", "size": 12})),
+    );
+    settle(&mut runtime, &harness, 400.0);
+    assert_eq!(said(&runtime, "plan-raw"), "# Ask first\n");
+
+    harness.fake.push(
+        "runDetail",
+        Ok(detail(json!({
+            "plan": {
+                "spec": {"_tag": "Text", "text": PLAN_SPEC, "truncated": false},
+                "tickets": [
+                    {"file": "01-ask.md", "title": "Ask twice", "done": false, "stamp": "20:2"},
+                    {"file": "02-build.md", "title": "Then build", "done": false}
+                ],
+                "sent": {"at": "2026-11-10T09:21:00Z", "by": {"name": "mk", "origin": "human"},
+                    "added": [], "removed": [],
+                    "revised": [{"file": "issues/01-ask.md", "sections": [
+                        {"heading": "(intro)", "added": ["# Ask twice"], "removed": ["# Ask first"]}
+                    ]}]}
+            },
+            "agents": [{"operation": "plan", "agent": "planner-1", "harness": "claude"}]
+        }))),
+    );
+    settle(&mut runtime, &harness, 500.0);
+    let asked = harness.fake.asked_of("runFile");
+    assert_eq!(asked.len(), 2, "{asked:?}");
+    assert_eq!(asked[1]["ref"], "plan:issues/01-ask.md");
+    harness.fake.answer(
+        "runFile",
+        Ok(json!({"ref": "plan:issues/01-ask.md", "encoding": "utf8", "content": "# Ask twice\n", "size": 12})),
+    );
+    settle(&mut runtime, &harness, 600.0);
+    assert_eq!(said(&runtime, "plan-raw"), "# Ask twice\n");
+}
+
+#[test]
+fn raw_stays_chosen_on_another_run_of_the_task_and_back_again() {
+    let harness = Harness::<App>::new();
+    let mut runtime = opened(&harness);
+    let planned = || {
+        detail(json!({"plan": {
+            "spec": {"_tag": "Text", "text": PLAN_SPEC, "truncated": false},
+            "tickets": []
+        }}))
+    };
+    runtime.update(|app, _| app.open_card("inst-build:b1"));
+    runtime.frame_at(100.0);
+    harness.fake.push("runDetail", Ok(planned()));
+    settle(&mut runtime, &harness, 200.0);
+    runtime.update(|app, _| app.show_tab("plan"));
+    settle(&mut runtime, &harness, 300.0);
+    tap(&mut runtime, "plan-shown/segment1", 400.0);
+
+    runtime.update(|app, _| app.choose_run("r-next".into()));
+    harness.fake.push("runDetail", Ok(planned()));
+    settle(&mut runtime, &harness, 500.0);
+    assert_eq!(runtime.state.record.open.as_ref().unwrap().run, "r-next");
+    assert_eq!(said(&runtime, "plan-raw"), PLAN_SPEC);
+
+    tap(&mut runtime, "plan-shown/segment0", 600.0);
+    runtime.update(|app, tx| app.go_back(tx));
+    harness.fake.push("runDetail", Ok(planned()));
+    settle(&mut runtime, &harness, 700.0);
+    assert_eq!(runtime.state.record.open.as_ref().unwrap().run, "r1");
+    assert!(keys(&runtime).iter().any(|k| k == "plan-text"));
+    assert!(!keys(&runtime).iter().any(|k| k == "plan-raw"));
+}
