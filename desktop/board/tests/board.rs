@@ -6690,6 +6690,21 @@ fn a_host_without_project_backlog_says_to_upgrade_and_is_not_asked() {
 
 /// A Project's Backlog tab on a host that reads backlogs, with finishedIssues when finished.
 fn done_backlog_of(harness: &Harness<App>, finished: bool, read: Value) -> Runtime<App> {
+    done_backlog_in(harness, finished, read, json!({}))
+}
+
+/// The same, with `more` set on the Project.
+fn done_backlog_in(
+    harness: &Harness<App>,
+    finished: bool,
+    read: Value,
+    more: Value,
+) -> Runtime<App> {
+    let mut payments = json!({"linear": {"name": "Payments v2",
+        "url": "https://linear.app/cego/project/payments-v2-1a2b"}});
+    for (key, value) in more.as_object().into_iter().flatten() {
+        payments[key] = value.clone();
+    }
     let mut runtime = runtime_of(
         harness,
         vec![snapshot_with(
@@ -6698,8 +6713,7 @@ fn done_backlog_of(harness: &Harness<App>, finished: bool, read: Value) -> Runti
                 task("t-PAY-4", "PAY-4 Ledger", "active", json!({})),
                 false,
             )],
-            vec![backlog_payments(json!({"linear": {"name": "Payments v2",
-                "url": "https://linear.app/cego/project/payments-v2-1a2b"}}))],
+            vec![backlog_payments(payments)],
         )],
     );
     press(&mut runtime, "project-inst-pc-project-payments");
@@ -6877,6 +6891,37 @@ fn not_now_declines_and_a_put_off_suggestion_is_shown_again_without_asking_the_h
     assert_eq!(done_issues(&runtime).len(), 3);
     assert_eq!(harness.fake.asked_of("projectBacklog").len(), asked);
     assert_eq!(acts(&harness).len(), sent, "showing it sends nothing");
+
+    press(&mut runtime, "done-tick-PAY-2");
+    assert!(!ticked(&runtime, "PAY-2"));
+    assert!(
+        node(&runtime, "done-not-now").is_none(),
+        "it was put off already"
+    );
+    press(&mut runtime, "done-move");
+    assert_eq!(
+        acts(&harness).len(),
+        sent,
+        "a declined suggestion is not confirmed"
+    );
+    assert_eq!(
+        harness.fake.asked_of("projectBacklog").last(),
+        Some(&json!({"installation": "inst-pc", "project": "project-payments", "again": true}))
+    );
+    answer_backlog(
+        &harness,
+        &mut runtime,
+        finished_read(
+            Some(json!({"id": "p-again", "hash": "h-again", "state": "Done",
+                "issues": ["PAY-2", "PAY-1", "PAY-3"]})),
+            None,
+        ),
+    );
+    assert_eq!(
+        acts(&harness).last().unwrap()["action"],
+        json!({"_tag": "Confirm", "proposal": "p-again", "hash": "h-again", "skip": [0]}),
+        "the issue left out is left out of the new suggestion by its ref"
+    );
 }
 
 fn moved_at(at: &str) -> Value {
@@ -6928,6 +6973,125 @@ fn a_move_younger_than_a_day_draws_its_receipt_and_undo_moves_back_what_it_can()
     assert!(
         node(&runtime, "done-receipt").is_none(),
         "a day old: no receipt"
+    );
+}
+
+#[test]
+fn a_kept_suggestion_whose_issue_is_unjudged_says_the_forge_reason_and_claims_no_production() {
+    let harness = Harness::new();
+    let mut read = finished_read(Some(suggested()), None);
+    read["items"][0] = judged(
+        "PAY-1",
+        "Refunds",
+        "unjudged",
+        "GitHub could not read production: 502",
+        merge_request("!1", "merged", None),
+    );
+    let runtime = done_backlog_of(&harness, true, read);
+    assert_eq!(
+        done_issues(&runtime)[0],
+        "PAY-1 Refunds: Merge request merged, GitHub could not read production: 502, No Run going"
+    );
+}
+
+/// Every refusal the Done row shows, in order.
+fn done_refusals(runtime: &Runtime<App>) -> Vec<String> {
+    let tree = runtime.accessibility_json();
+    within(&tree)
+        .into_iter()
+        .filter(|n| {
+            n["key"]
+                .as_str()
+                .is_some_and(|key| key.starts_with("done-refused-"))
+        })
+        .filter_map(|n| n["name"].as_str().map(String::from))
+        .collect()
+}
+
+#[test]
+fn an_undo_of_two_issues_shows_each_ones_refusal_after_the_backlog_is_read_again() {
+    let harness = Harness::new();
+    let mut moved = moved_at("2026-11-11T09:00:00.000Z");
+    moved["issues"][1]["canMoveBack"] = json!(true);
+    let mut runtime = done_backlog_of(&harness, true, finished_read(None, Some(moved.clone())));
+    press(&mut runtime, "done-undo");
+    assert_eq!(acts(&harness).len(), 2);
+    let said = [
+        "PAY-1 is in In Progress now, not Done as Collie set it, so it was left as it is",
+        "PAY-2 is in Todo now, not Done as Collie set it, so it was left as it is",
+    ];
+    assert!(harness.fake.refuse("act", said[0]));
+    assert!(harness.fake.refuse("act", said[1]));
+    settle(&harness, &mut runtime);
+    answer_backlog(&harness, &mut runtime, finished_read(None, Some(moved)));
+    assert_eq!(done_refusals(&runtime), said);
+}
+
+#[test]
+fn a_refresh_while_move_is_out_keeps_its_refusal_and_its_read_again() {
+    let harness = Harness::new();
+    let mut runtime = done_backlog_of(&harness, true, finished_read(Some(suggested()), None));
+    press(&mut runtime, "done-move");
+    press(&mut runtime, "backlog-refresh");
+    answer_backlog(
+        &harness,
+        &mut runtime,
+        finished_read(Some(suggested()), None),
+    );
+    let asked = harness.fake.asked_of("projectBacklog").len();
+    let why = "PAY-1: Invalid scope. Fix: give this Machine's Linear key write access";
+    assert!(harness.fake.refuse("act", why));
+    settle(&harness, &mut runtime);
+    assert_eq!(done_refusals(&runtime), [why]);
+    assert_eq!(
+        harness.fake.asked_of("projectBacklog").len(),
+        asked + 1,
+        "the backlog is read again once the move is answered"
+    );
+}
+
+#[test]
+fn an_archived_projects_done_row_and_receipt_offer_no_move_not_now_or_undo() {
+    let harness = Harness::new();
+    let runtime = done_backlog_in(
+        &harness,
+        true,
+        finished_read(
+            Some(suggested()),
+            Some(moved_at("2026-11-11T09:00:00.000Z")),
+        ),
+        json!({"archived": true}),
+    );
+    assert!(node(&runtime, "done-title").is_some());
+    assert!(node(&runtime, "done-receipt").is_some());
+    for key in ["done-move", "done-not-now", "done-undo"] {
+        assert!(node(&runtime, key).is_none(), "{key} is offered");
+    }
+    assert!(has_state(
+        &node(&runtime, "done-tick-PAY-1").unwrap(),
+        "disabled"
+    ));
+}
+
+#[test]
+fn issues_bound_for_two_states_name_each_in_the_title_the_button_and_the_receipt() {
+    let harness = Harness::new();
+    let mut suggestion = suggested();
+    suggestion["states"] = json!(["Done", "Shipped", "Done"]);
+    let mut moved = moved_at("2026-11-11T09:00:00.000Z");
+    moved["issues"][0]["state"] = json!("Done");
+    moved["issues"][1]["state"] = json!("Shipped");
+    let mut runtime = done_backlog_of(&harness, true, finished_read(Some(suggestion), Some(moved)));
+    assert_eq!(
+        named(&runtime, "done-title"),
+        "3 issues look finished. Move PAY-1, PAY-3 to Done; PAY-2 to Shipped in Linear?"
+    );
+    assert_eq!(named(&runtime, "done-move"), "Move 2 to Done, 1 to Shipped");
+    press(&mut runtime, "done-tick-PAY-2");
+    assert_eq!(named(&runtime, "done-move"), "Move 2 to Done");
+    assert_eq!(
+        named(&runtime, "done-receipt"),
+        "Moved 2 issues in Linear 3 hours ago: PAY-1 to Done; PAY-2 to Shipped"
     );
 }
 

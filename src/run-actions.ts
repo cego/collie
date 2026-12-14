@@ -2320,7 +2320,9 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
     Effect.gen(function* () {
       const link = (yield* readProject(action.project))?.linear;
       if (link === undefined) {
-        return failed(`Project ${action.project} is linked to no Linear project any more`);
+        return failed(
+          `${action.identifier}: Project ${action.project} is linked to no Linear project any more`,
+        );
       }
       const creds = yield* linearCredentials(env);
       const now = yield* linearIssueState(creds, link, action.issue);
@@ -2340,7 +2342,7 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
       };
     }).pipe(
       Effect.catchTag("LinearError", (cause) =>
-        Effect.succeed(failed(`${cause.message}. Fix: ${cause.fix}`)),
+        Effect.succeed(failed(`${action.identifier}: ${cause.message}. Fix: ${cause.fix}`)),
       ),
     ),
   );

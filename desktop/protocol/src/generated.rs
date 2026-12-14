@@ -4567,6 +4567,8 @@ pub struct ProjectBacklogPayload {
     pub project: String,
     #[serde(default, skip_serializing_if = "Option::is_none", with = "crate::double_option")]
     pub after: Option<Option<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none", with = "crate::double_option")]
+    pub again: Option<Option<bool>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -4682,6 +4684,8 @@ pub struct BacklogSuggestion {
     pub hash: String,
     pub state: String,
     pub issues: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub states: Option<Vec<String>>,
     #[serde(rename = "putOff", default, skip_serializing_if = "Option::is_none")]
     pub put_off: Option<bool>,
 }
@@ -4699,6 +4703,8 @@ pub struct BacklogMovedIssue {
     pub r#ref: String,
     #[serde(rename = "canMoveBack")]
     pub can_move_back: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

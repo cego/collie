@@ -12,7 +12,7 @@ import { ActionFailed } from "../desktop/src/shared/flock";
 import type { DesktopAction } from "../desktop/src/shared/flock";
 import { ActionSchema } from "../src/actions";
 import { FrontDoorRpcs } from "../src/board-model";
-import type { ActionResult } from "../src/board-model";
+import type { ActionResult, StepResult } from "../src/board-model";
 
 const machine = { profile: "vm", name: "vm-mk" };
 
@@ -27,7 +27,12 @@ const Calls = RpcGroup.make(
   ),
 );
 
-const sent = (action: DesktopAction, result: ActionResult, request = "send-1") =>
+const sent = (
+  action: DesktopAction,
+  result: ActionResult,
+  request = "send-1",
+  carried: ReadonlyArray<StepResult> = [],
+) =>
   Effect.gen(function* () {
     const decoded: Array<unknown> = [];
     const invoked: Array<unknown> = [];
@@ -56,7 +61,7 @@ const sent = (action: DesktopAction, result: ActionResult, request = "send-1") =
           confirm: (payload) =>
             Effect.sync(() => {
               confirmed.push(payload);
-              return { proposal: payload.proposal, results: [] };
+              return { proposal: payload.proposal, results: carried };
             }),
         }),
       ),
@@ -367,6 +372,49 @@ test("Move on the Done row confirms with the unticked issues left out, and Undo 
       );
       expect(back.decoded).toEqual([{ kind: "linear_move_back", issue: "PAY-12" }]);
       expect(back.said).toBe("PAY-12 is back in In Review");
+    }),
+  ));
+
+test("a Move Linear did not carry out fails naming each issue not moved, but not an issue left out on purpose", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const step: (index: number, state: string, note: string) => StepResult = (
+        index,
+        state,
+        note,
+      ) => ({
+        index,
+        kind: "linear_complete",
+        state,
+        note,
+        run: null,
+      });
+      const failed = yield* sent(
+        { _tag: "Confirm", proposal: "p-1", hash: "h-1", skip: [1] },
+        applied,
+        "send-1",
+        [
+          step(
+            0,
+            "failed",
+            "PAY-1: Invalid scope. Fix: give this Machine's Linear key write access",
+          ),
+          step(1, "skipped", "left as it is"),
+          step(2, "skipped", "PAY-3 is already Done in Linear"),
+          step(3, "applied", "moved PAY-4 from Todo to Done in Linear"),
+        ],
+      ).pipe(Effect.flip);
+      expect(failed).toMatchObject({
+        reason:
+          "PAY-1: Invalid scope. Fix: give this Machine's Linear key write access; PAY-3 is already Done in Linear",
+      });
+      const left = yield* sent(
+        { _tag: "Confirm", proposal: "p-1", hash: "h-1", skip: [1] },
+        applied,
+        "send-2",
+        [step(0, "applied", "moved PAY-1"), step(1, "skipped", "left as it is")],
+      );
+      expect(left.said).toBe("Confirmed");
     }),
   ));
 

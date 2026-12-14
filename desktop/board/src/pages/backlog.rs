@@ -50,18 +50,34 @@ pub struct Backlog {
     pub unticked: BTreeSet<usize>,
     /// A put-off suggestion drawn again by Show the suggestion.
     pub shown: bool,
-    /// The Done row's acts still with the host.
+    /// The Done row's replies still with the host.
     answering: usize,
-    pub done_refused: Option<String>,
+    /// Which Done row batch is out, so a reply to an earlier one is dropped.
+    batch: u64,
+    pub done_refused: Vec<String>,
 }
 
 impl Backlog {
+    fn first_page(&mut self, page: ProjectBacklogSuccess) {
+        let suggested = page.suggestion.as_ref().map(|s| s.id.clone());
+        if self.ticks_of != suggested {
+            self.ticks_of = suggested;
+            self.unticked.clear();
+            self.shown = false;
+        }
+        self.read = Some(page);
+        self.failed = None;
+        self.more_failed = None;
+    }
+
     pub fn opened(app: &mut App) {
         let project = app.nav.scope.clone();
         let reads = app.pages.backlog.reads + 1;
+        let batch = app.pages.backlog.batch + 1;
         app.pages.backlog = Backlog {
             project: project.clone(),
             reads,
+            batch,
             ..Backlog::default()
         };
         let (Some(project), Some(core)) = (project, &app.core) else {
@@ -124,17 +140,7 @@ impl App {
                         shown.items.extend(page.items);
                         shown.next = page.next;
                     }
-                    (Ok(page), None) => {
-                        let suggested = page.suggestion.as_ref().map(|s| s.id.clone());
-                        if state.ticks_of != suggested {
-                            state.ticks_of = suggested;
-                            state.unticked.clear();
-                            state.shown = false;
-                        }
-                        state.read = Some(page);
-                        state.failed = None;
-                        state.more_failed = None;
-                    }
+                    (Ok(page), None) => state.first_page(page),
                     (Err(why), Some(_)) => state.more_failed = Some(why.0),
                     (Err(why), None) => state.failed = Some(why.0),
                 }
@@ -215,23 +221,68 @@ impl App {
         let Some(suggestion) = self.finished_suggestion() else {
             return;
         };
-        let skip: Vec<i64> = self
+        if suggestion.put_off == Some(true) {
+            return self.move_put_off(&suggestion);
+        }
+        let Some(confirm) = confirm(suggestion, &self.pages.backlog.unticked) else {
+            return;
+        };
+        self.done_act(vec![confirm]);
+    }
+
+    /// A declined suggestion cannot be confirmed, so the host is asked to suggest it again
+    /// and the new one is confirmed with the same issues left out.
+    fn move_put_off(&mut self, suggestion: &BacklogSuggestion) {
+        let left: Vec<String> = self
             .pages
             .backlog
             .unticked
             .iter()
-            .map(|&index| index as i64)
+            .filter_map(|&index| suggestion.issues.get(index).cloned())
             .collect();
-        if skip.len() >= suggestion.issues.len() {
+        let Some(batch) = self.done_batch(1) else {
             return;
-        }
-        self.done_act(vec![ActPayloadAction::Confirm(Confirm {
-            tag: ConfirmTag::Confirm,
-            proposal: suggestion.id,
-            hash: suggestion.hash,
-            text: None,
-            skip: (!skip.is_empty()).then_some(skip),
-        })]);
+        };
+        let (Some(project), Some(core)) = (&self.pages.backlog.project, &self.core) else {
+            return;
+        };
+        core.request(
+            "projectBacklog",
+            json!({ "installation": project.installation, "project": project.id, "again": true }),
+            move |app: &mut App, read: Result<ProjectBacklogSuccess, CallError>| {
+                let state = &mut app.pages.backlog;
+                if state.batch != batch {
+                    return;
+                }
+                let page = match read {
+                    Ok(page) => page,
+                    Err(why) => {
+                        state.answering = 0;
+                        state.done_refused.push(why.0);
+                        return;
+                    }
+                };
+                state.reads += 1;
+                state.reading = false;
+                let fresh = page.suggestion.clone().filter(|s| s.put_off != Some(true));
+                state.first_page(page);
+                let Some(fresh) = fresh else {
+                    state.answering = 0;
+                    return;
+                };
+                state.unticked = fresh
+                    .issues
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, r#ref)| left.contains(r#ref))
+                    .map(|(index, _)| index)
+                    .collect();
+                match confirm(fresh, &state.unticked) {
+                    Some(confirm) => app.done_send(batch, confirm),
+                    None => state.answering = 0,
+                }
+            },
+        );
     }
 
     fn not_now(&mut self) {
@@ -269,43 +320,57 @@ impl App {
         self.done_act(back);
     }
 
-    /// Sends the Done row's acts; the backlog is read again once the host has answered them all.
+    /// Starts a batch of `replies`, unless one is out or the Project is archived.
+    fn done_batch(&mut self, replies: usize) -> Option<u64> {
+        if replies == 0 || self.core.is_none() || self.backlog_archived() {
+            return None;
+        }
+        let state = &mut self.pages.backlog;
+        if state.project.is_none() || state.answering > 0 {
+            return None;
+        }
+        state.batch += 1;
+        state.answering = replies;
+        state.done_refused.clear();
+        Some(state.batch)
+    }
+
     fn done_act(&mut self, actions: Vec<ActPayloadAction>) {
-        let Some(project) = self.pages.backlog.project.clone() else {
+        let Some(batch) = self.done_batch(actions.len()) else {
             return;
         };
-        let Some(core) = &self.core else { return };
-        let state = &mut self.pages.backlog;
-        if state.answering > 0 || actions.is_empty() {
-            return;
-        }
-        state.answering = actions.len();
-        state.done_refused = None;
-        let reads = state.reads;
         for action in actions {
-            core.request(
-                "act",
-                ActPayload {
-                    installation: project.installation.clone(),
-                    action,
-                    request: Some(Some(request_id())),
-                    unsent: None,
-                },
-                move |app: &mut App, said: Result<String, CallError>| {
-                    let state = &mut app.pages.backlog;
-                    state.answering = state.answering.saturating_sub(1);
-                    if state.reads != reads {
-                        return;
-                    }
-                    if let Err(why) = said {
-                        state.done_refused = Some(why.0);
-                    }
-                    if state.answering == 0 {
-                        app.read_backlog(None);
-                    }
-                },
-            );
+            self.done_send(batch, action);
         }
+    }
+
+    /// The backlog is read again once the batch's last reply is in.
+    fn done_send(&self, batch: u64, action: ActPayloadAction) {
+        let (Some(project), Some(core)) = (&self.pages.backlog.project, &self.core) else {
+            return;
+        };
+        core.request(
+            "act",
+            ActPayload {
+                installation: project.installation.clone(),
+                action,
+                request: Some(Some(request_id())),
+                unsent: None,
+            },
+            move |app: &mut App, said: Result<String, CallError>| {
+                let state = &mut app.pages.backlog;
+                if state.batch != batch {
+                    return;
+                }
+                state.answering = state.answering.saturating_sub(1);
+                if let Err(why) = said {
+                    state.done_refused.push(why.0);
+                }
+                if state.answering == 0 {
+                    app.read_backlog(None);
+                }
+            },
+        );
     }
 
     fn sign_in_to_linear(&mut self) {
@@ -324,6 +389,20 @@ impl App {
             .and_then(|scope| self.project_of(scope))
             .is_none_or(|(_, project)| project.archived)
     }
+}
+
+/// Confirms the suggestion with the `unticked` indices left out, unless that is all of it.
+fn confirm(suggestion: BacklogSuggestion, unticked: &BTreeSet<usize>) -> Option<ActPayloadAction> {
+    let skip: Vec<i64> = unticked.iter().map(|&index| index as i64).collect();
+    (skip.len() < suggestion.issues.len()).then(|| {
+        ActPayloadAction::Confirm(Confirm {
+            tag: ConfirmTag::Confirm,
+            proposal: suggestion.id,
+            hash: suggestion.hash,
+            text: None,
+            skip: (!skip.is_empty()).then_some(skip),
+        })
+    })
 }
 
 fn title(source: Option<&Source>) -> String {
@@ -521,11 +600,21 @@ fn evidence(finished: &BacklogFinished) -> Vec<String> {
             .clone()
             .filter(|_| mr.state == BacklogMergeRequestState::Tagged)
     });
+    let in_prod = finished
+        .mrs
+        .iter()
+        .any(|mr| mr.state == BacklogMergeRequestState::InProd);
     let mut chips = Vec::new();
     if merged {
         chips.push("Merge request merged".to_string());
     }
-    chips.push(tag.map_or("In production".into(), |tag| format!("Released in {tag}")));
+    if finished.verdict != Verdict::Finished {
+        chips.push(finished.why.clone());
+    } else if let Some(tag) = tag {
+        chips.push(format!("Released in {tag}"));
+    } else if in_prod {
+        chips.push("In production".into());
+    }
     if !finished.going {
         chips.push("No Run going".into());
     }
@@ -536,12 +625,44 @@ fn issues(n: usize) -> String {
     format!("{n} issue{}", if n == 1 { "" } else { "s" })
 }
 
+/// Each destination state with the refs bound for it, in the order first named.
+fn bound<'a>(pairs: impl Iterator<Item = (&'a str, &'a str)>) -> Vec<(&'a str, Vec<&'a str>)> {
+    let mut groups: Vec<(&str, Vec<&str>)> = Vec::new();
+    for (r#ref, to) in pairs {
+        match groups.iter_mut().find(|(state, _)| *state == to) {
+            Some((_, refs)) => refs.push(r#ref),
+            None => groups.push((to, vec![r#ref])),
+        }
+    }
+    groups
+}
+
+fn said_bound(groups: &[(&str, Vec<&str>)]) -> String {
+    groups
+        .iter()
+        .map(|(to, refs)| format!("{} to {to}", refs.join(", ")))
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
+/// The suggestion's issues with the state each moves to; an older host names only one.
+fn destinations(suggestion: &BacklogSuggestion) -> impl Iterator<Item = (usize, &str, &str)> {
+    suggestion.issues.iter().enumerate().map(|(index, r#ref)| {
+        let to = suggestion
+            .states
+            .as_ref()
+            .and_then(|states| states.get(index))
+            .unwrap_or(&suggestion.state);
+        (index, r#ref.as_str(), to.as_str())
+    })
+}
+
 fn done_issue(
     k: &Kit,
     read: &ProjectBacklogSuccess,
     (index, r#ref): (usize, &str),
     ticked: bool,
-    put_off: bool,
+    archived: bool,
 ) -> El {
     let item = read.items.iter().find(|item| item.r#ref == r#ref);
     let title = item.map_or(String::new(), |item| item.title.clone());
@@ -559,7 +680,7 @@ fn done_issue(
         .child(
             Checkbox::new(ticked)
                 .label(r#ref.to_string())
-                .disabled(put_off)
+                .disabled(archived)
                 .on_toggle(move |app: &mut App| app.tick_finished(index))
                 .build(k)
                 .key(format!("done-tick-{ref}")),
@@ -587,6 +708,7 @@ fn done_row(
     read: &ProjectBacklogSuccess,
     suggestion: &BacklogSuggestion,
     state: &Backlog,
+    archived: bool,
 ) -> El {
     let n = suggestion.issues.len();
     let put_off = suggestion.put_off == Some(true);
@@ -609,16 +731,16 @@ fn done_row(
                     .key("done-show"),
             );
     }
-    let title = if n == 1 {
-        format!(
-            "1 issue looks finished. Move it to {} in Linear?",
-            suggestion.state
-        )
-    } else {
-        format!(
-            "{n} issues look finished. Move them to {} in Linear?",
-            suggestion.state
-        )
+    let groups = bound(destinations(suggestion).map(|(_, r#ref, to)| (r#ref, to)));
+    let title = match groups.as_slice() {
+        [(to, _)] if n == 1 => format!("1 issue looks finished. Move it to {to} in Linear?"),
+        [(to, _)] => format!("{n} issues look finished. Move them to {to} in Linear?"),
+        _ => format!(
+            "{} look{} finished. Move {} in Linear?",
+            issues(n),
+            if n == 1 { "s" } else { "" },
+            said_bound(&groups)
+        ),
     };
     let mut part = vec![
         text(title.clone())
@@ -634,7 +756,7 @@ fn done_row(
     ];
     part.extend(suggestion.issues.iter().enumerate().map(|(index, r#ref)| {
         let ticked = !state.unticked.contains(&index);
-        done_issue(k, read, (index, r#ref), ticked, put_off)
+        done_issue(k, read, (index, r#ref), ticked, archived)
     }));
     let waiting: Vec<&str> = read
         .items
@@ -654,14 +776,25 @@ fn done_row(
         let said = format!("Merged, waiting for production: {}", waiting.join(", "));
         part.push(muted(k, said.clone()).key("done-waiting").label(said));
     }
-    if put_off {
-        part.push(muted(
-            k,
-            "You said not now. Collie suggests these again once another issue looks finished.",
-        ));
-    } else {
+    if !archived {
         let left = state.unticked.len();
-        let moving = n - left;
+        let moving = bound(
+            destinations(suggestion)
+                .filter(|(index, _, _)| !state.unticked.contains(index))
+                .map(|(_, r#ref, to)| (r#ref, to)),
+        );
+        let move_said = match moving.as_slice() {
+            [] => format!("Move 0 to {}", suggestion.state),
+            [(to, refs)] => format!("Move {} to {to}", refs.len()),
+            _ => format!(
+                "Move {}",
+                moving
+                    .iter()
+                    .map(|(to, refs)| format!("{} to {to}", refs.len()))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+        };
         let busy = state.answering > 0;
         let left_said = (left > 0).then(|| {
             let said = if left == 1 {
@@ -676,20 +809,20 @@ fn done_row(
                 .gap(8.0)
                 .center_y()
                 .child(el().grow(1.0).children(left_said))
-                .child(
+                .children((!put_off).then(|| {
                     Button::new("Not now")
                         .variant(ButtonVariant::Outline)
                         .control_size(ControlSize::Small)
                         .disabled(busy)
                         .on_press(|app: &mut App| app.not_now())
                         .build(k)
-                        .key("done-not-now"),
-                )
+                        .key("done-not-now")
+                }))
                 .child(
-                    Button::new(format!("Move {moving} to {}", suggestion.state))
+                    Button::new(move_said)
                         .variant(ButtonVariant::Contrast)
                         .control_size(ControlSize::Small)
-                        .disabled(busy || moving == 0)
+                        .disabled(busy || moving.is_empty())
                         .on_press(|app: &mut App| app.move_finished())
                         .build(k)
                         .key("done-move"),
@@ -700,30 +833,32 @@ fn done_row(
 }
 
 /// What the newest move did, with Undo, while it is less than a day old.
-fn receipt(k: &Kit, moved: &BacklogMoved, now: f64, busy: bool) -> Option<El> {
+/// `busy` is None where nothing may be changed, as on an archived Project.
+fn receipt(k: &Kit, moved: &BacklogMoved, now: f64, busy: Option<bool>) -> Option<El> {
     let at = clock::epoch_ms(&moved.at)?;
     if now - at >= DAY_MS {
         return None;
     }
-    let refs: Vec<&str> = moved.issues.iter().map(|one| one.r#ref.as_str()).collect();
-    let said = format!(
-        "Moved {} to {} in Linear {}: {}",
-        issues(moved.issues.len()),
-        moved.state,
-        clock::ago(&moved.at, now),
-        refs.join(", ")
-    );
+    let groups = bound(moved.issues.iter().map(|one| {
+        let to = one.state.as_deref().unwrap_or(&moved.state);
+        (one.r#ref.as_str(), to)
+    }));
+    let (n, ago) = (issues(moved.issues.len()), clock::ago(&moved.at, now));
+    let said = match groups.as_slice() {
+        [(to, refs)] => format!("Moved {n} to {to} in Linear {ago}: {}", refs.join(", ")),
+        _ => format!("Moved {n} in Linear {ago}: {}", said_bound(&groups)),
+    };
     let stuck: Vec<&str> = moved
         .issues
         .iter()
         .filter(|one| !one.can_move_back)
         .map(|one| one.r#ref.as_str())
         .collect();
-    let undo = moved.issues.iter().any(|one| one.can_move_back).then(|| {
+    let undo = (busy.is_some() && moved.issues.iter().any(|one| one.can_move_back)).then(|| {
         Button::new("Undo")
             .variant(ButtonVariant::Outline)
             .control_size(ControlSize::Small)
-            .disabled(busy)
+            .disabled(busy == Some(true))
             .on_press(|app: &mut App| app.undo_moved())
             .build(k)
             .key("done-undo")
@@ -870,19 +1005,21 @@ pub fn view(app: &App, k: &Kit, _layer: &mut Vec<El>) -> El {
                 children.push(toned(k, why.clone(), Tone::Bad).key("backlog-refused"));
             }
             if state.finished {
-                let busy = state.answering > 0;
+                let busy = (!archived).then_some(state.answering > 0);
                 children.extend(
                     read.moved
                         .as_ref()
                         .and_then(|moved| receipt(k, moved, app.board.now(), busy)),
                 );
-                if let Some(why) = &state.done_refused {
-                    children.push(toned(k, why.clone(), Tone::Bad).key("done-refused"));
-                }
+                children.extend(state.done_refused.iter().enumerate().map(|(at, why)| {
+                    toned(k, why.clone(), Tone::Bad)
+                        .key(format!("done-refused-{at}"))
+                        .label(why.clone())
+                }));
                 children.extend(
                     read.suggestion
                         .as_ref()
-                        .map(|suggestion| done_row(k, read, suggestion, state)),
+                        .map(|suggestion| done_row(k, read, suggestion, state, archived)),
                 );
             }
             if read.source.is_none() {

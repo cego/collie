@@ -3935,9 +3935,11 @@ export const frontDoorHandlers = (
             Effect.mapError((cause) => new HostRefused({ reason: reason(cause) })),
             Effect.provideContext(bun),
           ),
-        projectBacklog: ({ project, after }) =>
+        projectBacklog: ({ project, after, again }) =>
           projectBacklog(env, project, after, taskRuns, (id, link, finishing, unjudged) =>
-            suggestFinished(env, id, link, finishing, unjudged).pipe(Effect.provideContext(bun)),
+            suggestFinished(env, id, link, finishing, unjudged, again === true).pipe(
+              Effect.provideContext(bun),
+            ),
           ).pipe(
             Effect.mapError((cause) => new HostRefused({ reason: reason(cause) })),
             Effect.provideContext(bun),

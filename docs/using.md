@@ -1452,7 +1452,9 @@ holds is not judged here ("Its Task is on <Machine>"). Nothing is moved in Linea
 When a read of the backlog's first page finds finished issues, the host suggests moving them:
 one Proposal for the Project, one `linear_complete` per issue, to the issue's team's completed
 state of lowest position, read from Linear and never assumed to be "Done". The backlog answer
-carries it as `suggestion`: its id, hash, the state's name and the issues. Only a human's yes
+carries it as `suggestion`: its id, hash, the state's name, the issues and `states`, the state
+each issue moves to, which differs by issue when the Project's issues are in teams whose
+completed states differ. Only a human's yes
 moves them, and it never expires: Desktop, `collie confirm <id> --hash <hash>` at a terminal,
 or chat carrying your words. An agent's yes is refused, since it waits for the operator. On the
 yes each issue is read again: one Linear already completed or canceled, or that someone moved
@@ -1463,11 +1465,13 @@ itself; an issue the forge could not be read for this time does not change it. Y
 again only when another issue is finished. After a yes, an issue whose move failed, or that
 was skipped because it had moved, is suggested again on the next read. Declining it yourself
 is Not now: the backlog answers it with `putOff`, and nothing is suggested again until another
-issue is finished. Moving needs the Machine's Linear key to have
+issue is finished, or until a read asks `again`, which suggests the put-off issues anew so you
+can still say yes to them. Moving needs the Machine's Linear key to have
 write access; a key without it fails the move with Linear's message and "give this Machine's
 Linear key write access".
 
-A move can be undone. The backlog answer's `moved` names the issues of the newest yes, and
+A move can be undone. The backlog answer's `moved` names the issues of the newest yes, each with
+the state it was moved to, and
 Undo (`linear_move_back` with the issue, from Desktop, `collie act` at a terminal, or chat
 carrying your words) moves each back to the state it was suggested from. It is refused, and
 Linear is not written, when the issue is no longer in the state Collie set, since someone has
@@ -1479,14 +1483,21 @@ said it is not done; you move it in Linear yourself when it is. Like the yes, on
 On Desktop's **Backlog** tab the suggestion is the Done row above the table: "3 issues look
 finished. Move them to Done in Linear?", naming the team's state, with each issue ticked, its
 title and its evidence ("Merge request merged", "In production" or "Released in <tag>", "No Run
-going"), and a line naming the merged issues still waiting for production. Untick an issue to
+going"), and a line naming the merged issues still waiting for production. A suggestion kept
+while the forge cannot be read shows that issue's reason in place of the production evidence.
+Issues bound for different states are named with theirs: "Move PAY-1 to Done; OPS-2 to Shipped
+in Linear?", with **Move 1 to Done, 1 to Shipped**. Untick an issue to
 leave it as it is: the row counts what is left out ("1 left as it is") and **Move 2 to Done**
 moves only the ticked ones, and is disabled with none ticked. **Not now** declines it; the row
 then reads "3 issues look finished. You said not now." with **Show the suggestion**, which draws
-the issues again, without Move, since a declined suggestion cannot be confirmed: Collie suggests
-them again once another issue is finished. For a day after a move the tab shows a receipt,
-"Moved 2 issues to Done in Linear 3 hours ago: PAY-1, PAY-2", with **Undo**, which moves back
-each issue that still can be and names those that no longer can. Each judged row of the table
+the issues again with their ticks and **Move**, sending nothing. Since a declined suggestion
+cannot be confirmed, that Move asks the host to suggest them again and says yes to the new
+suggestion, leaving out the same issues. A move Linear did not carry out, or an issue skipped
+because it had moved, is shown with its reason; an issue you left out is not. For a day after a
+move the tab shows a receipt, "Moved 2 issues to Done in Linear 3 hours ago: PAY-1, PAY-2", with
+**Undo**, which moves back each issue that still can be and names those that no longer can; each
+issue Linear refuses to move back is shown with its own reason. An archived Project shows the
+row and the receipt but offers no Move, Not now or Undo. Each judged row of the table
 says its why, such as "Merged, waits for production", where New Task would be, beside its Task
 link. A Machine whose Collie host does not judge finished issues draws none of this.
 

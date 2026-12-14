@@ -782,6 +782,7 @@ test("a backlog read with a finished issue suggests moving it to its team's comp
         hash: expect.any(String),
         state: "Released",
         issues: ["PAY-1"],
+        states: ["Released"],
       });
       expect(moves()).toEqual([]);
     }),
@@ -926,6 +927,7 @@ test("a Linear key without write access fails the move with Linear's message and
       const carried = yield* operator.confirm({ proposal, hash, request: "move-1" });
       const [step] = carried.results;
       expect(step?.state).toBe("failed");
+      expect(step?.note).toStartWith("PAY-1: ");
       expect(step?.note).toContain("Invalid scope: `write` required");
       expect(step?.note).toContain("give this Machine's Linear key write access");
       expect(linearState(1)?.name).toBe("Todo");
@@ -1036,6 +1038,7 @@ test("a grown finished set replaces the suggestion, Not now holds until another 
         hash: expect.any(String),
         state: "Released",
         issues: ["PAY-1", "PAY-2"],
+        states: ["Released", "Released"],
       });
       const second = suggestedSecond!;
       expect(second.id).not.toBe(first?.id);
@@ -1104,9 +1107,61 @@ test("the operator's yes with the second issue left out moves only the first, an
       expect(read.moved).toEqual({
         at: expect.any(String),
         state: "Released",
-        issues: [{ id: issueId(1), ref: "PAY-1", canMoveBack: true }],
+        issues: [{ id: issueId(1), ref: "PAY-1", canMoveBack: true, state: "Released" }],
       });
       expect(read.suggestion).toBeUndefined();
+    }),
+  ));
+
+const shippedOnOps = (n: number) => {
+  linear.states.push({
+    id: "state-shipped",
+    name: "Shipped",
+    type: "completed",
+    position: 2,
+    team: "team-ops",
+  });
+  const at = Option.getOrThrow(Arr.findFirstIndex(linear.issues, (one) => one.id === issueId(n)));
+  linear.issues[at] = { ...linear.issues[at]!, team: "team-ops" };
+};
+
+test("issues of two teams are suggested to each team's own completed state, and the backlog's moved names each one's", () =>
+  hosting(bothMerged(), "github", (host) =>
+    Effect.gen(function* () {
+      shippedOnOps(2);
+      const { door, payments, proposal, hash } = yield* finishedIssues(host, true);
+      expect((yield* backlogOf(door, payments)).suggestion?.states).toEqual([
+        "Released",
+        "Shipped",
+      ]);
+      yield* (yield* operatorOf(host)).confirm({ proposal, hash, request: "move-1" });
+      expect((yield* backlogOf(door, payments)).moved?.issues).toEqual([
+        { id: issueId(1), ref: "PAY-1", canMoveBack: true, state: "Released" },
+        { id: issueId(2), ref: "PAY-2", canMoveBack: true, state: "Shipped" },
+      ]);
+    }),
+  ));
+
+test("a read asked again suggests the put-off issues anew, so the human can still move them after Not now", () =>
+  hosting(mergedPull({ environments: production(MERGED) }), "github", (host) =>
+    Effect.gen(function* () {
+      const { door, payments, proposal, hash } = yield* finishedIssues(host, false);
+      const operator = yield* operatorOf(host);
+      yield* operator.decline({ proposal, hash, request: "not-now" });
+      expect((yield* backlogOf(door, payments)).suggestion?.putOff).toBe(true);
+      const again = (yield* door
+        .projectBacklog({ project: payments, again: true })
+        .pipe(Effect.orDie)).suggestion;
+      expect(again).toMatchObject({ issues: ["PAY-1"] });
+      expect(again?.putOff).toBeUndefined();
+      expect(again?.id).not.toBe(proposal);
+      const carried = yield* operator.confirm({
+        proposal: again?.id ?? "",
+        hash: again?.hash ?? "",
+        request: "move-1",
+      });
+      expect(carried.results).toMatchObject([{ kind: "linear_complete", state: "applied" }]);
+      expect(linearState(1)?.name).toBe("Released");
     }),
   ));
 
@@ -1149,7 +1204,7 @@ test("the operator's move back returns the issue to its earlier state, and the b
       ]);
       expect(linearState(1)?.name).toBe("Todo");
       expect((yield* backlogOf(door, payments)).moved?.issues).toEqual([
-        { id: issueId(1), ref: "PAY-1", canMoveBack: false },
+        { id: issueId(1), ref: "PAY-1", canMoveBack: false, state: "Released" },
       ]);
     }),
   ));

@@ -1751,7 +1751,24 @@ export const act = (
         if (action.skip !== undefined) {
           confirm.skip = action.skip;
         }
-        return door.confirm(confirm).pipe(Effect.as("Confirmed"));
+        const left = new Set(action.skip);
+        return door.confirm(confirm).pipe(
+          Effect.flatMap(({ results }) => {
+            const notDone = Arr.filter(
+              results,
+              (one) => one.state !== "applied" && !(one.state === "skipped" && left.has(one.index)),
+            );
+            return notDone.length === 0
+              ? Effect.succeed("Confirmed")
+              : Effect.fail<Unsteered>({
+                  _tag: "Unsteered",
+                  message: Arr.join(
+                    Arr.map(notDone, (one) => one.note),
+                    "; ",
+                  ),
+                });
+          }),
+        );
       }
       case "Decline":
         return door
@@ -2043,8 +2060,8 @@ export const projectSourcesOn = (
 ) => over(door, door.desktop.projectDescriptionSources(about));
 export const projectRepositoriesOn = (door: Reached) =>
   over(door, door.desktop.projectRepositories());
-export const projectBacklogOn = (door: Reached, project: string, after: string | undefined) =>
-  over(door, door.desktop.projectBacklog(after === undefined ? { project } : { project, after }));
+export const projectBacklogOn = (door: Reached, read: Parameters<Door["projectBacklog"]>[0]) =>
+  over(door, door.desktop.projectBacklog(read));
 export const capabilitiesOn = (door: Reached) =>
   door.desktop.capabilities().pipe(
     Effect.catchCause((cause) => {

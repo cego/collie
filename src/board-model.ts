@@ -676,6 +676,8 @@ export const ProjectBacklog = Schema.Struct({
       hash: Schema.String,
       state: Schema.String,
       issues: Schema.Array(Schema.String),
+      // WARNING: each issue's own team's completed state, in issues' order; state is only the first's.
+      states: Schema.optionalKey(Schema.Array(Schema.String)),
       putOff: Schema.optionalKey(Schema.Boolean),
     }).annotate({ identifier: "BacklogSuggestion" }),
   ),
@@ -688,6 +690,7 @@ export const ProjectBacklog = Schema.Struct({
           id: Schema.String,
           ref: Schema.String,
           canMoveBack: Schema.Boolean,
+          state: Schema.optionalKey(Schema.String),
         }).annotate({ identifier: "BacklogMovedIssue" }),
       ),
     }).annotate({ identifier: "BacklogMoved" }),
@@ -2203,7 +2206,12 @@ export const FrontDoorRpcs = RpcGroup.make(
   Rpc.make("projectRepositories", { success: Schema.Array(ProjectRepository), error: HostRefused }),
   Rpc.make("projectSuggestions", { success: Schema.Array(ProjectSuggestion), error: HostRefused }),
   Rpc.make("projectBacklog", {
-    payload: { project: Schema.String, after: Schema.optional(Schema.String) },
+    payload: {
+      project: Schema.String,
+      after: Schema.optional(Schema.String),
+      // WARNING: suggests again what the human put off, so a later Move confirms a pending Proposal.
+      again: Schema.optional(Schema.Boolean),
+    },
     success: ProjectBacklog,
     error: HostRefused,
   }),
