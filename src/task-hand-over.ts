@@ -1,0 +1,190 @@
+import * as Arr from "effect/Array";
+import * as Str from "effect/String";
+import { pipe as pipe_ } from "effect/Function";
+import { Effect, Option, Result } from "effect";
+import type { HandOver, TaskView } from "./board-model";
+import { escalationsFor, pendingFor } from "./proposals";
+import type { ProposalLine } from "./proposals";
+import type { RunFacts } from "./runs";
+import type { Readiness } from "./task-context";
+import { workSourceOf } from "./strategies";
+import type { SpecTicket } from "./task-spec";
+
+export const HAND_OVER_WORKFLOW = "implement";
+
+type Ticket = Pick<SpecTicket, "id" | "title" | "repo" | "criteria" | "text">;
+
+export interface HandOverFacts {
+  readonly spec: { readonly revision: number; readonly tickets: ReadonlyArray<Ticket> } | null;
+  readonly challenges: number;
+  readonly decisions: number;
+  readonly started: string | null;
+}
+
+const counted = (count: number, what: string) => `${count} ${what}${count === 1 ? "" : "s"}`;
+
+export const handOverOf = (facts: HandOverFacts) => {
+  const tickets = facts.spec?.tickets ?? [];
+  const named = (ticket: Ticket) => `ticket ${ticket.id} "${ticket.title}"`;
+  const returned: HandOver = {
+    revision: facts.spec?.revision ?? 0,
+    tickets: tickets.length,
+    criteria: Arr.reduce(tickets, 0, (sum, ticket) => sum + ticket.criteria.length),
+    missing: [
+      ...(facts.spec === null ? ["no spec yet"] : tickets.length === 0 ? ["no tickets"] : []),
+      ...Arr.flatMap(tickets, (ticket) => [
+        ...(ticket.criteria.length === 0 ? [`${named(ticket)} has no acceptance criteria`] : []),
+        ...((ticket.repo ?? null) === null ? [`${named(ticket)} names no repository`] : []),
+      ]),
+      ...(facts.challenges === 0
+        ? []
+        : [`${counted(facts.challenges, "unanswered challenge")} on the Task`]),
+      ...(facts.decisions === 0
+        ? []
+        : [`${counted(facts.decisions, "open decision")} on the Task`]),
+    ],
+    started: facts.started,
+  };
+  return returned;
+};
+
+export const plansOf = (stateDir: string, task: string) => `${stateDir}/task-chats/${task}/plans`;
+
+export const planDirOf = (stateDir: string, task: string, revision: number) =>
+  `${plansOf(stateDir, task)}/${revision}`;
+
+export const handOverLine = (task: string, revision: number) =>
+  `hand ${task}'s spec revision ${revision} to Collie`;
+
+// WARNING: a Task's own hand-over waiting for a yes is what readiness leads to, so it is not an open decision.
+export const openDecisionsOn = (
+  proposals: ReadonlyArray<ProposalLine>,
+  task: string,
+  runs: ReadonlyArray<Pick<RunFacts, "id" | "asking">>,
+  now: number,
+) => {
+  const proposed = new Set([
+    ...Arr.filterMap(escalationsFor(proposals, task, now), (line) =>
+      Arr.every(line.actions, (one) => one.kind === "task_start")
+        ? Result.failVoid
+        : Result.succeed(line.id),
+    ),
+    ...Arr.flatMap(runs, (run) => Arr.map(pendingFor(proposals, run.id, now), (line) => line.id)),
+  ]);
+  return Arr.reduce(runs, proposed.size, (sum, run) => sum + run.asking.length);
+};
+
+// WARNING: read only for a Task whose context mark moved, so a warm board asks no SQL.
+export const readinessKeeper = () => {
+  const kept = new Map<string, { readonly seq: number; readonly read: Readiness }>();
+  return <E, R>(
+    marks: ReadonlyArray<{ readonly task: string; readonly seq: number }>,
+    readinessOf: (
+      tasks: ReadonlyArray<string>,
+    ) => Effect.Effect<ReadonlyMap<string, Readiness>, E, R>,
+  ) =>
+    Effect.gen(function* () {
+      const stale = Arr.filter(marks, (mark) => kept.get(mark.task)?.seq !== mark.seq);
+      if (stale.length > 0) {
+        const read = yield* readinessOf(Arr.map(stale, (mark) => mark.task));
+        for (const mark of stale) {
+          kept.set(mark.task, {
+            seq: mark.seq,
+            read: read.get(mark.task) ?? { spec: null, challenges: 0 },
+          });
+        }
+      }
+      return (task: string) => kept.get(task)?.read;
+    });
+};
+
+const slugOf = (title: string) =>
+  pipe_(
+    Str.toLowerCase(title),
+    Str.replaceAll(/[^a-z0-9]+/g, "-"),
+    Str.replaceAll(/^-+|-+$/g, ""),
+    Str.slice(0, 60),
+  ) || "ticket";
+
+// WARNING: the form implement's ticket reader takes: one file per ticket, its number first.
+export const planFiles = (text: string, tickets: ReadonlyArray<Ticket>) => {
+  const returned: ReadonlyArray<readonly [string, string]> = [
+    ["SPEC.md", text],
+    ...Arr.map(tickets, (ticket) => {
+      const number = pipe_(ticket.id, Str.padStart(2, "0"));
+      return [
+        `issues/${number}-${slugOf(ticket.title)}.md`,
+        `# ${number}: ${ticket.title}\n\n${ticket.text}\n`,
+      ] as const;
+    }),
+  ];
+  return returned;
+};
+
+type HandedRun = Pick<RunFacts, "id" | "asking" | "settled">;
+
+// WARNING: given the build's own proposals, so the hand-over step reads no journal of its own.
+export const withHandOvers = <
+  V extends Pick<TaskView, "id" | "runs" | "queued" | "contextSeq">,
+  E,
+  R,
+>(facts: {
+  readonly stateDir: string;
+  readonly views: ReadonlyArray<V>;
+  readonly run: (id: string) => HandedRun | undefined;
+  readonly proposals: ReadonlyArray<ProposalLine>;
+  readonly now: number;
+  readonly kept: ReturnType<typeof readinessKeeper>;
+  readonly readinessOf: (
+    tasks: ReadonlyArray<string>,
+  ) => Effect.Effect<ReadonlyMap<string, Readiness>, E, R>;
+}) =>
+  Effect.gen(function* () {
+    const fromSpec = (view: V) =>
+      Arr.filterMap(view.runs, (id) => {
+        const run = facts.run(id);
+        const source = run === undefined ? undefined : workSourceOf(run.settled)?.value;
+        return source !== undefined &&
+          Str.startsWith(`${plansOf(facts.stateDir, view.id)}/`)(source)
+          ? Result.succeed({ id, source })
+          : Result.failVoid;
+      });
+    const handed = new Map(
+      Arr.flatMap(facts.views, (view) => {
+        const runs = view.queued === true ? [] : fromSpec(view);
+        return view.queued === true || runs.length > 0 ? [[view.id, runs] as const] : [];
+      }),
+    );
+    const readinessOf = yield* facts.kept(
+      Arr.filterMap(facts.views, (view) =>
+        handed.has(view.id)
+          ? Result.succeed({ task: view.id, seq: view.contextSeq ?? 0 })
+          : Result.failVoid,
+      ),
+      facts.readinessOf,
+    );
+    return Arr.map(facts.views, (view) => {
+      const runs = handed.get(view.id);
+      const kept = readinessOf(view.id);
+      const unchanged: V & { readonly handOver?: HandOver } = view;
+      if (runs === undefined || kept === undefined) {
+        return unchanged;
+      }
+      const plan =
+        kept.spec === null ? null : planDirOf(facts.stateDir, view.id, kept.spec.revision);
+      const started = Arr.findFirst(runs, (one) => one.source === plan);
+      const handOver = handOverOf({
+        spec: kept.spec,
+        challenges: kept.challenges,
+        decisions: openDecisionsOn(
+          facts.proposals,
+          view.id,
+          Arr.filterMap(view.runs, (id) => Result.fromNullishOr(facts.run(id), () => undefined)),
+          facts.now,
+        ),
+        started: Option.isSome(started) ? started.value.id : null,
+      });
+      const returned: V & { readonly handOver?: HandOver } = { ...view, handOver };
+      return returned;
+    });
+  });

@@ -133,6 +133,7 @@ test("a card's face leaves its Check tail to the detail read by its revision, an
             projectSuggestions: true,
             projectBacklog: true,
             projectDescription: true,
+            sharedBranches: true,
             projectArtefacts: true,
           });
         }),

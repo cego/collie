@@ -3,7 +3,7 @@ import * as Option from "effect/Option";
 import * as Str from "effect/String";
 import { Effect, FileSystem, Path } from "effect";
 import type { Mutable } from "effect/Types";
-import type { ActionSchema } from "../actions";
+import type { Action, ActionSchema } from "../actions";
 import { Argument, Command, Flag } from "effect/cli";
 import { listRuns } from "../runs";
 import { actAsked, asks, hostTasks } from "../lifecycle";
@@ -12,7 +12,11 @@ import { hostInstallation } from "../project";
 import type { Filing } from "../task";
 import { err } from "../operations";
 import { callTool } from "../tools";
-import { answering, cliDoor, mutating, requestIdFlag } from "./shared";
+import { answering, cliDoor, mutating, requestIdFlag, root } from "./shared";
+import { PROJECTS_ROOT_OPTION } from "../projects";
+import { currentEnv } from "../env";
+import { HAND_OVER_WORKFLOW } from "../task-hand-over";
+import { inputPairs } from "./run";
 
 // WARNING: a pending answer is told apart, so its request id is asked again rather than replayed.
 const unsettled = (note: string) =>
@@ -466,39 +470,167 @@ const shelve = (kind: "task_archive" | "task_restore", said: string, title: stri
         }),
       ),
   ).pipe(Command.withDescription(title));
+// WARNING: a relative path is the caller's, so it is sent whole; the host resolves anything else.
+const plannedIn = Effect.fn("task.plannedIn")(function* (
+  env: PluginEnv,
+  named: string | undefined,
+) {
+  if (named === undefined || Str.trim(named) === "" || named === PROJECTS_ROOT_OPTION) {
+    return named;
+  }
+  const at = (yield* Path.Path).resolve(env.cwd, named);
+  return (yield* (yield* FileSystem.FileSystem).exists(at).pipe(Effect.orElseSucceed(() => false)))
+    ? at
+    : named;
+});
+type TaskChatAction = Mutable<Extract<Action, { readonly kind: "task_chat" }>>;
 const chat = Command.make(
   "chat",
   {
     task: Argument.String("task").pipe(
       Argument.withDescription("The Task's id, as `task list` prints it"),
     ),
+    text: Flag.String("text").pipe(
+      Flag.withDescription("Words to send the Task chat, after it is opened if none is live"),
+      Flag.optional,
+    ),
     requestId: requestIdFlag,
   },
-  ({ task, requestId }) =>
-    mutating({ operation: "task_chat", run: null, args: { task } }, requestId, (env, id) =>
-      Effect.gen(function* () {
-        const answered = yield* asks(
-          env,
-          (client) => client.act({ actions: [{ kind: "task_chat", task }], request: id }),
-          yield* cliDoor(env),
-        );
-        if (!answered.ok) {
-          return answered;
-        }
-        const [done] = answered.value;
-        if (done?.chat === undefined) {
-          return err("operation_failed", done?.note || "The host did not open the Task's chat.");
-        }
-        return {
-          ok: true as const,
-          data: { task, ...done.chat },
-          human: `${done.chat.terminal} (${done.chat.harness} · ${done.chat.model}); attach with ${done.chat.attach}`,
-        };
-      }),
-    ),
+  ({ task, text, requestId }) =>
+    Effect.gen(function* () {
+      const named = yield* plannedIn(
+        yield* currentEnv,
+        Option.getOrUndefined((yield* root).workspace),
+      );
+      const asked: TaskChatAction = {
+        kind: "task_chat",
+        task,
+      };
+      if (named !== undefined) {
+        asked.workspace = named;
+      }
+      if (Option.isSome(text)) {
+        asked.text = text.value;
+      }
+      const { kind: _kind, ...args } = asked;
+      return yield* mutating(
+        {
+          operation: "task_chat",
+          run: null,
+          args,
+        },
+        requestId,
+        (env, id) =>
+          Effect.gen(function* () {
+            const answered = yield* asks(
+              env,
+              (client) =>
+                client.act({
+                  actions: [asked],
+                  request: id,
+                }),
+              yield* cliDoor(env),
+            );
+            if (!answered.ok) {
+              return answered;
+            }
+            const [done] = answered.value;
+            if (done?.chat === undefined) {
+              return err(
+                "operation_failed",
+                done?.note || "The host did not open the Task's chat.",
+              );
+            }
+            return {
+              ok: true as const,
+              data: { task, ...done.chat },
+              human: `${done.chat.terminal} (${done.chat.harness} · ${done.chat.model}); attach with ${done.chat.attach}`,
+            };
+          }),
+      );
+    }),
 ).pipe(
   Command.withDescription(
-    "Open the Task's chat in a core terminal on its host, or find the one already live",
+    "Open the Task's chat in a core terminal on its host, or find the one already live; --workspace plans in a detached planning checkout of a checkout, or at projects-root; --text sends it words",
+  ),
+);
+const start = Command.make(
+  "start",
+  {
+    task: Argument.String("task").pipe(
+      Argument.withDescription("The Task's id, as `task list` prints it"),
+    ),
+    revision: Flag.Int("revision").pipe(
+      Flag.withDescription("The spec revision you read; the current one when left out"),
+      Flag.optional,
+    ),
+    workflow: Flag.String("workflow").pipe(
+      Flag.withDescription(
+        `A Workflow whose launch Input is a work source; ${HAND_OVER_WORKFLOW} when left out`,
+      ),
+      Flag.optional,
+    ),
+    input: Flag.String("input").pipe(
+      Flag.withDescription("key=value, repeatable; the Workflow's other Inputs"),
+      Flag.atLeast(0),
+    ),
+    requestId: requestIdFlag,
+  },
+  ({ task, revision, workflow, input, requestId }) =>
+    Effect.gen(function* () {
+      const named = yield* plannedIn(
+        yield* currentEnv,
+        Option.getOrUndefined((yield* root).workspace),
+      );
+      return yield* mutating(
+        { operation: "task_start", run: null, args: { task } },
+        requestId,
+        (env, id) =>
+          Effect.gen(function* () {
+            const door = yield* cliDoor(env);
+            const read = Option.isSome(revision)
+              ? null
+              : yield* asks(env, (client) => client.taskContext({ task }), door);
+            if (read !== null && !read.ok) {
+              return read;
+            }
+            const action: Mutable<Extract<typeof ActionSchema.Encoded, { kind: "task_start" }>> = {
+              kind: "task_start",
+              task,
+              revision: Option.getOrElse(revision, () => read?.value?.current?.revision ?? 0),
+            };
+            if (Option.isSome(workflow)) {
+              action.workflow = workflow.value;
+            }
+            if (input.length > 0) {
+              action.inputs = inputPairs(input);
+            }
+            if (named !== undefined) {
+              action.workspace = named;
+            }
+            const answered = yield* asks(
+              env,
+              (client) => client.act({ actions: [action], request: id }),
+              door,
+            );
+            if (!answered.ok) {
+              return answered;
+            }
+            const [done] = answered.value;
+            if (done?.state !== "applied") {
+              return err("operation_failed", done?.note || "The host did not hand the spec over.");
+            }
+            return {
+              ok: true as const,
+              data: { task, revision: action.revision, run: done.run ?? null },
+              human: done.note,
+            };
+          }),
+      );
+    }),
+).pipe(
+  Command.withDescription(
+    "Hand a Task's ready spec revision to Collie: write it as a plan and start a Workflow on it in the Task; --workspace places it, else where the Task planned, else projects-root",
   ),
 );
 const post = Command.make(
@@ -604,6 +736,7 @@ export const task = Command.make("task").pipe(
     shelve("task_archive", "archive", "Take a Finished Task off the board now (archive)"),
     shelve("task_restore", "restore", "Bring an archived Task back to the board (restore)"),
     chat,
+    start,
     post,
     amend,
     changes,
