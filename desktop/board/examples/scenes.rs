@@ -318,6 +318,33 @@ fn machines(app: &mut App) {
     harness.settle(app);
 }
 
+fn machines_related(app: &mut App) {
+    machines(app);
+    let task = |id: &str, name: &str| {
+        json!({"id": id, "name": name, "project": "content", "state": "active", "steps": [],
+            "sentence": format!("{name} is under way."), "age": "5m", "drift": null,
+            "held": null, "heldBy": null, "decision": null, "agents": [], "children": [],
+            "mr": null, "branch": null, "disposition": null, "landed": false, "ended": null,
+            "mrState": null, "planReady": false, "offer": null, "run": format!("r-{id}"),
+            "runs": [format!("r-{id}")], "at": 1.0})
+    };
+    for (seq, (id, name)) in [
+        ("t1", "Strapi prod seeder"),
+        ("t2", "Nightly evidence sweep"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        app.apply(
+            serde_json::from_value(json!({
+                "machine": {"installation": "i-pc", "profile": "local", "name": "mk-pc"},
+                "message": {"_tag": "Upsert", "seq": seq + 1, "task": task(id, name)},
+            }))
+            .unwrap(),
+        );
+    }
+}
+
 fn machines_checks(app: &mut App) {
     machines(app);
     app.pages.machines.checks.insert("p-vm".into());
@@ -886,6 +913,26 @@ fn chat_popped(app: &mut App) {
     collie_desktop_chat::Host::popped(app, true);
 }
 
+fn chat_popped_pane(app: &mut App) {
+    chat_popped(app);
+    app.chat.pop = Some(Box::new(|_| {}));
+    app.nav.chat.set_open(true);
+}
+
+fn artefacts_none(app: &mut App) {
+    board(app);
+    let harness = Harness::<App>::new();
+    app.core = Some(harness.core.clone());
+    app.open_page(collie_desktop_board::shell::Page::Artefacts);
+    harness.fake.answer(
+        "artefactSearch",
+        Ok(json!({"items": [], "next": null, "complete": true,
+            "machines": [{"installation": "inst-local", "machine": "Local", "state": "searched",
+                "reason": null, "runs": 3, "indexed": 3}]})),
+    );
+    harness.settle(app);
+}
+
 fn notifications_docked(app: &mut App) {
     notifications(app);
     app.nav.chat.set_open(true);
@@ -945,6 +992,9 @@ const SCENES: &[Scene] = &[
     ("notifications", notifications),
     ("notifications-popped", notifications_popped),
     ("chat-popped", chat_popped),
+    ("chat-popped-pane", chat_popped_pane),
+    ("machines-related", machines_related),
+    ("artefacts-none", artefacts_none),
     ("notifications-docked", notifications_docked),
     ("chat-docked", chat_docked),
 ];
