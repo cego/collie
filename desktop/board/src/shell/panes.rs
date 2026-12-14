@@ -18,6 +18,7 @@ pub enum Side {
     Beside,
     Step,
     Popped(usize),
+    Manager,
 }
 
 pub const POP_OUTS: usize = 16;
@@ -132,6 +133,7 @@ impl App {
             Side::Shown => self.terminal.as_ref(),
             Side::Beside => self.beside.as_ref(),
             Side::Step => self.step.as_ref(),
+            Side::Manager => self.manager.as_ref(),
             Side::Popped(n) => self.popped.get(n)?.as_ref(),
         }
     }
@@ -145,23 +147,44 @@ impl App {
             Side::Shown => &mut self.terminal,
             Side::Beside => &mut self.beside,
             Side::Step => &mut self.step,
+            Side::Manager => &mut self.manager,
             Side::Popped(n) => &mut self.popped[n],
         }
     }
 
     /// The held pane whose id is `opened`; none once it was replaced or given back.
     pub(crate) fn held_mut(&mut self, opened: u64) -> Option<&mut Held> {
-        [&mut self.terminal, &mut self.beside, &mut self.step]
-            .into_iter()
-            .chain(self.popped.iter_mut())
-            .flatten()
-            .find(|held| held.id == opened)
+        [
+            &mut self.terminal,
+            &mut self.beside,
+            &mut self.step,
+            &mut self.manager,
+        ]
+        .into_iter()
+        .chain(self.popped.iter_mut())
+        .flatten()
+        .find(|held| held.id == opened)
     }
 
     /// What the `opened`th terminal's stream said; a terminal since replaced hears nothing.
     pub fn pane_heard(&mut self, opened: u64, heard: Heard) {
         let mut sending = self.sending.take();
-        let installation = self.record.open.as_ref().map(|r| r.installation.clone());
+        let manager = self
+            .manager
+            .as_ref()
+            .is_some_and(|held| held.id == opened)
+            .then(|| self.pages.manager.project.clone())
+            .flatten();
+        let mut untold = None;
+        let installation = if self.manager.as_ref().is_some_and(|held| held.id == opened) {
+            self.pages
+                .manager
+                .project
+                .as_ref()
+                .map(|p| p.installation.clone())
+        } else {
+            self.record.open.as_ref().map(|r| r.installation.clone())
+        };
         let Some(held) = self.held_mut(opened) else {
             self.sending = sending;
             return;
@@ -188,8 +211,9 @@ impl App {
                 if sending
                     .as_ref()
                     .is_some_and(|s| held.agent.as_deref() == Some(s.terminal.as_str()))
+                    && let Some(s) = sending.take()
                 {
-                    sending = None;
+                    untold = manager.map(|scope| (scope, s.text));
                 }
                 match ended {
                     Heard::Failed(why) => held.tab.failed_with(why),
@@ -198,6 +222,9 @@ impl App {
             }
         }
         self.sending = sending;
+        if let Some((scope, text)) = untold {
+            self.tell_manager(&scope, text.trim_end().to_string());
+        }
     }
 }
 

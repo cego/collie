@@ -107,10 +107,12 @@ cargo run -p collie-desktop-board -- --script s.json --frames N --out frames/   
 COLLIE_RUNE_SNAP_AT_START=1 cargo run -p collie-desktop-board -- --script s.json --frames N --out frames/   # the same, from the start
 cargo run -p collie-desktop-board --example scenes -- --scene record --snap record.png --theme light   # the test Flock and a record, on a fake core
 cargo run -p collie-desktop-board --example scenes -- --scene unsorted --size 1180x900 --snap u.png   # also unsorted-empty, unsorted-suggested, suggested, move-to-project, new-project and new-project-changed
-cargo run -p collie-desktop-board --example scenes -- --scene project --size 1720x1000 --snap p.png   # a Project's page; also project-about, project-backlog (its GitHub issues), project-backlog-linear, project-backlog-unreadable, project-guidance, and receipt (a Project Collie created)
+cargo run -p collie-desktop-board --example scenes -- --scene project --size 1720x1000 --snap p.png   # a Project's page; also project-about, project-backlog (its GitHub issues), project-backlog-linear, project-backlog-unreadable, project-guidance, project-manager (its News & wakes tab), project-manager-fallback (its Agent tab, on a fallback), project-rail (its board with the Manager's rail; folded to a strip below 1440 points), and receipt (a Project Collie created)
 cargo run -p collie-desktop-board --example scenes -- --scene settings-board --size 1720x1000 --snap s.png   # Settings' Board group, Suggested Projects last
 cargo run -p collie-desktop-board --example scenes -- --scene cards --snap cards.png   # one card in each state the card anatomy draws
 cargo run -p collie-desktop-board --example scenes -- --scene planning --snap planning.png   # a planning Task's page, on Plan & chat
+cargo run -p collie-desktop-board --example scenes -- --scene plan-sent --snap plan-sent.png --size 1720x1000   # its plan after comments were sent, one ticket revised
+cargo run -p collie-desktop-board --example scenes -- --scene review-test --snap review-test.png --size 1180x1000 --at 0.6   # Review & test: the gate, criteria, an unproved Check and the diff; `review-test-release` opens Release's warning, `review-test-tray` and `review-test-send-back` the tray and Send back (below 1400 points the form sits below the fold until `--script` taps `review-send-back`, which scrolls to it)
 cargo run -p collie-desktop-board --example scenes -- --scene usage --snap usage.png --size 1180x1100   # the Usage page with one agent on a fallback
 cargo run -p collie-desktop-chat --bin record-say -- --out x.ndjson --say 'hello'   # record a turn
 cargo run -p collie-desktop-chat --bin corpus -- <dir of .md> [--png <dir>]  # the corpus table
@@ -233,6 +235,9 @@ that one; a dropped file goes to the pane under it (`drop_on`). Choosing an agen
 not drawn, and pastes `<machine>:<task id> ` into the one chosen; a Task chat is opened through
 `chat_about_task` first and typed into on its pane's first frame (`App::sending`),
 dropped when the record or its Terminal tab is left, the pane ends, or `task_chat` does not draw it.
+The quick switcher's Terminals group (`terminals` in `shell/titlebar.rs`) reads the same drawn
+panes (`App::drawn_panes`) and focuses one with `App::focus_pane`; a Task chat not drawn opens
+through `reach_agent` while the board carries it, else through `chat_about_task`.
 Pop out (`App::pop_out`) moves a pane, still attached, into a slot of `App::popped`, which grows
 as panes pop out up to `POP_OUTS` (16); a seventeenth is refused, saying so in its pane's bar. Each slot is its own Rune shared window over `App`, keyed `pane-<slot>`
 (`shell::panes::window`, opened by `pop_window` in `main.rs`). Its view (`record::view::popped`),

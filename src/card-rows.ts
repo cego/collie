@@ -53,6 +53,7 @@ const endingOf = (view: TaskView) => {
   const ref = view.mr === null ? null : readMrRef(view.mr);
   return {
     ending,
+    mergedInto: ending === "merged" ? (view.target ?? null) : null,
     mr: Option.getOrElse(
       Option.map(
         Arr.findFirst(mrs, (one) => one.mr === view.mr),
@@ -196,11 +197,15 @@ export const cardRowsLayer = Layer.effect(CardRows)(
                         endingOf,
                       );
                       yield* sql`
-                      INSERT INTO collie_archive (task, archived_at, ending, mr, archived_by)
+                      INSERT INTO collie_archive (task, archived_at, ending, mr, archived_by,
+                        merged_into, merged_into_shared)
                       VALUES (${one.task}, ${one.at}, ${Option.getOrNull(Option.map(ended, (end) => end.ending))},
-                        ${Option.getOrNull(Option.flatMapNullishOr(ended, (end) => end.mr))}, ${one.by ?? "age"})
+                        ${Option.getOrNull(Option.flatMapNullishOr(ended, (end) => end.mr))}, ${one.by ?? "age"},
+                        ${Option.getOrNull(Option.flatMapNullishOr(ended, (end) => end.mergedInto?.branch))},
+                        ${Option.getOrNull(Option.flatMapNullishOr(ended, (end) => end.mergedInto?.shared))})
                       ON CONFLICT (task) DO UPDATE SET archived_at = excluded.archived_at,
-                        ending = excluded.ending, mr = excluded.mr, archived_by = excluded.archived_by
+                        ending = excluded.ending, mr = excluded.mr, archived_by = excluded.archived_by,
+                        merged_into = excluded.merged_into, merged_into_shared = excluded.merged_into_shared
                       WHERE collie_archive.archived_at IS NULL AND (${one.moved ?? null} IS NULL
                         OR coalesce(collie_archive.moved, 0) <= ${one.moved ?? null})
                     `;

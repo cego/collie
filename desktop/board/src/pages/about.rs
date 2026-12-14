@@ -487,6 +487,7 @@ impl App {
                 proposal,
                 hash,
                 text: Some(text),
+                skip: None,
             }),
             None => ActPayloadAction::ProjectDescribe(ProjectDescribe {
                 tag: ProjectDescribeTag::ProjectDescribe,
@@ -510,6 +511,7 @@ impl App {
                 proposal: id,
                 hash,
                 text: None,
+                skip: None,
             })
         } else {
             ActPayloadAction::Decline(Decline {

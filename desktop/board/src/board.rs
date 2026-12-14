@@ -443,7 +443,17 @@ impl App {
         let seen = self.board.focus_seen.borrow().clone();
         self.pages.machines.heard(&item);
         let was_live = self.record_live();
+        let manager = self.shown_manager();
+        let served = self.scoped_manager_served();
+        let woke = self.scoped_manager_woke();
         model::apply_item(&mut self.machines, &mut self.board.flock, item);
+        self.manager_heard(manager);
+        if served != self.scoped_manager_served() {
+            self.manager_came_or_went();
+        } else if woke != self.scoped_manager_woke() && self.nav.page != crate::shell::Page::Manager
+        {
+            self.read_rail();
+        }
         if !was_live && self.record_live() {
             self.route_returned();
         }
@@ -460,6 +470,7 @@ impl App {
         self.settle_dialog();
         self.settle_check();
         self.about_heard();
+        self.shared_heard();
         self.say_receipts();
         // A record closes when its card leaves the Flock, except a Task's whose Machine is still
         // listed: an archived Task's host still holds its records.
@@ -1017,6 +1028,12 @@ impl App {
                 if tag == "ProjectCreate" {
                     self.new_project_answered(&again.request, Ok(&said));
                 }
+                if tag == "ManagerTell" {
+                    self.manager_told(&again.request, &again.action, true);
+                }
+                if tag.starts_with("Manager") && self.nav.page == crate::shell::Page::Manager {
+                    crate::pages::manager::Manager::read(self);
+                }
                 let said = if tag == "ProjectArchive" {
                     format!("{said} Its open Tasks stay on the board and keep running.")
                 } else if tag == "ProjectCreate" && again.action.get("suggestion").is_some() {
@@ -1048,6 +1065,9 @@ impl App {
             }
             Err(failed) => {
                 self.tried(&again.tried, &again.request, Some(Err(failed.clone())));
+                if again.action["_tag"] == "ManagerTell" {
+                    self.manager_told(&again.request, &again.action, false);
+                }
                 if again.action["_tag"] == "ProjectCreate"
                     && self.new_project_answered(&again.request, Err(&failed))
                 {
@@ -1157,6 +1177,7 @@ impl App {
         };
         let notice = self.board.notices.remove(at);
         if let Some(again) = notice.again {
+            self.manager_retold(&again.request);
             self.send(again);
         }
     }

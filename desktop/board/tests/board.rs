@@ -5545,8 +5545,9 @@ fn send_board(
             .state
             .go_to_pane("inst-vm".into(), "r-t1".into(), "vm-mk".into());
         drawn_until(&mut runtime, &queued, |app| {
-            app.pane(Side::Shown)
-                .is_some_and(|held| held.link() == Link::Live)
+            app.pane(Side::Shown).is_some_and(|held| {
+                held.link() == Link::Live && held.frame().line(0).starts_with('$')
+            })
         });
         runtime.update(|app, _| app.pop_out(Side::Shown));
         runtime.update(|app, _| app.back());
@@ -5770,6 +5771,169 @@ fn send_to_lists_drawn_panes_then_live_task_chats_with_status_and_is_reached_by_
     assert_eq!(
         typed_settled(&mut runtime, &log),
         [(popped.to_string(), PASTED.to_string())]
+    );
+}
+
+fn onto_offer() -> Value {
+    json!([{"id": "again", "title": "Do it again", "workflow": "implement", "kind": "follow-up",
+        "primary": true, "unavailable": null, "arguments": {"type": "object", "required": ["onto"], "properties": {
+            "onto": {"title": "Merge into", "default": "master",
+                "description": "The branch its merge request merges into; empty is the default branch",
+                "anyOf": [
+                    {"const": "master", "title": "master · the default branch"},
+                    {"const": "feature/checkout-v2", "title": "Checkout v2"}]}}}}])
+}
+
+fn segment_named<'a>(tree: &'a Value, group: &str, name: &str) -> &'a Value {
+    let group = within(tree)
+        .into_iter()
+        .find(|n| n["key"] == group)
+        .unwrap_or_else(|| panic!("no {group}"));
+    within(group)
+        .into_iter()
+        .find(|n| n["role"] == "radio-button" && n["name"] == name)
+        .unwrap_or_else(|| panic!("no {name} in {group}: {group:#}"))
+}
+
+#[test]
+fn an_onto_offer_draws_merge_into_with_the_default_branch_chosen_and_sends_the_branch_picked() {
+    let harness = Harness::new();
+    let mut runtime = offers_of(&harness, onto_offer());
+    press(&mut runtime, "offer-again");
+    let field = node(&runtime, "field-onto").expect("the Merge into choice");
+    assert_eq!(field["name"], "Merge into");
+    let tree = runtime.accessibility_json();
+    assert!(has_state(
+        segment_named(&tree, "field-onto", "master · the default branch"),
+        "checked"
+    ));
+    assert!(!names_in(&runtime, "field-onto").contains(&"Not set".to_string()));
+    press(&mut runtime, "invoke");
+    assert_eq!(
+        acts(&harness)[0]["action"]["input"],
+        json!({"onto": "master"})
+    );
+
+    let harness = Harness::new();
+    let mut runtime = offers_of(&harness, onto_offer());
+    press(&mut runtime, "offer-again");
+    let tree = runtime.accessibility_json();
+    let shared = segment_named(&tree, "field-onto", "Checkout v2")["key"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    press_in(&mut runtime, &format!("field-onto/{shared}"));
+    press(&mut runtime, "invoke");
+    assert_eq!(
+        acts(&harness)[0]["action"]["input"],
+        json!({"onto": "feature/checkout-v2"})
+    );
+}
+
+fn names_in(runtime: &Runtime<App>, key: &str) -> Vec<String> {
+    let tree = runtime.accessibility_json();
+    within(&tree)
+        .into_iter()
+        .find(|n| n["key"] == key)
+        .map(|found| {
+            within(found)
+                .into_iter()
+                .filter_map(|n| n["name"].as_str().map(String::from))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn named_anywhere(runtime: &Runtime<App>, name: &str) -> bool {
+    let tree = runtime.accessibility_json();
+    within(&tree).into_iter().any(|n| n["name"] == name)
+}
+
+fn merges_into_of(harness: &Harness<App>, card: Value) -> (bool, Vec<String>) {
+    let mut runtime = runtime_of(harness, vec![snapshot(&pc(), vec![card])]);
+    let merged = named_anywhere(&runtime, "Merged into feature/checkout-v2");
+    runtime.update(|app, _| {
+        app.open_record("inst-pc".into(), "r-t1".into(), "Checkout".into(), None);
+        app.show_tab("facts");
+    });
+    runtime.frame(2.0);
+    (merged, names_in(&runtime, "facts-merges-into"))
+}
+
+#[test]
+fn a_task_into_a_shared_branch_reads_merged_into_it_once_merged_and_its_details_name_the_branch() {
+    let target = json!({"branch": "feature/checkout-v2", "shared": "Checkout v2"});
+    let harness = Harness::new();
+    let (merged, details) = merges_into_of(
+        &harness,
+        task(
+            "t1",
+            "Checkout",
+            "done",
+            json!({"landed": true, "unseen": true, "mr": "!12", "mrState": "merged", "target": target}),
+        ),
+    );
+    assert!(
+        merged,
+        "a merged Task into the shared branch says so on its card"
+    );
+    assert_eq!(
+        details,
+        [
+            "Merges into",
+            "feature/checkout-v2 · shared branch “Checkout v2”"
+        ]
+    );
+
+    let harness = Harness::new();
+    let (merged, details) = merges_into_of(
+        &harness,
+        task(
+            "t1",
+            "Checkout",
+            "quiet",
+            json!({"mr": "!12", "mrState": "open", "target": target}),
+        ),
+    );
+    assert!(!merged, "an open Task has merged into nothing yet");
+    assert_eq!(
+        details,
+        [
+            "Merges into",
+            "feature/checkout-v2 · shared branch “Checkout v2”"
+        ]
+    );
+}
+
+#[test]
+fn a_merged_task_with_no_target_reads_done_and_its_details_say_the_default_branch() {
+    let harness = Harness::new();
+    let mut runtime = runtime_of(
+        &harness,
+        vec![snapshot(
+            &pc(),
+            vec![task(
+                "t1",
+                "Checkout",
+                "done",
+                json!({"landed": true, "unseen": true, "mr": "!12", "mrState": "merged"}),
+            )],
+        )],
+    );
+    let tree = runtime.accessibility_json();
+    let pill = within(&tree)
+        .into_iter()
+        .find(|n| n["key"] == "card-t1-state")
+        .expect("the card's state");
+    assert_eq!(pill["name"], "Done");
+    runtime.update(|app, _| {
+        app.open_record("inst-pc".into(), "r-t1".into(), "Checkout".into(), None);
+        app.show_tab("facts");
+    });
+    runtime.frame(2.0);
+    assert_eq!(
+        names_in(&runtime, "facts-merges-into"),
+        ["Merges into", "the default branch"]
     );
 }
 
@@ -6184,7 +6348,7 @@ fn an_archived_projects_page_draws_its_tabs_and_offers_none_of_its_changes() {
     press(&mut runtime, "project-inst-pc-project-payments");
     assert_eq!(
         project_tabs(&runtime),
-        ["Board", "About", "Backlog", "Guidance"]
+        ["Board", "About", "Backlog", "Shared branches", "Guidance"]
     );
     assert!(node(&runtime, "star-project").is_none(), "no Star");
     press(&mut runtime, "project-actions");
@@ -6229,7 +6393,7 @@ fn an_archived_projects_page_draws_its_tabs_and_offers_none_of_its_changes() {
     );
     assert_eq!(
         project_tabs(&runtime),
-        ["Board", "About", "Backlog", "Guidance"]
+        ["Board", "About", "Backlog", "Shared branches", "Guidance"]
     );
     press(&mut runtime, "project-tab-guidance");
     harness.fake.answer("guidance", Ok(json!([])));
@@ -6298,7 +6462,7 @@ fn a_projects_page_from_a_host_that_sends_no_repository_forge_or_origin_still_dr
     );
     assert_eq!(
         project_tabs(&runtime),
-        ["Board", "About", "Backlog", "Guidance"]
+        ["Board", "About", "Backlog", "Shared branches", "Guidance"]
     );
 }
 
@@ -6764,7 +6928,7 @@ fn the_backlog_tab_reads_its_linear_project_and_links_each_issue_to_its_task() {
     assert_eq!(runtime.state.nav.page, Page::Backlog);
     assert_eq!(
         project_tabs(&runtime),
-        ["Board", "About", "Backlog", "Guidance"]
+        ["Board", "About", "Backlog", "Shared branches", "Guidance"]
     );
     assert_eq!(
         harness.fake.asked_of("projectBacklog"),
@@ -7142,6 +7306,486 @@ fn a_host_without_project_backlog_says_to_upgrade_and_is_not_asked() {
         "Upgrade this Machine's Collie host to see its backlog"
     ));
     assert!(harness.fake.asked_of("projectBacklog").is_empty());
+}
+
+fn done_backlog_of(harness: &Harness<App>, finished: bool, read: Value) -> Runtime<App> {
+    done_backlog_in(harness, finished, read, json!({}))
+}
+
+fn done_backlog_in(
+    harness: &Harness<App>,
+    finished: bool,
+    read: Value,
+    more: Value,
+) -> Runtime<App> {
+    let mut payments = json!({"linear": {"name": "Payments v2",
+        "url": "https://linear.app/cego/project/payments-v2-1a2b"}});
+    for (key, value) in more.as_object().into_iter().flatten() {
+        payments[key] = value.clone();
+    }
+    let mut runtime = runtime_of(
+        harness,
+        vec![snapshot_with(
+            &pc(),
+            vec![in_payments(
+                task("t-PAY-4", "PAY-4 Ledger", "active", json!({})),
+                false,
+            )],
+            vec![backlog_payments(payments)],
+        )],
+    );
+    press(&mut runtime, "project-inst-pc-project-payments");
+    press(&mut runtime, "project-tab-backlog");
+    let mut capabilities = json!({"files": true, "artefacts": true, "faces": true,
+        "projectBacklog": true});
+    if finished {
+        capabilities["finishedIssues"] = json!(true);
+    }
+    harness.fake.answer("capabilities", Ok(capabilities));
+    settle(harness, &mut runtime);
+    answer_backlog(harness, &mut runtime, read);
+    runtime
+}
+
+fn merge_request(id: &str, state: &str, tag: Option<&str>) -> Value {
+    let mut mr = json!({"id": id, "url": format!("https://example.test/mr/{id}"), "state": state});
+    if let Some(tag) = tag {
+        mr["tag"] = json!(tag);
+    }
+    mr
+}
+
+fn judged(r#ref: &str, title: &str, verdict: &str, why: &str, mr: Value) -> Value {
+    let (id, name) = (format!("t-{ref}"), format!("{ref} {title}"));
+    let mut item = issue(r#ref, title, "In Review", Some((&id, &name)));
+    item["finished"] = json!({"mrs": [mr], "going": false, "verdict": verdict, "why": why});
+    item
+}
+
+fn finished_read(suggestion: Option<Value>, moved: Option<Value>) -> Value {
+    let mut read = json!({"source": {"kind": "linear", "name": "Payments v2",
+            "url": "https://linear.app/cego/project/payments-v2-1a2b"},
+        "items": [
+            judged("PAY-1", "Refunds", "finished", "Finished", merge_request("!1", "in-prod", None)),
+            judged("PAY-2", "Payouts", "finished", "Finished",
+                merge_request("!2", "tagged", Some("v2.3.0"))),
+            judged("PAY-3", "Fees", "finished", "Finished", merge_request("!3", "in-prod", None)),
+            judged("PAY-4", "Ledger", "waits", "Merged, waits for production",
+                merge_request("!4", "merged", None)),
+            issue("PAY-5", "Chargebacks", "Todo", None),
+        ],
+        "next": null});
+    if let Some(suggestion) = suggestion {
+        read["suggestion"] = suggestion;
+    }
+    if let Some(moved) = moved {
+        read["moved"] = moved;
+    }
+    read
+}
+
+fn suggested() -> Value {
+    json!({"id": "p-done", "hash": "h-done", "state": "Done",
+        "issues": ["PAY-1", "PAY-2", "PAY-3"]})
+}
+
+fn done_issues(runtime: &Runtime<App>) -> Vec<String> {
+    let tree = runtime.accessibility_json();
+    within(&tree)
+        .into_iter()
+        .filter(|n| {
+            n["key"]
+                .as_str()
+                .is_some_and(|key| key.starts_with("done-issue-"))
+        })
+        .filter_map(|n| n["name"].as_str().map(String::from))
+        .collect()
+}
+
+fn ticked(runtime: &Runtime<App>, r#ref: &str) -> bool {
+    let tick = node(runtime, &format!("done-tick-{ref}")).unwrap_or_else(|| panic!("no tick"));
+    assert!(
+        has_state(&tick, "checked") || has_state(&tick, "unchecked"),
+        "{tick}"
+    );
+    has_state(&tick, "checked")
+}
+
+#[test]
+fn a_suggestion_draws_the_done_row_with_every_issue_ticked_and_move_confirms_them_all() {
+    let harness = Harness::new();
+    let mut runtime = done_backlog_of(&harness, true, finished_read(Some(suggested()), None));
+    assert_eq!(
+        named(&runtime, "done-title"),
+        "3 issues look finished. Move them to Done in Linear?"
+    );
+    assert_eq!(
+        done_issues(&runtime),
+        [
+            "PAY-1 Refunds: Merge request merged, In production, No Run going",
+            "PAY-2 Payouts: Merge request merged, Released in v2.3.0, No Run going",
+            "PAY-3 Fees: Merge request merged, In production, No Run going",
+        ]
+    );
+    for one in ["PAY-1", "PAY-2", "PAY-3"] {
+        assert!(ticked(&runtime, one), "{one} is ticked");
+    }
+    assert_eq!(
+        named(&runtime, "done-waiting"),
+        "Merged, waiting for production: PAY-4"
+    );
+    assert!(node(&runtime, "done-left").is_none());
+    assert_eq!(named(&runtime, "done-move"), "Move 3 to Done");
+    press(&mut runtime, "done-move");
+    assert_eq!(
+        acts(&harness).last().unwrap()["action"],
+        json!({"_tag": "Confirm", "proposal": "p-done", "hash": "h-done"})
+    );
+    assert!(harness.fake.answer("act", Ok(json!("Confirmed"))));
+    settle(&harness, &mut runtime);
+    assert_eq!(
+        harness.fake.asked_of("projectBacklog").len(),
+        2,
+        "the backlog is read again once the move is answered"
+    );
+}
+
+#[test]
+fn an_unticked_issue_is_left_as_it_is_and_move_skips_its_index() {
+    let harness = Harness::new();
+    let mut runtime = done_backlog_of(&harness, true, finished_read(Some(suggested()), None));
+    press(&mut runtime, "done-tick-PAY-2");
+    assert!(!ticked(&runtime, "PAY-2"));
+    assert_eq!(named(&runtime, "done-left"), "1 left as it is");
+    assert_eq!(named(&runtime, "done-move"), "Move 2 to Done");
+    press(&mut runtime, "done-tick-PAY-1");
+    press(&mut runtime, "done-tick-PAY-3");
+    assert_eq!(named(&runtime, "done-left"), "3 left as they are");
+    assert!(has_state(&node(&runtime, "done-move").unwrap(), "disabled"));
+    press(&mut runtime, "done-move");
+    assert!(acts(&harness).is_empty(), "a disabled Move sends nothing");
+    press(&mut runtime, "done-tick-PAY-1");
+    press(&mut runtime, "done-tick-PAY-3");
+    press(&mut runtime, "done-move");
+    assert_eq!(
+        acts(&harness).last().unwrap()["action"],
+        json!({"_tag": "Confirm", "proposal": "p-done", "hash": "h-done", "skip": [1]})
+    );
+}
+
+#[test]
+fn not_now_declines_and_a_put_off_suggestion_is_shown_again_without_asking_the_host() {
+    let harness = Harness::new();
+    let mut runtime = done_backlog_of(&harness, true, finished_read(Some(suggested()), None));
+    press(&mut runtime, "done-not-now");
+    assert_eq!(
+        acts(&harness).last().unwrap()["action"],
+        json!({"_tag": "Decline", "proposal": "p-done", "hash": "h-done"})
+    );
+    assert!(harness.fake.answer("act", Ok(json!("Declined"))));
+    settle(&harness, &mut runtime);
+    let mut put_off = suggested();
+    put_off["putOff"] = json!(true);
+    answer_backlog(&harness, &mut runtime, finished_read(Some(put_off), None));
+    assert_eq!(
+        named(&runtime, "done-put-off"),
+        "3 issues look finished. You said not now."
+    );
+    assert!(
+        node(&runtime, "done-title").is_none(),
+        "the row is put away"
+    );
+    let (asked, sent) = (
+        harness.fake.asked_of("projectBacklog").len(),
+        acts(&harness).len(),
+    );
+    press(&mut runtime, "done-show");
+    assert_eq!(
+        named(&runtime, "done-title"),
+        "3 issues look finished. Move them to Done in Linear?"
+    );
+    assert_eq!(done_issues(&runtime).len(), 3);
+    assert_eq!(harness.fake.asked_of("projectBacklog").len(), asked);
+    assert_eq!(acts(&harness).len(), sent, "showing it sends nothing");
+
+    press(&mut runtime, "done-tick-PAY-2");
+    assert!(!ticked(&runtime, "PAY-2"));
+    assert!(
+        node(&runtime, "done-not-now").is_none(),
+        "it was put off already"
+    );
+    press(&mut runtime, "done-move");
+    assert_eq!(
+        acts(&harness).last().unwrap()["action"],
+        json!({"_tag": "Confirm", "proposal": "p-done", "hash": "h-done", "skip": [1]}),
+        "the yes is to the very suggestion that was shown, with what was unticked left out"
+    );
+    assert_eq!(harness.fake.asked_of("projectBacklog").len(), asked);
+}
+
+#[test]
+fn a_put_off_suggestions_stale_issue_is_not_counted_ticked_or_moved() {
+    let harness = Harness::new();
+    let mut put_off = suggested();
+    put_off["putOff"] = json!(true);
+    put_off["stale"] = json!([1]);
+    let mut runtime = done_backlog_of(&harness, true, finished_read(Some(put_off), None));
+    assert_eq!(
+        named(&runtime, "done-put-off"),
+        "2 issues look finished. You said not now."
+    );
+    press(&mut runtime, "done-show");
+    assert!(ticked(&runtime, "PAY-1"));
+    assert!(!ticked(&runtime, "PAY-2"), "no longer finished");
+    press(&mut runtime, "done-tick-PAY-2");
+    assert!(!ticked(&runtime, "PAY-2"), "a stale issue cannot be ticked");
+    assert_eq!(
+        named(&runtime, "done-title"),
+        "2 issues look finished. Move them to Done in Linear?"
+    );
+    assert_eq!(named(&runtime, "done-move"), "Move 2 to Done");
+    press(&mut runtime, "done-move");
+    assert_eq!(
+        acts(&harness).last().unwrap()["action"],
+        json!({"_tag": "Confirm", "proposal": "p-done", "hash": "h-done", "skip": [1]})
+    );
+}
+
+fn moved_at(at: &str) -> Value {
+    json!({"at": at, "state": "Done", "issues": [
+        {"id": "lin-1", "ref": "PAY-1", "canMoveBack": true},
+        {"id": "lin-2", "ref": "PAY-2", "canMoveBack": false},
+    ]})
+}
+
+#[test]
+fn a_move_younger_than_a_day_draws_its_receipt_and_undo_moves_back_what_it_can() {
+    let harness = Harness::new();
+    let mut runtime = done_backlog_of(
+        &harness,
+        true,
+        finished_read(None, Some(moved_at("2026-11-11T09:00:00.000Z"))),
+    );
+    assert_eq!(
+        named(&runtime, "done-receipt"),
+        "Moved 2 issues to Done in Linear 3 hours ago: PAY-1, PAY-2"
+    );
+    assert_eq!(
+        named(&runtime, "done-not-back"),
+        "PAY-2 can no longer be moved back."
+    );
+    press(&mut runtime, "done-undo");
+    let undone: Vec<Value> = acts(&harness)
+        .into_iter()
+        .map(|one| one["action"].clone())
+        .collect();
+    assert_eq!(
+        undone,
+        [json!({"_tag": "LinearMoveBack", "issue": "lin-1"})]
+    );
+    assert!(
+        harness
+            .fake
+            .answer("act", Ok(json!("PAY-1 is back in In Review")))
+    );
+    settle(&harness, &mut runtime);
+    assert_eq!(harness.fake.asked_of("projectBacklog").len(), 2);
+
+    let harness = Harness::new();
+    let runtime = done_backlog_of(
+        &harness,
+        true,
+        finished_read(None, Some(moved_at("2026-11-10T11:00:00.000Z"))),
+    );
+    assert!(
+        node(&runtime, "done-receipt").is_none(),
+        "a day old: no receipt"
+    );
+}
+
+#[test]
+fn a_kept_suggestion_whose_issue_is_unjudged_says_the_forge_reason_and_claims_no_production() {
+    let harness = Harness::new();
+    let mut read = finished_read(Some(suggested()), None);
+    read["items"][0] = judged(
+        "PAY-1",
+        "Refunds",
+        "unjudged",
+        "GitHub could not read production: 502",
+        merge_request("!1", "merged", None),
+    );
+    let runtime = done_backlog_of(&harness, true, read);
+    assert_eq!(
+        done_issues(&runtime)[0],
+        "PAY-1 Refunds: Merge request merged, GitHub could not read production: 502, No Run going"
+    );
+}
+
+fn done_refusals(runtime: &Runtime<App>) -> Vec<String> {
+    let tree = runtime.accessibility_json();
+    within(&tree)
+        .into_iter()
+        .filter(|n| {
+            n["key"]
+                .as_str()
+                .is_some_and(|key| key.starts_with("done-refused-"))
+        })
+        .filter_map(|n| n["name"].as_str().map(String::from))
+        .collect()
+}
+
+#[test]
+fn an_undo_of_two_issues_shows_each_ones_refusal_after_the_backlog_is_read_again() {
+    let harness = Harness::new();
+    let mut moved = moved_at("2026-11-11T09:00:00.000Z");
+    moved["issues"][1]["canMoveBack"] = json!(true);
+    let mut runtime = done_backlog_of(&harness, true, finished_read(None, Some(moved.clone())));
+    press(&mut runtime, "done-undo");
+    assert_eq!(acts(&harness).len(), 2);
+    assert!(harness.fake.refuse(
+        "act",
+        "Linear refused MoveIssue: Invalid scope. Fix: give this Machine's Linear key write access"
+    ));
+    assert!(harness.fake.refuse(
+        "act",
+        "PAY-2 is in Todo now, not Done as Collie set it, so it was left as it is"
+    ));
+    settle(&harness, &mut runtime);
+    answer_backlog(&harness, &mut runtime, finished_read(None, Some(moved)));
+    assert_eq!(
+        done_refusals(&runtime),
+        [
+            "PAY-1: Linear refused MoveIssue: Invalid scope. Fix: give this Machine's Linear key write access",
+            "PAY-2 is in Todo now, not Done as Collie set it, so it was left as it is",
+        ],
+        "each refusal names its issue, once"
+    );
+}
+
+#[test]
+fn a_refresh_while_move_is_out_keeps_its_refusal_and_its_read_again() {
+    let harness = Harness::new();
+    let mut runtime = done_backlog_of(&harness, true, finished_read(Some(suggested()), None));
+    press(&mut runtime, "done-move");
+    press(&mut runtime, "backlog-refresh");
+    answer_backlog(
+        &harness,
+        &mut runtime,
+        finished_read(Some(suggested()), None),
+    );
+    let asked = harness.fake.asked_of("projectBacklog").len();
+    let why = "PAY-1: Invalid scope. Fix: give this Machine's Linear key write access";
+    assert!(harness.fake.refuse("act", why));
+    settle(&harness, &mut runtime);
+    assert_eq!(done_refusals(&runtime), [why]);
+    assert_eq!(
+        harness.fake.asked_of("projectBacklog").len(),
+        asked + 1,
+        "the backlog is read again once the move is answered"
+    );
+}
+
+#[test]
+fn an_archived_projects_done_row_and_receipt_offer_no_move_not_now_or_undo() {
+    let harness = Harness::new();
+    let runtime = done_backlog_in(
+        &harness,
+        true,
+        finished_read(
+            Some(suggested()),
+            Some(moved_at("2026-11-11T09:00:00.000Z")),
+        ),
+        json!({"archived": true}),
+    );
+    assert!(node(&runtime, "done-title").is_some());
+    assert!(node(&runtime, "done-receipt").is_some());
+    for key in ["done-move", "done-not-now", "done-undo"] {
+        assert!(node(&runtime, key).is_none(), "{key} is offered");
+    }
+    assert!(has_state(
+        &node(&runtime, "done-tick-PAY-1").unwrap(),
+        "disabled"
+    ));
+}
+
+#[test]
+fn issues_bound_for_two_states_name_each_in_the_title_the_button_and_the_receipt() {
+    let harness = Harness::new();
+    let mut suggestion = suggested();
+    suggestion["states"] = json!(["Done", "Shipped", "Done"]);
+    let mut moved = moved_at("2026-11-11T09:00:00.000Z");
+    moved["issues"][0]["state"] = json!("Done");
+    moved["issues"][1]["state"] = json!("Shipped");
+    let mut runtime = done_backlog_of(&harness, true, finished_read(Some(suggestion), Some(moved)));
+    assert_eq!(
+        named(&runtime, "done-title"),
+        "3 issues look finished. Move PAY-1, PAY-3 to Done; PAY-2 to Shipped in Linear?"
+    );
+    assert_eq!(named(&runtime, "done-move"), "Move 2 to Done, 1 to Shipped");
+    press(&mut runtime, "done-tick-PAY-2");
+    assert_eq!(named(&runtime, "done-move"), "Move 2 to Done");
+    assert_eq!(
+        named(&runtime, "done-receipt"),
+        "Moved 2 issues in Linear 3 hours ago: PAY-1 to Done; PAY-2 to Shipped"
+    );
+}
+
+#[test]
+fn a_judged_row_says_why_in_place_of_new_task_and_keeps_its_task_link() {
+    let harness = Harness::new();
+    let mut runtime = done_backlog_of(&harness, true, finished_read(None, None));
+    assert_eq!(
+        named(&runtime, "backlog-why-PAY-4"),
+        "Merged, waits for production"
+    );
+    assert!(
+        node(&runtime, "backlog-new-PAY-5").is_some(),
+        "an issue with no Task keeps New Task"
+    );
+    press(&mut runtime, "backlog-task-PAY-4");
+    let open = runtime.state.record.open.as_ref().expect("the Task opens");
+    assert_eq!(open.task.as_deref(), Some("t-PAY-4"));
+}
+
+#[test]
+fn without_finished_issues_the_backlog_tab_draws_no_done_row_and_no_evidence() {
+    let harness = Harness::new();
+    let runtime = done_backlog_of(
+        &harness,
+        false,
+        finished_read(
+            Some(suggested()),
+            Some(moved_at("2026-11-11T09:00:00.000Z")),
+        ),
+    );
+    for key in [
+        "done-title",
+        "done-receipt",
+        "done-put-off",
+        "backlog-why-PAY-4",
+    ] {
+        assert!(node(&runtime, key).is_none(), "{key} is drawn");
+    }
+    assert_eq!(backlog_rows(&runtime).len(), 5, "slice 2's table is drawn");
+
+    let harness = Harness::new();
+    let mut plain = finished_read(None, None);
+    for item in plain["items"].as_array_mut().unwrap() {
+        item.as_object_mut().unwrap().remove("finished");
+    }
+    let runtime = done_backlog_of(&harness, true, plain);
+    for key in [
+        "done-title",
+        "done-receipt",
+        "done-put-off",
+        "backlog-why-PAY-4",
+    ] {
+        assert!(node(&runtime, key).is_none(), "{key} is drawn");
+    }
+    assert_eq!(
+        backlog_rows(&runtime)[3],
+        "PAY-4 Ledger, In Review, Task PAY-4 Ledger"
+    );
 }
 
 const README: &str = "# Content\n\nSpilnu's articles and the pages around them.";
@@ -7579,4 +8223,424 @@ fn another_creates_answer_leaves_new_project_open_and_is_told_as_its_own() {
     assert!(harness.fake.refuse("act", "Not suggested now."));
     settle(&harness, &mut runtime);
     assert!(node(&runtime, "new-project-refused").is_none());
+}
+
+fn shared_payments(repository: bool) -> Value {
+    backlog_payments(if repository {
+        json!({"repository": "github.com/cego/payments", "forge": "github"})
+    } else {
+        json!({})
+    })
+}
+
+/// A Project's Shared branches tab opened on a host that says whether it reads them.
+fn shared_of(
+    harness: &Harness<App>,
+    projects: Vec<Value>,
+    tasks: Vec<Value>,
+    capable: bool,
+) -> Runtime<App> {
+    let mut runtime = runtime_of(harness, vec![snapshot_with(&pc(), tasks, projects)]);
+    press(&mut runtime, "project-inst-pc-project-payments");
+    press(&mut runtime, "project-tab-shared");
+    let mut capabilities = json!({"files": true, "artefacts": true, "faces": true});
+    if capable {
+        capabilities["sharedBranches"] = json!(true);
+    }
+    harness.fake.answer("capabilities", Ok(capabilities));
+    settle(harness, &mut runtime);
+    runtime
+}
+
+fn answer_shared(harness: &Harness<App>, runtime: &mut Runtime<App>, branches: Value) {
+    assert!(
+        harness.fake.answer(
+            "sharedBranches",
+            Ok(json!({"project": "project-payments", "branches": branches}))
+        ),
+        "no sharedBranches asked"
+    );
+    settle(harness, runtime);
+    runtime.settle_all();
+    runtime.frame(1.0);
+}
+
+/// Checkout v2, two commits behind master with a conflicting trial merge, one Task merged in
+/// and one open.
+fn checkout_v2(fin: Value) -> Value {
+    json!({"name": "Checkout v2", "branch": "feature/checkout-v2",
+        "created_at": "2026-11-24T09:00:00.000Z", "by": "desktop", "target": "master",
+        "behind": {"count": 2, "commits": [
+            {"sha": "a41f7c2d0e", "subject": "Remove the bottom text on /bingo", "at": "2026-12-03T10:00:00Z"},
+            {"sha": "9d03e1b7aa", "subject": "Fix the Vitest teardown", "at": "2026-12-03T09:00:00Z"}]},
+        "trial": {"state": "conflicts", "files": ["packages/core/test/setup.ts"]},
+        "tasks": [
+            {"task": "t-pay", "mr": "mr:github.com/cego/payments#713", "state": "merged"},
+            {"task": "t-sum", "mr": "mr:github.com/cego/payments#716", "state": "open"}],
+        "final": fin, "ready": false})
+}
+
+fn checkout_tasks() -> Vec<Value> {
+    vec![
+        in_payments(task("t-pay", "Payment step", "done", json!({})), false),
+        in_payments(task("t-sum", "Order summary", "active", json!({})), false),
+        in_payments(
+            task(
+                "t-land",
+                "Land Checkout v2",
+                "active",
+                json!({"branch": "feature/checkout-v2"}),
+            ),
+            false,
+        ),
+    ]
+}
+
+#[test]
+fn a_shared_branch_says_how_far_behind_it_is_what_conflicts_and_how_many_tasks_merged_in() {
+    let harness = Harness::new();
+    let mut runtime = shared_of(
+        &harness,
+        vec![shared_payments(true)],
+        checkout_tasks(),
+        true,
+    );
+    assert_eq!(
+        project_tabs(&runtime),
+        ["Board", "About", "Backlog", "Shared branches", "Guidance"]
+    );
+    assert_eq!(
+        harness.fake.asked_of("sharedBranches"),
+        [json!({"installation": "inst-pc", "project": "project-payments"})]
+    );
+    answer_shared(&harness, &mut runtime, json!([checkout_v2(Value::Null)]));
+    assert!(says(&runtime, &["Checkout v2"]));
+    assert!(says(&runtime, &["feature/checkout-v2 → master"]));
+    assert!(says(&runtime, &["2 commits behind master"]));
+    assert!(says(&runtime, &["Fix the Vitest teardown"]));
+    assert!(says(&runtime, &["packages/core/test/setup.ts"]));
+    assert!(says(&runtime, &["1 of 2 merged in"]));
+    assert!(says(&runtime, &["Order summary", "payments#716"]));
+    let every = node(&runtime, "shared-0-every-merged").expect("the readiness checklist");
+    assert!(
+        has_state(&every, "unchecked"),
+        "one Task is still open: {every:#}"
+    );
+    press(&mut runtime, "shared-0-task-t-sum");
+    let open = runtime.state.record.open.as_ref().expect("the Task opens");
+    assert_eq!(open.task.as_deref(), Some("t-sum"));
+    shows_the_task_and_back_returns_to_the_tab(&mut runtime);
+}
+
+fn shows_the_task_and_back_returns_to_the_tab(runtime: &mut Runtime<App>) {
+    redraw(runtime);
+    assert!(
+        node(runtime, "shared-page").is_none(),
+        "the Task page replaces the tab"
+    );
+    assert!(node(runtime, "back").is_some(), "the Task page is shown");
+    press(runtime, "back");
+    assert!(runtime.state.record.open.is_none());
+    assert!(
+        node(runtime, "shared-page").is_some(),
+        "Back returns to the tab"
+    );
+}
+
+#[test]
+fn merge_master_in_and_the_final_merge_request_start_shared_branch_and_an_open_one_opens_its_task()
+{
+    let harness = Harness::new();
+    let mut runtime = shared_of(
+        &harness,
+        vec![shared_payments(true)],
+        checkout_tasks(),
+        true,
+    );
+    answer_shared(&harness, &mut runtime, json!([checkout_v2(Value::Null)]));
+    press(&mut runtime, "shared-0-merge");
+    assert!(says(&runtime, &["merge commit", "never rebases"]));
+    press(&mut runtime, "shared-merge-confirm");
+    assert_eq!(
+        acts(&harness).last().unwrap()["action"],
+        json!({"_tag": "Start", "workflow": "shared-branch", "input": {
+            "workspace": "github.com/cego/payments", "shared": "feature/checkout-v2"}})
+    );
+    press(&mut runtime, "shared-0-final");
+    assert!(says(&runtime, &["1 Task is still open"]));
+    assert!(says(&runtime, &["2 commits behind master"]));
+    press(&mut runtime, "shared-final-confirm");
+    assert_eq!(
+        acts(&harness).last().unwrap()["action"],
+        json!({"_tag": "Start", "workflow": "shared-branch", "input": {
+            "workspace": "github.com/cego/payments", "shared": "feature/checkout-v2",
+            "final": "true"}})
+    );
+
+    let harness = Harness::new();
+    let mut runtime = shared_of(
+        &harness,
+        vec![shared_payments(true)],
+        checkout_tasks(),
+        true,
+    );
+    answer_shared(
+        &harness,
+        &mut runtime,
+        json!([checkout_v2(
+            json!({"task": "t-land", "mr": "mr:github.com/cego/payments#720"})
+        )]),
+    );
+    assert!(node(&runtime, "shared-0-final").is_none());
+    press(&mut runtime, "shared-0-final-task");
+    let open = runtime.state.record.open.as_ref().expect("its Task opens");
+    assert_eq!(open.task.as_deref(), Some("t-land"));
+    shows_the_task_and_back_returns_to_the_tab(&mut runtime);
+}
+
+#[test]
+fn a_final_task_without_its_merge_request_yet_still_offers_to_open_it() {
+    let harness = Harness::new();
+    let mut runtime = shared_of(
+        &harness,
+        vec![shared_payments(true)],
+        checkout_tasks(),
+        true,
+    );
+    answer_shared(
+        &harness,
+        &mut runtime,
+        json!([checkout_v2(json!({"task": "t-land", "mr": null}))]),
+    );
+    let open = node(&runtime, "shared-0-final-open").expect("the readiness checklist");
+    assert!(
+        has_state(&open, "unchecked"),
+        "no final merge request yet: {open:#}"
+    );
+    assert!(node(&runtime, "shared-0-final-task").is_some());
+    press(&mut runtime, "shared-0-final");
+    press(&mut runtime, "shared-final-confirm");
+    assert_eq!(
+        acts(&harness).last().unwrap()["action"]["input"]["final"],
+        json!("true")
+    );
+}
+
+#[test]
+fn a_trial_git_cannot_run_still_shows_how_far_behind_and_offers_merge_in() {
+    let harness = Harness::new();
+    let mut runtime = shared_of(
+        &harness,
+        vec![shared_payments(true)],
+        checkout_tasks(),
+        true,
+    );
+    let mut branch = checkout_v2(Value::Null);
+    branch["trial"] = json!({"state": "unavailable", "why": "git 2.38 or newer is needed"});
+    answer_shared(&harness, &mut runtime, json!([branch]));
+    assert!(says(&runtime, &["git 2.38 or newer is needed"]));
+    assert!(says(&runtime, &["2 commits behind master"]));
+    assert!(says(&runtime, &["Fix the Vitest teardown"]));
+    assert!(node(&runtime, "shared-0-merge").is_some());
+}
+
+fn payments_now(repository: Option<&str>) -> Value {
+    let more = repository.map_or(
+        json!({}),
+        |repository| json!({"repository": repository, "forge": "github"}),
+    );
+    json!({"machine": pc(), "message": {"_tag": "Projects", "seq": 2,
+        "projects": [backlog_payments(more)]}})
+}
+
+#[test]
+fn the_tab_reads_again_for_a_repository_given_or_changed_and_starts_on_the_new_one() {
+    let harness = Harness::new();
+    let mut runtime = shared_of(
+        &harness,
+        vec![shared_payments(false)],
+        checkout_tasks(),
+        true,
+    );
+    assert!(harness.fake.asked_of("sharedBranches").is_empty());
+    runtime
+        .state
+        .apply(serde_json::from_value(payments_now(Some("github.com/cego/payments"))).unwrap());
+    answer_shared(&harness, &mut runtime, json!([checkout_v2(Value::Null)]));
+    assert!(says(&runtime, &["2 commits behind master"]));
+
+    press(&mut runtime, "shared-0-merge");
+    runtime
+        .state
+        .apply(serde_json::from_value(payments_now(Some("github.com/cego/checkout"))).unwrap());
+    redraw(&mut runtime);
+    assert!(
+        node(&runtime, "shared-merge-confirm").is_none(),
+        "the dialog was for the old repository"
+    );
+    assert!(
+        node(&runtime, "shared-0-merge").is_none(),
+        "nothing starts on a stale read"
+    );
+    assert_eq!(harness.fake.asked_of("sharedBranches").len(), 2);
+    let mut moved = checkout_v2(Value::Null);
+    moved["behind"] = json!({"count": 1, "commits": [
+        {"sha": "b1", "subject": "Bump", "at": "2026-12-03T10:00:00Z"}]});
+    answer_shared(&harness, &mut runtime, json!([moved]));
+    assert!(says(&runtime, &["1 commit behind master"]));
+    press(&mut runtime, "shared-0-merge");
+    press(&mut runtime, "shared-merge-confirm");
+    assert_eq!(
+        acts(&harness).last().unwrap()["action"]["input"]["workspace"],
+        json!("github.com/cego/checkout")
+    );
+}
+
+#[test]
+fn a_repository_change_closes_a_new_shared_branch_draft() {
+    let harness = Harness::new();
+    let mut runtime = shared_of(&harness, vec![shared_payments(true)], Vec::new(), true);
+    answer_shared(&harness, &mut runtime, json!([]));
+    press(&mut runtime, "shared-new");
+    type_key(&mut runtime, "shared-new-name", "Checkout v2");
+    runtime
+        .state
+        .apply(serde_json::from_value(payments_now(Some("github.com/cego/checkout"))).unwrap());
+    redraw(&mut runtime);
+    assert!(
+        node(&runtime, "shared-new-create").is_none(),
+        "the draft was for the old repository"
+    );
+    assert!(
+        acts(&harness)
+            .iter()
+            .all(|act| act["action"]["_tag"] != "ProjectSharedBranch")
+    );
+}
+
+#[test]
+fn a_create_answered_before_a_reopened_tabs_capabilities_leaves_it_following_the_repository() {
+    let harness = Harness::new();
+    let mut runtime = shared_of(&harness, vec![shared_payments(true)], Vec::new(), true);
+    answer_shared(&harness, &mut runtime, json!([checkout_v2(Value::Null)]));
+    press(&mut runtime, "shared-new");
+    type_key(&mut runtime, "shared-new-name", "Refunds");
+    press(&mut runtime, "shared-new-create");
+    press(&mut runtime, "project-tab-board");
+    press(&mut runtime, "project-tab-shared");
+    assert!(
+        harness
+            .fake
+            .answer("act", Ok(json!("Shared branch Refunds is feature/refunds")))
+    );
+    settle(&harness, &mut runtime);
+    assert!(harness.fake.answer(
+        "capabilities",
+        Ok(json!({"files": true, "artefacts": true, "faces": true, "sharedBranches": true}))
+    ));
+    settle(&harness, &mut runtime);
+    answer_shared(&harness, &mut runtime, json!([checkout_v2(Value::Null)]));
+    runtime
+        .state
+        .apply(serde_json::from_value(payments_now(None)).unwrap());
+    redraw(&mut runtime);
+    assert!(node(&runtime, "shared-no-repository").is_some());
+    assert!(node(&runtime, "shared-0-merge").is_none());
+}
+
+#[test]
+fn a_late_answer_to_an_earlier_create_leaves_a_newer_draft_alone() {
+    for answer in [
+        Ok(json!("Shared branch Checkout v2 is feature/checkout-v2")),
+        Err("taken"),
+    ] {
+        let harness = Harness::new();
+        let mut runtime = shared_of(&harness, vec![shared_payments(true)], Vec::new(), true);
+        answer_shared(&harness, &mut runtime, json!([]));
+        press(&mut runtime, "shared-new");
+        type_key(&mut runtime, "shared-new-name", "Checkout v2");
+        press(&mut runtime, "shared-new-create");
+        runtime.key(KeyEvent {
+            key: Key::Escape,
+            mods: Mods::default(),
+        });
+        runtime.frame(1.0);
+        assert!(
+            node(&runtime, "shared-new-name").is_none(),
+            "Escape closes the dialog"
+        );
+        press(&mut runtime, "shared-new");
+        type_key(&mut runtime, "shared-new-name", "Refunds");
+        match answer {
+            Ok(said) => assert!(harness.fake.answer("act", Ok(said))),
+            Err(why) => assert!(harness.fake.refuse("act", why)),
+        }
+        settle(&harness, &mut runtime);
+        assert!(
+            node(&runtime, "shared-new-name").is_some(),
+            "the newer draft stays open"
+        );
+        assert!(node(&runtime, "shared-new-refused").is_none());
+    }
+}
+
+#[test]
+fn new_shared_branch_names_it_shows_its_branch_behind_change_and_sends_the_name() {
+    let harness = Harness::new();
+    let mut runtime = shared_of(&harness, vec![shared_payments(true)], Vec::new(), true);
+    answer_shared(&harness, &mut runtime, json!([]));
+    press(&mut runtime, "shared-new");
+    type_key(&mut runtime, "shared-new-name", "Checkout v2");
+    assert!(node(&runtime, "shared-new-branch").is_none());
+    press(&mut runtime, "shared-new-change");
+    let branch = node(&runtime, "shared-new-branch").expect("the branch, once Change… is pressed");
+    let typed = within(&branch)
+        .into_iter()
+        .find(|n| n["key"] == "input")
+        .cloned()
+        .expect("the field's editor");
+    assert_eq!(typed["value"], "feature/checkout-v2");
+    press(&mut runtime, "shared-new-create");
+    assert_eq!(
+        acts(&harness).last().unwrap()["action"],
+        json!({"_tag": "ProjectSharedBranch", "project": "project-payments", "name": "Checkout v2"})
+    );
+    assert!(harness.fake.answer(
+        "act",
+        Ok(json!("Shared branch Checkout v2 is feature/checkout-v2"))
+    ));
+    settle(&harness, &mut runtime);
+    assert_eq!(
+        harness.fake.asked_of("sharedBranches").len(),
+        2,
+        "the shared branches are read again once the host answers"
+    );
+    assert!(
+        node(&runtime, "shared-new-name").is_none(),
+        "the dialog closes"
+    );
+}
+
+#[test]
+fn the_shared_branches_tab_is_empty_tells_a_project_without_a_repository_and_an_old_host_what_to_do()
+ {
+    let harness = Harness::new();
+    let mut runtime = shared_of(&harness, vec![shared_payments(true)], Vec::new(), true);
+    answer_shared(&harness, &mut runtime, json!([]));
+    assert!(node(&runtime, "shared-empty").is_some());
+    assert!(node(&runtime, "shared-empty-new").is_some());
+    assert!(node(&runtime, "shared-upgrade").is_none());
+
+    let harness = Harness::new();
+    let runtime = shared_of(&harness, vec![shared_payments(false)], Vec::new(), true);
+    assert!(says(&runtime, &["repository"]));
+    assert!(node(&runtime, "shared-no-repository").is_some());
+    assert!(node(&runtime, "shared-empty").is_none());
+
+    let harness = Harness::new();
+    let runtime = shared_of(&harness, vec![shared_payments(true)], Vec::new(), false);
+    assert!(node(&runtime, "shared-upgrade").is_some());
+    assert!(says(&runtime, &["Upgrade this Machine's Collie host"]));
+    assert!(node(&runtime, "shared-empty").is_none());
+    assert!(harness.fake.asked_of("sharedBranches").is_empty());
 }

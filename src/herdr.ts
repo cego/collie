@@ -182,6 +182,42 @@ const taskChatOf = (terminal: HcTerminal) => {
   return returned;
 };
 
+export const MANAGER_LABEL = "project-manager";
+
+export interface ManagerTerminal {
+  readonly project: string;
+  readonly terminal: string;
+  readonly harness: string;
+  readonly model: string;
+  readonly effort: string;
+  readonly status: AgentStatus;
+}
+
+const managerOf = (terminal: HcTerminal) => {
+  const project = terminal.labels[MANAGER_LABEL];
+  if (terminal.state !== "live" || project === undefined || !terminal.name) {
+    return [];
+  }
+  const returned: ReadonlyArray<ManagerTerminal> = [
+    {
+      project,
+      terminal: terminal.name,
+      harness: terminal.labels.harness ?? "",
+      model: terminal.labels.model ?? "",
+      effort: terminal.labels.effort ?? "",
+      status: coreStatus(terminal),
+    },
+  ];
+  return returned;
+};
+
+const sameManagers = Arr.makeEquivalence<ManagerTerminal>(
+  (before, after) =>
+    before.project === after.project &&
+    before.terminal === after.terminal &&
+    before.status === after.status,
+);
+
 const sameChats = Arr.makeEquivalence<TaskChatTerminal>(
   (before, after) =>
     before.task === after.task &&
@@ -604,6 +640,34 @@ export class Herdr {
           Arr.findFirst(Arr.flatMap(listed.terminals, taskChatOf), (one) => one.task === task).pipe(
             Option.getOrUndefined,
           ),
+        ),
+      ),
+    );
+    return returned;
+  }
+
+  managers() {
+    const returned: Stream.Stream<
+      ReadonlyArray<ManagerTerminal>,
+      never,
+      PlatformServices
+    > = this.told().pipe(
+      Stream.map(({ view }) =>
+        view === undefined ? [] : Arr.flatMap([...view.terminals.values()], managerOf),
+      ),
+      Stream.changesWith(sameManagers),
+    );
+    return returned;
+  }
+
+  manager(project: string) {
+    const returned: HerdrEffect<ManagerTerminal | undefined> = this.onCore((socket) =>
+      coreCall(socket, "terminal.list", {}).pipe(
+        Effect.map((listed) =>
+          Arr.findFirst(
+            Arr.flatMap(listed.terminals, managerOf),
+            (one) => one.project === project,
+          ).pipe(Option.getOrUndefined),
         ),
       ),
     );

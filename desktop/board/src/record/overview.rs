@@ -65,7 +65,7 @@ impl App {
     /// The Overview's decisions see the board and the answers as they now stand, and its
     /// context is read again where the board says it moved.
     pub(crate) fn overview_sees(&mut self) {
-        if self.record_tab() == "overview" {
+        if self.follows_context() {
             self.read_task_context();
         }
         let Some(installation) = self.overview_of().map(|r| r.installation.clone()) else {
@@ -84,6 +84,11 @@ impl App {
             open: open.iter().collect(),
             answering: &answering,
         });
+    }
+
+    /// Whether the tab shown draws the Task's context: Overview, and Review & test's criteria.
+    fn follows_context(&self) -> bool {
+        matches!(self.record_tab().as_str(), "overview" | "review" | "diff")
     }
 
     /// The open record, where it was opened through its Task.
@@ -136,7 +141,7 @@ impl App {
                     Err(failed) if !shown => record.context = Some(Err(failed.0)),
                     Err(_) => {}
                 }
-                if app.record_tab() == "overview" {
+                if app.follows_context() {
                     app.read_task_context();
                 }
             },

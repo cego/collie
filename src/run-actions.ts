@@ -4,13 +4,27 @@ import * as Arr from "effect/Array";
 import * as Str from "effect/String";
 import { pipe as pipe_ } from "effect/Function";
 import { withNotice } from "./redact";
-import { Clock, Effect, Option, Result, Schema, Semaphore } from "effect";
+import {
+  Clock,
+  Data,
+  Effect,
+  FileSystem,
+  Option,
+  Path,
+  Result,
+  Schema,
+  Semaphore,
+  Struct,
+} from "effect";
+import { promptTaskChat } from "./dispatcher";
 import { CardRows } from "./card-rows";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import {
   createLinearComment,
   createLinearIssue,
   linearCredentials,
+  linearIssueState,
+  moveLinearIssue,
   readBackComment,
   readBackIssue,
   resolveLinearIssue,
@@ -18,7 +32,8 @@ import {
   resolveLinearTeam,
 } from "./linear";
 import { LinearIndex } from "./linear-index";
-import { issueKey, parseIssue, readIssues } from "./backlog";
+import { issueKey, notCurrent, parseIssue, readIssues } from "./backlog";
+import type { TaskRuns } from "./backlog";
 import type { LinearAdmission, LinearProgress } from "./linear-index";
 import { leaksIn, refusal } from "./public-text";
 import { latest, readDispositions } from "./disposition";
@@ -56,6 +71,7 @@ import { agentStartRefusal, CHAT_CHECKOUT_FIX } from "./agent-start";
 import { RESERVED_INPUTS } from "./sdk";
 import { forgeIdentity, PROJECTS_ROOT_OPTION, projectsRoot, repositoryCheckout } from "./projects";
 import { createsSuggested, deriveSuggestions } from "./suggestions";
+import { createSharedBranch } from "./shared-branches";
 import type { Suggested } from "./suggestions";
 import {
   fileTask,
@@ -74,6 +90,15 @@ import { isString } from "./schema";
 import type { Filing } from "./task";
 import { FilingSchema } from "./task";
 import {
+  HAND_OVER_WORKFLOW,
+  handOverOf,
+  openDecisionsOn,
+  planDirOf,
+  planFiles,
+} from "./task-hand-over";
+import { machineHerd } from "./steering";
+import {
+  activityOf,
   adoptPlan,
   appendEvent,
   contextOf,
@@ -82,6 +107,7 @@ import {
   resolvePost,
   TaskContext,
 } from "./task-context";
+import type { TaskSpec } from "./task-context";
 import { checklistTickets } from "./task-record";
 import { criterionKey } from "./output";
 import { commitmentsOf, writeCommitment } from "./commitments";
@@ -97,7 +123,17 @@ import {
   dismissSuggestion,
   listProjects,
 } from "./project";
-import type { ProjectRecord, ProjectRef } from "./project";
+import type { ManagerOverride, ProjectRecord, ProjectRef, WakePolicy } from "./project";
+import { endManager, openManager } from "./manager";
+import {
+  checkInName,
+  checkInStart,
+  managerReply,
+  rotateManager,
+  wakeManager,
+} from "./manager-wake";
+import { fallbackProblem } from "./settings";
+import { stringifyJson } from "./json";
 import { machineName, peersOf } from "./peers";
 import { connectPeer } from "./host";
 import { clearOverride, collieOwnRefusal, err, workspaceNamed } from "./operations";
@@ -105,6 +141,7 @@ import type { Failure, OpResult } from "./operations";
 import { Herdr, TASK_CHAT_LABEL } from "./herdr";
 import { CLAUDE_CHAT_MODEL, taskChatLaunch } from "./chat";
 import { ownCheckout, taskContext } from "./task-chat";
+import { shell } from "./inputs";
 import { readTaskContext } from "./task-record";
 import { runDir } from "./engine";
 import { Artefacts, projectOwner } from "./artefacts";
@@ -135,7 +172,15 @@ import {
   answeredBy,
   confirm as confirmProposal,
   decline as declineProposal,
+  append as appendProposal,
+  atomically,
+  everyProposal,
+  finishedMoves,
+  isFinishedSuggestion,
+  proposalLine,
   journalOf,
+  record as recordProposal,
+  LEFT_AS_IT_IS,
   read as readProposals,
   stepResults,
   stepSettled,
@@ -143,9 +188,15 @@ import {
   stepStarted,
   voiceOf,
 } from "./proposals";
-import type { Actor, ProposalRecord } from "./proposals";
+import type { Actor, Asker, ProposalRecord } from "./proposals";
 import type { Action } from "./actions";
-import { ProposalRefused, RequestConflict, stillOwes, TaskChatOpened } from "./board-model";
+import {
+  ManagerOpened,
+  ProposalRefused,
+  RequestConflict,
+  stillOwes,
+  TaskChatOpened,
+} from "./board-model";
 import { DESCRIPTION_LIMIT } from "./project-model";
 import type { ProjectDescription } from "./project-model";
 import { Store } from "./store";
@@ -197,6 +248,132 @@ export const startIn = Effect.fn("RunActions.startIn")(function* (
       ? { found: { cwd: repository.path, label: named ?? "" } }
       : yield* workspaceNamed(env, named);
   return { atRoot, repository, where };
+});
+
+export const taskChatWhere = Effect.fn("RunActions.taskChatWhere")(function* (
+  env: PluginEnv,
+  named: string | undefined,
+) {
+  if (named !== undefined && Str.trim(named) === "") {
+    return { error: "the workspace is blank: name a checkout, or projects-root" };
+  }
+  const resolved = yield* startIn(env, named);
+  if ("error" in resolved) {
+    return resolved;
+  }
+  if (resolved.atRoot) {
+    return { root: (yield* projectsRoot(env)).path };
+  }
+  const where = resolved.where;
+  if (where === null || "error" in where) {
+    return where;
+  }
+  const own = yield* collieOwnRefusal(env, where.found.label, where.found.cwd);
+  if (own !== null) {
+    return { error: own };
+  }
+  const fs = yield* FileSystem.FileSystem;
+  const top = yield* shell("git", ["rev-parse", "--show-toplevel"], where.found.cwd);
+  const real = (at: string) => fs.realPath(at).pipe(Effect.orElseSucceed(() => at));
+  if (top.code !== 0 || (yield* real(Str.trim(top.stdout))) !== (yield* real(where.found.cwd))) {
+    return { error: `${named} names no checkout: ${where.found.cwd} is not a git checkout` };
+  }
+  return { source: where.found.cwd };
+});
+
+class HandOverRefused extends Data.TaggedError("HandOverRefused")<{ readonly message: string }> {}
+
+const decisionsOn = Effect.fn("RunActions.decisionsOn")(function* (env: PluginEnv, task: string) {
+  const runs = yield* listRuns(env, { _tag: "task", task }).pipe(
+    Effect.orElseSucceed(() => [] as const),
+  );
+  return openDecisionsOn(yield* everyProposal, task, runs, yield* Clock.currentTimeMillis);
+});
+
+// WARNING: asked at the door and again when carried out, since a yes can come after the spec or the Task moved.
+export const handOverReady = Effect.fn("RunActions.handOverReady")(function* (
+  env: PluginEnv,
+  action: Extract<Action, { kind: "task_start" }>,
+) {
+  if ((yield* readTask(action.task)) === null) {
+    return { error: `No Task "${action.task}" here; \`collie task list\` names them.` };
+  }
+  const spec = (yield* contextOf(action.task)).current;
+  const now = spec?.revision ?? 0;
+  if (action.revision !== now) {
+    return {
+      error: `Task ${action.task}'s spec is at revision ${now}, not ${action.revision}: read revision ${now} and hand that over`,
+    };
+  }
+  const read = handOverOf({
+    spec,
+    challenges: (yield* activityOf(action.task)).unresolved.length,
+    decisions: yield* decisionsOn(env, action.task),
+    started: null,
+  });
+  if (spec === null || read.missing.length > 0) {
+    return {
+      error: `revision ${now} of Task ${action.task}'s spec is not ready to hand over: ${Arr.join(read.missing, "; ")}`,
+    };
+  }
+  const workflow = action.workflow ?? HAND_OVER_WORKFLOW;
+  const workspace =
+    action.workspace ?? (yield* planningSource(env.stateDir, action.task)) ?? PROJECTS_ROOT_OPTION;
+  const resolved = yield* startIn(env, workspace);
+  if ("error" in resolved) {
+    return resolved;
+  }
+  const where = resolved.where;
+  if (where !== null && "error" in where) {
+    return where;
+  }
+  const saved = yield* moduleFor(where === null ? env : { ...env, cwd: where.found.cwd }, workflow);
+  if (saved === null || !("inputs" in saved)) {
+    return { error: `no Workflow ${workflow} here to build Task ${action.task}'s spec` };
+  }
+  const field = Arr.findFirst(
+    saved.inputs,
+    (one) => one.strategy === "work-source" || one.strategy === "plan-dir",
+  );
+  if (Option.isNone(field)) {
+    return {
+      error: `${workflow} takes no work source, so it cannot build from a Task spec; name a Workflow that does, such as ${HAND_OVER_WORKFLOW}`,
+    };
+  }
+  return { spec, workflow, workspace, field: field.value.name };
+});
+
+// WARNING: written once beside its place and renamed in, so no Run reads half a plan and nothing rewrites it.
+const writePlan = Effect.fn("RunActions.writePlan")(function* (
+  stateDir: string,
+  task: string,
+  spec: TaskSpec,
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const dir = planDirOf(stateDir, task, spec.revision);
+  if (yield* fs.exists(path.join(dir, "SPEC.md"))) {
+    return dir;
+  }
+  const draft = `${dir}.${yield* (yield* SecureRandom.SecureRandom).uuidV4()}`;
+  for (const [name, text] of planFiles(spec.text, spec.tickets)) {
+    const at = path.join(draft, name);
+    yield* fs.makeDirectory(path.dirname(at), { recursive: true });
+    yield* fs.writeFileString(at, text);
+  }
+  yield* fs
+    .rename(draft, dir)
+    .pipe(
+      Effect.catch((cause) =>
+        Effect.andThen(
+          fs.remove(draft, { recursive: true }),
+          fs
+            .exists(path.join(dir, "SPEC.md"))
+            .pipe(Effect.flatMap((there) => (there ? Effect.void : Effect.fail(cause)))),
+        ),
+      ),
+    );
+  return dir;
 });
 
 export const registerRunExecutors = Effect.fn("runActions.register")(function* () {
@@ -509,6 +686,7 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
       return started.ok
         ? {
             state: "applied" as const,
+            run: started.runId,
             note: withNotice(
               started.followed === undefined
                 ? `started ${started.runId}`
@@ -828,6 +1006,52 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
       };
     }).pipe(Effect.catch(projectRefusal)),
   );
+  registerExecutor("project_shared_branch", (action, by, env) =>
+    Effect.gen(function* () {
+      const done = yield* once(
+        env.stateDir,
+        {
+          operation: "project_shared_branch",
+          request: by.requestId,
+          ...by,
+          asked: { project: action.project, name: action.name, branch: action.branch ?? null },
+          result: Schema.NullOr(Schema.Struct({ note: Schema.String })),
+        },
+        withProjectLock(
+          action.project,
+          Effect.gen(function* () {
+            const project = yield* readProject(action.project);
+            if (project === null) {
+              return null;
+            }
+            const made = yield* createSharedBranch(env, project, action);
+            yield* writeProject({
+              ...project,
+              shared_branches: [
+                ...(project.shared_branches ?? []),
+                {
+                  name: made.name,
+                  branch: made.branch,
+                  created_at: yield* nowIso,
+                  by: actorName(by),
+                },
+              ],
+            });
+            const at = Str.slice(made.sha, 0, 12);
+            return {
+              note: made.adopted
+                ? `${project.name} shares ${made.branch}, adopted where origin has it at ${at}`
+                : `${project.name} shares ${made.branch}, pushed from ${made.target} at ${at}`,
+            };
+          }),
+        ),
+      );
+      if (done === null) {
+        return failed(`no Project ${action.project} here`);
+      }
+      return { state: "applied" as const, note: done.note, project: action.project };
+    }).pipe(Effect.catch(projectRefusal)),
+  );
   // WARNING: an absent key, not a present undefined: a Project's JSON refuses undefined where a time is optional.
   const projectTimes = (
     project: ProjectRecord,
@@ -856,9 +1080,9 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
   const projectChange = (
     kind: "project_star" | "project_unstar" | "project_archive" | "project_restore",
   ) =>
-    registerExecutor(kind, (action, by) =>
+    registerExecutor(kind, (action, by, env) =>
       Effect.gen(function* () {
-        const refused = kind === "project_archive" ? yield* archiveRefusal(by) : null;
+        const refused = kind === "project_archive" ? yield* projectArchiveRefusal(by) : null;
         if (refused !== null) {
           return failed(refused);
         }
@@ -891,6 +1115,20 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
         );
         if (done === null) {
           return failed(`no Project ${action.project} here`);
+        }
+        if (kind === "project_archive" && (done.wake?.checkIn ?? "off") !== "off") {
+          yield* scheduleChange(
+            env,
+            { ...by, requestId: `${by.requestId}:check-in-off` },
+            { change: "remove", name: checkInName(done.id) },
+          );
+        }
+        if (kind === "project_archive") {
+          yield* endManager(env, done.id).pipe(
+            Effect.catchCause((cause) =>
+              Effect.logWarning(`${done.name}'s Manager was not ended`, cause),
+            ),
+          );
         }
         const said = {
           project_star: "starred",
@@ -1855,22 +2093,294 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
       if ((yield* readTask(action.task)) === null) {
         return failed(taskMissing(action.task));
       }
+      const where = yield* taskChatWhere(env, action.workspace);
+      if (where !== null && "error" in where) {
+        return failed(where.error);
+      }
+      const { kind: _kind, ...asked } = action;
       const opened = yield* once(
         env.stateDir,
         {
           operation: "task_chat",
           request: by.requestId,
           ...by,
-          asked: { task: action.task },
+          asked,
           result: TaskChatOpened,
         },
-        openTaskChat(env, action.task),
+        openTaskChat(env, action.task, where).pipe(
+          Effect.tap((chat) =>
+            action.text === undefined
+              ? Effect.void
+              : promptTaskChat(new Herdr(env), chat.terminal, action.text, by),
+          ),
+        ),
       );
       return {
         state: "applied" as const,
         note: `${opened.terminal}; attach with ${opened.attach}`,
         task: action.task,
         chat: opened,
+      };
+    }).pipe(Effect.catch((cause) => Effect.succeed(failed(reason(cause))))),
+  );
+  registerExecutor("manager_open", (action, by, env) =>
+    Effect.gen(function* () {
+      const project = yield* readProject(action.project);
+      if (project === null) {
+        return failed(`no Project ${action.project} here`);
+      }
+      if (isArchived(project)) {
+        return failed(`${project.name} is archived, so it has no Manager; restore it first`);
+      }
+      const opened = yield* once(
+        env.stateDir,
+        {
+          operation: "manager_open",
+          request: by.requestId,
+          ...by,
+          asked: { project: action.project },
+          result: ManagerOpened,
+        },
+        openManager(env, project),
+      );
+      return {
+        state: "applied" as const,
+        note: `${opened.terminal}; attach with ${opened.attach}`,
+        project: action.project,
+        manager: opened,
+      };
+    }).pipe(Effect.catch((cause) => Effect.succeed(failed(reason(cause))))),
+  );
+  registerExecutor("manager_set", (action, by, env) =>
+    Effect.gen(function* () {
+      const problems = Arr.filter(
+        [
+          ...(action.agent === undefined ? [] : [fallbackProblem(action.agent)]),
+          ...Arr.map(action.fallbacks ?? [], fallbackProblem),
+        ],
+        (one) => one !== null,
+      );
+      if (problems.length > 0) {
+        return failed(`${Arr.join(problems, "; ")}; the Manager's agent was not changed`);
+      }
+      const changed = yield* withProjectLock(
+        action.project,
+        Effect.gen(function* () {
+          const project = yield* readProject(action.project);
+          if (project === null) {
+            return null;
+          }
+          const { manager: was, wake: woke, ...rest } = project;
+          const policy = wakePolicyOf(woke ?? {}, action);
+          const kept: ProjectRecord =
+            Struct.keys(policy).length === 0 ? rest : { ...rest, wake: policy };
+          let asked: ManagerOverride = action.default === true ? {} : (was ?? {});
+          if (action.agent !== undefined) {
+            asked = { ...asked, agent: action.agent };
+          }
+          if (action.effort !== undefined) {
+            asked = { ...asked, effort: action.effort };
+          }
+          if (action.fallbacks !== undefined) {
+            asked = { ...asked, fallbacks: action.fallbacks };
+          }
+          const written = yield* writeProject(
+            Struct.keys(asked).length === 0 ? kept : { ...kept, manager: asked },
+          );
+          return { written, was: woke ?? {}, override: was };
+        }),
+      );
+      if (changed === null) {
+        return failed(`no Project ${action.project} here`);
+      }
+      const done = changed.written;
+      const checkIn = done.wake?.checkIn ?? "off";
+      if ((changed.was.checkIn ?? "off") !== checkIn) {
+        const moved = yield* checkInMoved(env, by, done.id, changed.was.checkIn, checkIn);
+        if (moved !== null) {
+          return failed(moved);
+        }
+      }
+      if (changed.was.paused === true && done.wake?.paused !== true) {
+        yield* wakeManager(env, done.id, "resume");
+      }
+      if (stringifyJson(changed.override ?? {}) !== stringifyJson(done.manager ?? {})) {
+        yield* rotateManager(env, done.id, "setting");
+      }
+      return {
+        state: "applied" as const,
+        note:
+          (done.manager === undefined
+            ? `${done.name}'s Manager runs on the manager settings`
+            : `${done.name}'s Manager is overridden: ${stringifyJson(done.manager)}`) +
+          `; it wakes by ${stringifyJson(done.wake ?? {})}`,
+        project: done.id,
+      };
+    }),
+  );
+  const checkInMoved = (
+    env: PluginEnv,
+    by: Actor,
+    project: string,
+    was: WakePolicy["checkIn"],
+    now: NonNullable<WakePolicy["checkIn"]>,
+  ) =>
+    Effect.gen(function* () {
+      if (was !== undefined && was !== "off") {
+        const removed = yield* scheduleChange(
+          env,
+          { ...by, requestId: `${by.requestId}:check-in-off` },
+          { change: "remove", name: checkInName(project) },
+        );
+        if (removed.state === "failed") {
+          return removed.note ?? "the check-in was not removed";
+        }
+      }
+      if (now === "off") {
+        return null;
+      }
+      const added = yield* scheduleChange(
+        env,
+        { ...by, requestId: `${by.requestId}:check-in` },
+        yield* checkInStart(env, project, now),
+      );
+      return added.state === "failed" ? (added.note ?? "the check-in was not added") : null;
+    });
+  registerExecutor("manager_tell", (action, _by, env) =>
+    Effect.gen(function* () {
+      const project = yield* readProject(action.project);
+      if (project === null) {
+        return failed(`no Project ${action.project} here`);
+      }
+      const outcome = yield* wakeManager(env, project.id, "tell", action.words);
+      if (outcome === "woke") {
+        return {
+          state: "applied" as const,
+          note: `${project.name}'s Manager was told`,
+          project: project.id,
+        };
+      }
+      return failed(
+        outcome === "paused"
+          ? `${project.name}'s Manager is paused; resume it to tell it`
+          : `${project.name}'s Manager was not told`,
+      );
+    }),
+  );
+  registerExecutor("manager_rotate", (action, _by, env) =>
+    Effect.gen(function* () {
+      const project = yield* readProject(action.project);
+      if (project === null) {
+        return failed(`no Project ${action.project} here`);
+      }
+      if (isArchived(project)) {
+        return failed(`${project.name} is archived, so it has no Manager; restore it first`);
+      }
+      const outcome = yield* rotateManager(env, project.id, "asked");
+      return {
+        state: "applied" as const,
+        note:
+          outcome === "woke"
+            ? `${project.name}'s Manager started a fresh session`
+            : `${project.name}'s Manager starts a fresh session when its turn ends`,
+        project: project.id,
+      };
+    }),
+  );
+  registerExecutor("manager_reply", (action, by, env) =>
+    Effect.gen(function* () {
+      yield* managerReply(env, {
+        to: action.to,
+        words: action.words,
+        from: by.project?.id,
+        key: by.requestId,
+      });
+      return { state: "applied" as const, note: `replied to ${action.to} in the Flock's News` };
+    }).pipe(Effect.catch((cause) => Effect.succeed(failed(reason(cause))))),
+  );
+  // WARNING: an agent sending a plan to be built skips the human's reading of it, so its hand-over waits for their yes.
+  const handsOver = (by: Actor) =>
+    by.origin !== "agent" && (by.origin !== "chat" || by.said !== undefined);
+  registerExecutor("task_start", (action, by, env) =>
+    Effect.gen(function* () {
+      const ready = yield* handOverReady(env, action);
+      if ("error" in ready) {
+        return failed(ready.error);
+      }
+      const asked = {
+        task: action.task,
+        revision: action.revision,
+        workflow: ready.workflow,
+        workspace: ready.workspace,
+        inputs: action.inputs ?? {},
+      };
+      if (!handsOver(by)) {
+        const proposed = yield* once(
+          env.stateDir,
+          {
+            operation: "task_start",
+            request: by.requestId,
+            ...by,
+            asked,
+            result: Schema.Struct({ id: Schema.String, hash: Schema.String }),
+          },
+          Effect.gen(function* () {
+            const herd = (yield* readTask(action.task))?.herd ?? (yield* machineHerd(env));
+            const line = yield* recordProposal(herd, {
+              interpretation: `Hand Task ${action.task}'s spec revision ${action.revision} to Collie, to build with ${ready.workflow}`,
+              targets: [],
+              actions: [{ ...action, workflow: ready.workflow, workspace: ready.workspace }],
+              allowedNow: [],
+              intentVersions: {},
+              escalation: { task: action.task, revisions: {} },
+              by: actorName(by),
+            });
+            return { id: line.id, hash: line.content_hash };
+          }),
+        );
+        return {
+          state: "applied" as const,
+          note: `waiting for a human's yes on Task ${action.task}; nothing was started: collie confirm ${proposed.id} --hash ${proposed.hash}`,
+          task: action.task,
+        };
+      }
+      const started = yield* once(
+        env.stateDir,
+        {
+          operation: "task_start",
+          request: by.requestId,
+          ...by,
+          asked,
+          result: Schema.Struct({ run: Schema.String, note: Schema.String }),
+        },
+        Effect.gen(function* () {
+          const plan = yield* writePlan(env.stateDir, action.task, ready.spec);
+          const start = executorFor("start");
+          const done =
+            start === undefined
+              ? failed("executor_missing")
+              : yield* start(
+                  {
+                    kind: "start",
+                    workflow: ready.workflow,
+                    inputs: { ...action.inputs, [ready.field]: plan },
+                    workspace: ready.workspace,
+                    task: action.task,
+                  },
+                  by,
+                  env,
+                );
+          if (done.run === undefined) {
+            return yield* new HandOverRefused({ message: done.note ?? "the start was refused" });
+          }
+          return { run: done.run, note: done.note ?? `started ${done.run}` };
+        }),
+      );
+      return {
+        state: "applied" as const,
+        note: `${started.note} from spec revision ${action.revision}`,
+        task: action.task,
+        run: started.run,
       };
     }).pipe(Effect.catch((cause) => Effect.succeed(failed(reason(cause))))),
   );
@@ -2306,6 +2816,107 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
   registerExecutor("project_artefact_restore", markArtefact(false));
   registerExecutor("project_describe", describe);
   registerExecutor("project_description", describe);
+  // WARNING: re-read first, so an issue Linear or someone moved since the suggestion is never overwritten.
+  registerExecutor("linear_complete", (action, _by, env) =>
+    Effect.gen(function* () {
+      const link = (yield* readProject(action.project))?.linear;
+      if (link === undefined) {
+        return failed(
+          `${action.identifier}: Project ${action.project} is linked to no Linear project any more`,
+        );
+      }
+      const creds = yield* linearCredentials(env);
+      const now = yield* linearIssueState(creds, link, action.issue);
+      const skipped = (note: string) => ({ state: "skipped" as const, note });
+      if (now.state.type === "completed" || now.state.type === "canceled") {
+        return skipped(`${action.identifier} is already ${now.state.name} in Linear`);
+      }
+      if (now.state.id !== action.from.id) {
+        return skipped(
+          `${action.identifier} is in ${now.state.name} now, not ${action.from.name}, so it was left as it is`,
+        );
+      }
+      const moved = yield* moveLinearIssue(creds, link, action.issue, action.state.id);
+      return {
+        state: "applied" as const,
+        note: `moved ${action.identifier} from ${action.from.name} to ${moved.name} in Linear`,
+      };
+    }).pipe(
+      Effect.catchTag("LinearError", (cause) =>
+        Effect.succeed(failed(`${action.identifier}: ${cause.message}. Fix: ${cause.fix}`)),
+      ),
+    ),
+  );
+  // WARNING: only while the issue is in the state Collie set, so a newer change in Linear is never overwritten.
+  registerExecutor("linear_move_back", (action, by, env) =>
+    Effect.gen(function* () {
+      if (!speaksForHuman(by)) {
+        return failed(
+          `only the human moves an issue back in Linear, since Collie writes it there as them, and ${actorName(by)} does not speak for them; nothing was written`,
+        );
+      }
+      const move = Option.getOrUndefined(
+        Arr.findLast(
+          finishedMoves(yield* everyProposal),
+          (one) => one.action.issue === action.issue || one.action.identifier === action.issue,
+        ),
+      );
+      if (move === undefined) {
+        return failed(
+          `Collie moved no issue ${action.issue} in Linear, so there is nothing to move back`,
+        );
+      }
+      const { project, issue, identifier, state, from } = move.action;
+      if (move.back) {
+        return failed(`${identifier} was moved back to ${from.name} already; nothing was written`);
+      }
+      const link = (yield* readProject(project))?.linear;
+      if (link === undefined) {
+        return failed(`Project ${project} is linked to no Linear project any more`);
+      }
+      const creds = yield* linearCredentials(env);
+      const now = yield* linearIssueState(creds, link, issue);
+      if (now.state.id !== state.id) {
+        return failed(
+          `${identifier} is in ${now.state.name} now, not ${state.name} as Collie set it, so it was left as it is`,
+        );
+      }
+      const back = yield* moveLinearIssue(creds, link, issue, from.id);
+      const note = `moved ${identifier} back from ${state.name} to ${back.name} in Linear`;
+      const made = yield* proposalLine({
+        interpretation: `Move ${identifier} back to ${from.name}`,
+        targets: [],
+        actions: [{ kind: "linear_move_back", issue }],
+        allowedNow: [],
+        intentVersions: {},
+        by: actorName(by),
+      });
+      const at = yield* nowIso;
+      const journal = `project:${project}`;
+      yield* atomically(
+        Effect.forEach(
+          [
+            made,
+            { kind: "confirmed" as const, id: made.id, at, by: actorName(by), ...voiceOf(by) },
+            {
+              kind: "step" as const,
+              proposal: made.id,
+              index: 0,
+              state: "applied" as const,
+              at,
+              note,
+            },
+          ],
+          (line) => appendProposal(journal, line),
+        ),
+      );
+      return { state: "applied" as const, note };
+    }).pipe(
+      Effect.catchTag("LinearError", (cause) =>
+        Effect.succeed(failed(`${cause.message}. Fix: ${cause.fix}`)),
+      ),
+    ),
+  );
   // WARNING: the operator's confirmed answer is the guidance, so nothing else is written.
   registerExecutor("guidance", (action) =>
     Effect.succeed({ state: "applied" as const, note: `guidance for Project ${action.project}` }),
@@ -2753,9 +3364,11 @@ export const carryOut = (
   actor: Actor,
   ownRequest = false,
   edited?: string,
+  skip: ReadonlyArray<number> = [],
+  taskRuns?: TaskRuns,
 ) =>
   Effect.flatMap(describedIn(proposalId), (project) => {
-    const carried = carryOutHeld(env, proposalId, hash, actor, ownRequest, edited);
+    const carried = carryOutHeld(env, proposalId, hash, actor, ownRequest, edited, skip, taskRuns);
     return project === null ? carried : withProjectLock(project, carried);
   });
 
@@ -2766,6 +3379,8 @@ const carryOutHeld = Effect.fn("runActions.carryOut")(function* (
   actor: Actor,
   ownRequest = false,
   edited?: string,
+  skip: ReadonlyArray<number> = [],
+  taskRuns?: TaskRuns,
 ) {
   // WARNING: without registration every action is refused as executor_missing, which would misstate this build.
   yield* registerRunExecutors();
@@ -2776,9 +3391,10 @@ const carryOutHeld = Effect.fn("runActions.carryOut")(function* (
       detail: `no proposal "${proposalId}"`,
     });
   }
+  const lines = yield* readProposals(file);
   const proposal = Option.getOrUndefined(
     Arr.findFirst(
-      yield* readProposals(file),
+      lines,
       (line): line is ProposalRecord => line.kind === "proposal" && line.id === proposalId,
     ),
   );
@@ -2792,6 +3408,26 @@ const carryOutHeld = Effect.fn("runActions.carryOut")(function* (
     }
   }
 
+  if (skip.length > 0) {
+    const actions = proposal?.actions ?? [];
+    const outside = Arr.filter(skip, (index) => index < 0 || index >= actions.length);
+    if (proposal === undefined || !isFinishedSuggestion(proposal) || outside.length > 0) {
+      return yield* new ProposalRefused({
+        refused: "invalid_input",
+        detail:
+          outside.length > 0
+            ? `"${proposalId}" has ${actions.length} actions, so ${Arr.join(Arr.map(outside, String), ", ")} names none; nothing was carried out`
+            : `only a suggestion to move finished Linear issues leaves actions out, since its moves do not depend on each other; nothing of "${proposalId}" was carried out`,
+      });
+    }
+  }
+  const confirmed = Arr.some(lines, (line) => line.kind === "confirmed" && line.id === proposalId);
+  if (proposal !== undefined && isFinishedSuggestion(proposal) && !confirmed) {
+    const stale = yield* notCurrent(env, proposal, skip, taskRuns);
+    if (stale !== undefined) {
+      return yield* new ProposalRefused({ refused: "not_current", detail: stale });
+    }
+  }
   const asked = proposal?.actions.length === 1 ? proposal.actions[0] : undefined;
   if (asked?.kind === "project_description") {
     if (!speaksForHuman(actor)) {
@@ -2847,6 +3483,10 @@ const carryOutHeld = Effect.fn("runActions.carryOut")(function* (
     });
   });
   for (const [index, proposed] of judged.actions.entries()) {
+    if (skip.includes(index)) {
+      yield* settle(index, "skipped", LEFT_AS_IT_IS);
+      continue;
+    }
     if ("run" in proposed && failedRuns.has(proposed.run)) {
       yield* settle(index, "skipped", "after_failure");
       continue;
@@ -2978,6 +3618,37 @@ const undrawn = (task: string, view: TaskView) =>
     });
   });
 
+const wakePolicyOf = (
+  was: WakePolicy,
+  asked: {
+    readonly wake?: Omit<WakePolicy, "quiet" | "paused"> & {
+      readonly quiet?: WakePolicy["quiet"] | null;
+    };
+    readonly paused?: boolean;
+  },
+) => {
+  const { quiet, ...rest } = asked.wake ?? {};
+  const { quiet: wasQuiet, ...kept } = was;
+  const nextQuiet = quiet === undefined ? wasQuiet : (quiet ?? undefined);
+  const policy: WakePolicy = {
+    ...kept,
+    ...rest,
+    ...(nextQuiet !== undefined && { quiet: nextQuiet }),
+    ...(asked.paused !== undefined && { paused: asked.paused }),
+  };
+  return policy;
+};
+
+const PROJECT_ARCHIVE_HARM =
+  "an agent cannot archive a Project unless it carries the human's words: archiving it would end its Manager and send its News to the Flock chat, so an agent could remove the oversight over its own work. Ask the human to archive it. Nothing was archived.";
+
+export const projectArchiveRefusal = (by: Asker) =>
+  Effect.succeed(
+    !speaksForHuman(by) && (by.origin === "agent" || by.origin === "chat")
+      ? PROJECT_ARCHIVE_HARM
+      : null,
+  );
+
 export const archiveRefusal = (by: Pick<Actor, "origin">, task?: string) =>
   Effect.gen(function* () {
     if (by.origin === "agent") {
@@ -3094,11 +3765,101 @@ export const createSuggested = Effect.fn("runActions.createSuggested")(function*
   }
 });
 
-const openingChat = Semaphore.makeUnsafe(1);
+const openingChats = new Map<string, Semaphore.Semaphore>();
+const openingChat = (task: string) => {
+  const known = openingChats.get(task);
+  if (known !== undefined) {
+    return known;
+  }
+  const made = Semaphore.makeUnsafe(1);
+  openingChats.set(task, made);
+  return made;
+};
+
+const sourceFile = (stateDir: string, task: string) =>
+  Effect.map(Path.Path, (path) => path.join(stateDir, "task-chats", task, "source"));
+
+export const planningSource = Effect.fn("RunActions.planningSource")(function* (
+  stateDir: string,
+  task: string,
+) {
+  const kept = yield* (yield* FileSystem.FileSystem)
+    .readFileString(yield* sourceFile(stateDir, task))
+    .pipe(Effect.orElseSucceed(() => ""));
+  return Str.trim(kept) || null;
+});
+
+// WARNING: written before the cut, so a planning checkout on disk always has its source.
+const keepSource = Effect.fn("RunActions.keepSource")(function* (
+  stateDir: string,
+  task: string,
+  source: string,
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const at = yield* sourceFile(stateDir, task);
+  yield* fs.makeDirectory((yield* Path.Path).dirname(at), { recursive: true });
+  yield* fs.writeFileString(at, source);
+});
+
+const forgetSource = (stateDir: string, task: string) =>
+  Effect.flatMap(sourceFile(stateDir, task), (at) =>
+    Effect.flatMap(FileSystem.FileSystem, (fs) => fs.remove(at, { force: true })),
+  ).pipe(Effect.ignore);
+
+const remoteGit = (args: Array<string>, cwd: string) =>
+  shell("git", args, cwd).pipe(
+    Effect.timeoutOption("2 minutes"),
+    Effect.map(Option.getOrElse(() => ({ code: 124, stdout: "", stderr: "timed out" }))),
+  );
+
+class PlanningCheckoutRefused extends Data.TaggedError("PlanningCheckoutRefused")<{
+  readonly message: string;
+}> {}
+
+// WARNING: detached, never a branch, so it is never part of the Task's work.
+const cutPlanningCheckout = Effect.fn("RunActions.cutPlanningCheckout")(function* (
+  source: string,
+  at: string,
+  task: string,
+) {
+  const remote = yield* remoteGit(["ls-remote", "--symref", "origin", "HEAD"], source);
+  const branch = /^ref: refs\/heads\/(\S+)\tHEAD$/m.exec(remote.stdout)?.[1];
+  if (remote.code !== 0 || branch === undefined) {
+    return yield* new PlanningCheckoutRefused({
+      message: `could not read origin's default branch in ${source}: ${Str.trim(remote.stderr ?? "")}`,
+    });
+  }
+  const tracking = `refs/collie/planning/${task}`;
+  const fetched = yield* remoteGit(
+    ["fetch", "--quiet", "--no-tags", "--refmap=", "origin", `+refs/heads/${branch}:${tracking}`],
+    source,
+  );
+  if (fetched.code !== 0) {
+    return yield* new PlanningCheckoutRefused({
+      message: `could not fetch origin's ${branch} in ${source}: ${Str.trim(fetched.stderr ?? "")}`,
+    });
+  }
+  const added = yield* shell(
+    "git",
+    ["worktree", "add", "--quiet", "--detach", at, tracking],
+    source,
+  );
+  yield* shell("git", ["update-ref", "-d", tracking], source);
+  if (added.code !== 0) {
+    return yield* new PlanningCheckoutRefused({
+      message: `could not cut a planning checkout of ${source}: ${Str.trim(added.stderr ?? "")}`,
+    });
+  }
+  return at;
+});
 
 // WARNING: at most one live chat per Task: core's roster is asked under the lock before a launch.
-const openTaskChat = (env: PluginEnv, task: string) =>
-  openingChat.withPermits(1)(
+const openTaskChat = (
+  env: PluginEnv,
+  task: string,
+  where: { readonly root: string } | { readonly source: string } | null,
+) =>
+  openingChat(task).withPermits(1)(
     Effect.gen(function* () {
       const herdr = new Herdr(env);
       const answer = (terminal: string) => {
@@ -3115,6 +3876,21 @@ const openTaskChat = (env: PluginEnv, task: string) =>
         return answer(live.terminal);
       }
       const runs = yield* listRuns(env, { _tag: "task", task });
+      const planning = (yield* Path.Path).join(env.stateDir, "task-chats", task, "checkout");
+      const kept =
+        where !== null && "root" in where
+          ? where.root
+          : yield* ownCheckout([...Arr.map(runs, (run) => run.worktree?.path), planning]);
+      const checkout =
+        kept ??
+        (where !== null && "source" in where
+          ? yield* Effect.andThen(
+              keepSource(env.stateDir, task, where.source),
+              cutPlanningCheckout(where.source, planning, task).pipe(
+                Effect.tapError(() => forgetSource(env.stateDir, task)),
+              ),
+            )
+          : undefined);
       const launch = yield* taskChatLaunch({
         env,
         task,
@@ -3126,7 +3902,7 @@ const openTaskChat = (env: PluginEnv, task: string) =>
           kept: undefined,
           now: yield* Clock.currentTimeMillis,
         }),
-        checkout: yield* ownCheckout(Arr.map(runs, (run) => run.worktree?.path)),
+        checkout,
       });
       const terminal = `${task}-chat`;
       yield* herdr.agentLaunch({
@@ -3155,6 +3931,7 @@ export const carryOutAsked = Effect.fn("runActions.carryOutAsked")(function* (
     project?: string;
     filed?: ReadonlyArray<Filing>;
     chat?: TaskChatOpened;
+    manager?: ManagerOpened;
   }> = [];
   for (const [index, action] of actions.entries()) {
     const executor = executorFor(action.kind);

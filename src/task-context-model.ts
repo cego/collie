@@ -178,6 +178,10 @@ export const FinishedTaskView = Schema.Struct({
   ending: Schema.optionalKey(Schema.String),
   mr: Schema.optionalKey(Schema.String),
   archivedBy: Schema.optionalKey(Schema.Literals(["age", "hand"])),
+  // WARNING: only on a `merged` Ending into a branch other than the default branch; absent from a Task archived before it was recorded.
+  mergedInto: Schema.optionalKey(
+    Schema.Struct({ branch: Schema.String, shared: Schema.optionalKey(Schema.String) }),
+  ),
 }).annotate({ identifier: "FinishedTask" });
 
 // WARNING: newest archived first; `next` is the cursor of the page after this one, null at the last.

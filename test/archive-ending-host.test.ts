@@ -62,6 +62,9 @@ const released = taskMr("payments/api", 41, { state: "in-prod" });
 const mergedMr = taskMr("payments/api", 42, { state: "merged" });
 const superseded = taskMr("payments/api", 43, { state: "closed", settled: "superseded" });
 const abandoned = taskMr("payments/api", 44, { state: "closed", settled: "abandoned" });
+const checkoutStep = taskMr("payments/api", 45, { state: "merged" });
+const summaryStep = taskMr("payments/api", 46, { state: "merged" });
+const CHECKOUT_V2 = { branch: "feature/checkout-v2", shared: "Checkout v2" };
 
 // WARNING: each Task's last card is drawn with these facts just before it is archived.
 const BY_HAND: ReadonlyArray<readonly [string, Partial<TaskView>]> = [
@@ -71,11 +74,19 @@ const BY_HAND: ReadonlyArray<readonly [string, Partial<TaskView>]> = [
     "Replace the importer",
     { mr: superseded.mr, mrState: "closed", mrs: [superseded], disposition: "superseded api!43" },
   ],
+  [
+    "Land the checkout step",
+    { mr: checkoutStep.mr, mrState: "merged", mrs: [checkoutStep], target: CHECKOUT_V2 },
+  ],
 ];
 const BY_AGE: ReadonlyArray<readonly [string, Partial<TaskView>]> = [
   ["Drop the exporter", { mr: abandoned.mr, mrState: "closed", mrs: [abandoned] }],
   ["Stop the sweep", { state: "stopped" }],
   ["Review the docs", {}],
+  [
+    "Land the summary step",
+    { mr: summaryStep.mr, mrState: "merged", mrs: [summaryStep], target: CHECKOUT_V2 },
+  ],
 ];
 
 const following = Effect.gen(function* () {
@@ -150,7 +161,8 @@ const archivedAs = (door: Effect.Success<typeof host.door>) =>
   Effect.map(door.finishedTasks({}), (read) => {
     const rows = Arr.map(
       read.tasks,
-      (one) => [one.label, one.ending, one.mr ?? null, one.archivedBy] as const,
+      (one) =>
+        [one.label, one.ending, one.mr ?? null, one.archivedBy, one.mergedInto ?? null] as const,
     );
     return Arr.sortWith(rows, (row) => row[0], Order.String);
   });
@@ -193,9 +205,10 @@ test("a Task archived by hand records how it ended from its last card, its merge
           const { door } = yield* byHand(BY_HAND);
 
           expect(yield* archivedAs(door)).toEqual([
-            ["Merge the ledger", "merged", "api!42", "hand"],
-            ["Replace the importer", "superseded", "api!43", "hand"],
-            ["Ship the refunds", "released", "api!41", "hand"],
+            ["Land the checkout step", "merged", "api!45", "hand", CHECKOUT_V2],
+            ["Merge the ledger", "merged", "api!42", "hand", null],
+            ["Replace the importer", "superseded", "api!43", "hand", null],
+            ["Ship the refunds", "released", "api!41", "hand", null],
           ]);
         }),
       );
@@ -220,7 +233,9 @@ test("a Task archived, restored and archived again by hand reads its latest Endi
           yield* lastCardIs(task, { state: "stopped" });
           yield* archiveByHand(door, task, "archive-refunds-again");
 
-          expect(yield* archivedAs(door)).toEqual([["Ship the refunds", "stopped", null, "hand"]]);
+          expect(yield* archivedAs(door)).toEqual([
+            ["Ship the refunds", "stopped", null, "hand", null],
+          ]);
         }),
       );
     }),
@@ -263,9 +278,10 @@ test("the age rule records how each Task ended from its last card, and that its 
           yield* until((cards) => Arr.every(tasks, (task) => !cards.has(task)));
 
           expect(yield* archivedAs(door)).toEqual([
-            ["Drop the exporter", "abandoned", "api!44", "age"],
-            ["Review the docs", "finished", null, "age"],
-            ["Stop the sweep", "stopped", null, "age"],
+            ["Drop the exporter", "abandoned", "api!44", "age", null],
+            ["Land the summary step", "merged", "api!46", "age", CHECKOUT_V2],
+            ["Review the docs", "finished", null, "age", null],
+            ["Stop the sweep", "stopped", null, "age", null],
           ]);
         }),
       );
