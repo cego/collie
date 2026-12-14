@@ -725,12 +725,16 @@ pub fn bell(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
                         .child(
                             text(notice.title.clone())
                                 .font(k.ty.ui_medium)
-                                .color(k.c.text_strong),
+                                .color(k.c.text_strong)
+                                .truncate()
+                                .w_full(),
                         )
                         .child(
                             text(notice.body.clone())
                                 .font(k.ty.text_small)
-                                .color(k.c.text_muted),
+                                .color(k.c.text_muted)
+                                .wrap()
+                                .w_full(),
                         ),
                 )
                 .child(
@@ -746,12 +750,16 @@ pub fn bell(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
             text("Nothing has been posted since Desktop started.")
                 .font(k.ty.text_small)
                 .color(k.c.text_muted)
+                .wrap()
+                .w_full()
                 .px(8.0)
                 .py(8.0),
         );
     }
     let body = col()
-        .w(360.0)
+        .w(296.0)
+        .shrink()
+        .min_h(0.0)
         .gap(4.0)
         .child(
             row()
@@ -774,9 +782,10 @@ pub fn bell(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
                         .key("bell-choose"),
                 ),
         )
-        .child(list);
+        .child(rune_kit::popover::fit_scroll(list));
     Popover::new("bell-popover")
         .label("Notifications")
+        .placement(rune_kit::Placement::BottomEnd)
         .trigger(trigger)
         .open(bell.open)
         .on_close(|app: &mut App| app.nav.bell.open = false)

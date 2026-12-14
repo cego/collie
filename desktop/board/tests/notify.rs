@@ -130,6 +130,62 @@ fn the_bell_lists_what_was_posted_newest_first_and_opening_it_clears_the_unseen_
     );
 }
 
+#[test]
+fn many_long_notices_keep_the_bell_list_under_the_bell_inside_the_window() {
+    let mut app = App::default();
+    let long = "Keep editorial game lists in Content parked: the build could not reach the \
+                database after three tries, and its Heal waits on a human";
+    for at in 0..24 {
+        app.notified(notice(&format!("Parked {at}"), long));
+    }
+    let mut runtime = runtime(app);
+    runtime.set_viewport((960.0, 720.0), 1.0);
+    let mut at = 100.0;
+    runtime.frame_at(at);
+    tap(&mut runtime, "bell", &mut at);
+    runtime.settle_all();
+    runtime.frame_at(at);
+    let elements = runtime.elements();
+    let rect_of = |key: &str| {
+        elements
+            .iter()
+            .find(|e| e.key.as_deref() == Some(key))
+            .unwrap_or_else(|| panic!("no {key}"))
+            .rect
+    };
+    let (bell, surface) = (rect_of("bell"), rect_of("bell-popover-content"));
+    let right = |r: [f32; 4]| r[0] + r[2];
+    assert!(
+        right(surface) <= 960.0 && surface[1] + surface[3] <= 720.0,
+        "the list at {surface:?} leaves the 960 x 720 window"
+    );
+    assert!(
+        (right(surface) - right(bell)).abs() < 1.0,
+        "the list ends at {} under a bell ending at {}",
+        right(surface),
+        right(bell)
+    );
+    let inside = format!(
+        "{}/",
+        elements
+            .iter()
+            .find(|e| e.key.as_deref() == Some("bell-popover-content"))
+            .unwrap()
+            .path
+    );
+    for e in elements
+        .iter()
+        .filter(|e| e.path.starts_with(&inside) && e.text.is_some())
+    {
+        assert!(
+            right(e.rect) <= right(surface) + 0.5,
+            "{:?} at {:?} runs past the list at {surface:?}",
+            e.text,
+            e.rect
+        );
+    }
+}
+
 /// Answers the Settings page's reads and returns where its Notifications section's top is drawn.
 fn notifications_top(harness: &Harness<App>, runtime: &mut Runtime<App>, at: f64) -> f32 {
     harness
