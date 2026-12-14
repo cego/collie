@@ -48,30 +48,41 @@ a dispute reaches the Manager as a Run's question or a post, and `answer` and
 **D2. Some acts are always the human's, and no grant opens them.** They are listed with
 the grants as locked, and setting one is refused:
 
-- **Merge into the default branch and Release: answering a Go.** The harm, for
-  Invariant 1: a Go merges into the default branch, tags and plays production, which
-  nobody can take back, and the operator's 2026-10-13 rule is that this happens only on a
-  human's Go. Today that rule holds only for a Go inherited from a human's Release
-  (`releasedByHuman` in `workflows/release.workflow.ts`). A Go asked on the Run is taken
-  from whoever answers it: the engine's `answer` records the answerer and requires no
-  human. Every such question already carries a `shipping` mark (`ShippingGo` in
-  `src/shipping.ts`: `merge`, `stage` or `deploy`), so the admission of D3 refuses a
-  Manager's `answer` to any question with that mark, whatever its `answer` grant says,
-  and tells it to escalate. An ordinary Choice has no mark and stays under `answer`. A
-  Manager may still start a Release Run, by its offer or by answering an implement Run's
-  "What next?": that publishes nothing, because the Run waits for a Go only the human
-  gives.
-- **Stage.** A Stage Run's start is its own request: it asks for no Go, and puts the merge
-  request's unmerged head on stage before its first question. The harm, for Invariant 1:
-  a Manager acts unattended, on News, with nobody who asked to test. A Stage it starts
-  takes the shared stage environment, and the Helle claims of every project it deploys
-  under, from whoever is testing there, and holds them until somebody answers Done. A
-  human's start, or an agent's carrying the human's words, has someone who asked to test.
-  So the admission of D3 refuses a Manager's `start` or `take_offer` of a Workflow whose
-  definition declares that its start is its own Go, as Stage's will. It reads that
-  declaration, never the Workflow's name
+- **Merge into the default branch and Release: answering a Go, or picking an option that
+  starts one.** The harm, for Invariant 1: a Go merges into the default branch, tags and
+  plays production, which nobody can take back, and the operator's 2026-10-13 rule is that
+  this happens only on a human's Go. Today that rule holds only for a Go inherited from a
+  human's Release (`releasedByHuman` in `workflows/release.workflow.ts`). A Go asked on the
+  Run is taken from whoever answers it: the engine's `answer` records the answerer and
+  requires no human. Every such question already carries a `shipping` mark (`ShippingGo`
+  in `src/shipping.ts`: `merge`, `stage` or `deploy`). An option can now carry the same
+  mark's action, declared by its Workflow where picking it commits to shipping: implement's
+  "What next?" marks `Release` with `merge` and `Stage` with `stage`, since either
+  starts its child Run the moment it is picked. The admission of D3 refuses a Manager's
+  `answer` to a marked question, or one that picks a marked option, whatever its `answer`
+  grant says, and tells it to escalate with that option as its recommendation. So the
+  human's pick of an escalated `Release` is the answer that starts the Release Run, and the
+  Release Run inherits it as their Go (`releasedByHuman`). `Finish` and an ordinary
+  Choice carry no mark and stay under `answer`. A Manager's `start` or `take_offer` of a
+  Release Run stays under `start`: it publishes nothing, because the Run asks a marked Go
+  only the human answers.
+- **Stage.** A Stage Run's start is its own request: it asks for no Go. When every Helle
+  project it needs is free, it claims them all and puts the merge request's unmerged head on
+  stage before its first question; when some are held, it asks first, offering to queue for
+  them, to stage only what is free, or to finish. The harm, for Invariant 1: a Manager acts
+  unattended, on News, with nobody who asked to test. A Stage it starts, or whose queue or
+  restaging choice it answers, takes free stage capacity and holds those projects' claims
+  with nobody there to test the head or to answer `Done` or `Leave it on stage`, which give
+  them back; a tester who comes next finds stage and the claims taken and waits on a Run no
+  one watches. A human's start, or an agent's carrying the human's words, has someone who
+  asked to test. So a Workflow whose start is its own Go declares it in its definition, as
+  Stage's will, and the admission of D3 refuses a Manager's `start` or `take_offer` of one,
+  and a Manager's `answer` to any question a Run of one asks: its claim, adoption and
+  unclaimed choices (`workflows/staging.ts`) and its "Test it there" choice of `Done`,
+  `Stage again` or `Leave it on stage`, also for a Stage Run started as implement's child.
+  It reads that declaration, never the Workflow's name
   ([ADR-0029](0029-one-host-acts-for-a-run-and-a-workflows-name-decides-nothing.md)).
-  Any other actor starts Stage as the Stage ADR's D1 says.
+  Any other actor starts and answers Stage as the Stage ADR's D1 says.
 - **Archive a Project.** Slice 11's D5 refusal, unchanged: archiving ends the Manager, so
   an agent could remove the oversight over its own work.
 
@@ -92,9 +103,16 @@ Today `outsideAuthority` is called in one place only: `carryOutAsked`, which car
 out a `collie_do` or `act` at once. The host's other front-door RPCs in `src/host.ts`
 reach a Run without it: `start`, `answer`, `control` (hold, stop and lifting a hold),
 `resume` (through `auditedControl`, which the CLI's `collie run resume` takes),
-`steer`, `invoke` (an offer) and `followUp`, and `carryOut`, which carries out a
-recorded Proposal. The admission is called from each of them, with the act each one
-stands for, so a `collie` command in the Manager's pane is judged as its Collie tool is.
+`steer`, `steerAbout` (which `collie steer` takes), `invoke` (an offer) and `followUp`,
+and `carryOut`, which carries out a recorded Proposal. The admission is called from each
+of them, with the act each one stands for, so a `collie` command in the Manager's pane is
+judged as its Collie tool is. A route that records a Proposal and then carries it out
+passes the whole Actor it was given, Project included, down to `carryOut`. Today
+`steerAbout`'s steer hands `carryOutProposal` only an origin and a request id
+(`src/operations.ts`), so a `deliver` a Manager steers would reach the admission with no
+Project and skip `follow_up: ask`; it must carry the asker's Actor instead. `confirm`
+also calls `carryOut`, with the confirmer's Actor, which is the human's for an Escalation
+(D8).
 A new RPC that acts on a Run calls it too. A Manager's calls reach its own Project's host,
 which judges them against that Project's record. The same Actor is bound whether it is the
 host's Manager or a Desktop Project chat standing in for one without the human's words.

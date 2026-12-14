@@ -41,7 +41,8 @@ cannot be asked of it anyway: a merge request pipeline's stage checks run after 
 deploy. Whoever starts it, a human or an agent, is recorded, and who it was is never a
 reason to refuse. Amended for a Project Manager by
 [ADR-draft-a-project-managers-authority-is-granted-per-project](draft-a-project-managers-authority-is-granted-per-project.md)
-D2: its start of a Stage is refused, because it acts with nobody who asked to test.
+D2: its start of a Stage, and its answer to a Stage Run's question, are refused, because it
+acts with nobody who asked to test.
 
 **D2. What it still holds to.** Each of these fails closed, and the reason names the
 merge request:
