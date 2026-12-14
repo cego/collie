@@ -330,6 +330,10 @@ export const ForgeModel = Schema.Struct({
       }),
     ),
   ),
+  // WARNING: oldest first, so GitHub's latest release is the last one.
+  releases: Schema.optionalKey(
+    Schema.Array(Schema.Struct({ tag: Schema.String, sha: Schema.String })),
+  ),
   tags: Schema.optionalKey(
     Schema.Array(
       Schema.Struct({
@@ -1099,6 +1103,17 @@ function glab(model: ForgeModel, args: ReadonlyArray<string>, under: Under) {
           : json({ default_branch: model.defaultBranch ?? "main" });
       return returned;
     }
+    const tagRefs = /\/repository\/commits\/([^/?]+)\/refs\?type=tag/.exec(route);
+    if (tagRefs) {
+      const returned: Answer = json(
+        Arr.flatMap(model.releases ?? [], (release) =>
+          releaseCarries(model, release.sha, tagRefs[1]!)
+            ? [{ type: "tag", name: release.tag }]
+            : [],
+        ),
+      );
+      return returned;
+    }
     if (/^projects\/[^/]+\/protected_branches/.test(route)) {
       const returned: Answer =
         model.protectionDown === true
@@ -1418,6 +1433,9 @@ function glab(model: ForgeModel, args: ReadonlyArray<string>, under: Under) {
   const returned: Answer = no();
   return returned;
 }
+
+const releaseCarries = (model: ForgeModel, released: string, merged: string) =>
+  released === merged || (model.ancestry?.[released] ?? []).includes(merged);
 
 function pipelineStart(
   model: ForgeModel,
@@ -1933,6 +1951,11 @@ function ghApi(model: ForgeModel, route: string, args: ReadonlyArray<string>) {
     const returned: Answer = issue;
     return returned;
   }
+  if (/^repos\/[^/]+\/[^/]+\/releases\/latest$/.test(route)) {
+    const latest = model.releases?.at(-1);
+    const returned: Answer = latest === undefined ? no() : json({ tag_name: latest.tag });
+    return returned;
+  }
   if (/^repos\/[^/]+\/[^/]+$/.test(route)) {
     const returned: Answer =
       model.protectionDown === true
@@ -2196,7 +2219,10 @@ function ghApi(model: ForgeModel, route: string, args: ReadonlyArray<string>) {
   }
   const compare = /\/compare\/([^.]+)\.\.\.(.+)$/.exec(route);
   if (compare) {
-    const [, merged = "", live = ""] = compare;
+    const [, merged = "", said = ""] = compare;
+    const live =
+      Option.getOrUndefined(Arr.findFirst(model.releases ?? [], (one) => one.tag === said))?.sha ??
+      said;
     if ((model.gone ?? []).includes(merged)) {
       const returned: Answer = no();
       return returned;

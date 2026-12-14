@@ -17,6 +17,7 @@ pub mod project;
 pub mod project_artefacts;
 pub mod schedules;
 pub mod settings;
+pub mod shared_branches;
 pub mod suggested;
 pub mod usage;
 pub mod workflows;
@@ -34,4 +35,5 @@ pub struct Pages {
     pub archived: archived::Archived,
     pub backlog: backlog::Backlog,
     pub manager: manager::Manager,
+    pub shared: shared_branches::SharedBranches,
 }

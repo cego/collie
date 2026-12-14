@@ -203,7 +203,7 @@ export const append = (journal: string, line: ProposalLine) =>
 
 export const read = (journal: string) => Proposals.use((proposals) => proposals.lines(journal));
 
-const atomically = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+export const atomically = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
   Proposals.use((proposals) => proposals.atomically(effect));
 
 export interface Recorded {
@@ -219,7 +219,7 @@ export interface Recorded {
   readonly by: string;
 }
 
-export const record = Effect.fn("Proposals.record")(function* (journal: string, what: Recorded) {
+export const proposalLine = Effect.fn("Proposals.line")(function* (what: Recorded) {
   const now = yield* DateTime.now;
   const at = DateTime.formatIso(now);
   // WARNING: the clock alone does not tell two identical proposals apart.
@@ -245,6 +245,11 @@ export const record = Effect.fn("Proposals.record")(function* (journal: string, 
     what.escalation === undefined ? addressed : { ...addressed, escalation: what.escalation };
   const written: ProposalRecord =
     what.manager === undefined ? escalated : { ...escalated, manager: what.manager };
+  return written;
+});
+
+export const record = Effect.fn("Proposals.record")(function* (journal: string, what: Recorded) {
+  const written = yield* proposalLine(what);
   yield* atomically(append(journal, written));
   return written;
 });
@@ -360,9 +365,51 @@ export const isDescription = (line: ProposalRecord) =>
 
 const takesWording = (line: ProposalRecord) => isGuidance(line) || isDescription(line);
 
+export const LEFT_AS_IT_IS = "left as it is";
+
+type Completed = Extract<Action, { readonly kind: "linear_complete" }>;
+export interface FinishedMove {
+  readonly proposal: string;
+  readonly at: string;
+  readonly action: Completed;
+  back: boolean;
+}
+
+// WARNING: a move back is matched by issue to every applied move before it, so a later move of the issue can be undone again.
+export const finishedMoves = (lines: ReadonlyArray<ProposalLine>) => {
+  const proposals = new Map<string, ProposalRecord>();
+  const confirmedAt = new Map<string, string>();
+  const moves: Array<FinishedMove> = [];
+  for (const line of lines) {
+    if (line.kind === "proposal") {
+      proposals.set(line.id, line);
+    } else if (line.kind === "confirmed") {
+      confirmedAt.set(line.id, line.at);
+    } else if (line.kind === "step" && line.state === "applied") {
+      const action = proposals.get(line.proposal)?.actions[line.index];
+      if (action?.kind === "linear_complete") {
+        moves.push({
+          proposal: line.proposal,
+          at: confirmedAt.get(line.proposal) ?? line.at,
+          action,
+          back: false,
+        });
+      } else if (action?.kind === "linear_move_back") {
+        for (const move of moves) {
+          move.back ||= move.action.issue === action.issue;
+        }
+      }
+    }
+  }
+  return moves;
+};
+
+export const isFinishedSuggestion = (line: ProposalRecord) =>
+  line.actions.length > 0 && Arr.every(line.actions, (action) => action.kind === "linear_complete");
+
 // WARNING: what waits for the operator never expires and only a human's word answers it.
 const waitsForOperator = (line: ProposalRecord) =>
-  line.escalation !== undefined || takesWording(line);
+  line.escalation !== undefined || takesWording(line) || isFinishedSuggestion(line);
 
 const lapsed = (line: ProposalRecord, nowMs: number) =>
   !waitsForOperator(line) && epochMs(line.expires_at) <= nowMs;
@@ -569,7 +616,7 @@ export const decline = Effect.fn("Proposals.decline")(function* (
   );
 });
 
-const doorIn = (by: string) =>
+export const doorIn = (by: string) =>
   pipe(
     by,
     Str.slice(
@@ -868,6 +915,8 @@ const NOT_ABOUT_A_RUN: ReadonlySet<ActionKind> = new Set([
   "issue_intake",
   "linear_publish",
   "linear_progress",
+  "linear_complete",
+  "linear_move_back",
   "task_file",
   "task_follow",
   "task_unfollow",

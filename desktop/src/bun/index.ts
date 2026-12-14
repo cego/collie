@@ -146,6 +146,7 @@ import {
   managerOn,
   projectHandoverOn,
   projectBacklogOn,
+  sharedBranchesOn,
   capabilitiesOn,
   endChildren,
   flockStream,
@@ -1493,6 +1494,8 @@ const main = Effect.gen(function* () {
       doorTo(doors, installation).pipe(
         Effect.flatMap((door) => projectBacklogOn(door, project, after)),
       ),
+    sharedBranches: ({ installation, project }) =>
+      doorTo(doors, installation).pipe(Effect.flatMap((door) => sharedBranchesOn(door, project))),
     capabilities: ({ installation }) =>
       doorTo(doors, installation).pipe(Effect.flatMap(capabilitiesOn)),
     finishedTasks: ({ installation, project, q, before }) =>

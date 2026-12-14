@@ -26,6 +26,9 @@ export const MAX_LIMIT = 500;
 export const RunsAsked = Schema.Union([
   Schema.TaggedStruct("live", {}),
   Schema.TaggedStruct("task", { task: Schema.String }),
+  Schema.TaggedStruct("tasks", {
+    tasks: Schema.Array(Schema.String).check(Schema.isMaxLength(MAX_LIMIT)),
+  }),
   Schema.TaggedStruct("children", { parent: Schema.String }),
   Schema.TaggedStruct("descendants", { run: Schema.String }),
   Schema.TaggedStruct("related", { run: Schema.String }),

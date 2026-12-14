@@ -62,7 +62,7 @@ import {
   ManagerReport,
 } from "../../../src/board-model";
 import type { ProjectSuggestion, ProjectView } from "../../../src/board-model";
-import { DescriptionSources, ProjectAbout } from "../../../src/project-model";
+import { DescriptionSources, ProjectAbout, SharedBranches } from "../../../src/project-model";
 import { HostDefinitions } from "../../../src/definitions-model";
 import {
   FinishedTasksRead,
@@ -343,6 +343,11 @@ export const DesktopAction = Schema.Union([
     repository: Schema.NullOr(Schema.String),
   }),
   Schema.TaggedStruct("ProjectLinkLinear", { project: Schema.String, linear: Schema.String }),
+  Schema.TaggedStruct("ProjectSharedBranch", {
+    project: Schema.String,
+    name: Schema.String,
+    branch: Schema.optionalKey(Schema.String),
+  }),
   Schema.TaggedStruct("ProjectDescribe", {
     project: Schema.String,
     text: Schema.String,
@@ -755,6 +760,11 @@ export const DesktopRpcs = RpcGroup.make(
       after: Schema.optional(Schema.String),
     },
     success: ProjectBacklog,
+    error: ActionFailed,
+  }),
+  Rpc.make("sharedBranches", {
+    payload: { installation: Schema.String, project: Schema.String },
+    success: SharedBranches,
     error: ActionFailed,
   }),
   Rpc.make("cleanup", {

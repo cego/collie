@@ -713,12 +713,45 @@ export const ProjectBacklog = Schema.Struct({
           name: Schema.String,
         }).annotate({ identifier: "BacklogTask" }),
       ),
+      finished: Schema.optionalKey(
+        Schema.Struct({
+          mrs: Schema.Array(
+            Schema.Struct({
+              id: Schema.String,
+              url: Schema.String,
+              state: Schema.Literals(["open", "merged", "in-prod", "tagged"]),
+              tag: Schema.optionalKey(Schema.String),
+            }),
+          ),
+          going: Schema.Boolean,
+          verdict: Schema.Literals(["finished", "waits", "unjudged"]),
+          why: Schema.String,
+        }),
+      ),
     }).annotate({ identifier: "BacklogItem" }),
   ),
   next: Schema.NullOr(Schema.String),
   unreadable: Schema.optionalKey(
     Schema.Struct({ reason: Schema.String, fix: Schema.String }).annotate({
       identifier: "BacklogUnreadable",
+    }),
+  ),
+  suggestion: Schema.optionalKey(
+    Schema.Struct({
+      id: Schema.String,
+      hash: Schema.String,
+      state: Schema.String,
+      issues: Schema.Array(Schema.String),
+      putOff: Schema.optionalKey(Schema.Boolean),
+    }),
+  ),
+  moved: Schema.optionalKey(
+    Schema.Struct({
+      at: Schema.String,
+      state: Schema.String,
+      issues: Schema.Array(
+        Schema.Struct({ id: Schema.String, ref: Schema.String, canMoveBack: Schema.Boolean }),
+      ),
     }),
   ),
 });
@@ -1877,6 +1910,7 @@ export const Capabilities = Schema.Struct({
   projectDescription: Schema.optionalKey(Schema.Boolean),
   sharedBranches: Schema.optionalKey(Schema.Boolean),
   projectArtefacts: Schema.optionalKey(Schema.Boolean),
+  finishedIssues: Schema.optionalKey(Schema.Boolean),
 });
 export type Capabilities = typeof Capabilities.Type;
 export const OFFERED: Capabilities = {
@@ -1888,6 +1922,7 @@ export const OFFERED: Capabilities = {
   projectDescription: true,
   sharedBranches: true,
   projectArtefacts: true,
+  finishedIssues: true,
 };
 export const CapabilitiesRpc = Rpc.make("capabilities", { success: Capabilities });
 
@@ -2082,6 +2117,7 @@ export const FrontDoorRpcs = RpcGroup.make(
       hash: Schema.String,
       request: Schema.String,
       text: Schema.optionalKey(Schema.String),
+      skip: Schema.optionalKey(Schema.Array(Schema.Int)),
     },
     success: ProposalCarried,
     error: Schema.Union([HostRefused, ProposalRefused, RequestConflict]),
@@ -2676,6 +2712,7 @@ export interface OfferField {
   readonly help: string | null;
   readonly required: boolean;
   readonly control: OfferControl;
+  readonly titles: ReadonlyArray<string | undefined>;
   readonly initial: string | undefined;
 }
 
@@ -2695,10 +2732,11 @@ export const offerFields = (drawn: Schema.Json | null) => {
     const needed = required.includes(name);
     return {
       name,
-      label: labelOf(name),
+      label: field.title ?? labelOf(name),
       help: field.description ?? null,
       required: needed,
       control,
+      titles: titlesOf(field),
       initial:
         field.default !== undefined
           ? entryOf(control, field.default)
@@ -2772,7 +2810,7 @@ export const offerChoices = (field: OfferField) => {
     ...unset,
     ...Arr.map(optionEntries(control.options), (entry, at) => ({
       key: `option-${at}`,
-      label: optionLabel(entry),
+      label: field.titles[at] ?? optionLabel(entry),
       entry,
     })),
   ];
@@ -2792,9 +2830,12 @@ const DrawnField = Schema.Struct({
       Schema.Struct({
         type: Schema.optional(Schema.String),
         enum: Schema.optional(Schema.Array(Schema.Json)),
+        const: Schema.optional(Schema.Json),
+        title: Schema.optional(Schema.String),
       }),
     ),
   ),
+  title: Schema.optional(Schema.String),
   description: Schema.optional(Schema.String),
   default: Schema.optional(Schema.Json),
 });
@@ -2809,8 +2850,8 @@ const controlOf: (field: DrawnField) => OfferControl = (field) => {
     return { kind: "enum", options: field.enum };
   }
   const anyOf = field.anyOf ?? [];
-  if (Arr.isReadonlyArrayNonEmpty(anyOf) && Arr.every(anyOf, (one) => one.enum !== undefined)) {
-    return { kind: "enum", options: Arr.flatMap(anyOf, (one) => one.enum ?? []) };
+  if (Arr.isReadonlyArrayNonEmpty(anyOf) && Arr.every(anyOf, (one) => choiceOf(one) !== null)) {
+    return { kind: "enum", options: Arr.flatMap(anyOf, (one) => choiceOf(one) ?? []) };
   }
   const number = Arr.some(anyOf, (one) => one.type === "number");
   switch (number ? "number" : field.type) {
@@ -2831,6 +2872,17 @@ const controlOf: (field: DrawnField) => OfferControl = (field) => {
   }
 };
 const JSON_ANY: OfferControl = { kind: "json", holds: null };
+
+type DrawnChoice = NonNullable<DrawnField["anyOf"]>[number];
+const choiceOf = (one: DrawnChoice) => one.enum ?? (one.const !== undefined ? [one.const] : null);
+const titlesOf = (field: DrawnField) =>
+  field.enum !== undefined
+    ? []
+    : Arr.flatMap(field.anyOf ?? [], (one) =>
+        one.enum === undefined && one.const !== undefined
+          ? [one.title]
+          : Arr.map(choiceOf(one) ?? [], () => undefined),
+      );
 
 const optionEntries = (options: ReadonlyArray<Schema.Json>) => {
   const plain = Arr.map(options, (option) => (isText(option) ? option : encodeJson(option)));

@@ -10992,6 +10992,8 @@ const makeRegistry: (
         return store.live;
       case "task":
         return store.inTask(asked.task);
+      case "tasks":
+        return store.inTasks(asked.tasks);
       case "children":
         return store.children(asked.parent);
       case "descendants":
@@ -11620,10 +11622,34 @@ const makeRegistry: (
           : (Arr.findFirst(yield* listProjects, (one) => one.id === project).pipe(
               Option.getOrUndefined,
             )?.shared_branches ?? []);
-      return [
-        { const: "", title: base === null ? "the default branch" : `${base} · the default branch` },
+      const first =
+        base === null
+          ? { const: "", title: "the default branch" }
+          : { const: base, title: `${base} · the default branch` };
+      const choices = [
+        first,
         ...Arr.map(shared, (one) => ({ const: one.branch, title: one.name })),
       ];
+      const checkout = placedOf(row, {}).cwd;
+      const cwd = (yield* fs.exists(checkout).pipe(Effect.orElseSucceed(() => false)))
+        ? checkout
+        : row.project;
+      const carried = yield* chosenTarget(store, row.run, cwd, keptMergesInto).pipe(
+        Effect.provideService(RunRecords, runRecords),
+        Effect.provideService(ForgeHttp, Context.get(hostServices, ForgeHttp)),
+        Effect.orElseSucceed(() => null),
+      );
+      // WARNING: chosen as inheritedTarget would resolve a follow-up naming no target, so the form starts the Run a text follow-up would.
+      const inherited = carried === base ? null : (carried ?? (task?.onto || null));
+      if (inherited === null) {
+        return { choices, chosen: first.const };
+      }
+      return {
+        choices: Arr.some(choices, (one) => one.const === inherited)
+          ? choices
+          : [...choices, { const: inherited, title: inherited }],
+        chosen: inherited,
+      };
     }).pipe(Effect.provideContext(bun));
 
   const unfilled = (offer: Offer, row: RunRow, filled: Readonly<Record<string, Schema.Json>>) =>
@@ -11653,11 +11679,17 @@ const makeRegistry: (
           const [name] = onto.value;
           const drawnOnto: unknown = properties[name];
           const { type: _, ...said } = isJsonObject(drawnOnto) ? drawnOnto : {};
+          const { choices, chosen } = yield* ontoChoices(row);
+          const required: unknown = drawn["required"];
           return {
             ...offer,
             arguments: {
               ...drawn,
-              properties: { ...properties, [name]: { ...said, anyOf: yield* ontoChoices(row) } },
+              required: [...Arr.filter(Arr.isArray(required) ? required : [], isText), name],
+              properties: {
+                ...properties,
+                [name]: { ...said, title: "Merge into", default: chosen, anyOf: choices },
+              },
             },
           };
         }),

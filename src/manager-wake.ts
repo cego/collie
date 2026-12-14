@@ -175,6 +175,10 @@ const recall = Effect.fn("ManagerWake.recall")(function* (stateDir: string, proj
   const woke = Arr.findLast(lines, (line) => line.kind === "wake");
   const ended = Arr.findLast(lines, (line) => line.kind === "ended");
   const rotated = Option.getOrUndefined(Arr.findLast(lines, (line) => line.kind === "rotated"));
+  // WARNING: a remember made during the read is newer than the journal, so it must not be overwritten.
+  if (memos.has(project)) {
+    return;
+  }
   memos.set(project, {
     held: 0,
     working: false,

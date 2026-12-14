@@ -45,6 +45,8 @@ pub enum Page {
     Backlog,
     /// A Project's Project Manager, a tab of its page while its host serves one.
     Manager,
+    /// A Project's shared branches, a tab of its page.
+    SharedBranches,
 }
 
 impl Page {
@@ -77,6 +79,7 @@ impl Page {
             Page::About => "About",
             Page::Backlog => "Backlog",
             Page::Manager => "Project Manager",
+            Page::SharedBranches => "Shared branches",
         }
     }
 
@@ -96,6 +99,7 @@ impl Page {
             Page::About => "nav-about",
             Page::Backlog => "nav-backlog",
             Page::Manager => "nav-manager",
+            Page::SharedBranches => "nav-shared",
         }
     }
 
@@ -112,7 +116,7 @@ impl Page {
             Page::Archived => &icons::ARCHIVE,
             Page::Settings => &icons::SETTINGS,
             Page::About => &icons::INFO,
-            Page::Backlog => &icons::INFO,
+            Page::Backlog | Page::SharedBranches => &icons::INFO,
             Page::Manager => &icons::TERMINAL,
         }
     }
@@ -315,7 +319,10 @@ impl App {
                 Some((_, project)) => format!("{} {}", project.name, self.nav.page.title()),
                 None => self.nav.page.title().to_string(),
             },
-            (Page::About | Page::Backlog | Page::Manager, Some((_, project))) => {
+            (
+                Page::About | Page::Backlog | Page::SharedBranches | Page::Manager,
+                Some((_, project)),
+            ) => {
                 format!("{} {}", project.name, self.nav.page.title())
             }
             (page, _) => page.title().to_string(),
@@ -340,6 +347,7 @@ impl App {
         match page {
             Page::Board | Page::Unsorted | Page::Suggested => {}
             Page::Backlog => pages::backlog::Backlog::opened(self),
+            Page::SharedBranches => pages::shared_branches::SharedBranches::opened(self),
             Page::Workflows => pages::workflows::Workflows::opened(self),
             Page::Machines => pages::machines::Machines::opened(self),
             Page::Schedules => pages::schedules::Schedules::opened(self),
@@ -876,6 +884,7 @@ fn page_of(app: &App, k: &Kit, layer: &mut Vec<El>, cx: &Cx<App>) -> El {
         Page::Suggested => pages::suggested::view(app, k, layer),
         Page::Backlog => pages::backlog::view(app, k, layer),
         Page::Manager => pages::manager::view(app, k, layer),
+        Page::SharedBranches => pages::shared_branches::view(app, k, layer),
     }
 }
 
