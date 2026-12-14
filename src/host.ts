@@ -319,6 +319,7 @@ import {
 } from "./news";
 import { evaluationDeps } from "./evaluator";
 import { ActionSchema, refusedAction } from "./actions";
+import type { Action } from "./actions";
 import { clearOverride, err, request, steer } from "./operations";
 import type { OpResult } from "./operations";
 import { REJECTED } from "./envelope";
@@ -358,6 +359,7 @@ import {
   projectArchiveRefusal,
   carryOut,
   carryOutAsked,
+  managerAdmission,
   createSuggested,
   declineEscalation,
   followUpField,
@@ -1004,6 +1006,91 @@ const healerBound =
                   return yield* new HostRefused({
                     reason: `${who.from.run} is a Heal of ${heals}: its agents may only deliver to ${heals}'s agents, resume it, or register Markdown reports in their own Run's handoffs`,
                   });
+                });
+                const answer = handler(payload, options);
+                return Stream.isStream(answer)
+                  ? Stream.unwrap(Effect.as(refusal, answer))
+                  : // WARNING: a handler that answers no Stream answers an Effect.
+                    Effect.andThen(refusal, answer as Effect.Effect<object, HostRefused>);
+              },
+        ) as H,
+    );
+
+const DoorAsked = Schema.Struct({
+  id: Schema.optional(Schema.String),
+  task: Schema.optional(Schema.String),
+  runId: Schema.optional(Schema.String),
+  decision: Schema.optional(Schema.NullOr(Schema.String)),
+  value: Schema.optional(Schema.String),
+  control: Schema.optional(Schema.Literals(["hold", "stop"])),
+  set: Schema.optional(Schema.Boolean),
+  text: Schema.optional(Schema.String),
+  offer: Schema.optional(Schema.String),
+});
+const decodeDoorAsked = Schema.decodeUnknownOption(DoorAsked);
+
+const doorAction = (name: string, asked: typeof DoorAsked.Type) => {
+  const run = asked.runId ?? "";
+  const action: Action | null =
+    name === "start" && asked.id !== undefined
+      ? {
+          kind: "start",
+          workflow: asked.id,
+          inputs: {},
+          ...(asked.task !== undefined && { task: asked.task }),
+        }
+      : asked.runId === undefined
+        ? null
+        : name === "answer"
+          ? { kind: "answer", run, choiceId: asked.decision ?? "", answer: asked.value ?? "" }
+          : name === "control"
+            ? {
+                kind: asked.control === "stop" ? "stop" : asked.set === false ? "release" : "hold",
+                run,
+              }
+            : name === "resume"
+              ? { kind: "resume", run }
+              : name === "steer"
+                ? { kind: "deliver", run, text: asked.text ?? "", mode: "now" }
+                : name === "followUp"
+                  ? { kind: "followup", run, text: asked.text ?? "" }
+                  : name === "invoke"
+                    ? { kind: "take_offer", run, offer: asked.offer ?? "" }
+                    : null;
+  return action;
+};
+const DOOR_ACTS = new Set(["start", "answer", "control", "resume", "steer", "followUp", "invoke"]);
+
+// WARNING: act, propose, confirm and steerAbout reach the same admission through carryOutAsked and carryOut.
+const managerBound =
+  (declared: Declared, dir: string) =>
+  <H extends Record<string, (...args: ReadonlyArray<never>) => object>>(handlers: H) =>
+    Effect.map(
+      Effect.all([
+        Effect.context<PlatformServices | Records>(),
+        Effect.map(currentEnv.pipe(Effect.orDie), (env) => ({ ...env, stateDir: dir })),
+      ]),
+      ([bun, env]) =>
+        // WARNING: each handler is replaced by one taking its arguments and answering its type.
+        Rec.map(handlers, (handler, name) =>
+          !DOOR_ACTS.has(name)
+            ? handler
+            : (payload: never, options: never) => {
+                const refusal = Effect.gen(function* () {
+                  // WARNING: every RPC handler is called with the options carrying its client.
+                  const client = (options as { client: { id: number } }).client;
+                  const asked = decodeDoorAsked(payload);
+                  const action = Option.isNone(asked) ? null : doorAction(name, asked.value);
+                  if (action === null) {
+                    return;
+                  }
+                  const refused = yield* managerAdmission(env, action, {
+                    origin: stampIn(declared, client).origin,
+                    ...voiceIn(declared, client),
+                  }).pipe(Effect.provideContext(bun), Effect.orDie);
+                  if (refused !== null) {
+                    return yield* new HostRefused({ reason: refused });
+                  }
                 });
                 const answer = handler(payload, options);
                 return Stream.isStream(answer)
@@ -1683,6 +1770,7 @@ const handlers = (
       Effect.map(voicing(declared)),
       Effect.map(timingFirstValues),
       Effect.flatMap(healerBound(declared, dir)),
+      Effect.flatMap(managerBound(declared, dir)),
     ),
   );
 
@@ -5839,6 +5927,7 @@ export const frontDoorHandlers = (
       Effect.map(voicing(declared)),
       Effect.map(timingFirstValues),
       Effect.flatMap(healerBound(declared, dir)),
+      Effect.flatMap(managerBound(declared, dir)),
     ),
   );
 

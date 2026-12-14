@@ -24,7 +24,7 @@ import { Park } from "./park-cause";
 import { VerifyEvent, Pass, PrepareSchema, VerificationSchema } from "./verify-model";
 import { MeasureEvent } from "./measurement-model";
 import { FilingSchema } from "./task";
-import { ProjectOrigin, ProjectRef } from "./project";
+import { ManagerGrants, ProjectOrigin, ProjectRef } from "./project";
 import {
   FinishedTasksRead,
   ReviewFinding,
@@ -659,6 +659,13 @@ export const ProjectView = Schema.Struct({
         }),
       ),
       rotated: Schema.optionalKey(ManagerRotated),
+      grants: Schema.optionalKey(ManagerGrants),
+      // WARNING: its first choice has no room and past_usage is ask, so nothing is woken until usage returns.
+      outOfUsage: Schema.optionalKey(
+        Schema.Struct({ until: Schema.optionalKey(Schema.String) }).annotate({
+          identifier: "ManagerOutOfUsage",
+        }),
+      ),
     }).annotate({ identifier: "ProjectManager" }),
   ),
 });
@@ -1654,6 +1661,8 @@ export const ActionResult = Schema.Struct({
   receipt: Schema.optionalKey(Schema.Struct({ installation: Schema.String, task: Schema.String })),
   chat: Schema.optionalKey(TaskChatOpened),
   manager: Schema.optionalKey(ManagerOpened),
+  // WARNING: every kind the Project keeps, its own and a later host's, with each known one's effective value.
+  grants: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
   run: Schema.optionalKey(Schema.String),
 });
 export type ActionResult = typeof ActionResult.Type;

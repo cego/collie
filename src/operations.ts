@@ -75,7 +75,7 @@ import { evaluate, validate } from "./evaluator";
 import type { CallLimits as EvaluatorLimits, EvaluatorDeps, Validated } from "./evaluator";
 import { ActionSchema } from "./actions";
 import type { Action } from "./actions";
-import { actorName, record as recordProposal } from "./proposals";
+import { actorName, record as recordProposal, voiceOf } from "./proposals";
 import type { Recorded, Actor, Voice } from "./proposals";
 import { openReports, readDrift } from "./drift";
 import { readCards } from "./cards";
@@ -984,7 +984,7 @@ export const steer = Effect.fn("operations.steer")(function* (
     readonly evaluator: EvaluatorDeps;
     readonly limits: EvaluatorLimits;
   },
-  options: {
+  options: Voice & {
     readonly text: string;
     readonly target?: string | null;
     readonly from?: string | null;
@@ -1105,7 +1105,11 @@ export const steer = Effect.fn("operations.steer")(function* (
       env,
       recorded.id,
       recorded.content_hash,
-      { origin: options.origin ?? "cli", requestId: options.requestId },
+      {
+        ...voiceOf(options),
+        origin: options.origin ?? "cli",
+        requestId: options.requestId,
+      },
       true,
     );
   }

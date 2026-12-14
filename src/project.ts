@@ -48,6 +48,44 @@ export const ManagerOverride = Schema.Struct({
   fallbacks: Schema.optionalKey(Schema.Array(Schema.String)),
 });
 export type ManagerOverride = typeof ManagerOverride.Type;
+export const GRANT_KINDS = ["start", "follow_up", "heal", "answer", "past_usage"] as const;
+export type GrantKind = (typeof GRANT_KINDS)[number];
+export const LOCKED_GRANTS = ["merge_default", "release", "stage"] as const;
+export const GRANT_LABELS: Record<GrantKind, string> = {
+  start: "Start work",
+  follow_up: "Follow up",
+  heal: "Heal stuck Runs",
+  answer: "Answer Run questions",
+  past_usage: "Keep going past usage limits",
+};
+export const Grant = Schema.Literals(["own", "ask"]);
+export type Grant = typeof Grant.Type;
+export const ManagerGrants = Schema.Struct({
+  start: Grant,
+  follow_up: Grant,
+  heal: Grant,
+  answer: Grant,
+  past_usage: Grant,
+  locked: Schema.Array(Schema.Literals(LOCKED_GRANTS)),
+}).annotate({ identifier: "ManagerGrants" });
+export type ManagerGrants = typeof ManagerGrants.Type;
+// WARNING: kept as strings, so a kind or value a later host writes survives this one's read and write.
+const StoredGrants = Schema.Record(Schema.String, Schema.String);
+export const grantOf = (project: Pick<ProjectRecord, "grants">, kind: GrantKind) => {
+  const grant: Grant = project.grants?.[kind] === "ask" ? "ask" : "own";
+  return grant;
+};
+export const grantsOf = (project: Pick<ProjectRecord, "grants">) => {
+  const returned: ManagerGrants = {
+    start: grantOf(project, "start"),
+    follow_up: grantOf(project, "follow_up"),
+    heal: grantOf(project, "heal"),
+    answer: grantOf(project, "answer"),
+    past_usage: grantOf(project, "past_usage"),
+    locked: LOCKED_GRANTS,
+  };
+  return returned;
+};
 export const QuietHours = Schema.Struct({ from: Schema.String, to: Schema.String });
 export const CHECK_INS = ["off", "30m", "2h"] as const;
 export const WakePolicy = Schema.Struct({
@@ -70,6 +108,7 @@ export const ProjectSchema = Schema.Struct({
   description: Schema.optionalKey(ProjectDescription),
   manager: Schema.optionalKey(ManagerOverride),
   wake: Schema.optionalKey(WakePolicy),
+  grants: Schema.optionalKey(StoredGrants),
   shared_branches: Schema.optionalKey(Schema.Array(SharedBranch)),
 });
 export type ProjectRecord = Schema.Schema.Type<typeof ProjectSchema>;

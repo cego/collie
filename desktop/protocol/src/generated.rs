@@ -160,6 +160,10 @@ pub struct ProjectManager {
     pub fallback: Option<ManagerFallback>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rotated: Option<ManagerRotated>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grants: Option<ManagerGrants>,
+    #[serde(rename = "outOfUsage", default, skip_serializing_if = "Option::is_none")]
+    pub out_of_usage: Option<ManagerOutOfUsage>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -222,6 +226,40 @@ pub enum ManagerRotation {
     Setting,
     #[serde(rename = "asked")]
     Asked,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ManagerGrants {
+    pub start: Start,
+    pub follow_up: Start,
+    pub heal: Start,
+    pub answer: Start,
+    pub past_usage: Start,
+    pub locked: Vec<LockedItem>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum Start {
+    #[serde(rename = "own")]
+    Own,
+    #[serde(rename = "ask")]
+    Ask,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum LockedItem {
+    #[serde(rename = "merge_default")]
+    MergeDefault,
+    #[serde(rename = "release")]
+    Release,
+    #[serde(rename = "stage")]
+    Stage,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ManagerOutOfUsage {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub until: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -3237,7 +3275,7 @@ pub enum ActPayloadAction {
     ProjectArtefactRemove(ProjectArtefactRemove),
     ProjectArtefactRestore(ProjectArtefactRestore),
     TaskFile(TaskFile),
-    Start(Start),
+    Start(ActPayloadActionStart),
     TaskFollow(TaskFollow),
     TaskUnfollow(TaskUnfollow),
     TaskArchive(TaskArchive),
@@ -3700,9 +3738,9 @@ pub struct Filing {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Start {
+pub struct ActPayloadActionStart {
     #[serde(rename = "_tag")]
-    pub tag: StartTag,
+    pub tag: ActPayloadActionStartTag,
     pub workflow: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub task: Option<String>,
@@ -3710,7 +3748,7 @@ pub struct Start {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub enum StartTag {
+pub enum ActPayloadActionStartTag {
     #[serde(rename = "Start")]
     Start,
 }

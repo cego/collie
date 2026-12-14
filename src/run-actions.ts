@@ -121,7 +121,13 @@ import {
   writeProject,
   dismissSuggestion,
   listProjects,
+  GRANT_KINDS,
+  GRANT_LABELS,
+  LOCKED_GRANTS,
+  grantOf,
+  grantsOf,
 } from "./project";
+import type { GrantKind } from "./project";
 import type { ManagerOverride, ProjectRecord, ProjectRef, WakePolicy } from "./project";
 import { endManager, openManager } from "./manager";
 import {
@@ -2162,6 +2168,25 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
       if (problems.length > 0) {
         return failed(`${Arr.join(problems, "; ")}; the Manager's agent was not changed`);
       }
+      const granting = Rec.toEntries(action.grants ?? {});
+      const locked = Arr.filter(granting, ([kind]) => Arr.contains(LOCKED_GRANTS, kind));
+      if (locked.length > 0) {
+        return failed(
+          `${Arr.join(
+            Arr.map(locked, ([kind]) => kind),
+            ", ",
+          )} is always the human's: no grant lets a Manager merge into the default branch, release or stage. Nothing was changed`,
+        );
+      }
+      const widened = Arr.filter(granting, ([, grant]) => grant === "own");
+      if (widened.length > 0 && !speaksForHuman(by)) {
+        return failed(
+          `only the human, or chat carrying their words, sets a Manager grant to own (${Arr.join(
+            Arr.map(widened, ([kind]) => kind),
+            ", ",
+          )}): an agent that could widen its own grants would authorise itself. Ask the human; setting one to ask is open to anyone. Nothing was changed`,
+        );
+      }
       const changed = yield* withProjectLock(
         action.project,
         Effect.gen(function* () {
@@ -2171,8 +2196,12 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
           }
           const { manager: was, wake: woke, ...rest } = project;
           const policy = wakePolicyOf(woke ?? {}, action);
+          const granted: ProjectRecord =
+            action.grants === undefined
+              ? rest
+              : { ...rest, grants: { ...rest.grants, ...action.grants } };
           const kept: ProjectRecord =
-            Struct.keys(policy).length === 0 ? rest : { ...rest, wake: policy };
+            Struct.keys(policy).length === 0 ? granted : { ...granted, wake: policy };
           let asked: ManagerOverride = action.default === true ? {} : (was ?? {});
           if (action.agent !== undefined) {
             asked = { ...asked, agent: action.agent };
@@ -2186,7 +2215,7 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
           const written = yield* writeProject(
             Struct.keys(asked).length === 0 ? kept : { ...kept, manager: asked },
           );
-          return { written, was: woke ?? {}, override: was };
+          return { written, was: woke ?? {}, override: was, grants: project.grants };
         }),
       );
       if (changed === null) {
@@ -2206,14 +2235,28 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
       if (stringifyJson(changed.override ?? {}) !== stringifyJson(done.manager ?? {})) {
         yield* rotateManager(env, done.id, "setting");
       }
+      const grants = grantsLine(done);
+      if (
+        stringifyJson(grantsLine({ grants: changed.grants })) !== stringifyJson(grants) &&
+        (yield* new Herdr(env).manager(done.id).pipe(Effect.orElseSucceed(() => undefined))) !==
+          undefined
+      ) {
+        yield* wakeManager(
+          env,
+          done.id,
+          "tell",
+          `${done.name}'s Manager grants are now ${grants}.`,
+        );
+      }
       return {
         state: "applied" as const,
         note:
           (done.manager === undefined
             ? `${done.name}'s Manager runs on the manager settings`
             : `${done.name}'s Manager is overridden: ${stringifyJson(done.manager)}`) +
-          `; it wakes by ${stringifyJson(done.wake ?? {})}`,
+          `; it wakes by ${stringifyJson(done.wake ?? {})}; its grants are ${grants}`,
         project: done.id,
+        grants: { ...done.grants, ...Struct.omit(grantsOf(done), ["locked"]) },
       };
     }),
   );
@@ -3499,10 +3542,12 @@ const carryOutHeld = Effect.fn("runActions.carryOut")(function* (
       yield* settle(index, "skipped", "executor_missing");
       break;
     }
-    const refusal = yield* admissionFor(env, action, {
-      ...judged.proposal,
-      intent_versions: expectedVersions,
-    });
+    const refusal =
+      (yield* managerAdmission(env, action, actor)) ??
+      (yield* admissionFor(env, action, {
+        ...judged.proposal,
+        intent_versions: expectedVersions,
+      }));
     if (refusal !== null) {
       yield* settle(index, "skipped", refusal);
       break;
@@ -3626,6 +3671,14 @@ const wakePolicyOf = (
   return policy;
 };
 
+const grantsLine = (project: Pick<ProjectRecord, "grants">) => {
+  const grants = grantsOf(project);
+  return `${Arr.join(
+    Arr.map(GRANT_KINDS, (kind) => `${kind}: ${grants[kind]}`),
+    ", ",
+  )}; ${Arr.join(grants.locked, ", ")} stay the human's`;
+};
+
 const PROJECT_ARCHIVE_HARM =
   "an agent cannot archive a Project unless it carries the human's words: archiving it would end its Manager and send its News to the Flock chat, so an agent could remove the oversight over its own work. Ask the human to archive it. Nothing was archived.";
 
@@ -3689,16 +3742,53 @@ const stepOf = (actor: Actor, step: string | number) => ({
   requestId: `${actor.requestId}:${step}`,
 });
 
-// WARNING: a Manager's own authority is its Project's Tasks as they are now; the operator's words carry the operator's.
-const outsideAuthority = Effect.fn("runActions.outsideAuthority")(function* (
+const GRANTED: Partial<Record<Action["kind"], GrantKind>> = {
+  start: "start",
+  create_task: "start",
+  take_offer: "start",
+  linear_intake: "start",
+  task_edit_spec: "start",
+  task_adopt_plan: "start",
+  followup: "follow_up",
+  deliver: "follow_up",
+  resume: "heal",
+  hold: "heal",
+  release: "heal",
+  stop: "heal",
+  answer: "answer",
+};
+
+// WARNING: one admission for every door a Manager's act enters; the operator's words carry the operator's.
+export const managerAdmission = Effect.fn("runActions.managerAdmission")(function* (
   env: PluginEnv,
   action: Action,
-  actor: Actor,
+  actor: Asker,
 ) {
   const manager = actor.project;
   if (manager === undefined || speaksForHuman(actor)) {
     return null;
   }
+  const outside = yield* outsideAuthority(env, action, manager);
+  if (outside !== null) {
+    return outside;
+  }
+  const kind = GRANTED[action.kind];
+  if (kind === undefined || manager.installation !== (yield* hostInstallation(env.stateDir))) {
+    return null;
+  }
+  const project = yield* readProject(manager.id);
+  if (project === null || grantOf(project, kind) === "own") {
+    return null;
+  }
+  return `${project.name}'s Manager may not ${action.kind} on its own: its ${kind} grant (${GRANT_LABELS[kind]}) is set to Ask me. Raise an Escalation with collie_propose's escalate, with this ${action.kind} as an option, and the human picks. Nothing was done.`;
+});
+
+// WARNING: a Manager's own authority is its Project's Tasks as they are now.
+const outsideAuthority = Effect.fn("runActions.outsideAuthority")(function* (
+  env: PluginEnv,
+  action: Action,
+  manager: ProjectRef,
+) {
   const ran =
     "run" in action && isString(action.run)
       ? ((yield* findRun(env, action.run))?.task ?? null)
@@ -3919,6 +4009,7 @@ export const carryOutAsked = Effect.fn("runActions.carryOutAsked")(function* (
     filed?: ReadonlyArray<Filing>;
     chat?: TaskChatOpened;
     manager?: ManagerOpened;
+    grants?: Record<string, string>;
   }> = [];
   for (const [index, action] of actions.entries()) {
     const executor = executorFor(action.kind);
@@ -3927,7 +4018,7 @@ export const carryOutAsked = Effect.fn("runActions.carryOutAsked")(function* (
       continue;
     }
     const refusal =
-      (yield* outsideAuthority(env, action, actor)) ?? (yield* admissionFor(env, action, null));
+      (yield* managerAdmission(env, action, actor)) ?? (yield* admissionFor(env, action, null));
     if (refusal !== null) {
       results.push({ kind: action.kind, state: "skipped", note: refusal });
       continue;

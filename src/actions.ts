@@ -3,7 +3,7 @@ import * as Str from "effect/String";
 import { pipe as pipe_ } from "effect/Function";
 import { Effect, Predicate, Result, Schema, Struct } from "effect";
 import { VerifySpecSchema } from "./verify-spec";
-import { ProjectRef as ProjectRefSchema, QuietHours, CHECK_INS } from "./project";
+import { ProjectRef as ProjectRefSchema, QuietHours, CHECK_INS, Grant } from "./project";
 import { SavedStart } from "./schedule-model";
 import { stringifyJson } from "./json";
 
@@ -285,6 +285,12 @@ export const ActionSchema = Schema.Union([
     ),
     paused: Schema.optionalKey(
       Schema.Boolean.annotate({ description: "true stops its wakes and check-in; false resumes" }),
+    ),
+    grants: Schema.optionalKey(
+      Schema.Record(Schema.String, Grant).annotate({
+        description:
+          "Manager grants to change, by kind (start, follow_up, heal, answer, past_usage): own lets it act on its own, ask makes it escalate. Only the human, or chat carrying their words, sets own; merge_default, release and stage are locked",
+      }),
     ),
   }),
   Schema.Struct({

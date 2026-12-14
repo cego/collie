@@ -462,6 +462,34 @@ test("collie project manager --set edits the Project's override", () =>
     [],
   ));
 
+test("collie project manager --grant sets a grant and answers with every one", () =>
+  proves(
+    "collie-manager-cli-grant-",
+    (world, core) =>
+      Effect.gen(function* () {
+        const hostEnv = hostEnvOf(world, core);
+        yield* connect(world.state, { hostEnv });
+        const project = yield* projectNamed(world, "Granted from a shell");
+        const granted = yield* collie(
+          world,
+          ["project", "manager", project, "--grant", "heal=ask", "--grant", "answer=ask"],
+          hostEnv,
+        );
+        expect(granted.envelope.ok).toBe(true);
+        expect(granted.envelope.data).toMatchObject({
+          project,
+          grants: { start: "own", follow_up: "own", heal: "ask", answer: "ask", past_usage: "own" },
+        });
+        const wrong = yield* collie(
+          world,
+          ["project", "manager", project, "--grant", "heal=maybe"],
+          hostEnv,
+        );
+        expect(wrong.envelope.ok).toBe(false);
+      }),
+    [],
+  ));
+
 test("collie project manager --set default drops the Project's override", () =>
   proves(
     "collie-manager-cli-default-",

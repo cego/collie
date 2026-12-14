@@ -29,7 +29,7 @@ import {
   parseProfile,
   roleProfile,
 } from "./profile";
-import { hostInstallation } from "./project";
+import { grantsOf, hostInstallation } from "./project";
 import type { ProjectRecord } from "./project";
 import type { Asker } from "./proposals";
 import { isString } from "./schema";
@@ -87,10 +87,11 @@ type Face = NonNullable<ProjectView["manager"]>;
 
 export const managerFace = (
   running: ManagerTerminal | undefined,
-  project: Pick<ProjectRecord, "manager" | "wake">,
+  project: Pick<ProjectRecord, "manager" | "wake" | "grants">,
   told:
     | (Pick<Face, "woke" | "lastTurnEnded" | "held" | "rotated"> & {
         readonly fallback?: Face["fallback"] | undefined;
+        readonly outOfUsage?: Face["outOfUsage"] | undefined;
       })
     | undefined,
   raised: boolean,
@@ -102,6 +103,7 @@ export const managerFace = (
   const ended = told?.lastTurnEnded;
   const fallback = told?.fallback;
   const rotated = told?.rotated;
+  const outOfUsage = told?.outOfUsage;
   const face: Face = {
     terminal: running.terminal,
     harness: running.harness,
@@ -122,6 +124,8 @@ export const managerFace = (
     ...(ended !== undefined && { lastTurnEnded: ended }),
     ...(fallback !== undefined && { fallback }),
     ...(rotated !== undefined && { rotated }),
+    grants: grantsOf(project),
+    ...(outOfUsage !== undefined && { outOfUsage }),
   };
   return face;
 };
