@@ -197,7 +197,7 @@ fn the_strip_says_each_state_with_what_woke_it_the_turns_the_cache_and_the_conte
             "waiting",
             "Waiting on you",
             "turn",
-            "Woken 4 minutes ago by News held through its turn",
+            "Woken 4 minutes ago by what waited for its turn to end",
         ),
     ] {
         let woke = json!({ "at": "2026-12-09T11:56:00.000Z", "by": by });
@@ -423,6 +423,26 @@ fn the_strip_names_the_news_and_the_task_that_woke_the_manager() {
     ));
     redraw(&mut runtime);
     assert!(said(&runtime, "Woken 2 minutes ago by a message"));
+}
+
+#[test]
+fn a_rotation_held_through_a_turn_is_said_as_the_rotation_not_as_news() {
+    let harness = Harness::<App>::new();
+    let woke = json!({ "at": "2026-12-09T11:58:00.000Z", "by": "turn" });
+    let wakes = json!([{ "at": "2026-12-09T11:58:00.000Z", "by": "turn", "omitted": 0,
+        "delivery": "read", "items": [], "rotation": "asked" }]);
+    let (mut runtime, mut at, _) = opened(
+        &harness,
+        face(json!({ "state": "working", "woke": woke })),
+        report(json!({ "wakes": wakes })),
+    );
+    tap(&mut runtime, "manager-tab-news", &mut at);
+    assert!(said(
+        &runtime,
+        "Woken 2 minutes ago by its rotation (asked)"
+    ));
+    assert!(said(&runtime, "2 minutes ago by its rotation (asked)"));
+    assert!(!said(&runtime, "News held"));
 }
 
 #[test]

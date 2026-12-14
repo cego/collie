@@ -13,7 +13,7 @@ use crate::shell::Page;
 use crate::shell::panes::{Held, Side};
 use collie_desktop_protocol::generated::{
     CheckIn, ManagerRotation, ManagerState, ManagerSuccess, ManagerWokenBy, ProjectManager,
-    Routine, Significance, Subscription, TerminalPayload,
+    Routine, Significance, Subscription, TerminalPayload, Wake,
 };
 use rune::{El, TextEdit, col, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Kit, Spinner, TextInput};
@@ -298,11 +298,21 @@ fn state_said(state: &ManagerState) -> &'static str {
 fn woken_by(by: &ManagerWokenBy) -> &'static str {
     match by {
         ManagerWokenBy::News => "News",
-        ManagerWokenBy::Turn => "News held through its turn",
+        ManagerWokenBy::Turn => "what waited for its turn to end",
         ManagerWokenBy::Tell => "a message",
         ManagerWokenBy::CheckIn => "its check-in",
         ManagerWokenBy::Resume => "its resume",
         ManagerWokenBy::Rotate => "its rotation",
+    }
+}
+
+/// A wake's cause, or the rotation it carried when it carried no News.
+fn wake_said(wake: &Wake) -> String {
+    match &wake.rotation {
+        Some(rotation) if wake.items.is_empty() => {
+            format!("its rotation ({})", rotation_said(rotation))
+        }
+        _ => woken_by(&wake.by).into(),
     }
 }
 
@@ -334,7 +344,7 @@ fn woken_by_said(app: &App, by: &ManagerWokenBy, at: &str) -> String {
         Some((first, wake))
     });
     let Some((first, wake)) = trigger else {
-        return woken_by(by).into();
+        return carried.map_or_else(|| woken_by(by).into(), wake_said);
     };
     let mut said = first.text.clone();
     let task = app
@@ -588,7 +598,7 @@ fn chosen(
 fn news(read: &ManagerSuccess, face: &ProjectManager, k: &Kit, now: f64) -> El {
     let item = |text_: &str| muted(k, format!("· {text_}"));
     let wakes = read.wakes.iter().rev().map(|wake| {
-        let mut said = format!("{} by {}", ago(&wake.at, now), woken_by(&wake.by));
+        let mut said = format!("{} by {}", ago(&wake.at, now), wake_said(wake));
         if wake.omitted > 0 {
             said.push_str(&format!(", {} more not carried", wake.omitted));
         }
