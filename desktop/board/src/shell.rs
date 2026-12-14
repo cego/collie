@@ -254,6 +254,9 @@ impl App {
         let mut left = self.view_of();
         left.chat_open = self.nav.chat.is_open();
         self.nav.views.set(&leaving, left);
+        if self.nav.scope != scope {
+            self.pages.manager.ask = rune::TextEdit::default();
+        }
         self.nav.scope = scope;
         self.nav.page = Page::Board;
         self.nav.returns_to = None;
@@ -593,7 +596,11 @@ impl Entry {
             .focusable(true)
             .focus_selected(self.selected)
             .on_press_tx(move |app: &mut App, tx: &mut Tx| select(app, tx))
-            .child(lead.a11y_hidden());
+            .child(lead.a11y_hidden())
+            .children(
+                self.manager
+                    .map(|(key, face)| pages::manager::manager_glyph(k, &face, 8.0).key(key)),
+            );
         rail = k.interactive(rail);
         if self.selected {
             rail = rail.fill(k.c.pressed);

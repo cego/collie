@@ -135,7 +135,7 @@ impl App {
             .find(|p| format!("{}:{}", p.machine, p.task.id) == reference)?;
         let project = placed.task.project_id.clone()??;
         let scope = Scope {
-            installation: placed.installation.to_string(),
+            installation: project.installation,
             id: project.id,
         };
         let name = self.project_of(&scope)?.1.name.clone();

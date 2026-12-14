@@ -1485,6 +1485,14 @@ fn project_rail(app: &mut App) {
     let harness = Harness::<App>::new();
     app.core = Some(harness.core.clone());
     app.manager_came_or_went();
+    let wakes = json!([{"at": "2026-12-09T11:56:00.000Z", "by": "news", "omitted": 0,
+        "delivery": "read", "items": [{"key": "k1", "run": "r-1",
+            "text": "a pending Choice", "at": "2026-12-09T11:55:00.000Z",
+            "significance": "decision"}]}]);
+    let agent = json!([{"harness": "claude", "model": "opus", "effort": "high", "running": true}]);
+    harness
+        .fake
+        .answer("manager", Ok(manager_read(wakes, agent, json!([]))));
     harness.fake.answer(
         "projectHandover",
         Ok(json!("2 open commitment(s).\n- review ticket 01 once its reviewer answers\n- tell mk when Ledger merges")),

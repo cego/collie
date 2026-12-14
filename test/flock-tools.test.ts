@@ -1,3 +1,4 @@
+import * as Predicate from "effect/Predicate";
 import * as Str from "effect/String";
 import { pipe as pipe_ } from "effect/Function";
 import * as Arr from "effect/Array";
@@ -3354,5 +3355,73 @@ test("collie_ask_managers tells a Project's host Manager the question with manag
       expect(consulted).toEqual(["ledger"]);
       expect(said).toContain("## vm-mk:payments\nasked; its answer will arrive here as News");
       expect(said).toContain("The books close Friday.");
+    }),
+  ));
+
+test("collie_ask_managers says a manager_tell whose reply was lost is not confirmed, and one the host answered nothing to was not asked", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const asked: Array<Asked> = [];
+      const vm = machine("vm-mk", [], asked);
+      const served = (id: string, name: string) => ({
+        installation: "i-vm-mk",
+        id,
+        name,
+        archived: false,
+        starred: false,
+        tasks: 0,
+        needs: 0,
+        manager: {
+          terminal: `collie-manager-${id}`,
+          harness: "claude",
+          model: "opus",
+          effort: "high",
+          state: "asleep" as const,
+          overridden: false,
+          held: 0,
+          paused: false,
+        },
+      });
+      const { lines, log } = keeping();
+      const flock: FlockChat = {
+        ...flockOf(asked),
+        actionsLog: log,
+        machines: () => [
+          {
+            ...vm,
+            installation: "i-vm-mk",
+            board: {
+              ...vm.board,
+              projects: [served("payments", "Payments"), served("ledger", "Ledger")],
+            },
+            door: {
+              ...vm.door,
+              act: ({ actions }) =>
+                Effect.suspend(() => {
+                  const [first] = actions;
+                  const payments =
+                    Predicate.hasProperty(first, "project") && first.project === "payments";
+                  return payments
+                    ? Effect.fail(
+                        new RpcClientError({
+                          reason: new RpcClientDefect({ message: "reply lost", cause: null }),
+                        }),
+                      )
+                    : Effect.succeed([]);
+                }),
+            },
+          },
+        ],
+      };
+      const said = yield* callFlockTool(flock, "collie_ask_managers", {
+        projects: ["vm-mk:payments", "vm-mk:ledger"],
+        question: "Where do refunds stand?",
+      }).pipe(Effect.provide(platformLayer));
+      expect(said).toMatch(/## vm-mk:payments\nnot confirmed — .*Request: \S+/);
+      expect(said).not.toContain("## vm-mk:payments\nIts Manager was not asked");
+      expect(said).toContain("## vm-mk:ledger\nIts Manager was not asked: the host said nothing");
+      expect(lines).toContainEqual(
+        expect.objectContaining({ door: "chat", kind: "manager_tell", about: "payments" }),
+      );
     }),
   ));

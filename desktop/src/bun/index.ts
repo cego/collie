@@ -74,7 +74,7 @@ import { piDriver } from "./pi-driver";
 import { codexDriver, readCodexModels } from "./codex-driver";
 import { readUserMcpServers } from "./session";
 import { CHILD_CWD, childEnv, localShell, takeLoginEnv, which } from "./login-env";
-import { chatDoor } from "./flock-tools";
+import { chatDoor, projectChatsHeard } from "./flock-tools";
 import type { ChatMachine } from "./flock-tools";
 import { carryIntoFlock, heldSettings } from "./settings";
 import type { Offers } from "./settings";
@@ -1203,9 +1203,7 @@ const main = Effect.gen(function* () {
             [
               undefined,
               ...Arr.flatMap([...shown.machines.values()], ({ projects }) =>
-                Arr.filterMap(projects, ({ installation, id, archived }) =>
-                  archived ? Result.failVoid : Result.succeed({ installation, id }),
-                ),
+                projectChatsHeard(projects),
               ),
             ],
             (asked) => withChat((opened) => opened.nudge, undefined, asked),

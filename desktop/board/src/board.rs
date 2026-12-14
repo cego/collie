@@ -442,10 +442,14 @@ impl App {
         let was_live = self.record_live();
         let manager = self.shown_manager();
         let served = self.scoped_manager_served();
+        let woke = self.scoped_manager_woke();
         model::apply_item(&mut self.machines, &mut self.board.flock, item);
         self.manager_heard(manager);
         if served != self.scoped_manager_served() {
             self.manager_came_or_went();
+        } else if woke != self.scoped_manager_woke() && self.nav.page != crate::shell::Page::Manager
+        {
+            self.read_rail();
         }
         if !was_live && self.record_live() {
             self.route_returned();
@@ -1019,6 +1023,9 @@ impl App {
                 let tag = again.action["_tag"].as_str().unwrap_or_default();
                 if tag == "ProjectCreate" {
                     self.new_project_answered(&again.request, Ok(&said));
+                }
+                if tag == "ManagerTell" {
+                    self.manager_told(&again.installation, &again.action);
                 }
                 if tag.starts_with("Manager") && self.nav.page == crate::shell::Page::Manager {
                     crate::pages::manager::Manager::read(self);

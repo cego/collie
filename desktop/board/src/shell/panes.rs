@@ -169,6 +169,13 @@ impl App {
     /// What the `opened`th terminal's stream said; a terminal since replaced hears nothing.
     pub fn pane_heard(&mut self, opened: u64, heard: Heard) {
         let mut sending = self.sending.take();
+        let manager = self
+            .manager
+            .as_ref()
+            .is_some_and(|held| held.id == opened)
+            .then(|| self.pages.manager.project.clone())
+            .flatten();
+        let mut untold = None;
         let installation = if self.manager.as_ref().is_some_and(|held| held.id == opened) {
             self.pages
                 .manager
@@ -204,8 +211,9 @@ impl App {
                 if sending
                     .as_ref()
                     .is_some_and(|s| held.agent.as_deref() == Some(s.terminal.as_str()))
+                    && let Some(s) = sending.take()
                 {
-                    sending = None;
+                    untold = manager.map(|scope| (scope, s.text));
                 }
                 match ended {
                     Heard::Failed(why) => held.tab.failed_with(why),
@@ -214,6 +222,9 @@ impl App {
             }
         }
         self.sending = sending;
+        if let Some((scope, text)) = untold {
+            self.tell_manager(&scope, text.trim_end().to_string());
+        }
     }
 }
 

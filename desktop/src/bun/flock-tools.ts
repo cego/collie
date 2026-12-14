@@ -742,11 +742,8 @@ const askManagers = Effect.fn("FlockTools.askManagers")(function* (
             )
           : Option.none();
       if (Option.isSome(manager) && !manager.value.paused) {
-        return tellManager(machine, project, question).pipe(
+        return tellManager(flock, machine, project, question).pipe(
           Effect.map((said) => `## ${link}\n${said}`),
-          Effect.catch((error) =>
-            Effect.succeed(`## ${link}\nIts Manager was not asked: ${reasonOf(error)}`),
-          ),
         );
       }
       if (consult === undefined) {
@@ -778,19 +775,27 @@ const askManagers = Effect.fn("FlockTools.askManagers")(function* (
 });
 
 const tellManager = Effect.fn("FlockTools.tellManager")(function* (
+  flock: FlockChat,
   machine: ChatMachine,
   project: string,
   question: string,
 ) {
-  const { door } = yield* reach(machine);
   const words = `The Flock chat asks: ${question}\nAnswer it with collie_do's manager_reply, to "the Flock chat"; your answer reaches the Flock chat as News.`;
-  const [result] = yield* door.act({
-    actions: [{ kind: "manager_tell", project, words }],
-    request: yield* newRequest,
-  });
-  return result === undefined || result.state === "applied"
+  const action: JsonObject = { kind: "manager_tell", project, words };
+  const request = yield* newRequest;
+  const done = yield* sentOn(flock, machine, request, "manager_tell", project, action, (reached) =>
+    doOne(reached, "manager_tell", action, request).pipe(
+      Effect.filterOrFail(
+        (done) => done.state !== "failed",
+        (done) => new HostRefused({ reason: done.note }),
+      ),
+    ),
+  ).pipe(Effect.catch((error) => Effect.succeed(endedAs(error))));
+  return done.state === "applied"
     ? "asked; its answer will arrive here as News"
-    : `Its Manager was not asked: ${result.note}`;
+    : done.state === "not confirmed"
+      ? `not confirmed — ${done.note} Request: ${request}`
+      : `Its Manager was not asked: ${done.note}`;
 });
 
 // WARNING: a Project's records and its Linear key are on the Machine that keeps it, so it is asked there.
@@ -1227,6 +1232,19 @@ const whyInFlock = (flock: FlockChat, { project }: NewsItem) => {
         ? "its Project's Manager is paused"
         : undefined;
 };
+
+// WARNING: a Project whose host serves a Manager is talked to there, so Desktop opens no chat of its own for it.
+export const projectChatsHeard = (
+  projects: ReadonlyArray<{
+    readonly installation: string;
+    readonly id: string;
+    readonly archived: boolean;
+    readonly manager?: unknown;
+  }>,
+) =>
+  Arr.filterMap(projects, ({ installation, id, archived, manager }) =>
+    archived || manager !== undefined ? Result.failVoid : Result.succeed({ installation, id }),
+  );
 
 // WARNING: a listening host Manager hears its Project's News on its host, so no chat here does.
 const managerListens = (flock: FlockChat, { project }: NewsItem) =>

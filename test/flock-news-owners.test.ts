@@ -13,6 +13,7 @@ import { openFlockChat } from "../desktop/src/bun/chat";
 import type { FlockConversation } from "../desktop/src/bun/chat";
 import type { AguiEvent } from "../desktop/src/shared/agui";
 import type { ChatDriver, DriverContext } from "../desktop/src/bun/driver";
+import { projectChatsHeard } from "../desktop/src/bun/flock-tools";
 import type { ChatDoor, ChatMachine } from "../desktop/src/bun/flock-tools";
 import { offerOf, opensOn } from "../desktop/src/bun/chat-choices";
 import type { DesktopSettings } from "../desktop/src/shared/flock";
@@ -419,3 +420,14 @@ test("a paused Manager's Project sends its News to the Flock's chat, saying why,
         expect(opened).toEqual([FLOCK]);
       }),
   ));
+
+test("Desktop opens a Project chat to listen only for an unarchived Project whose host serves no Manager", () => {
+  expect(
+    projectChatsHeard([
+      { ...PAYMENTS, archived: false, manager: managerFace(false) },
+      { installation: "inst-a", id: "project-3", archived: false, manager: managerFace(true) },
+      { ...LEDGER, archived: false },
+      { ...ARCHIVED, archived: true },
+    ]),
+  ).toEqual([{ installation: LEDGER.installation, id: LEDGER.id }]);
+});

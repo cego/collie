@@ -13,8 +13,8 @@ use crate::shell::Page;
 use crate::shell::panes::{Held, Side};
 use crate::status::{Status, glyph};
 use collie_desktop_protocol::generated::{
-    CheckIn, ManagerRotation, ManagerState, ManagerSuccess, ManagerWokenBy, ProjectManager,
-    Routine, Significance, Subscription, TerminalPayload, Wake,
+    CheckIn, ManagerRotation, ManagerState, ManagerSuccess, ManagerWoke, ManagerWokenBy,
+    ProjectManager, Routine, Significance, Subscription, TerminalPayload, Wake,
 };
 use rune::{El, TextEdit, col, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Kit, Spinner, TextInput};
@@ -47,8 +47,8 @@ pub struct Manager {
     pub menu: bool,
     /// The rail's "Ask or tell the Project Manager…" draft.
     pub ask: TextEdit,
-    /// The handover the rail shows, for the Project it was read for.
-    pub rail_handover: Option<(Scope, Result<String, String>)>,
+    /// A read of `project` is on its way, so opening its tab waits for it rather than asking again.
+    reading: bool,
     /// Projects whose host refused the `manager` call: they draw no Project Manager tab.
     pub refused: HashSet<Scope>,
 }
@@ -56,21 +56,33 @@ pub struct Manager {
 impl Manager {
     pub fn opened(app: &mut App) {
         let state = &mut app.pages.manager;
-        if state.project != app.nav.scope {
-            state.agent = TextEdit::default();
-            state.fallbacks = TextEdit::default();
-            state.seed = Default::default();
+        let rereads = !(state.reading && state.project == app.nav.scope);
+        state.follow(app.nav.scope.clone());
+        if rereads {
+            state.read = None;
+            state.handover = None;
         }
-        state.project = app.nav.scope.clone();
-        state.read = None;
-        state.handover = None;
         state.menu = false;
         if state.project.is_none() {
             return;
         }
         app.manager_act(json!({ "_tag": "ManagerOpen" }));
         app.attach_manager();
-        Manager::read(app);
+        if rereads {
+            Manager::read(app);
+        }
+    }
+
+    /// Shows `project`'s Manager, dropping what was read or drafted for another.
+    fn follow(&mut self, project: Option<Scope>) {
+        if self.project != project {
+            self.agent = TextEdit::default();
+            self.fallbacks = TextEdit::default();
+            self.seed = Default::default();
+            self.read = None;
+            self.handover = None;
+        }
+        self.project = project;
     }
 
     /// Reads the shown Manager's detail and handover again, keeping what is drawn until they come.
@@ -80,6 +92,7 @@ impl Manager {
         let (reads, Some(project)) = (state.reads, state.project.clone()) else {
             return;
         };
+        state.reading = true;
         let Some(core) = &app.core else { return };
         let payload = json!({ "installation": project.installation, "project": project.id });
         let asked = project.clone();
@@ -90,6 +103,7 @@ impl Manager {
                 if app.pages.manager.reads != reads {
                     return;
                 }
+                app.pages.manager.reading = false;
                 match read {
                     Err(failed) if failed.refused => {
                         app.pages.manager.refused.insert(asked);
@@ -213,6 +227,10 @@ impl App {
         Some((project.installation.clone(), machine))
     }
 
+    pub(crate) fn scoped_manager_woke(&self) -> Option<ManagerWoke> {
+        self.manager_face(self.nav.scope.as_ref()?)?.woke.clone()
+    }
+
     pub(crate) fn scoped_manager_served(&self) -> bool {
         self.nav
             .scope
@@ -233,7 +251,7 @@ impl App {
         self.read_rail();
     }
 
-    /// Reads the handover of the scoped Project's Manager for its rail.
+    /// Reads the scoped Project's Manager for its rail, as its tab reads it.
     pub(crate) fn read_rail(&mut self) {
         let Some(scope) = self.nav.scope.clone() else {
             return;
@@ -241,28 +259,30 @@ impl App {
         if self.manager_face(&scope).is_none() {
             return;
         }
-        let Some(core) = &self.core else { return };
-        let payload = json!({ "installation": scope.installation, "project": scope.id });
-        core.request(
-            "projectHandover",
-            payload,
-            move |app: &mut App, read: Result<String, CallError>| {
-                app.pages.manager.rail_handover = Some((scope, read.map_err(|why| why.0)));
-            },
-        );
+        self.pages.manager.follow(Some(scope));
+        Manager::read(self);
     }
 
-    /// Sends the rail's draft to the scoped Project's Manager.
+    /// Sends the rail's draft to the scoped Project's Manager; the draft stays until it is taken.
     pub fn ask_manager(&mut self) {
         let words = self.pages.manager.ask.text.trim().to_string();
         let Some(scope) = self.nav.scope.clone() else {
             return;
         };
-        if words.is_empty() {
+        if words.is_empty() || self.manager_face(&scope).is_none_or(|face| face.paused) {
             return;
         }
-        self.pages.manager.ask = TextEdit::default();
         self.tell_manager(&scope, words);
+    }
+
+    /// A tell the host took clears the rail's draft, unless it was edited since.
+    pub(crate) fn manager_told(&mut self, installation: &str, action: &Value) {
+        let here = self.nav.scope.as_ref().is_some_and(|scope| {
+            scope.installation == installation && action["project"] == scope.id.as_str()
+        });
+        if here && action["words"] == self.pages.manager.ask.text.trim() {
+            self.pages.manager.ask = TextEdit::default();
+        }
     }
 
     pub(crate) fn tell_manager(&mut self, scope: &Scope, words: String) {
@@ -273,27 +293,7 @@ impl App {
     /// The selected cards' references for their Projects' Managers: pasted with no Enter into
     /// the Manager's pane when they are all one Project's, told to each Manager otherwise.
     pub fn send_to_manager(&mut self) {
-        let mut by: Vec<(Scope, Vec<String>)> = Vec::new();
-        for key in self.board.filing.clone() {
-            let Some(placed) = self.placed_by(&key) else {
-                continue;
-            };
-            let Some(Some(project)) = &placed.task.project_id else {
-                continue;
-            };
-            let scope = Scope {
-                installation: placed.installation.to_string(),
-                id: project.id.clone(),
-            };
-            if self.manager_face(&scope).is_none() {
-                continue;
-            }
-            let reference = format!("{}:{}", placed.machine, placed.task.id);
-            match by.iter_mut().find(|(seen, _)| *seen == scope) {
-                Some((_, references)) => references.push(reference),
-                None => by.push((scope, vec![reference])),
-            }
-        }
+        let by = self.picked_for_managers();
         self.clear_filing();
         if let [(scope, references)] = by.as_slice() {
             self.paste_to_manager(&scope.clone(), format!("{} ", references.join(" ")));
@@ -318,6 +318,14 @@ impl App {
             self.enter_scope(Some(scope.clone()));
         }
         self.open_page(Page::Manager);
+        if self
+            .manager
+            .as_ref()
+            .is_none_or(|held| held.agent.as_ref() != Some(&terminal))
+        {
+            self.tell_manager(scope, text.trim_end().to_string());
+            return;
+        }
         self.sending = Some(crate::shell::send::Sending {
             installation: scope.installation.clone(),
             terminal,
@@ -327,18 +335,38 @@ impl App {
 
     /// Whether any selected card's Project has a Manager to send it to.
     pub fn selection_has_manager(&self) -> bool {
-        self.board.filing.iter().any(|key| {
-            self.placed_by(key).is_some_and(|placed| {
-                let Some(Some(project)) = &placed.task.project_id else {
-                    return false;
-                };
-                self.manager_face(&Scope {
-                    installation: placed.installation.to_string(),
-                    id: project.id.clone(),
-                })
-                .is_some()
-            })
-        })
+        !self.picked_for_managers().is_empty()
+    }
+
+    /// The selected cards' references, by the Project whose Manager takes them, on the
+    /// Project's own Machine.
+    fn picked_for_managers(&self) -> Vec<(Scope, Vec<String>)> {
+        let picked: HashSet<&str> = self.board.filing.iter().map(String::as_str).collect();
+        let mut by: Vec<(Scope, Vec<String>)> = Vec::new();
+        if picked.is_empty() {
+            return by;
+        }
+        for placed in self.placed() {
+            if !picked.contains(placed.key.as_str()) {
+                continue;
+            }
+            let Some(Some(project)) = &placed.task.project_id else {
+                continue;
+            };
+            let scope = Scope {
+                installation: project.installation.clone(),
+                id: project.id.clone(),
+            };
+            if self.manager_face(&scope).is_none() {
+                continue;
+            }
+            let reference = format!("{}:{}", placed.machine, placed.task.id);
+            match by.iter_mut().find(|(seen, _)| *seen == scope) {
+                Some((_, references)) => references.push(reference),
+                None => by.push((scope, vec![reference])),
+            }
+        }
+        by
     }
 
     fn manager_act(&mut self, mut action: Value) {
@@ -462,17 +490,20 @@ fn wake_line(wake: &Wake) -> String {
 
 /// What woke it: for a News wake, the newest urgent item it carried (else the newest) and its
 /// Task; any other wake is its own cause.
-fn woken_by_said(app: &App, by: &ManagerWokenBy, at: &str) -> String {
+fn woken_by_said(
+    app: &App,
+    by: &ManagerWokenBy,
+    at: &str,
+    read: Option<&ManagerSuccess>,
+) -> String {
     if !matches!(by, ManagerWokenBy::News | ManagerWokenBy::Turn) {
         return woken_by(by).into();
     }
-    let carried = match &app.pages.manager.read {
-        Some(Ok(read)) => read
-            .wakes
+    let carried = read.and_then(|read| {
+        read.wakes
             .iter()
-            .find(|wake| wake.at == at && wake.by == *by),
-        _ => None,
-    };
+            .find(|wake| wake.at == at && wake.by == *by)
+    });
     let trigger = carried.and_then(|wake| {
         let first = wake
             .items
@@ -506,12 +537,12 @@ fn woken_by_said(app: &App, by: &ManagerWokenBy, at: &str) -> String {
     said
 }
 
-fn woke_said(app: &App, face: &ProjectManager, now: f64) -> String {
+fn woke_said(app: &App, face: &ProjectManager, now: f64, read: Option<&ManagerSuccess>) -> String {
     let woke = face.woke.as_ref().map(|woke| {
         format!(
             "{} by {}",
             ago(&woke.at, now),
-            woken_by_said(app, &woke.by, &woke.at)
+            woken_by_said(app, &woke.by, &woke.at, read)
         )
     });
     let asleep = if face.paused {
@@ -652,7 +683,20 @@ fn strip(app: &App, k: &Kit, face: &ProjectManager) -> El {
                         .font(k.ty.body_medium)
                         .color(k.c.text_strong),
                 )
-                .child(stat(k, "manager-woke", woke_said(app, face, now))),
+                .child(stat(
+                    k,
+                    "manager-woke",
+                    woke_said(
+                        app,
+                        face,
+                        now,
+                        app.pages
+                            .manager
+                            .read
+                            .as_ref()
+                            .and_then(|read| read.as_ref().ok()),
+                    ),
+                )),
         )
         .child(stat(
             k,
@@ -1028,9 +1072,7 @@ pub fn manager_glyph(k: &Kit, face: &ProjectManager, size: f32) -> El {
 
 /// The Manager beside its Project's board; `narrow` folds it to one strip above the board.
 pub fn rail(app: &App, k: &Kit, scope: &Scope, face: &ProjectManager, narrow: bool) -> El {
-    let needs = app
-        .project_of(scope)
-        .map_or(0.0, |(_, project)| project.needs);
+    let needs = crate::board::model::needs_of(&app.machines, scope);
     let head = row()
         .w_full()
         .gap(8.0)
@@ -1047,8 +1089,14 @@ pub fn rail(app: &App, k: &Kit, scope: &Scope, face: &ProjectManager, narrow: bo
         .child(button(k, "manager-rail-open", "Open", |app| {
             app.open_page(Page::Manager)
         }));
-    let woke = muted(k, woke_said(app, face, app.board.now())).key("manager-rail-woke");
-    let waits = (needs > 0.0).then(|| {
+    let shown = &app.pages.manager;
+    let read = shown
+        .read
+        .as_ref()
+        .filter(|_| shown.project.as_ref() == Some(scope))
+        .and_then(|read| read.as_ref().ok());
+    let woke = muted(k, woke_said(app, face, app.board.now(), read)).key("manager-rail-woke");
+    let waits = (needs > 0).then(|| {
         row().child(button(
             k,
             "manager-rail-waits",
@@ -1064,8 +1112,8 @@ pub fn rail(app: &App, k: &Kit, scope: &Scope, face: &ProjectManager, narrow: bo
     if narrow {
         return rail;
     }
-    let handover = match &app.pages.manager.rail_handover {
-        Some((read, Ok(said))) if read == scope => {
+    let handover = match (&shown.project, &shown.handover) {
+        (Some(read), Some(Ok(said))) if read == scope => {
             let short: Vec<&str> = said
                 .lines()
                 .filter(|line| !line.trim().is_empty())
@@ -1093,7 +1141,7 @@ pub fn rail(app: &App, k: &Kit, scope: &Scope, face: &ProjectManager, narrow: bo
             Button::new("Send")
                 .variant(ButtonVariant::Contrast)
                 .control_size(ControlSize::Small)
-                .disabled(app.pages.manager.ask.text.trim().is_empty())
+                .disabled(face.paused || app.pages.manager.ask.text.trim().is_empty())
                 .on_press(App::ask_manager)
                 .build(k)
                 .key("manager-ask-send"),
