@@ -8644,3 +8644,46 @@ fn the_shared_branches_tab_is_empty_tells_a_project_without_a_repository_and_an_
     assert!(node(&runtime, "shared-empty").is_none());
     assert!(harness.fake.asked_of("sharedBranches").is_empty());
 }
+
+#[test]
+fn a_long_projects_facts_wrap_clear_of_its_actions_in_a_narrow_window() {
+    let harness = Harness::new();
+    let long = json!({"machine": pc(), "message": {
+        "_tag": "Snapshot", "installation": "inst-pc", "build": "0.110.0",
+        "protocol": 7, "files": true, "herds": [{"id": "h1"}], "seq": 1, "tasks": [],
+        "projects": [{"installation": "inst-pc", "id": "project-payments",
+            "name": "CustomerAccountsAndPaymentsReconciliationPlatform",
+            "starred": true, "archived": false, "tasks": 0.0, "needs": 0.0,
+            "repository": "github.com/cego/collie", "forge": "github",
+            "linear": {"name": "Collie", "url": "https://linear.app/cego/project/collie"}}],
+    }});
+    let mut runtime = runtime_of(&harness, vec![long]);
+    press(&mut runtime, "project-inst-pc-project-payments");
+    let mut at = |size: (f32, f32)| {
+        runtime.set_viewport(size, 1.0);
+        settle_layout(&mut runtime);
+        let elements = runtime.elements();
+        let rect_of = |key: &str| {
+            elements
+                .iter()
+                .find(|e| e.key.as_deref() == Some(key) && !e.exiting)
+                .unwrap_or_else(|| panic!("no {key}"))
+                .rect
+        };
+        (rect_of("project-facts"), rect_of("project-actions"))
+    };
+    let (whole, _) = at((1920.0, 1080.0));
+    let (facts, menu) = at((960.0, 720.0));
+    assert!(
+        facts[0] + facts[2] <= menu[0],
+        "the facts {facts:?} end before the actions {menu:?}"
+    );
+    assert!(
+        facts[2] < whole[2],
+        "the facts {facts:?} are narrower than on one line {whole:?}"
+    );
+    assert!(
+        facts[3] > whole[3] + 0.5,
+        "so they take more lines: {facts:?} against {whole:?}"
+    );
+}

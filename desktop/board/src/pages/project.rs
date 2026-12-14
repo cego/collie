@@ -307,10 +307,11 @@ fn header(app: &App, k: &Kit, layer: &mut Vec<El>, installation: &str, project: 
                 .label(said)
                 .font(k.ty.text_small)
                 .color(k.c.text_muted)
+                .wrap()
+                .grow(1.0)
                 .shrink()
                 .min_w(0.0),
         )
-        .child(el().grow(1.0))
         .child(actions(app, k, layer, installation, project));
     let archived = project.archived.then(|| {
         super::common::muted(
