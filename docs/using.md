@@ -2640,8 +2640,8 @@ banner. A card's record is its Task's page, which opens on **Overview** unless t
 tab or a jump chose one, or the Task is in Planning: then **Plan & chat** leads the tabs, Overview
 second, and the page opens on it; a Run's record opened outside a Task opens on **Flow** where the host
 supplies one. The page has six tabs, in order: **Overview**; **Plan & chat**, the plan with a
-button that opens the Task's chat; **Flow**; **Review & test**, the review, the checks not yet proved and the diff, with a
-switch between them where the Run has both; **Evidence**, with **Artefacts** and **Log** folded
+button that opens the Task's chat; **Flow**; **Review & test**, the workspace that says whether the Task is ready to ship (below), with a
+switch between the review and the diff where the Run has both; **Evidence**, with **Artefacts** and **Log** folded
 under it; and **Agents**, the live pane. A tab with nothing to show is left out: a queued Task
 has only Overview and Plan & chat, an ended Task with no live agent has no Agents, and a Run with no checks, files, artefacts
 or log has no Evidence. A tab
@@ -2788,7 +2788,12 @@ the **Diff** tab, select a line or a range of lines on either side, unified or s
 side, or press the gutter's button beside a line, and the comment opens under those lines;
 once added it stays drawn there, where you can edit or remove it too. Each
 comment is a draft that Desktop keeps for that Run while it runs, through tab switches and
-closing the record, and sends to no host until you send it. The Diff tab's viewed ticks are
+closing the record, and sends to no host until you send it. A draft is one of three kinds,
+chosen in the box: **Comment** says what should change; **Suggest replacement** gives the
+text that should stand instead; **Delete** marks the text for deletion, with a reason if
+you give one. The box stays open until you save it, cancel it, press Escape or leave the
+tab. The list names each draft's kind. Desktop never applies a replacement or a deletion
+itself: they go to the agent like a comment. The Diff tab's viewed ticks are
 kept the same way, until Desktop quits, and no host is told of them.
 
 The merge request tab's **Diff** shows that merge request's own diff at the head its panel
@@ -2808,22 +2813,63 @@ gets them — **The planner** for plan comments, otherwise **The agent at work**
 builder), a role the Run has a live agent in, or one of its live agents, labelled as the
 Agents tab labels them; a Run on a Machine whose Collie predates addressed deliveries
 (board protocol 3, or a saved board) offers only its live agents, with the planner first
-for plan comments and otherwise the newest —
+for plan comments and otherwise its live builder —
 and **Send**. Your explicit recipient choice takes precedence. Plan comments ask for revision
 without answering the Run's next-choice menu. The line it leaves says whether the agent was
 seen to take it, or whether the message is queued durably until the agent is idle.
 Queued acceptance clears the sent drafts: the host keeps their exact words and submits
 them when supported, including while a planner waits at its menu. Every draft goes as one message, word
 for word, each item naming the plan file, or `path:line` with `(as it was)` for removed
-lines and, on a merge request's diff, that merge request and head, quoting what you selected and giving your words;
+lines and, on a merge request's diff, that merge request and head, quoting what you selected and giving your words,
+"Replace it with:" and the replacement, or "Delete this." and your reason. Where the Task has
+more than one merge request, a draft on a merge request's diff says which one, as
+"on !609", in the box, the list and the message; with one, nothing is added;
 one the agent would see as more than 3 lines or 700 characters arrives as a file in the Run,
 under a line saying it is from the human in Desktop. Only the drafts that were sent are
 cleared; if the host refuses, its words are shown and every draft is kept, as is one you
 edited while it was sending. A successful **Try again** clears the original sent drafts
-and keeps any later edits. With no live agent, Send is disabled and the list says "This
-Run has no live agent to tell". Desktop never edits the plan: the
+and keeps any later edits. With no live agent on a Run whose host offers a follow-up it can start
+now — asked once the tray has drafts, and again when the Run's status changes, so a Workflow
+that declares none or work already disposed does not count — the only choice is **A follow-up Run**, and its button is **Send back with N comments…**: it opens
+**Send back to the builder**, a note Desktop drafts and you edit. The note names each Check
+whose newest attempt is not what it should be, gives each draft as one line, and lists the
+Task's acceptance criteria no human has ticked. **Send back** starts one follow-up Run on the
+same branch, its text the note followed by the drafts as one message, as above. The drafts
+are cleared once the follow-up has started; if the host refuses, its words are shown in the
+form and every draft is kept. With no live agent and no follow-up offered, Send is disabled
+and the list says nobody is live on the Run to take them. Desktop never edits the plan: the
 agent does, and the Plan & chat tab shows its rewrite. An agent sends the same kind of message with
 `collie run steer --to`.
+
+**Review & test** puts what says whether the Task is ready to ship beside its diff, from the
+top. The **Gate** says one fact a line, each with where it comes from: the merge request's
+pipeline at its head ("Pipeline passed on !7"), "N of M Checks proved, by Collie", the newest
+review from the Task's Runs (its verdict, findings and open findings, and the Run that wrote
+it), and, where a Stage Run registered a `stage` link, "Staged on <name> · open", which opens
+it, with that Run's state. Then **Acceptance criteria**, the Task's tickets' criteria under "N
+of M checked". Only a human's tick, from the CLI, the board or Desktop, counts and checks its
+box; an agent's tick reads "<agent> says met" with its time, and every tick says who and when.
+Ticking or unticking a box records one `criterion_tick` act as you; a Check never ticks a
+criterion. Then the Checks not proved, as above, the diff and its drafts, and the action bar:
+**Send back…**, and **Stage** and **Release…** where the Run offers them. **Release…** asks
+first, naming every criterion no human ticked and every Check not proved; it is a warning, not
+a gate, and its button still releases. A host
+that sends no criteria or stage link leaves those parts out and draws the rest. Narrower than
+1400 points, the same parts stack in the same order and scroll as one, the gate and criteria above the diff.
+
+The plan is read at a reading width, centred beside its list of files. **Raw**, beside
+**Rendered** above the file, shows the open file's markdown source instead, and stays chosen
+while the Task is open, on any of its Runs; comments are written on the rendered file. Sending
+comments on the plan a Run shows marks the delivery, and the host keeps the plan's files as they
+were sent, on the Run whose plan it is: the Run itself, or the planning Run whose plan another
+Run was started from, while that plan is still the one in that Run's directory; a plan from
+elsewhere is no Run's, and its sends are not recorded. From then on a line at the head of the tab says "Sent 24 Oct, 11:22 by mk
+· 2 files changed", the file list marks each file new, revised or removed since, listing too any
+file beside the spec and tickets that changed (an image among them opens as the image), and a revised file opens with what changed
+above it: each section's heading, then its added lines with `+` and removed lines with `-`, as
+a Task spec's revisions are compared. Where the host compared only the start of a large file,
+the comparison says so. Only the latest send is shown, and with none the tab is unchanged.
+Comments on another Run's plan, sent with a change's, do not mark the delivery.
 
 A comment box names where its words go before you send them. **Private draft** is the
 default and works as above. On a merge request's diff, **Thread** posts the words as a
