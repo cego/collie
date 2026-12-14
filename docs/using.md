@@ -1973,7 +1973,8 @@ On **Plan & chat** you plan with the Task chat, and the panel beside it shows wh
 writes. The chat writes the plan to the Task spec (`task_edit_spec`), and the panel draws its
 current revision as the board says it moved: the objective, then each ticket with its number,
 title, how many acceptance criteria it has and its repository. **Read and review** opens the
-whole spec in place. Before the chat has written one, the panel says "No spec yet". Below the
+plan reader on the spec beside the chat, with the spec and each ticket's own section as its
+files, rendered or raw; **Back to the plan** returns to the panel. Before the chat has written one, the panel says "No spec yet". Below the
 spec, the host says whether the plan is ready to hand over: "Ready to hand over" with the
 revision's ticket and criterion counts, or, under "Before it can be handed over", each thing
 still missing in the host's words. Desktop never decides this from the spec itself. Once a Run

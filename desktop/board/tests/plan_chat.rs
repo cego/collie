@@ -9,6 +9,8 @@ use serde_json::{Value, json};
 
 const NOW: f64 = 1_794_398_400_000.0;
 
+const SPEC_TEXT: &str = "# Retry refunds\n\n## Objective\n\nA refund that timed out is retried once.\n\n## Tickets\n\n### 01: Mark a timed-out refund\n\nRepo: collie\n\n- [ ] A timeout is recorded.\n- [ ] It is recorded once.\n\n### 02: Retry it once\n\nRepo: collie\n\n### 03: Show the retry\n\nRepo: payments-web\n\n- [ ] The retry is listed.\n";
+
 fn planning(more: Value) -> Value {
     let mut task = json!({
         "id": "t-plan", "name": "Plan the refund retries", "project": "content", "state": "quiet",
@@ -47,7 +49,7 @@ fn ticket(id: &str, title: &str, repo: &str, criteria: &[&str]) -> Value {
 fn spec(revision: f64, tickets: Value) -> Value {
     json!({"revision": revision, "at": "2026-12-11T11:00:00Z", "actor": "task-chat",
         "rationale": null, "objective": "A refund that timed out is retried once.",
-        "done": null, "text": "# Retry refunds\n", "tickets": tickets, "source": null})
+        "done": null, "text": SPEC_TEXT, "tickets": tickets, "source": null})
 }
 
 /// Three tickets: the second has no acceptance criteria yet.
@@ -366,4 +368,26 @@ fn a_hand_over_on_a_machine_out_of_reach_cannot_be_confirmed_from_beside_the_tas
     press(&mut runtime, "plan-decisions/proposal/plan-review");
     assert!(node(&runtime, "confirm").is_none(), "no dialog opens");
     assert!(acts(&harness, "Confirm").is_empty());
+}
+
+#[test]
+fn read_and_review_opens_the_plan_reader_on_the_task_spec_and_its_tickets_then_comes_back() {
+    let harness = Harness::new();
+    let mut runtime = opened(&harness, planning(json!({})), three_tickets());
+    press(&mut runtime, "plan-read");
+    assert_eq!(name(&runtime, "plan-file-spec-md"), "Spec");
+    assert_eq!(name(&runtime, "plan-file-ticket-02"), "02 Retry it once");
+    press(&mut runtime, "plan-shown/segment1");
+    assert_eq!(name(&runtime, "plan-raw"), SPEC_TEXT);
+    press(&mut runtime, "plan-file-ticket-02");
+    assert_eq!(
+        name(&runtime, "plan-raw"),
+        "### 02: Retry it once\n\nRepo: collie\n"
+    );
+    press(&mut runtime, "plan-reader-back");
+    assert!(node(&runtime, "plan-files").is_none(), "the reader closes");
+    assert!(
+        node(&runtime, "plan-ticket-02").is_some(),
+        "on the plan panel"
+    );
 }

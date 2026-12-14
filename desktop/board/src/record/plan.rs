@@ -3,7 +3,7 @@
 
 use super::Record;
 use super::overview::{decision, read_of};
-use super::view::{fold, heading, markdown, quiet, section};
+use super::view::{heading, markdown, quiet, section};
 use crate::App;
 use crate::board::answers::open_questions;
 use crate::board::view::proposed;
@@ -11,21 +11,24 @@ use collie_desktop_protocol::generated::{
     Decision, HandOver, Task, TaskContextSuccessCurrent, TaskContextSuccessCurrentTicket,
 };
 use rune::{El, col, row, text};
-use rune_kit::Kit;
+use rune_kit::{Button, ButtonVariant, ControlSize, Kit};
 
 /// `run_plan` is the Run's own plan, drawn where the Task keeps no spec.
 pub(super) fn panel(app: &App, record: &Record, run_plan: Option<El>, k: &Kit) -> El {
     let task = app.task_of_record();
-    col()
+    let panel = col()
         .key("plan-panel")
         .gap(16.0)
         .w_full()
-        .children(task.and_then(|task| decisions(app, record, task, k)))
-        .child(spec(app, record, run_plan, k))
-        .children(
-            task.and_then(|task| task.hand_over.as_ref())
-                .map(|h| readiness(h, k)),
-        )
+        .children(task.and_then(|task| decisions(app, record, task, k)));
+    let panel = match run_plan {
+        Some(run_plan) => panel.grow(1.0).min_h(0.0).child(run_plan),
+        None => panel.child(spec(record, k)),
+    };
+    panel.children(
+        task.and_then(|task| task.hand_over.as_ref())
+            .map(|h| readiness(h, k)),
+    )
 }
 
 /// The Task's open Decisions as its card has them: each Run question, and a Proposal.
@@ -49,16 +52,15 @@ fn decisions(app: &App, record: &Record, task: &Task, k: &Kit) -> Option<El> {
     (!each.is_empty()).then(|| section("plan-decisions", "Needs you", k, each))
 }
 
-fn spec(app: &App, record: &Record, run_plan: Option<El>, k: &Kit) -> El {
+fn spec(record: &Record, k: &Kit) -> El {
     let current = read_of(record).and_then(|read| read.current.as_ref());
-    let body = match (current, &record.context, run_plan) {
-        (Some(current), _, _) => written(app, current, k),
-        (None, None, _) => vec![quiet("Reading the Task's spec…", k).key("plan-spec-reading")],
-        (None, Some(Err(why)), _) => {
+    let body = match (current, &record.context) {
+        (Some(current), _) => written(current, k),
+        (None, None) => vec![quiet("Reading the Task's spec…", k).key("plan-spec-reading")],
+        (None, Some(Err(why))) => {
             vec![quiet(format!("Its spec could not be read: {why}"), k).key("plan-spec-unread")]
         }
-        (None, Some(Ok(_)), Some(run_plan)) => vec![run_plan],
-        (None, Some(Ok(_)), None) => vec![
+        (None, Some(Ok(_))) => vec![
             quiet("No spec yet", k).key("plan-spec-none"),
             quiet("The Task chat writes it here as you plan.", k),
         ],
@@ -66,7 +68,7 @@ fn spec(app: &App, record: &Record, run_plan: Option<El>, k: &Kit) -> El {
     section("plan-spec", "Plan", k, body)
 }
 
-fn written(app: &App, current: &TaskContextSuccessCurrent, k: &Kit) -> Vec<El> {
+fn written(current: &TaskContextSuccessCurrent, k: &Kit) -> Vec<El> {
     let mut said = vec![
         quiet(format!("Revision {}", current.revision), k).key("plan-revision"),
         markdown(&current.objective, k).key("plan-objective"),
@@ -75,15 +77,16 @@ fn written(app: &App, current: &TaskContextSuccessCurrent, k: &Kit) -> Vec<El> {
         said.push(heading("Tickets", k));
         said.extend(current.tickets.iter().map(|t| ticket(t, k)));
     }
-    let whole = current.text.clone();
-    said.push(fold(
-        app,
-        k,
-        "plan-read",
-        "plan-spec",
-        "Read and review".into(),
-        move || markdown(&whole, k),
-    ));
+    said.push(
+        row().child(
+            Button::new("Read and review")
+                .variant(ButtonVariant::Outline)
+                .control_size(ControlSize::Small)
+                .on_press(|app: &mut App| app.read_spec(Some("SPEC.md".into())))
+                .build(k)
+                .key("plan-read"),
+        ),
+    );
     said
 }
 

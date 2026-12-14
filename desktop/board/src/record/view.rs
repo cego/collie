@@ -16,9 +16,9 @@ use crate::flow::inspector::{self, Part};
 use crate::shell::panes::{Held, Side};
 use crate::{App, flow, icons};
 use collie_desktop_protocol::generated::{
-    Agent, Category, DetailMr, EvidenceItem, Finding, GlyphState, Lane, Node, NodeRun,
+    Agent, Category, DetailMr, EvidenceItem, Finding, GlyphState, Lane, Node, NodeRun, Plan,
     PlanFileChange, PlanSent, Review, Ships, Side as FindingSide, Task, TaskChangesSuccess,
-    Verification, VerificationResult,
+    TaskContextSuccessCurrent, Verification, VerificationResult,
 };
 use collie_desktop_terminal::view::{Link, Tab as Pane, rgb_of, terminal};
 use rune::{El, Key, KeyEvent, ScrollSpec, SurfaceFit, Transition, Tx, col, row, text};
@@ -587,11 +587,15 @@ fn plan_and_chat(app: &App, record: &Record, k: &Kit) -> El {
         .on_press(App::chat_about_task)
         .build(k)
         .key("plan-chat");
-    let run_plan = record
-        .detail()
-        .is_some_and(|d| d.plan.is_some())
+    let current = super::overview::read_of(record).and_then(|read| read.current.as_ref());
+    let reading = current.filter(|_| record.spec_file.is_some());
+    let run_plan = (current.is_none() && record.detail().is_some_and(|d| d.plan.is_some()))
         .then(|| plan_tab(app, record, k));
-    let plan = super::plan::panel(app, record, run_plan, k);
+    let wide = reading.is_some() || run_plan.is_some();
+    let plan = match reading {
+        Some(current) => reader(app, record, Read::Spec(current), k),
+        None => super::plan::panel(app, record, run_plan, k),
+    };
     if app.step_pane().is_none() {
         let refused = record.chat_refused.as_ref().map(|(why, _)| {
             row()
@@ -643,13 +647,14 @@ fn plan_and_chat(app: &App, record: &Record, k: &Kit) -> El {
                 .h_full()
                 .child(step_terminal(app, record, k)),
         )
-        .child(
-            col()
+        .child(match wide {
+            true => col().grow(1.0).w(0.0).min_h(0.0).h_full().child(plan),
+            false => col()
                 .w(360.0)
                 .min_h(0.0)
                 .h_full()
                 .child(scrolled("plan-scroll", plan)),
-        )
+        })
 }
 
 /// The narrowest record that keeps the diff and its drafts readable beside the rail.
@@ -3121,6 +3126,13 @@ impl App {
     }
 
     /// Shows the plan's files as their markdown source, or rendered, while the Task is open.
+    /// Opens the plan reader on a file of the Task spec, or closes it back to the plan panel.
+    pub fn read_spec(&mut self, file: Option<String>) {
+        if let Some(record) = &mut self.record.open {
+            record.spec_file = file;
+        }
+    }
+
     pub fn show_plan_raw(&mut self, raw: bool) {
         if let Some(record) = &mut self.record.open {
             record.raw = raw;
@@ -3426,11 +3438,52 @@ fn plan_changes(change: &PlanFileChange, k: &Kit) -> El {
 const PLAN_W: f32 = 720.0;
 
 fn plan_tab(app: &App, record: &Record, k: &Kit) -> El {
-    let Some(plan) = record.detail().and_then(|d| d.plan.as_ref()) else {
-        return unread(record, "Reading the plan…", k);
+    match record.detail().and_then(|d| d.plan.as_ref()) {
+        Some(plan) => reader(app, record, Read::Run(plan), k),
+        None => unread(record, "Reading the plan…", k),
+    }
+}
+
+/// What the plan reader reads: a Run's plan files, or the Task spec with a file per ticket.
+pub(super) enum Read<'a> {
+    Run(&'a Plan),
+    Spec(&'a TaskContextSuccessCurrent),
+}
+
+/// A ticket's own section of the Task spec, from its heading to the next of its level or above.
+fn ticket_section(text: &str, id: &str) -> Option<String> {
+    let number = id.trim_start_matches('0');
+    let level = |line: &str| line.chars().take_while(|c| *c == '#').count();
+    let mut lines = text.lines().skip_while(|line| {
+        level(line) != 3
+            || line[3..]
+                .trim_start()
+                .trim_start_matches('0')
+                .split(|c: char| !c.is_ascii_digit())
+                .next()
+                != Some(number)
+    });
+    let heading = lines.next()?;
+    let mut section = vec![heading];
+    section.extend(lines.take_while(|line| !(1..=3).contains(&level(line))));
+    while section.last().is_some_and(|line| line.trim().is_empty()) {
+        section.pop();
+    }
+    Some(section.join("\n") + "\n")
+}
+
+pub(super) fn reader(app: &App, record: &Record, read: Read<'_>, k: &Kit) -> El {
+    let (plan, spec) = match read {
+        Read::Run(plan) => (Some(plan), None),
+        Read::Spec(spec) => (None, Some(spec)),
     };
-    let sent = plan.sent.as_ref();
-    let file = record.plan_file.clone().unwrap_or_else(|| "SPEC.md".into());
+    let sent = plan.and_then(|plan| plan.sent.as_ref());
+    let file = match spec {
+        Some(_) => record.spec_file.clone(),
+        None => record.plan_file.clone(),
+    }
+    .unwrap_or_else(|| "SPEC.md".into());
+    let of_spec = spec.is_some();
     let entry = |path: String, title: String, done: Option<bool>| {
         let chosen = path == file;
         let open = path.clone();
@@ -3455,7 +3508,13 @@ fn plan_tab(app: &App, record: &Record, k: &Kit) -> El {
             .py(5.0)
             .radius(k.radius.sm)
             .fill(if chosen { k.c.layer_03 } else { k.c.layer_01 })
-            .on_press(move |app: &mut App| app.show_plan_file(open.clone()))
+            .on_press(move |app: &mut App| {
+                if of_spec {
+                    app.read_spec(Some(open.clone()));
+                } else {
+                    app.show_plan_file(open.clone());
+                }
+            })
             .child(
                 text(mark.trim().to_string())
                     .font(k.ty.small)
@@ -3480,8 +3539,8 @@ fn plan_tab(app: &App, record: &Record, k: &Kit) -> El {
     let listed = |path: &str| {
         path == "SPEC.md"
             || plan
-                .tickets
-                .iter()
+                .into_iter()
+                .flat_map(|plan| &plan.tickets)
                 .any(|t| path == format!("issues/{}", t.file))
     };
     let unlisted: Vec<String> = sent
@@ -3507,7 +3566,7 @@ fn plan_tab(app: &App, record: &Record, k: &Kit) -> El {
         .label("Plan files")
         .gap(2.0)
         .w(240.0)
-        .children(plan_progress(&plan.tickets).map(|p| {
+        .children(plan.and_then(|plan| plan_progress(&plan.tickets)).map(|p| {
             text(p)
                 .key("plan-progress")
                 .font(k.ty.small)
@@ -3515,10 +3574,17 @@ fn plan_tab(app: &App, record: &Record, k: &Kit) -> El {
         }))
         .child(entry("SPEC.md".into(), "Spec".into(), None))
         .children(
-            plan.tickets
-                .iter()
+            plan.into_iter()
+                .flat_map(|plan| &plan.tickets)
                 .map(|t| entry(format!("issues/{}", t.file), t.title.clone(), Some(t.done))),
         )
+        .children(spec.into_iter().flat_map(|spec| &spec.tickets).map(|t| {
+            entry(
+                format!("ticket:{}", t.id),
+                format!("{} {}", t.id, t.title),
+                None,
+            )
+        }))
         .children(
             unlisted
                 .into_iter()
@@ -3526,10 +3592,17 @@ fn plan_tab(app: &App, record: &Record, k: &Kit) -> El {
         )
         .children(removed);
     let image = match record.items.get(&format!("plan:{file}")) {
-        Some(Item::Image(image)) => Some(image),
+        Some(Item::Image(image)) if plan.is_some() => Some(image),
         _ => None,
     };
-    let shown = match plan_text(record, &file) {
+    let source = match spec {
+        Some(spec) => match file.strip_prefix("ticket:") {
+            Some(id) => ticket_section(&spec.text, id).map(Ok),
+            None => Some(Ok(spec.text.clone())),
+        },
+        None => plan_text(record, &file),
+    };
+    let shown = match source {
         None if let Some(image) = image => rune::el()
             .key("plan-image")
             .role("img")
@@ -3546,6 +3619,11 @@ fn plan_tab(app: &App, record: &Record, k: &Kit) -> El {
             .selectable(true)
             .wrap()
             .w_full(),
+        Some(Ok(source)) if spec.is_some() => Markdown::new(source)
+            .selectable(true)
+            .build(k)
+            .w_full()
+            .key("plan-text"),
         Some(Ok(source)) => {
             let at = file.clone();
             Markdown::new(source)
@@ -3595,11 +3673,19 @@ fn plan_tab(app: &App, record: &Record, k: &Kit) -> El {
                 .on_pick(|app: &mut App, at, _| app.show_plan_raw(at == 1))
                 .build(k)
                 .key("plan-shown"),
-        );
+        )
+        .children(spec.map(|_| {
+            Button::new("Back to the plan")
+                .variant(ButtonVariant::Ghost)
+                .control_size(ControlSize::Small)
+                .on_press(|app: &mut App| app.read_spec(None))
+                .build(k)
+                .key("plan-reader-back")
+        }));
     let composer = record
         .anchor
         .as_ref()
-        .filter(|_| record.editing.is_none() && !record.raw)
+        .filter(|_| plan.is_some() && record.editing.is_none() && !record.raw)
         .map(|anchor| plan_composer(record, anchor, k));
     let content = col()
         .gap(8.0)
@@ -3621,18 +3707,17 @@ fn plan_tab(app: &App, record: &Record, k: &Kit) -> El {
         .child(bar)
         .children(composer)
         .child(scrolled("plan-scroll", reading));
-    with_drafts(
-        app,
-        record,
-        row()
-            .gap(16.0)
-            .grow(1.0)
-            .min_h(0.0)
-            .w_full()
-            .child(files)
-            .child(content),
-        k,
-    )
+    let both = row()
+        .gap(16.0)
+        .grow(1.0)
+        .min_h(0.0)
+        .w_full()
+        .child(files)
+        .child(content);
+    if spec.is_some() {
+        return both;
+    }
+    with_drafts(app, record, both, k)
 }
 
 /// The kinds a draft can be, in the order the comment box offers them.

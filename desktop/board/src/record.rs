@@ -162,6 +162,8 @@ pub struct Record {
     pub items: HashMap<String, Item>,
     /// The plan file shown on Plan.
     pub plan_file: Option<String>,
+    /// The Task spec's file open in the plan reader; none shows the plan panel.
+    pub spec_file: Option<String>,
     /// Whether Plan shows its files' markdown source rather than rendered.
     pub raw: bool,
     /// A followed location the diff does not show, read-only.
@@ -256,6 +258,7 @@ impl Record {
             chosen: None,
             items: HashMap::new(),
             plan_file: None,
+            spec_file: None,
             raw: false,
             source: None,
             picked: None,
