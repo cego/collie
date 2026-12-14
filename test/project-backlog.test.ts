@@ -1064,6 +1064,10 @@ test("a grown finished set replaces the suggestion, Not now holds until another 
       expect(third?.issues).toEqual(["PAY-1", "PAY-2", "PAY-3"]);
       expect(third?.putOff).toBeUndefined();
       expect(third?.id).not.toBe(second.id);
+      const superseded = yield* operator
+        .confirm({ proposal: second.id ?? "", hash: second.hash ?? "", request: "late-yes" })
+        .pipe(Effect.flip);
+      expect(superseded).toMatchObject({ refused: "not_pending" });
       expect(moves()).toEqual([]);
     }),
   ));
@@ -1142,26 +1146,29 @@ test("issues of two teams are suggested to each team's own completed state, and 
     }),
   ));
 
-test("a read asked again suggests the put-off issues anew, so the human can still move them after Not now", () =>
+test("Not now holds across reads, and the human's later yes confirms the suggestion they put off, once", () =>
   hosting(mergedPull({ environments: production(MERGED) }), "github", (host) =>
     Effect.gen(function* () {
       const { door, payments, proposal, hash } = yield* finishedIssues(host, false);
       const operator = yield* operatorOf(host);
       yield* operator.decline({ proposal, hash, request: "not-now" });
-      expect((yield* backlogOf(door, payments)).suggestion?.putOff).toBe(true);
-      const again = (yield* door
-        .projectBacklog({ project: payments, again: true })
-        .pipe(Effect.orDie)).suggestion;
-      expect(again).toMatchObject({ issues: ["PAY-1"] });
-      expect(again?.putOff).toBeUndefined();
-      expect(again?.id).not.toBe(proposal);
-      const carried = yield* operator.confirm({
-        proposal: again?.id ?? "",
-        hash: again?.hash ?? "",
-        request: "move-1",
-      });
+      for (const _ of [1, 2]) {
+        expect((yield* backlogOf(door, payments)).suggestion).toMatchObject({
+          id: proposal,
+          putOff: true,
+        });
+      }
+      const carried = yield* operator.confirm({ proposal, hash, request: "move-1" });
       expect(carried.results).toMatchObject([{ kind: "linear_complete", state: "applied" }]);
       expect(linearState(1)?.name).toBe("Released");
+      const read = yield* backlogOf(door, payments);
+      expect(read.suggestion).toBeUndefined();
+      expect(read.moved?.issues).toMatchObject([{ ref: "PAY-1", canMoveBack: true }]);
+      const twice = yield* operator
+        .confirm({ proposal, hash, request: "move-2" })
+        .pipe(Effect.flip);
+      expect(twice).toMatchObject({ refused: "not_pending" });
+      expect(moves()).toHaveLength(1);
     }),
   ));
 

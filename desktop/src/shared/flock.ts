@@ -732,7 +732,6 @@ export const DesktopRpcs = RpcGroup.make(
       installation: Schema.String,
       project: Schema.String,
       after: Schema.optional(Schema.String),
-      again: Schema.optional(Schema.Boolean),
     },
     success: ProjectBacklog,
     error: ActionFailed,

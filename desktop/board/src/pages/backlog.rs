@@ -58,18 +58,6 @@ pub struct Backlog {
 }
 
 impl Backlog {
-    fn first_page(&mut self, page: ProjectBacklogSuccess) {
-        let suggested = page.suggestion.as_ref().map(|s| s.id.clone());
-        if self.ticks_of != suggested {
-            self.ticks_of = suggested;
-            self.unticked.clear();
-            self.shown = false;
-        }
-        self.read = Some(page);
-        self.failed = None;
-        self.more_failed = None;
-    }
-
     pub fn opened(app: &mut App) {
         let project = app.nav.scope.clone();
         let reads = app.pages.backlog.reads + 1;
@@ -140,7 +128,17 @@ impl App {
                         shown.items.extend(page.items);
                         shown.next = page.next;
                     }
-                    (Ok(page), None) => state.first_page(page),
+                    (Ok(page), None) => {
+                        let suggested = page.suggestion.as_ref().map(|s| s.id.clone());
+                        if state.ticks_of != suggested {
+                            state.ticks_of = suggested;
+                            state.unticked.clear();
+                            state.shown = false;
+                        }
+                        state.read = Some(page);
+                        state.failed = None;
+                        state.more_failed = None;
+                    }
                     (Err(why), Some(_)) => state.more_failed = Some(why.0),
                     (Err(why), None) => state.failed = Some(why.0),
                 }
@@ -221,79 +219,40 @@ impl App {
         let Some(suggestion) = self.finished_suggestion() else {
             return;
         };
-        if suggestion.put_off == Some(true) {
-            return self.move_put_off(&suggestion);
-        }
-        let Some(confirm) = confirm(suggestion, &self.pages.backlog.unticked) else {
-            return;
-        };
-        self.done_act(vec![confirm]);
-    }
-
-    /// A declined suggestion cannot be confirmed, so the host is asked to suggest it again
-    /// and the new one is confirmed with the same issues left out.
-    fn move_put_off(&mut self, suggestion: &BacklogSuggestion) {
-        let left: Vec<String> = self
+        let skip: Vec<i64> = self
             .pages
             .backlog
             .unticked
             .iter()
-            .filter_map(|&index| suggestion.issues.get(index).cloned())
+            .map(|&index| index as i64)
             .collect();
-        let Some(batch) = self.done_batch(1) else {
+        if skip.len() >= suggestion.issues.len() {
             return;
-        };
-        let (Some(project), Some(core)) = (&self.pages.backlog.project, &self.core) else {
-            return;
-        };
-        core.request(
-            "projectBacklog",
-            json!({ "installation": project.installation, "project": project.id, "again": true }),
-            move |app: &mut App, read: Result<ProjectBacklogSuccess, CallError>| {
-                let state = &mut app.pages.backlog;
-                if state.batch != batch {
-                    return;
-                }
-                let page = match read {
-                    Ok(page) => page,
-                    Err(why) => {
-                        state.answering = 0;
-                        state.done_refused.push(why.0);
-                        return;
-                    }
-                };
-                state.reads += 1;
-                state.reading = false;
-                let fresh = page.suggestion.clone().filter(|s| s.put_off != Some(true));
-                state.first_page(page);
-                let Some(fresh) = fresh else {
-                    state.answering = 0;
-                    return;
-                };
-                state.unticked = fresh
-                    .issues
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, r#ref)| left.contains(r#ref))
-                    .map(|(index, _)| index)
-                    .collect();
-                match confirm(fresh, &state.unticked) {
-                    Some(confirm) => app.done_send(batch, confirm),
-                    None => state.answering = 0,
-                }
-            },
-        );
+        }
+        self.done_act(vec![(
+            None,
+            ActPayloadAction::Confirm(Confirm {
+                tag: ConfirmTag::Confirm,
+                proposal: suggestion.id,
+                hash: suggestion.hash,
+                text: None,
+                skip: (!skip.is_empty()).then_some(skip),
+            }),
+        )]);
     }
 
     fn not_now(&mut self) {
         let Some(suggestion) = self.finished_suggestion() else {
             return;
         };
-        self.done_act(vec![ActPayloadAction::Decline(Decline {
-            tag: DeclineTag::Decline,
-            proposal: suggestion.id,
-            hash: suggestion.hash,
-        })]);
+        self.done_act(vec![(
+            None,
+            ActPayloadAction::Decline(Decline {
+                tag: DeclineTag::Decline,
+                proposal: suggestion.id,
+                hash: suggestion.hash,
+            }),
+        )]);
     }
 
     fn undo_moved(&mut self) {
@@ -311,10 +270,13 @@ impl App {
             .into_iter()
             .filter(|issue| issue.can_move_back)
             .map(|issue| {
-                ActPayloadAction::LinearMoveBack(LinearMoveBack {
-                    tag: LinearMoveBackTag::LinearMoveBack,
-                    issue: issue.id,
-                })
+                (
+                    Some(issue.r#ref),
+                    ActPayloadAction::LinearMoveBack(LinearMoveBack {
+                        tag: LinearMoveBackTag::LinearMoveBack,
+                        issue: issue.id,
+                    }),
+                )
             })
             .collect();
         self.done_act(back);
@@ -335,17 +297,18 @@ impl App {
         Some(state.batch)
     }
 
-    fn done_act(&mut self, actions: Vec<ActPayloadAction>) {
+    /// Each action goes with the issue its refusal is said against, if it is about one.
+    fn done_act(&mut self, actions: Vec<(Option<String>, ActPayloadAction)>) {
         let Some(batch) = self.done_batch(actions.len()) else {
             return;
         };
-        for action in actions {
-            self.done_send(batch, action);
+        for (issue, action) in actions {
+            self.done_send(batch, issue, action);
         }
     }
 
     /// The backlog is read again once the batch's last reply is in.
-    fn done_send(&self, batch: u64, action: ActPayloadAction) {
+    fn done_send(&self, batch: u64, issue: Option<String>, action: ActPayloadAction) {
         let (Some(project), Some(core)) = (&self.pages.backlog.project, &self.core) else {
             return;
         };
@@ -364,7 +327,10 @@ impl App {
                 }
                 state.answering = state.answering.saturating_sub(1);
                 if let Err(why) = said {
-                    state.done_refused.push(why.0);
+                    state.done_refused.push(match issue {
+                        Some(issue) if !why.0.starts_with(&issue) => format!("{issue}: {}", why.0),
+                        _ => why.0,
+                    });
                 }
                 if state.answering == 0 {
                     app.read_backlog(None);
@@ -389,20 +355,6 @@ impl App {
             .and_then(|scope| self.project_of(scope))
             .is_none_or(|(_, project)| project.archived)
     }
-}
-
-/// Confirms the suggestion with the `unticked` indices left out, unless that is all of it.
-fn confirm(suggestion: BacklogSuggestion, unticked: &BTreeSet<usize>) -> Option<ActPayloadAction> {
-    let skip: Vec<i64> = unticked.iter().map(|&index| index as i64).collect();
-    (skip.len() < suggestion.issues.len()).then(|| {
-        ActPayloadAction::Confirm(Confirm {
-            tag: ConfirmTag::Confirm,
-            proposal: suggestion.id,
-            hash: suggestion.hash,
-            text: None,
-            skip: (!skip.is_empty()).then_some(skip),
-        })
-    })
 }
 
 fn title(source: Option<&Source>) -> String {

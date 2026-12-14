@@ -4567,8 +4567,6 @@ pub struct ProjectBacklogPayload {
     pub project: String,
     #[serde(default, skip_serializing_if = "Option::is_none", with = "crate::double_option")]
     pub after: Option<Option<String>>,
-    #[serde(default, skip_serializing_if = "Option::is_none", with = "crate::double_option")]
-    pub again: Option<Option<bool>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

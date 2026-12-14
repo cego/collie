@@ -451,13 +451,23 @@ export function judgeConfirmation(
     return returned;
   }
 
-  const settled = Option.getOrUndefined(
-    Arr.findFirst(
-      lines,
-      (line) => (line.kind === "confirmed" || line.kind === "declined") && line.id === id,
-    ),
+  const answers = Arr.filter(
+    lines,
+    (line) => (line.kind === "confirmed" || line.kind === "declined") && line.id === id,
   );
-  if (settled) {
+  const [settled] = answers;
+  const latestSuggestion = Arr.findLast(
+    lines,
+    (line): line is ProposalRecord => line.kind === "proposal" && isFinishedSuggestion(line),
+  );
+  // WARNING: only the human's Not now on the Project's latest suggestion is undone by a later yes.
+  const putOff =
+    answers.length === 1 &&
+    settled?.kind === "declined" &&
+    doorIn(settled.by) !== "host" &&
+    Option.isSome(latestSuggestion) &&
+    latestSuggestion.value.id === id;
+  if (settled && !putOff) {
     const returned: Confirmed | { readonly refused: ConfirmRefusal; readonly detail: string } = {
       refused: "not_pending",
       detail: `"${id}" is already ${settled.kind}`,

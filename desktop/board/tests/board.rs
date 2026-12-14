@@ -6900,28 +6900,11 @@ fn not_now_declines_and_a_put_off_suggestion_is_shown_again_without_asking_the_h
     );
     press(&mut runtime, "done-move");
     assert_eq!(
-        acts(&harness).len(),
-        sent,
-        "a declined suggestion is not confirmed"
-    );
-    assert_eq!(
-        harness.fake.asked_of("projectBacklog").last(),
-        Some(&json!({"installation": "inst-pc", "project": "project-payments", "again": true}))
-    );
-    answer_backlog(
-        &harness,
-        &mut runtime,
-        finished_read(
-            Some(json!({"id": "p-again", "hash": "h-again", "state": "Done",
-                "issues": ["PAY-2", "PAY-1", "PAY-3"]})),
-            None,
-        ),
-    );
-    assert_eq!(
         acts(&harness).last().unwrap()["action"],
-        json!({"_tag": "Confirm", "proposal": "p-again", "hash": "h-again", "skip": [0]}),
-        "the issue left out is left out of the new suggestion by its ref"
+        json!({"_tag": "Confirm", "proposal": "p-done", "hash": "h-done", "skip": [1]}),
+        "the yes is to the very suggestion that was shown, with what was unticked left out"
     );
+    assert_eq!(harness.fake.asked_of("projectBacklog").len(), asked);
 }
 
 fn moved_at(at: &str) -> Value {
@@ -7016,15 +6999,24 @@ fn an_undo_of_two_issues_shows_each_ones_refusal_after_the_backlog_is_read_again
     let mut runtime = done_backlog_of(&harness, true, finished_read(None, Some(moved.clone())));
     press(&mut runtime, "done-undo");
     assert_eq!(acts(&harness).len(), 2);
-    let said = [
-        "PAY-1 is in In Progress now, not Done as Collie set it, so it was left as it is",
-        "PAY-2 is in Todo now, not Done as Collie set it, so it was left as it is",
-    ];
-    assert!(harness.fake.refuse("act", said[0]));
-    assert!(harness.fake.refuse("act", said[1]));
+    assert!(harness.fake.refuse(
+        "act",
+        "Linear refused MoveIssue: Invalid scope. Fix: give this Machine's Linear key write access"
+    ));
+    assert!(harness.fake.refuse(
+        "act",
+        "PAY-2 is in Todo now, not Done as Collie set it, so it was left as it is"
+    ));
     settle(&harness, &mut runtime);
     answer_backlog(&harness, &mut runtime, finished_read(None, Some(moved)));
-    assert_eq!(done_refusals(&runtime), said);
+    assert_eq!(
+        done_refusals(&runtime),
+        [
+            "PAY-1: Linear refused MoveIssue: Invalid scope. Fix: give this Machine's Linear key write access",
+            "PAY-2 is in Todo now, not Done as Collie set it, so it was left as it is",
+        ],
+        "each refusal names its issue, once"
+    );
 }
 
 #[test]

@@ -1465,8 +1465,8 @@ itself; an issue the forge could not be read for this time does not change it. Y
 again only when another issue is finished. After a yes, an issue whose move failed, or that
 was skipped because it had moved, is suggested again on the next read. Declining it yourself
 is Not now: the backlog answers it with `putOff`, and nothing is suggested again until another
-issue is finished, or until a read asks `again`, which suggests the put-off issues anew so you
-can still say yes to them. Moving needs the Machine's Linear key to have
+issue is finished. Your later yes to the suggestion you put off still moves it, while it is the
+Project's latest; once another issue is finished it is replaced, and the yes is refused. Moving needs the Machine's Linear key to have
 write access; a key without it fails the move with Linear's message and "give this Machine's
 Linear key write access".
 
@@ -1490,13 +1490,12 @@ in Linear?", with **Move 1 to Done, 1 to Shipped**. Untick an issue to
 leave it as it is: the row counts what is left out ("1 left as it is") and **Move 2 to Done**
 moves only the ticked ones, and is disabled with none ticked. **Not now** declines it; the row
 then reads "3 issues look finished. You said not now." with **Show the suggestion**, which draws
-the issues again with their ticks and **Move**, sending nothing. Since a declined suggestion
-cannot be confirmed, that Move asks the host to suggest them again and says yes to the new
-suggestion, leaving out the same issues. A move Linear did not carry out, or an issue skipped
+the issues again with their ticks and **Move**, sending nothing; that Move says yes to the
+suggestion you put off. A move Linear did not carry out, or an issue skipped
 because it had moved, is shown with its reason; an issue you left out is not. For a day after a
 move the tab shows a receipt, "Moved 2 issues to Done in Linear 3 hours ago: PAY-1, PAY-2", with
 **Undo**, which moves back each issue that still can be and names those that no longer can; each
-issue Linear refuses to move back is shown with its own reason. An archived Project shows the
+issue Linear refuses to move back is shown with its own reason, named by the issue. An archived Project shows the
 row and the receipt but offers no Move, Not now or Undo. Each judged row of the table
 says its why, such as "Merged, waits for production", where New Task would be, beside its Task
 link. A Machine whose Collie host does not judge finished issues draws none of this.

@@ -2209,8 +2209,6 @@ export const FrontDoorRpcs = RpcGroup.make(
     payload: {
       project: Schema.String,
       after: Schema.optional(Schema.String),
-      // WARNING: suggests again what the human put off, so a later Move confirms a pending Proposal.
-      again: Schema.optional(Schema.Boolean),
     },
     success: ProjectBacklog,
     error: HostRefused,

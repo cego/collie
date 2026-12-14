@@ -2060,8 +2060,8 @@ export const projectSourcesOn = (
 ) => over(door, door.desktop.projectDescriptionSources(about));
 export const projectRepositoriesOn = (door: Reached) =>
   over(door, door.desktop.projectRepositories());
-export const projectBacklogOn = (door: Reached, read: Parameters<Door["projectBacklog"]>[0]) =>
-  over(door, door.desktop.projectBacklog(read));
+export const projectBacklogOn = (door: Reached, project: string, after: string | undefined) =>
+  over(door, door.desktop.projectBacklog(after === undefined ? { project } : { project, after }));
 export const capabilitiesOn = (door: Reached) =>
   door.desktop.capabilities().pipe(
     Effect.catchCause((cause) => {
