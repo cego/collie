@@ -1320,15 +1320,16 @@ what the review read says, never on an agent's Output
   `approval_state`, and where that is refused (below Premium) the one rule is the merge
   request's own count with `who` null; `mine` still comes from `user_can_approve`.
   GitHub reads two rules apart: a `code_owner` rule while code owners' review requests
-  are outstanding, listing the users and teams requested (`who` null where the requests
-  cannot be read), and a `branch` rule while the other approvals are short of the base
+  are outstanding, listing the users and teams requested (`who` null where the requests,
+  or any requested reviewer, cannot be read), and a `branch` rule while the other approvals are short of the base
   branch's required count, with `who` null. Where the branch's protection cannot be
   read, the wait keeps the branch and invents no count: only an outstanding code-owner
   rule, or none. GitHub's `mine` is false for the pull request's author and for a login
   whose approval already stands, since a second review by it adds nothing; true for a
   requested code-owner user, or, with no code owner outstanding, where the count is short
-  and the login has write access; and null where only a team is requested or the rules
-  cannot be read, since a team's members are not read. Null is **unknown**: it never puts
+  and the login has write access; and null where only a team or an unreadable reviewer is
+  requested, where the rules cannot be read, or where GitHub does not say the login's
+  permission, since a team's members are not read. Null is **unknown**: it never puts
   the Task in Needs you. A Task with several Runs waiting on approvals shows the one that
   is the logged-in user's, else the first; a review that parks drops its approval wait.
 - **`reply(ref, comment, body)`** posts `body` as it is: in the comment's thread where it

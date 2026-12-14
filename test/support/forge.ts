@@ -151,6 +151,7 @@ export const FakeMr = Schema.Struct({
       Schema.Struct({
         login: Schema.optionalKey(Schema.String),
         team: Schema.optionalKey(Schema.String),
+        hidden: Schema.optionalKey(Schema.Boolean),
         codeOwner: Schema.optionalKey(Schema.Boolean),
       }),
     ),
@@ -318,7 +319,8 @@ export const ForgeModel = Schema.Struct({
       codeOwners: Schema.optionalKey(Schema.Boolean),
     }),
   ),
-  permission: Schema.optionalKey(Schema.String),
+  permission: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  requestsHidden: Schema.optionalKey(Schema.Boolean),
   mergeQueues: Schema.optionalKey(Schema.Array(Schema.String)),
   enqueued: Schema.optionalKey(
     Schema.Array(Schema.Struct({ key: Schema.String, head: Schema.String })),
@@ -1863,17 +1865,19 @@ function ghGraphql(model: ForgeModel, args: ReadonlyArray<string>) {
     const returned: Answer | undefined = json({
       data: {
         repository: {
-          viewerPermission: model.permission ?? "WRITE",
+          viewerPermission: model.permission === undefined ? "WRITE" : model.permission,
           pullRequest:
-            asked === undefined
+            asked === undefined || model.requestsHidden === true
               ? null
               : {
                   reviewRequests: {
                     nodes: Arr.map(asked.requested ?? [], (one) => {
                       const requestedReviewer: Schema.Json =
-                        one.team === undefined
-                          ? { __typename: "User", login: one.login ?? "" }
-                          : { __typename: "Team", combinedSlug: one.team };
+                        one.hidden === true
+                          ? null
+                          : one.team === undefined
+                            ? { __typename: "User", login: one.login ?? "" }
+                            : { __typename: "Team", combinedSlug: one.team };
                       return { asCodeOwner: one.codeOwner === true, requestedReviewer };
                     }),
                   },

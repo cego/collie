@@ -1103,9 +1103,15 @@ function readReview(ref: MrRef, cwd: string) {
       );
       const requests:
         | NonNullable<typeof Requests.Type.repository.pullRequest>["reviewRequests"]["nodes"]
-        | null = asked.ok ? (asked.value.repository.pullRequest?.reviewRequests.nodes ?? []) : null;
-      const owners: ReadonlyArray<Approver> = Arr.flatMap(requests ?? [], (one) => {
-        const reviewer = one.asCodeOwner ? one.requestedReviewer : null;
+        | null = asked.ok
+        ? (asked.value.repository.pullRequest?.reviewRequests.nodes ?? null)
+        : null;
+      const permission = asked.ok
+        ? (asked.value.repository.viewerPermission ?? undefined)
+        : undefined;
+      const ownerRequests = Arr.filter(requests ?? [], (one) => one.asCodeOwner);
+      const owners: ReadonlyArray<Approver> = Arr.flatMap(ownerRequests, (one) => {
+        const reviewer = one.requestedReviewer;
         const found: ReadonlyArray<Approver> = reviewer?.combinedSlug
           ? [{ kind: "team", name: reviewer.combinedSlug }]
           : reviewer?.login
@@ -1113,9 +1119,10 @@ function readReview(ref: MrRef, cwd: string) {
             : [];
         return found;
       });
+      const unread = requests === null || owners.length < ownerRequests.length;
       const ownersWanted = rule.ok
-        ? rule.codeOwners && (requests === null || owners.length > 0)
-        : owners.length > 0;
+        ? rule.codeOwners && (requests === null || ownerRequests.length > 0)
+        : ownerRequests.length > 0;
       const ownerRule: ReadonlyArray<ApprovalRule> = ownersWanted
         ? [
             {
@@ -1123,7 +1130,7 @@ function readReview(ref: MrRef, cwd: string) {
               kind: "code_owner",
               required: 1,
               given: 0,
-              who: requests === null ? null : owners,
+              who: unread ? null : owners,
             },
           ]
         : [];
@@ -1145,11 +1152,11 @@ function readReview(ref: MrRef, cwd: string) {
           : ownerRule.length > 0
             ? Arr.some(owners, (one) => one.kind === "user" && one.name === me)
               ? true
-              : requests === null || Arr.some(owners, (one) => one.kind === "team")
+              : unread || Arr.some(owners, (one) => one.kind === "team")
                 ? null
                 : false
-            : countRule.length > 0 && asked.ok
-              ? MAY_REVIEW.has(asked.value.repository.viewerPermission ?? "")
+            : countRule.length > 0 && permission !== undefined
+              ? MAY_REVIEW.has(permission)
               : null;
       const returned: ApprovalWait = { branch: base, mine, rules: [...ownerRule, ...countRule] };
       return returned;

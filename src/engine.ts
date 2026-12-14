@@ -5305,9 +5305,10 @@ export const hostLayer: (options: {
           | null,
       ) =>
         Effect.gen(function* () {
-          const before = yield* Schema.decodeUnknownEffect(AwaitingJson)(
-            yield* runRecords.control(AWAITING, runId),
-          ).pipe(Effect.option);
+          const stored = yield* runRecords.control(AWAITING, runId);
+          const before = yield* Schema.decodeUnknownEffect(AwaitingJson)(stored).pipe(
+            Effect.option,
+          );
           const parked = (yield* runRecords.control(PARKED, runId)) !== null;
           if (wait === null) {
             if (Option.isSome(before)) {
@@ -5338,18 +5339,9 @@ export const hostLayer: (options: {
             ...(wait.approval !== undefined && { approval: wait.approval }),
           };
           const overdue = overdueLine(awaiting, yield* Clock.currentTimeMillis);
-          if (
-            Option.isNone(before) ||
-            before.value.on !== awaiting.on ||
-            before.value.who !== awaiting.who ||
-            stringifyJson(before.value.approval ?? null) !==
-              stringifyJson(awaiting.approval ?? null)
-          ) {
-            yield* runRecords.setControl(
-              AWAITING,
-              runId,
-              yield* Schema.encodeEffect(AwaitingJson)(awaiting).pipe(Effect.orDie),
-            );
+          const written = yield* Schema.encodeEffect(AwaitingJson)(awaiting).pipe(Effect.orDie);
+          if (Option.isNone(before) || written !== stored) {
+            yield* runRecords.setControl(AWAITING, runId, written);
             if (overdue === null && !parked) {
               yield* store.announce;
             }
