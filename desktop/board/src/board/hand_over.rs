@@ -12,7 +12,8 @@ use serde_json::{Value, json};
 
 const WORK_SOURCES: [&str; 2] = ["work-source", "plan-dir"];
 const PREFERRED: &str = "implement";
-const CHANGES_MAX_H: f32 = 360.0;
+const CHANGES_MAX_H: f32 = 320.0;
+const WHY_MAX_H: f32 = 96.0;
 
 pub struct HandOverForm {
     pub(super) card: String,
@@ -31,8 +32,6 @@ pub struct HandOverForm {
     changing: bool,
     why: Option<String>,
     refused: Option<f64>,
-    missing: Vec<String>,
-    started: Option<String>,
     sending: bool,
 }
 
@@ -82,11 +81,15 @@ fn chosen_workflow(form: &HandOverForm) -> Option<&Startable> {
     all.iter().find(|one| one.id == chosen)
 }
 
-fn can_start(form: &HandOverForm) -> bool {
+/// The board's own hand-over still is the revision shown, ready and not yet started.
+fn still_ready(form: &HandOverForm, live: Option<&HandOver>) -> bool {
+    live.is_some_and(|h| h.revision == form.revision && h.missing.is_empty() && h.started.is_none())
+}
+
+fn can_start(form: &HandOverForm, live: Option<&HandOver>) -> bool {
     !form.sending
         && form.refused.is_none()
-        && form.missing.is_empty()
-        && form.started.is_none()
+        && still_ready(form, live)
         && form.workspace.text.trim() == form.asked
         && chosen_workflow(form).is_some()
 }
@@ -162,8 +165,6 @@ impl App {
             changing: false,
             why: None,
             refused: None,
-            missing: hand_over.missing,
-            started: hand_over.started,
             sending: false,
         };
         self.board.dialog = Some(Dialog::HandOver(Box::new(opened)));
@@ -295,11 +296,9 @@ impl App {
         form.revision = hand_over.revision;
         form.tickets = hand_over.tickets;
         form.criteria = hand_over.criteria;
-        form.started = hand_over.started;
-        form.why = (!hand_over.missing.is_empty())
-            .then(|| format!("Not ready to hand over: {}", hand_over.missing.join("; ")))
-            .or(form.why.take().filter(|_| form.refused.is_some()));
-        form.missing = hand_over.missing;
+        if form.refused.is_none() {
+            form.why = None;
+        }
     }
 
     fn close_hand_over(&mut self) {
@@ -312,10 +311,13 @@ impl App {
         let Some(core) = self.core.clone() else {
             return;
         };
+        let live = open_form(self)
+            .map(|form| form.card.clone())
+            .and_then(|card| self.placed_by(&card)?.task.hand_over.clone());
         let Some(form) = open_form(self) else {
             return;
         };
-        if !can_start(form) {
+        if !can_start(form, live.as_ref()) {
             return;
         }
         let Some((workflow, arguments)) =
@@ -325,6 +327,8 @@ impl App {
         };
         let Some(read) = offer_form::read_form(Some(&arguments), &mut form.inputs) else {
             form.changing = true;
+            let errors: Vec<String> = form.inputs.iter().filter_map(|e| e.error.clone()).collect();
+            form.why = Some(errors.join("; "));
             return;
         };
         let inputs: serde_json::Map<String, Value> = read
@@ -409,8 +413,84 @@ fn quiet(said: String, key: &str, k: &Kit) -> El {
         .w_full()
 }
 
-pub fn view(form: &HandOverForm, title: &str, k: &Kit, layer: &mut Vec<El>) {
+/// What keeps Start off, said once: the Workflows, a refusal, or the board's newer hand-over.
+fn blocked(form: &HandOverForm, live: Option<&HandOver>) -> Option<String> {
+    match &form.workflows {
+        Some(Err(why)) => return Some(format!("Its Workflows could not be read: {why}")),
+        Some(Ok(found)) if found.is_empty() => {
+            return Some("No Workflow here builds from a plan".into());
+        }
+        _ => {}
+    }
+    if form.why.is_some() {
+        return form.why.clone();
+    }
+    let live = live?;
+    if live.started.is_some() {
+        None
+    } else if live.revision != form.revision {
+        Some(format!(
+            "The spec is at revision {} now; reload the summary",
+            live.revision
+        ))
+    } else if !live.missing.is_empty() {
+        Some(format!(
+            "Not ready to hand over: {}",
+            live.missing.join("; ")
+        ))
+    } else {
+        None
+    }
+}
+
+pub fn view(
+    form: &HandOverForm,
+    live: Option<&HandOver>,
+    title: &str,
+    k: &Kit,
+    layer: &mut Vec<El>,
+) {
     let said = summary(form);
+    let mut scrolled = col().gap(12.0).w_full();
+    if form.workflows.is_none() {
+        scrolled = scrolled.child(quiet(
+            "Reading this Machine's Workflows…".into(),
+            "hand-reading",
+            k,
+        ));
+    }
+    if form.changing {
+        scrolled = scrolled
+            .child(quiet(format!("On {}", form.machine), "hand-machine", k))
+            .child(workflow_picker(form, k))
+            .children(offer_form::controls(
+                &form.inputs,
+                entries,
+                App::start_hand_over,
+                "hand-input-",
+                k,
+            ))
+            .child(
+                TextInput::new(&form.workspace)
+                    .width(None)
+                    .label("Workspace")
+                    .placeholder("The Projects root")
+                    .on_edit(workspace_edit)
+                    .on_submit(|app: &mut App, _: &mut rune::Tx| app.read_hand_over_workflows())
+                    .build(k)
+                    .key("hand-workspace"),
+            );
+    }
+    if form.workspace.text.trim() != form.asked {
+        scrolled = scrolled.child(quiet(
+            "Press Enter in Workspace to read its Workflows".into(),
+            "hand-unread",
+            k,
+        ));
+    }
+    if let Some(run) = live.and_then(|h| h.started.as_deref()) {
+        scrolled = scrolled.child(quiet(handed_as(run), "hand-handed", k));
+    }
     let mut body = col()
         .key("hand-over")
         .gap(12.0)
@@ -441,73 +521,21 @@ pub fn view(form: &HandOverForm, title: &str, k: &Kit, layer: &mut Vec<El>) {
                         .build(k)
                         .key("hand-change"),
                 ),
-        );
-    if form.workflows.is_none() {
-        body = body.child(quiet(
-            "Reading this Machine's Workflows…".into(),
-            "hand-reading",
-            k,
-        ));
-    }
-    if form.changing {
-        let changes = col()
-            .gap(12.0)
-            .w_full()
-            .child(quiet(format!("On {}", form.machine), "hand-machine", k))
-            .child(workflow_picker(form, k))
-            .children(offer_form::controls(
-                &form.inputs,
-                entries,
-                App::start_hand_over,
-                "hand-input-",
-                k,
-            ))
-            .child(
-                TextInput::new(&form.workspace)
-                    .width(None)
-                    .label("Workspace")
-                    .placeholder("The Projects root")
-                    .on_edit(workspace_edit)
-                    .on_submit(|app: &mut App, _: &mut rune::Tx| app.read_hand_over_workflows())
-                    .build(k)
-                    .key("hand-workspace"),
-            );
-        body = body.child(
-            col()
-                .key("hand-changes")
-                .w_full()
-                .max_h(CHANGES_MAX_H)
-                .scroll(rune::ScrollSpec {
-                    stick_bottom: false,
-                })
-                .scroll_edge_fade(16.0)
-                .child(changes),
-        );
-    }
-    if form.workspace.text.trim() != form.asked {
-        body = body.child(quiet(
-            "Press Enter in Workspace to read its Workflows".into(),
-            "hand-unread",
-            k,
-        ));
-    }
-    if let Some(run) = &form.started {
-        body = body.child(quiet(handed_as(run), "hand-handed", k));
-    }
-    let failed = match &form.workflows {
-        Some(Err(why)) => Some(format!("Its Workflows could not be read: {why}")),
-        Some(Ok(found)) if found.is_empty() => Some("No Workflow here builds from a plan".into()),
-        _ => form.why.clone(),
-    };
-    body = body.children(failed.map(|why| {
-        text(why.clone())
-            .key("hand-why")
-            .role("alert")
-            .label(why)
-            .font(k.ty.small)
-            .color(k.c.danger.fg)
-            .wrap()
-            .w_full()
+        )
+        .child(bounded("hand-changes", CHANGES_MAX_H, scrolled));
+    body = body.children(blocked(form, live).map(|why| {
+        bounded(
+            "hand-why-scroll",
+            WHY_MAX_H,
+            text(why.clone())
+                .key("hand-why")
+                .role("alert")
+                .label(why)
+                .font(k.ty.small)
+                .color(k.c.danger.fg)
+                .wrap()
+                .w_full(),
+        )
     }));
     let mut buttons = row().w_full().gap(8.0).center_y().child(
         text("Or say it: hand it to Collie")
@@ -517,7 +545,8 @@ pub fn view(form: &HandOverForm, title: &str, k: &Kit, layer: &mut Vec<El>) {
             .grow(1.0)
             .shrink(),
     );
-    if form.refused.is_some() || !form.missing.is_empty() {
+    let moved = live.is_some_and(|h| h.started.is_none() && !still_ready(form, Some(h)));
+    if form.refused.is_some() || moved {
         buttons = buttons.child(
             Button::new("Reload the summary")
                 .variant(ButtonVariant::Outline)
@@ -530,7 +559,7 @@ pub fn view(form: &HandOverForm, title: &str, k: &Kit, layer: &mut Vec<El>) {
         buttons.child(
             Button::new("Start the Run")
                 .variant(ButtonVariant::Contrast)
-                .disabled(!can_start(form))
+                .disabled(!can_start(form, live))
                 .on_press(App::start_hand_over)
                 .build(k)
                 .key("hand-start"),
@@ -546,4 +575,16 @@ pub fn view(form: &HandOverForm, title: &str, k: &Kit, layer: &mut Vec<El>) {
         .child(body)
         .on_close(App::close_hand_over)
         .build(collie_desktop_theme::dialog(k.dark), layer);
+}
+
+fn bounded(key: &str, max_h: f32, content: El) -> El {
+    col()
+        .key(key.to_string())
+        .w_full()
+        .max_h(max_h)
+        .scroll(rune::ScrollSpec {
+            stick_bottom: false,
+        })
+        .scroll_edge_fade(16.0)
+        .child(content)
 }

@@ -1109,7 +1109,10 @@ fn reload_starts_only_a_fresh_ready_revision_and_names_a_run_already_started() {
 
     let started = ready_to_hand_over(json!({"revision": 4.0, "started": "run-10"}));
     heard(&harness, &mut runtime, upsert(3, started));
-    press(&mut runtime, "hand-reload");
+    assert!(
+        node(&runtime, "hand-reload").is_none(),
+        "nothing is left to reload"
+    );
     assert!(start_is_off(&runtime), "revision 4 was started already");
     assert_eq!(name(&runtime, "hand-handed"), "Handed to Collie as run-10");
     press(&mut runtime, "hand-start");
@@ -1216,5 +1219,78 @@ fn the_summary_says_what_happens_at_the_merge_request_from_the_reach_input_not_i
     settle(&harness, &mut runtime);
     assert!(
         name(&runtime, "hand-summary").ends_with("When the merge request is open, release it.")
+    );
+}
+
+fn in_window(runtime: &Runtime<App>, key: &str) -> bool {
+    let [_, y, _, h] = rect(runtime, key);
+    y >= 0.0 && y + h <= 800.0
+}
+
+fn long_form_at_1180(harness: &Harness<App>, extra: Vec<Value>) -> Runtime<App> {
+    let mut runtime = runtime_sized(harness, ready_to_hand_over(json!({})), (1180.0, 800.0));
+    press(&mut runtime, "card-t-plan-primary");
+    let mut extra = extra;
+    extra.extend((1..=15).map(|at| {
+        json!({"name": format!("extra{at:02}"), "required": false,
+        "schema": {"type": "string", "default": "x"}, "strategy": "optional"})
+    }));
+    let mut all = with_inputs(vec![]);
+    let inputs = all[0]["inputs"].as_array_mut().unwrap();
+    inputs.extend(extra.into_iter().rev());
+    assert!(harness.fake.answer("workflows", Ok(all)));
+    settle(harness, &mut runtime);
+    press(&mut runtime, "hand-change");
+    runtime
+}
+
+#[test]
+fn an_open_summary_does_not_start_a_revision_another_client_handed_over() {
+    let harness = Harness::new();
+    let mut runtime = handing(&harness);
+    let mut building = ready_to_hand_over(json!({"started": "run-10"}));
+    building["phase"] = json!("building");
+    building["queued"] = json!(false);
+    heard(&harness, &mut runtime, upsert(2, building));
+    assert!(start_is_off(&runtime));
+    assert_eq!(name(&runtime, "hand-handed"), "Handed to Collie as run-10");
+    press(&mut runtime, "hand-start");
+    press(&mut runtime, "hand-change");
+    press(&mut runtime, "hand-input-onto");
+    key(&mut runtime, Key::Enter);
+    assert!(starts(&harness).is_empty());
+}
+
+#[test]
+fn a_long_list_of_what_is_missing_leaves_reload_and_start_in_the_window_at_1180_by_800() {
+    let harness = Harness::new();
+    let mut runtime = long_form_at_1180(&harness, vec![]);
+    refused_as_stale(&harness, &mut runtime);
+    let missing: Vec<String> = (1..=85)
+        .map(|at| format!("ticket {at:02} \"Ticket {at}\" has no acceptance criteria"))
+        .collect();
+    let moved = ready_to_hand_over(json!({"revision": 4.0, "missing": missing}));
+    heard(&harness, &mut runtime, upsert(2, moved));
+    press(&mut runtime, "hand-reload");
+    assert!(said_in(&runtime, "hand-why").contains("ticket 85"));
+    assert!(
+        in_window(&runtime, "hand-reload"),
+        "Reload is in the window"
+    );
+    assert!(in_window(&runtime, "hand-start"), "Start is in the window");
+}
+
+#[test]
+fn a_required_input_below_a_long_form_is_named_in_the_window_when_start_is_pressed() {
+    let harness = Harness::new();
+    let target = json!({"name": "target", "required": true, "schema": {"type": "string"},
+        "strategy": "optional"});
+    let mut runtime = long_form_at_1180(&harness, vec![target]);
+    press(&mut runtime, "hand-start");
+    assert!(starts(&harness).is_empty());
+    assert!(said_in(&runtime, "hand-why").contains("needs a value"));
+    assert!(
+        in_window(&runtime, "hand-why"),
+        "the reason is in the window"
     );
 }

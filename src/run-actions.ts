@@ -3352,6 +3352,9 @@ const sourcesKept = new Map<string, number>();
 export const sourceMarkOf = (stateDir: string, task: string) =>
   sourcesKept.get(`${stateDir}/${task}`) ?? 0;
 
+const sourceMoved = (stateDir: string, task: string) =>
+  sourcesKept.set(`${stateDir}/${task}`, sourceMarkOf(stateDir, task) + 1);
+
 export const planningSource = Effect.fn("RunActions.planningSource")(function* (
   stateDir: string,
   task: string,
@@ -3372,13 +3375,13 @@ const keepSource = Effect.fn("RunActions.keepSource")(function* (
   const at = yield* sourceFile(stateDir, task);
   yield* fs.makeDirectory((yield* Path.Path).dirname(at), { recursive: true });
   yield* fs.writeFileString(at, source);
-  sourcesKept.set(`${stateDir}/${task}`, sourceMarkOf(stateDir, task) + 1);
+  sourceMoved(stateDir, task);
 });
 
 const forgetSource = (stateDir: string, task: string) =>
   Effect.flatMap(sourceFile(stateDir, task), (at) =>
     Effect.flatMap(FileSystem.FileSystem, (fs) => fs.remove(at, { force: true })),
-  ).pipe(Effect.ignore);
+  ).pipe(Effect.ignore, Effect.ensuring(Effect.sync(() => sourceMoved(stateDir, task))));
 
 const remoteGit = (args: Array<string>, cwd: string) =>
   shell("git", args, cwd).pipe(
