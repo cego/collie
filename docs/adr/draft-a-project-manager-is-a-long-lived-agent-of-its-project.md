@@ -48,6 +48,10 @@ never releases or stages
 A Project description edit and a hand-over are Proposals that wait for a human's yes, on
 the paths that already exist for them. Removing a Project artefact follows that artefact's
 own rule. Nothing in this ADR enforces those beyond the paths they already have.
+Amended by
+[ADR-draft-a-project-managers-authority-is-granted-per-project](draft-a-project-managers-authority-is-granted-per-project.md):
+the first five are **Manager grants** the human may set to "Ask me" per Project, and the
+rest are locked to the human.
 
 **D5. An agent's `project_archive` is refused.** Any agent's, the Manager's or another's,
 unless it carries the human's words. The concrete harm, for Invariant 1: archiving a

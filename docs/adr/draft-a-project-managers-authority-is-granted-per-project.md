@@ -1,0 +1,188 @@
+# A Project Manager's authority is granted per Project
+
+**Status: accepted, to be built.** The design's A7, without its shared-branch exception.
+It amends D4 of
+[ADR-draft-a-project-manager-is-a-long-lived-agent-of-its-project](draft-a-project-manager-is-a-long-lived-agent-of-its-project.md),
+fills the seam its D10 left for the Manager's own record and limits, and settles the
+"Escalation as News" question D5 of
+[ADR-draft-news-wakes-the-project-that-owns-it](draft-news-wakes-the-project-that-owns-it.md)
+left open. It keeps the human's Go of
+[ADR-draft-a-merge-request-is-released-on-a-humans-go](draft-a-merge-request-is-released-on-a-humans-go.md)
+and its Stage Run's
+([ADR-draft-an-open-merge-request-is-staged-by-a-run-of-its-own](draft-an-open-merge-request-is-staged-by-a-run-of-its-own.md))
+as they are.
+
+A Project's Manager acts as an agent carrying its Project
+([ADR-0039](0039-every-operation-records-who-asked.md)), and the only limit on it is
+scope: `outsideAuthority` in `src/run-actions.ts` refuses an act on a Task outside its
+Project, and only where `carryOutAsked` carries an act out at once. The operator cannot
+say, per Project, "answer Run questions on your own, but ask me before you start new
+work". Nothing records why the Manager did what it did, or on what evidence, and nothing
+takes one of its acts back. The audit names who asked, per Run, with no reasoning and no
+undo. When the Manager needs the operator, its only tool is an Escalation, defined for
+destructive choices and answered yes or no, so it cannot offer "release it, hold it or
+send it back" with its recommendation already chosen. A rotated Manager starts from its
+handover alone, without what it already decided.
+
+## Decision
+
+**D1. The human grants a Manager five kinds of act per Project.** Each **Manager grant**
+is `own` ("On its own") or `ask` ("Ask me"), kept on the Project record beside its
+Manager override, and every kind defaults to `own`, so a new Project's Manager manages
+without setup:
+
+| Kind         | Label                        | The acts it covers                                                                         |
+| ------------ | ---------------------------- | ------------------------------------------------------------------------------------------ |
+| `start`      | Start work                   | `start`, `create_task`, `take_offer`, `linear_intake`, `task_edit_spec`, `task_adopt_plan` |
+| `follow_up`  | Follow up                    | `followup`, `deliver`                                                                      |
+| `heal`       | Heal stuck Runs              | `resume`, `hold`, `release` (lifting a hold), `stop`                                       |
+| `answer`     | Answer Run questions         | `answer`                                                                                   |
+| `past_usage` | Keep going past usage limits | the fallback judgement before a wake (D5)                                                  |
+
+An absent kind takes its default. A kind this host does not know is kept and ignored, so
+a later kind is one more row. Acts outside the table are not gated, as today: gating them
+would add refusals the operator never asked for. "Resolve review conflicts" is not a kind:
+a dispute reaches the Manager as a Run's question or a post, and `answer` and
+`follow_up` cover both.
+
+**D2. Some acts are always the human's, and no grant opens them.** They are listed with
+the grants as locked, and setting one is refused:
+
+- **Merge into the default branch, Release and Stage.** The harm, for Invariant 1: each
+  publishes to production or the default branch, which nobody can take back, and the
+  operator's 2026-10-13 rule is that this happens only on a human's Go. They stay
+  enforced where they are: the Release and Stage Workflows wait for a human's Go, and a
+  Manager that takes their offer starts a Run that waits there. The host does not tell a
+  Release from another Workflow by its name
+  ([ADR-0029](0029-one-host-acts-for-a-run-and-a-workflows-name-decides-nothing.md)), so
+  no new executor check is added for them.
+- **Archive a Project.** Slice 11's D5 refusal, unchanged: archiving ends the Manager, so
+  an agent could remove the oversight over its own work.
+
+The rest of slice 11's D4 also stands on its existing paths: a Project description edit
+and an agent-written plan's hand-over are Proposals that wait for a human's yes, and
+removing a Project artefact follows that artefact's rule. The locked list is data the
+admission of D3 reads, so if the operator later grants a Manager a per-Project Release, it
+is one more kind with its default `ask` and its own Invariant 1 check, not a rework.
+
+**D3. One Manager admission judges every act a Manager carries out (Invariant 2).**
+`outsideAuthority` grows into one admission. It applies to an act whose Actor carries a
+`project` and does not speak for the human (`speaksForHuman`). It first refuses an act
+outside the Project, as now. It then refuses an act whose kind is set to `ask`, naming
+the grant and telling the Manager to raise an Escalation with the act as an option (D8).
+It runs on both carry-out paths: the immediate one (`carryOutAsked`) and the one that
+carries out a recorded request (`carryOut`), which the CLI's run controls take. Every
+door a Manager's act enters reaches one of them: Collie tools, `collie` in its pane,
+Proposals, run controls and steering. A Manager's calls reach its own Project's host,
+which judges them against that Project's record. The same Actor is bound whether it is the
+host's Manager or a Desktop Project chat standing in for one without the human's words.
+A human, or chat carrying the human's words, is never bound by a grant: the grants limit
+the Manager, not the operator.
+
+**D4. Narrowing a grant is anyone's; widening one is the human's.** `manager_set` takes
+`grants`. Setting a kind to `ask` is open to every actor (Invariant 1). Setting one to
+`own` needs a human or chat carrying the human's words. The harm: a Manager that could
+widen its own grants would authorise itself, which is why a Run's **Authority** is the
+human's and why `update_defaults` refuses to widen it. A change is delivered to the
+Manager at once, so it never acts on a grant just withdrawn.
+
+**D5. `past_usage` is judged where the Manager's agent is chosen.** At `own`, slice 11's
+D7 chain is judged as built. At `ask`, only the first choice is: with no room, the
+Manager is neither woken nor launched on a fallback, its Project view says it is out of
+usage until its window resets, and its Project's News goes to the Flock chat as a paused
+Manager's does. No Escalation is raised for it. A Run's usage is not touched (Invariant 8).
+
+**D6. The Project's host keeps a Manager log of what its Manager did for the human.** It is
+rows of the host's database beside slice 11's Manager journal. An entry is `acted` or
+`escalated`, and carries the Task or Run it was about, the Manager's reasoning (`why`)
+and evidence (references to Runs, merge requests, posts or check logs), and:
+
+- for `acted`: the act, the grant that allowed it, its receipt (the request, its state and
+  note), and its undo where one exists;
+- for `escalated`: the question, the options, the recommendation and, once given, the
+  answer and who gave it.
+
+Every act the Manager carries out is logged, applied or failed, except its own
+record-keeping: `task_post`, `commitment_open`, `commitment_check`,
+`commitment_close`, `task_follow` and `task_unfollow`. A `task_decision` is logged,
+because it is how the Manager records a choice not to act. A refused act is not: the
+Escalation that follows it is the record. `why` and `evidence` are optional on
+`collie_do`, `collie_propose` and the CLI, because refusing an act for want of a
+reason would be ceremony; the Manager's prompt asks for both, and an entry without them
+reads "No reason given". A Manager log entry is not a Task's **Decision** (what a Task waits
+on a human for) and is not a `task_decision` post: it is the Manager's account to the
+operator, on its Project, of an act already done.
+
+**D7. Undo carries out a stored inverse once, as whoever asks.** The host computes the
+inverse when the entry is written, from a fixed table: `start`, `take_offer` and
+`followup` are undone by stopping the Run they started; `stop` by `resume`; `hold` and
+`release` by each other; `task_file` by filing back; `schedule_add` by
+`schedule_remove`; `schedule_pause` and `schedule_resume` by each other; and
+`project_star` and `project_unstar` by each other. Everything else, an `answer`, a
+`deliver` and a `create_task` among them, has none, and its entry says it cannot be
+undone because it already happened. `manager_undo` carries out the inverse as the asking
+actor, through D3 and every other ordinary check, so an undo grants nothing its asker
+lacks. It is refused for an entry already undone or with no undo. An inverse that fails
+leaves the entry as it was and says why. A successful undo is recorded on the entry and
+told to the Manager, so it does not redo the act. An undo is not an Escalation's answer:
+it reverses an act already done, by anyone's request, where an answer chooses an act not
+yet done, and only the human gives one (D8).
+
+**D8. An Escalation carries guided options, and only the human picks one.** Beside its
+actions, `escalate` takes a question and two to four options, each with an id, a title, a
+one-line detail and the actions it would carry out, exactly one of them the
+**Recommended solution**: a **Choice**'s shape. It may name its Manager's own Project in
+place of a Task when it is about no single Task. The content hash covers every option's
+actions, so the operator approves only what they saw. `confirm` takes the chosen option,
+required when there are options, and optional words. The existing rule holds: only a human
+or chat carrying the human's words answers an Escalation, because an agent's pick could
+grant it an act the human set to `ask` or kept locked. The chosen option's actions are
+carried out as that human, so picking a Release offer is the human's start and Go. The
+answer is posted on the Task as today, recorded on the log entry and delivered to the
+Manager; a second answer is refused. An Escalation without options is answered yes or
+no, as today, and an agent's destructive Escalation is unchanged.
+
+**D9. An Escalation is News for the Flock chat.** Raising one writes an urgent
+`escalation` News item carrying the Project, the Task when there is one, the question and
+the options. It is owned by no Project, so it reaches the Flock chat, not back to the
+Manager that raised it. It is superseded once answered. One with a Task puts its Task in
+Needs you, as today; one with only a Project counts toward its Manager's **Waiting on
+you** state.
+
+**D10. A rotated Manager knows its grants and what it already did.** Slice 11's rotation
+seed gains the grants and the newest 20 log entries, with how many it left out, marking
+the undone ones and the open Escalations.
+
+**D11. The log is read and undone at every door (Invariant 1).** The `manager` front-door
+RPC pages it newest first, the Project view carries a marker of its latest entry and
+count, the CLI's `collie project manager` lists and undoes entries and sets grants, and
+the Collie tool that reads a Project's handover returns the grants and the log. "Today" is
+counted by the reader from the entries' times, so the host keeps no clock for it
+([ADR-draft-the-host-works-only-when-asked-or-told](draft-the-host-works-only-when-asked-or-told.md)).
+Desktop labels the side tabs **Log** and **Grants**, never "Decisions" or "Authority",
+which name a Task's **Decision** and a Run's **Authority**.
+
+## Consequences
+
+- The operator can trust a Project's Manager by degrees, and an act they set to "Ask me"
+  becomes one question with the answer pre-chosen rather than a dead end.
+- The same grant holds whichever door the Manager uses, because the check sits where every
+  door's act is carried out, not in a door.
+- Every new wire field is optional: an older Desktop ignores grants, the log and options,
+  and its yes to an Escalation with options is refused for want of an option.
+- Slice 14 adds merging a Task's merge request into a shared branch of its Project as one
+  more kind, with a revert as its undo, in an amendment to this ADR.
+
+## Rejected
+
+- **A grant for Release or Stage.** It would let a model's judgement publish to
+  production; the operator has not granted it (open with them since 2026-12-09).
+- **Gating every act.** Most acts are reversible or bounded by the Project already.
+- **Logging refused acts and record-keeping.** The log is what was done for the operator,
+  not noise.
+- **Requiring `why` and `evidence`.** Ceremony: an act would be refused for a missing
+  sentence.
+- **An agent answering a guided Escalation.** It could pick the option that grants itself
+  an act its grants leave to the human.
+- **The prototype's "Decisions" and "Authority" labels.** They collide with **Decision**
+  and a Run's **Authority**.

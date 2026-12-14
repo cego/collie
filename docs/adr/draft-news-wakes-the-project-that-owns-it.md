@@ -63,7 +63,9 @@ for that Project: the Manager hears its items instead, and a paused Manager's it
 the Flock chat. The listeners of D3 are
 unchanged by this: a Herd's Native chat still hears its whole Herd, and in a running
 Desktop an archived or unknown Project's items still go to the Flock chat. A Manager's escalations stay Proposals under Needs you. Escalation as News is
-also left to a later decision.
+decided by
+[ADR-draft-a-project-managers-authority-is-granted-per-project](draft-a-project-managers-authority-is-granted-per-project.md)
+D9: an ownerless urgent item the Flock chat hears.
 
 **D6. Each Project has a wake policy, on its Project record.** It is set through
 `manager_set`, as every actor sets it:

@@ -298,7 +298,9 @@ by its **Wake policy**, and ends it when the Project is archived; nothing keeps 
 between. Its calls are an agent's carrying its Project, so its Project's Tasks bound it. It
 starts work, follows up, heals and answers Run questions on its own; it never archives a
 Project, merges into the default branch, releases or stages, and its description edits and
-hand-overs wait for a human's yes. Its agent is `manager.agent`, `manager.effort` and
+hand-overs wait for a human's yes. It acts within its **Manager grants**, which the host
+judges whichever door its act comes through, and writes what it does to its **Manager log**
+([ADR-draft-a-project-managers-authority-is-granted-per-project](docs/adr/draft-a-project-managers-authority-is-granted-per-project.md)). Its agent is `manager.agent`, `manager.effort` and
 `manager.fallbacks`, overridable per Project. Its state is **Asleep**, **Woken** (with
 what woke it), **Working** or **Waiting on you**, derived on the host. It never compacts; it
 has a **Rotation** instead. Operators and agents consult it about a Task in the context of
@@ -320,7 +322,36 @@ its turn's end the host ends its terminal and starts a new one, seeded from the 
 handover** and everything held, recorded with its cause — `size` (context past
 `compact_at_tokens`), `fallback`, `usage-returned`, `setting`, `asked` or `started`.
 Never on a clock ([ADR-draft-a-project-manager-is-a-long-lived-agent-of-its-project](docs/adr/draft-a-project-manager-is-a-long-lived-agent-of-its-project.md)).
+Its seed also carries its **Manager grants** and its newest **Manager log** entries.
 _Avoid_: compaction, for a Manager.
+
+**Manager grants** — What a **Project Manager** may do without asking, set by the human per
+**Project** on its record: `start` (start work), `follow_up`, `heal`, `answer` (Run
+questions) and `past_usage` (fall back past its usage limit), each `own` ("On its own",
+the default) or `ask` ("Ask me"). The host refuses a Manager's act whose grant is `ask`
+and tells it to raise an **Escalation** with the act as an option; acts outside the five are
+not gated. Merging into the default branch, Release, Stage and archiving a Project are
+locked to the human and no grant opens them. Anyone may narrow a grant to `ask`; only the
+human widens one to `own`, since a Manager that could would authorise itself. A human, or
+chat carrying their words, is never bound by them. Not a Run's **Authority**, which is what
+Collie may do to one Run without a new request ([ADR-draft-a-project-managers-authority-is-granted-per-project](docs/adr/draft-a-project-managers-authority-is-granted-per-project.md)).
+_Avoid_: "authority", for a Manager's.
+
+**Manager log** — What a **Project Manager** did on the human's behalf, kept on its
+Project's host: each act it carried out, with the grant that allowed it, its reasoning, its
+evidence, its receipt and its **Undo** where one exists, and each **Escalation** it raised
+with its options and the human's answer. Its own record-keeping (Task posts, commitments,
+follows) is not logged, nor is an act the host refused; a `task_decision` is, since it
+records a choice not to act. An entry is the Manager's account of an act already done, not a
+**Decision**, which is what a Task waits on a human for ([ADR-draft-a-project-managers-authority-is-granted-per-project](docs/adr/draft-a-project-managers-authority-is-granted-per-project.md)).
+_Avoid_: "decision log".
+
+**Undo** — Taking back one **Manager log** entry's act by carrying out the inverse the host
+stored with it: stop a Run it started, resume one it stopped, lift or restore a hold, file a
+Task back, remove or re-pause a Schedule, unstar or star. Anyone may ask, once per entry; it
+runs as whoever asked, under every ordinary check, is recorded on the entry and is told to
+the Manager. An act with no inverse, such as an answer or a delivered message, has none. Not
+an **Escalation**'s answer, which chooses an act not yet done and is the human's alone ([ADR-draft-a-project-managers-authority-is-granted-per-project](docs/adr/draft-a-project-managers-authority-is-granted-per-project.md)).
 
 **Project handover** — A Project's current record of what its **Project Manager** owes,
 what it is waiting for and where to follow up. It survives changes of chat session,
@@ -358,7 +389,9 @@ by none when its Task is in no Project or it has no Run; nothing about the owner
 stored, so a moved Task's News follows it. A **Project chat** hears its Project's items,
 the **Flock chat** every item no listening Project chat can take (no Project, an archived
 one, or one unknown to that Desktop), and a **Task chat** none; a Herd's Native chat still
-hears its whole Herd. While Desktop's "speaks first" setting is on, a decision or
+hears its whole Herd. An **Escalation** is News too: an urgent `escalation` item owned by
+no Project, so the Flock chat hears it and the Manager that raised it does not, superseded
+once it is answered ([ADR-draft-a-project-managers-authority-is-granted-per-project](docs/adr/draft-a-project-managers-authority-is-granted-per-project.md)). While Desktop's "speaks first" setting is on, a decision or
 consequential item starts a turn at once, and a routine or try-it one only while the
 conversation's last turn ended less than 5 minutes ago; otherwise an item goes with the
 conversation's next turn
@@ -414,9 +447,16 @@ this record immediately. Unsolicited background suggestions remain pending.
 
 **Escalation** — A Proposal that names the Task it is about and waits for the operator:
 a hard-to-reverse destructive choice with no recoverable backup, which the Manager or an
-agent proposes with `collie_propose`'s `escalate`. It binds its actions and each named
+agent proposes with `collie_propose`'s `escalate`, or a **Project Manager**'s question
+about what its **Manager grants** leave to the human. That question carries two to four
+options in a **Choice**'s shape, one the **Recommended solution**, each with the actions
+it would carry out, and may name only the Manager's Project when it is about no single
+Task. The human answers with an option and optional words; its actions are carried out as
+that human, so a picked Release is their Go, and the answer is delivered to the Manager and
+recorded in its **Manager log**. It binds its actions and each named
 Run's tree as it stood, so a yes after the tree moved applies nothing. It never expires,
-puts its Task in **Needs you** once, and only a human's yes confirms it: the operator, or
+puts its Task in **Needs you** once (one naming only a Project counts toward its Manager's
+**Waiting on you** instead), and only a human's yes confirms it: the operator, or
 chat carrying their words. Its answer is posted on the Task as a decision. A reversible
 choice is never one: it is settled with `task_decision`. An agent's `task_start` is recorded
 the same way, bound to the **Task spec** revision it names: an agent never sends a plan to be
