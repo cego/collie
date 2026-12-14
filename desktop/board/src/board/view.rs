@@ -667,6 +667,7 @@ fn done_list(app: &App, k: &Kit, done: &[&Placed<'_>], ids: &HashMap<String, Str
             .control_size(ControlSize::Small)
             .on_press(move |app: &mut App| app.open_card(&opens))
             .build(k)
+            .self_start()
             .key(key.clone());
         let prefix = format!("{watched}-");
         let row = if app
@@ -911,6 +912,7 @@ fn archived(app: &App, k: &Kit) -> El {
         .help("Finished Tasks that left Done, and how each ended")
         .on_press(move |app: &mut App| app.open_archived(project.clone()))
         .build(k)
+        .self_start()
         .key("finished-archived")
 }
 
