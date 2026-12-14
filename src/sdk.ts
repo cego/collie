@@ -638,6 +638,8 @@ export interface Declarations {
   readonly closes?: "reported";
   /** The healer: what the host starts for a park its own recovery could not clear. */
   readonly heals?: true;
+  /** Its start can ship with no further Go, so starting it is the human's: no Manager starts it on its own. */
+  readonly shipsOnStart?: true;
   /** Built in Slices, recorded on each Run when it starts: it never heals, and retries an agent's herdr or forge outage for up to an hour. */
   readonly slices?: true;
   readonly followUps?: ReadonlyArray<FollowUp>;
@@ -1695,6 +1697,8 @@ interface Question {
   readonly name: string;
   readonly prompt?: string;
   readonly shipping?: ShippingGo;
+  /** Every answer to it is the human's say: no Manager answers it on its own. */
+  readonly humansSay?: true;
   /**
    * The answers it takes, exactly one of them recommended; none is a question answered in
    * the operator's own words.
@@ -1717,9 +1721,13 @@ const opened = (question: Question) =>
         execute: host.step(runId, { kind: "question", key: at.key, name: question.name }),
       });
     }
-    const solutions = yield* Schema.decodeEffect(Schema.Array(AuthoredSolution))(
+    const authored = yield* Schema.decodeEffect(Schema.Array(AuthoredSolution))(
       question.options ?? [],
     ).pipe(Effect.orDie);
+    const solutions =
+      question.humansSay === true
+        ? Arr.map(authored, (one) => ({ ...one, humansSay: true as const }))
+        : authored;
     const shortfall = recommendationShortfall(solutions);
     if (shortfall !== null) {
       yield* Activity.make({
@@ -2098,6 +2106,7 @@ export interface WorkflowMetadata {
   readonly checkout?: typeof DeclaredCheckout.Type;
   readonly closes?: "reported";
   readonly heals?: true;
+  readonly shipsOnStart?: true;
   readonly slices?: true;
   readonly followUps?: ReadonlyArray<FollowUp>;
   readonly actions?: ReadonlyArray<ActionProvider>;
@@ -2244,6 +2253,7 @@ const DeclaredMetadata = Schema.Struct({
   hints: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
   closes: Schema.optionalKey(Schema.Literal("reported")),
   heals: Schema.optionalKey(Schema.Literal(true)),
+  shipsOnStart: Schema.optionalKey(Schema.Literal(true)),
   slices: Schema.optionalKey(Schema.Literal(true)),
   outcome: Schema.optionalKey(
     Schema.Struct({

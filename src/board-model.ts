@@ -118,6 +118,8 @@ export const Solution = Schema.Struct({
   title: Schema.String,
   detail: Schema.optionalKey(Schema.String),
   recommended: Schema.optionalKey(Schema.Boolean),
+  shipping: Schema.optionalKey(ShippingAction),
+  humansSay: Schema.optionalKey(Schema.Literal(true)),
 });
 export type Solution = typeof Solution.Type;
 

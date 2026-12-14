@@ -49,6 +49,7 @@ export const Resolved = Schema.Struct({
   inputs: Schema.Array(Declared),
   outcome: Schema.NullOr(Schema.String),
   heals: Schema.optionalKey(Schema.Literal(true)),
+  shipsOnStart: Schema.optionalKey(Schema.Literal(true)),
 });
 
 export const Catalogue = Schema.Struct({
@@ -148,6 +149,9 @@ const claimsIn = Effect.fn("Discovery.claimsIn")(function* (root: Root) {
               inputs: declaredBy(read.success),
               outcome: read.success.metadata?.outcome?.fixed ?? null,
               ...(read.success.metadata?.heals === true && { heals: true as const }),
+              ...(read.success.metadata?.shipsOnStart === true && {
+                shipsOnStart: true as const,
+              }),
               ...(read.success.metadata?.follows !== undefined && {
                 follows: read.success.metadata.follows,
               }),

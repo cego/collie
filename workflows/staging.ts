@@ -92,6 +92,8 @@ export interface ClaimWords {
   readonly without: string;
   readonly finish: string;
   readonly went: (why: string, retaining: boolean) => string;
+  // WARNING: which answers are the human's say, so no Manager gives them on its own.
+  readonly humansSay?: "all" | "without";
 }
 
 export interface Deploys {
@@ -143,6 +145,7 @@ export const claiming =
           }
           const adopt = yield* ask({
             name: nth("adopt-claim", n),
+            ...(words.humansSay === "all" && { humansSay: true }),
             prompt: words.adopt,
             options: [
               "yes",
@@ -169,7 +172,12 @@ export const claiming =
         const answer = yield* ask({
           name: `${at}.unclaimed`,
           prompt: words.unclaimed(held.unresolved, how.retaining ?? false),
-          options: [{ id: words.again, recommended: true }, words.without, words.finish],
+          ...(words.humansSay === "all" && { humansSay: true }),
+          options: [
+            { id: words.again, recommended: true },
+            words.humansSay === undefined ? words.without : { id: words.without, humansSay: true },
+            words.finish,
+          ],
         });
         if (answer === words.again) {
           continue;

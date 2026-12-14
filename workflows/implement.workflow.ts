@@ -359,8 +359,8 @@ const releasing = (delivered: {
               refused === null ? "" : ` Stage is not offered: ${refused}.`
             } What next?`,
             options: [
-              { id: RELEASE, recommended: true },
-              refused === null ? STAGE : CHECK_STAGE,
+              { id: RELEASE, recommended: true, shipping: "merge" },
+              refused === null ? { id: STAGE, shipping: "stage" } : CHECK_STAGE,
               FINISH,
             ],
           }),

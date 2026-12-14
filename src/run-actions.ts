@@ -55,6 +55,7 @@ import {
   invokeTypedOffer,
   rememberChecks,
   moduleFor,
+  offersOf,
   startRun,
   steerRun,
   withdrawNoteRun,
@@ -198,13 +199,14 @@ import type { Action } from "./actions";
 import {
   ManagerOpened,
   ProposalRefused,
+  RecordedSolution,
   RequestConflict,
   stillOwes,
   TaskChatOpened,
 } from "./board-model";
 import { DESCRIPTION_LIMIT } from "./project-model";
 import type { ProjectDescription } from "./project-model";
-import { Store } from "./store";
+import { isUnanswered, Store } from "./store";
 import type { ProposalCarried, StepResult, TaskView } from "./board-model";
 import { fingerprint } from "./verify";
 import { findRun } from "./runs";
@@ -3772,6 +3774,10 @@ export const managerAdmission = Effect.fn("runActions.managerAdmission")(functio
   if (outside !== null) {
     return outside;
   }
+  const locked = yield* humansSay(env, action);
+  if (locked !== null) {
+    return `${locked}: that is always the human's, and no grant lets a Manager do it on its own. Raise an Escalation with collie_propose's escalate, with this ${action.kind} as an option, and the human picks. Nothing was done.`;
+  }
   const kind = GRANTED[action.kind];
   if (kind === undefined || manager.installation !== (yield* hostInstallation(env.stateDir))) {
     return null;
@@ -3781,6 +3787,68 @@ export const managerAdmission = Effect.fn("runActions.managerAdmission")(functio
     return null;
   }
   return `${project.name}'s Manager may not ${action.kind} on its own: its ${kind} grant (${GRANT_LABELS[kind]}) is set to Ask me. Raise an Escalation with collie_propose's escalate, with this ${action.kind} as an option, and the human picks. Nothing was done.`;
+});
+
+const decodeAskedOptions = Schema.decodeUnknownOption(
+  Schema.fromJsonString(Schema.Array(RecordedSolution)),
+);
+
+const startShips = (env: PluginEnv, workflow: string) =>
+  Effect.map(moduleFor(env, workflow), (found) =>
+    found !== null && "shipsOnStart" in found && found.shipsOnStart === true
+      ? `starting ${workflow} can ship with no further Go`
+      : null,
+  );
+
+// WARNING: read from what the definition and the question declare, never from a workflow's name.
+const humansSay = Effect.fn("runActions.humansSay")(function* (env: PluginEnv, action: Action) {
+  if (action.kind === "start") {
+    return yield* startShips(env, action.workflow);
+  }
+  if (action.kind === "take_offer") {
+    const offers = yield* offersOf(env, action.run);
+    const offer =
+      "ok" in offers ? Option.none() : Arr.findFirst(offers, (one) => one.id === action.offer);
+    if (Option.isNone(offer)) {
+      return null;
+    }
+    return offer.value.ships === undefined
+      ? yield* startShips(env, offer.value.workflow)
+      : `taking ${action.offer} ships it (${offer.value.ships})`;
+  }
+  if (action.kind !== "answer") {
+    return null;
+  }
+  const store = yield* Effect.serviceOption(Store);
+  if (Option.isNone(store)) {
+    return null;
+  }
+  const open = Arr.findFirst(
+    yield* store.value.asked(action.run),
+    (row) => isUnanswered(row) && (action.choiceId === "" || row.decision === action.choiceId),
+  );
+  if (Option.isNone(open)) {
+    return null;
+  }
+  if (open.value.shipping !== null) {
+    return `answering ${open.value.decision} is the Go to ${open.value.shipping.action}`;
+  }
+  const options = Option.getOrElse(decodeAskedOptions(open.value.options), () => []);
+  const picked = Arr.findFirst(
+    options,
+    (one) => one.id === action.answer || one.title === action.answer,
+  );
+  const marked = Option.isSome(picked)
+    ? picked.value
+    : options.length > 0 && Arr.every(options, (one) => one.humansSay === true)
+      ? { title: action.answer, humansSay: true as const, shipping: undefined }
+      : null;
+  if (marked?.shipping !== undefined) {
+    return `picking ${marked.title} on ${open.value.decision} ships (${marked.shipping})`;
+  }
+  return marked?.humansSay === true
+    ? `picking ${marked.title} on ${open.value.decision} is the human's say`
+    : null;
 });
 
 // WARNING: a Manager's own authority is its Project's Tasks as they are now.

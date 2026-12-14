@@ -1704,6 +1704,8 @@ export const SDK_DECLARATIONS = `declare module "collie" {
     readonly closes?: "reported";
     /** The healer: what the host starts for a park its own recovery could not clear. */
     readonly heals?: true;
+    /** Its start can ship with no further Go, so starting it is the human's: no Manager starts it on its own. */
+    readonly shipsOnStart?: true;
     /** Built in Slices, recorded on each Run when it starts: it never heals, and retries an agent's herdr or forge outage. */
     readonly slices?: true;
     readonly followUps?: ReadonlyArray<FollowUp>;
@@ -1759,6 +1761,10 @@ export const SDK_DECLARATIONS = `declare module "collie" {
     readonly title: string;
     readonly detail?: string;
     readonly recommended?: boolean;
+    /** Picking it ships: no Manager picks it on its own. */
+    readonly shipping?: "merge" | "stage" | "deploy";
+    /** Picking it is the human's say: no Manager picks it on its own. */
+    readonly humansSay?: true;
   }
 
   /** A question as the host records it: its identity, what it asks, what it takes. */
@@ -1784,6 +1790,10 @@ export const SDK_DECLARATIONS = `declare module "collie" {
         /** One line on why it matters or what it leads to. */
         readonly detail?: string;
         readonly recommended?: boolean;
+        /** Picking it ships: no Manager picks it on its own. */
+        readonly shipping?: "merge" | "stage" | "deploy";
+        /** Picking it is the human's say: no Manager picks it on its own. */
+        readonly humansSay?: true;
       };
 
   /**
@@ -1793,6 +1803,8 @@ export const SDK_DECLARATIONS = `declare module "collie" {
    */
   export function ask(question: {
     readonly shipping?: ShippingGo;
+    /** Every answer to it is the human's say: no Manager answers it on its own. */
+    readonly humansSay?: true;
     readonly name: string;
     readonly prompt?: string;
     /** The answers it takes; none is a question answered in the operator's own words. */
@@ -3064,8 +3076,18 @@ const isWritten = (exported: unknown): exported is WrittenDefinition =>
   Schema.is(DefinitionContract)(exported);
 
 const entryOf: (definition: WorkflowDefinition) => WorkflowEntry = (definition) => {
-  const { outcome, checkout, closes, heals, slices, followUps, actions, connections, follows } =
-    definition;
+  const {
+    outcome,
+    checkout,
+    closes,
+    heals,
+    shipsOnStart,
+    slices,
+    followUps,
+    actions,
+    connections,
+    follows,
+  } = definition;
   const path = Option.getOrUndefined(
     Option.map(Option.fromNullishOr(definition.path), (present) =>
       Arr.map(present, (one) => one.meta),
@@ -3088,6 +3110,7 @@ const entryOf: (definition: WorkflowDefinition) => WorkflowEntry = (definition) 
         checkout,
         closes,
         heals,
+        shipsOnStart,
         slices,
         followUps,
         actions,
