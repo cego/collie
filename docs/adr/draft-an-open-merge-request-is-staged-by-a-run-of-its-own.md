@@ -39,7 +39,9 @@ retries or approves a production job. It runs none of the Run's Checks, because 
 nothing, and what it deploys is what the forge's own pipeline built. A passed pipeline
 cannot be asked of it anyway: a merge request pipeline's stage checks run after its stage
 deploy. Whoever starts it, a human or an agent, is recorded, and who it was is never a
-reason to refuse.
+reason to refuse. Amended for a Project Manager by
+[ADR-draft-a-project-managers-authority-is-granted-per-project](draft-a-project-managers-authority-is-granted-per-project.md)
+D2: its start of a Stage is refused, because it acts with nobody who asked to test.
 
 **D2. What it still holds to.** Each of these fails closed, and the reason names the
 merge request:

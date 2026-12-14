@@ -7,10 +7,10 @@ fills the seam its D10 left for the Manager's own record and limits, and settles
 "Escalation as News" question D5 of
 [ADR-draft-news-wakes-the-project-that-owns-it](draft-news-wakes-the-project-that-owns-it.md)
 left open. It keeps the human's Go of
-[ADR-draft-a-merge-request-is-released-on-a-humans-go](draft-a-merge-request-is-released-on-a-humans-go.md)
-and its Stage Run's
-([ADR-draft-an-open-merge-request-is-staged-by-a-run-of-its-own](draft-an-open-merge-request-is-staged-by-a-run-of-its-own.md))
-as they are.
+[ADR-draft-a-merge-request-is-released-on-a-humans-go](draft-a-merge-request-is-released-on-a-humans-go.md),
+and makes it hold against a Manager's answer. It amends D1 of
+[ADR-draft-an-open-merge-request-is-staged-by-a-run-of-its-own](draft-an-open-merge-request-is-staged-by-a-run-of-its-own.md),
+whose start is its own request with no Go, for a Manager alone.
 
 A Project's Manager acts as an agent carrying its Project
 ([ADR-0039](0039-every-operation-records-who-asked.md)), and the only limit on it is
@@ -48,14 +48,30 @@ a dispute reaches the Manager as a Run's question or a post, and `answer` and
 **D2. Some acts are always the human's, and no grant opens them.** They are listed with
 the grants as locked, and setting one is refused:
 
-- **Merge into the default branch, Release and Stage.** The harm, for Invariant 1: each
-  publishes to production or the default branch, which nobody can take back, and the
-  operator's 2026-10-13 rule is that this happens only on a human's Go. They stay
-  enforced where they are: the Release and Stage Workflows wait for a human's Go, and a
-  Manager that takes their offer starts a Run that waits there. The host does not tell a
-  Release from another Workflow by its name
-  ([ADR-0029](0029-one-host-acts-for-a-run-and-a-workflows-name-decides-nothing.md)), so
-  no new executor check is added for them.
+- **Merge into the default branch and Release: answering a Go.** The harm, for
+  Invariant 1: a Go merges into the default branch, tags and plays production, which
+  nobody can take back, and the operator's 2026-10-13 rule is that this happens only on a
+  human's Go. Today that rule holds only for a Go inherited from a human's Release
+  (`releasedByHuman` in `workflows/release.workflow.ts`). A Go asked on the Run is taken
+  from whoever answers it: the engine's `answer` records the answerer and requires no
+  human. Every such question already carries a `shipping` mark (`ShippingGo` in
+  `src/shipping.ts`: `merge`, `stage` or `deploy`), so the admission of D3 refuses a
+  Manager's `answer` to any question with that mark, whatever its `answer` grant says,
+  and tells it to escalate. An ordinary Choice has no mark and stays under `answer`. A
+  Manager may still start a Release Run, by its offer or by answering an implement Run's
+  "What next?": that publishes nothing, because the Run waits for a Go only the human
+  gives.
+- **Stage.** A Stage Run's start is its own request: it asks for no Go, and puts the merge
+  request's unmerged head on stage before its first question. The harm, for Invariant 1:
+  a Manager acts unattended, on News, with nobody who asked to test. A Stage it starts
+  takes the shared stage environment, and the Helle claims of every project it deploys
+  under, from whoever is testing there, and holds them until somebody answers Done. A
+  human's start, or an agent's carrying the human's words, has someone who asked to test.
+  So the admission of D3 refuses a Manager's `start` or `take_offer` of a Workflow whose
+  definition declares that its start is its own Go, as Stage's will. It reads that
+  declaration, never the Workflow's name
+  ([ADR-0029](0029-one-host-acts-for-a-run-and-a-workflows-name-decides-nothing.md)).
+  Any other actor starts Stage as the Stage ADR's D1 says.
 - **Archive a Project.** Slice 11's D5 refusal, unchanged: archiving ends the Manager, so
   an agent could remove the oversight over its own work.
 
@@ -68,12 +84,18 @@ is one more kind with its default `ask` and its own Invariant 1 check, not a rew
 **D3. One Manager admission judges every act a Manager carries out (Invariant 2).**
 `outsideAuthority` grows into one admission. It applies to an act whose Actor carries a
 `project` and does not speak for the human (`speaksForHuman`). It first refuses an act
-outside the Project, as now. It then refuses an act whose kind is set to `ask`, naming
-the grant and telling the Manager to raise an Escalation with the act as an option (D8).
-It runs on both carry-out paths: the immediate one (`carryOutAsked`) and the one that
-carries out a recorded request (`carryOut`), which the CLI's run controls take. Every
-door a Manager's act enters reaches one of them: Collie tools, `collie` in its pane,
-Proposals, run controls and steering. A Manager's calls reach its own Project's host,
+outside the Project, as now. It then refuses a locked act (D2), and an act whose kind is
+set to `ask`, naming the grant or the lock and telling the Manager to raise an Escalation
+with the act as an option (D8).
+
+Today `outsideAuthority` is called in one place only: `carryOutAsked`, which carries
+out a `collie_do` or `act` at once. The host's other front-door RPCs in `src/host.ts`
+reach a Run without it: `start`, `answer`, `control` (hold, stop and lifting a hold),
+`resume` (through `auditedControl`, which the CLI's `collie run resume` takes),
+`steer`, `invoke` (an offer) and `followUp`, and `carryOut`, which carries out a
+recorded Proposal. The admission is called from each of them, with the act each one
+stands for, so a `collie` command in the Manager's pane is judged as its Collie tool is.
+A new RPC that acts on a Run calls it too. A Manager's calls reach its own Project's host,
 which judges them against that Project's record. The same Actor is bound whether it is the
 host's Manager or a Desktop Project chat standing in for one without the human's words.
 A human, or chat carrying the human's words, is never bound by a grant: the grants limit
@@ -138,8 +160,9 @@ required when there are options, and optional words. The existing rule holds: on
 or chat carrying the human's words answers an Escalation, because an agent's pick could
 grant it an act the human set to `ask` or kept locked. The chosen option's actions are
 carried out as that human, so picking a Release offer is the human's start and Go. The
-answer is posted on the Task as today, recorded on the log entry and delivered to the
-Manager; a second answer is refused. An Escalation without options is answered yes or
+answer is posted on the Task when it names one, as today, and, with a Task or with only a
+Project, recorded on the log entry and delivered to the Manager; a second answer is
+refused. An Escalation without options is answered yes or
 no, as today, and an agent's destructive Escalation is unchanged.
 
 **D9. An Escalation is News for the Flock chat.** Raising one writes an urgent
@@ -176,7 +199,12 @@ which name a Task's **Decision** and a Run's **Authority**.
 ## Rejected
 
 - **A grant for Release or Stage.** It would let a model's judgement publish to
-  production; the operator has not granted it (open with them since 2026-12-09).
+  production or take stage; the operator has not granted it (open with them since
+  2026-12-09).
+- **Telling a Release or Stage by its Workflow's name.** ADR-0029: the `shipping` mark
+  and the definition's declaration say what a question or a start does.
+- **Checking only the two carry-out paths.** Most of the CLI's run controls call the
+  host's RPCs directly, so `heal` at `ask` would not hold from the Manager's pane.
 - **Gating every act.** Most acts are reversible or bounded by the Project already.
 - **Logging refused acts and record-keeping.** The log is what was done for the operator,
   not noise.

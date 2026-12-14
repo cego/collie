@@ -330,8 +330,9 @@ _Avoid_: compaction, for a Manager.
 questions) and `past_usage` (fall back past its usage limit), each `own` ("On its own",
 the default) or `ask` ("Ask me"). The host refuses a Manager's act whose grant is `ask`
 and tells it to raise an **Escalation** with the act as an option; acts outside the five are
-not gated. Merging into the default branch, Release, Stage and archiving a Project are
-locked to the human and no grant opens them. Anyone may narrow a grant to `ask`; only the
+not gated. Locked to the human, and opened by no grant: answering a Go (a question marked
+`shipping`), so merging into the default branch and releasing; starting a Stage, whose
+start is its own Go; and archiving a Project. Anyone may narrow a grant to `ask`; only the
 human widens one to `own`, since a Manager that could would authorise itself. A human, or
 chat carrying their words, is never bound by them. Not a Run's **Authority**, which is what
 Collie may do to one Run without a new request ([ADR-draft-a-project-managers-authority-is-granted-per-project](docs/adr/draft-a-project-managers-authority-is-granted-per-project.md)).
@@ -445,9 +446,10 @@ finding, which is an agent's.
 **Proposal** — A durable, hash-bound set of actions. Explicit requests execute through
 this record immediately. Unsolicited background suggestions remain pending.
 
-**Escalation** — A Proposal that names the Task it is about and waits for the operator:
-a hard-to-reverse destructive choice with no recoverable backup, which the Manager or an
-agent proposes with `collie_propose`'s `escalate`, or a **Project Manager**'s question
+**Escalation** — A Proposal that names the Task it is about, or only a **Project**, and
+waits for the operator: a hard-to-reverse destructive choice with no recoverable backup,
+which the Manager or an agent proposes with `collie_propose`'s `escalate`, or a
+**Project Manager**'s question
 about what its **Manager grants** leave to the human. That question carries two to four
 options in a **Choice**'s shape, one the **Recommended solution**, each with the actions
 it would carry out, and may name only the Manager's Project when it is about no single
@@ -457,8 +459,10 @@ recorded in its **Manager log**. It binds its actions and each named
 Run's tree as it stood, so a yes after the tree moved applies nothing. It never expires,
 puts its Task in **Needs you** once (one naming only a Project counts toward its Manager's
 **Waiting on you** instead), and only a human's yes confirms it: the operator, or
-chat carrying their words. Its answer is posted on the Task as a decision. A reversible
-choice is never one: it is settled with `task_decision`. An agent's `task_start` is recorded
+chat carrying their words. Its answer is posted on its Task as a decision, when it names
+one. A reversible choice is never a destructive one: it is settled with `task_decision`.
+A reversible act a Manager's grants leave to the human, such as a hold under `heal: ask`,
+is a guided one, because a `task_decision` cannot authorise it. An agent's `task_start` is recorded
 the same way, bound to the **Task spec** revision it names: an agent never sends a plan to be
 built without a human's yes.
 
