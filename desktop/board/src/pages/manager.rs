@@ -306,13 +306,24 @@ fn woken_by(by: &ManagerWokenBy) -> &'static str {
     }
 }
 
-/// A wake's cause, or the rotation it carried when it carried no News.
+/// A wake's cause; a turn wake that carried no News was the rotation held through the turn.
 fn wake_said(wake: &Wake) -> String {
     match &wake.rotation {
-        Some(rotation) if wake.items.is_empty() => {
+        Some(rotation) if wake.by == ManagerWokenBy::Turn && wake.items.is_empty() => {
             format!("its rotation ({})", rotation_said(rotation))
         }
         _ => woken_by(&wake.by).into(),
+    }
+}
+
+/// A wake's cause with any rotation it carried beside it.
+fn wake_line(wake: &Wake) -> String {
+    let cause = wake_said(wake);
+    match &wake.rotation {
+        Some(rotation) if !cause.starts_with("its rotation") => {
+            format!("{cause}, rotated ({})", rotation_said(rotation))
+        }
+        _ => cause,
     }
 }
 
@@ -598,7 +609,7 @@ fn chosen(
 fn news(read: &ManagerSuccess, face: &ProjectManager, k: &Kit, now: f64) -> El {
     let item = |text_: &str| muted(k, format!("· {text_}"));
     let wakes = read.wakes.iter().rev().map(|wake| {
-        let mut said = format!("{} by {}", ago(&wake.at, now), wake_said(wake));
+        let mut said = format!("{} by {}", ago(&wake.at, now), wake_line(wake));
         if wake.omitted > 0 {
             said.push_str(&format!(", {} more not carried", wake.omitted));
         }

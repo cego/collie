@@ -1521,8 +1521,10 @@ woke it and how long ago, or "Paused" while it is paused. A News wake names the 
 item it carried (the newest item when none was urgent), that item's Task and how many more it
 carried, such as "a pending Choice on Refunds and 1 more", where the `manager` call names
 them; a message, check-in, resume or rotation is named as that even when it carried News, a
-wake that carried only a rotation held through a turn (Rotate now or a size rotation) is named
-as that rotation, here and in News & wakes, and News left uncarried is not counted. The strip also says today's turns, its cache ("warm, cools in N min" for 5 minutes
+turn wake that carried only a rotation held through the turn (Rotate now or a size rotation) is
+named as that rotation, here and in News & wakes, and News left uncarried is not counted. In
+News & wakes, any other wake that rotated keeps its cause with the rotation beside it, such as
+"by its resume, rotated (asked)". The strip also says today's turns, its cache ("warm, cools in N min" for 5 minutes
 after its last turn ended, then cold) and its context. **Wake now** sends `manager_tell`, and
 **Pause** and **Resume** send `manager_set`; what the host says of an action, a refusal
 included, shows on the tab. While the Manager runs on a fallback, a notice says what it moved

@@ -446,6 +446,53 @@ fn a_rotation_held_through_a_turn_is_said_as_the_rotation_not_as_news() {
 }
 
 #[test]
+fn a_resume_that_rotated_keeps_its_own_cause_with_the_rotation_beside_it() {
+    let harness = Harness::<App>::new();
+    let (mut runtime, mut at, _) = opened(
+        &harness,
+        face(json!({ "paused": true })),
+        report(json!({ "wakes": [] })),
+    );
+    tap(&mut runtime, "manager-tab-agent", &mut at);
+    tap(&mut runtime, "manager-rotate", &mut at);
+    harness
+        .fake
+        .answer("act", Ok(json!("It rotates when you resume it.")));
+    settle(&harness, &mut runtime);
+    harness
+        .fake
+        .answer("manager", Ok(report(json!({ "wakes": [] }))));
+    settle(&harness, &mut runtime);
+    tap(&mut runtime, "manager-tab-news", &mut at);
+    tap(&mut runtime, "manager-pause", &mut at);
+    harness.fake.answer("act", Ok(json!("Resumed.")));
+    settle(&harness, &mut runtime);
+    let wakes = json!([{ "at": "2026-12-09T11:58:00.000Z", "by": "resume", "omitted": 0,
+        "delivery": "read", "items": [], "rotation": "asked" }]);
+    harness
+        .fake
+        .answer("manager", Ok(report(json!({ "wakes": wakes.clone() }))));
+    settle(&harness, &mut runtime);
+    redraw(&mut runtime);
+    assert!(said(
+        &runtime,
+        "2 minutes ago by its resume, rotated (asked)"
+    ));
+
+    let woke = json!({ "at": "2026-12-09T11:58:00.000Z", "by": "resume" });
+    runtime
+        .state
+        .apply(board(Some(face(json!({ "state": "woken", "woke": woke })))));
+    harness
+        .fake
+        .answer("manager", Ok(report(json!({ "wakes": wakes }))));
+    settle(&harness, &mut runtime);
+    redraw(&mut runtime);
+    assert!(said(&runtime, "Woken 2 minutes ago by its resume"));
+    assert!(!said(&runtime, "by its rotation"));
+}
+
+#[test]
 fn only_the_providers_a_subscription_serves_show_its_window() {
     let harness = Harness::<App>::new();
     let pi = face(json!({ "harness": "opencode", "model": "openai-codex/gpt-5.6-sol" }));
