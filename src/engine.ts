@@ -12896,7 +12896,7 @@ const makeRegistry: (
             reason: `Step ${options.before} has no work left in this finished Run`,
           });
         }
-        yield* pauseBefore(
+        const changed = yield* pauseBefore(
           runDir(dir, options.runId),
           options.before,
           options.by ?? "the CLI",
@@ -12910,6 +12910,7 @@ const makeRegistry: (
           left: [],
           applied: true,
           detail: "",
+          changed,
         };
       }
       if (options.control === HOLD && !options.set) {
@@ -12930,14 +12931,22 @@ const makeRegistry: (
           closed: halted.stopped,
           applied: true,
           detail: "",
+          changed: false,
         };
       }
+      const changed = (yield* controlsOf(options.runId)).includes(options.control) !== options.set;
       const found = yield* routed(options.runId).pipe(Effect.result);
       const left =
         options.control === STOP && options.set
           ? (yield* stopTree(options.runId, options.alone, options.reason)).left
           : yield* applyControl(options.runId, options.control, options.set).pipe(Effect.as([]));
-      const recorded = { runId: options.runId, control: options.control, set: options.set, left };
+      const recorded = {
+        runId: options.runId,
+        control: options.control,
+        set: options.set,
+        left,
+        changed,
+      };
       if (found._tag === "Failure") {
         return { ...recorded, applied: false, detail: found.failure.reason };
       }

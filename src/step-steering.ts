@@ -104,7 +104,7 @@ export const pauseBefore = (dir: string, step: string, by: string, armed: boolea
             ...(armed ? [pause] : []),
           ],
         },
-        value: undefined,
+        value: Arr.some(state.pauses, (one) => one.step === step) !== armed,
       };
     }),
   );

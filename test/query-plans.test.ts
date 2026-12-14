@@ -19,6 +19,8 @@ import { runEffect } from "./support/effect";
 import { isVersionProbe, issued } from "./support/records";
 import { pushedBy } from "../src/pushes";
 import { ManagerLog, managerLogLayer } from "../src/manager-log";
+import { logManagerAct } from "../src/run-actions";
+import { readEnv } from "../src/env";
 
 interface PlanRow {
   readonly id: number;
@@ -725,9 +727,9 @@ test("a Manager log page reads newest first by its index, and a warm board reads
         expect(
           yield* explain(
             sql,
-            `SELECT project, max(seq) AS latest, count(*) AS count FROM collie_manager_log GROUP BY project`,
+            `SELECT project, max(seq) AS latest, count(*) AS count, max(revised) AS revised FROM collie_manager_log GROUP BY project`,
           ),
-        ).toEqual([expect.stringContaining("USING COVERING INDEX collie_manager_log_newest")]);
+        ).toEqual(["SCAN collie_manager_log USING INDEX collie_manager_log_newest"]);
         for (const at of [1, 2, 3]) {
           yield* log.put("p", `r-${at}`, {
             at: "2026-12-14T00:00:00.000Z",
@@ -740,7 +742,33 @@ test("a Manager log page reads newest first by its index, and a warm board reads
         expect(page.value).toMatchObject({ count: 3, next: "log-2" });
         const warm = yield* issued(log.markers);
         expect(warm.statements).toBe(0);
-        expect(warm.value.get("p")).toEqual({ latest: "log-3", count: 3 });
+        expect(warm.value.get("p")).toEqual({ latest: "log-3", count: 3, revision: 3 });
+
+        yield* fs.writeFileString(`${dir}/installation`, "inst-1");
+        const env = readEnv({ COLLIE_STATE_DIR: dir, COLLIE_CWD: "/project" });
+        const actor = {
+          origin: "agent",
+          requestId: "m-1",
+          project: { installation: "inst-1", id: "p" },
+          why: "Waiting on the API.",
+        } as const;
+        const batch = yield* issued(
+          Effect.forEach(["run-1", "run-2", "run-3"], (run, index) =>
+            logManagerAct(env, { kind: "hold", run }, actor, `m-1:${index}`, {
+              state: "applied",
+              note: "held",
+            }),
+          ),
+        );
+        expect(batch.statements).toBe(3);
+        const replayed = yield* issued(
+          logManagerAct(env, { kind: "hold", run: "run-1" }, actor, "m-1:0", {
+            state: "applied",
+            note: "held",
+          }),
+        );
+        expect(replayed.statements).toBe(2);
+        expect((yield* log.markers).get("p")).toMatchObject({ count: 6 });
       }).pipe(Effect.provide(layer));
     }).pipe(Effect.scoped),
   ));

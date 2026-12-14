@@ -1666,6 +1666,8 @@ export const invokeOffer: (
               run: answered.value.runId,
               from: options.runId,
               offer: options.offer,
+              fresh: answered.value.fresh,
+              ...(answered.value.followed !== undefined && { followed: answered.value.followed }),
               ...redactedField(answered.value.redacted),
             },
             human: withNotice(
@@ -2161,6 +2163,8 @@ export const followUpRun: (
             data: {
               run: answered.value.runId,
               from: options.runId,
+              fresh: answered.value.fresh,
+              ...(answered.value.followed !== undefined && { followed: answered.value.followed }),
               ...redactedField(answered.value.redacted),
             },
             human: withNotice(

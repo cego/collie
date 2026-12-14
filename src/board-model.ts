@@ -631,6 +631,10 @@ export const ManagerLogReceipt = Schema.Struct({
   state: Schema.String,
   note: Schema.String,
   run: Schema.optionalKey(Schema.String),
+  task: Schema.optionalKey(Schema.String),
+  installation: Schema.optionalKey(Schema.String),
+  filed: Schema.optionalKey(Schema.Array(FilingSchema)),
+  revision: Schema.optionalKey(RunRevision),
 }).annotate({ identifier: "ManagerLogReceipt" });
 
 const LoggedAction = Schema.StructWithRest(Schema.Struct({ kind: Schema.String }), [
@@ -648,8 +652,13 @@ export const ManagerLogEntry = Schema.Struct({
   why: Schema.optionalKey(Schema.String),
   evidence: Schema.Array(Schema.String),
   receipt: Schema.optionalKey(ManagerLogReceipt),
+  ran: Schema.optionalKey(Schema.String),
   undo: Schema.optionalKey(
-    Schema.Struct({ label: Schema.String, action: LoggedAction }).annotate({
+    Schema.Struct({
+      label: Schema.String,
+      action: LoggedAction,
+      expect: Schema.optionalKey(Schema.String),
+    }).annotate({
       identifier: "ManagerUndo",
     }),
   ),
@@ -671,6 +680,7 @@ export type ManagerLogPage = typeof ManagerLogPage.Type;
 export const ManagerLogMarker = Schema.Struct({
   latest: Schema.String,
   count: Schema.Int,
+  revision: Schema.Int,
 }).annotate({ identifier: "ManagerLogMarker" });
 export type ManagerLogMarker = typeof ManagerLogMarker.Type;
 
@@ -1593,6 +1603,7 @@ export const Controlled = Schema.Struct({
   detail: Schema.String,
   left: Schema.Array(Schema.String),
   closed: Schema.optionalKey(Schema.Array(Schema.String)),
+  changed: Schema.optionalKey(Schema.Boolean),
 });
 
 // WARNING: a stop that could not make an agent Quiet is a failed operation, never 'Stopped'.

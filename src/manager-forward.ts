@@ -7,6 +7,7 @@ import type { Item } from "./news";
 import { machineName, peersOf } from "./peers";
 import type { Peer } from "./peers-model";
 import type { ProjectRef } from "./project";
+import type { ManagerLogEntry } from "./board-model";
 
 const FORWARD = "forward";
 
@@ -63,6 +64,40 @@ const offer = Effect.fn("ManagerForward.offer")(function* (
     return false;
   }
   return true;
+});
+
+export const hostDoor = (here: string) => ({
+  origin: "host" as const,
+  from: { run: "", agent: "host", machine: { installation: here, name: machineName() } },
+});
+
+// WARNING: offered once; a Project's host that cannot take it now does not get it later.
+export const offerLogEntry = Effect.fn("ManagerForward.offerLog")(function* (
+  env: PluginEnv,
+  here: string,
+  manager: ProjectRef,
+  request: string,
+  entry: Omit<ManagerLogEntry, "id">,
+) {
+  const peer = Option.getOrUndefined(
+    Arr.findFirst(yield* peersOf(env.stateDir), (one) => one.installation === manager.installation),
+  );
+  if (peer === undefined) {
+    return yield* Effect.logWarning(
+      `${manager.installation}, which keeps ${manager.id}, is not paired, so its Manager log misses ${request}`,
+    );
+  }
+  const taken = yield* asks(
+    { ...env, machine: peer.name, pairs: false },
+    (client) => client.managerLog({ project: manager.id, request, entry: { ...entry, id: "" } }),
+    hostDoor(here),
+  ).pipe(Effect.timeoutOption("15 seconds"));
+  const answer = Option.getOrUndefined(taken);
+  if (answer === undefined || !answer.ok) {
+    yield* Effect.logWarning(
+      `${peer.name} did not take ${request} for ${manager.id}'s Manager log: ${answer === undefined ? "no answer within 15 seconds" : answer.error.message}`,
+    );
+  }
 });
 
 const locks = new Map<string, Semaphore.Semaphore>();

@@ -908,6 +908,13 @@ export const migrations = (imports: {
       WHERE manager IS NOT NULL
     `;
   }),
+  "63_manager_log_revised": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const cols = yield* sql<{ readonly name: string }>`PRAGMA table_xinfo(collie_manager_log)`;
+    if (!Arr.some(cols, (col) => col.name === "revised")) {
+      yield* sql`ALTER TABLE collie_manager_log ADD COLUMN revised INTEGER NOT NULL DEFAULT 0`;
+    }
+  }),
   "62_manager_log": Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     yield* sql`

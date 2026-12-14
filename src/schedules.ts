@@ -207,6 +207,7 @@ export const schedulesLayer = (options: {
           tz: record.tz,
           paused: record.paused,
           start: record.start,
+          added: record.added,
           next: record.paused ? null : upcoming(record),
           last,
         } satisfies ScheduleEntry;
@@ -640,6 +641,11 @@ export const schedulesLayer = (options: {
         if (record === null) {
           return yield* refusedInput(`no Schedule called "${change.name}" is on this Machine`);
         }
+        if (change.added !== undefined && change.added !== record.added) {
+          return yield* new HostRefused({
+            reason: `invalid_state: "${change.name}" is not the Schedule added at ${change.added}; it was added again at ${record.added}`,
+          });
+        }
         if (change.change === "remove") {
           yield* fs
             .writeFileString(removedOf(dir, change.name), `${request} ${record.added}\n`, {
@@ -650,6 +656,11 @@ export const schedulesLayer = (options: {
           return yield* done(null);
         }
         if (change.change === "pause") {
+          if (record.paused) {
+            return yield* new HostRefused({
+              reason: `invalid_state: "${change.name}" is already paused`,
+            });
+          }
           const paused = { ...record, paused: true };
           yield* write(paused);
           return yield* done(paused);

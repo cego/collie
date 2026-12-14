@@ -983,10 +983,10 @@ An agent may set a grant to `ask`; only you, or chat carrying your words, set on
 carried out on its own with its receipt and undo, newest first, 20 at a time; `--before
 <entry>` reads on, and `--json` answers `{entries, count, next}`. `--undo <entry>` carries
 out the entry's undo as you, under the usual checks, once: a second undo, an entry with no
-undo and a target that has moved on (a Run already stopped, say) are refused with the entry
-left as it was. `collie act`'s `--why` and repeatable `--evidence`, and `collie_do`'s and
-`collie_propose`'s `why` and `evidence`, are kept on a Manager's entry; a proposal's `why` is
-also its audit line's `reason`.
+undo, a target that has moved on (a Run already stopped, say) and an undo that would change
+nothing are refused with the entry left as it was. `collie act`'s `--why` and repeatable
+`--evidence`, and `collie_do`'s and `collie_propose`'s `why` and `evidence`, are kept on a
+Manager's entry; the `why` is also the audit line's `reason`, for a proposal and an act alike.
 `project tell` wakes it now with the words and what is held for it, and is refused while it
 is paused. The actions are `manager_open {project}`, `manager_set {project, agent?, effort?,
 fallbacks?, default?, wake?: {routine?, quiet?, checkIn?}, paused?, grants?: {<kind>: own|ask}}` (`quiet: null` clears
@@ -3488,7 +3488,7 @@ checkouts it has, refusing it with its own reason (`invalid_input` or `needs_inp
 
 `pause` stops it firing; a Run it started that is still going goes on. `resume` fires it
 again from its next occurrence after now, never catching up on what fell while it was
-paused; resuming one that is not paused is `invalid_state`. `remove` removes it, and every
+paused; pausing one that is paused, or resuming one that is not, is `invalid_state`. `remove` removes it, and every
 Run it started stays. There is no edit: remove it and add it again.
 
 The host starts each occurrence as a fresh start is placed, in a Task of its own unless it

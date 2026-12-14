@@ -238,7 +238,7 @@ import { Herdr, isSettled } from "./herdr";
 import type { AgentInfo, ManagerTerminal, TaskChatTerminal } from "./herdr";
 import { managerFace } from "./manager";
 import { managerMemo, managerReport, managersMoved, wakeManager } from "./manager-wake";
-import { logMarkers, logPage } from "./manager-log";
+import { logMarkers, logPage, logPut } from "./manager-log";
 import { takeForwarded } from "./manager-forward";
 import { taskOffers } from "./offers";
 import type { Offer } from "./offers";
@@ -284,6 +284,7 @@ import {
   projectViews,
   conversationIn,
   VOICE_HEADER,
+  ManagerLogEntry,
 } from "./board-model";
 import type {
   RunRevision,
@@ -363,6 +364,7 @@ import {
   carryOutAsked,
   managerAdmission,
   grantsHeldFor,
+  applyInverse,
   byAStep,
   logManagerAct,
   createSuggested,
@@ -623,6 +625,26 @@ export const HostRpcs = RpcGroup.make(
   Rpc.make("managerGrants", {
     payload: { project: Schema.String },
     success: Schema.NullOr(ProjectGrants),
+    error: HostRefused,
+  }),
+  // WARNING: a peer's Manager log entry for a Project kept here.
+  Rpc.make("managerLog", {
+    payload: { project: Schema.String, request: Schema.String, entry: ManagerLogEntry },
+    success: Schema.Boolean,
+    error: HostRefused,
+  }),
+  // WARNING: an undo asked on the Project's host, carried out where its act was.
+  Rpc.make("managerInverse", {
+    payload: {
+      action: ActionSchema,
+      request: Schema.String,
+      expect: Schema.optionalKey(Schema.String),
+    },
+    success: Schema.Struct({
+      state: Schema.Literals(["applied", "failed", "skipped"]),
+      note: Schema.optionalKey(Schema.String),
+      run: Schema.optionalKey(Schema.String),
+    }),
     error: HostRefused,
   }),
   Rpc.make("load", {
@@ -1070,6 +1092,7 @@ const DoorAsked = Schema.Struct({
   value: Schema.optional(Schema.String),
   control: Schema.optional(Schema.Literals(["hold", "stop"])),
   set: Schema.optional(Schema.Boolean),
+  before: Schema.optional(Schema.String),
   text: Schema.optional(Schema.Unknown),
   offer: Schema.optional(Schema.String),
   project: Schema.optional(Schema.String),
@@ -1100,6 +1123,8 @@ const doorAction = (name: string, asked: typeof DoorAsked.Type) => {
             ? {
                 kind: asked.control === "stop" ? "stop" : asked.set === false ? "release" : "hold",
                 run,
+                ...(asked.control !== "stop" &&
+                  asked.before !== undefined && { before: asked.before }),
               }
             : name === "resume"
               ? { kind: "resume", run }
@@ -1199,9 +1224,14 @@ const managerBound =
                       logged({
                         state: "applied",
                         note: "",
-                        ...(name === "start" &&
+                        ...(name !== "control" &&
                           "runId" in answered &&
                           Predicate.isString(answered.runId) && { run: answered.runId }),
+                        ...((("changed" in answered && answered.changed === false) ||
+                          ("fresh" in answered && answered.fresh === false) ||
+                          ("followed" in answered && Predicate.isString(answered.followed))) && {
+                          unchanged: true as const,
+                        }),
                       }),
                     ),
                     Effect.tapError((cause) => logged({ state: "failed", note: cause.reason })),
@@ -1286,6 +1316,7 @@ const handlers = (
   development: Development,
   declared: Declared,
   peers: Peers,
+  hostStamp: string,
 ) =>
   ServedHostRpcs.toLayer(
     Effect.gen(function* () {
@@ -1456,6 +1487,46 @@ const handlers = (
               yield* Effect.forkDetach(wakeManager({ ...env, stateDir: dir }, project, "news"));
             }
             return added;
+          }).pipe(Effect.provideContext(bun)),
+        managerLog: ({ project, request, entry }, { client }) =>
+          Effect.gen(function* () {
+            const sender = stampIn(declared, client).from?.machine;
+            const paired =
+              sender !== undefined &&
+              Arr.some(yield* peersOf(dir), (one) => one.installation === sender.installation);
+            if (!paired) {
+              return yield* new HostRefused({
+                reason: "only a paired Machine can add to a Project's Manager log",
+              });
+            }
+            if ((yield* readProject(project)) === null) {
+              return false;
+            }
+            yield* logPut(project, `${sender.installation}:${request}`, entry);
+            return true;
+          }).pipe(Effect.provideContext(bun)),
+        managerInverse: ({ action, request, expect }, { client }) =>
+          Effect.gen(function* () {
+            const stamp = stampIn(declared, client);
+            const sender = stamp.from?.machine;
+            if (
+              sender === undefined ||
+              !Arr.some(yield* peersOf(dir), (one) => one.installation === sender.installation)
+            ) {
+              return yield* new HostRefused({
+                reason: "only a paired Machine can undo a Manager's act here",
+              });
+            }
+            return yield* applyInverse({ ...env, stateDir: dir, hostStamp }, action, expect, {
+              origin: stamp.origin,
+              ...voiceIn(declared, client),
+              ...(stamp.from !== undefined && { from: stamp.from }),
+              requestId: request,
+            }).pipe(
+              Effect.catch((cause) =>
+                Effect.succeed({ state: "failed" as const, note: reason(cause) }),
+              ),
+            );
           }).pipe(Effect.provideContext(bun)),
         identity: () =>
           Effect.succeed({
@@ -5037,12 +5108,40 @@ export const frontDoorHandlers = (
                               reason: `${REFUSED_INPUT}: ${Arr.join([...new Set(Arr.map(proposed, (a) => a.kind))], ", ")} is carried out through propose, so it is on the record as asked for`,
                             }),
                           )
-                        : carryOutAsked(askerEnv(client), decoded, {
-                            ...whoOf(client),
-                            requestId: request,
-                            why,
-                            evidence,
-                          }).pipe(
+                        : carryOutAsked(
+                            askerEnv(client),
+                            decoded,
+                            {
+                              ...whoOf(client),
+                              requestId: request,
+                              why,
+                              evidence,
+                            },
+                            (index, result) => {
+                              const notice = removedNotice(scrubbed[index]?.removed ?? []);
+                              const run = targets[index]?.run;
+                              const revised =
+                                record === undefined || run === undefined
+                                  ? result
+                                  : {
+                                      ...result,
+                                      revision: revisionOfAct(
+                                        request,
+                                        index,
+                                        record.model.revision(run),
+                                      ),
+                                    };
+                              return notice === null
+                                ? revised
+                                : {
+                                    ...revised,
+                                    note: Arr.join(
+                                      Arr.filter([result.note ?? "", notice], Boolean),
+                                      "; ",
+                                    ),
+                                  };
+                            },
+                          ).pipe(
                             Effect.flatMap((results) =>
                               Option.match(
                                 Arr.findFirstIndex(
@@ -5072,32 +5171,6 @@ export const frontDoorHandlers = (
                                     ),
                                 },
                               ),
-                            ),
-                            Effect.map((results) =>
-                              Arr.map(results, (result, index) => {
-                                const notice = removedNotice(scrubbed[index]?.removed ?? []);
-                                const run = targets[index]?.run;
-                                const revised =
-                                  record === undefined || run === undefined
-                                    ? result
-                                    : {
-                                        ...result,
-                                        revision: revisionOfAct(
-                                          request,
-                                          index,
-                                          record.model.revision(run),
-                                        ),
-                                      };
-                                return notice === null
-                                  ? revised
-                                  : {
-                                      ...revised,
-                                      note: Arr.join(
-                                        Arr.filter([result.note, notice], Boolean),
-                                        "; ",
-                                      ),
-                                    };
-                              }),
                             ),
                           );
                     }),
@@ -6887,7 +6960,7 @@ const own = (
           rpcServer(ServedRpcs.middleware(SlowRpcs)).pipe(
             Layer.provide(
               Layer.mergeAll(
-                handlers(dir, installation, development, declared, peers),
+                handlers(dir, installation, development, declared, peers, stamp),
                 frontDoorHandlers(
                   dir,
                   installation,

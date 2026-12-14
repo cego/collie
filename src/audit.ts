@@ -143,6 +143,7 @@ export const recordAudit = Effect.fn("Audit.record")(function* <A, I extends Sch
     readonly from?: Where | undefined;
     readonly schedule?: ScheduledBy | undefined;
     readonly reason?: string | undefined;
+    readonly why?: string | undefined;
     readonly asked?: Schema.Json | undefined;
     readonly result: Schema.Codec<A, I>;
     readonly value: A;
@@ -158,8 +159,9 @@ export const recordAudit = Effect.fn("Audit.record")(function* <A, I extends Sch
     result: yield* Schema.encodeEffect(line.result)(line.value).pipe(Effect.orDie),
   };
   let full = written;
-  if (line.reason !== undefined) {
-    full = { ...full, reason: line.reason };
+  const reason = line.reason ?? line.why;
+  if (reason !== undefined && reason !== "") {
+    full = { ...full, reason };
   }
   if (line.asked !== undefined) {
     full = { ...full, asked: line.asked };
@@ -184,6 +186,7 @@ const recorded = Effect.fn("Audit.recorded")(function* <A, I extends Schema.Json
     readonly from?: Where | undefined;
     readonly schedule?: ScheduledBy | undefined;
     readonly reason?: string | undefined;
+    readonly why?: string | undefined;
     readonly asked?: Schema.Json | undefined;
     readonly result: Schema.Codec<A, I>;
     // WARNING: an answer that is not final is kept only for a line that says how to carry on with it.
@@ -239,6 +242,7 @@ export const once = Effect.fn("Audit.once")(function* <A, I extends Schema.Json,
     readonly from?: Where | undefined;
     readonly schedule?: ScheduledBy | undefined;
     readonly reason?: string | undefined;
+    readonly why?: string | undefined;
     readonly asked?: Schema.Json | undefined;
     readonly result: Schema.Codec<A, I>;
     readonly settles?: (value: A) => boolean | undefined;

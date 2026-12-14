@@ -1700,7 +1700,14 @@ const carryOut = Effect.fn("FlockTools.do")(function* (flock: FlockChat, input: 
       local,
       (reached) =>
         withFiles(flock, reached, local).pipe(
-          Effect.flatMap((sent) => doOne(reached, kind, sent, step)),
+          Effect.flatMap((sent) =>
+            doOne(reached, kind, sent, step, {
+              ...(decoded.success.why !== undefined && { why: decoded.success.why }),
+              ...(decoded.success.evidence !== undefined && {
+                evidence: decoded.success.evidence,
+              }),
+            }),
+          ),
           Effect.filterOrFail(
             (done) => done.state !== "failed",
             (done) =>
@@ -1805,7 +1812,13 @@ const withFiles = (flock: FlockChat, machine: Reached, action: JsonObject) => {
   );
 };
 
-const doOne = (machine: Reached, kind: string, action: JsonObject, request: string) => {
+const doOne = (
+  machine: Reached,
+  kind: string,
+  action: JsonObject,
+  request: string,
+  reasons: { readonly why?: string; readonly evidence?: ReadonlyArray<string> } = {},
+) => {
   const door = machine.door;
   const text = (key: string) => textAt(action, key);
   switch (kind) {
@@ -1880,7 +1893,7 @@ const doOne = (machine: Reached, kind: string, action: JsonObject, request: stri
           })),
         );
     default:
-      return door.act({ actions: [action], request }).pipe(
+      return door.act({ actions: [action], request, ...reasons }).pipe(
         Effect.map((results) => results[0] ?? { state: "failed", note: "the host said nothing" }),
         // WARNING: chat names no revision, so no act of its is stale.
         Effect.catchTag("StaleAct", (stale) =>
@@ -1895,13 +1908,14 @@ const ProposeLoose = Schema.Struct({
   actions: Schema.Array(Schema.Record(Schema.String, Schema.Json)),
   request_id: Schema.optionalKey(Schema.String),
   escalate: Schema.optionalKey(Schema.String),
+  why: Schema.optionalKey(Schema.String),
+  evidence: Schema.optionalKey(Schema.Array(Schema.String)),
 });
 
 const propose = Effect.fn("FlockTools.propose")(
   function* (flock: FlockChat, input: JsonObject) {
-    const { interpretation, actions, request_id, escalate } = yield* Schema.decodeUnknownEffect(
-      ProposeLoose,
-    )(input).pipe(Effect.orDie);
+    const { interpretation, actions, request_id, escalate, why, evidence } =
+      yield* Schema.decodeUnknownEffect(ProposeLoose)(input).pipe(Effect.orDie);
     const known = yield* boards(flock);
     const placed: Array<Localized> = [];
     for (const action of actions) {
@@ -1938,12 +1952,14 @@ const propose = Effect.fn("FlockTools.propose")(
     const done = yield* sentOn(flock, machine, request, "propose", "", input, (reached) =>
       reached.door.propose(
         about === null
-          ? { herd: null, interpretation, actions: carrying, request }
+          ? { herd: null, interpretation, actions: carrying, request, why, evidence }
           : {
               herd: null,
               interpretation,
               actions: carrying,
               request,
+              why,
+              evidence,
               escalate: about.success.id,
             },
       ),

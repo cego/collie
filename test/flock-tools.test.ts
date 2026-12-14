@@ -997,6 +997,32 @@ test("a Schedule add names its Machine, and an unnamed or conflicting target cha
     }),
   ));
 
+test("the reasoning and evidence given with an act or a proposal reach the Machine that carries it out", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const asked: Array<Asked> = [];
+      const reasons = { why: "The vm is out of disk.", evidence: ["post-4"] };
+      yield* call(asked, "collie_do", {
+        actions: [{ kind: "cleanup", machine: "vm-mk" }],
+        ...reasons,
+      });
+      yield* call(asked, "collie_propose", {
+        interpretation: "clean up the vm",
+        actions: [{ kind: "cleanup", machine: "vm-mk" }],
+        ...reasons,
+      });
+      expect(
+        Arr.map(
+          Arr.filter(asked, ({ op }) => op === "act" || op === "propose"),
+          ({ op, payload }) => [op, payload],
+        ),
+      ).toEqual([
+        ["act", expect.objectContaining(reasons)],
+        ["propose", expect.objectContaining(reasons)],
+      ]);
+    }),
+  ));
+
 test("a cleanup goes to the Machine it names, and naming none of several changes nothing", () =>
   Effect.runPromise(
     Effect.gen(function* () {

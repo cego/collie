@@ -274,6 +274,7 @@ pub struct ManagerOutOfUsage {
 pub struct ManagerLogMarker {
     pub latest: String,
     pub count: i64,
+    pub revision: i64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -4676,6 +4677,8 @@ pub struct Schedule {
     pub tz: String,
     pub paused: bool,
     pub start: ScheduleStart,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub added: Option<String>,
     pub next: Option<String>,
     pub last: Option<Last>,
 }
@@ -6310,6 +6313,8 @@ pub struct ManagerLogEntry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub receipt: Option<ManagerLogReceipt>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ran: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub undo: Option<ManagerUndo>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub undone: Option<ManagerUndone>,
@@ -6335,12 +6340,51 @@ pub struct ManagerLogReceipt {
     pub note: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub installation: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filed: Option<Vec<FiledItem>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision: Option<Revision>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FiledItem {
+    pub task: String,
+    pub result: FiledItemResult,
+    pub membership: Membership,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum FiledItemResult {
+    #[serde(rename = "filed")]
+    Filed,
+    #[serde(rename = "already")]
+    Already,
+    #[serde(rename = "stale")]
+    Stale,
+    #[serde(rename = "archived")]
+    Archived,
+    #[serde(rename = "missing")]
+    Missing,
+    #[serde(rename = "unavailable")]
+    Unavailable,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Membership {
+    pub project: Option<ProjectId>,
+    pub seq: f64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ManagerUndo {
     pub label: String,
     pub action: Act,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expect: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

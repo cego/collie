@@ -82,6 +82,7 @@ import {
   isOpen,
   listTasks,
   newQueuedTask,
+  membershipOf,
   readTask,
   removeTask,
   sameProject,
@@ -144,6 +145,8 @@ import {
 import { fallbackProblem } from "./settings";
 import { stringifyJson } from "./json";
 import { machineName, peersOf } from "./peers";
+import { hostDoor, managerInbox, offerLogEntry } from "./manager-forward";
+import { append as appendNews } from "./news";
 import { connectPeer } from "./host";
 import { clearOverride, collieOwnRefusal, err, workspaceNamed } from "./operations";
 import type { Failure, OpResult } from "./operations";
@@ -213,9 +216,9 @@ import { DESCRIPTION_LIMIT } from "./project-model";
 import type { ProjectDescription } from "./project-model";
 import { isUnanswered, Store } from "./store";
 import { shipGrantOf } from "./shipping";
-import type { ProposalCarried, StepResult, TaskView } from "./board-model";
+import type { ProposalCarried, RunRevision, StepResult, TaskView } from "./board-model";
 import { fingerprint } from "./verify";
-import { findRun, settled as runSettled } from "./runs";
+import { findRun } from "./runs";
 import { takenOffer } from "./offers";
 
 // WARNING: covers dialling the peer too, whose own identity check waits up to five seconds.
@@ -428,7 +431,14 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
         const outcome = settled(result);
         const started: ExecutionResult =
           result.ok && "run" in result.data && isString(result.data.run)
-            ? { ...outcome, run: result.data.run }
+            ? {
+                ...outcome,
+                run: result.data.run,
+                ...((("fresh" in result.data && result.data.fresh === false) ||
+                  ("followed" in result.data && isString(result.data.followed))) && {
+                  unchanged: true as const,
+                }),
+              }
             : outcome;
         return started;
       }),
@@ -441,18 +451,25 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
     runId: string,
     which: "hold" | "stop",
     set: boolean,
-    reason?: string,
+    said?: string,
     before?: string,
   ) =>
-    carry(
-      controlRun(env, {
-        door: by,
-        runId,
-        control: which,
-        set,
-        request: by.requestId,
-        reason,
-        before,
+    controlRun(env, {
+      door: by,
+      runId,
+      control: which,
+      set,
+      request: by.requestId,
+      reason: said ?? by.why,
+      before,
+    }).pipe(
+      Effect.map((result) => {
+        const outcome = settled(result);
+        const controlled: ExecutionResult =
+          result.ok && "changed" in result.data && result.data.changed === false
+            ? { ...outcome, unchanged: true }
+            : outcome;
+        return controlled;
       }),
     );
   registerExecutor("stop", (action, by, env) => control(env, by, action.run, "stop", true));
@@ -736,6 +753,7 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
         ? {
             state: "applied" as const,
             run: started.runId,
+            ...(started.followed !== undefined && { unchanged: true as const }),
             note: withNotice(
               started.followed === undefined
                 ? `started ${started.runId}`
@@ -1165,6 +1183,7 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
         if (refused !== null) {
           return failed(refused);
         }
+        let unchanged = false;
         const done = yield* withProjectLock(
           action.project,
           Effect.gen(function* () {
@@ -1172,6 +1191,9 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
             if (project === null) {
               return null;
             }
+            unchanged =
+              (kind === "project_star" && isString(project.starred_at)) ||
+              (kind === "project_unstar" && !isString(project.starred_at));
             if (kind === "project_star") {
               return yield* writeProject({
                 ...project,
@@ -1215,11 +1237,13 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
           project_archive: "archived",
           project_restore: "restored",
         }[kind];
-        return {
-          state: "applied" as const,
+        const changed: ExecutionResult = {
+          state: "applied",
           note: `${done.name} ${said}`,
           project: done.id,
+          ...(kind === "project_star" && isString(done.starred_at) && { mark: done.starred_at }),
         };
+        return unchanged ? { ...changed, unchanged: true as const } : changed;
       }),
     );
   projectChange("project_star");
@@ -2487,17 +2511,11 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
         if (inverse === undefined) {
           return failed(`${entry.id}'s undo is not an act this Collie knows`);
         }
-        const executor = executorFor(inverse.kind);
-        const refusal =
-          executor === undefined
-            ? "executor_missing"
-            : ((yield* staleUndo(env, inverse)) ??
-              (yield* managerAdmission(env, inverse, by, new Map())) ??
-              (yield* admissionFor(env, inverse, null)));
+        const here = yield* hostInstallation(env.stateDir);
         const outcome =
-          refusal !== null || executor === undefined
-            ? failed(refusal ?? "executor_missing")
-            : yield* executor(inverse, by, env);
+          entry.ran === undefined || entry.ran === here
+            ? yield* applyInverse(env, inverse, entry.undo.expect, by)
+            : yield* inverseOn(env, entry.ran, inverse, entry.undo.expect, by);
         if (outcome.state !== "applied") {
           return failed(
             `${entry.undo.label} did not apply, so ${entry.id} stands: ${outcome.note ?? outcome.state}`,
@@ -2514,12 +2532,13 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
           ...entry,
           undone: { at: yield* nowIso, by: who, receipt },
         });
-        yield* wakeManager(
+        yield* tellManager(
           env,
           action.project,
-          "tell",
+          `undo-${entry.id}`,
+          entry.run ?? entry.task ?? "",
           `${who} undid ${entry.id} (${entry.act?.kind ?? entry.kind}) with ${entry.undo.label}: ${receipt.note}`,
-        ).pipe(Effect.ignore);
+        );
         return {
           state: "applied" as const,
           note: `${entry.undo.label}: ${receipt.note}`,
@@ -3600,6 +3619,9 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
             ? {
                 state: "applied",
                 note: `Schedule ${done.value.name} on ${done.value.machine.hostname} (${done.value.machine.installation}): ${done.value.change}`,
+                ...(done.value.schedule?.added !== undefined && {
+                  mark: done.value.schedule.added,
+                }),
               }
             : failed(done.error.message),
         ),
@@ -3631,7 +3653,7 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
           change: "add",
           name: action.name,
           cron: action.cron,
-          tz: action.tz,
+          ...(action.tz !== undefined && { tz: action.tz }),
           paused: false,
           start: {
             ...action.start,
@@ -3649,7 +3671,16 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
     ["schedule_remove", "remove"],
   ] as const) {
     registerExecutor(kind, (action, by, env) =>
-      scheduleChange(env, by, { change, name: action.name }, action.machine),
+      scheduleChange(
+        env,
+        by,
+        {
+          change,
+          name: action.name,
+          ...(action.added !== undefined && { added: action.added }),
+        },
+        action.machine,
+      ),
     );
   }
   registerExecutor("cleanup", (action, by, env) =>
@@ -4099,31 +4130,108 @@ export type GrantsHeld = Map<string, ProjectGrants | string | null>;
 const heldBySteps = new Map<string, GrantsHeld>();
 const decodeLoggedAction = Schema.decodeUnknownOption(ActionSchema);
 
-const staleUndo = Effect.fn("runActions.staleUndo")(function* (env: PluginEnv, inverse: Action) {
-  if (
-    inverse.kind !== "stop" &&
-    inverse.kind !== "resume" &&
-    inverse.kind !== "hold" &&
-    inverse.kind !== "release"
-  ) {
-    return null;
+const undoFailed = (note: string) => {
+  const returned: ExecutionResult = { state: "failed", note };
+  return returned;
+};
+
+const staleUndo = Effect.fn("runActions.staleUndo")(function* (
+  inverse: Action,
+  expect: string | undefined,
+) {
+  if (inverse.kind === "project_unstar" && expect !== undefined) {
+    const project = yield* readProject(inverse.project);
+    return project?.starred_at === expect
+      ? null
+      : `${inverse.project} was unstarred or starred again since, so there is nothing to undo`;
   }
-  const run = yield* findRun(env, inverse.run);
-  if (run === null) {
-    return `${inverse.run} is gone`;
+  if (inverse.kind === "task_file") {
+    for (const filing of inverse.filings) {
+      const task = yield* readTask(filing.task);
+      if (task === null || membershipOf(task).seq !== filing.expected) {
+        return `${filing.task} was filed again since, so none of these Tasks was filed back`;
+      }
+    }
   }
-  const already =
-    inverse.kind === "stop"
-      ? runSettled(run)
-      : inverse.kind === "resume"
-        ? run.state !== "stopped"
-        : inverse.kind === "hold"
-          ? run.held || runSettled(run)
-          : !run.held;
-  return already
-    ? `${inverse.run} is ${run.held ? "held" : run.state} now, so there is nothing to undo`
-    : null;
+  return null;
 });
+
+// WARNING: an inverse that changed nothing did not undo the act, so its entry stands.
+export const applyInverse = Effect.fn("runActions.applyInverse")(function* (
+  env: PluginEnv,
+  inverse: Action,
+  expect: string | undefined,
+  by: Actor,
+) {
+  yield* registerRunExecutors();
+  const executor = executorFor(inverse.kind);
+  if (executor === undefined) {
+    return undoFailed("executor_missing");
+  }
+  const refusal =
+    (yield* staleUndo(inverse, expect)) ??
+    (yield* managerAdmission(env, inverse, by, new Map())) ??
+    (yield* admissionFor(env, inverse, null));
+  if (refusal !== null) {
+    return undoFailed(refusal);
+  }
+  const outcome = yield* executor(inverse, by, env);
+  return outcome.state === "applied" && outcome.unchanged === true
+    ? undoFailed(`${outcome.note ?? inverse.kind}: it was already so, so there was nothing to undo`)
+    : outcome;
+});
+
+const inverseOn = Effect.fn("runActions.inverseOn")(function* (
+  env: PluginEnv,
+  installation: string,
+  inverse: Action,
+  expect: string | undefined,
+  by: Actor,
+) {
+  const peer = Arr.findFirst(
+    yield* peersOf(env.stateDir),
+    (one) => one.installation === installation,
+  );
+  if (Option.isNone(peer)) {
+    return undoFailed(`it was carried out on Machine ${installation}, which is not paired here`);
+  }
+  const refusal = yield* managerAdmission(env, inverse, by, new Map());
+  if (refusal !== null) {
+    return undoFailed(refusal);
+  }
+  const here = (yield* hostInstallation(env.stateDir)) ?? "";
+  const asked = yield* asks(
+    { ...env, machine: peer.value.name, pairs: false },
+    (client) =>
+      client.managerInverse({
+        action: inverse,
+        request: by.requestId,
+        ...(expect !== undefined && { expect }),
+      }),
+    hostDoor(here),
+  ).pipe(Effect.timeoutOption("15 seconds"));
+  const answer = Option.getOrUndefined(asked);
+  if (answer === undefined || !answer.ok) {
+    return undoFailed(
+      `${peer.value.name}, where it was carried out, did not answer (${answer === undefined ? "no answer within 15 seconds" : answer.error.message})`,
+    );
+  }
+  const returned: ExecutionResult = answer.value;
+  return returned;
+});
+
+// WARNING: kept in the Manager's inbox, so a Manager that cannot be told now is told at its next wake.
+const tellManager = (env: PluginEnv, project: string, key: string, run: string, text: string) =>
+  Effect.gen(function* () {
+    yield* appendNews(yield* managerInbox(env.stateDir, project), {
+      key,
+      run,
+      text,
+      significance: "consequential",
+    });
+    yield* wakeManager(env, project, "news");
+  }).pipe(Effect.ignore);
+
 export const byAStep = (request: string) => heldBySteps.has(request);
 export const grantsHeldFor = (request: string | undefined) => {
   const returned: GrantsHeld =
@@ -4539,35 +4647,53 @@ export const logManagerAct = Effect.fn("runActions.logManagerAct")(function* (
     manager === undefined ||
     speaksForHuman(actor) ||
     outcome.state === "skipped" ||
-    !isLogged(action.kind) ||
-    manager.installation !== (yield* hostInstallation(env.stateDir))
+    !isLogged(action.kind)
   ) {
     return;
   }
+  const here = (yield* hostInstallation(env.stateDir)) ?? manager.installation;
   const run = outcome.run ?? ("run" in action && isString(action.run) ? action.run : undefined);
   const task =
     outcome.task ??
-    ("task" in action && isString(action.task) ? action.task : undefined) ??
-    (run === undefined ? undefined : ((yield* findRun(env, run))?.task ?? undefined));
+    outcome.receipt?.task ??
+    ("task" in action && isString(action.task) ? action.task : undefined);
   const grant = GRANTED[action.kind];
   const undo = inverseOf(action, outcome, manager);
-  yield* logPut(manager.id, request, {
+  const entry = {
     at: yield* nowIso,
-    kind: "acted",
+    kind: "acted" as const,
     act: action,
     ...(grant !== undefined && { grant }),
     ...(task !== undefined && { task }),
     ...(run !== undefined && { run }),
     ...(actor.why !== undefined && actor.why !== "" && { why: actor.why }),
     evidence: actor.evidence ?? [],
+    ...(manager.installation !== here && { ran: here }),
     receipt: {
       request,
       state: outcome.state,
       note: outcome.note ?? "",
       ...(outcome.run !== undefined && { run: outcome.run }),
+      ...(outcome.receipt !== undefined && {
+        task: outcome.receipt.task,
+        installation: outcome.receipt.installation,
+      }),
+      ...(outcome.filed !== undefined && { filed: outcome.filed }),
+      ...(outcome.revision !== undefined && { revision: outcome.revision }),
     },
     ...(undo !== undefined && { undo }),
-  });
+  };
+  if (manager.installation === here) {
+    yield* logPut(manager.id, request, entry);
+    return;
+  }
+  yield* Effect.forkDetach(
+    offerLogEntry(env, here, manager, request, entry).pipe(
+      Effect.catchCause((cause) =>
+        Effect.logWarning(`a Manager log entry of ${manager.id} was not offered`, cause),
+      ),
+    ),
+  );
 });
 
 // WARNING: carried out without a proposal, because the human already asked for it.
@@ -4575,6 +4701,8 @@ export const carryOutAsked = Effect.fn("runActions.carryOutAsked")(function* (
   env: PluginEnv,
   actions: ReadonlyArray<Action>,
   actor: Actor,
+  finish: (index: number, outcome: ExecutionResult) => ExecutionResult = (_index, outcome) =>
+    outcome,
 ) {
   yield* registerRunExecutors();
   const results: Array<{
@@ -4587,6 +4715,13 @@ export const carryOutAsked = Effect.fn("runActions.carryOutAsked")(function* (
     chat?: TaskChatOpened;
     manager?: ManagerOpened;
     grants?: Record<string, string>;
+    revision?: RunRevision;
+  }> = [];
+  const carried: Array<{
+    readonly at: number;
+    readonly action: Action;
+    readonly request: string;
+    readonly outcome: ExecutionResult;
   }> = [];
   const held: GrantsHeld = new Map();
   for (const [index, action] of actions.entries()) {
@@ -4611,11 +4746,16 @@ export const carryOutAsked = Effect.fn("runActions.carryOutAsked")(function* (
     if (action.kind === "manager_set") {
       held.clear();
     }
-    yield* logManagerAct(env, action, actor, step.requestId, outcome);
+    carried.push({ at: results.length, action, request: step.requestId, outcome });
     results.push({ kind: action.kind, ...outcome, note: outcome.note ?? "" });
     if (outcome.state === "failed") {
       break;
     }
+  }
+  for (const { at, action, request, outcome } of carried) {
+    const finished = finish(at, outcome);
+    yield* logManagerAct(env, action, actor, request, finished);
+    results[at] = { kind: action.kind, ...finished, note: finished.note ?? "" };
   }
   return results;
 });

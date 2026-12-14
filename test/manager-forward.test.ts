@@ -6,7 +6,7 @@ import { stopHost, until } from "./support/host";
 import { runEffect } from "./support/effect";
 import { twoMachines } from "./support/peers";
 import type { Side } from "./support/peers";
-import { frontDoor, socketOf } from "../src/host";
+import { connect, frontDoor, socketOf } from "../src/host";
 import { act, sendsTo } from "./manager.test-utils";
 import type { Action } from "../src/actions";
 
@@ -224,6 +224,61 @@ test("a Manager acting on a Run whose Task its Project keeps on another Machine 
           const unreachable = yield* acted({ kind: "release", run }, "m-3");
           expect(unreachable?.state).not.toBe("applied");
           expect(unreachable?.note).toContain("second");
+        }),
+      ["asks.workflow.ts"],
+    ),
+  ));
+
+test("an act a Manager carries out on another Machine is logged on the Machine that keeps its Project, and undone back where it ran", () =>
+  runEffect(
+    twoMachines(
+      "collie-fwd-log-",
+      (first, second) =>
+        Effect.gen(function* () {
+          const there = yield* linked(first, second);
+          const here = yield* installationOf(first);
+          const project =
+            (yield* act(second.world, { kind: "project_create", name: "Payments" }, "p-1"))
+              ?.project ?? "";
+          const run = yield* choiceOn(
+            first,
+            yield* taskIn(first, { installation: there, id: project }, "1"),
+          );
+          const manager = yield* frontDoor(socketOf(first.world.state));
+          yield* manager.declare({
+            frontDoor: "agent",
+            project: { installation: there, id: project },
+          });
+          const held = yield* manager.act({
+            actions: [{ kind: "hold", run }],
+            request: "m-1",
+            why: "Waiting on the refunds API.",
+          });
+          expect(held[0]?.state).toBe("applied");
+
+          const owner = yield* frontDoor(socketOf(second.world.state));
+          const [entry] =
+            (yield* until(
+              () => owner.manager({ project }),
+              (report) => (report.log?.count ?? 0) === 1,
+            )).log?.entries ?? [];
+          expect(entry).toMatchObject({
+            act: { kind: "hold", run },
+            run,
+            ran: here,
+            why: "Waiting on the refunds API.",
+            undo: { action: { kind: "release", run } },
+          });
+
+          const undone = yield* owner.act({
+            actions: [{ kind: "manager_undo", project, entry: entry?.id ?? "" }],
+            request: "u-1",
+          });
+          expect({ state: undone[0]?.state, note: undone[0]?.note }).toMatchObject({
+            state: "applied",
+          });
+          const view = yield* (yield* connect(first.world.state)).run({ runId: run });
+          expect(view?.controls ?? []).not.toContain("hold");
         }),
       ["asks.workflow.ts"],
     ),

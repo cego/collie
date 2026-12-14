@@ -1,4 +1,6 @@
 import * as Arr from "effect/Array";
+import * as Rec from "effect/Record";
+import * as Str from "effect/String";
 import { Context, Effect, Layer, Option, Result, Schema, Semaphore, flow } from "effect";
 import * as Reactivity from "effect/reactivity/Reactivity";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -22,7 +24,6 @@ const NOT_LOGGED: ReadonlySet<string> = new Set([
   "commitment_close",
   "task_follow",
   "task_unfollow",
-  "manager_undo",
 ]);
 export const isLogged = (kind: string) => !NOT_LOGGED.has(kind);
 
@@ -52,31 +53,69 @@ export interface ManagerLogApi {
 
 export class ManagerLog extends Context.Service<ManagerLog, ManagerLogApi>()("collie/ManagerLog") {}
 
+const sameAct = (one: ManagerLogEntry["act"], other: ManagerLogEntry["act"]) =>
+  JSON.stringify(one ?? null) === JSON.stringify(other ?? null);
+
 export const managerLogLayer = Layer.effect(ManagerLog)(
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     const reactivity = yield* Reactivity.Reactivity;
     const writes = yield* Semaphore.make(1);
-    // WARNING: read once per host, then kept by the writes, so a board build reads no log.
-    let markers: Map<string, ManagerLogMarker> | null = null;
-    const markersNow = Effect.gen(function* () {
-      if (markers === null) {
+    // WARNING: read once per host, then kept by the writes, so a board build and a new entry read no log.
+    let known: {
+      readonly markers: Map<string, ManagerLogMarker>;
+      top: number;
+      revised: number;
+    } | null = null;
+    const knownNow = Effect.gen(function* () {
+      if (known === null) {
         const rows = yield* sql<{
           readonly project: string;
           readonly latest: number;
           readonly count: number;
+          readonly revised: number;
         }>`
-          SELECT project, max(seq) AS latest, count(*) AS count FROM collie_manager_log GROUP BY project
+          SELECT project, max(seq) AS latest, count(*) AS count, max(revised) AS revised
+          FROM collie_manager_log GROUP BY project
         `;
-        markers = new Map(
-          Arr.map(
-            rows,
-            (row) => [row.project, { latest: idOf(row.latest), count: row.count }] as const,
+        known = {
+          markers: new Map(
+            Arr.map(
+              rows,
+              (row) =>
+                [
+                  row.project,
+                  { latest: idOf(row.latest), count: row.count, revision: row.revised },
+                ] as const,
+            ),
           ),
-        );
+          top: Arr.reduce(rows, 0, (top, row) => Math.max(top, row.latest)),
+          revised: Arr.reduce(rows, 0, (top, row) => Math.max(top, row.revised)),
+        };
       }
-      return markers;
+      return known;
     });
+    const revise = (project: string, latest?: string) =>
+      Effect.gen(function* () {
+        const now = yield* knownNow;
+        now.revised += 1;
+        const was = now.markers.get(project);
+        now.markers.set(project, {
+          latest: latest ?? was?.latest ?? "",
+          count: (was?.count ?? 0) + (latest === undefined ? 0 : 1),
+          revision: now.revised,
+        });
+        return now.revised;
+      });
+    const rewrite = (project: string, entry: ManagerLogEntry) =>
+      Effect.gen(function* () {
+        const revised = yield* revise(project);
+        yield* sql`
+          UPDATE collie_manager_log SET record = ${encode(entry)}, revised = ${revised}
+          WHERE seq = ${seqOf(entry.id) ?? -1} AND project = ${project}
+        `;
+        yield* reactivity.invalidate([MANAGER_LOG]);
+      });
     const recordAt = (project: string, seq: number) =>
       sql<{ readonly record: string }>`
         SELECT record FROM collie_manager_log WHERE seq = ${seq} AND project = ${project}
@@ -90,41 +129,47 @@ export const managerLogLayer = Layer.effect(ManagerLog)(
         writes
           .withPermits(1)(
             Effect.gen(function* () {
-              const kept = Option.getOrUndefined(
-                Arr.head(
-                  yield* sql<{ readonly seq: number; readonly record: string }>`
-                  SELECT seq, record FROM collie_manager_log WHERE project = ${project} AND request = ${request}
-                `,
-                ),
-              );
-              if (kept !== undefined) {
-                const was = Option.getOrUndefined(decode(kept.record));
-                const again: ManagerLogEntry = {
-                  ...entry,
-                  id: idOf(kept.seq),
-                  at: was?.at ?? entry.at,
-                  ...(was?.undone !== undefined && { undone: was.undone }),
-                };
-                yield* sql`UPDATE collie_manager_log SET record = ${encode(again)} WHERE seq = ${kept.seq}`;
-                yield* reactivity.invalidate([MANAGER_LOG]);
-                return again;
-              }
-              const [top] = yield* sql<{ readonly seq: number | null }>`
-              SELECT max(seq) AS seq FROM collie_manager_log
-            `;
-              const seq = (top?.seq ?? 0) + 1;
+              const now = yield* knownNow;
+              const seq = now.top + 1;
               const written: ManagerLogEntry = { ...entry, id: idOf(seq) };
-              const known = yield* markersNow;
-              yield* sql`
-              INSERT INTO collie_manager_log (seq, project, request, record)
-              VALUES (${seq}, ${project}, ${request}, ${encode(written)})
-            `;
-              known.set(project, {
-                latest: written.id,
-                count: (known.get(project)?.count ?? 0) + 1,
-              });
-              yield* reactivity.invalidate([MANAGER_LOG]);
-              return written;
+              const inserted = yield* sql<{ readonly seq: number }>`
+                INSERT INTO collie_manager_log (seq, project, request, record, revised)
+                VALUES (${seq}, ${project}, ${request}, ${encode(written)}, ${now.revised + 1})
+                ON CONFLICT (project, request) DO NOTHING
+                RETURNING seq
+              `;
+              if (inserted.length > 0) {
+                now.top = seq;
+                yield* revise(project, written.id);
+                yield* reactivity.invalidate([MANAGER_LOG]);
+                return written;
+              }
+              const [kept] = yield* sql<{ readonly seq: number; readonly record: string }>`
+                SELECT seq, record FROM collie_manager_log WHERE project = ${project} AND request = ${request}
+              `;
+              const was =
+                kept === undefined ? undefined : Option.getOrUndefined(decode(kept.record));
+              if (was === undefined) {
+                return written;
+              }
+              // WARNING: a retry keeps what was first asked; only an attempt that failed before may take a later attempt's outcome.
+              if (
+                was.receipt?.state !== "failed" ||
+                entry.receipt?.state !== "applied" ||
+                !sameAct(was.act, entry.act)
+              ) {
+                return was;
+              }
+              const settled: ManagerLogEntry = {
+                ...was,
+                receipt: entry.receipt,
+                ...(entry.run !== undefined && { run: entry.run }),
+                ...(entry.task !== undefined && { task: entry.task }),
+                ...(entry.ran !== undefined && { ran: entry.ran }),
+                ...(entry.undo !== undefined && { undo: entry.undo }),
+              };
+              yield* rewrite(project, settled);
+              return settled;
             }),
           )
           .pipe(Effect.orDie),
@@ -154,15 +199,11 @@ export const managerLogLayer = Layer.effect(ManagerLog)(
         return seq === null ? Effect.succeed(null) : recordAt(project, seq).pipe(Effect.orDie);
       },
       replace: (project, entry) =>
-        writes
-          .withPermits(1)(
-            sql`
-            UPDATE collie_manager_log SET record = ${encode(entry)}
-            WHERE seq = ${seqOf(entry.id) ?? -1} AND project = ${project}
-          `.pipe(Effect.andThen(reactivity.invalidate([MANAGER_LOG]))),
-          )
-          .pipe(Effect.orDie),
-      markers: markersNow.pipe(Effect.orDie),
+        writes.withPermits(1)(rewrite(project, entry)).pipe(Effect.orDie),
+      markers: knownNow.pipe(
+        Effect.map((now) => now.markers),
+        Effect.orDie,
+      ),
     } satisfies ManagerLogApi;
   }),
 );
@@ -189,10 +230,30 @@ export const undoLock = (project: string) => {
 };
 
 export const inverseOf = (action: Action, outcome: ExecutionResult, manager: ProjectRef) => {
-  if (outcome.state !== "applied") {
+  if (outcome.state !== "applied" || outcome.unchanged === true) {
     return undefined;
   }
-  const inverse = (label: string, undone: Action) => ({ label, action: undone });
+  const inverse = (label: string, undone: Action, expect?: string) => ({
+    label,
+    action: undone,
+    ...(expect !== undefined && { expect }),
+  });
+  const before = "before" in action && action.before !== undefined ? { before: action.before } : {};
+  const schedule = (
+    kind: "schedule_remove" | "schedule_pause" | "schedule_resume",
+    named: { readonly name: string; readonly machine?: string | undefined },
+  ) => {
+    const undone: Action | undefined =
+      outcome.mark === undefined
+        ? undefined
+        : {
+            kind,
+            name: named.name,
+            ...(named.machine !== undefined && { machine: named.machine }),
+            added: outcome.mark,
+          };
+    return undone;
+  };
   switch (action.kind) {
     case "start":
     case "take_offer":
@@ -203,9 +264,9 @@ export const inverseOf = (action: Action, outcome: ExecutionResult, manager: Pro
     case "stop":
       return inverse("Resume it", { kind: "resume", run: action.run });
     case "hold":
-      return inverse("Lift the hold", { kind: "release", run: action.run });
+      return inverse("Lift the hold", { kind: "release", run: action.run, ...before });
     case "release":
-      return inverse("Hold it again", { kind: "hold", run: action.run });
+      return inverse("Hold it again", { kind: "hold", run: action.run, ...before });
     case "task_file": {
       const moved = Arr.filter(outcome.filed ?? [], (one) => one.result === "filed");
       return moved.length === 0
@@ -219,18 +280,24 @@ export const inverseOf = (action: Action, outcome: ExecutionResult, manager: Pro
             })),
           });
     }
-    case "schedule_add":
-      return inverse("Remove the Schedule", {
-        kind: "schedule_remove",
-        name: action.name,
-        ...(action.machine !== undefined && { machine: action.machine }),
-      });
-    case "schedule_pause":
-      return inverse("Resume the Schedule", { ...action, kind: "schedule_resume" });
-    case "schedule_resume":
-      return inverse("Pause it again", { ...action, kind: "schedule_pause" });
+    case "schedule_add": {
+      const undone = schedule("schedule_remove", action);
+      return undone === undefined ? undefined : inverse("Remove the Schedule", undone);
+    }
+    case "schedule_pause": {
+      const undone = schedule("schedule_resume", action);
+      return undone === undefined ? undefined : inverse("Resume the Schedule", undone);
+    }
+    case "schedule_resume": {
+      const undone = schedule("schedule_pause", action);
+      return undone === undefined ? undefined : inverse("Pause it again", undone);
+    }
     case "project_star":
-      return inverse("Unstar it", { kind: "project_unstar", project: action.project });
+      return inverse(
+        "Unstar it",
+        { kind: "project_unstar", project: action.project },
+        outcome.mark,
+      );
     case "project_unstar":
       return inverse("Star it again", { kind: "project_star", project: action.project });
     default:
@@ -239,6 +306,21 @@ export const inverseOf = (action: Action, outcome: ExecutionResult, manager: Pro
 };
 
 export const NO_REASON = "No reason given";
+
+const DETAIL = 200;
+const encodeDetail = Schema.encodeOption(Schema.fromJsonString(Schema.Json));
+const detailOf = (value: Schema.Json) => Option.getOrElse(encodeDetail(value), () => "");
+const actDetails = (act: ManagerLogEntry["act"]) => {
+  if (act === undefined) {
+    return "";
+  }
+  const { kind: _kind, ...rest } = act;
+  const shown = Arr.map(Rec.toEntries(rest), ([key, value]) => {
+    const said = detailOf(value);
+    return `${key}: ${said.length > DETAIL ? `${Str.slice(0, DETAIL)(said)}…` : said}`;
+  });
+  return Arr.join(shown, "; ");
+};
 
 export const entryLines = (project: string, entry: ManagerLogEntry) => {
   const act = entry.act?.kind ?? entry.kind;
@@ -259,8 +341,10 @@ export const entryLines = (project: string, entry: ManagerLogEntry) => {
       : entry.undo !== undefined
         ? `undo: ${entry.undo.label}, with manager_undo {"project": "${project}", "entry": "${entry.id}"}`
         : "Cannot be undone: it already happened";
+  const asked = actDetails(entry.act);
   return [
     `- ${entry.id} · ${Arr.join(facts, " · ")}`,
+    ...(asked === "" ? [] : [`  asked: ${asked}`]),
     `  why: ${entry.why ?? NO_REASON}${entry.evidence.length === 0 ? "" : `; evidence: ${Arr.join(entry.evidence, ", ")}`}`,
     `  ${undo}`,
   ];
