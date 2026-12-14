@@ -17,7 +17,7 @@ export default defineWorkflow({
         prompt: "Which way?",
         options: [
           { id: "Release", shipping: "merge", recommended: true },
-          { id: "Shared", humansSay: true },
+          { id: "Shared", humansSay: "release" },
           "Plain",
         ],
       });
@@ -30,9 +30,10 @@ export default defineWorkflow({
       const say = yield* ask({
         name: "say",
         prompt: "Yours to say?",
-        humansSay: true,
+        humansSay: "stage",
         options: [{ id: "Yes", recommended: true }, "No"],
       });
-      return [marked, go, say].join(",");
+      const words = yield* ask({ name: "words", prompt: "In your words?", humansSay: "release" });
+      return [marked, go, say, words].join(",");
     }),
 });

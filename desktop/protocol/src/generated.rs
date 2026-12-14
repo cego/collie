@@ -144,10 +144,14 @@ pub struct Origin {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ProjectManager {
-    pub terminal: String,
-    pub harness: String,
-    pub model: String,
-    pub effort: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub terminal: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub harness: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
     pub state: ManagerState,
     pub overridden: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -168,6 +172,8 @@ pub struct ProjectManager {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum ManagerState {
+    #[serde(rename = "closed")]
+    Closed,
     #[serde(rename = "asleep")]
     Asleep,
     #[serde(rename = "woken")]

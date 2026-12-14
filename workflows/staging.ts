@@ -12,7 +12,7 @@ import {
   ask,
   mrSet,
 } from "collie";
-import type { ActionFacts, ChildAsk, JobLink } from "collie";
+import type { ActionFacts, ChildAsk, JobLink, ShipGrant } from "collie";
 import { Effect, Schema, Option } from "effect";
 import * as Activity from "effect/workflow/Activity";
 
@@ -92,8 +92,8 @@ export interface ClaimWords {
   readonly without: string;
   readonly finish: string;
   readonly went: (why: string, retaining: boolean) => string;
-  // WARNING: which answers are the human's say, so no Manager gives them on its own.
-  readonly humansSay?: "all" | "without";
+  // WARNING: which answers are the human's say, under which grant, so no Manager gives them on its own.
+  readonly humansSay?: { readonly grant: ShipGrant; readonly on: "all" | "without" };
 }
 
 export interface Deploys {
@@ -145,7 +145,7 @@ export const claiming =
           }
           const adopt = yield* ask({
             name: nth("adopt-claim", n),
-            ...(words.humansSay === "all" && { humansSay: true }),
+            ...(words.humansSay?.on === "all" && { humansSay: words.humansSay.grant }),
             prompt: words.adopt,
             options: [
               "yes",
@@ -172,10 +172,12 @@ export const claiming =
         const answer = yield* ask({
           name: `${at}.unclaimed`,
           prompt: words.unclaimed(held.unresolved, how.retaining ?? false),
-          ...(words.humansSay === "all" && { humansSay: true }),
+          ...(words.humansSay?.on === "all" && { humansSay: words.humansSay.grant }),
           options: [
             { id: words.again, recommended: true },
-            words.humansSay === undefined ? words.without : { id: words.without, humansSay: true },
+            words.humansSay === undefined
+              ? words.without
+              : { id: words.without, humansSay: words.humansSay.grant },
             words.finish,
           ],
         });

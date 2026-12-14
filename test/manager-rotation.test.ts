@@ -81,13 +81,20 @@ test("manager_rotate while a turn runs rotates only once that turn ends, seeded 
 const claudeUsed = (world: World, percent: number) =>
   Effect.gen(function* () {
     const dir = `${world.state}/compaction/usage-stand-in`;
-    yield* (yield* FileSystem.FileSystem).remove(dir, { recursive: true, force: true });
+    yield* (yield* FileSystem.FileSystem).remove(dir, {
+      recursive: true,
+      force: true,
+    });
     const resets = Math.floor((yield* Clock.currentTimeMillis) / 1000) + 3600;
     yield* recordClaudeEvent(
       dir,
       stringifyJson({
         session_id: "s-1",
-        context_window: { total_input_tokens: 1, total_output_tokens: 1, used_percentage: 1 },
+        context_window: {
+          total_input_tokens: 1,
+          total_output_tokens: 1,
+          used_percentage: 1,
+        },
         rate_limits: {
           five_hour: { used_percentage: percent, resets_at: resets },
           seven_day: { used_percentage: 1, resets_at: resets },
@@ -146,7 +153,12 @@ test("an exhausted first choice moves the Manager onto its first fallback before
         core.reportedOnly([terminal]);
         yield* act(
           world,
-          { kind: "manager_set", project, agent: "claude/opus", fallbacks: ["codex"] },
+          {
+            kind: "manager_set",
+            project,
+            agent: "claude/opus",
+            fallbacks: ["codex"],
+          },
           "s-1",
         );
         yield* act(world, { kind: "manager_open", project }, "open-1");
@@ -156,7 +168,10 @@ test("an exhausted first choice moves the Manager onto its first fallback before
         yield* claudeUsed(world, 100);
         yield* act(world, { kind: "manager_tell", project, words: "First." }, "tell-1");
         const [onFallback] = yield* rotations(world, project, 1);
-        expect(onFallback).toMatchObject({ cause: "fallback", harness: "codex" });
+        expect(onFallback).toMatchObject({
+          cause: "fallback",
+          harness: "codex",
+        });
         const [, moved] = yield* launches(core, terminal);
         expect(moved?.params?.labels?.harness).toBe("codex");
         const [seed] = yield* sendsTo(core, terminal);
@@ -169,7 +184,10 @@ test("an exhausted first choice moves the Manager onto its first fallback before
         yield* claudeUsed(world, 10);
         yield* act(world, { kind: "manager_tell", project, words: "Second." }, "tell-2");
         const [, back] = yield* rotations(world, project, 2);
-        expect(back).toMatchObject({ cause: "usage-returned", harness: "claude" });
+        expect(back).toMatchObject({
+          cause: "usage-returned",
+          harness: "claude",
+        });
         expect((yield* launches(core, terminal))[2]?.params?.labels?.harness).toBe("claude");
         yield* projectWhen(
           (one) => one?.manager !== undefined && one.manager.fallback === undefined,
@@ -220,11 +238,87 @@ test("with past_usage at ask an exhausted first choice keeps the Manager where i
         });
         expect(widened[0]?.state).toBe("applied");
         const [onFallback] = yield* rotations(world, project, 1);
-        expect(onFallback).toMatchObject({ cause: "fallback", harness: "codex" });
+        expect(onFallback).toMatchObject({
+          cause: "fallback",
+          harness: "codex",
+        });
         yield* projectWhen(
           (one) => one?.manager?.fallback !== undefined && one.manager.outOfUsage === undefined,
           project,
         );
+      }),
+    [],
+  ));
+
+test("with past_usage at ask and no fallback, an exhausted Manager is not told anything until usage returns", () =>
+  proves(
+    "collie-manager-past-usage-alone-",
+    (world, core) =>
+      Effect.gen(function* () {
+        yield* connect(world.state, { hostEnv: hostEnvOf(world, core) });
+        const project =
+          (yield* act(world, { kind: "project_create", name: "Payments" }, "p-1"))?.project ?? "";
+        const terminal = `collie-manager-${project}`;
+        core.reportedOnly([terminal]);
+        yield* act(
+          world,
+          {
+            kind: "manager_set",
+            project,
+            agent: "claude/opus",
+            grants: { past_usage: "ask" },
+          },
+          "s-1",
+        );
+        yield* act(world, { kind: "manager_open", project }, "open-1");
+        yield* core.report(terminal, "idle");
+        const projectWhen = yield* projectsDrawn(world);
+
+        yield* claudeUsed(world, 100);
+        yield* act(world, { kind: "manager_tell", project, words: "First." }, "tell-1");
+        yield* projectWhen((one) => one?.manager?.outOfUsage !== undefined, project);
+        expect(yield* sendsTo(core, terminal)).toEqual([]);
+
+        yield* claudeUsed(world, 10);
+        yield* act(world, { kind: "manager_tell", project, words: "Second." }, "tell-2");
+        const [told] = yield* until(
+          () => sendsTo(core, terminal),
+          (sent) => sent.length === 1,
+        );
+        expect(told).toContain("Second.");
+        yield* projectWhen((one) => one?.manager?.outOfUsage === undefined, project);
+      }),
+    [],
+  ));
+
+test("a Manager never opened, exhausted with past_usage at ask, starts nowhere and is drawn out of usage with its grants", () =>
+  proves(
+    "collie-manager-past-usage-cold-",
+    (world, core) =>
+      Effect.gen(function* () {
+        yield* connect(world.state, { hostEnv: hostEnvOf(world, core) });
+        const project =
+          (yield* act(world, { kind: "project_create", name: "Payments" }, "p-1"))?.project ?? "";
+        const terminal = `collie-manager-${project}`;
+        yield* act(
+          world,
+          {
+            kind: "manager_set",
+            project,
+            agent: "claude/opus",
+            fallbacks: ["codex"],
+            grants: { past_usage: "ask" },
+          },
+          "s-1",
+        );
+        const projectWhen = yield* projectsDrawn(world);
+        yield* claudeUsed(world, 100);
+        yield* act(world, { kind: "manager_tell", project, words: "First." }, "tell-1");
+        const drawn = yield* projectWhen((one) => one?.manager?.outOfUsage !== undefined, project);
+        expect(drawn?.manager?.state).toBe("closed");
+        expect(drawn?.manager?.terminal).toBeUndefined();
+        expect(drawn?.manager?.grants?.past_usage).toBe("ask");
+        expect(yield* launches(core, terminal)).toEqual([]);
       }),
     [],
   ));
@@ -244,7 +338,11 @@ test("changing the override rotates the Manager onto the new agent, as a setting
   ));
 
 const FIXTURE_START = epochMs("2026-11-17T10:00:00.000Z");
-const DAY = new Intl.DateTimeFormat("en-CA", { year: "numeric", month: "2-digit", day: "2-digit" });
+const DAY = new Intl.DateTimeFormat("en-CA", {
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit",
+});
 const STAMP = '"timestamp":"';
 
 // WARNING: the fixtures' times are moved into the last minute, so their requests count as today's.

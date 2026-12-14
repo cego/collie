@@ -44,7 +44,7 @@ import { ConnectionLogin, HostConnections } from "./connection-model";
 import { HostDefinitions, SharedDefinition } from "./definitions-model";
 import { VerifySpecSchema } from "./verify-model";
 import { OwnInventory, OwnWords } from "./own-words-model";
-import { MERGE_POLL_MS, ShippingAction, ShippingGo } from "./shipping";
+import { MERGE_POLL_MS, ShipGrant, ShippingAction, ShippingGo } from "./shipping";
 import { agoMs, agoShort, spanned } from "./time";
 
 const STATE_ORDER = [
@@ -119,7 +119,7 @@ export const Solution = Schema.Struct({
   detail: Schema.optionalKey(Schema.String),
   recommended: Schema.optionalKey(Schema.Boolean),
   shipping: Schema.optionalKey(ShippingAction),
-  humansSay: Schema.optionalKey(Schema.Literal(true)),
+  humansSay: Schema.optionalKey(ShipGrant),
 });
 export type Solution = typeof Solution.Type;
 
@@ -132,6 +132,17 @@ export const RecordedSolution = Schema.Union([
     }),
   ),
 ]);
+
+// WARNING: the engine settles an answer with this, so admission must judge the same option.
+export const namedOption = <O extends { readonly id: string; readonly title: string }>(
+  options: ReadonlyArray<O>,
+  value: string,
+) => {
+  const said = Str.toLowerCase(value);
+  return Arr.findFirst(options, (option) => Str.toLowerCase(option.id) === said).pipe(
+    Option.orElse(() => Arr.findFirst(options, (option) => Str.toLowerCase(option.title) === said)),
+  );
+};
 
 export const AuthoredSolution = Schema.Union([
   Schema.String.pipe(
@@ -633,14 +644,14 @@ export const ProjectView = Schema.Struct({
   origin: Schema.optionalKey(ProjectOrigin),
   // WARNING: when the description last changed, never its text: projectAbout reads that.
   described_at: Schema.optionalKey(Schema.String),
-  // WARNING: absent where this host serves no Manager for it; Desktop then draws the Project chat.
+  // WARNING: absent where this host keeps no such Project; terminal to effort are absent while no Manager terminal is live.
   manager: Schema.optionalKey(
     Schema.Struct({
-      terminal: Schema.String,
-      harness: Schema.String,
-      model: Schema.String,
-      effort: Schema.String,
-      state: Schema.Literals(["asleep", "woken", "working", "waiting"]).annotate({
+      terminal: Schema.optionalKey(Schema.String),
+      harness: Schema.optionalKey(Schema.String),
+      model: Schema.optionalKey(Schema.String),
+      effort: Schema.optionalKey(Schema.String),
+      state: Schema.Literals(["closed", "asleep", "woken", "working", "waiting"]).annotate({
         identifier: "ManagerState",
       }),
       overridden: Schema.Boolean,

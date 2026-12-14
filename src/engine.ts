@@ -322,7 +322,7 @@ import type {
   StillArchived,
   StoreApi,
 } from "./store";
-import { HostRefused, RequestedBy, RunReport } from "./board-model";
+import { HostRefused, RequestedBy, RunReport, namedOption } from "./board-model";
 import { recordPush } from "./pushes";
 import type { Disposition } from "./board-model";
 import {
@@ -1704,8 +1704,8 @@ export const SDK_DECLARATIONS = `declare module "collie" {
     readonly closes?: "reported";
     /** The healer: what the host starts for a park its own recovery could not clear. */
     readonly heals?: true;
-    /** Its start can ship with no further Go, so starting it is the human's: no Manager starts it on its own. */
-    readonly shipsOnStart?: true;
+    /** Its start can ship with no further Go: which of the human's grants it falls under, so no Manager starts it on its own. */
+    readonly shipsOnStart?: "merge_default" | "release" | "stage";
     /** Built in Slices, recorded on each Run when it starts: it never heals, and retries an agent's herdr or forge outage. */
     readonly slices?: true;
     readonly followUps?: ReadonlyArray<FollowUp>;
@@ -1763,8 +1763,8 @@ export const SDK_DECLARATIONS = `declare module "collie" {
     readonly recommended?: boolean;
     /** Picking it ships: no Manager picks it on its own. */
     readonly shipping?: "merge" | "stage" | "deploy";
-    /** Picking it is the human's say: no Manager picks it on its own. */
-    readonly humansSay?: true;
+    /** Picking it is the human's say, under this grant: no Manager picks it on its own. */
+    readonly humansSay?: "merge_default" | "release" | "stage";
   }
 
   /** A question as the host records it: its identity, what it asks, what it takes. */
@@ -1772,8 +1772,12 @@ export const SDK_DECLARATIONS = `declare module "collie" {
     | { readonly action: "merge" | "stage" | "deploy"; readonly head: string }
     | { readonly action: "deploy"; readonly tag: string };
 
+  /** The human's grants a declaration falls under: merging into the default branch, releasing, staging. */
+  export type ShipGrant = "merge_default" | "release" | "stage";
+
   export interface DecisionSpec {
     readonly shipping?: ShippingGo;
+    readonly humansSay?: "merge_default" | "release" | "stage";
     readonly name: string;
     readonly prompt: string;
     readonly options: ReadonlyArray<string | Solution>;
@@ -1792,8 +1796,8 @@ export const SDK_DECLARATIONS = `declare module "collie" {
         readonly recommended?: boolean;
         /** Picking it ships: no Manager picks it on its own. */
         readonly shipping?: "merge" | "stage" | "deploy";
-        /** Picking it is the human's say: no Manager picks it on its own. */
-        readonly humansSay?: true;
+        /** Picking it is the human's say, under this grant: no Manager picks it on its own. */
+        readonly humansSay?: "merge_default" | "release" | "stage";
       };
 
   /**
@@ -1803,8 +1807,8 @@ export const SDK_DECLARATIONS = `declare module "collie" {
    */
   export function ask(question: {
     readonly shipping?: ShippingGo;
-    /** Every answer to it is the human's say: no Manager answers it on its own. */
-    readonly humansSay?: true;
+    /** Every answer to it is the human's say, under this grant: no Manager answers it on its own. */
+    readonly humansSay?: "merge_default" | "release" | "stage";
     readonly name: string;
     readonly prompt?: string;
     /** The answers it takes; none is a question answered in the operator's own words. */
@@ -6080,6 +6084,7 @@ export const hostLayer: (options: {
               asker,
               shortfall: question.shortfall,
               shipping: question.shipping,
+              humansSay: question.humansSay,
             })
             .pipe(
               Effect.andThen(
@@ -12781,14 +12786,7 @@ const makeRegistry: (
           reason: `run "${options.runId}" is not waiting on a decision called "${name}"`,
         });
       }
-      const said = Str.toLowerCase(options.value);
-      const named = Option.getOrUndefined(
-        Arr.findFirst(question.options, (option) => Str.toLowerCase(option.id) === said).pipe(
-          Option.orElse(() =>
-            Arr.findFirst(question.options, (option) => Str.toLowerCase(option.title) === said),
-          ),
-        ),
-      );
+      const named = Option.getOrUndefined(namedOption(question.options, options.value));
       if (question.options.length > 0 && named === undefined) {
         return yield* new HostRefused({
           reason: `"${options.value}" is not one of ${Arr.join(

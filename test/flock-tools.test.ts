@@ -83,7 +83,11 @@ const machine = (
       Effect.sync(() => {
         note("artefactRegister", payload);
         return {
-          address: { installation: `inst-${name}`, run: payload.runId, id: "a9" },
+          address: {
+            installation: `inst-${name}`,
+            run: payload.runId,
+            id: "a9",
+          },
           item: {
             id: "a9",
             run: payload.runId,
@@ -141,7 +145,13 @@ const machine = (
     dispose: (payload) =>
       Effect.sync(() => {
         note("dispose", payload);
-        return { at: "", by: "chat", kind: payload.kind, ref: payload.ref, note: null };
+        return {
+          at: "",
+          by: "chat",
+          kind: payload.kind,
+          ref: payload.ref,
+          note: null,
+        };
       }),
     seen: (payload) =>
       Effect.sync(() => {
@@ -219,7 +229,12 @@ const machine = (
     projectAbout: (payload) =>
       Effect.sync(() => {
         note("projectAbout", payload);
-        return { project: payload.project, name: "Payments", archived: false, proposals: [] };
+        return {
+          project: payload.project,
+          name: "Payments",
+          archived: false,
+          proposals: [],
+        };
       }),
     taskRuns: (payload) =>
       Effect.sync(() => {
@@ -245,7 +260,11 @@ const machine = (
           hidden: false,
           from: "harness" as const,
         };
-        const qwen = { ...opus, model: "ollama/qwen3-coder:30b", label: "qwen3-coder:30b" };
+        const qwen = {
+          ...opus,
+          model: "ollama/qwen3-coder:30b",
+          label: "qwen3-coder:30b",
+        };
         const at = "2026-10-29T09:00:00.000Z";
         return [
           { harness: "claude", at, table: null, entries: [opus] },
@@ -260,7 +279,11 @@ const machine = (
             id: "gitlab" as const,
             reading:
               name === "mk-pc"
-                ? { state: "ok" as const, account: "mk", detail: "gitlab.example as mk" }
+                ? {
+                    state: "ok" as const,
+                    account: "mk",
+                    detail: "gitlab.example as mk",
+                  }
                 : {
                     state: "absent" as const,
                     detail: "no token",
@@ -294,7 +317,11 @@ const machine = (
               next: "2026-10-14T07:00:00.000Z",
               last: {
                 occurrence: "2026-10-13T07:00:00.000Z",
-                outcome: { kind: "run" as const, run: "r-2", status: "complete" },
+                outcome: {
+                  kind: "run" as const,
+                  run: "r-2",
+                  status: "complete",
+                },
               },
             },
           ],
@@ -472,7 +499,12 @@ test("Flock material reads and receipts keep the selected revision on the qualif
       expect(asked).toContainEqual({
         machine: "vm-mk",
         op: "artefactSeen",
-        payload: { runId: "r-2", id: "a1", revision: 3, request: expect.any(String) },
+        payload: {
+          runId: "r-2",
+          id: "a1",
+          revision: 3,
+          request: expect.any(String),
+        },
       });
     }),
   ));
@@ -481,7 +513,10 @@ test("Flock chat searches every connected Machine once, by installation, and nam
   Effect.runPromise(
     Effect.gen(function* () {
       const asked: Array<Asked> = [];
-      const searched: Array<{ installation: string; query: string | undefined }> = [];
+      const searched: Array<{
+        installation: string;
+        query: string | undefined;
+      }> = [];
       const item = (installation: string, id: string, detectedAt: string) => ({
         installation,
         id,
@@ -546,9 +581,9 @@ test("Flock chat searches every connected Machine once, by installation, and nam
         searchArtefacts: (query: FlockSearch) => searchMachines(doors, known, query),
         artefactRunOwner: (named: string) => runOwnerOn(doors, known, named),
       };
-      const said = yield* callFlockTool(flock, "collie_artefacts", { query: "notes" }).pipe(
-        Effect.provide(platformLayer),
-      );
+      const said = yield* callFlockTool(flock, "collie_artefacts", {
+        query: "notes",
+      }).pipe(Effect.provide(platformLayer));
       const page = yield* Schema.decodeEffect(Schema.fromJsonString(FlockArtefacts))(said);
       expect(Arr.map(page.items, (one) => [one.installation, one.machine, one.item.id])).toEqual([
         ["inst-vm", "vm-mk", "notes-vm"],
@@ -576,7 +611,10 @@ test("Flock chat searches every connected Machine once, by installation, and nam
       expect(asked).toContainEqual({
         machine: "vm-mk",
         op: "read",
-        payload: { tool: "collie_artefacts", input: { run: "r-1", id: "notes-vm" } },
+        payload: {
+          tool: "collie_artefacts",
+          input: { run: "r-1", id: "notes-vm" },
+        },
       });
       const ambiguous = yield* callFlockTool(flock, "collie_artefacts", {
         run: "r-1",
@@ -595,14 +633,28 @@ test("chat registers a path on the Run's Machine as tracked, one from this compu
       const asked: Array<Asked> = [];
       const said = yield* call(asked, "collie_do", {
         actions: [
-          { kind: "artefact_register", run: "vm-mk:r-2", path: "vm-mk:/srv/report.md" },
-          { kind: "artefact_register", run: "vm-mk:r-2", path: here, title: "Local" },
+          {
+            kind: "artefact_register",
+            run: "vm-mk:r-2",
+            path: "vm-mk:/srv/report.md",
+          },
+          {
+            kind: "artefact_register",
+            run: "vm-mk:r-2",
+            path: here,
+            title: "Local",
+          },
           {
             kind: "artefact_register",
             run: "vm-mk:r-2",
             url: "https://claude.ai/code/artifact/0b8c",
             artefactKind: "claude-artefact",
-            provider: { name: "claude", namespace: "org-1", resource: "0b8c", version: "3" },
+            provider: {
+              name: "claude",
+              namespace: "org-1",
+              resource: "0b8c",
+              version: "3",
+            },
             metadata: { pages: 2 },
             created: "2026-11-01T00:00:00Z",
           },
@@ -611,7 +663,11 @@ test("chat registers a path on the Run's Machine as tracked, one from this compu
       expect(said).toContain("artefact_register: applied");
       const registered = Arr.filter(asked, (one) => one.op === "artefactRegister");
       expect(Arr.map(registered, (one) => one.payload)).toEqual([
-        expect.objectContaining({ runId: "r-2", path: "/srv/report.md", snapshot: false }),
+        expect.objectContaining({
+          runId: "r-2",
+          path: "/srv/report.md",
+          snapshot: false,
+        }),
         expect.objectContaining({
           runId: "r-2",
           path: expect.stringMatching(/^\/state\/uploads\/[0-9a-f]{64}\/local\.md$/),
@@ -623,7 +679,12 @@ test("chat registers a path on the Run's Machine as tracked, one from this compu
           request: expect.any(String),
           url: "https://claude.ai/code/artifact/0b8c",
           kind: "claude-artefact",
-          provider: { name: "claude", namespace: "org-1", resource: "0b8c", version: "3" },
+          provider: {
+            name: "claude",
+            namespace: "org-1",
+            resource: "0b8c",
+            version: "3",
+          },
           metadata: { pages: 2 },
           created: "2026-11-01T00:00:00Z",
         },
@@ -643,8 +704,18 @@ test("chat metadata updates preserve an omitted snapshot choice and forward an e
       const asked: Array<Asked> = [];
       yield* call(asked, "collie_do", {
         actions: [
-          { kind: "artefact_register", run: "vm-mk:r-2", id: "kept", title: "Renamed" },
-          { kind: "artefact_register", run: "vm-mk:r-2", id: "kept", snapshot: false },
+          {
+            kind: "artefact_register",
+            run: "vm-mk:r-2",
+            id: "kept",
+            title: "Renamed",
+          },
+          {
+            kind: "artefact_register",
+            run: "vm-mk:r-2",
+            id: "kept",
+            snapshot: false,
+          },
         ],
       });
       const registered = Arr.filter(asked, (one) => one.op === "artefactRegister");
@@ -657,7 +728,9 @@ test("a bare id only one Machine has acts there, under its own id, in the human'
   Effect.runPromise(
     Effect.gen(function* () {
       const asked: Array<Asked> = [];
-      const said = yield* call(asked, "collie_do", { actions: [{ kind: "stop", run: "r-2" }] });
+      const said = yield* call(asked, "collie_do", {
+        actions: [{ kind: "stop", run: "r-2" }],
+      });
       expect(said).toBe("stop: applied");
       expect(Arr.map(asked, ({ machine, op }) => `${machine} ${op}`)).toEqual([
         "vm-mk declare",
@@ -668,7 +741,9 @@ test("a bare id only one Machine has acts there, under its own id, in the human'
         conversation: "flock@mk-pc",
         said: "stop the board bugs one",
       });
-      expect(asked[1]!.payload).toMatchObject({ actions: [{ kind: "stop", run: "r-2" }] });
+      expect(asked[1]!.payload).toMatchObject({
+        actions: [{ kind: "stop", run: "r-2" }],
+      });
     }),
   ));
 
@@ -692,9 +767,9 @@ test("a Task archived off one of two Machines' boards is restored there by its b
         ],
       };
       const doing = (kind: string) =>
-        callFlockTool(flock, "collie_do", { actions: [{ kind, task: "t-b" }] }).pipe(
-          Effect.provide(platformLayer),
-        );
+        callFlockTool(flock, "collie_do", {
+          actions: [{ kind, task: "t-b" }],
+        }).pipe(Effect.provide(platformLayer));
       yield* doing("task_archive");
       archived = true;
       yield* doing("task_restore");
@@ -704,8 +779,18 @@ test("a Task archived off one of two Machines' boards is restored there by its b
           ({ machine, payload }) => [machine, payload],
         ),
       ).toEqual([
-        ["vm-mk", expect.objectContaining({ actions: [{ kind: "task_archive", task: "t-b" }] })],
-        ["vm-mk", expect.objectContaining({ actions: [{ kind: "task_restore", task: "t-b" }] })],
+        [
+          "vm-mk",
+          expect.objectContaining({
+            actions: [{ kind: "task_archive", task: "t-b" }],
+          }),
+        ],
+        [
+          "vm-mk",
+          expect.objectContaining({
+            actions: [{ kind: "task_restore", task: "t-b" }],
+          }),
+        ],
       ]);
     }),
   ));
@@ -714,7 +799,9 @@ test("an id two Machines have is refused with both candidates, and nothing is do
   Effect.runPromise(
     Effect.gen(function* () {
       const asked: Array<Asked> = [];
-      const said = yield* call(asked, "collie_do", { actions: [{ kind: "stop", run: "r-1" }] });
+      const said = yield* call(asked, "collie_do", {
+        actions: [{ kind: "stop", run: "r-1" }],
+      });
       expect(said).toContain("mk-pc:r-1");
       expect(said).toContain("vm-mk:r-1");
       expect(asked).toEqual([]);
@@ -756,7 +843,11 @@ test("a disposition's ref naming a Run on the Machine it goes to reaches that ho
       expect(asked.at(-1)).toMatchObject({
         machine: "vm-mk",
         op: "dispose",
-        payload: { runId: "r-1", kind: "superseded", ref: "r-2; mk-pc:r-1, https://x/vm-mk:r-2" },
+        payload: {
+          runId: "r-1",
+          kind: "superseded",
+          ref: "r-2; mk-pc:r-1, https://x/vm-mk:r-2",
+        },
       });
     }),
   ));
@@ -850,7 +941,11 @@ test("a Schedule add names its Machine, and an unnamed or conflicting target cha
         kind: "schedule_add",
         name: "daily",
         cron: "0 7 * * *",
-        start: { workflow: "proof", inputs: { note: "daily" }, workspace: "/src/collie" },
+        start: {
+          workflow: "proof",
+          inputs: { note: "daily" },
+          workspace: "/src/collie",
+        },
       };
       const proposing = (action: JsonObject) =>
         call(asked, "collie_propose", {
@@ -878,7 +973,10 @@ test("a Schedule add names its Machine, and an unnamed or conflicting target cha
         said: "stop the board bugs one",
       });
       asked.length = 0;
-      const qualified = { ...add, start: { ...add.start, workspace: "vm-mk:/src/collie" } };
+      const qualified = {
+        ...add,
+        start: { ...add.start, workspace: "vm-mk:/src/collie" },
+      };
       yield* proposing(qualified);
       expect(asked.at(-1)?.payload).toMatchObject({ actions: [add] });
       expect(Arr.every(asked, ({ machine }) => machine === "vm-mk")).toBe(true);
@@ -888,7 +986,11 @@ test("a Schedule add names its Machine, and an unnamed or conflicting target cha
       expect(yield* proposing({ ...add, machine: "unknown" })).toContain('No Machine "unknown"');
       expect(asked).toEqual([]);
       expect(
-        yield* proposing({ ...add, machine: "vm-mk", start: { ...add.start, here: true } }),
+        yield* proposing({
+          ...add,
+          machine: "vm-mk",
+          start: { ...add.start, here: true },
+        }),
       ).toContain("refused");
       expect(asked).toEqual([]);
     }),
@@ -942,7 +1044,9 @@ test("Connections are read per Machine through the Flock chat, and an explicit M
       expect(every).toContain("## vm-mk");
       expect(every).toContain("Fix: glab auth login --hostname gitlab.example");
       asked.length = 0;
-      const one = yield* call(asked, "collie_connections", { machine: "vm-mk" });
+      const one = yield* call(asked, "collie_connections", {
+        machine: "vm-mk",
+      });
       expect(one).not.toContain("## mk-pc");
       expect(
         Arr.map(
@@ -969,7 +1073,10 @@ test("which models a Machine can run is asked of that Machine alone", () =>
       expect(vm).toContain("pi        ollama/qwen3-coder:30b");
 
       asked.length = 0;
-      const one = yield* call(asked, "collie_models", { machine: "vm-mk", harness: "pi" });
+      const one = yield* call(asked, "collie_models", {
+        machine: "vm-mk",
+        harness: "pi",
+      });
       expect(one).toContain("ollama/qwen3-coder:30b");
       expect(one).not.toContain("opus");
       expect(
@@ -995,9 +1102,16 @@ test("a Machine whose Schedules cannot be read is named, with no empty list clai
           machine("mk-pc", [], asked),
           {
             ...live,
-            door: { ...live.door, schedules: () => Effect.die("Unknown request tag: schedules") },
+            door: {
+              ...live.door,
+              schedules: () => Effect.die("Unknown request tag: schedules"),
+            },
           },
-          unread("away", { _tag: "Lost", state: "unreachable", reason: "asleep" }),
+          unread("away", {
+            _tag: "Lost",
+            state: "unreachable",
+            reason: "asleep",
+          }),
         ],
       };
       const said = yield* callFlockTool(flock, "collie_schedules", {}).pipe(
@@ -1131,7 +1245,11 @@ const withUnread = (asked: Array<Asked>, board: ChatBoard) => ({
   setMachineRule: () => Effect.void,
   standingDirection: () => undefined,
   setStandingDirection: () => Effect.succeed(null),
-  chatHarness: () => ({ harness: "claude", model: undefined, effort: undefined }),
+  chatHarness: () => ({
+    harness: "claude",
+    model: undefined,
+    effort: undefined,
+  }),
   chatChoices: Effect.die("not asked"),
   setChatHarness: () => Effect.succeed(null),
   inSync: () => Effect.succeed(""),
@@ -1171,7 +1289,9 @@ for (const [board, why] of UNREAD) {
         expect(herd).toContain(`- (${why})`);
         const news = yield* callFlockTool(flock, "collie_news", {});
         expect(news).toContain(`- (vm-mk's News could not be read: ${why})`);
-        const named = yield* callFlockTool(flock, "collie_hold", { run: "vm-mk:r-1" });
+        const named = yield* callFlockTool(flock, "collie_hold", {
+          run: "vm-mk:r-1",
+        });
         expect(named).toBe(`hold: failed — ${why}. Nothing was done on vm-mk.`);
         const bare = yield* callFlockTool(flock, "collie_hold", { run: "r-1" });
         expect(bare).toContain(why);
@@ -1222,7 +1342,10 @@ test("startup read tools: explicitly qualified receipts use the connecting Machi
         [task({ id: "t-local", run: "r-history", runs: ["r-history"] })],
         asked,
       );
-      const flock = { ...withUnread(asked, board), machines: () => [local, vm] };
+      const flock = {
+        ...withUnread(asked, board),
+        machines: () => [local, vm],
+      };
 
       const receipts = yield* callFlockTool(flock, "collie_receipts", {
         run: "vm-mk:r-history",
@@ -1265,7 +1388,14 @@ test("a live Machine's board is read before its chat channel opens", () =>
       const asked: Array<Asked> = [];
       const { door: _, ...doorless } = machine(
         "vm-mk",
-        [task({ id: "t-b", run: "r-2", runs: ["r-2"], name: "Fix board bugs" })],
+        [
+          task({
+            id: "t-b",
+            run: "r-2",
+            runs: ["r-2"],
+            name: "Fix board bugs",
+          }),
+        ],
         asked,
       );
       const herd = yield* callFlockTool(
@@ -1374,16 +1504,24 @@ test("collie_read reaches the named Machine's host with the bare path, and answe
 test("collie_read of an image is the image, and of another binary its name, size and type", () =>
   Effect.runPromise(
     Effect.gen(function* () {
-      expect(yield* callFile([], "collie_read", { file_path: "vm-mk:/tmp/shot.png" })).toEqual([
+      expect(
+        yield* callFile([], "collie_read", {
+          file_path: "vm-mk:/tmp/shot.png",
+        }),
+      ).toEqual([
         {
           type: "image",
           data: Buffer.from(png(640, 480), "latin1").toString("base64"),
           mimeType: "image/png",
         },
       ]);
-      const wide = yield* callFile([], "collie_read", { file_path: "vm-mk:/tmp/wide.png" });
+      const wide = yield* callFile([], "collie_read", {
+        file_path: "vm-mk:/tmp/wide.png",
+      });
       expect(textOf(wide)).toContain("2560×1600: not shown");
-      const zip = yield* callFile([], "collie_read", { file_path: "vm-mk:/tmp/trace.zip" });
+      const zip = yield* callFile([], "collie_read", {
+        file_path: "vm-mk:/tmp/trace.zip",
+      });
       expect(zip[0]).toMatchObject({ type: "text" });
       expect(textOf(zip)).toContain("vm-mk:/tmp/trace.zip is application/zip, 4 bytes");
     }),
@@ -1393,7 +1531,9 @@ test("collie_read takes 8 MB of a text file with no newlines, and shows 2000 cha
   Effect.runPromise(
     Effect.gen(function* () {
       const asked: Array<Asked> = [];
-      const read = yield* callFile(asked, "collie_read", { file_path: "vm-mk:/tmp/bundle.js" });
+      const read = yield* callFile(asked, "collie_read", {
+        file_path: "vm-mk:/tmp/bundle.js",
+      });
       expect(textOf(read).length).toBeLessThan(2100);
       expect(Arr.filter(asked, ({ op }) => op === "readFile")).toHaveLength(3);
     }),
@@ -1410,7 +1550,9 @@ test("a file tool on a Machine without them is told to upgrade, and a bare path 
         false,
       );
       expect(textOf(old)).toContain("upgrade Collie on vm-mk");
-      const bare = yield* callFile(asked, "collie_read", { file_path: "/var/log/app.log" });
+      const bare = yield* callFile(asked, "collie_read", {
+        file_path: "/var/log/app.log",
+      });
       expect(textOf(bare)).toContain("<machine>:<path>");
       expect(Arr.filter(asked, ({ op }) => op !== "declare")).toEqual([]);
     }),
@@ -1427,7 +1569,9 @@ test("collie_write and collie_edit go to the Machine's host in the human's words
         replace_all: true,
       });
       expect(Arr.map(asked, ({ op }) => op)).toEqual(["declare", "editFile"]);
-      expect(asked[0]!.payload).toMatchObject({ said: "stop the board bugs one" });
+      expect(asked[0]!.payload).toMatchObject({
+        said: "stop the board bugs one",
+      });
       expect(asked[1]!.payload).toMatchObject({
         path: "/etc/app.ini",
         oldString: "a=1",
@@ -1462,7 +1606,10 @@ test("a Run named on a Machine is read by that Machine's host, under its own id,
       const asked: Array<Asked> = [];
       const said = yield* call(asked, "collie_run", { run: "vm-mk:r-2" });
       expect(reads(asked)).toEqual([
-        { machine: "vm-mk", payload: { tool: "collie_run", input: { run: "r-2" } } },
+        {
+          machine: "vm-mk",
+          payload: { tool: "collie_run", input: { run: "r-2" } },
+        },
       ]);
       expect(said).toBe("## vm-mk\n\ncollie_run answered by vm-mk");
     }),
@@ -1474,7 +1621,10 @@ test("a bare id only one Machine has is read there", () =>
       const asked: Array<Asked> = [];
       const said = yield* call(asked, "collie_receipts", { run: "r-2" });
       expect(reads(asked)).toEqual([
-        { machine: "vm-mk", payload: { tool: "collie_receipts", input: { run: "r-2" } } },
+        {
+          machine: "vm-mk",
+          payload: { tool: "collie_receipts", input: { run: "r-2" } },
+        },
       ]);
       expect(said).toStartWith("## vm-mk");
       const both: Array<Asked> = [];
@@ -1489,12 +1639,22 @@ test("a change's diff is read by the host of the Machine whose Run names it, und
   Effect.runPromise(
     Effect.gen(function* () {
       const asked: Array<Asked> = [];
-      const input = { mr: "mr:gitlab.example.com/a/b!7", file: "src/a.ts", start: 201 };
-      const said = yield* call(asked, "collie_change_diff", { run: "vm-mk:r-2", ...input });
+      const input = {
+        mr: "mr:gitlab.example.com/a/b!7",
+        file: "src/a.ts",
+        start: 201,
+      };
+      const said = yield* call(asked, "collie_change_diff", {
+        run: "vm-mk:r-2",
+        ...input,
+      });
       expect(reads(asked)).toEqual([
         {
           machine: "vm-mk",
-          payload: { tool: "collie_change_diff", input: { ...input, run: "r-2" } },
+          payload: {
+            tool: "collie_change_diff",
+            input: { ...input, run: "r-2" },
+          },
         },
       ]);
       expect(said).toBe("## vm-mk\n\ncollie_change_diff answered by vm-mk");
@@ -1530,7 +1690,10 @@ test("a broken chat transport is reported truthfully, a slow host times out, and
               read: () =>
                 Effect.fail(
                   new RpcClientError({
-                    reason: new RpcClientDefect({ message: "Unknown socket error", cause: null }),
+                    reason: new RpcClientDefect({
+                      message: "Unknown socket error",
+                      cause: null,
+                    }),
                   }),
                 ),
             },
@@ -1582,7 +1745,9 @@ test("the Machine rule is read back as saved, and replaced with what the human a
         "There is no Machine rule: the human has not said which Machine work goes to.",
       );
       expect(
-        yield* call([], "collie_machine_rule", { rule: " Frontend work is on the laptop\n" }),
+        yield* call([], "collie_machine_rule", {
+          rule: " Frontend work is on the laptop\n",
+        }),
       ).toBe('The Machine rule is now: "Frontend work is on the laptop"');
       expect(savedRule()).toBe("Frontend work is on the laptop");
       expect(yield* call([], "collie_machine_rule", {})).toBe(
@@ -1612,7 +1777,9 @@ test("the Standing direction is read back, replaced by exactly what is asked, re
       expect(read).toContain('"Stage only;\nproduction waits for my go."');
       expect(read).toContain("2026-11-04");
 
-      const tooLong = yield* call([], "collie_direction", { text: Str.repeat(4001)("x") });
+      const tooLong = yield* call([], "collie_direction", {
+        text: Str.repeat(4001)("x"),
+      });
       expect(tooLong).toContain("4,000");
       expect(kept()).toBe("Stage only;\nproduction waits for my go.");
 
@@ -1637,7 +1804,14 @@ test("the chat's model listing explains reads in progress and the table fallback
               heldOn: "claude",
               runsOn: null,
               turning: false,
-              harnesses: [{ harness: "claude", label: "Claude Code", installed: true, offered }],
+              harnesses: [
+                {
+                  harness: "claude",
+                  label: "Claude Code",
+                  installed: true,
+                  offered,
+                },
+              ],
             }),
           },
           "collie_chat_harness",
@@ -1649,7 +1823,12 @@ test("the chat's model listing explains reads in progress and the table fallback
         why: "Claude Code exited before answering",
         unset: { harness: "claude", model: "opus", effort: "medium" },
         models: [
-          { id: "opus", label: "opus", efforts: ["low", "medium", "high"], unsetEffort: "medium" },
+          {
+            id: "opus",
+            label: "opus",
+            efforts: ["low", "medium", "high"],
+            unsetEffort: "medium",
+          },
         ],
       });
       expect(failed).toContain(
@@ -1675,7 +1854,9 @@ test("the chat reads what it runs on, and changes its model with Settings' check
         "The Flock chat is now set to claude, model sonnet, with no effort set, so it runs at medium. It applies with the next message.",
       );
       expect(chat.chatModel).toBe("sonnet");
-      const refused = yield* call([], "collie_chat_harness", { model: "gpt-6.1-sol" });
+      const refused = yield* call([], "collie_chat_harness", {
+        model: "gpt-6.1-sol",
+      });
       expect(refused).toContain('"gpt-6.1-sol" is not a model claude takes');
       expect(refused).toContain("Nothing was changed.");
       expect(yield* call([], "collie_chat_harness", { harness: "opencode" })).toContain(
@@ -1700,14 +1881,22 @@ test("the chat sets, refuses, unsets and reads back its effort", () =>
       expect(yield* call([], "collie_chat_harness", { effort: "high" })).toBe(
         "The Flock chat is now set to claude, model sonnet, at high effort. It applies with the next message.",
       );
-      expect(chat).toEqual({ proactive: true, chatModel: "sonnet", chatEffort: "high" });
+      expect(chat).toEqual({
+        proactive: true,
+        chatModel: "sonnet",
+        chatEffort: "high",
+      });
       expect(firstLine(yield* call([], "collie_chat_harness", {}))).toBe(
         "The Flock chat is set to claude, model sonnet, at high effort.",
       );
       expect(yield* call([], "collie_chat_harness", { effort: "off" })).toBe(
         '"off" is not an effort claude takes (low, medium, high, xhigh, max). Nothing was changed.',
       );
-      expect(chat).toEqual({ proactive: true, chatModel: "sonnet", chatEffort: "high" });
+      expect(chat).toEqual({
+        proactive: true,
+        chatModel: "sonnet",
+        chatEffort: "high",
+      });
       expect(yield* call([], "collie_chat_harness", { effort: "" })).toBe(
         "The Flock chat is now set to claude, model sonnet, with no effort set, so it runs at medium. It applies with the next message.",
       );
@@ -1753,7 +1942,11 @@ test("the chat's read names where the conversation is held, that no session is w
             installed: true,
             offered: {
               from: "table",
-              unset: { harness: "pi", model: "openai-codex/gpt-6.1-sol", effort: "high" },
+              unset: {
+                harness: "pi",
+                model: "openai-codex/gpt-6.1-sol",
+                effort: "high",
+              },
               models: [
                 {
                   id: "openai-codex/gpt-5.5",
@@ -1771,7 +1964,14 @@ test("the chat's read names where the conversation is held, that no session is w
             offered: {
               from: "table",
               unset: { harness: "codex", model: "default", effort: null },
-              models: [{ id: "gpt-5-codex", label: "gpt-5-codex", efforts: [], unsetEffort: null }],
+              models: [
+                {
+                  id: "gpt-5-codex",
+                  label: "gpt-5-codex",
+                  efforts: [],
+                  unsetEffort: null,
+                },
+              ],
             },
           },
         ],
@@ -1848,7 +2048,13 @@ const withShot = <A, E>(body: (dir: string) => Effect.Effect<A, E, FileSystem.Fi
 
 const start = (extra: JsonObject = {}) => ({
   actions: [
-    { kind: "start", workflow: "plan", workspace: "vm-mk:/src/collie", inputs: {}, ...extra },
+    {
+      kind: "start",
+      workflow: "plan",
+      workspace: "vm-mk:/src/collie",
+      inputs: {},
+      ...extra,
+    },
   ],
 });
 
@@ -1868,7 +2074,13 @@ test("a start carries the turn's files, uploaded to its Machine once and handed 
         {
           machine: "vm-mk",
           op: "upload",
-          payload: { name: "shot.png", size: 4, sha256: shotSha, offset: 0, content: "UE5HIQ==" },
+          payload: {
+            name: "shot.png",
+            size: 4,
+            sha256: shotSha,
+            offset: 0,
+            content: "UE5HIQ==",
+          },
         },
       ]);
       expect(
@@ -2024,7 +2236,13 @@ test("a Machine whose Collie has no such operation is told to upgrade, and the r
       const flock = {
         machines: () => [
           machine("mk-pc", [], asked),
-          { ...old, door: { ...old.door, read: () => Effect.die("Unknown request tag: read") } },
+          {
+            ...old,
+            door: {
+              ...old.door,
+              read: () => Effect.die("Unknown request tag: read"),
+            },
+          },
         ],
         conversation: "flock@mk-pc",
         said: () => undefined,
@@ -2067,7 +2285,11 @@ test("the Flock chat moves a Schedule between two Machines through the shared se
         [
           "mk-pc",
           {
-            change: { change: "add", paused: true, start: { workspace: "/home/mk/collie" } },
+            change: {
+              change: "add",
+              paused: true,
+              start: { workspace: "/home/mk/collie" },
+            },
           },
         ],
         ["vm-mk", { change: { change: "remove", name: "daily" } }],
@@ -2088,7 +2310,11 @@ test("a Flock chat move to a Machine it cannot reach is refused, and nothing is 
           ...flockOf(asked),
           machines: () => [
             machine("vm-mk", [], asked),
-            unread("mk-pc", { _tag: "Lost", state: "unreachable", reason: "ssh timed out" }),
+            unread("mk-pc", {
+              _tag: "Lost",
+              state: "unreachable",
+              reason: "ssh timed out",
+            }),
           ],
         },
         "collie_move_schedule",
@@ -2192,7 +2418,10 @@ test("a bare id no board lists yet is read on the one Machine whose host has it"
         "## vm-mk\n\ncollie_run answered by vm-mk",
       );
       expect(reads(asked)).toEqual([
-        { machine: "vm-mk", payload: { tool: "collie_run", input: { run: "r-new" } } },
+        {
+          machine: "vm-mk",
+          payload: { tool: "collie_run", input: { run: "r-new" } },
+        },
       ]);
       const nowhere: Array<Asked> = [];
       const none = flockOn(nowhere, [holding("mk-pc", nowhere, []), holding("vm-mk", nowhere, [])]);
@@ -2215,9 +2444,9 @@ for (const [why, answer, said] of [
           holding("mk-pc", asked, [], answer),
           holding("vm-mk", asked, ["r-new"]),
         ]);
-        const reading = yield* callFlockTool(flock, "collie_run", { run: "r-new" }).pipe(
-          Effect.forkChild,
-        );
+        const reading = yield* callFlockTool(flock, "collie_run", {
+          run: "r-new",
+        }).pipe(Effect.forkChild);
         yield* TestClock.adjust("1 minute");
         const refused = yield* Fiber.join(reading);
         expect(refused).toStartWith(
@@ -2240,7 +2469,9 @@ test("a hold and a run-scoped action on a bare id no board lists go to the Machi
       ]);
       expect(yield* callFlockTool(flock, "collie_hold", { run: "r-new" })).toBe("Held r-new");
       expect(
-        yield* callFlockTool(flock, "collie_do", { actions: [{ kind: "stop", run: "r-new" }] }),
+        yield* callFlockTool(flock, "collie_do", {
+          actions: [{ kind: "stop", run: "r-new" }],
+        }),
       ).toBe("stop: applied");
       expect(Arr.map(asked, ({ machine, op }) => `${machine} ${op}`)).toEqual([
         "vm-mk declare",
@@ -2248,7 +2479,9 @@ test("a hold and a run-scoped action on a bare id no board lists go to the Machi
         "vm-mk declare",
         "vm-mk act",
       ]);
-      expect(asked[3]!.payload).toMatchObject({ actions: [{ kind: "stop", run: "r-new" }] });
+      expect(asked[3]!.payload).toMatchObject({
+        actions: [{ kind: "stop", run: "r-new" }],
+      });
     }).pipe(Effect.provide(platformLayer)),
   ));
 
@@ -2289,7 +2522,10 @@ test("an answer its Machine never confirms is said as not confirmed, and nothing
 
 const keeping = () => {
   const lines: Array<Attempted> = [];
-  return { lines, log: (line: Attempted) => Effect.sync(() => void lines.push(line)) };
+  return {
+    lines,
+    log: (line: Attempted) => Effect.sync(() => void lines.push(line)),
+  };
 };
 
 for (const kind of ["start", "deliver"] as const) {
@@ -2347,7 +2583,10 @@ for (const kind of ["start", "deliver"] as const) {
         expect(first).toMatch(/^Request: \S+\n/);
         expect(submitted).toHaveLength(1);
         const request_id = pipe_(Str.split(first, "\n")[0], Str.slice("Request: ".length));
-        const retry = yield* callFlockTool(flock, "collie_do", { actions, request_id });
+        const retry = yield* callFlockTool(flock, "collie_do", {
+          actions,
+          request_id,
+        });
         expect(retry).toContain(`${kind}: applied`);
         expect(submitted).toEqual([`${request_id}-0`, `${request_id}-0`]);
         expect(outcomes).toBe(1);
@@ -2366,7 +2605,9 @@ test("a host that never takes the chat's declaration ends the write as not confi
         actionsLog: log,
       };
       const stop = yield* fastForward(
-        callFlockTool(flock, "collie_do", { actions: [{ kind: "stop", run: "r-2" }] }),
+        callFlockTool(flock, "collie_do", {
+          actions: [{ kind: "stop", run: "r-2" }],
+        }),
         1000,
       );
       expect(stop).toContain("stop: not confirmed — vm-mk did not confirm the stop to r-2");
@@ -2399,7 +2640,10 @@ test("a disconnected proposal returns its retry id without submitting a second w
                 Effect.andThen(
                   Effect.fail(
                     new RpcClientError({
-                      reason: new RpcClientDefect({ message: "lost acknowledgement", cause: null }),
+                      reason: new RpcClientDefect({
+                        message: "lost acknowledgement",
+                        cause: null,
+                      }),
                     }),
                   ),
                 ),
@@ -2435,7 +2679,9 @@ test("a chat write refused before it is sent is logged as not sent, with Desktop
         ]),
         actionsLog: log,
       };
-      yield* callFlockTool(flock, "collie_do", { actions: [{ kind: "stop", run: "r-1" }] });
+      yield* callFlockTool(flock, "collie_do", {
+        actions: [{ kind: "stop", run: "r-1" }],
+      });
       yield* callFlockTool(flock, "collie_hold", { run: "r-1" });
       expect(asked).toEqual([]);
       expect(lines).toMatchObject([
@@ -2487,7 +2733,14 @@ test("a refusal that quotes what the chat sent is logged without it", () =>
         actionsLog: log,
       };
       const said = yield* callFlockTool(flock, "collie_do", {
-        actions: [{ kind: "answer", run: "r-2", choiceId: "next-1", answer: "PRIVATE_ANSWER_123" }],
+        actions: [
+          {
+            kind: "answer",
+            run: "r-2",
+            choiceId: "next-1",
+            answer: "PRIVATE_ANSWER_123",
+          },
+        ],
       });
       expect(said).toContain("PRIVATE_ANSWER_123");
       expect(lines).toHaveLength(1);
@@ -2509,7 +2762,13 @@ test("a confirmation whose proposed action fails is logged with its kinds and st
             id: "t-b",
             run: "r-2",
             runs: ["r-2"],
-            decision: { kind: "proposal", id: "p-1", hash: "h", text: "Answer it", actions: [] },
+            decision: {
+              kind: "proposal",
+              id: "p-1",
+              hash: "h",
+              text: "Answer it",
+              actions: [],
+            },
           }),
         ],
         asked,
@@ -2589,7 +2848,11 @@ const askHelle = (token: string | null, input: JsonObject) =>
               holder: { user_id: "u-ann", display_name: "ann" },
               queue: [{ user_id: "u-bo", display_name: "bo" }],
             },
-            { slug: "backend", group: null, holder: { user_id: "u-mk", display_name: "mk" } },
+            {
+              slug: "backend",
+              group: null,
+              holder: { user_id: "u-mk", display_name: "mk" },
+            },
             { slug: "docs" },
           ],
           calls,
@@ -2650,7 +2913,10 @@ test("collie_helle asked to claim one project and release another does both, the
 test("collie_helle still says what it released when the claim after it fails", () =>
   Effect.runPromise(
     Effect.gen(function* () {
-      const { said, calls } = yield* askHelle("token-abc", { claim: "nope", release: "backend" });
+      const { said, calls } = yield* askHelle("token-abc", {
+        claim: "nope",
+        release: "backend",
+      });
       expect(calls).toEqual([
         "POST /api/v1/projects/backend/release",
         "POST /api/v1/projects/nope/claim",
@@ -2711,14 +2977,24 @@ test("Flock chat creates a Project on the named Machine and changes a repository
           machine: "mk-pc",
           payload: {
             actions: [
-              { kind: "project_create", name: "Collie", repository: "github.com/cego/collie" },
+              {
+                kind: "project_create",
+                name: "Collie",
+                repository: "github.com/cego/collie",
+              },
             ],
           },
         },
         {
           machine: "vm-mk",
           payload: {
-            actions: [{ kind: "project_set_repository", project: PAYMENTS.id, repository }],
+            actions: [
+              {
+                kind: "project_set_repository",
+                project: PAYMENTS.id,
+                repository,
+              },
+            ],
           },
         },
       ]);
@@ -2736,7 +3012,13 @@ const projectFlock = (asked: Array<Asked>) => ({
       ...machine(
         "vm-mk",
         [
-          task({ id: "t-b", run: "r-2", runs: ["r-2"], name: "Fix refunds", projectId: PAYMENTS }),
+          task({
+            id: "t-b",
+            run: "r-2",
+            runs: ["r-2"],
+            name: "Fix refunds",
+            projectId: PAYMENTS,
+          }),
           task({ id: "t-c", run: "r-3", runs: ["r-3"], name: "Tune CI" }),
         ],
         asked,
@@ -2762,9 +3044,9 @@ test("a Project's chat lists its Project's Tasks first and the rest of the Flock
       expect(elsewhere).toContain("run mk-pc:r-1");
 
       expect(
-        yield* callFlockTool(flock, "collie_do", { actions: [{ kind: "stop", run: "r-3" }] }).pipe(
-          Effect.provide(platformLayer),
-        ),
+        yield* callFlockTool(flock, "collie_do", {
+          actions: [{ kind: "stop", run: "r-3" }],
+        }).pipe(Effect.provide(platformLayer)),
       ).toBe("stop: applied");
 
       const focus = (yield* projectFocus(flock)) ?? "";
@@ -2781,7 +3063,9 @@ test("a Project's chat declares its Project as the Manager's with each request; 
     Effect.gen(function* () {
       const asked: Array<Asked> = [];
       const doing = (flock: FlockChat) =>
-        callFlockTool(flock, "collie_do", { actions: [{ kind: "stop", run: "vm-mk:r-2" }] });
+        callFlockTool(flock, "collie_do", {
+          actions: [{ kind: "stop", run: "vm-mk:r-2" }],
+        });
       yield* doing(projectFlock(asked));
       yield* doing({
         ...projectFlock(asked),
@@ -2832,7 +3116,10 @@ test("each request a chat sends a Machine names the conversation it came from, s
       const flock = hearing(flockOf(asked));
       yield* callFlockTool(payments, "collie_hold", { run: "vm-mk:r-2" });
       yield* callFlockTool(flock, "collie_hold", { run: "vm-mk:r-2" });
-      yield* callFileTool(payments, "collie_write", { file_path: "vm-mk:/tmp/a", content: "a" });
+      yield* callFileTool(payments, "collie_write", {
+        file_path: "vm-mk:/tmp/a",
+        content: "a",
+      });
 
       expect(Arr.every(heard, (header) => /^[\w-]{1,1024}$/.test(header))).toBe(true);
       expect(Arr.map(heard, (header) => Option.getOrUndefined(conversationIn(header)))).toEqual([
@@ -2847,13 +3134,18 @@ test("a Project chat reads its Linear backlog on the Machine that keeps the Proj
   Effect.runPromise(
     Effect.gen(function* () {
       const asked: Array<Asked> = [];
-      const said = yield* callFlockTool(projectFlock(asked), "collie_linear", { after: "c-50" });
+      const said = yield* callFlockTool(projectFlock(asked), "collie_linear", {
+        after: "c-50",
+      });
       expect(said).toContain("collie_linear answered by vm-mk");
       expect(Arr.filter(asked, (one) => one.op === "read")).toEqual([
         {
           machine: "vm-mk",
           op: "read",
-          payload: { tool: "collie_linear", input: { after: "c-50", project: "payments" } },
+          payload: {
+            tool: "collie_linear",
+            input: { after: "c-50", project: "payments" },
+          },
         },
       ]);
 
@@ -2869,13 +3161,18 @@ test("a Project chat reads its backlog on the Machine that keeps the Project", (
   Effect.runPromise(
     Effect.gen(function* () {
       const asked: Array<Asked> = [];
-      const said = yield* callFlockTool(projectFlock(asked), "collie_backlog", { after: "c-50" });
+      const said = yield* callFlockTool(projectFlock(asked), "collie_backlog", {
+        after: "c-50",
+      });
       expect(said).toContain("collie_backlog answered by vm-mk");
       expect(Arr.filter(asked, (one) => one.op === "read")).toEqual([
         {
           machine: "vm-mk",
           op: "read",
-          payload: { tool: "collie_backlog", input: { after: "c-50", project: "payments" } },
+          payload: {
+            tool: "collie_backlog",
+            input: { after: "c-50", project: "payments" },
+          },
         },
       ]);
     }).pipe(Effect.provide(platformLayer)),
@@ -2885,7 +3182,10 @@ test("a Project chat's turn carries the handover its own Machine keeps, and the 
   Effect.runPromise(
     Effect.gen(function* () {
       const asked: Array<Asked> = [];
-      const flock = { ...projectFlock(asked), said: () => "where are the refunds?" };
+      const flock = {
+        ...projectFlock(asked),
+        said: () => "where are the refunds?",
+      };
       const focus = (yield* projectFocus(flock)) ?? "";
       expect(focus).toContain("collie_handover answered by vm-mk");
       expect(focus).toContain("commitment_close");
@@ -2895,15 +3195,29 @@ test("a Project chat's turn carries the handover its own Machine keeps, and the 
           op: "read",
           payload: {
             tool: "collie_handover",
-            input: { project: "payments", about: "where are the refunds?", limit: 8 },
+            input: {
+              project: "payments",
+              about: "where are the refunds?",
+              limit: 8,
+            },
           },
         },
-        { machine: "vm-mk", op: "projectAbout", payload: { project: "payments" } },
+        {
+          machine: "vm-mk",
+          op: "projectAbout",
+          payload: { project: "payments" },
+        },
       ]);
 
       asked.length = 0;
       yield* callFlockTool(flock, "collie_do", {
-        actions: [{ kind: "commitment_open", project: "payments", text: "Report the refund fix" }],
+        actions: [
+          {
+            kind: "commitment_open",
+            project: "payments",
+            text: "Report the refund fix",
+          },
+        ],
       });
       yield* callFlockTool(flock, "collie_handover", {});
       const done = Arr.filter(asked, (one) => one.op !== "declare");
@@ -2918,10 +3232,37 @@ test("a Project chat's turn carries the handover its own Machine keeps, and the 
 
       asked.length = 0;
       const other = yield* callFlockTool(flockOf(asked), "collie_do", {
-        actions: [{ kind: "commitment_open", project: "payments", text: "Report the refund fix" }],
+        actions: [
+          {
+            kind: "commitment_open",
+            project: "payments",
+            text: "Report the refund fix",
+          },
+        ],
       });
       expect(other).toContain("<machine>:<project>");
       expect(asked).toEqual([]);
+    }).pipe(Effect.provide(platformLayer)),
+  ));
+
+test("a Manager's grants set from the Flock's chat reach the Machine that keeps its Project", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const asked: Array<Asked> = [];
+      yield* callFlockTool(flockOf(asked), "collie_do", {
+        actions: [
+          {
+            kind: "manager_set",
+            project: "vm-mk:payments",
+            grants: { heal: "own" },
+          },
+        ],
+      });
+      const acted = Arr.filter(asked, (one) => one.op === "act");
+      expect(Arr.map(acted, (one) => one.machine)).toEqual(["vm-mk"]);
+      expect(acted[0]?.payload).toMatchObject({
+        actions: [{ kind: "manager_set", project: "payments", grants: { heal: "own" } }],
+      });
     }).pipe(Effect.provide(platformLayer)),
   ));
 
@@ -2932,14 +3273,26 @@ test("guidance is proposed to and read from the Machine that keeps its Project, 
       const flock = projectFlock(asked);
       yield* callFlockTool(flock, "collie_propose", {
         interpretation: "refunds went out twice last week",
-        actions: [{ kind: "guidance", project: "payments", text: "Two approvers for refunds" }],
+        actions: [
+          {
+            kind: "guidance",
+            project: "payments",
+            text: "Two approvers for refunds",
+          },
+        ],
         request_id: "g-1",
       });
       expect(asked.at(-1)).toMatchObject({
         machine: "vm-mk",
         op: "propose",
         payload: {
-          actions: [{ kind: "guidance", project: "payments", text: "Two approvers for refunds" }],
+          actions: [
+            {
+              kind: "guidance",
+              project: "payments",
+              text: "Two approvers for refunds",
+            },
+          ],
         },
       });
 
@@ -2992,7 +3345,12 @@ test("a Project's description is written and proposed on the Machine that keeps 
       yield* callFlockTool(flock, "collie_propose", {
         interpretation: "the human settled the refund window",
         actions: [
-          { kind: "project_description", project: "payments", text: "Refunds in 14 days", base: 1 },
+          {
+            kind: "project_description",
+            project: "payments",
+            text: "Refunds in 14 days",
+            base: 1,
+          },
         ],
         request_id: "d-1",
       });
@@ -3061,7 +3419,15 @@ test("a closed commitment's outcome is posted to its Task on the Machine that ke
       const outcome = "Commitment fulfilled: Report the refund fix — Merged.";
       const keeper = machine(
         "vm-mk",
-        [task({ id: "t-b", run: "r-2", runs: ["r-2"], name: "Fix refunds", projectId: PAYMENTS })],
+        [
+          task({
+            id: "t-b",
+            run: "r-2",
+            runs: ["r-2"],
+            name: "Fix refunds",
+            projectId: PAYMENTS,
+          }),
+        ],
         asked,
       );
       const flock = {
@@ -3107,7 +3473,14 @@ test("a closed commitment's outcome is posted to its Task on the Machine that ke
       const acts = Arr.filter(asked, (one) => one.op === "act");
       expect(Arr.map(acts, (one) => one.machine)).toEqual(["vm-mk", "mk-pc"]);
       expect(acts[1]?.payload).toEqual({
-        actions: [{ kind: "task_post", task: "t-a", text: outcome, commitment: "payments:c-1" }],
+        actions: [
+          {
+            kind: "task_post",
+            task: "t-a",
+            text: outcome,
+            commitment: "payments:c-1",
+          },
+        ],
         request: "close-1-0-outcome",
       });
     }).pipe(Effect.provide(platformLayer)),
@@ -3182,7 +3555,13 @@ test("a Project chat's turn names the Project's artefacts when they are new to t
           Arr.map(base.machines(), (one) =>
             one.name !== "vm-mk" || one.door === undefined
               ? one
-              : { ...one, door: { ...one.door, projectAbout: () => Effect.succeed(about) } },
+              : {
+                  ...one,
+                  door: {
+                    ...one.door,
+                    projectAbout: () => Effect.succeed(about),
+                  },
+                },
           ),
       };
       const told = { last: undefined };
@@ -3205,7 +3584,9 @@ test("a Task's changes are read on the Machine whose board holds the Task", () =
   Effect.runPromise(
     Effect.gen(function* () {
       const asked: Array<Asked> = [];
-      const said = yield* callFlockTool(flockOf(asked), "collie_task_changes", { task: "t-b" });
+      const said = yield* callFlockTool(flockOf(asked), "collie_task_changes", {
+        task: "t-b",
+      });
       expect(said).toContain("collie_task_changes answered by vm-mk");
       expect(Arr.filter(asked, (one) => one.op === "read")).toEqual([
         {
@@ -3283,7 +3664,11 @@ test("a Project chat's turn carries the description whole when it is new to the 
 
       about = {
         ...about,
-        description: { ...once, text: "Refunds settle by bank transfer.", revision: 2 },
+        description: {
+          ...once,
+          text: "Refunds settle by bank transfer.",
+          revision: 2,
+        },
       };
       const third = (yield* projectFocus(flock, told)) ?? "";
       expect(third).toContain("Refunds settle by bank transfer.");

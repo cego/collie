@@ -96,27 +96,28 @@ export const managerFace = (
     | undefined,
   raised: boolean,
 ) => {
-  if (running === undefined) {
-    return undefined;
-  }
   const woke = told?.woke;
   const ended = told?.lastTurnEnded;
   const fallback = told?.fallback;
   const rotated = told?.rotated;
   const outOfUsage = told?.outOfUsage;
   const face: Face = {
-    terminal: running.terminal,
-    harness: running.harness,
-    model: running.model,
-    effort: running.effort,
+    ...(running !== undefined && {
+      terminal: running.terminal,
+      harness: running.harness,
+      model: running.model,
+      effort: running.effort,
+    }),
     state:
-      running.status === "working"
-        ? woke !== undefined && (ended === undefined || woke.at > ended)
-          ? "woken"
-          : "working"
-        : running.status === "blocked" || raised
-          ? "waiting"
-          : "asleep",
+      running === undefined
+        ? "closed"
+        : running.status === "working"
+          ? woke !== undefined && (ended === undefined || woke.at > ended)
+            ? "woken"
+            : "working"
+          : running.status === "blocked" || raised
+            ? "waiting"
+            : "asleep",
     overridden: project.manager !== undefined,
     held: told?.held ?? 0,
     paused: project.wake?.paused === true,

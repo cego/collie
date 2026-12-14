@@ -456,7 +456,8 @@ export const CollieTools = Toolkit.make(
     readOnly: true,
     title: "A Project's handover",
     description:
-      "The commitments a Project's Manager has made and not yet closed, kept by the host " +
+      "A Project's grants, what its Manager does on its own and what it asks the human for, " +
+      "then the commitments its Manager has made and not yet closed, kept by the host " +
       "that keeps the Project across chats, harnesses and restarts: each with its Task, " +
       "where it came from, the response still outstanding, its replies and when it was last " +
       "checked. One unchecked for a while is marked stale: recheck its source, then record " +

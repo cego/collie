@@ -1,13 +1,25 @@
 import * as Arr from "effect/Array";
 import * as Predicate from "effect/Predicate";
 import { expect, test } from "bun:test";
-import { Effect } from "effect";
+import { Effect, FileSystem } from "effect";
 import type { Action } from "../src/actions";
 import { connect, frontDoor, socketOf } from "../src/host";
 import { hostInstallation } from "../src/project";
 import { until } from "./support/host";
 import { proves } from "./support/world";
 import type { World } from "./support/world";
+
+const SHIPS_HERE = `import { defineWorkflow } from "collie";
+import { Effect, Schema } from "effect";
+
+export default defineWorkflow({
+  id: "ships-here",
+  title: "Ship from this checkout",
+  shipsOnStart: "release",
+  output: Schema.String,
+  run: () => Effect.succeed("shipped"),
+});
+`;
 
 type Voice = Parameters<Effect.Success<ReturnType<typeof frontDoor>>["declare"]>[0];
 
@@ -36,7 +48,11 @@ test("a Manager is refused, whatever its grants, an answer that ships or is the 
         const task =
           (yield* actAs(
             human,
-            { kind: "create_task", instruction: "Ship the refunds fix", project },
+            {
+              kind: "create_task",
+              instruction: "Ship the refunds fix",
+              project,
+            },
             "t-1",
           ))?.task ?? "";
         const run = (yield* human.start({
@@ -60,6 +76,9 @@ test("a Manager is refused, whatever its grants, an answer that ships or is the 
           actAs(manager, { kind: "answer", run, choiceId, answer }, request);
 
         yield* asking("marked");
+        const lower = yield* answers("marked", "release", "m-0");
+        expect(lower?.state).toBe("skipped");
+        expect(lower?.note).toContain("ships (merge)");
         const shipping = yield* answers("marked", "Release", "m-1");
         expect(shipping?.state).toBe("skipped");
         expect(shipping?.note).toContain("ships (merge)");
@@ -71,7 +90,12 @@ test("a Manager is refused, whatever its grants, an answer that ships or is the 
         yield* asking("go");
         expect((yield* answers("go", "Wait", "m-4"))?.note).toContain("Go to merge");
         const door = yield* manager
-          .answer({ runId: run, decision: "go", value: "Merge", request: "m-5" })
+          .answer({
+            runId: run,
+            decision: "go",
+            value: "Merge",
+            request: "m-5",
+          })
           .pipe(
             Effect.match({
               onFailure: (cause) =>
@@ -82,11 +106,32 @@ test("a Manager is refused, whatever its grants, an answer that ships or is the 
             }),
           );
         expect(door).toContain("Go to merge");
-        yield* human.answer({ runId: run, decision: "go", value: "Merge", request: "h-1" });
+        yield* human.answer({
+          runId: run,
+          decision: "go",
+          value: "Merge",
+          request: "h-1",
+        });
 
         yield* asking("say");
         expect((yield* answers("say", "No", "m-6"))?.state).toBe("skipped");
-        yield* human.answer({ runId: run, decision: "say", value: "Yes", request: "h-2" });
+        yield* human.answer({
+          runId: run,
+          decision: "say",
+          value: "Yes",
+          request: "h-2",
+        });
+
+        yield* asking("words");
+        const free = yield* answers("words", "Ship it tonight", "m-9");
+        expect(free?.state).toBe("skipped");
+        expect(free?.note).toContain("the human's say");
+        yield* human.answer({
+          runId: run,
+          decision: "words",
+          value: "Tomorrow",
+          request: "h-3",
+        });
 
         yield* until(
           () => client.run({ runId: run }).pipe(Effect.orDie),
@@ -102,6 +147,48 @@ test("a Manager is refused, whatever its grants, an answer that ships or is the 
         );
         expect(started?.state).toBe("skipped");
         expect(started?.note).toContain("ship with no further Go");
+        const cli = yield* manager
+          .start({
+            project: world.project,
+            id: "ships-on-start",
+            request: "m-10",
+            input: {},
+            text: { note: "now" },
+            task,
+          })
+          .pipe(
+            Effect.match({
+              onFailure: (cause) =>
+                Predicate.hasProperty(cause, "reason") && Predicate.isString(cause.reason)
+                  ? cause.reason
+                  : "refused without a reason",
+              onSuccess: () => null,
+            }),
+          );
+        expect(cli).toContain("ship with no further Go");
+
+        const elsewhere = `${world.home}/elsewhere`;
+        const fs = yield* FileSystem.FileSystem;
+        yield* fs.makeDirectory(`${elsewhere}/.collie/workflows`, {
+          recursive: true,
+        });
+        yield* fs.writeFileString(
+          `${elsewhere}/.collie/workflows/ships-here.workflow.ts`,
+          SHIPS_HERE,
+        );
+        const there = yield* actAs(
+          manager,
+          {
+            kind: "start",
+            workflow: "ships-here",
+            inputs: {},
+            task,
+            workspace: elsewhere,
+          },
+          "m-11",
+        );
+        expect(there?.state).toBe("skipped");
+        expect(there?.note).toContain("ship with no further Go");
       }),
     ["locked-asks.workflow.ts", "ships-on-start.workflow.ts"],
   ));

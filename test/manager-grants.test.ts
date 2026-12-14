@@ -3,6 +3,8 @@ import * as Predicate from "effect/Predicate";
 import * as Str from "effect/String";
 import { expect, test } from "bun:test";
 import { Effect } from "effect";
+import * as RpcClient from "effect/rpc/RpcClient";
+import { VOICE_HEADER, voiceHeader } from "../src/board-model";
 import type { Action } from "../src/actions";
 import { connect, frontDoor, socketOf } from "../src/host";
 import { hostInstallation } from "../src/project";
@@ -37,7 +39,10 @@ const refusal = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
   );
 
 const managerVoice = (installation: string, project: string) =>
-  ({ frontDoor: "agent", project: { installation, id: project } }) satisfies Voice;
+  ({
+    frontDoor: "agent",
+    project: { installation, id: project },
+  }) satisfies Voice;
 
 test("an agent narrows a Manager's grant but cannot widen it, the next act sees it, and the human's widening reaches the Manager", () =>
   proves(
@@ -68,7 +73,11 @@ test("an agent narrows a Manager's grant but cannot widen it, the next act sees 
         const task =
           (yield* actAs(
             human,
-            { kind: "create_task", instruction: "Handle duplicate refunds", project },
+            {
+              kind: "create_task",
+              instruction: "Handle duplicate refunds",
+              project,
+            },
             "t-1",
           ))?.task ?? "";
         const run = (yield* human.start({
@@ -87,7 +96,11 @@ test("an agent narrows a Manager's grant but cannot widen it, the next act sees 
           "m-2",
         );
         expect(narrowed?.state).toBe("applied");
-        expect(narrowed?.grants).toMatchObject({ heal: "ask", start: "own", merge_shared: "ask" });
+        expect(narrowed?.grants).toMatchObject({
+          heal: "ask",
+          start: "own",
+          merge_shared: "ask",
+        });
         const lift = yield* actAs(manager, { kind: "release", run }, "m-3");
         expect(lift?.state).toBe("skipped");
         expect(lift?.note).toContain("heal");
@@ -116,13 +129,23 @@ test("an agent narrows a Manager's grant but cannot widen it, the next act sees 
           "h-2",
         );
         expect(restored?.state).toBe("applied");
-        expect(restored?.grants).toMatchObject({ heal: "own", merge_shared: "ask" });
+        expect(restored?.grants).toMatchObject({
+          heal: "own",
+          merge_shared: "ask",
+        });
         const told = yield* until(
           () => sendsTo(core, terminal),
           (sent) => Arr.some(sent, Str.includes("heal: own")),
         );
         expect(Arr.some(told, Str.includes("heal: ask"))).toBe(true);
         expect((yield* actAs(manager, { kind: "release", run }, "m-5"))?.state).toBe("applied");
+
+        const handover = yield* human.read({
+          tool: "collie_handover",
+          input: { project },
+        });
+        expect(handover).toContain("heal: own");
+        expect(handover).toContain("merge_default, release, stage stay the human's");
 
         const policy = (yield* human.manager({ project })).policy;
         expect(policy.routine).toBe("next");
@@ -157,7 +180,11 @@ test("with heal at ask, one Project's Manager is refused a resume at every door,
             const task =
               (yield* actAs(
                 human,
-                { kind: "create_task", instruction: `Work on ${name}`, project },
+                {
+                  kind: "create_task",
+                  instruction: `Work on ${name}`,
+                  project,
+                },
                 `${request}-t`,
               ))?.task ?? "";
             const run = (yield* human.start({
@@ -183,7 +210,11 @@ test("with heal at ask, one Project's Manager is refused a resume at every door,
 
         yield* actAs(
           human,
-          { kind: "manager_set", project: payments.project, grants: { heal: "ask" } },
+          {
+            kind: "manager_set",
+            project: payments.project,
+            grants: { heal: "ask" },
+          },
           "h-1",
         );
         const acted = yield* actAs(payer, { kind: "resume", run: payments.run }, "a-1");
@@ -192,7 +223,12 @@ test("with heal at ask, one Project's Manager is refused a resume at every door,
         const controlled = yield* refusal(payer.resume({ runId: payments.run, request: "a-2" }));
         expect(controlled).toContain("heal");
         const held = yield* refusal(
-          payer.control({ runId: payments.run, control: "hold", set: true, request: "a-3" }),
+          payer.control({
+            runId: payments.run,
+            control: "hold",
+            set: true,
+            request: "a-3",
+          }),
         );
         expect(held).toContain("heal");
         const proposed = yield* payer.propose({
@@ -205,14 +241,24 @@ test("with heal at ask, one Project's Manager is refused a resume at every door,
         expect(proposed.human).toContain("skipped");
 
         const other = yield* refusal(
-          keeper.control({ runId: ledger.run, control: "hold", set: true, request: "o-1" }),
+          keeper.control({
+            runId: ledger.run,
+            control: "hold",
+            set: true,
+            request: "o-1",
+          }),
         );
         expect(other).toBeNull();
         expect((yield* actAs(keeper, { kind: "release", run: ledger.run }, "o-2"))?.state).toBe(
           "applied",
         );
         const theirs = yield* refusal(
-          human.control({ runId: payments.run, control: "hold", set: true, request: "h-2" }),
+          human.control({
+            runId: payments.run,
+            control: "hold",
+            set: true,
+            request: "h-2",
+          }),
         );
         expect(theirs).toBeNull();
         const words = yield* doorAs(world, {
@@ -226,4 +272,146 @@ test("with heal at ask, one Project's Manager is refused a resume at every door,
         );
       }),
     ["attended.workflow.ts"],
+  ));
+
+test("with no grant set a Manager starts a Run and follows one up on its own", () =>
+  proves(
+    "collie-grants-default-",
+    (world) =>
+      Effect.gen(function* () {
+        const client = yield* connect(world.state);
+        const installation = (yield* hostInstallation(world.state)) ?? "";
+        const human = yield* doorAs(world, { frontDoor: "desktop" });
+        const project =
+          (yield* actAs(human, { kind: "project_create", name: "Payments" }, "p-1"))?.project ?? "";
+        const task =
+          (yield* actAs(
+            human,
+            { kind: "create_task", instruction: "Handle refunds", project },
+            "t-1",
+          ))?.task ?? "";
+        const manager = yield* doorAs(world, managerVoice(installation, project));
+        const started = yield* actAs(
+          manager,
+          {
+            kind: "start",
+            workflow: "plain-follow",
+            inputs: { work: "refunds" },
+            task,
+            workspace: world.project,
+          },
+          "m-1",
+        );
+        expect({ state: started?.state, note: started?.note }).toMatchObject({
+          state: "applied",
+        });
+        const run = started?.run ?? "";
+        yield* until(
+          () => client.run({ runId: run }).pipe(Effect.orDie),
+          (view) => view?.status.status === "complete",
+        );
+        const followed = yield* actAs(
+          manager,
+          { kind: "followup", run, text: "Now the chargebacks." },
+          "m-2",
+        );
+        expect({ state: followed?.state, note: followed?.note }).toMatchObject({
+          state: "applied",
+        });
+        const next = Arr.findFirst(
+          Str.split(followed?.note ?? "", " "),
+          (word) => Str.startsWith("run-")(word) && word !== run,
+        );
+        expect(next._tag).toBe("Some");
+        const carried = next._tag === "Some" ? next.value : "";
+        expect((yield* client.run({ runId: carried }).pipe(Effect.orDie))?.parent).toBe(run);
+      }),
+    ["plain-follow.workflow.ts"],
+  ));
+
+test("with start at ask a Manager's start through the CLI's own payload is refused, and on a shared chat channel each request is judged by the conversation it names", () =>
+  proves(
+    "collie-grants-payload-",
+    (world) =>
+      Effect.gen(function* () {
+        yield* connect(world.state);
+        const installation = (yield* hostInstallation(world.state)) ?? "";
+        const human = yield* doorAs(world, { frontDoor: "desktop" });
+        const project =
+          (yield* actAs(human, { kind: "project_create", name: "Payments" }, "p-1"))?.project ?? "";
+        const task =
+          (yield* actAs(
+            human,
+            { kind: "create_task", instruction: "Handle refunds", project },
+            "t-1",
+          ))?.task ?? "";
+        const run = (yield* human.start({
+          project: world.project,
+          id: "attended",
+          request: "start-1",
+          input: { work: "refunds" },
+          task,
+        })).runId;
+        yield* actAs(
+          human,
+          {
+            kind: "manager_set",
+            project,
+            grants: { start: "ask", heal: "ask" },
+          },
+          "h-1",
+        );
+        const manager = yield* doorAs(world, managerVoice(installation, project));
+        const cli = yield* refusal(
+          manager.start({
+            project: world.project,
+            id: "plain-follow",
+            request: "m-1",
+            input: { work: "refunds" },
+            text: { work: "refunds" },
+            task,
+          }),
+        );
+        expect(cli).toContain("start grant");
+
+        const shared = yield* frontDoor(socketOf(world.state));
+        const theirs = {
+          conversation: `flock@mk-pc/${installation}:${project}`,
+          said: "Hold the refunds Run.",
+        };
+        const its = {
+          conversation: `flock@mk-pc/task:${installation}:${task}`,
+        };
+        yield* shared.declare({
+          frontDoor: "chat",
+          ...theirs,
+          project: { installation, id: project },
+        });
+        yield* shared.declare({
+          frontDoor: "chat",
+          ...its,
+          project: { installation, id: project },
+        });
+        const as = (conversation: string) => ({
+          [VOICE_HEADER]: voiceHeader(conversation),
+        });
+        const humanSaid = yield* refusal(
+          shared
+            .control({ runId: run, control: "hold", set: true, request: "c-1" })
+            .pipe(RpcClient.withHeaders(as(theirs.conversation))),
+        );
+        expect(humanSaid).toBeNull();
+        const chats = yield* refusal(
+          shared
+            .control({
+              runId: run,
+              control: "hold",
+              set: false,
+              request: "c-2",
+            })
+            .pipe(RpcClient.withHeaders(as(its.conversation))),
+        );
+        expect(chats).toContain("heal");
+      }),
+    ["attended.workflow.ts", "plain-follow.workflow.ts"],
   ));

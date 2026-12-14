@@ -19,7 +19,7 @@ import { hostDatabase, recordsReadLayer } from "./records";
 import { backlogText as linearText, linearBacklog, linearCredentials } from "./linear";
 import { backlogText, projectBacklog } from "./backlog";
 import type { TaskRuns } from "./backlog";
-import { hostInstallation, readProject } from "./project";
+import { grantsLine, hostInstallation, readProject } from "./project";
 import { managerDoor } from "./manager";
 import { commitmentsOf, handoverText } from "./commitments";
 import type { HandoverAsked } from "./commitments";
@@ -160,12 +160,16 @@ export const projectHandover = (
         Arr.filter([...tasks], (task) => !elsewhere.has(task)),
         (task) => TaskContext.use((context) => context.posts(task, 50, null)),
       );
-      return { all, posts: Arr.flatten(posts), elsewhere };
+      const record = yield* readProject(project);
+      return { all, posts: Arr.flatten(posts), elsewhere, record };
     });
-    const { all, posts, elsewhere } = yield* read.pipe(
+    const { all, posts, elsewhere, record } = yield* read.pipe(
       Effect.provide(recordsReadLayer(env.stateDir)),
     );
-    return handoverText(all, { ...asked, now, posts, elsewhere });
+    const handover = handoverText(all, { ...asked, now, posts, elsewhere });
+    return record === null
+      ? handover
+      : `Grants (what its Manager does on its own): ${grantsLine(record)}.\n${handover}`;
   });
 
 // WARNING: a tool call cannot fail into the conversation: an unreadable record is an answer the model can act on.

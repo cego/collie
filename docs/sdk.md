@@ -208,7 +208,11 @@ A definition is a value, so a fork spreads the one it forks and says what is its
 import { defineWorkflow } from "collie";
 import review from "../../workflows/review.workflow.ts";
 
-export default defineWorkflow({ ...review, id: "our-review", agents: { model: "sonnet" } });
+export default defineWorkflow({
+  ...review,
+  id: "our-review",
+  agents: { model: "sonnet" },
+});
 ```
 
 To move one role's agent and leave every other choice the original's, spread its `agents`
@@ -260,9 +264,17 @@ const deploy = template(
 
 const landing: Landing = {
   merge: (at) =>
-    agentWork({ ...asRenovator(at, "merge"), instructions: fastForward, output: Merged }),
+    agentWork({
+      ...asRenovator(at, "merge"),
+      instructions: fastForward,
+      output: Merged,
+    }),
   release: (at) =>
-    agentWork({ ...asRenovator(at, "release"), instructions: deploy, output: Released }),
+    agentWork({
+      ...asRenovator(at, "release"),
+      instructions: deploy,
+      output: Released,
+    }),
   record: (at) =>
     agentWork({
       ...asRenovator(at, "record"),
@@ -315,7 +327,9 @@ const Verdict = Schema.Struct({
   note: Schema.String.annotate({ description: "one sentence a human reads" }),
 });
 
-const review = template("Review {{target}} as the {{role}}.", { target: Schema.String });
+const review = template("Review {{target}} as the {{role}}.", {
+  target: Schema.String,
+});
 
 const verdict =
   yield *
@@ -661,13 +675,22 @@ export default defineWorkflow({
       planner: { harness: "claude", model: "fable" },
       consultant: [
         { harness: "codex", model: "gpt-5" },
-        { name: "risks", harness: "pi", model: "openai-codex/gpt-6-astra", persona: "skeptic" },
+        {
+          name: "risks",
+          harness: "pi",
+          model: "openai-codex/gpt-6-astra",
+          persona: "skeptic",
+        },
       ],
     },
   },
   run: ({ input }) =>
     Effect.gen(function* () {
-      const draft = yield* agentWork({ operation: "draft", role: "planner", instructions: DRAFT });
+      const draft = yield* agentWork({
+        operation: "draft",
+        role: "planner",
+        instructions: DRAFT,
+      });
       const advice = yield* Effect.forEach(
         yield* panelOf("consultant"),
         (seat, at) =>
@@ -710,7 +733,12 @@ export default defineWorkflow({
       ...review.agents?.roles,
       reviewer: [
         { harness: "claude", model: "opus", effort: "xhigh" },
-        { name: "pi", harness: "pi", model: "openai-codex/gpt-6-astra", effort: "max" },
+        {
+          name: "pi",
+          harness: "pi",
+          model: "openai-codex/gpt-6-astra",
+          effort: "max",
+        },
       ],
     },
   },
@@ -1163,9 +1191,15 @@ fields)` is that section, with the preamble above it, as a template:
 ```ts
 import markdown from "./architecture.md" with { type: "text" };
 const content = contentOf(markdown);
-const attended = content.template("attended", { run: Schema.Struct({ dir: Schema.String }) });
+const attended = content.template("attended", {
+  run: Schema.Struct({ dir: Schema.String }),
+});
 
-agentWork({ operation: "architecture", instructions: attended, input: { run: { dir } } });
+agentWork({
+  operation: "architecture",
+  instructions: attended,
+  input: { run: { dir } },
+});
 ```
 
 `template(text, fields)` is the same for text of your own — a template literal, a string
@@ -1216,11 +1250,12 @@ the first.
   or failed gate keeps it in Needs you, naming the failure. Answer it through the normal
   answer path; the declaration grants no authority and never answers the question.
 - **Mark what only the human may pick.** An option's `shipping: "merge" | "stage" | "deploy"`
-  says picking it ships, and `humansSay: true` on an option, or on the whole question,
-  says it is the human's say. A Project's Manager is refused any of these whatever its
-  [grants](using.md#what-a-manager-does-on-its-own), as it is the answer to a shipping Go and
-  the start of a definition declared with `shipsOnStart: true`, one whose start can ship
-  with no further Go (Release and Stage).
+  says picking it ships, and `humansSay: "merge_default" | "release" | "stage"` on an option,
+  or on the whole question (one with no options included), says it is the human's say under
+  that grant. `shipsOnStart` names the grant a definition's start ships under, when it can
+  ship with no further Go (Release and Stage). A Project's Manager is refused each of these,
+  and a shipping Go, under the grant it names; those grants are always
+  [the human's](using.md#what-a-manager-does-on-its-own).
 - **The question survives a restart**, and so does its answer. What is waiting is in
   `run show`, and `run answer <run> <value> --decision <name>` settles it.
 
@@ -1429,7 +1464,9 @@ const sh = (command: string, args: ReadonlyArray<string>, cwd?: string) =>
       { concurrency: "unbounded" },
     );
     if (code !== 0) {
-      return yield* new WorkflowError({ reason: err.trim() || `${command} exited ${code}` });
+      return yield* new WorkflowError({
+        reason: err.trim() || `${command} exited ${code}`,
+      });
     }
     return out.trim();
   }).pipe(
@@ -1455,7 +1492,9 @@ export default defineWorkflow({
       const place = yield* (yield* Host).place((yield* Run).id);
       const name = input.name ?? place.options.task;
       if (name === undefined) {
-        return yield* new WorkflowError({ reason: "name the instance: --input name=<name>" });
+        return yield* new WorkflowError({
+          reason: "name the instance: --input name=<name>",
+        });
       }
       yield* Activity.make({
         name: "up",
@@ -1465,7 +1504,10 @@ export default defineWorkflow({
       });
       const checkout = yield* Activity.make({
         name: "checkout",
-        success: Schema.Struct({ worktree: Schema.String, branch: Schema.String }),
+        success: Schema.Struct({
+          worktree: Schema.String,
+          branch: Schema.String,
+        }),
         error: WorkflowError,
         execute: Effect.gen(function* () {
           const worktree = `${yield* sh("bodil", ["root"])}/worktrees/${name}/monorepo`;
@@ -1506,10 +1548,20 @@ inside it is recorded as the Step's.
 ```ts
 import { agentWork, ask, defineWorkflow, forecast, step } from "collie";
 
-const build = step({ id: "build", title: "Build it", kind: "agent", role: "implementer" });
+const build = step({
+  id: "build",
+  title: "Build it",
+  kind: "agent",
+  role: "implementer",
+});
 const decide = step({ id: "decide", title: "Ship it?", kind: "question" });
 const slice = step({ id: "slice", title: "Build a slice", kind: "agent" });
-const review = step({ id: "review", title: "Review", kind: "agent", produces: "review" });
+const review = step({
+  id: "review",
+  title: "Review",
+  kind: "agent",
+  produces: "review",
+});
 
 export default defineWorkflow({
   id: "stepped",
@@ -1959,7 +2011,10 @@ const { measurement } =
   yield *
   Activity.make({
     name: "measure-final",
-    success: Schema.Struct({ measurement: MeasurementSchema, ran: Schema.Boolean }),
+    success: Schema.Struct({
+      measurement: MeasurementSchema,
+      ran: Schema.Boolean,
+    }),
     execute: host.measure({ runId, base: mergeBase, cwd, plan, pass: "final" }),
   });
 ```
@@ -2012,7 +2067,14 @@ export default defineWorkflow({
   hints: { text: "work-source" },
   outcome: { selectable: ["feature", "docs"] },
   agents: { model: "sonnet" },
-  followUps: [{ id: "echo-again", title: "Echo it again", workflow: "echo", when: "succeeded" }],
+  followUps: [
+    {
+      id: "echo-again",
+      title: "Echo it again",
+      workflow: "echo",
+      when: "succeeded",
+    },
+  ],
   actions: [
     {
       id: "echo-louder",
@@ -2276,7 +2338,10 @@ A `collie_do` `start` action may name `machine`, `workspace` and `inputs`, for e
       "workflow": "investigate",
       "machine": "mk-laptop",
       "workspace": "cego/collie",
-      "inputs": { "goal": "Why is the Machines page behind?", "branch": "mk/desktop-fix" }
+      "inputs": {
+        "goal": "Why is the Machines page behind?",
+        "branch": "mk/desktop-fix"
+      }
     }
   ]
 }

@@ -555,7 +555,10 @@ const turnVoice = (flock: FlockChat) => {
     conversation: flock.conversation,
   };
   if (flock.scope !== undefined && flock.scope.kind === undefined) {
-    voice = { ...voice, project: { installation: flock.scope.installation, id: flock.scope.id } };
+    voice = {
+      ...voice,
+      project: { installation: flock.scope.installation, id: flock.scope.id },
+    };
   }
   if (said !== undefined) {
     voice = { ...voice, said };
@@ -573,7 +576,9 @@ export const declareVoice = (flock: FlockChat, machine: Reached) =>
 export const inVoice =
   (flock: FlockChat) =>
   <A, E, R>(effect: Effect.Effect<A, E, R>) =>
-    RpcClient.withHeaders(effect, { [VOICE_HEADER]: voiceHeader(flock.conversation) });
+    RpcClient.withHeaders(effect, {
+      [VOICE_HEADER]: voiceHeader(flock.conversation),
+    });
 
 export const writable = (machine: ChatMachine) =>
   reach(machine).pipe(
@@ -664,7 +669,10 @@ const herd = Effect.fn("FlockTools.herd")(function* (flock: FlockChat) {
   const lost = Arr.flatMap(known, ({ unread }) => (unread === null ? [] : [`- (${unread})`]));
   const suggested = suggestionLines(
     Arr.flatMap(known, ({ machine, board }) =>
-      Arr.map(board?.suggestions ?? [], (suggestion) => ({ machine: machine.name, suggestion })),
+      Arr.map(board?.suggestions ?? [], (suggestion) => ({
+        machine: machine.name,
+        suggestion,
+      })),
     ),
   );
   const offered = suggested === "" ? [] : [suggested];
@@ -698,7 +706,10 @@ const projectOwner = (flock: FlockChat, named: string | undefined) => {
     const machine = Arr.findFirst(machines, (one) => one.name === name);
     return Option.isNone(machine)
       ? Result.fail(`No Machine "${name}". Nothing was done.`)
-      : Result.succeed({ machine: machine.value, project: pipe(named, Str.slice(colon + 1)) });
+      : Result.succeed({
+          machine: machine.value,
+          project: pipe(named, Str.slice(colon + 1)),
+        });
   }
   const project = named ?? scope?.id;
   const owner =
@@ -772,7 +783,10 @@ const onProjectOwner = (
   const owner = projectOwner(flock, input.project);
   return Result.isFailure(owner)
     ? Effect.succeed(owner.failure)
-    : readOn(owner.success.machine, tool, { ...input, project: owner.success.project });
+    : readOn(owner.success.machine, tool, {
+        ...input,
+        project: owner.success.project,
+      });
 };
 
 // WARNING: with no Project, every Machine's, since an archived Project's pending proposals must still be found.
@@ -797,7 +811,9 @@ const guidance = Effect.fn("FlockTools.guidance")(function* (
   const owner = projectOwner(flock, input.project);
   return Result.isFailure(owner)
     ? owner.failure
-    : yield* readOn(owner.success.machine, "collie_guidance", { project: owner.success.project });
+    : yield* readOn(owner.success.machine, "collie_guidance", {
+        project: owner.success.project,
+      });
 });
 
 // WARNING: one per conversation: what it last carried is what its model has already read.
@@ -997,7 +1013,9 @@ const taskChanges = Effect.fn("FlockTools.taskChanges")(function* (
   );
   return Result.isFailure(placed)
     ? placed.failure
-    : yield* readOn(placed.success.machine, "collie_task_changes", { task: placed.success.id });
+    : yield* readOn(placed.success.machine, "collie_task_changes", {
+        task: placed.success.id,
+      });
 });
 
 const workspaces = Effect.fn("FlockTools.workspaces")(function* (flock: FlockChat) {
@@ -1394,6 +1412,7 @@ const placeOne = Effect.fnUntraced(function* (action: JsonObject, known: Boards,
   const kind = textAt(action, "kind");
   if (
     pipe(kind, Str.startsWith("commitment_")) ||
+    (pipe(kind, Str.startsWith("manager_")) && kind !== "manager_reply") ||
     kind === "guidance" ||
     kind === "project_describe" ||
     kind === "project_description" ||
@@ -1794,7 +1813,13 @@ const propose = Effect.fn("FlockTools.propose")(
       reached.door.propose(
         about === null
           ? { herd: null, interpretation, actions: carrying, request }
-          : { herd: null, interpretation, actions: carrying, request, escalate: about.success.id },
+          : {
+              herd: null,
+              interpretation,
+              actions: carrying,
+              request,
+              escalate: about.success.id,
+            },
       ),
     ).pipe(Effect.result);
     if (Result.isFailure(done)) {

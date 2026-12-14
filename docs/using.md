@@ -3706,9 +3706,10 @@ archive one.
 It runs on `manager.agent` at `manager.effort`, `claude/opus` at `high` unless you change
 them in Settings under Agents, with `manager.fallbacks` behind it. `collie project manager
 <project> --set agent=…` (or `effort=…`, `fallbacks=…`) overrides them for one Project, and
-`--set default` drops the override; a live Manager moves onto it as a rotation, below. While it is live, the Project
-on the board carries its terminal, harness, model, effort, whether it is overridden, and its
-state: `woken` while the turn a wake started runs, `working`, `waiting` when it is blocked
+`--set default` drops the override; a live Manager moves onto it as a rotation, below. The Project on
+the board always carries its Manager's grants, whether it is overridden, and its state, which is `closed`
+until a Manager is live. While it is live, it also carries its terminal, harness, model and effort, and its
+state is `woken` while the turn a wake started runs, `working`, `waiting` when it is blocked
 on you or idle with a proposal or escalation it raised still unanswered, or `asleep` when it
 is idle. It also carries when it last woke and why, how many News items are held for it, when
 its last turn ended, and whether it is paused.
@@ -3717,8 +3718,10 @@ its last turn ended, and whether it is paused.
 
 Each Project's grants say which of its Manager's acts it takes on its own (`own`, the
 default) and which it must ask you for (`ask`). The board's Project carries them as
-`manager.grants`, and `collie project manager <project> --grant <kind>=own|ask` or
-`manager_set {project, grants}` sets them, a few at a time:
+`manager.grants`, `collie project manager <project>` and the Manager's `collie_handover`
+answer them, and `collie project manager <project> --grant <kind>=own|ask` or
+`manager_set {project, grants}` sets them, a few at a time. From the Flock's chat a
+`manager_set` goes to the Machine that keeps the Project:
 
 - `start`: starting a Run, creating a Task, taking an offer, a Linear intake, and editing a
   Task's spec or adopting its plan.
@@ -3733,10 +3736,12 @@ default) and which it must ask you for (`ask`). The board's Project carries them
 
 A Manager refused for a grant at `ask` is told so, with nothing done, on every door: an act,
 a proposal, a control or a front-door call. It raises an Escalation with what it wanted as an
-option, and you pick. Merging into the default branch, releasing and staging are never a
-Manager's, and no grant changes that: it is refused a question's shipping Go, an option that
-ships or is marked yours, and the start of Release or Stage, whose definitions declare that
-their start can ship. An agent, the Manager included, may set a grant to `ask`; only you, or
+option, and you pick. A Task kept on another Machine is judged by that Machine's grants for its
+Project, and when that Machine cannot be asked the act is refused. Merging into the default
+branch (`merge_default`), releasing (`release`) and staging (`stage`) are never a Manager's,
+and no grant changes that: it is refused a question's shipping Go, an option or a question
+marked with one of them, and the start of Release or Stage, whose definitions name the grant
+their start ships under. An agent, the Manager included, may set a grant to `ask`; only you, or
 chat carrying your words, set one back to `own`. A changed grant is told to a live Manager.
 
 **The Manager wakes on its Project's News.** The host judges only when something happens: a

@@ -23,7 +23,7 @@ import type { PluginEnv } from "./env";
 import { Herdr } from "./herdr";
 import type { AgentStatus, ManagerTerminal } from "./herdr";
 import { HARNESSES } from "./harness";
-import { DEFAULT_MODEL, resolveWithRoom, said as saidChoice } from "./harness-choice";
+import { DEFAULT_MODEL, pinned, resolveWithRoom, said as saidChoice } from "./harness-choice";
 import type { AgentChoice, Chosen, Room } from "./harness-choice";
 import { appendJournal, readJournal } from "./journal";
 import { endManager, managerAgent, managerTerminal, openManager } from "./manager";
@@ -275,7 +275,7 @@ interface Choice {
   readonly chain: ReadonlyArray<AgentChoice>;
   readonly room: Room;
   readonly effort: string;
-  readonly firstResets: string | null;
+  readonly firstOut: { readonly until?: string } | null;
 }
 
 const runsOn = (choice: Choice, one: AgentChoice, live: ManagerTerminal) =>
@@ -318,7 +318,12 @@ const managerChoice = Effect.fn("ManagerWake.choice")(function* (
     chain: [primary, ...fallbacks],
     room,
     effort: agent.effort,
-    firstResets: usedFor(readings, primary, now)?.resetsAt ?? null,
+    firstOut: room(pinned(primary), undefined).room
+      ? null
+      : Option.match(Option.fromNullishOr(usedFor(readings, primary, now)?.resetsAt), {
+          onNone: () => ({}),
+          onSome: (until) => ({ until }),
+        }),
   };
   return returned;
 });
@@ -356,10 +361,8 @@ export const wakeManager = (env: PluginEnv, project: string, by: ManagerWokenBy,
         yield* remember(project, { held: held.items.length });
         const choice = yield* managerChoice(env, record).pipe(Effect.orElseSucceed(() => null));
         const outOfUsage =
-          choice !== null && choice.picked.from !== null && grantOf(record, "past_usage") === "ask"
-            ? choice.firstResets === null
-              ? {}
-              : { until: choice.firstResets }
+          choice?.firstOut != null && grantOf(record, "past_usage") === "ask"
+            ? choice.firstOut
             : undefined;
         yield* remember(project, { outOfUsage });
         if (outOfUsage !== undefined) {

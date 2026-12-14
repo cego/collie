@@ -6,7 +6,7 @@ import { Effect, Schema } from "effect";
 export default defineWorkflow({
   id: "ships-on-start",
   title: "Ship on start",
-  shipsOnStart: true,
+  shipsOnStart: "release",
   output: Schema.String,
   run: () => Effect.succeed("shipped"),
 });

@@ -635,7 +635,7 @@ const notReady = (standing: ReviewStanding) => {
 
 export default defineWorkflow({
   id: "release",
-  shipsOnStart: true,
+  shipsOnStart: "release",
   connections: {
     needs: {
       helle: { with: "Holds the release while it ships" },
@@ -977,7 +977,7 @@ export default defineWorkflow({
         park,
         words: {
           adopt: "You already hold or are queued for a claim this release needs. Take it over?",
-          humansSay: "without",
+          humansSay: { grant: "release", on: "without" },
           unclaimed: (why) =>
             `${mr} cannot hold the Helle claims its release needs: ${why}. Nothing is merged or tagged without them. ${UNCLAIMED.again} claims them again; ${UNCLAIMED.without} goes on holding none; ${GO.finish} stops here.`,
           again: UNCLAIMED.again,
@@ -1554,7 +1554,7 @@ export default defineWorkflow({
                   {
                     id: slack !== null && slack.state !== "ok" ? "I shared it" : SHARE.post,
                     recommended: true,
-                    humansSay: true,
+                    humansSay: "release",
                   },
                   SHARE.wait,
                 ],

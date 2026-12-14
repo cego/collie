@@ -686,10 +686,21 @@ const manager = Command.make(
               human: done.note,
             };
           }
+          const grantsSaid =
+            done.grants === undefined
+              ? ""
+              : `\ngrants: ${Arr.join(
+                  Arr.map(Rec.toEntries(done.grants), ([kind, grant]) => `${kind} ${grant}`),
+                  ", ",
+                )}`;
           return {
             ok: true as const,
-            data: { project, ...done.manager },
-            human: `${done.manager.terminal} (${done.manager.harness} · ${done.manager.model}, ${done.manager.effort} effort); attach with ${done.manager.attach}`,
+            data: {
+              project,
+              ...done.manager,
+              ...(done.grants !== undefined && { grants: done.grants }),
+            },
+            human: `${done.manager.terminal} (${done.manager.harness} · ${done.manager.model}, ${done.manager.effort} effort); attach with ${done.manager.attach}${grantsSaid}`,
           };
         }),
     ),

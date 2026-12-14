@@ -18,6 +18,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import { HeldRecords, dataVersion } from "./store-writes";
 import { nowIso } from "./time";
 import { ProjectDescription, SharedBranch } from "./project-model";
+import type { ShipGrant } from "./shipping";
 export const PROJECTS = "collie/projects";
 // WARNING: a Task's membership is qualified, because two installations' Project ids may collide.
 export const ProjectRef = Schema.Struct({
@@ -50,7 +51,12 @@ export const ManagerOverride = Schema.Struct({
 export type ManagerOverride = typeof ManagerOverride.Type;
 export const GRANT_KINDS = ["start", "follow_up", "heal", "answer", "past_usage"] as const;
 export type GrantKind = (typeof GRANT_KINDS)[number];
-export const LOCKED_GRANTS = ["merge_default", "release", "stage"] as const;
+export const LOCKED_GRANTS = [
+  "merge_default",
+  "release",
+  "stage",
+] as const satisfies ReadonlyArray<ShipGrant>;
+export const isLocked = (kind: string) => Arr.some(LOCKED_GRANTS, (locked) => locked === kind);
 export const GRANT_LABELS: Record<GrantKind, string> = {
   start: "Start work",
   follow_up: "Follow up",
@@ -71,8 +77,8 @@ export const ManagerGrants = Schema.Struct({
 export type ManagerGrants = typeof ManagerGrants.Type;
 // WARNING: kept as strings, so a kind or value a later host writes survives this one's read and write.
 const StoredGrants = Schema.Record(Schema.String, Schema.String);
-export const grantOf = (project: Pick<ProjectRecord, "grants">, kind: GrantKind) => {
-  const grant: Grant = project.grants?.[kind] === "ask" ? "ask" : "own";
+export const grantOf = (project: Pick<ProjectRecord, "grants">, kind: GrantKind | ShipGrant) => {
+  const grant: Grant = isLocked(kind) || project.grants?.[kind] === "ask" ? "ask" : "own";
   return grant;
 };
 export const grantsOf = (project: Pick<ProjectRecord, "grants">) => {
@@ -86,7 +92,34 @@ export const grantsOf = (project: Pick<ProjectRecord, "grants">) => {
   };
   return returned;
 };
-export const QuietHours = Schema.Struct({ from: Schema.String, to: Schema.String });
+export const ProjectGrants = Schema.Struct({
+  name: Schema.String,
+  grants: StoredGrants,
+  locked: Schema.Array(Schema.String),
+});
+export type ProjectGrants = typeof ProjectGrants.Type;
+export const projectGrants = (record: ProjectRecord | null) => {
+  const returned: ProjectGrants | null =
+    record === null || isArchived(record)
+      ? null
+      : {
+          name: record.name,
+          grants: record.grants ?? {},
+          locked: LOCKED_GRANTS,
+        };
+  return returned;
+};
+export const grantsLine = (project: Pick<ProjectRecord, "grants">) => {
+  const grants = grantsOf(project);
+  return `${Arr.join(
+    Arr.map(GRANT_KINDS, (kind) => `${kind}: ${grants[kind]}`),
+    ", ",
+  )}; ${Arr.join(grants.locked, ", ")} stay the human's`;
+};
+export const QuietHours = Schema.Struct({
+  from: Schema.String,
+  to: Schema.String,
+});
 export const CHECK_INS = ["off", "30m", "2h"] as const;
 export const WakePolicy = Schema.Struct({
   routine: Schema.optionalKey(Schema.Literals(["warm", "next"])),
@@ -176,7 +209,9 @@ export const projectsLayer = Layer.effect(Projects)(
     });
     return {
       get: (id) =>
-        sql<{ readonly record: string }>`SELECT record FROM collie_projects WHERE id = ${id}`.pipe(
+        sql<{
+          readonly record: string;
+        }>`SELECT record FROM collie_projects WHERE id = ${id}`.pipe(
           Effect.map((rows) => decoded(rows)[0] ?? null),
           Effect.orDie,
         ),

@@ -7,6 +7,7 @@ import * as Option from "effect/Option";
 import { Effect, FileSystem, Schema } from "effect";
 import { loadEntry, revisionOf } from "./engine";
 import { RevisionRows } from "./module-revisions";
+import { ShipGrant } from "./shipping";
 import { jsonSchemaFor } from "./sdk";
 import type { WorkflowEntry } from "./sdk";
 import { Declared, Fault, LAYERS } from "./definitions-model";
@@ -49,7 +50,7 @@ export const Resolved = Schema.Struct({
   inputs: Schema.Array(Declared),
   outcome: Schema.NullOr(Schema.String),
   heals: Schema.optionalKey(Schema.Literal(true)),
-  shipsOnStart: Schema.optionalKey(Schema.Literal(true)),
+  shipsOnStart: Schema.optionalKey(ShipGrant),
 });
 
 export const Catalogue = Schema.Struct({
@@ -149,8 +150,8 @@ const claimsIn = Effect.fn("Discovery.claimsIn")(function* (root: Root) {
               inputs: declaredBy(read.success),
               outcome: read.success.metadata?.outcome?.fixed ?? null,
               ...(read.success.metadata?.heals === true && { heals: true as const }),
-              ...(read.success.metadata?.shipsOnStart === true && {
-                shipsOnStart: true as const,
+              ...(read.success.metadata?.shipsOnStart !== undefined && {
+                shipsOnStart: read.success.metadata.shipsOnStart,
               }),
               ...(read.success.metadata?.follows !== undefined && {
                 follows: read.success.metadata.follows,

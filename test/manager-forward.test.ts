@@ -8,6 +8,7 @@ import { twoMachines } from "./support/peers";
 import type { Side } from "./support/peers";
 import { frontDoor, socketOf } from "../src/host";
 import { act, sendsTo } from "./manager.test-utils";
+import type { Action } from "../src/actions";
 
 const Started = Schema.Struct({ runId: Schema.String });
 
@@ -181,6 +182,48 @@ test("an item whose Project is kept on its own Machine is not offered over the l
           const log = yield* logOf(first);
           expect(log).toContain(`of ${away.project} to second`);
           expect(log).not.toContain(`of ${home.project} to second`);
+        }),
+      ["asks.workflow.ts"],
+    ),
+  ));
+
+test("a Manager acting on a Run whose Task its Project keeps on another Machine is judged by that Machine's grants, and refused when it cannot be asked", () =>
+  runEffect(
+    twoMachines(
+      "collie-fwd-grants-",
+      (first, second) =>
+        Effect.gen(function* () {
+          const there = yield* linked(first, second);
+          const project =
+            (yield* act(second.world, { kind: "project_create", name: "Payments" }, "p-1"))
+              ?.project ?? "";
+          const run = yield* choiceOn(
+            first,
+            yield* taskIn(first, { installation: there, id: project }, "1"),
+          );
+          const manager = yield* frontDoor(socketOf(first.world.state));
+          yield* manager.declare({
+            frontDoor: "agent",
+            project: { installation: there, id: project },
+          });
+          const acted = (action: Action, request: string) =>
+            manager.act({ actions: [action], request }).pipe(Effect.map((done) => done[0]));
+
+          const held = yield* acted({ kind: "hold", run }, "m-1");
+          expect({ state: held?.state, note: held?.note }).toMatchObject({ state: "applied" });
+          yield* act(
+            second.world,
+            { kind: "manager_set", project, grants: { heal: "ask" } },
+            "s-1",
+          );
+          const asked = yield* acted({ kind: "release", run }, "m-2");
+          expect(asked?.state).toBe("skipped");
+          expect(asked?.note).toContain("heal");
+
+          yield* stopHost(second.world.state);
+          const unreachable = yield* acted({ kind: "release", run }, "m-3");
+          expect(unreachable?.state).not.toBe("applied");
+          expect(unreachable?.note).toContain("second");
         }),
       ["asks.workflow.ts"],
     ),

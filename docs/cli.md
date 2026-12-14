@@ -270,7 +270,10 @@ and what its definition declares, under `metadata`, its `path` of Steps among it
       ],
       "options": [{ "name": "branch", "meaning": "Branch selection for mutating work, …" }],
       "success": { "schema": { "type": "string" }, "limits": [] },
-      "error": { "schema": { "$ref": "#/$defs/WorkflowErrorEncoded" }, "limits": [] },
+      "error": {
+        "schema": { "$ref": "#/$defs/WorkflowErrorEncoded" },
+        "limits": []
+      },
       "metadata": {
         "hints": { "plan": "work-source" },
         "selectable": ["feature", "…"],
@@ -955,8 +958,8 @@ collie project tell project-1a2b3c4d "Refunds wait for Friday's release."
 ```
 
 `project manager` opens the Project's Manager on the Machine that owns the Project, or finds
-the one already live, and answers its terminal, harness, model, effort and the `hc attach`
-that opens it ([Project Managers](using.md#project-managers)). With `--set` it edits this
+the one already live, and answers its terminal, harness, model, effort, the `hc attach`
+that opens it, and its grants, each `own`, `ask` or `locked` for the three that stay yours ([Project Managers](using.md#project-managers)). With `--set` it edits this
 Project's override of the `manager.agent`, `manager.effort` and `manager.fallbacks`
 settings instead: `agent` names a harness or `harness/model`, `fallbacks` a comma list of
 the same, and `default` drops the override so the settings decide again. A name no harness
@@ -2962,7 +2965,11 @@ Each record is kept with the Run's records in `host.db`. Under
           "api.p95": 41
         },
         "load": [3.1, 2.8, 2.5],
-        "memory": { "available": 41943040000, "total": 67108864000, "pressure": 0 },
+        "memory": {
+          "available": 41943040000,
+          "total": 67108864000,
+          "pressure": 0
+        },
         "at": "2026-10-28T12:07:19.029Z"
       }
     ],
@@ -3217,7 +3224,11 @@ Under `--json`, both answer with the same `data`:
     }
   ],
   "keep": [
-    { "kind": "worktree", "target": "/home/me/.herdr/worktrees/…", "reason": "uncommitted changes" }
+    {
+      "kind": "worktree",
+      "target": "/home/me/.herdr/worktrees/…",
+      "reason": "uncommitted changes"
+    }
   ],
   "bytes": 81920
 }
@@ -3407,7 +3418,11 @@ Under `--json`, the envelope is:
     "connections": [
       {
         "id": "gitlab",
-        "reading": { "state": "ok", "account": "mk", "detail": "gitlab.example as mk" }
+        "reading": {
+          "state": "ok",
+          "account": "mk",
+          "detail": "gitlab.example as mk"
+        }
       },
       {
         "id": "github",
@@ -3513,7 +3528,11 @@ Machines that did not answer:
       "next": "2026-10-13T05:00:00.000Z",
       "last": {
         "occurrence": "2026-10-12T05:00:00.000Z",
-        "outcome": { "kind": "run", "run": "run-1a2b3c4d", "status": "complete" }
+        "outcome": {
+          "kind": "run",
+          "run": "run-1a2b3c4d",
+          "status": "complete"
+        }
       }
     }
   ],

@@ -213,7 +213,7 @@ const stageEach = (members: ReadonlyArray<SetMember>) =>
   });
 
 export default defineWorkflow({
-  shipsOnStart: true,
+  shipsOnStart: "stage",
   connections: {
     needs: {
       helle: { with: "Holds the stage environment" },
@@ -391,7 +391,7 @@ export default defineWorkflow({
         park,
         words: {
           adopt: "You already hold or are queued for a claim this stage needs. Take it over?",
-          humansSay: "all",
+          humansSay: { grant: "stage", on: "all" },
           unclaimed: (why, retaining) =>
             retaining
               ? `${mr} cannot refresh its Helle claims: ${why}. Its existing claims stay held. ${UNCLAIMED.again} tries the refresh again; ${UNCLAIMED.without} stages only the applications it already holds; ${UNCLAIMED.finish} rolls stage back before giving its claims back.`
@@ -425,7 +425,7 @@ export default defineWorkflow({
             const offered = freeNow.jobs.length > 0;
             const answer = yield* ask({
               name: "claims-1",
-              humansSay: true,
+              humansSay: "stage",
               prompt: `${mr}'s stage needs Helle projects someone else holds: ${named(others)}. ${CLAIMS.wait} queues for every project and stages everything once all are handed over${offered ? `; ${CLAIMS.free} takes only what is free and stages only ${Arr.join(freeNow.applications, ", ")}, leaving every other application's stage as it is` : ""}; ${CLAIMS.finish} stops here, claiming nothing.`,
               options: offered
                 ? [CLAIMS.wait, { id: CLAIMS.free, recommended: true }, CLAIMS.finish]
@@ -546,7 +546,7 @@ export default defineWorkflow({
           Effect.gen(function* () {
             const answer = yield* ask({
               name: `staged-${asks}`,
-              humansSay: true,
+              humansSay: "stage",
               prompt: `Stage carries ${mr} at \`${short(head)}\` for testing, unmerged: ${plays(onStage.jobs)}.${leftOff} ${holds} Test it there, then: ${STAGED.done} rolls stage back and gives the claims back; ${STAGED.again} stages the merge request's head as it is then, keeping the claims${leftApps.length === 0 ? "" : " and taking any left-off project that is free by then"}; ${STAGED.leave} gives the claims back and leaves stage as it is.`,
               options: [{ id: STAGED.done, recommended: true }, STAGED.again, STAGED.leave],
             });
