@@ -1466,12 +1466,22 @@ fn two_plan_drafts(harness: &Harness<App>) -> Runtime<App> {
 }
 
 fn two_plan_drafts_on(harness: &Harness<App>, takes_text: bool) -> Runtime<App> {
+    plan_drafts_at(harness, takes_text, (1720.0, 1600.0), json!({}))
+}
+
+fn plan_drafts_at(
+    harness: &Harness<App>,
+    takes_text: bool,
+    size: (f32, f32),
+    more: Value,
+) -> Runtime<App> {
     let planner = json!([{"name": "planner-1", "role": "planner", "status": "working",
         "now": null, "run": "r1"}]);
-    let mut runtime = runtime_of(
-        harness,
-        planning(json!({"run": "r1", "runs": ["r1"], "agents": planner})),
-    );
+    let mut task = planning(json!({"run": "r1", "runs": ["r1"], "agents": planner}));
+    for (key, value) in more.as_object().into_iter().flatten() {
+        task[key] = value.clone();
+    }
+    let mut runtime = runtime_sized(harness, task, size);
     press(&mut runtime, "card-t-plan-name");
     let mut detail = run_detail_with_plan();
     detail["detail"]["agents"] =
@@ -1812,6 +1822,7 @@ fn with_drafts_the_reader_keeps_its_controls_and_a_readable_spec_at_1180_and_172
                 "the drafts cover {key} at {w}: {left}..{right}, {top}..{bottom}"
             );
         }
+        draft_controls_in_view(&runtime, "d1", h);
         let [_, _, spec_w, spec_h] = rect(&runtime, "plan-scroll");
         assert!(
             spec_w >= rect(&runtime, "plan-shown")[2] && spec_h >= 100.0,
@@ -1849,6 +1860,94 @@ fn many_missing_reasons_scroll_with_the_spec_at_1180() {
         text_top >= reasons_bottom,
         "the spec follows the reasons in the same scroll"
     );
+}
+
+/// The draft's Edit and Remove are drawn within the drafts' visible part, above `bottom`.
+fn draft_controls_in_view(runtime: &Runtime<App>, draft: &str, bottom_edge: f32) {
+    let (_, _, tray_top, tray_bottom) = edges(runtime, "review-comments");
+    let (_, _, recipients_top, _) = edges(runtime, "deliver-to");
+    for key in [
+        format!("draft-edit-{draft}"),
+        format!("draft-remove-{draft}"),
+    ] {
+        let (_, _, top, bottom) = edges(runtime, &key);
+        assert!(
+            top >= tray_top
+                && bottom <= tray_bottom.min(bottom_edge).min(recipients_top)
+                && bottom - top >= 16.0,
+            "{key} at {top}..{bottom}, the drafts shown in {tray_top}..{tray_bottom}"
+        );
+    }
+}
+
+#[test]
+fn the_run_plan_reader_shows_its_drafts_controls_and_recipients_at_1180_with_the_chat_open() {
+    let chat = json!({"terminal": "t-plan-chat", "harness": "claude", "model": "opus",
+        "status": "idle"});
+    let harness = Harness::new();
+    let mut runtime = plan_drafts_at(&harness, true, (1180.0, 800.0), json!({"chat": chat}));
+    runtime.frame(1.1);
+    runtime.frame(1.2);
+    assert!(
+        node(&runtime, "plan-scroll").is_some(),
+        "the Run's plan is read"
+    );
+    assert!(
+        keys_starting(&runtime, "deliver-to-").len() > 1,
+        "two recipients"
+    );
+    let [_, reader_top, _, reader_h] = rect(&runtime, "plan-files-scroll");
+    draft_controls_in_view(&runtime, "d1", reader_top + reader_h);
+    let [_, _, spec_w, spec_h] = rect(&runtime, "plan-scroll");
+    assert!(
+        spec_h >= 100.0 && spec_w > 0.0,
+        "the plan is {spec_w}x{spec_h}"
+    );
+}
+
+#[test]
+fn approve_stays_outside_the_spec_scroll_at_1180() {
+    let mut task = ready_to_hand_over(json!({}));
+    task["chat"] = json!({"terminal": "t-plan-chat", "harness": "claude", "model": "opus",
+        "status": "idle"});
+    let harness = Harness::new();
+    let runtime = reading_the_spec(&harness, task, (1180.0, 800.0));
+    let (_, _, _, approve_bottom) = edges(&runtime, "plan-approve");
+    let (_, _, scroll_top, _) = edges(&runtime, "plan-scroll");
+    assert!(
+        approve_bottom <= scroll_top,
+        "Approve ends at {approve_bottom}, the spec scrolls from {scroll_top}"
+    );
+}
+
+#[test]
+fn a_refused_task_chat_leaves_a_queued_tasks_spec_drafts_shown_and_says_nobody_takes_them() {
+    let harness = Harness::new();
+    let mut runtime = reading_the_spec(&harness, ready_to_hand_over(json!({})), (1720.0, 1600.0));
+    comment_on_spec(
+        &mut runtime,
+        "SPEC.md",
+        "Retry refunds",
+        "Say which refunds",
+    );
+    press(&mut runtime, "send-review");
+    assert!(
+        harness
+            .fake
+            .answer("taskChat", Ok(json!({"_tag": "NotOffered"})))
+    );
+    settle(&harness, &mut runtime);
+    assert!(
+        node(&runtime, "draft-edit-d1").is_some(),
+        "the draft stays editable"
+    );
+    assert!(node(&runtime, "draft-remove-d1").is_some());
+    assert!(!said_in(&runtime, "deliver-to").contains("Task chat"));
+    assert!(said_in(&runtime, "send-unavailable").contains("no Run has started"));
+    assert!(has_state(
+        &node(&runtime, "send-review").unwrap(),
+        "disabled"
+    ));
 }
 
 #[test]

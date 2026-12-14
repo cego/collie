@@ -177,12 +177,18 @@ fn hand_over_button(app: &App, record: &Record, task: &Task, label: &str) -> Opt
     )
 }
 
-/// The Task spec reader's Approve while its Task is planning, or why it waits: the host's
-/// missing, or a newer revision than the one `shown`.
-pub(super) fn approve(app: &App, record: &Record, shown: f64, k: &Kit) -> Option<El> {
-    let task = app.task_of_record()?;
-    let hand_over = task.hand_over.as_ref()?;
-    (column_of(task) == Column::Planning && hand_over.started.is_none()).then_some(())?;
+/// The Task spec reader's Approve while its Task is planning, and why it waits, which scrolls with
+/// the spec: the host's missing, or a newer revision than the one `shown`.
+pub(super) fn approve(app: &App, record: &Record, shown: f64, k: &Kit) -> (Option<El>, Option<El>) {
+    let Some(task) = app.task_of_record() else {
+        return (None, None);
+    };
+    let Some(hand_over) = task.hand_over.as_ref() else {
+        return (None, None);
+    };
+    if column_of(task) != Column::Planning || hand_over.started.is_some() {
+        return (None, None);
+    }
     let waits = |key: &str, said: String| {
         text(said.clone())
             .key(key)
@@ -193,26 +199,32 @@ pub(super) fn approve(app: &App, record: &Record, shown: f64, k: &Kit) -> Option
             .w_full()
     };
     if hand_over.revision != shown {
-        return Some(waits(
-            "plan-approve-stale",
-            format!(
-                "The spec moved to revision {} since revision {shown} was read.",
-                hand_over.revision
-            ),
-        ));
+        return (
+            None,
+            Some(waits(
+                "plan-approve-stale",
+                format!(
+                    "The spec moved to revision {} since revision {shown} was read.",
+                    hand_over.revision
+                ),
+            )),
+        );
     }
     if !hand_over.missing.is_empty() {
-        return Some(waits("plan-approve-missing", hand_over.missing.join("; ")));
+        return (
+            None,
+            Some(waits("plan-approve-missing", hand_over.missing.join("; "))),
+        );
     }
-    let approve = hand_over_button(app, record, task, "Approve: Hand to Collie…")?;
-    Some(
+    let approve = hand_over_button(app, record, task, "Approve: Hand to Collie…").map(|approve| {
         row().w_full().child(
             approve
                 .control_size(ControlSize::Small)
                 .build(k)
                 .key("plan-approve"),
-        ),
-    )
+        )
+    });
+    (approve, None)
 }
 
 /// Readiness as the host decided it; Desktop never reads it from the spec.

@@ -3721,7 +3721,9 @@ pub(super) fn reader(app: &App, record: &Record, read: Read<'_>, k: &Kit) -> El 
                 .build(k)
                 .key("plan-shown"),
         );
-    let approve = spec.and_then(|spec| super::plan::approve(app, record, spec.revision, k));
+    let (approve, waits) = spec.map_or((None, None), |spec| {
+        super::plan::approve(app, record, spec.revision, k)
+    });
     let back = spec.map(|_| {
         row().child(
             Button::new("Back to the plan")
@@ -3760,20 +3762,18 @@ pub(super) fn reader(app: &App, record: &Record, read: Read<'_>, k: &Kit) -> El 
         }))
         .children(back)
         .child(bar)
+        .children(approve)
         .children(composer)
         .child(scrolled(
             "plan-scroll",
-            col().gap(8.0).w_full().children(approve).child(reading),
+            col().gap(8.0).w_full().children(waits).child(reading),
         ));
-    let drafts = match spec.is_none() || comments {
-        true => app.record.drafts_of(record),
-        false => Vec::new(),
-    };
-    let tray = (!drafts.is_empty() && app.record_archived().is_none())
-        .then(|| review_panel(app, record, &drafts, k));
+    let drafts = app.record.drafts_of(record);
     let beside = record.reader_width >= READER_BESIDE_W;
+    let tray = (!drafts.is_empty() && app.record_archived().is_none())
+        .then(|| review_panel(app, record, &drafts, !beside, k));
     let (content, tray) = match (tray, beside) {
-        (Some(tray), false) => (content.child(tray.w_full().h(180.0)), None),
+        (Some(tray), false) => (content.child(tray.w_full().grow(1.0)), None),
         (tray, _) => (content, tray.map(|tray| tray.w(300.0))),
     };
     let both = row()
@@ -3926,7 +3926,7 @@ fn with_drafts(app: &App, record: &Record, tab: El, k: &Kit) -> El {
         return tab;
     }
     let tab = col().grow(1.0).min_w(0.0).min_h(0.0).child(tab);
-    let panel = review_panel(app, record, &drafts, k);
+    let panel = review_panel(app, record, &drafts, false, k);
     // Too narrow to keep the tab readable beside them, the drafts sit under it.
     if record.width > 0.0 && record.width < BESIDE_W {
         return col()
@@ -3946,8 +3946,9 @@ fn with_drafts(app: &App, record: &Record, tab: El, k: &Kit) -> El {
         .child(panel.w(300.0))
 }
 
-/// The drafts, who they go to, and Send: one message, as ADR-0051 has it.
-fn review_panel(app: &App, record: &Record, drafts: &[Draft], k: &Kit) -> El {
+/// The drafts, who they go to, and Send: one message, as ADR-0051 has it. `whole` scrolls all of
+/// it, where it shares a column's height; otherwise only the drafts scroll.
+fn review_panel(app: &App, record: &Record, drafts: &[Draft], whole: bool, k: &Kit) -> El {
     // A diff's draft is edited under its line while the Diff is shown.
     let inline = |draft: &Draft| match &draft.anchor {
         Anchor::Diff { of, .. } => {
@@ -4092,6 +4093,9 @@ fn review_panel(app: &App, record: &Record, drafts: &[Draft], k: &Kit) -> El {
             "They go privately, as one message, to {} on Run {}.",
             p.label, record.run
         ),
+        None if record.run.is_empty() => {
+            "Nobody can take them yet: no Run has started, and the Task chat cannot.".to_string()
+        }
         None => format!(
             "Nobody is live on Run {} to take them, and it offers no follow-up Run.",
             record.run
@@ -4109,7 +4113,7 @@ fn review_panel(app: &App, record: &Record, drafts: &[Draft], k: &Kit) -> El {
         .font(k.ty.text_xsmall)
         .color(k.c.text_muted)
         .wrap();
-    col()
+    let panel = col()
         .key("review-comments")
         .role("group")
         .label("Review comments")
@@ -4120,8 +4124,9 @@ fn review_panel(app: &App, record: &Record, drafts: &[Draft], k: &Kit) -> El {
         .fill(k.c.layer_02)
         .border(1.0, k.c.border_base)
         .child(heading("Review comments", k))
-        .child(
-            col()
+        .child(match whole {
+            true => col().gap(6.0).w_full().children(rows),
+            false => col()
                 .gap(6.0)
                 .grow(1.0)
                 .min_h(0.0)
@@ -4129,11 +4134,17 @@ fn review_panel(app: &App, record: &Record, drafts: &[Draft], k: &Kit) -> El {
                     stick_bottom: false,
                 })
                 .children(rows),
-        )
+        })
         .children(match &record.send_back {
             Some(form) => vec![send_back_form(app, form, k)],
             None => vec![to, goes, send],
-        })
+        });
+    match whole {
+        true => panel.scroll(ScrollSpec {
+            stick_bottom: false,
+        }),
+        false => panel,
+    }
 }
 
 /// Send back: the note a follow-up Run starts with, drafted and editable, and the host's no.

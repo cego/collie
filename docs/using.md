@@ -2038,7 +2038,7 @@ when the Task also keeps one. The whole panel scrolls as one, so every question,
 and review** (beside the revision) and the readiness under the Run's plan can be reached however
 long the spec is. In either reader the list of files scrolls on its own, so the last ticket of a
 long plan opens like the first. While the Task is in Planning, the spec reader holds
-**Approve: Hand to Collie…** under its bar, which opens the same Hand to Collie form, and the
+**Approve: Hand to Collie…** under its bar, outside the spec's scroll so it stays in reach, which opens the same Hand to Collie form, and the
 Task's header hides its own Hand to Collie while the reader is open. Until the host says the
 plan is ready, it says what is still missing in the host's words instead, wrapped to the
 reader's width and scrolled with the spec, so a long list never pushes the spec out of reach; while the host's ready revision is newer than the one shown, it names that
@@ -2046,7 +2046,10 @@ revision and waits for it to be read. There, on a Machine whose Collie takes com
 Task chat, selecting text in the spec or a ticket opens the comment box, before any Run exists;
 those drafts are the Task's own, and go as plan comments do below. In either reader the drafts sit
 beside the file only where the reader is wide enough for its files, a readable file and the
-drafts; otherwise they sit under the file, so they never cover its controls. Outside Planning the reader
+drafts; otherwise they sit under the file and share its height, the drafts, recipients and Send
+scrolling together, so they never cover its controls. Drafts already written stay listed and
+editable even when the Task chat has refused them; with no other recipient, Send says nobody can
+take them yet. Outside Planning the reader
 has no Approve and takes no comments.
 
 **Hand to Collie** in Desktop starts the Run from a ready plan with one click. It is on the
