@@ -6,10 +6,10 @@ import type { Action, ActionKind } from "./actions";
 import type { Actor } from "./proposals";
 import type { PluginEnv } from "./env";
 import type { Filing } from "./task";
-import type { TaskChatOpened } from "./board-model";
+import type { ManagerOpened, TaskChatOpened } from "./board-model";
 
 export interface ExecutionResult {
-  readonly state: "applied" | "failed";
+  readonly state: "applied" | "failed" | "skipped";
   readonly note?: string;
   readonly task?: string;
   readonly project?: string;
@@ -17,6 +17,7 @@ export interface ExecutionResult {
   readonly outcome?: string;
   readonly receipt?: { readonly installation: string; readonly task: string };
   readonly chat?: TaskChatOpened;
+  readonly manager?: ManagerOpened;
   readonly run?: string;
 }
 

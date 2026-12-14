@@ -719,6 +719,12 @@ export const request = Effect.fn("operations.request")(function* (
   if (options.actions.length === 0) {
     return err("invalid_input", "A request with no actions changes nothing; say what to do.");
   }
+  if (Arr.some(options.actions, (action) => action.kind === "linear_complete")) {
+    return err(
+      "invalid_input",
+      "Only the host suggests moving a finished Linear issue, from the Project's backlog; confirm its suggestion instead. Nothing was recorded.",
+    );
+  }
   if (Arr.some(options.actions, (action) => action.kind === "guidance")) {
     return yield* proposeGuidance(herdKey, options);
   }
@@ -776,6 +782,8 @@ export const request = Effect.fn("operations.request")(function* (
     allowedNow: [],
     intentVersions: Rec.fromEntries(Arr.map([...intents], ([id, at]) => [id, at.version] as const)),
     by: actorName(options.actor),
+    ...(options.actor.origin === "agent" &&
+      options.actor.project !== undefined && { manager: options.actor.project.id }),
   };
   const bound =
     Struct.keys(addressed).length === 0 ? proposal : { ...proposal, incarnations: addressed };

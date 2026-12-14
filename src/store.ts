@@ -288,6 +288,7 @@ export interface StoreApi {
     also: ReadonlyArray<string>,
   ) => Effect.Effect<ReadonlyArray<RunRow>>;
   readonly inTask: (task: string) => Effect.Effect<ReadonlyArray<RunRow>>;
+  readonly inTasks: (tasks: ReadonlyArray<string>) => Effect.Effect<ReadonlyArray<RunRow>>;
   readonly children: (parent: string) => Effect.Effect<ReadonlyArray<RunRow>>;
   readonly descendants: (run: string) => Effect.Effect<ReadonlyArray<RunRow>>;
   readonly ofRuns: (runs: ReadonlyArray<string>) => Effect.Effect<ReadonlyArray<RunRow>>;
@@ -890,6 +891,19 @@ export const migrations = (imports: {
     yield* sql`
       UPDATE collie_artefacts SET removed_at = json_extract(data, '$.removed.at')
       WHERE json_valid(data)
+    `;
+  }),
+  "60_proposal_manager": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const cols = yield* sql<{ readonly name: string }>`PRAGMA table_xinfo(collie_proposals)`;
+    if (!Arr.some(cols, (col) => col.name === "manager")) {
+      yield* sql`
+        ALTER TABLE collie_proposals ADD COLUMN manager TEXT AS (json_extract(line, '$.manager'))
+      `;
+    }
+    yield* sql`
+      CREATE INDEX IF NOT EXISTS collie_proposals_manager ON collie_proposals (manager)
+      WHERE manager IS NOT NULL
     `;
   }),
   // WARNING: a rollback keeps these rows for the next upgrade, which runs this again over them.
@@ -2633,6 +2647,12 @@ function makeStore(stateDir: string | undefined) {
         selected(
           sql`SELECT ${columns} FROM collie_runs WHERE task = ${task} ORDER BY admitted, run`,
         ),
+      inTasks: (tasks) =>
+        tasks.length === 0
+          ? Effect.succeed([])
+          : selected(
+              sql`SELECT ${columns} FROM collie_runs WHERE task IN ${sql.in(tasks)} ORDER BY admitted, run`,
+            ),
       children: (parent) =>
         selected(
           sql`SELECT ${columns} FROM collie_runs WHERE parent = ${parent} ORDER BY admitted, run`,
