@@ -1997,6 +1997,11 @@ fn overlap(a: [f32; 4], b: [f32; 4]) -> bool {
         && b[1] + 0.5 < a[1] + a[3]
 }
 
+/// Whether `a` and `b` share a line with less than a space between them.
+fn crowd(a: [f32; 4], b: [f32; 4]) -> bool {
+    overlap([a[0] - 4.0, a[1], a[2] + 8.0, a[3]], b)
+}
+
 fn inside(a: [f32; 4], b: [f32; 4]) -> bool {
     a[0] >= b[0] - 0.5
         && a[1] >= b[1] - 0.5
@@ -2082,8 +2087,8 @@ fn foot_fits(
     for (i, (a, ra)) in parts.iter().enumerate() {
         for (b, rb) in &parts[i + 1..] {
             assert!(
-                !overlap(*ra, *rb),
-                "{a} at {ra:?} overlaps {b} at {rb:?} ({at})"
+                !crowd(*ra, *rb),
+                "{a} at {ra:?} runs into {b} at {rb:?} ({at})"
             );
         }
     }

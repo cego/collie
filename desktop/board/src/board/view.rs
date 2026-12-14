@@ -1583,7 +1583,7 @@ fn card(app: &App, k: &Kit, p: &Placed<'_>, id: &str, layer: &mut Vec<El>) -> El
         .w_full()
         .min_h(26.0)
         .flex_wrap()
-        .gaps(8.0, 0.0)
+        .gaps(0.0, 8.0)
         .center_y();
     if let Some(strip) = cards::card_flow(task.flow.as_ref()) {
         let glyphs = flow_glyphs(k, &strip, id);
