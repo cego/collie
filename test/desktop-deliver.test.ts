@@ -259,6 +259,26 @@ test("Repository… and Link Linear reach the host as the Project's repository, 
     }),
   ));
 
+test("New shared branch reaches the host as project_shared_branch with its name, and a branch only when one was given", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const named = yield* sent(
+        { _tag: "ProjectSharedBranch", project: "pay", name: "Checkout v2" },
+        { kind: "project_shared_branch", state: "applied", note: "named" },
+      );
+      expect(named.decoded).toEqual([
+        { kind: "project_shared_branch", project: "pay", name: "Checkout v2" },
+      ]);
+      const branched = yield* sent(
+        { _tag: "ProjectSharedBranch", project: "pay", name: "Checkout v2", branch: "team/co" },
+        { kind: "project_shared_branch", state: "applied", note: "named" },
+      );
+      expect(branched.decoded).toEqual([
+        { kind: "project_shared_branch", project: "pay", name: "Checkout v2", branch: "team/co" },
+      ]);
+    }),
+  ));
+
 test("Create and move and Not now reach the host as project_create with the suggestion's key and its dismissal", () =>
   Effect.runPromise(
     Effect.gen(function* () {

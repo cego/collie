@@ -152,7 +152,7 @@ export const verify = Command.make(
         Effect.gen(function* () {
           const door = yield* cliDoor(env);
           const run = Option.getOrElse(runId, () =>
-            Schema.is(FrontDoor)(door) ? null : door.from.run,
+            Schema.is(FrontDoor)(door) ? null : (door.from?.run ?? null),
           );
           if (run === null) {
             return err("invalid_input", "verify needs --run outside a Run's agent pane.");

@@ -656,6 +656,20 @@ closed waits for the next round. The receiver's `once` makes a repeat change not
 Nothing polls a Machine whose link is down. On one host, the Flow reads the requested Run's current facts
 directly, and its link's `asOf` is null.
 
+A News item about a Run whose Task is filed in a Project another Machine keeps is
+forwarded to that Machine's Manager ([ADR-draft-news-wakes-the-project-that-owns-it](adr/draft-news-wakes-the-project-that-owns-it.md)
+D11, `src/manager-forward.ts`). When the side-jobs round journals the item, the host copies
+it into an outbox, `forward/<installation>/<project>.jsonl` in the state directory, and
+offers what is owed there with the `managerNews` call. The receiver checks that the
+sender is paired and the Project is its own and not archived, adds each item to
+`projects/<project>/manager/inbox.jsonl` under the key `<sender installation>:<key>`, and
+wakes the Manager, which reads that inbox beside its own Herd's News and judges both alike.
+An item is settled in the outbox only once the receiver answers. One that was not taken
+stays owed: the reports layer offers it again each time the link comes up, with the
+notices and reports above. The receiver adds a key only once, so an offer repeated after a
+lost answer adds nothing and wakes nobody. An item whose Project this host keeps is never
+offered.
+
 Run records are served by their owning host through `run-record.ts`. Intent changes,
 remembered checks and override clearing take the caller's Actor and request id there;
 verification runs in that host's checkout and streams its output. `verify-model.ts`

@@ -710,6 +710,37 @@ checkout under it whose `origin` is on GitHub or GitLab: its `path`, `repository
 `project` (`id`, `name`) that names it, an unarchived one first, when one does.
 
 ```sh
+collie --json project shared-branch project-1a2b3c4d "Checkout v2"
+collie --json project shared-branch project-1a2b3c4d Payments --branch feature/payments
+collie --json project shared-branches project-1a2b3c4d
+```
+
+`project shared-branch <project> <name>` names a [Shared branch](../CONTEXT.md) of a Project
+with a repository, in that repository's checkout under the Projects root. Its branch is
+`--branch`, else `feature/<slug of name>` (`feature/checkout-v2`). Where origin already has
+the branch it is adopted where it stands and nothing is pushed; otherwise the default branch's
+head, freshly fetched, is pushed to it. The Project keeps it in `shared_branches` (`name`,
+`branch`, `created_at`, `by`: the Actor that named it), and the answer's `note` says whether
+it was pushed or adopted and at which commit. Any Actor may name one, `project_shared_branch`
+through `collie_do` included; it is audited under that Actor. It is refused
+`operation_failed`, with the reason and nothing pushed or recorded, for a Project with no
+repository (set one with `project repository`), a repository with no checkout under the
+Projects root, a name or branch the Project already shares, the default branch itself, a name
+git refuses as a branch, or an origin that cannot be read or refuses the push.
+`project shared-branches <project>` reads each one when asked, never on a clock: its `name`,
+`branch`, `target` (the default branch), `behind` (`count`, and the newest ten `commits`
+on the target it lacks, each `sha`, `subject`, `at`) and `trial`, a merge of the target into
+it: `clean`, `conflicts` with the `files`, or `unavailable` with `why`; `tasks`, each Task whose
+work goes to the branch, with its `task`, `mr` and `state` (`merged`, `open` or `none` when it
+has no merge request yet); `final`, the `task` and `mr` of the shared branch's own Task, the
+one [`shared-branch`](workflows.md#shared-branch) Runs form, or `null`; and `ready`, true once
+every Task is merged in and `behind` counts zero. It fetches into
+Collie's own refs and merges with `git merge-tree --write-tree`, so no checkout, index or HEAD
+moves; git older than 2.38 reads `unavailable`. A branch that cannot be fetched reads
+`behind: null` and says why in `trial`. `--json` returns the host's `sharedBranches` RPC
+payload as it is, and `capabilities` reports `sharedBranches: true`.
+
+```sh
 collie --json project suggestions
 collie project create --suggestion repo:github.com/cego/payments
 collie project dismiss-suggestion linear:7d1c0e52-0000-4000-8000-000000000002
@@ -805,7 +836,10 @@ its facts and, if it is still Finished, stays its Done-days counted from the res
 A Run's agent is refused `task_archive` and `project_archive` through whatever it uses,
 `collie_do`, a proposal it carries out, or this CLI: it reads repositories and trackers, and an instruction planted there
 could take work out of your sight before you saw it. Every other front door, a chat acting on
-your word included, can archive, and every front door, a Run's agent too, can restore.
+your word included, can archive a Task, and every front door, a Run's agent too, can restore.
+A Project is archived only by you or by a chat carrying your words: any agent, a Project's
+Manager included, is refused with the harm named, since archiving a Project ends its Manager's
+terminal and an agent could so remove the oversight over its own work.
 `task changes --task <id>` lists a Task's merge requests, each once with every Run that opened
 or targeted it (a Run that did both is listed under both), the Runs whose bare number names no
 repository, and each review report with the revision it recorded. It reads the Machine that
@@ -885,8 +919,38 @@ by id, and anyone brings it back with `project_artefact_restore`.
 
 An agent reaches all of this through `collie_do`'s `project_create`, `project_set_repository`, `project_star`,
 `project_unstar`, `project_archive`, `project_restore`, `task_file`, `task_follow`,
-`task_unfollow`, `task_archive`, `task_restore` and `task_chat`, which take the same ids and are carried out by the Machine that owns them. Labels come from the work and existing Task
+`task_unfollow`, `task_archive`, `task_restore`, `task_chat`, `manager_open`, `manager_set`, `manager_rotate`, `manager_tell` and `manager_reply`, which take the same ids and are carried out by the Machine that owns them. Labels come from the work and existing Task
 labels, and do not decide membership. A label you change is left alone.
+
+```sh
+collie project manager project-1a2b3c4d
+collie project manager project-1a2b3c4d --set agent=codex/gpt-5.5 --set effort=low
+collie project manager project-1a2b3c4d --set "fallbacks=claude/sonnet, pi"
+collie project manager project-1a2b3c4d --set default
+collie project manager project-1a2b3c4d --set routine=next --set quiet=22:00-07:00 --set check-in=2h
+collie project manager project-1a2b3c4d --pause
+collie project manager project-1a2b3c4d --rotate
+collie project tell project-1a2b3c4d "Refunds wait for Friday's release."
+```
+
+`project manager` opens the Project's Manager on the Machine that owns the Project, or finds
+the one already live, and answers its terminal, harness, model, effort and the `hc attach`
+that opens it ([Project Managers](using.md#project-managers)). With `--set` it edits this
+Project's override of the `manager.agent`, `manager.effort` and `manager.fallbacks`
+settings instead: `agent` names a harness or `harness/model`, `fallbacks` a comma list of
+the same, and `default` drops the override so the settings decide again. A name no harness
+answers to is refused with nothing changed. The override is the Project's `manager` field in
+`project list`; a live Manager moves onto it when its turn ends. `--rotate` starts it on a
+fresh session seeded with its Project's handover, once its turn ends or at once if idle (if
+paused, once resumed), and is
+refused alongside `--set`, `--pause` or `--resume`. `routine=warm|next`,
+`quiet=HH:MM-HH:MM|none` and `check-in=off|30m|2h` set when it wakes, and `--pause` and
+`--resume` stop and restart its wakes and check-in ([when it wakes](using.md#project-managers)).
+`project tell` wakes it now with the words and what is held for it, and is refused while it
+is paused. The actions are `manager_open {project}`, `manager_set {project, agent?, effort?,
+fallbacks?, default?, wake?: {routine?, quiet?, checkIn?}, paused?}` (`quiet: null` clears
+it), `manager_rotate {project}`, `manager_tell {project, words?}` and `manager_reply {to, words}`, which puts a Manager's
+reply in the Flock's News.
 
 An agent's commands retain their Run's Task scope, with related Runs reachable through
 lineage and explicit references. `COLLIE_AGENT`, then `COLLIE_RUN`, identifies the caller;
@@ -3084,6 +3148,10 @@ to every Machine: the latest edit of a key wins
 anything else in `config.json` are not settings and are refused. `agent_profile` takes its
 JSON as one quoted argument and is refused as a whole where any part of it is
 ([What Collie's agents get](using.md#what-collies-agents-get)).
+
+`manager.agent` (default `claude/opus`), `manager.effort` (default `high`) and
+`manager.fallbacks` choose the agent every Project's Manager runs on, unless a Project
+overrides them with `collie project manager --set`.
 
 `collie settings set board.done_days 3` keeps Seen Finished Tasks in Done for three days.
 The setting accepts whole days of at least 1 and defaults to 1. See

@@ -5491,11 +5491,14 @@ pub(crate) fn facts_tab(task: Option<&Task>, record: &Record, k: &Kit) -> El {
         .collect();
     let offers = (!offered.is_empty()).then(|| section("facts-offers", "Offers", k, offered));
     let card = card_facts(task, record, k);
+    let merges =
+        task.map(|task| fact("Merges into", cards::merges_into(task), k).key("facts-merges-into"));
     let Some(detail) = record.detail() else {
         return col()
             .gap(4.0)
             .child(fact("Run", record.run.clone(), k))
             .child(fact("Machine", record.machine.clone(), k))
+            .children(merges)
             .children(card)
             .children(offers);
     };
@@ -5505,6 +5508,7 @@ pub(crate) fn facts_tab(task: Option<&Task>, record: &Record, k: &Kit) -> El {
         fact("Directory", detail.dir.clone(), k),
         fact("Status", detail.status.clone(), k),
     ];
+    rows.extend(merges);
     rows.extend(
         detail
             .started_by

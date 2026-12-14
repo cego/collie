@@ -56,6 +56,8 @@ export const RecordSchema = Schema.Struct({
     }),
   ),
   by: Schema.String,
+  // WARNING: the Project whose Manager raised it, so its Manager reads as waiting on the operator.
+  manager: Schema.optionalKey(Schema.String),
   state: Schema.Literal("pending"),
 });
 
@@ -111,6 +113,7 @@ export interface ProposalsApi {
   readonly lines: (journal: string) => Effect.Effect<ReadonlyArray<ProposalLine>>;
   readonly ofRun: (run: string) => Effect.Effect<ReadonlyArray<ProposalLine>>;
   readonly all: Effect.Effect<ReadonlyArray<ProposalLine>>;
+  readonly ofManagers: Effect.Effect<ReadonlyArray<ProposalLine>>;
   readonly guidanceWaiting: Effect.Effect<ReadonlyMap<string, number>>;
   readonly journalOf: (id: string) => Effect.Effect<string | null>;
   readonly append: (journal: string, line: ProposalLine) => Effect.Effect<void>;
@@ -145,6 +148,11 @@ export const proposalsLayer = Layer.effect(Proposals)(
         Effect.map(decoded),
         Effect.orDie,
       ),
+      ofManagers: sql<{ readonly line: string }>`
+        SELECT line FROM collie_proposals WHERE proposal IN (
+          SELECT proposal FROM collie_proposals WHERE manager IS NOT NULL
+        )
+      `.pipe(Effect.map(decoded), Effect.orDie),
       guidanceWaiting: sql<{ readonly project: string; readonly waiting: number }>`
         SELECT project, count(*) AS waiting FROM collie_guidance_waiting GROUP BY project
       `.pipe(
@@ -207,6 +215,7 @@ export interface Recorded {
   readonly card?: { readonly id: string; readonly revision: string };
   readonly incarnations?: Record<string, string>;
   readonly escalation?: ProposalRecord["escalation"];
+  readonly manager?: string;
   readonly by: string;
 }
 
@@ -232,8 +241,10 @@ export const record = Effect.fn("Proposals.record")(function* (journal: string, 
   const bound: ProposalRecord = what.card === undefined ? line : { ...line, card: what.card };
   const addressed: ProposalRecord =
     what.incarnations === undefined ? bound : { ...bound, incarnations: what.incarnations };
-  const written: ProposalRecord =
+  const escalated: ProposalRecord =
     what.escalation === undefined ? addressed : { ...addressed, escalation: what.escalation };
+  const written: ProposalRecord =
+    what.manager === undefined ? escalated : { ...escalated, manager: what.manager };
   yield* atomically(append(journal, written));
   return written;
 });
@@ -850,6 +861,7 @@ const NOT_ABOUT_A_RUN: ReadonlySet<ActionKind> = new Set([
   "project_restore",
   "project_link_linear",
   "project_set_repository",
+  "project_shared_branch",
   "project_suggestion_dismiss",
   "project_unlink_linear",
   "linear_intake",
@@ -862,6 +874,11 @@ const NOT_ABOUT_A_RUN: ReadonlySet<ActionKind> = new Set([
   "task_archive",
   "task_restore",
   "task_chat",
+  "manager_open",
+  "manager_set",
+  "manager_tell",
+  "manager_rotate",
+  "manager_reply",
   "task_start",
   "task_edit_spec",
   "task_adopt_plan",
@@ -934,6 +951,14 @@ export function admit(action: Action, ctx: AdmissionContext) {
     return "revision_moved";
   }
   return null;
+}
+
+export function raisedByManagers(lines: ReadonlyArray<ProposalLine>, nowMs: number) {
+  return new Set(
+    Arr.flatMap(unanswered(lines, nowMs), (line) =>
+      line.manager === undefined ? [] : [line.manager],
+    ),
+  );
 }
 
 // WARNING: names no Run, so pendingFor would let these expire unseen.

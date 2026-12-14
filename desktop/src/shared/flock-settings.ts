@@ -111,7 +111,12 @@ const UNSET_SAID = new Map([
 ]);
 
 const SUBS: ReadonlyArray<readonly [string, (key: string) => boolean]> = [
-  ["Who does the work", (key) => ["harness", "model", "effort", "fallbacks"].includes(key)],
+  [
+    "Who does the work",
+    (key) =>
+      ["harness", "model", "effort", "fallbacks"].includes(key) ||
+      pipe(key, Str.startsWith("manager.")),
+  ],
   [
     "What agents may do",
     (key) => ["permissions", "trust", "role_tools", "output_submit"].includes(key),

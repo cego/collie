@@ -140,6 +140,65 @@ test("a Task archived before its Ending was recorded opens on the migrated datab
     [],
   ));
 
+test("a Task archived merged before the shared branch it merged into was recorded opens on the migrated database with no mergedInto", () =>
+  proves(
+    "collie-finished-merged-into-old-",
+    (world) =>
+      Effect.gen(function* () {
+        yield* Effect.gen(function* () {
+          const before = Rec.filter(
+            migrations({
+              ledgers: Effect.void,
+              tasks: Effect.void,
+              registers: Effect.void,
+              proposals: Effect.void,
+              launches: Effect.void,
+              reports: Effect.void,
+              runRecords: Effect.void,
+              mrStates: Effect.void,
+            }),
+            (_, id) => Number.parseInt(id, 10) < 58,
+          );
+          yield* SqliteMigrator.run({
+            loader: Migrator.fromRecord(before),
+            table: "collie_migrations",
+          });
+          const sql = yield* SqlClient.SqlClient;
+          const record = yield* Schema.encodeEffect(Schema.fromJsonString(TaskSchema))({
+            id: "task-old",
+            workspace: null,
+            label: "Tidy the ledger",
+            cwd: world.project,
+            created_at: "2026-09-14T08:00:00Z",
+          });
+          yield* sql`INSERT INTO collie_tasks (id, record) VALUES ('task-old', ${record})`;
+          yield* sql`INSERT INTO collie_archive (task, archived_at, ending, mr, archived_by)
+            VALUES ('task-old', 1000, 'merged', 'api!42', 'hand')`;
+        }).pipe(
+          Effect.provide(SqliteClient.layer({ filename: `${world.state}/host.db` })),
+          Effect.orDie,
+        );
+
+        const { door, installation } = yield* opened(world);
+        expect((yield* door.finishedTasks({})).tasks).toEqual([
+          {
+            installation,
+            task: "task-old",
+            label: "Tidy the ledger",
+            projectId: null,
+            archivedAt: 1000,
+            run: null,
+            runs: 0,
+            workflow: null,
+            ending: "merged",
+            mr: "api!42",
+            archivedBy: "hand",
+          },
+        ]);
+      }),
+    [],
+  ));
+
 test("a search finds archived Tasks by a word of their label, their merge request and their Ending, in a Project and page by page", () =>
   proves(
     "collie-finished-search-",

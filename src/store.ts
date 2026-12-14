@@ -870,6 +870,15 @@ export const migrations = (imports: {
       }
     }
   }),
+  "59_archive_merged_into": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const columns = yield* sql<{ readonly name: string }>`PRAGMA table_info(collie_archive)`;
+    for (const column of ["merged_into", "merged_into_shared"]) {
+      if (!Arr.some(columns, (one) => one.name === column)) {
+        yield* sql.unsafe(`ALTER TABLE collie_archive ADD COLUMN ${column} TEXT`);
+      }
+    }
+  }),
   // WARNING: the tombstone filter looks a removed artefact up by its primary key, so it needs no index of its own.
   "56_artefact_removed_at": Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
@@ -881,6 +890,19 @@ export const migrations = (imports: {
     yield* sql`
       UPDATE collie_artefacts SET removed_at = json_extract(data, '$.removed.at')
       WHERE json_valid(data)
+    `;
+  }),
+  "60_proposal_manager": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const cols = yield* sql<{ readonly name: string }>`PRAGMA table_xinfo(collie_proposals)`;
+    if (!Arr.some(cols, (col) => col.name === "manager")) {
+      yield* sql`
+        ALTER TABLE collie_proposals ADD COLUMN manager TEXT AS (json_extract(line, '$.manager'))
+      `;
+    }
+    yield* sql`
+      CREATE INDEX IF NOT EXISTS collie_proposals_manager ON collie_proposals (manager)
+      WHERE manager IS NOT NULL
     `;
   }),
   // WARNING: a rollback keeps these rows for the next upgrade, which runs this again over them.
