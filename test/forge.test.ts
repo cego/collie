@@ -3334,6 +3334,89 @@ test("GitLab counts each approval rule again without Collie's approval, on every
     }),
   ));
 
+const waitOf = (review: ReviewRead) => {
+  if (!review.ok) {
+    throw new Error(review.reason);
+  }
+  return review.approval;
+};
+
+test("GitLab says a missing approval is the logged-in user's only where it says they may approve", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const mineOf = (over: Partial<FakeMr>) =>
+        Effect.map(reviewOn("gitlab", { required: 1, approvers: [], ...over }), waitOf);
+      expect((yield* mineOf({ canApprove: true }))?.mine).toBe(true);
+      expect((yield* mineOf({ canApprove: false }))?.mine).toBe(false);
+      expect((yield* mineOf({}))?.mine).toBeNull();
+      expect(yield* mineOf({ canApprove: true, approvers: ["alice"] })).toBeUndefined();
+    }),
+  ));
+
+test("GitLab's approval wait names each rule still wanting approvals, its kind, counts and eligible approvers", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const review = yield* reviewOn("gitlab", {
+        canApprove: false,
+        rules: [
+          {
+            name: "/apps/checkout/",
+            codeOwner: true,
+            required: 1,
+            approvers: [],
+            eligible: ["carol", "dan"],
+            groups: ["shop/checkout"],
+          },
+          { name: "Security", required: 2, approvers: ["sam", "me"], eligible: ["sam", "sue"] },
+          { name: "Docs", required: 1, approvers: ["dora"], eligible: ["dora"] },
+        ],
+      });
+      expect(waitOf(review)).toEqual({
+        branch: "main",
+        mine: false,
+        rules: [
+          {
+            name: "the code owners of apps/checkout",
+            kind: "code_owner",
+            required: 1,
+            given: 0,
+            who: [
+              { kind: "user", name: "carol" },
+              { kind: "user", name: "dan" },
+              { kind: "group", name: "shop/checkout" },
+            ],
+          },
+          {
+            name: "Security",
+            kind: "rule",
+            required: 2,
+            given: 1,
+            who: [
+              { kind: "user", name: "sam" },
+              { kind: "user", name: "sue" },
+            ],
+          },
+        ],
+      });
+    }),
+  ));
+
+test("GitLab without approval rules waits on the merge request's own count and does not say who may approve", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const review = yield* reviewOn(
+        "gitlab",
+        { required: 2, approvers: ["alice", "me"], canApprove: true },
+        { free: true },
+      );
+      expect(waitOf(review)).toEqual({
+        branch: "main",
+        mine: true,
+        rules: [{ name: "the merge request", kind: "rule", required: 2, given: 1, who: null }],
+      });
+    }),
+  ));
+
 test("GitLab's system notes and access-token bots are not external", () =>
   runEffect(
     Effect.gen(function* () {
@@ -3416,15 +3499,85 @@ test("GitHub's approval stands without Collie's only where the base branch's req
       if (unread.ok) {
         expect(unread.unapproved).toContain("me's own approval stands");
       }
-      const owners = yield* reviewOn(
+    }),
+  ));
+
+const OWNERS = { reviewsRequired: { classic: 1, codeOwners: true } };
+
+test("GitHub reads a branch requiring code owners' review by its review decision, not refusing it", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const approvedBy = yield* reviewOn(
         "github",
-        { reviews: [review(1, "alice", "APPROVED"), review(2, "me", "APPROVED")] },
-        { reviewsRequired: { classic: 1, codeOwners: true } },
+        {
+          reviews: [
+            { id: 1, author: "carol", state: "APPROVED", at: "2026-10-20T10:01:00Z" },
+            { id: 2, author: "me", state: "APPROVED", at: "2026-10-20T10:02:00Z" },
+          ],
+        },
+        OWNERS,
       );
-      expect(owners).toMatchObject({ ok: true, approved: false });
-      if (owners.ok) {
-        expect(owners.unapproved).toContain("code owners");
-      }
+      expect(approvedBy).toMatchObject({ ok: true, approved: true, unapproved: "" });
+      const required = yield* reviewOn("github", { author: "alice" }, OWNERS);
+      expect(required).toMatchObject({ ok: true, approved: false });
+    }),
+  ));
+
+test("GitHub's code-owner wait names the users and teams requested as code owners, and no one else", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const review = yield* reviewOn(
+        "github",
+        {
+          author: "alice",
+          requested: [
+            { login: "carol", codeOwner: true },
+            { team: "owner/checkout", codeOwner: true },
+            { login: "bob" },
+          ],
+        },
+        OWNERS,
+      );
+      expect(waitOf(review)).toEqual({
+        branch: "main",
+        mine: null,
+        rules: [
+          {
+            name: "the code owners",
+            kind: "code_owner",
+            required: 1,
+            given: 0,
+            who: [
+              { kind: "user", name: "carol" },
+              { kind: "team", name: "owner/checkout" },
+            ],
+          },
+        ],
+      });
+    }),
+  ));
+
+test("GitHub says a missing approval is the logged-in user's as a requested code owner, never as its author, and unknown behind a team", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const mineOf = (over: Partial<FakeMr>, rest: Partial<ForgeModel> = OWNERS) =>
+        Effect.map(reviewOn("github", over, rest), (read) => waitOf(read)?.mine);
+      const asOwner = [{ login: "me", codeOwner: true }];
+      expect(yield* mineOf({ author: "me", requested: asOwner })).toBe(false);
+      expect(yield* mineOf({ author: "alice", requested: asOwner })).toBe(true);
+      expect(
+        yield* mineOf({
+          author: "alice",
+          requested: [{ team: "owner/checkout", codeOwner: true }],
+        }),
+      ).toBeNull();
+      expect(
+        yield* mineOf({ author: "alice", requested: [{ login: "carol", codeOwner: true }] }),
+      ).toBe(false);
+      const counted = { reviewsRequired: { classic: 1 } };
+      expect(yield* mineOf({ author: "alice" }, counted)).toBe(true);
+      expect(yield* mineOf({ author: "alice" }, { ...counted, permission: "READ" })).toBe(false);
+      expect(yield* mineOf({ author: "me" }, counted)).toBe(false);
     }),
   ));
 

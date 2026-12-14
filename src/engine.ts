@@ -179,6 +179,7 @@ import { blockedLine, conflictsWithTarget, reviewWaitOf, standingOf } from "./re
 import type { ReviewStanding } from "./review-wait";
 import { NOTHING_TO_LAND } from "./standing";
 import { AwaitingJson, AwaitingSchema, THE_AUTHOR, overdueLine } from "./awaiting";
+import type { Awaiting } from "./awaiting";
 import { Woke, collieRunOf } from "./mr-watch-model";
 import { readingOf } from "./mr-watch";
 import {
@@ -324,7 +325,7 @@ import type {
 } from "./store";
 import { HostRefused, RequestedBy, RunReport } from "./board-model";
 import { recordPush } from "./pushes";
-import type { Disposition } from "./board-model";
+import type { Disposition, TaskApproval } from "./board-model";
 import {
   TASK_INPUT,
   branchFor,
@@ -5295,7 +5296,11 @@ export const hostLayer: (options: {
       const waitOn = (
         runId: string,
         wait:
-          | { readonly on: string; readonly who: string | null }
+          | {
+              readonly on: string;
+              readonly who: string | null;
+              readonly approval?: TaskApproval;
+            }
           | { readonly repair: string; readonly cause: ParkCause }
           | null,
       ) =>
@@ -5318,16 +5323,19 @@ export const hostLayer: (options: {
           if ("repair" in wait) {
             return yield* host.parked(runId, wait.repair, wait.cause);
           }
-          const awaiting = {
+          const awaiting: Awaiting = {
             on: wait.on,
             who: wait.who,
             since: Option.isSome(before) ? before.value.since : yield* nowIso,
+            ...(wait.approval !== undefined && { approval: wait.approval }),
           };
           const overdue = overdueLine(awaiting, yield* Clock.currentTimeMillis);
           if (
             Option.isNone(before) ||
             before.value.on !== awaiting.on ||
-            before.value.who !== awaiting.who
+            before.value.who !== awaiting.who ||
+            stringifyJson(before.value.approval ?? null) !==
+              stringifyJson(awaiting.approval ?? null)
           ) {
             yield* runRecords.setControl(
               AWAITING,
@@ -6755,7 +6763,7 @@ export const hostLayer: (options: {
             );
             const polled = Effect.gen(function* () {
               for (;;) {
-                const { mr, read, standing } = yield* reviewRead(asked);
+                const { mr, ref, read, standing } = yield* reviewRead(asked);
                 const wait = reviewWaitOf(mr, read);
                 if (standing._tag === "Conflicting" || standing._tag === "FailedCi") {
                   return standing;
@@ -6777,7 +6785,13 @@ export const hostLayer: (options: {
                 yield* waitOn(
                   asked.runId,
                   wait._tag === "Awaiting"
-                    ? wait
+                    ? {
+                        ...wait,
+                        ...(read.ok &&
+                          read.approval !== undefined && {
+                            approval: { mr, forge: forgeOfRef(ref), ...read.approval },
+                          }),
+                      }
                     : { repair: blockedLine(mr, wait.why), cause: wait.cause },
                 );
                 yield* forgeAgainAfter(options.reviewPoll ?? "5 minutes");

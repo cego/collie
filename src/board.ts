@@ -2664,7 +2664,9 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
           membershipSeq: membership?.seq ?? 0,
         };
         const target = targetOf(projects, runs, lead, forge, membership?.project?.id ?? null);
-        const targeted: TaskView = target === undefined ? bare : { ...bare, target };
+        const approving: TaskView =
+          awaiting?.approval === undefined ? bare : { ...bare, approval: awaiting.approval };
+        const targeted: TaskView = target === undefined ? approving : { ...approving, target };
         const withSaid: TaskView = timed ? { ...targeted, said: parts } : targeted;
         const withStart: TaskView = first > 0 ? { ...withSaid, started: first } : withSaid;
         const followed: TaskView =
