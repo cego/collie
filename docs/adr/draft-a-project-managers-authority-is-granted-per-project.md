@@ -91,7 +91,10 @@ the grants as locked, and setting one is refused:
     the Go: the host records an offer's start only for a human, and a parent's `Release`
     answered by a human counts (`releasedByHuman`, `:590-616`), so the Run reads the Go as
     given (`given-go`, `:844-859`) and merges and tags with no further prompt
-    (`go-n.given`, `:1690-1705`; Release ADR D8 and D9; this ADR's D8). That is why an
+    (`go-n.given`, `:1690-1705`; Release ADR D8 and D9; this ADR's D8), as long as the head
+    it read at its start has not moved and no approval was withdrawn (`holdsFor`); only
+    then is the marked Go asked again. A human who picks `Release` gets no second chance to
+    stop it at a Go. That is why an
     escalated `Release` is the human's pick: its actions run as the human, so the pick is
     the start and the Go together.
 
@@ -100,7 +103,9 @@ the grants as locked, and setting one is refused:
   the human's Ready to release with Runs nobody asked for, each holding Helle claims while
   it waits. Recovery is limited to what Release ADR D9 allows: a Release Run started on an
   already merged merge request goes on only where it takes over the landing of a Run that
-  landed it and ended without succeeding (`take-over`, `:883-894`), whose Go was spent
+  landed it and ended without succeeding (`take-over`, `:883-894`), and
+  `src/landing.ts:282-304` refuses it unless that Run landed the exact commit the forge
+  reports merged, so a merge made by hand on the forge is never recovered. That Go was spent
   by a human, since a Manager can never answer one (above). A tag Run over a set of merges
   (`together`, `:715`) is not ordinary recovery; it is a Release start like any other,
   refused to a Manager.
