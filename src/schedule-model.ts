@@ -31,6 +31,8 @@ export const ScheduleRecord = Schema.Struct({
   start: SavedStart,
   paused: Schema.Boolean,
   added: Schema.String,
+  // WARNING: the request that last paused or resumed it, so an undo can tell its own pause from a later one.
+  toggled: Schema.optionalKey(Schema.String),
   epoch: Schema.String,
   pending: Schema.NullOr(Schema.String),
   last: Schema.NullOr(Schema.Struct({ occurrence: Schema.String, outcome: OccurrenceOutcome })),
@@ -129,6 +131,7 @@ export const ScheduleChange = Schema.Union([
     change: Schema.Literals(["pause", "resume", "remove"]),
     name: Schema.String,
     added: Schema.optionalKey(Schema.String),
+    toggled: Schema.optionalKey(Schema.String),
   }),
 ]);
 export type ScheduleChange = typeof ScheduleChange.Type;

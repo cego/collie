@@ -529,6 +529,7 @@ export const ActionSchema = Schema.Union([
       machine: Schema.optionalKey(Schema.String),
       name: Schema.String,
       added: Schema.optionalKey(Schema.String),
+      toggled: Schema.optionalKey(Schema.String),
     }),
   ),
   Schema.Struct({ kind: Schema.Literal("upgrade") }),

@@ -2,11 +2,16 @@ import * as Arr from "effect/Array";
 import { STOP } from "../src/controls";
 import * as Str from "effect/String";
 import { expect, test } from "bun:test";
-import { Effect, FileSystem, Schema } from "effect";
+import { Effect, Fiber, FileSystem, Layer, Schema, Stream } from "effect";
+import * as Reactivity from "effect/reactivity/Reactivity";
+import * as SqliteClient from "@effect/sql-sqlite-bun/SqliteClient";
+import { logPut, managerLogLayer } from "../src/manager-log";
+import { storeLayer } from "../src/store";
+import { runEffect } from "./support/effect";
 import type { Action } from "../src/actions";
 import { readAudit } from "../src/audit";
 import { runDir } from "../src/engine";
-import { connect, frontDoor, socketOf } from "../src/host";
+import { boardTableWrites, connect, frontDoor, socketOf } from "../src/host";
 import { hostInstallation } from "../src/project";
 import type { FakeHc } from "./support/fake-hc";
 import { FakeBin } from "./support/bin";
@@ -638,4 +643,253 @@ test("a Manager's follow-up through its own door is logged with the Run it start
         expect(joined?.undo).toBeUndefined();
       }),
     ["followed.workflow.ts", "follows-mr.workflow.ts"],
+  ));
+
+test("an undo reverses only the state the Manager left: a hold, a stop, a Schedule's pause and an unstar the human changed again since stand", () =>
+  proves(
+    "collie-manager-undo-since-",
+    (world, core) =>
+      Effect.gen(function* () {
+        const { client, human, manager, project, start } = yield* managed(world, core);
+        const undo = (entry: string | undefined, request: string) =>
+          actAs(human, { kind: "manager_undo", project, entry: entry ?? "" }, request);
+        const run = (yield* start("m-1"))?.run ?? "";
+
+        yield* actAs(manager, { kind: "hold", run }, "m-h1");
+        const held = yield* newest(human, project);
+        yield* actAs(human, { kind: "release", run }, "h-r1");
+        yield* actAs(human, { kind: "hold", run }, "h-h1");
+        expect((yield* undo(held?.id, "u-1"))?.state).toBe("failed");
+        expect((yield* client.run({ runId: run }).pipe(Effect.orDie))?.controls ?? []).toContain(
+          "hold",
+        );
+        yield* actAs(human, { kind: "release", run }, "h-r2");
+
+        yield* actAs(manager, { kind: "stop", run }, "m-st1");
+        const stopped = yield* newest(human, project);
+        expect(stopped?.undo?.label).toBe("Resume it");
+        yield* actAs(human, { kind: "resume", run }, "h-re1");
+        yield* actAs(human, { kind: "stop", run }, "h-st1");
+        expect((yield* undo(stopped?.id, "u-2"))?.state).toBe("failed");
+
+        const daily: Action = {
+          kind: "schedule_add",
+          name: "daily",
+          cron: "0 7 * * *",
+          start: { workflow: "attended", workspace: world.project, inputs: { work: "refunds" } },
+        };
+        expect((yield* proposeAs(human, daily, "h-a1")).ok).toBe(true);
+        expect(
+          (yield* proposeAs(manager, { kind: "schedule_pause", name: "daily" }, "m-p1")).ok,
+        ).toBe(true);
+        const paused = yield* newest(human, project);
+        expect(paused?.undo?.label).toBe("Resume the Schedule");
+        yield* proposeAs(human, { kind: "schedule_resume", name: "daily" }, "h-re2");
+        yield* proposeAs(human, { kind: "schedule_pause", name: "daily" }, "h-p1");
+        expect((yield* undo(paused?.id, "u-3"))?.state).toBe("failed");
+
+        yield* actAs(human, { kind: "project_star", project }, "h-s1");
+        yield* actAs(manager, { kind: "project_unstar", project }, "m-u1");
+        const unstarred = yield* newest(human, project);
+        expect(unstarred?.undo?.label).toBe("Star it again");
+        yield* actAs(human, { kind: "project_star", project }, "h-s2");
+        yield* actAs(human, { kind: "project_unstar", project }, "h-u2");
+        expect((yield* undo(unstarred?.id, "u-4"))?.state).toBe("failed");
+      }),
+    ["attended.workflow.ts"],
+  ));
+
+test("a start the human asked under the same request offers no Stop, a direct start keeps its inputs, a direct resume that took up no work is logged as failed, and a finished Run's Stop is refused before it closes anything", () =>
+  proves(
+    "collie-manager-log-direct-",
+    (world, core) =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const { client, human, manager, project, task, start } = yield* managed(world, core);
+        const same = (yield* human.start({
+          project: world.project,
+          id: "attended",
+          request: "same:0",
+          input: { work: "refunds" },
+          task,
+        })).runId;
+        expect((yield* start("same"))?.run).toBe(same);
+        const joined = yield* newest(human, project);
+        expect(joined?.run).toBe(same);
+        expect(joined?.undo).toBeUndefined();
+
+        const dir = `${world.home}/steps`;
+        yield* fs.makeDirectory(dir, { recursive: true }).pipe(Effect.orDie);
+        yield* fs.writeFileString(`${dir}/open`, "").pipe(Effect.orDie);
+        const direct = yield* manager.start({
+          project: world.project,
+          id: "held-step",
+          request: "m-d1",
+          input: { dir },
+          task,
+        });
+        const started = yield* newest(human, project);
+        expect(started?.act).toMatchObject({
+          kind: "start",
+          workflow: "held-step",
+          inputs: { dir },
+        });
+        yield* until(
+          () => client.run({ runId: direct.runId }).pipe(Effect.orDie),
+          (view) => view?.status.status === "complete",
+        );
+        const resumed = yield* manager.resume({ runId: direct.runId, request: "m-r1" });
+        expect(resumed.applied).toBe(false);
+        expect(yield* newest(human, project)).toMatchObject({
+          receipt: { request: "m-r1", state: "failed", note: resumed.detail },
+        });
+
+        expect(
+          (yield* actAs(human, { kind: "manager_undo", project, entry: started?.id ?? "" }, "u-1"))
+            ?.state,
+        ).toBe("failed");
+        expect(
+          Arr.filter(yield* trailOf(world.state, direct.runId), (line) =>
+            Str.startsWith("stop")(line.operation),
+          ),
+        ).toEqual([]);
+      }),
+    ["attended.workflow.ts", "held-step.workflow.ts"],
+  ));
+
+test("a request asked again is answered from its entry without acting again, and one reused for another act is refused before it acts", () =>
+  proves(
+    "collie-manager-log-reuse-",
+    (world, core) =>
+      Effect.gen(function* () {
+        const { human, manager, project } = yield* managed(world, core);
+        const drawn = yield* projectsDrawn(world);
+        const first = yield* actAs(manager, { kind: "project_star", project }, "m-s");
+        expect(first?.state).toBe("applied");
+        yield* actAs(human, { kind: "project_unstar", project }, "h-u1");
+        yield* drawn((one) => one?.starred === false, project);
+        const again = yield* actAs(manager, { kind: "project_star", project }, "m-s");
+        expect(again).toMatchObject({ state: "applied", note: first?.note });
+        const reused = yield* actAs(manager, { kind: "project_unstar", project }, "m-s");
+        expect(reused?.state).toBe("skipped");
+        expect(reused?.note).toContain("m-s:0");
+        const books =
+          (yield* actAs(human, { kind: "project_create", name: "Books" }, "p-2"))?.project ?? "";
+        yield* drawn((one) => one !== undefined, books);
+        expect((yield* drawn(() => true, project))?.starred).toBe(false);
+        expect((yield* logOf(human, project)).count).toBe(1);
+      }),
+    ["attended.workflow.ts"],
+  ));
+
+test("a Manager's why is the reason on the Run's audit for an answer, and for a hold that gives a reason of its own", () =>
+  proves(
+    "collie-manager-why-audit-",
+    (world, core) =>
+      Effect.gen(function* () {
+        const { client, human, manager, task } = yield* managed(world, core);
+        const why = "The refunds API is unstable.";
+        const asked = (yield* human.start({
+          project: world.project,
+          id: "asks",
+          request: "s-asks",
+          input: { goal: "refunds" },
+          task,
+        })).runId;
+        yield* until(
+          () => client.run({ runId: asked }).pipe(Effect.orDie),
+          (view) => (view?.waiting.length ?? 0) > 0,
+        );
+        yield* actAs(manager, { kind: "hold", run: asked, reason: "hold for build" }, "m-h", {
+          why,
+        });
+        yield* actAs(
+          manager,
+          { kind: "answer", run: asked, choiceId: "q1", answer: "yes" },
+          "m-a",
+          {
+            why,
+          },
+        );
+        const trail = yield* trailOf(world.state, asked);
+        const reasons = (operation: string) =>
+          Arr.map(
+            Arr.filter(trail, (line) => line.operation === operation),
+            (line) => line.reason,
+          );
+        expect(reasons("hold")).toEqual([why]);
+        expect(reasons("answer")).toEqual([why]);
+      }),
+    ["asks.workflow.ts"],
+  ));
+
+test("a write to nothing but a Manager log wakes the board", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const layer = managerLogLayer.pipe(
+        Layer.provideMerge(storeLayer()),
+        Layer.provideMerge(Layer.orDie(SqliteClient.layer({ filename: ":memory:" }))),
+        Layer.provideMerge(Reactivity.layer),
+      );
+      yield* Effect.gen(function* () {
+        const woke = yield* boardTableWrites.pipe(
+          Stream.drop(1),
+          Stream.take(1),
+          Stream.runDrain,
+          Effect.forkScoped,
+        );
+        const writing = Effect.forEach(Arr.range(1, 50), (n) =>
+          Effect.andThen(
+            Effect.sleep("20 millis"),
+            logPut("p", `r-${n}`, { at: "2026-12-14T00:00:00.000Z", kind: "acted", evidence: [] }),
+          ),
+        );
+        const first = yield* Effect.raceFirst(
+          Effect.as(Fiber.join(woke), "woke"),
+          Effect.as(writing, "never woke"),
+        );
+        expect(first).toBe("woke");
+      }).pipe(Effect.provide(layer), Effect.scoped);
+    }),
+  ));
+
+test("a Task filed twice in one request is filed back once, from its last filing to the Project it was in before", () =>
+  proves(
+    "collie-manager-undo-twice-",
+    (world, core) =>
+      Effect.gen(function* () {
+        const { human, manager, project, task } = yield* managed(world, core);
+        const installation = (yield* hostInstallation(world.state)) ?? "";
+        const made = (name: string, request: string) =>
+          Effect.map(actAs(human, { kind: "project_create", name }, request), (done) => ({
+            installation,
+            id: done?.project ?? "",
+          }));
+        const books = yield* made("Books", "p-2");
+        const games = yield* made("Games", "p-3");
+        const filed = yield* actAs(
+          manager,
+          {
+            kind: "task_file",
+            filings: [
+              { task, project: books },
+              { task, project: games },
+            ],
+          },
+          "m-f1",
+        );
+        expect(filed?.note).toBe("2 filed");
+        const entry = yield* newest(human, project);
+        expect(
+          (yield* actAs(human, { kind: "manager_undo", project, entry: entry?.id ?? "" }, "u-1"))
+            ?.state,
+        ).toBe("applied");
+        const back = yield* actAs(
+          human,
+          { kind: "task_file", filings: [{ task, project: { installation, id: project } }] },
+          "h-f1",
+        );
+        expect(back?.filed?.[0]?.result).toBe("already");
+      }),
+    ["attended.workflow.ts"],
   ));

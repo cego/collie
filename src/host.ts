@@ -238,7 +238,7 @@ import { Herdr, isSettled } from "./herdr";
 import type { AgentInfo, ManagerTerminal, TaskChatTerminal } from "./herdr";
 import { managerFace } from "./manager";
 import { managerMemo, managerReport, managersMoved, wakeManager } from "./manager-wake";
-import { logMarkers, logPage, logPut } from "./manager-log";
+import { MANAGER_LOG, logMarkers, logPage, logPut } from "./manager-log";
 import { takeForwarded } from "./manager-forward";
 import { taskOffers } from "./offers";
 import type { Offer } from "./offers";
@@ -258,6 +258,8 @@ import {
   RunAgent,
   Flow,
   Controlled,
+  Declaration,
+  leftSaid,
   Disposition,
   CarriedWork,
   mrIdProject,
@@ -362,6 +364,8 @@ import {
   projectArchiveRefusal,
   carryOut,
   carryOutAsked,
+  loggedBefore,
+  replayed,
   managerAdmission,
   grantsHeldFor,
   applyInverse,
@@ -639,6 +643,7 @@ export const HostRpcs = RpcGroup.make(
       action: ActionSchema,
       request: Schema.String,
       expect: Schema.optionalKey(Schema.String),
+      by: Schema.optionalKey(Declaration),
     },
     success: Schema.Struct({
       state: Schema.Literals(["applied", "failed", "skipped"]),
@@ -1097,8 +1102,50 @@ const DoorAsked = Schema.Struct({
   offer: Schema.optional(Schema.String),
   project: Schema.optional(Schema.String),
   request: Schema.optional(Schema.String),
+  input: Schema.optional(Schema.Unknown),
 });
 const decodeDoorAsked = Schema.decodeUnknownOption(DoorAsked);
+
+const startInputs = (asked: typeof DoorAsked.Type) => {
+  const given = [
+    ...Rec.toEntries(Predicate.isObject(asked.input) ? { ...asked.input } : {}),
+    ...Rec.toEntries(Predicate.isObject(asked.text) ? { ...asked.text } : {}),
+  ];
+  return Rec.fromEntries(
+    Arr.map(given, ([name, value]) => [
+      name,
+      scrub(Predicate.isString(value) ? value : stringifyJson(value)).text,
+    ]),
+  );
+};
+
+interface DoorAnswer {
+  readonly runId?: unknown;
+  readonly changed?: unknown;
+  readonly fresh?: unknown;
+  readonly followed?: unknown;
+}
+const isControlled = Schema.is(Controlled);
+// WARNING: a control the host could not apply, or that left an agent running, is a failed act, whatever the RPC answered.
+const doorOutcome = (name: string, answered: DoorAnswer) => {
+  const controlled = isControlled(answered) ? answered : undefined;
+  const failedNow = controlled !== undefined && (!controlled.applied || controlled.left.length > 0);
+  const outcome: ExecutionResult = {
+    state: failedNow ? "failed" : "applied",
+    note:
+      controlled === undefined
+        ? ""
+        : controlled.applied
+          ? (leftSaid(controlled) ?? "")
+          : controlled.detail,
+    ...(name !== "control" && Predicate.isString(answered.runId) && { run: answered.runId }),
+    ...(!failedNow &&
+      (answered.changed === false ||
+        answered.fresh === false ||
+        Predicate.isString(answered.followed)) && { unchanged: true as const }),
+  };
+  return outcome;
+};
 
 const doorAction = (name: string, asked: typeof DoorAsked.Type) => {
   const run = asked.runId ?? "";
@@ -1107,7 +1154,7 @@ const doorAction = (name: string, asked: typeof DoorAsked.Type) => {
       ? {
           kind: "start",
           workflow: asked.id,
-          inputs: {},
+          inputs: startInputs(asked),
           ...(asked.task !== undefined && { task: asked.task }),
         }
       : asked.runId === undefined
@@ -1191,6 +1238,19 @@ const managerBound =
                   if (refused !== null) {
                     return yield* new HostRefused({ reason: refused });
                   }
+                  const request = asked.value.request;
+                  if (request === undefined || byAStep(request)) {
+                    return;
+                  }
+                  const prior = yield* loggedBefore(
+                    env,
+                    { origin: stampIn(declared, client).origin, ...voiceIn(declared, client) },
+                    [request],
+                  ).pipe(Effect.provideContext(bun), Effect.orDie);
+                  const again = replayed(prior?.get(request), action);
+                  if (again?.state === "skipped") {
+                    return yield* new HostRefused({ reason: again.note ?? "" });
+                  }
                 });
                 const answer = handler(payload, options);
                 if (Stream.isStream(answer)) {
@@ -1219,21 +1279,8 @@ const managerBound =
                 return Effect.andThen(
                   refusal,
                   // WARNING: a handler that answers no Stream answers an Effect.
-                  (answer as Effect.Effect<object, HostRefused>).pipe(
-                    Effect.tap((answered) =>
-                      logged({
-                        state: "applied",
-                        note: "",
-                        ...(name !== "control" &&
-                          "runId" in answered &&
-                          Predicate.isString(answered.runId) && { run: answered.runId }),
-                        ...((("changed" in answered && answered.changed === false) ||
-                          ("fresh" in answered && answered.fresh === false) ||
-                          ("followed" in answered && Predicate.isString(answered.followed))) && {
-                          unchanged: true as const,
-                        }),
-                      }),
-                    ),
+                  (answer as Effect.Effect<DoorAnswer, HostRefused>).pipe(
+                    Effect.tap((answered) => logged(doorOutcome(name, answered))),
                     Effect.tapError((cause) => logged({ state: "failed", note: cause.reason })),
                   ),
                 );
@@ -1505,7 +1552,7 @@ const handlers = (
             yield* logPut(project, `${sender.installation}:${request}`, entry);
             return true;
           }).pipe(Effect.provideContext(bun)),
-        managerInverse: ({ action, request, expect }, { client }) =>
+        managerInverse: ({ action, request, expect, by }, { client }) =>
           Effect.gen(function* () {
             const stamp = stampIn(declared, client);
             const sender = stamp.from?.machine;
@@ -1517,10 +1564,20 @@ const handlers = (
                 reason: "only a paired Machine can undo a Manager's act here",
               });
             }
+            const asker: Asker =
+              by === undefined
+                ? {
+                    origin: stamp.origin,
+                    ...voiceIn(declared, client),
+                    ...(stamp.from !== undefined && { from: stamp.from }),
+                  }
+                : {
+                    origin: by.frontDoor,
+                    ...voiceOf(by),
+                    ...(by.from !== undefined && { from: by.from }),
+                  };
             return yield* applyInverse({ ...env, stateDir: dir, hostStamp }, action, expect, {
-              origin: stamp.origin,
-              ...voiceIn(declared, client),
-              ...(stamp.from !== undefined && { from: stamp.from }),
+              ...asker,
               requestId: request,
             }).pipe(
               Effect.catch((cause) =>
@@ -2811,6 +2868,7 @@ class SharedBoard extends Context.Service<
 >()("collie/SharedBoard") {}
 
 const BOARD_TABLES = [
+  MANAGER_LOG,
   SETTINGS_MOVED,
   DELIVERIES,
   LAUNCHES,

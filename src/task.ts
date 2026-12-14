@@ -3,6 +3,7 @@ import * as Str from "effect/String";
 import { pipe as pipe_ } from "effect/Function";
 import * as Arr from "effect/Array";
 import * as Option from "effect/Option";
+import * as Order from "effect/Order";
 import { Context, DateTime, Effect, Layer, Schema, Semaphore, flow, Result } from "effect";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Reactivity from "effect/reactivity/Reactivity";
@@ -85,6 +86,14 @@ export interface TasksApi {
     id: string,
     effect: Effect.Effect<A, E, R>,
   ) => Effect.Effect<Option.Option<A>, E, R>;
+  // WARNING: every Task is written, or none is: one left elsewhere since its expected membership stops them all.
+  readonly fileTogether: (
+    filings: ReadonlyArray<{
+      readonly id: string;
+      readonly project: ProjectRef | null;
+      readonly expected: number;
+    }>,
+  ) => Effect.Effect<{ readonly written: boolean; readonly filed: ReadonlyArray<Filing> }>;
 }
 
 export class Tasks extends Context.Service<Tasks, TasksApi>()("collie/Tasks") {}
@@ -195,6 +204,27 @@ export const tasksLayer = Layer.effect(Tasks)(
         }),
         reactivity.invalidate([TASKS]),
       );
+    const putTask = (task: TaskRecord) => {
+      const status = task.queued_at !== undefined ? "queued" : "active";
+      return sql`
+        INSERT INTO collie_tasks (id, record, workspace, created_at, project_installation, project_id, status, archived_at)
+        VALUES (
+          ${task.id}, ${encodeTask(recordOf(task))}, ${task.workspace}, ${task.created_at},
+          ${task.project?.installation ?? null}, ${task.project?.id ?? null}, ${status},
+          (SELECT archived_at FROM collie_archive WHERE task = ${task.id})
+        )
+        ON CONFLICT (id) DO UPDATE SET
+          record = excluded.record, workspace = excluded.workspace,
+          created_at = excluded.created_at,
+          project_installation = excluded.project_installation,
+          project_id = excluded.project_id, status = excluded.status
+      `.pipe(Effect.andThen(changed(task.id)), Effect.as(task), Effect.orDie);
+    };
+    const getMany = (ids: ReadonlyArray<string>) =>
+      sql<TaskRow>`
+        SELECT record, collie_archive.archived_at FROM collie_tasks LEFT JOIN collie_archive ON task = id
+        WHERE id IN ${sql.in(ids)}
+      `.pipe(Effect.map(decoded), Effect.orDie);
     return {
       get: (id) =>
         sql<TaskRow>`
@@ -217,22 +247,7 @@ export const tasksLayer = Layer.effect(Tasks)(
           Effect.map((rows) => decoded(rows)[0] ?? null),
           Effect.orDie,
         ),
-      put: (task) => {
-        const status = task.queued_at !== undefined ? "queued" : "active";
-        return sql`
-          INSERT INTO collie_tasks (id, record, workspace, created_at, project_installation, project_id, status, archived_at)
-          VALUES (
-            ${task.id}, ${encodeTask(recordOf(task))}, ${task.workspace}, ${task.created_at},
-            ${task.project?.installation ?? null}, ${task.project?.id ?? null}, ${status},
-            (SELECT archived_at FROM collie_archive WHERE task = ${task.id})
-          )
-          ON CONFLICT (id) DO UPDATE SET
-            record = excluded.record, workspace = excluded.workspace,
-            created_at = excluded.created_at,
-            project_installation = excluded.project_installation,
-            project_id = excluded.project_id, status = excluded.status
-        `.pipe(Effect.andThen(changed(task.id)), Effect.as(task), Effect.orDie);
-      },
+      put: putTask,
       remove: (id) =>
         sql
           .withTransaction(
@@ -311,6 +326,49 @@ export const tasksLayer = Layer.effect(Tasks)(
       locked: (id, effect) => Effect.suspend(() => lockOf(id).withPermits(1)(effect)),
       lockedIfFree: (id, effect) =>
         Effect.suspend(() => lockOf(id).withPermitsIfAvailable(1)(effect)),
+      fileTogether: (filings) => {
+        const ids = Arr.sort(Arr.dedupe(Arr.map(filings, (one) => one.id)), Order.String);
+        const together = Effect.gen(function* () {
+          const found = new Map(Arr.map(yield* getMany(ids), (task) => [task.id, task] as const));
+          const stale = Arr.flatMap(filings, (one) => {
+            const task = found.get(one.id);
+            if (task === undefined) {
+              const missing: Filing = {
+                task: one.id,
+                result: "missing",
+                membership: { project: null, seq: 0 },
+              };
+              return [missing];
+            }
+            const current = membershipOf(task);
+            const moved: Filing = { task: one.id, result: "stale", membership: current };
+            return current.seq === one.expected ? [] : [moved];
+          });
+          if (stale.length > 0) {
+            return { written: false, filed: stale };
+          }
+          const filed: Array<Filing> = [];
+          for (const one of filings) {
+            const task = found.get(one.id);
+            if (task === undefined) {
+              continue;
+            }
+            const current = membershipOf(task);
+            const next = { ...task, project: one.project, membership_seq: current.seq + 1 };
+            found.set(one.id, yield* putTask(next));
+            filed.push({
+              task: one.id,
+              result: "filed",
+              membership: membershipOf(next),
+              was: current.project,
+            });
+          }
+          return { written: true, filed };
+        });
+        return Arr.reduce(ids, together, (inner, id) =>
+          Effect.suspend(() => lockOf(id).withPermits(1)(inner)),
+        );
+      },
     } satisfies TasksApi;
   }),
 );
@@ -345,6 +403,7 @@ export const FilingSchema = Schema.Struct({
   result: Schema.Literals(["filed", "already", "stale", "archived", "missing", "unavailable"]),
   // WARNING: what the entry left behind, or what it found instead when it was stale.
   membership: Schema.Struct({ project: Schema.NullOr(ProjectRefSchema), seq: Schema.Finite }),
+  was: Schema.optionalKey(Schema.NullOr(ProjectRefSchema)),
 });
 export type Filing = typeof FilingSchema.Type;
 export const sameProject = (a: ProjectRef | null, b: ProjectRef | null) =>
@@ -381,7 +440,12 @@ export const fileTask = (opts: {
           membership_seq: current.seq + 1,
         } satisfies TaskRecord;
         yield* tasks.put(next);
-        return { task: opts.id, result: "filed", membership: membershipOf(next) } satisfies Filing;
+        return {
+          task: opts.id,
+          result: "filed",
+          membership: membershipOf(next),
+          was: current.project,
+        } satisfies Filing;
       }),
     ),
   );

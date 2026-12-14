@@ -19,6 +19,7 @@ import { runEffect } from "./support/effect";
 import { isVersionProbe, issued } from "./support/records";
 import { pushedBy } from "../src/pushes";
 import { ManagerLog, managerLogLayer } from "../src/manager-log";
+import { Tasks, tasksLayer, writeTask } from "../src/task";
 import { logManagerAct } from "../src/run-actions";
 import { readEnv } from "../src/env";
 
@@ -761,14 +762,90 @@ test("a Manager log page reads newest first by its index, and a warm board reads
           ),
         );
         expect(batch.statements).toBe(3);
+        assertIndexed(
+          "ManagerLog.receipts",
+          yield* explain(
+            sql,
+            `SELECT request, record FROM collie_manager_log WHERE project = ? AND request IN (?, ?, ?)`,
+            ["p", "m-1:0", "m-1:1", "m-1:2"],
+          ),
+        );
         const replayed = yield* issued(
-          logManagerAct(env, { kind: "hold", run: "run-1" }, actor, "m-1:0", {
-            state: "applied",
-            note: "held",
+          Effect.gen(function* () {
+            const known = yield* log.receipts("p", ["m-1:0", "m-1:1", "m-1:2"]);
+            yield* Effect.forEach(["run-1", "run-2", "run-3"], (run, index) =>
+              logManagerAct(
+                env,
+                { kind: "hold", run },
+                actor,
+                `m-1:${index}`,
+                { state: "applied", note: "held" },
+                known.get(`m-1:${index}`) ?? null,
+              ),
+            );
+            return known.size;
           }),
         );
-        expect(replayed.statements).toBe(2);
+        expect(replayed).toMatchObject({ statements: 1, value: 3 });
         expect((yield* log.markers).get("p")).toMatchObject({ count: 6 });
       }).pipe(Effect.provide(layer));
     }).pipe(Effect.scoped),
+  ));
+
+test("Tasks filed back together are read in one statement, and none is written unless every one is where it was left", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const layer = tasksLayer.pipe(
+        Layer.provideMerge(storeLayer()),
+        Layer.provideMerge(Layer.orDie(SqliteClient.layer({ filename: ":memory:" }))),
+        Layer.provide(Reactivity.layer),
+      );
+      yield* Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const tasks = yield* Tasks;
+        const books = { installation: "inst-1", id: "project-books" };
+        const payments = { installation: "inst-1", id: "project-payments" };
+        assertIndexed(
+          "Tasks.getMany",
+          yield* explain(
+            sql,
+            `SELECT record, collie_archive.archived_at FROM collie_tasks LEFT JOIN collie_archive ON task = id WHERE id IN (?, ?, ?)`,
+            ["task-1", "task-2", "task-3"],
+          ),
+        );
+        const ids = ["task-1", "task-2", "task-3"];
+        for (const id of ids) {
+          yield* writeTask({
+            id,
+            workspace: null,
+            label: id,
+            cwd: "/project",
+            herd: null,
+            created_at: "2026-12-14T08:00:00Z",
+            project: books,
+            membership_seq: 2,
+          });
+        }
+        const stale = yield* issued(
+          tasks.fileTogether(
+            Arr.map(ids, (id, at) => ({ id, project: payments, expected: at === 2 ? 1 : 2 })),
+          ),
+        );
+        expect(stale.statements).toBe(1);
+        expect(stale.value).toMatchObject({
+          written: false,
+          filed: [{ task: "task-3", result: "stale" }],
+        });
+        const filed = yield* issued(
+          tasks.fileTogether(Arr.map(ids, (id) => ({ id, project: payments, expected: 2 }))),
+        );
+        expect(filed.statements).toBe(4);
+        expect(filed.value.written).toBe(true);
+        expect(Arr.map(filed.value.filed, (one) => one.result)).toEqual([
+          "filed",
+          "filed",
+          "filed",
+        ]);
+      }).pipe(Effect.provide(layer));
+    }),
   ));

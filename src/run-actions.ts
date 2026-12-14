@@ -40,12 +40,21 @@ import { latest, readDispositions } from "./disposition";
 import { hostname } from "node:os";
 import type { PlatformError } from "effect/PlatformError";
 import { reason } from "./naming";
-import { actorOf, once, whoActed } from "./audit";
+import { actorOf, lastAudit, once, whoActed } from "./audit";
 import type { PlatformServices } from "./platform";
 import type { Records } from "./records";
 import { executorFor, registerExecutor, registeredKinds } from "./executors";
 import type { ExecutionResult } from "./executors";
-import { inverseOf, isLogged, logEntry, logPut, logReplace, undoLock } from "./manager-log";
+import {
+  inverseOf,
+  isLogged,
+  logEntry,
+  logPut,
+  logReceipts,
+  logReplace,
+  sameAct,
+  undoLock,
+} from "./manager-log";
 import type { PluginEnv } from "./env";
 import {
   answerRun,
@@ -82,7 +91,6 @@ import {
   isOpen,
   listTasks,
   newQueuedTask,
-  membershipOf,
   readTask,
   removeTask,
   sameProject,
@@ -92,7 +100,8 @@ import {
 } from "./task";
 import { isString } from "./schema";
 import type { Filing } from "./task";
-import { FilingSchema } from "./task";
+import type { ManagerLogEntry } from "./board-model";
+import { FilingSchema, Tasks } from "./task";
 import {
   HAND_OVER_WORKFLOW,
   handOverOf,
@@ -122,6 +131,7 @@ import {
   isArchived,
   newProject,
   readProject,
+  isStarred,
   withProjectLock,
   writeProject,
   dismissSuggestion,
@@ -218,7 +228,7 @@ import { isUnanswered, Store } from "./store";
 import { shipGrantOf } from "./shipping";
 import type { ProposalCarried, RunRevision, StepResult, TaskView } from "./board-model";
 import { fingerprint } from "./verify";
-import { findRun } from "./runs";
+import { findRun, settled as runSettled } from "./runs";
 import { takenOffer } from "./offers";
 
 // WARNING: covers dialling the peer too, whose own identity check waits up to five seconds.
@@ -460,7 +470,7 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
       control: which,
       set,
       request: by.requestId,
-      reason: said ?? by.why,
+      reason: by.why ?? said,
       before,
     }).pipe(
       Effect.map((result) => {
@@ -753,7 +763,7 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
         ? {
             state: "applied" as const,
             run: started.runId,
-            ...(started.followed !== undefined && { unchanged: true as const }),
+            ...((started.followed !== undefined || !started.fresh) && { unchanged: true as const }),
             note: withNotice(
               started.followed === undefined
                 ? `started ${started.runId}`
@@ -1201,8 +1211,9 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
               });
             }
             if (kind === "project_unstar") {
+              const unstarred = projectTimes(project, { archived_at: project.archived_at });
               return yield* writeProject(
-                projectTimes(project, { archived_at: project.archived_at }),
+                unchanged ? unstarred : { ...unstarred, unstarred_at: yield* nowIso },
               );
             }
             if (kind === "project_archive") {
@@ -1242,6 +1253,8 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
           note: `${done.name} ${said}`,
           project: done.id,
           ...(kind === "project_star" && isString(done.starred_at) && { mark: done.starred_at }),
+          ...(kind === "project_unstar" &&
+            isString(done.unstarred_at) && { mark: done.unstarred_at }),
         };
         return unchanged ? { ...changed, unchanged: true as const } : changed;
       }),
@@ -3678,6 +3691,7 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
           change,
           name: action.name,
           ...(action.added !== undefined && { added: action.added }),
+          ...(action.toggled !== undefined && { toggled: action.toggled }),
         },
         action.machine,
       ),
@@ -3867,6 +3881,14 @@ const carryOutHeld = Effect.fn("runActions.carryOut")(function* (
     });
   });
   const held: GrantsHeld = new Map();
+  const prior = yield* loggedBefore(
+    env,
+    actor,
+    Arr.map(
+      judged.actions,
+      (_action, index) => stepOf(actor, ownRequest ? index : `${proposalId}:${index}`).requestId,
+    ),
+  );
   for (const [index, proposed] of judged.actions.entries()) {
     if (skip.includes(index)) {
       yield* settle(index, "skipped", LEFT_AS_IT_IS);
@@ -3900,6 +3922,15 @@ const carryOutHeld = Effect.fn("runActions.carryOut")(function* (
       yield* settle(index, "skipped", "executor_missing");
       break;
     }
+    const step = stepOf(actor, ownRequest ? index : `${proposalId}:${index}`);
+    const again = replayed(prior?.get(step.requestId), action);
+    if (again !== undefined) {
+      yield* settle(index, again.state, again.note);
+      if (again.state === "skipped") {
+        break;
+      }
+      continue;
+    }
     const refusal =
       (yield* managerAdmission(env, action, actor, held)) ??
       (yield* admissionFor(env, action, {
@@ -3911,9 +3942,15 @@ const carryOutHeld = Effect.fn("runActions.carryOut")(function* (
       break;
     }
     yield* stepStarted(file, proposalId, index);
-    const step = stepOf(actor, ownRequest ? index : `${proposalId}:${index}`);
     const outcome = yield* carriedHeld(step.requestId, held, executor(action, step, env));
-    yield* logManagerAct(env, action, actor, step.requestId, outcome);
+    yield* logManagerAct(
+      env,
+      action,
+      actor,
+      step.requestId,
+      outcome,
+      prior === null ? undefined : (prior.get(step.requestId) ?? null),
+    );
     yield* settle(index, outcome.state, outcome.note);
     if (action.kind === "manager_set") {
       held.clear();
@@ -4135,7 +4172,16 @@ const undoFailed = (note: string) => {
   return returned;
 };
 
+const CONTROLS_OF = (inverse: Action) => {
+  const step =
+    "before" in inverse && inverse.before !== undefined ? `:before:${inverse.before}` : "";
+  return inverse.kind === "hold" || inverse.kind === "release"
+    ? [`hold${step}`, `unhold${step}`]
+    : ["stop", "unstop", "resume"];
+};
+
 const staleUndo = Effect.fn("runActions.staleUndo")(function* (
+  env: PluginEnv,
   inverse: Action,
   expect: string | undefined,
 ) {
@@ -4145,15 +4191,59 @@ const staleUndo = Effect.fn("runActions.staleUndo")(function* (
       ? null
       : `${inverse.project} was unstarred or starred again since, so there is nothing to undo`;
   }
-  if (inverse.kind === "task_file") {
-    for (const filing of inverse.filings) {
-      const task = yield* readTask(filing.task);
-      if (task === null || membershipOf(task).seq !== filing.expected) {
-        return `${filing.task} was filed again since, so none of these Tasks was filed back`;
-      }
-    }
+  if (inverse.kind === "project_star" && expect !== undefined) {
+    const project = yield* readProject(inverse.project);
+    return project !== null && !isStarred(project) && project.unstarred_at === expect
+      ? null
+      : `${inverse.project} was starred or unstarred again since, so there is nothing to undo`;
   }
-  return null;
+  if (
+    inverse.kind !== "stop" &&
+    inverse.kind !== "resume" &&
+    inverse.kind !== "hold" &&
+    inverse.kind !== "release"
+  ) {
+    return null;
+  }
+  const run = yield* findRun(env, inverse.run);
+  if (run === null) {
+    return null;
+  }
+  if (inverse.kind === "stop" && runSettled(run)) {
+    return `${run.id} has finished, so there is nothing to stop`;
+  }
+  const last = Option.getOrUndefined(yield* lastAudit(run.dir, CONTROLS_OF(inverse)));
+  if (inverse.kind === "stop") {
+    return last === undefined
+      ? null
+      : `${run.id} was stopped or resumed since, so its Stop is not the Manager's to undo`;
+  }
+  return expect === undefined || last?.request === expect
+    ? null
+    : `${run.id} was ${last === undefined ? "changed" : `asked ${last.operation}`} since, so what the Manager did no longer stands`;
+});
+
+const fileBack = Effect.fn("runActions.fileBack")(function* (
+  inverse: Extract<Action, { readonly kind: "task_file" }>,
+) {
+  const done = yield* Tasks.use((tasks) =>
+    tasks.fileTogether(
+      Arr.map(inverse.filings, (one) => ({
+        id: one.task,
+        project: one.project ?? null,
+        expected: one.expected ?? 0,
+      })),
+    ),
+  );
+  const returned: ExecutionResult = done.written
+    ? { state: "applied", note: `${done.filed.length} filed back`, filed: done.filed }
+    : undoFailed(
+        `${Arr.join(
+          Arr.map(done.filed, (one) => one.task),
+          ", ",
+        )} was filed again since, so none of these Tasks was filed back`,
+      );
+  return returned;
 });
 
 // WARNING: an inverse that changed nothing did not undo the act, so its entry stands.
@@ -4169,11 +4259,14 @@ export const applyInverse = Effect.fn("runActions.applyInverse")(function* (
     return undoFailed("executor_missing");
   }
   const refusal =
-    (yield* staleUndo(inverse, expect)) ??
     (yield* managerAdmission(env, inverse, by, new Map())) ??
-    (yield* admissionFor(env, inverse, null));
+    (yield* admissionFor(env, inverse, null)) ??
+    (yield* staleUndo(env, inverse, expect));
   if (refusal !== null) {
     return undoFailed(refusal);
+  }
+  if (inverse.kind === "task_file") {
+    return yield* fileBack(inverse);
   }
   const outcome = yield* executor(inverse, by, env);
   return outcome.state === "applied" && outcome.unchanged === true
@@ -4207,6 +4300,11 @@ const inverseOn = Effect.fn("runActions.inverseOn")(function* (
         action: inverse,
         request: by.requestId,
         ...(expect !== undefined && { expect }),
+        by: {
+          frontDoor: by.origin,
+          ...voiceOf(by),
+          ...(by.from !== undefined && { from: by.from }),
+        },
       }),
     hostDoor(here),
   ).pipe(Effect.timeoutOption("15 seconds"));
@@ -4641,6 +4739,7 @@ export const logManagerAct = Effect.fn("runActions.logManagerAct")(function* (
   actor: Actor,
   request: string,
   outcome: ExecutionResult,
+  prior?: ManagerLogEntry | null,
 ) {
   const manager = actor.project;
   if (
@@ -4658,7 +4757,7 @@ export const logManagerAct = Effect.fn("runActions.logManagerAct")(function* (
     outcome.receipt?.task ??
     ("task" in action && isString(action.task) ? action.task : undefined);
   const grant = GRANTED[action.kind];
-  const undo = inverseOf(action, outcome, manager);
+  const undo = inverseOf(action, outcome, manager, request);
   const entry = {
     at: yield* nowIso,
     kind: "acted" as const,
@@ -4684,17 +4783,47 @@ export const logManagerAct = Effect.fn("runActions.logManagerAct")(function* (
     ...(undo !== undefined && { undo }),
   };
   if (manager.installation === here) {
-    yield* logPut(manager.id, request, entry);
+    yield* logPut(manager.id, request, entry, prior);
     return;
   }
-  yield* Effect.forkDetach(
-    offerLogEntry(env, here, manager, request, entry).pipe(
-      Effect.catchCause((cause) =>
-        Effect.logWarning(`a Manager log entry of ${manager.id} was not offered`, cause),
-      ),
-    ),
-  );
+  yield* offerLogEntry(env, here, manager, request, entry);
 });
+
+// WARNING: read before acting, so a request asked again answers from its entry and one reused for another act is refused.
+export const loggedBefore = Effect.fn("runActions.loggedBefore")(function* (
+  env: PluginEnv,
+  actor: Asker,
+  requests: ReadonlyArray<string>,
+) {
+  const manager = actor.project;
+  if (manager === undefined || speaksForHuman(actor)) {
+    return null;
+  }
+  const here = (yield* hostInstallation(env.stateDir)) ?? manager.installation;
+  return manager.installation === here ? yield* logReceipts(manager.id, requests) : null;
+});
+
+export const replayed = (was: ManagerLogEntry | undefined, action: Action) => {
+  if (was === undefined) {
+    return undefined;
+  }
+  if (!sameAct(was.act, action)) {
+    const refused: ExecutionResult = {
+      state: "skipped",
+      note: `request ${was.receipt?.request ?? ""} was already used for ${was.act?.kind ?? was.kind}; ask again with a request of its own`,
+    };
+    return refused;
+  }
+  if (was.receipt === undefined || was.receipt.state === "failed") {
+    return undefined;
+  }
+  const answered: ExecutionResult = {
+    state: was.receipt.state === "skipped" ? "skipped" : "applied",
+    note: was.receipt.note,
+    ...(was.receipt.run !== undefined && { run: was.receipt.run }),
+  };
+  return answered;
+};
 
 // WARNING: carried out without a proposal, because the human already asked for it.
 export const carryOutAsked = Effect.fn("runActions.carryOutAsked")(function* (
@@ -4724,6 +4853,11 @@ export const carryOutAsked = Effect.fn("runActions.carryOutAsked")(function* (
     readonly outcome: ExecutionResult;
   }> = [];
   const held: GrantsHeld = new Map();
+  const prior = yield* loggedBefore(
+    env,
+    actor,
+    Arr.map(actions, (_action, index) => stepOf(actor, index).requestId),
+  );
   for (const [index, action] of actions.entries()) {
     const executor = executorFor(action.kind);
     if (!executor) {
@@ -4734,6 +4868,12 @@ export const carryOutAsked = Effect.fn("runActions.carryOutAsked")(function* (
       });
       continue;
     }
+    const step = stepOf(actor, index);
+    const again = replayed(prior?.get(step.requestId), action);
+    if (again !== undefined) {
+      results.push({ kind: action.kind, ...again, note: again.note ?? "" });
+      continue;
+    }
     const refusal =
       (yield* managerAdmission(env, action, actor, held)) ??
       (yield* admissionFor(env, action, null));
@@ -4741,7 +4881,6 @@ export const carryOutAsked = Effect.fn("runActions.carryOutAsked")(function* (
       results.push({ kind: action.kind, state: "skipped", note: refusal });
       continue;
     }
-    const step = stepOf(actor, index);
     const outcome = yield* carriedHeld(step.requestId, held, executor(action, step, env));
     if (action.kind === "manager_set") {
       held.clear();
@@ -4754,7 +4893,14 @@ export const carryOutAsked = Effect.fn("runActions.carryOutAsked")(function* (
   }
   for (const { at, action, request, outcome } of carried) {
     const finished = finish(at, outcome);
-    yield* logManagerAct(env, action, actor, request, finished);
+    yield* logManagerAct(
+      env,
+      action,
+      actor,
+      request,
+      finished,
+      prior === null ? undefined : (prior.get(request) ?? null),
+    );
     results[at] = { kind: action.kind, ...finished, note: finished.note ?? "" };
   }
   return results;

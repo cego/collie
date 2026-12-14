@@ -1809,6 +1809,8 @@ export const Declaration = Schema.Struct({
   attachments: Schema.optionalKey(Schema.Array(Schema.String)),
   // WARNING: the Project whose Manager speaks; it only narrows, so a channel naming one grants itself nothing.
   project: Schema.optionalKey(Schema.Struct({ installation: Schema.String, id: Schema.String })),
+  // WARNING: the reasoning a Manager gave for what it asks on this channel, kept as the audit's reason.
+  why: Schema.optionalKey(Schema.String),
   stamp: Schema.optionalKey(Schema.String),
 });
 export type Declaration = typeof Declaration.Type;

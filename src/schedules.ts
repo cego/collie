@@ -646,6 +646,15 @@ export const schedulesLayer = (options: {
             reason: `invalid_state: "${change.name}" is not the Schedule added at ${change.added}; it was added again at ${record.added}`,
           });
         }
+        if (
+          change.change !== "remove" &&
+          change.toggled !== undefined &&
+          change.toggled !== record.toggled
+        ) {
+          return yield* new HostRefused({
+            reason: `invalid_state: "${change.name}" was paused or resumed again since`,
+          });
+        }
         if (change.change === "remove") {
           yield* fs
             .writeFileString(removedOf(dir, change.name), `${request} ${record.added}\n`, {
@@ -661,7 +670,7 @@ export const schedulesLayer = (options: {
               reason: `invalid_state: "${change.name}" is already paused`,
             });
           }
-          const paused = { ...record, paused: true };
+          const paused = { ...record, paused: true, toggled: request };
           yield* write(paused);
           return yield* done(paused);
         }
@@ -676,7 +685,7 @@ export const schedulesLayer = (options: {
         }
         const at = yield* now;
         const pending = record.running === null ? isoOf(nextOccurrence(cron, at, at)) : null;
-        const resumed = { ...record, paused: false, epoch: request, pending };
+        const resumed = { ...record, paused: false, epoch: request, pending, toggled: request };
         yield* write(resumed);
         if (pending !== null) {
           yield* startExecution({

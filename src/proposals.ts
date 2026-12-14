@@ -259,7 +259,6 @@ export interface Actor extends Voice {
   readonly origin: FrontDoor;
   readonly requestId: string;
   readonly from?: Where | undefined;
-  readonly why?: string | undefined;
   readonly evidence?: ReadonlyArray<string> | undefined;
 }
 
@@ -268,12 +267,16 @@ export interface Voice {
   readonly said?: string;
   readonly attachments?: ReadonlyArray<string>;
   readonly project?: ProjectRef;
+  readonly why?: string | undefined;
 }
 
 export type Asker = Omit<Actor, "requestId">;
 
-export function voiceOf({ conversation, said, attachments, project }: Voice) {
+export function voiceOf({ conversation, said, attachments, project, why }: Voice) {
   let voice: Voice = {};
+  if (why !== undefined && why !== "") {
+    voice = { ...voice, why };
+  }
   if (conversation !== undefined) {
     voice = { ...voice, conversation };
   }

@@ -3909,28 +3909,31 @@ in the database of the host that keeps the Project. An act that applied and one 
 are both kept, with its outcome; one refused for a grant is not, since nothing was done. Task
 posts, commitments and following a Task make no entry; a Task Decision makes one, and so does
 the Manager's own undo, which has no undo of its own. An act a Manager carries out on another
-Machine, such as on a Run there, is offered once to the Machine that keeps its Project and
-logged there; when that Machine cannot take it then, the entry is lost and the host's log
-says so. Each entry has an id (`log-<n>`), when, the act and what it asked, the grant it
+Machine, such as on a Run there, is logged on the Machine that keeps its Project; until that
+Machine takes it, the entry waits on the Machine where it ran and is offered again when the
+link is back, and that host's log says each time it was not taken. Each entry has an id (`log-<n>`), when, the act and what it asked, the grant it
 was taken under, the Task or Run it was about, the Manager's why and evidence (`No reason
 given` when it gave none), and its receipt: the request id, `applied` or `failed`, what
 the host said, the Run it started or followed, the Tasks it filed and the Run's revision the
-Manager was answered with. The why is also the reason on the Run's audit. The same request
-asked again keeps the entry it first wrote, unless that attempt failed and the same act then
-applied.
+Manager was answered with. The why is also the reason on the Run's audit, over any reason
+the act gave. The same request asked again for the same act is answered from its entry and is
+not carried out again, unless that attempt failed; a request already used for another act is
+refused before it does anything.
 
 An entry whose act applied may carry an undo, which is what Collie carries out to reverse it:
 
 - a start, a taken offer or a follow-up that started a Run: **Stop the Run**;
 - a stop: **Resume it**; a hold: **Lift the hold**; a lifted hold: **Hold it again**, before
   the same Step when it named one;
-- filing Tasks: filing them all back into the Manager's Project;
+- filing Tasks: filing each back, once, into the Project it was in before the Manager's first
+  filing of it;
 - adding a Schedule: removing it; pausing or resuming one: the other;
-- starring a Project: unstarring it.
+- starring a Project: unstarring it; unstarring one: **Star it again**.
 
 Only what the Manager changed has an undo: a start that found its Run already going or
-following the merge request, a star of a starred Project, or a hold, lift or stop of a Run
-already so has none, and unstarring has none either.
+following the merge request, or under a request the human already started it with, a star of a
+starred Project, an unstar of one not starred, or a hold, lift or stop of a Run already so has
+none.
 
 Anything else has no undo, such as an answer, a delivery, a new Task or a Decision: it has
 already happened. `collie project manager <project> --undo log-<n>`, or
@@ -3942,9 +3945,10 @@ asked again, or by two at once, the second is refused as already undone. The ent
 says who undid it, when and the receipt, and the Manager is told as consequential News, so a
 paused or busy Manager reads it when it next can. An undo that does not apply leaves the
 entry as it was and says why, as does one whose target has moved on or that would change
-nothing: a Run already stopped or finished, a Run no longer stopped, held or not held, a
-Project unstarred or starred again since, a Schedule removed and added again under the same
-name, or a Task filed again since, in which case none of the Tasks is filed back. Every edit
+nothing: a Run already stopped or finished, which is refused before anything is closed; a Run
+stopped, resumed, held or released by anyone since the Manager did; a Project unstarred or
+starred again since; a Schedule paused or resumed again, or removed and added again under the
+same name; or a Task filed again since, in which case none of the Tasks is filed back. Every edit
 of the log, an undo included, changes the board's `log` marker.
 
 `collie project manager <project> --log` reads the log newest first, 20 entries at a time,

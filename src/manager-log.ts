@@ -40,7 +40,12 @@ export interface ManagerLogApi {
     project: string,
     request: string,
     entry: Unwritten,
+    prior?: ManagerLogEntry | null,
   ) => Effect.Effect<ManagerLogEntry>;
+  readonly receipts: (
+    project: string,
+    requests: ReadonlyArray<string>,
+  ) => Effect.Effect<ReadonlyMap<string, ManagerLogEntry>>;
   readonly page: (
     project: string,
     before: string | undefined,
@@ -53,8 +58,9 @@ export interface ManagerLogApi {
 
 export class ManagerLog extends Context.Service<ManagerLog, ManagerLogApi>()("collie/ManagerLog") {}
 
-const sameAct = (one: ManagerLogEntry["act"], other: ManagerLogEntry["act"]) =>
-  JSON.stringify(one ?? null) === JSON.stringify(other ?? null);
+const sameJson = Schema.toEquivalence(Schema.Json);
+export const sameAct = (one: ManagerLogEntry["act"], other: ManagerLogEntry["act"]) =>
+  sameJson(one ?? null, other ?? null);
 
 export const managerLogLayer = Layer.effect(ManagerLog)(
   Effect.gen(function* () {
@@ -116,6 +122,14 @@ export const managerLogLayer = Layer.effect(ManagerLog)(
         `;
         yield* reactivity.invalidate([MANAGER_LOG]);
       });
+    const recordOf = (project: string, request: string) =>
+      sql<{ readonly record: string }>`
+        SELECT record FROM collie_manager_log WHERE project = ${project} AND request = ${request}
+      `.pipe(
+        Effect.map((rows) =>
+          Option.getOrUndefined(Option.flatMap(Arr.head(rows), (row) => decode(row.record))),
+        ),
+      );
     const recordAt = (project: string, seq: number) =>
       sql<{ readonly record: string }>`
         SELECT record FROM collie_manager_log WHERE seq = ${seq} AND project = ${project}
@@ -125,30 +139,29 @@ export const managerLogLayer = Layer.effect(ManagerLog)(
         ),
       );
     return {
-      put: (project, request, entry) =>
+      put: (project, request, entry, prior) =>
         writes
           .withPermits(1)(
             Effect.gen(function* () {
               const now = yield* knownNow;
               const seq = now.top + 1;
               const written: ManagerLogEntry = { ...entry, id: idOf(seq) };
-              const inserted = yield* sql<{ readonly seq: number }>`
-                INSERT INTO collie_manager_log (seq, project, request, record, revised)
-                VALUES (${seq}, ${project}, ${request}, ${encode(written)}, ${now.revised + 1})
-                ON CONFLICT (project, request) DO NOTHING
-                RETURNING seq
-              `;
+              const inserted =
+                prior === undefined || prior === null
+                  ? yield* sql<{ readonly seq: number }>`
+                      INSERT INTO collie_manager_log (seq, project, request, record, revised)
+                      VALUES (${seq}, ${project}, ${request}, ${encode(written)}, ${now.revised + 1})
+                      ON CONFLICT (project, request) DO NOTHING
+                      RETURNING seq
+                    `
+                  : [];
               if (inserted.length > 0) {
                 now.top = seq;
                 yield* revise(project, written.id);
                 yield* reactivity.invalidate([MANAGER_LOG]);
                 return written;
               }
-              const [kept] = yield* sql<{ readonly seq: number; readonly record: string }>`
-                SELECT seq, record FROM collie_manager_log WHERE project = ${project} AND request = ${request}
-              `;
-              const was =
-                kept === undefined ? undefined : Option.getOrUndefined(decode(kept.record));
+              const was = prior ?? (yield* recordOf(project, request));
               if (was === undefined) {
                 return written;
               }
@@ -173,6 +186,25 @@ export const managerLogLayer = Layer.effect(ManagerLog)(
             }),
           )
           .pipe(Effect.orDie),
+      receipts: (project, requests) =>
+        requests.length === 0
+          ? Effect.succeed(new Map())
+          : sql<{ readonly request: string; readonly record: string }>`
+              SELECT request, record FROM collie_manager_log
+              WHERE project = ${project} AND request IN ${sql.in(requests)}
+            `.pipe(
+              Effect.map(
+                (rows) =>
+                  new Map(
+                    Arr.flatMap(rows, (row) =>
+                      Option.toArray(
+                        Option.map(decode(row.record), (entry) => [row.request, entry] as const),
+                      ),
+                    ),
+                  ),
+              ),
+              Effect.orDie,
+            ),
       page: (project, before, limit) =>
         Effect.gen(function* () {
           const from = before === undefined ? null : seqOf(before);
@@ -208,8 +240,14 @@ export const managerLogLayer = Layer.effect(ManagerLog)(
   }),
 );
 
-export const logPut = (project: string, request: string, entry: Unwritten) =>
-  ManagerLog.use((log) => log.put(project, request, entry));
+export const logPut = (
+  project: string,
+  request: string,
+  entry: Unwritten,
+  prior?: ManagerLogEntry | null,
+) => ManagerLog.use((log) => log.put(project, request, entry, prior));
+export const logReceipts = (project: string, requests: ReadonlyArray<string>) =>
+  ManagerLog.use((log) => log.receipts(project, requests));
 export const logPage = (project: string, before?: string, limit = LOG_PAGE) =>
   ManagerLog.use((log) => log.page(project, before, Math.max(1, Math.min(limit, 100))));
 export const logEntry = (project: string, id: string) =>
@@ -229,7 +267,12 @@ export const undoLock = (project: string) => {
   return lock;
 };
 
-export const inverseOf = (action: Action, outcome: ExecutionResult, manager: ProjectRef) => {
+export const inverseOf = (
+  action: Action,
+  outcome: ExecutionResult,
+  manager: ProjectRef,
+  request: string,
+) => {
   if (outcome.state !== "applied" || outcome.unchanged === true) {
     return undefined;
   }
@@ -251,6 +294,7 @@ export const inverseOf = (action: Action, outcome: ExecutionResult, manager: Pro
             name: named.name,
             ...(named.machine !== undefined && { machine: named.machine }),
             added: outcome.mark,
+            ...(kind !== "schedule_remove" && { toggled: request }),
           };
     return undone;
   };
@@ -262,23 +306,33 @@ export const inverseOf = (action: Action, outcome: ExecutionResult, manager: Pro
         ? undefined
         : inverse("Stop the Run", { kind: "stop", run: outcome.run });
     case "stop":
-      return inverse("Resume it", { kind: "resume", run: action.run });
+      return inverse("Resume it", { kind: "resume", run: action.run }, request);
     case "hold":
-      return inverse("Lift the hold", { kind: "release", run: action.run, ...before });
+      return inverse("Lift the hold", { kind: "release", run: action.run, ...before }, request);
     case "release":
-      return inverse("Hold it again", { kind: "hold", run: action.run, ...before });
+      return inverse("Hold it again", { kind: "hold", run: action.run, ...before }, request);
     case "task_file": {
       const moved = Arr.filter(outcome.filed ?? [], (one) => one.result === "filed");
-      return moved.length === 0
+      const tasks = Arr.dedupe(Arr.map(moved, (one) => one.task));
+      const filings = Arr.flatMap(tasks, (task) => {
+        const mine = Arr.filter(moved, (one) => one.task === task);
+        const first = mine[0];
+        const last = mine.at(-1);
+        if (first === undefined || last === undefined) {
+          return [];
+        }
+        const was = first.was === undefined ? manager : first.was;
+        return [
+          {
+            task,
+            ...(was !== null && { project: was }),
+            expected: last.membership.seq,
+          },
+        ];
+      });
+      return filings.length === 0
         ? undefined
-        : inverse("File it back", {
-            kind: "task_file",
-            filings: Arr.map(moved, (one) => ({
-              task: one.task,
-              project: manager,
-              expected: one.membership.seq,
-            })),
-          });
+        : inverse("File it back", { kind: "task_file", filings });
     }
     case "schedule_add": {
       const undone = schedule("schedule_remove", action);
@@ -299,7 +353,11 @@ export const inverseOf = (action: Action, outcome: ExecutionResult, manager: Pro
         outcome.mark,
       );
     case "project_unstar":
-      return inverse("Star it again", { kind: "project_star", project: action.project });
+      return inverse(
+        "Star it again",
+        { kind: "project_star", project: action.project },
+        outcome.mark,
+      );
     default:
       return undefined;
   }

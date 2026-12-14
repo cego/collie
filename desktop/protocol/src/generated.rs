@@ -6355,6 +6355,8 @@ pub struct FiledItem {
     pub task: String,
     pub result: FiledItemResult,
     pub membership: Membership,
+    #[serde(default, skip_serializing_if = "Option::is_none", with = "crate::double_option")]
+    pub was: Option<Option<ProjectId>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
