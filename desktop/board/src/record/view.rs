@@ -4253,9 +4253,7 @@ fn verification_row(
         .min_w(40.0);
     let verdict = text(format!("{result}, expected {expected}"))
         .font(k.ty.text_xsmall)
-        .color(k.c.text_muted)
-        .truncate()
-        .min_w(0.0);
+        .color(k.c.text_muted);
     let step = v
         .step
         .clone()
@@ -4270,17 +4268,22 @@ fn verification_row(
     .color(k.c.text_faint)
     .w(170.0)
     .align(rune::Align::End);
+    // In a narrow rail the run's facts drop under the verdict rather than cut it.
+    let facts = row()
+        .flex_wrap()
+        .justify_end()
+        .center_y()
+        .gap(4.0)
+        .shrink()
+        .min_w(0.0)
+        .child(verdict)
+        .child(ran);
     evidence_text(
         EvidenceRow {
             key: format!("check-{}", v.id),
             item: format!("verification:{}", v.id),
             label: format!("{}: {result}, expected {expected}, exit {}", v.name, v.exit),
-            parts: vec![
-                crate::flow::glyph::glyph(&state, 14.0, k),
-                title,
-                verdict,
-                ran,
-            ],
+            parts: vec![crate::flow::glyph::glyph(&state, 14.0, k), title, facts],
             aside: None,
         },
         record,
@@ -4325,7 +4328,8 @@ fn evidence_text(row_of: EvidenceRow, record: &Record, k: &Kit) -> El {
         .focus_ring(2.0, 0.0, k.c.border_focus)
         .gap(10.0)
         .center_y()
-        .h(32.0)
+        .min_h(32.0)
+        .py(4.0)
         .pl(4.0)
         .pr(8.0)
         .grow(1.0)
