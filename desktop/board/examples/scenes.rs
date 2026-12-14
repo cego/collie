@@ -310,7 +310,9 @@ fn review_test_on(app: &mut App) -> Harness<App> {
         "unreadable": null, "reviews": [{"installation": "inst-build", "run": "r1", "workflow": "implement",
             "source": "review", "agent": null, "synthesis": false, "revision": "1a2b3c4d", "change": null,
             "verdict": "nothing blocking", "findings": 2.0, "open": 0.0, "unavailable": null,
-            "reviewed": null, "located": []}]})));
+            "reviewed": "mr:gitlab.example.com/payments/refunds!7", "located": [{"severity": "minor",
+                "title": "Log the refused replay", "file": "src/refunds.rs", "line": 2.0, "end": 4.0,
+                "side": "new", "detail": null, "quote": "if seen(id) {", "head": "1a2b3c4d"}]}]})));
     harness.fake.answer("offers", Ok(review_offers()));
     let patch = "--- a/src/refunds.rs\n+++ b/src/refunds.rs\n@@ -1,3 +1,5 @@\n fn refund(id: &str) {\n-    pay(id);\n+    if seen(id) {\n+        return;\n+    }\n+    pay(id);\n }\n";
     harness.fake.answer(
