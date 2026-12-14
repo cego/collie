@@ -962,6 +962,7 @@ fn task_meta(app: &App, record: &Record, task: &Task, k: &Kit) -> El {
         .unwrap_or_else(|| "Unsorted".into());
     let remote = (app.local_installation() != Some(record.installation.as_str()))
         .then(|| format!("on {}", record.machine));
+    let flow = app.record_tabs().iter().any(|tab| tab.value == "flow");
     let runs = (!task.runs.is_empty()).then(|| {
         let at = task
             .runs
@@ -972,6 +973,9 @@ fn task_meta(app: &App, record: &Record, task: &Task, k: &Kit) -> El {
             1 => "Run 1".to_string(),
             all => format!("Run {at} of {all}"),
         };
+        if !flow {
+            return said(words).key("record-runs");
+        }
         row()
             .key("record-runs")
             .role("button")

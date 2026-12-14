@@ -2856,7 +2856,8 @@ stays open across tabs and the Task's Runs while the Task is open.
 The header gives the Task's state, its title, its next move as one button, **Steer…** while
 the Task works outside Planning, **Details**, and a menu with the card menu's actions; an
 archived Task, read only, shows none of them. Below the title, a line names its Phase, its
-Project, its Machine where it is not this computer, and "Run N of M", which opens **Flow**.
+Project, its Machine where it is not this computer, and "Run N of M", which opens **Flow** where
+the record has one.
 
 **Overview** puts what needs you first: each open decision with the Workflow, Run, Machine and
 agent it comes from, answered in place as the question dialog answers it. Then **Now**: how

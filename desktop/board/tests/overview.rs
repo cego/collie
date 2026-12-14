@@ -2706,6 +2706,21 @@ fn run_n_of_m_in_the_header_opens_the_flow() {
 }
 
 #[test]
+fn run_n_of_m_without_a_flow_tab_says_the_count_and_offers_no_press() {
+    let harness = Harness::new();
+    let mut runtime = runtime_of(&harness, vec![snapshot(vec![traced()])]);
+    press(&mut runtime, "card-t2-name");
+    harness
+        .fake
+        .push("runDetail", Ok(settled("r-trace", json!({}))));
+    settle(&harness, &mut runtime);
+    assert!(!tab_keys(&runtime).contains(&"tab-flow".to_string()));
+    let runs = node(&runtime, "record-runs").expect("the Run count");
+    assert_eq!(runs["name"], "Run 2 of 2");
+    assert_ne!(runs["role"], "button");
+}
+
+#[test]
 fn a_planning_task_opens_on_plan_and_chat_with_its_overview_beside_it() {
     let harness = Harness::new();
     let planning = task(
