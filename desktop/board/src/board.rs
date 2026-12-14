@@ -8,6 +8,7 @@ pub mod cards;
 pub mod clicks;
 mod details;
 mod dialogs;
+pub(crate) mod hand_over;
 pub mod model;
 mod new_project;
 pub(crate) mod new_task;
@@ -186,6 +187,7 @@ pub enum Dialog {
         why: Option<String>,
         sending: bool,
     },
+    HandOver(Box<hand_over::HandOverForm>),
     /// Moves the picked cards, or only the card whose menu opened it.
     FileTasks {
         only: Option<String>,
@@ -268,6 +270,8 @@ pub struct Board {
     details_reads: u64,
     details_stop: Option<Stop>,
     pub dialog: Option<Dialog>,
+    /// Machines whose host answered that it takes no `task_start`, by installation.
+    pub no_task_start: HashSet<String>,
     /// The card whose actions menu is open, by key.
     pub menu: Option<String>,
     /// The cards picked to be filed, by key, in the order they were picked.
@@ -1432,6 +1436,7 @@ impl App {
         );
         match action {
             CardAction::OpenTask => self.open_card(key),
+            CardAction::HandToCollie => self.open_hand_over(key),
             // The chat sits beside its Task, so going back brings the board's own.
             CardAction::ChatAboutTask => {
                 self.open_card(key);

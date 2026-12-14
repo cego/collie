@@ -3965,6 +3965,7 @@ fn menu_place(action: &CardAction) -> Option<(String, Option<&'static str>)> {
     );
     Some(match action {
         CardAction::OpenTask => ("Open the Task".into(), open),
+        CardAction::HandToCollie => ("Hand to Collie".into(), open),
         CardAction::GoToTab => ("Go to its terminals".into(), open),
         CardAction::ChatAboutTask => ("Chat about this Task".into(), open),
         CardAction::OpenMr { .. } => ("Open merge request".into(), open),

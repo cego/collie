@@ -110,6 +110,7 @@ import {
   doorTo,
   focusOn,
   taskChatOver,
+  taskStartOver,
   createTaskOver,
   offersOn,
   cardDetailOn,
@@ -1442,6 +1443,7 @@ const main = Effect.gen(function* () {
       }),
     taskChat: taskChatOver(doors, uuid),
     createTask: createTaskOver(doors, uuid),
+    taskStart: taskStartOver(doors, uuid),
     goToPane: ({ installation, runId }) =>
       Effect.gen(function* () {
         const door = yield* doorTo(doors, installation);

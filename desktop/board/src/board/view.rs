@@ -1003,6 +1003,7 @@ pub(crate) fn label_of(action: &CardAction, primary: bool) -> Option<String> {
         })
         .into(),
         CardAction::OpenTask => "Open the Task".into(),
+        CardAction::HandToCollie => "Hand to Collie".into(),
         CardAction::ChatAboutTask => "Chat about this Task".into(),
         CardAction::CheckOutput => "Check output…".into(),
         CardAction::Attach => "Attach files…".into(),
@@ -1577,8 +1578,18 @@ fn card(app: &App, k: &Kit, p: &Placed<'_>, id: &str, layer: &mut Vec<El>) -> El
         );
     }
 
-    if let Some((action, label)) =
-        cards::primary_action(task).and_then(|a| label_of(&a, true).map(|l| (a, l)))
+    if let Some(handed) = super::hand_over::handed(task) {
+        card = card.child(
+            text(handed.clone())
+                .key(format!("{id}-handed"))
+                .label(handed)
+                .font(k.ty.small)
+                .color(c.text_muted),
+        );
+    }
+    if let Some((action, label)) = app
+        .primary_of(p.installation, task)
+        .and_then(|a| label_of(&a, true).map(|l| (a, l)))
     {
         let key = key.clone();
         let control = format!("{id}-primary");

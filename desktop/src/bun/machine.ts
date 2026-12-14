@@ -63,7 +63,7 @@ import { HerdrMachine, PeerView as PeerSchema } from "../../../src/peers-model";
 import type { PeerView } from "../../../src/peers-model";
 import { MUX_BOUND, muxArgv, remoteCollie, riderArgv } from "../../../src/ssh-argv";
 import { ActionFailed, QUEUE_KIND, queueRefusal, queueUnsupported } from "../shared/flock";
-import type { TaskChatAnswer } from "../shared/flock";
+import type { TaskChatAnswer, TaskStartAnswer } from "../shared/flock";
 import type {
   Credential,
   DesktopAction,
@@ -2023,6 +2023,47 @@ export const taskChatOn = (door: Reached, request: string, task: string, workspa
       },
     ),
   );
+
+export const taskStartOver =
+  <D extends Reached>(doors: ReadonlyMap<string, D>, uuid: Effect.Effect<string>) =>
+  ({
+    installation,
+    ...asked
+  }: {
+    readonly installation: string;
+    readonly task: string;
+    readonly revision: number;
+    readonly workflow?: string;
+    readonly inputs?: Readonly<Record<string, string>>;
+    readonly workspace?: string;
+  }) =>
+    Effect.gen(function* () {
+      const door = yield* doorTo(doors, installation);
+      const request = yield* uuid;
+      return yield* over(
+        door,
+        door.desktop.act({ actions: [{ kind: "task_start", ...asked }], request }),
+        request,
+      ).pipe(
+        Effect.flatMap(([done]) => {
+          if (done?.state === "applied" && done.run !== undefined) {
+            const started: TaskStartAnswer = { _tag: "Started", run: done.run };
+            return Effect.succeed(started);
+          }
+          return Effect.fail(
+            new ActionFailed({ request, reason: done?.note || "the host said nothing about it" }),
+          );
+        }),
+        Effect.catchIf(
+          (failed) =>
+            failed.refused === true && Str.includes('has kind "task_start"')(failed.reason),
+          () => {
+            const offered: TaskStartAnswer = { _tag: "NotOffered" };
+            return Effect.succeed(offered);
+          },
+        ),
+      );
+    });
 
 export const createTaskOver =
   <D extends Reached>(doors: ReadonlyMap<string, D>, uuid: Effect.Effect<string>) =>

@@ -1056,7 +1056,17 @@ fn task_actions(app: &App, record: &Record, k: &Kit, layer: &mut Vec<El>) -> (Ve
     let task = placed.task;
     let live = placed.as_of.is_none();
     let mut actions = Vec::new();
-    if let Some((action, label)) = cards::primary_action(task)
+    if let Some(handed) = crate::board::hand_over::handed(task) {
+        actions.push(
+            text(handed.clone())
+                .key("record-handed")
+                .label(handed)
+                .font(k.ty.small)
+                .color(k.c.text_muted),
+        );
+    }
+    if let Some((action, label)) = app
+        .primary_of(placed.installation, task)
         .and_then(|a| crate::board::view::label_of(&a, true).map(|l| (a, l)))
     {
         let key = placed.key.clone();

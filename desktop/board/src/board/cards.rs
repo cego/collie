@@ -187,6 +187,8 @@ pub enum CardAction {
     GoToTab,
     /// A queued Task's own view, where it is read and its first Run is started.
     OpenTask,
+    /// A ready plan's summary, confirmed once to start its Run.
+    HandToCollie,
     /// The Task's own chat, a fresh agent seeded from its Task context.
     ChatAboutTask,
     Steer,
@@ -370,6 +372,7 @@ impl MenuGroup {
     pub fn of(action: &CardAction) -> MenuGroup {
         match action {
             CardAction::OpenTask
+            | CardAction::HandToCollie
             | CardAction::GoToTab
             | CardAction::ChatAboutTask
             | CardAction::OpenMr { .. } => MenuGroup::Open,
@@ -460,6 +463,9 @@ pub fn ships_by_merge(task: &Task) -> bool {
 
 /// The one action that ends a card's wait, drawn first on it.
 pub fn primary_action(task: &Task) -> Option<CardAction> {
+    if super::hand_over::ready(task) {
+        return Some(CardAction::HandToCollie);
+    }
     if task.queued == Some(true) {
         return None;
     }

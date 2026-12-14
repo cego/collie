@@ -19,6 +19,7 @@ export interface HandOverFacts {
   readonly challenges: number;
   readonly decisions: number;
   readonly started: string | null;
+  readonly workspace?: string | undefined;
 }
 
 const counted = (count: number, what: string) => `${count} ${what}${count === 1 ? "" : "s"}`;
@@ -45,7 +46,11 @@ export const handOverOf = (facts: HandOverFacts) => {
     ],
     started: facts.started,
   };
-  return returned;
+  if (facts.workspace === undefined) {
+    return returned;
+  }
+  const planned: HandOver = { ...returned, workspace: facts.workspace };
+  return planned;
 };
 
 export const plansOf = (stateDir: string, task: string) => `${stateDir}/task-chats/${task}/plans`;
@@ -183,6 +188,7 @@ export const withHandOvers = <
           facts.now,
         ),
         started: Option.isSome(started) ? started.value.id : null,
+        workspace: kept.workspace,
       });
       const returned: V & { readonly handOver?: HandOver } = { ...view, handOver };
       return returned;

@@ -432,6 +432,34 @@ test("task_chat with a checkout's name plans in one detached worktree of it, cut
         expect(yield* planningSource(world.state, task)).toBe(app);
         expect(yield* planningSource(world.state, fromLinked)).toBe(linked);
         expect(yield* planningSource(world.state, unpushed)).toBeNull();
+
+        const door = yield* frontDoor(socketOf(world.state));
+        const handOverOf = (owner: string) =>
+          until(
+            () =>
+              door.boardFresh().pipe(
+                Effect.map((board) =>
+                  board._tag === "Snapshot"
+                    ? Arr.findFirst(board.tasks, (one) => one.id === owner).pipe(
+                        Option.flatMapNullishOr((one) => one.handOver),
+                        Option.getOrUndefined,
+                      )
+                    : undefined,
+                ),
+                Effect.orDie,
+              ),
+            (read) => read?.revision === 1,
+          );
+        for (const owner of [task, unpushed]) {
+          yield* door.act({
+            actions: [
+              { kind: "task_edit_spec" as const, task: owner, text: "# Plan\n", base_revision: 0 },
+            ],
+            request: `spec-${owner}`,
+          });
+        }
+        expect((yield* handOverOf(task))?.workspace).toBe(app);
+        expect(yield* handOverOf(unpushed)).not.toHaveProperty("workspace");
       }),
     [],
   ));

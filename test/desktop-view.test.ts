@@ -16,7 +16,7 @@ import {
   sectionsOf,
 } from "../src/board-model";
 import type { ActionResult } from "../src/board-model";
-import { createTaskOver, DoorMap, taskChatOver } from "../desktop/src/bun/machine";
+import { createTaskOver, DoorMap, taskChatOver, taskStartOver } from "../desktop/src/bun/machine";
 import type { Reached } from "../desktop/src/bun/machine";
 import { afterGesture, seenBy, seenOnOpening } from "../desktop/src/shared/board-clicks";
 import type { BoardState } from "../desktop/src/shared/board-clicks";
@@ -116,6 +116,7 @@ const notAsked = {
   goToPane: () => Effect.die("not asked"),
   taskChat: () => Effect.die("not asked"),
   createTask: () => Effect.die("not asked"),
+  taskStart: () => Effect.die("not asked"),
   checkouts: () => Effect.die("not asked"),
   openLink: () => Effect.die("not asked"),
   updates: () => Stream.die("not asked"),
@@ -1229,6 +1230,7 @@ const hostAsked = <A, E>(
             ...notAsked,
             taskChat: taskChatOver(doors, Effect.succeed("rq-1")),
             createTask: createTaskOver(doors, Effect.succeed("rq-1")),
+            taskStart: taskStartOver(doors, Effect.succeed("rq-1")),
           }),
         ),
       ),
@@ -1260,6 +1262,56 @@ const createTaskAsked = (answer: Effect.Effect<ReadonlyArray<ActionResult>, Host
   hostAsked(answer, (client) =>
     client.createTask({ installation: "i-vm", instruction: "Plan the refunds rework" }),
   );
+
+const taskStartAsked = (answer: Effect.Effect<ReadonlyArray<ActionResult>, HostRefused>) =>
+  hostAsked(answer, (client) =>
+    client.taskStart({ installation: "i-vm", task: "t1", revision: 3, workflow: "implement" }),
+  );
+
+test("Desktop's taskStart call hands the revision over and names the Run it started", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const { said, asked } = yield* taskStartAsked(
+        Effect.succeed([
+          {
+            kind: "task_start",
+            state: "applied",
+            note: "started run-9 from spec revision 3",
+            task: "t1",
+            run: "run-9",
+          },
+        ]),
+      );
+      expect(said).toEqual(Result.succeed({ _tag: "Started", run: "run-9" }));
+      expect(asked).toEqual([
+        {
+          actions: [{ kind: "task_start", task: "t1", revision: 3, workflow: "implement" }],
+          request: "rq-1",
+        },
+      ]);
+    }),
+  ));
+
+test("Desktop's taskStart call answers not offered when the host takes no task_start", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const reason =
+        'invalid_input: actions[0] has kind "task_start", which is not a kind Collie takes';
+      const { said } = yield* taskStartAsked(Effect.fail(new HostRefused({ reason })));
+      expect(said).toEqual(Result.succeed({ _tag: "NotOffered" }));
+    }),
+  ));
+
+test("Desktop's taskStart call says a stale revision in the host's words", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const note = "Task t1's spec is at revision 4, not 3: read revision 4 and hand that over";
+      const { said } = yield* taskStartAsked(
+        Effect.succeed([{ kind: "task_start", state: "failed", note, task: "t1" }]),
+      );
+      expect(Result.isFailure(said) && said.failure.reason).toBe(note);
+    }),
+  ));
 
 test("Desktop's createTask call queues the goal and names the Task it made", () =>
   Effect.runPromise(

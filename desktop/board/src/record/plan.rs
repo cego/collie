@@ -32,10 +32,12 @@ pub(super) fn panel(app: &App, record: &Record, run_plan: Option<El>, k: &Kit) -
             .child(col().h(RUN_PLAN_H).w_full().child(run_plan)),
         None => panel.child(spec(record, k)),
     };
-    let panel = panel.children(
-        task.and_then(|task| task.hand_over.as_ref())
-            .map(|h| readiness(h, k)),
-    );
+    let panel = panel
+        .children(
+            task.and_then(|task| task.hand_over.as_ref())
+                .map(|h| readiness(h, k)),
+        )
+        .children(task.and_then(|task| hand_over_button(app, record, task, k)));
     scrolled("plan-panel-scroll", panel)
 }
 
@@ -151,12 +153,26 @@ fn ticket(at: &str, ticket: &TaskContextSuccessCurrentTicket, k: &Kit) -> El {
         )
 }
 
-fn counted(n: f64, one: &str, many: &str) -> String {
+pub(crate) fn counted(n: f64, one: &str, many: &str) -> String {
     if n == 1.0 {
         format!("1 {one}")
     } else {
         format!("{n} {many}")
     }
+}
+
+fn hand_over_button(app: &App, record: &Record, task: &Task, k: &Kit) -> Option<El> {
+    let placed = app.placed_at(&record.machine, &task.id)?;
+    app.hands_over(placed.installation, task).then_some(())?;
+    let key = placed.key.clone();
+    Some(
+        Button::new("Hand to Collie")
+            .variant(ButtonVariant::Submit)
+            .disabled(placed.as_of.is_some())
+            .on_press(move |app: &mut App| app.open_hand_over(&key))
+            .build(k)
+            .key("plan-hand-over"),
+    )
 }
 
 /// Readiness as the host decided it; Desktop never reads it from the spec.

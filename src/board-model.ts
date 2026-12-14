@@ -499,6 +499,8 @@ export const HandOver = Schema.Struct({
   // WARNING: ready means empty; Desktop decides nothing from the spec's own text.
   missing: Schema.Array(Schema.String),
   started: Schema.NullOr(Schema.String),
+  // WARNING: the checkout its Task chat planned in; none planned at the Projects root.
+  workspace: Schema.optionalKey(Schema.String),
 });
 export type HandOver = typeof HandOver.Type;
 
@@ -1270,6 +1272,7 @@ export const Startable = Schema.Struct({
       name: Schema.String,
       required: Schema.Boolean,
       schema: Schema.NullOr(Schema.Json),
+      strategy: Schema.optionalKey(Schema.String),
     }),
   ),
 });

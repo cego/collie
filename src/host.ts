@@ -357,6 +357,7 @@ import {
   startIn,
   taskChatWhere,
   handOverReady,
+  planningSource,
 } from "./run-actions";
 import { projectRepositories, projectsRoot } from "./projects";
 import { CREATE_SUGGESTED, projectSuggestions } from "./suggestions";
@@ -1851,6 +1852,18 @@ const hostBoard = (dir: string) =>
           kept: readinessKept,
           readinessOf: (tasks) =>
             TaskContext.use((context) => context.readinessOf(tasks)).pipe(
+              Effect.flatMap((read) =>
+                Effect.forEach(
+                  tasks,
+                  (task) =>
+                    Effect.map(planningSource(env.stateDir, task), (workspace) => {
+                      const one = read.get(task) ?? { spec: null, challenges: 0 };
+                      return [task, workspace === null ? one : { ...one, workspace }] as const;
+                    }),
+                  { concurrency: 8 },
+                ),
+              ),
+              Effect.map((read) => new Map(read)),
               Effect.provideContext(bun),
             ),
         }),
@@ -3855,7 +3868,10 @@ export const frontDoorHandlers = (
                   description,
                   inputs: Arr.map(
                     Arr.filter(inputs, (one) => one.strategy !== "internal"),
-                    ({ name, required, schema }) => ({ name, required, schema }),
+                    ({ name, required, schema, strategy }) =>
+                      strategy === null || strategy === undefined
+                        ? { name, required, schema }
+                        : { name, required, schema, strategy },
                   ),
                 })),
               ),

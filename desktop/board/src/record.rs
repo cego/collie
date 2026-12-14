@@ -7,7 +7,7 @@ pub mod artefacts;
 pub mod diff;
 pub mod evidence;
 mod overview;
-mod plan;
+pub(crate) mod plan;
 pub mod reports;
 pub mod review;
 pub mod runs;
