@@ -604,6 +604,7 @@ export const ProjectView = Schema.Struct({
   archivedAt: Schema.optionalKey(Schema.Finite),
   // WARNING: Tasks that need the operator, counted once each however many Runs or questions they carry.
   needs: Schema.Finite,
+  guidanceWaiting: Schema.optionalKey(Schema.Finite),
   linear: Schema.optionalKey(
     Schema.Struct({ name: Schema.String, url: Schema.String }).annotate({
       identifier: "ProjectLinear",
@@ -669,7 +670,11 @@ export type ProjectRepository = typeof ProjectRepository.Type;
 export const ProjectBacklog = Schema.Struct({
   source: Schema.NullOr(
     Schema.Union([
-      Schema.Struct({ kind: Schema.Literal("linear"), name: Schema.String, url: Schema.String }),
+      Schema.Struct({
+        kind: Schema.Literal("linear"),
+        name: Schema.String,
+        url: Schema.String,
+      }),
       Schema.Struct({
         kind: Schema.Literal("issues"),
         repository: Schema.String,
@@ -686,12 +691,20 @@ export const ProjectBacklog = Schema.Struct({
       url: Schema.String,
       assignee: Schema.optionalKey(Schema.String),
       task: Schema.optionalKey(
-        Schema.Struct({ installation: Schema.String, id: Schema.String, name: Schema.String }),
+        Schema.Struct({
+          installation: Schema.String,
+          id: Schema.String,
+          name: Schema.String,
+        }).annotate({ identifier: "BacklogTask" }),
       ),
-    }),
+    }).annotate({ identifier: "BacklogItem" }),
   ),
   next: Schema.NullOr(Schema.String),
-  unreadable: Schema.optionalKey(Schema.Struct({ reason: Schema.String, fix: Schema.String })),
+  unreadable: Schema.optionalKey(
+    Schema.Struct({ reason: Schema.String, fix: Schema.String }).annotate({
+      identifier: "BacklogUnreadable",
+    }),
+  ),
 });
 export type ProjectBacklog = typeof ProjectBacklog.Type;
 
@@ -3411,6 +3424,7 @@ export function projectViews(options: {
   readonly installation: string;
   readonly projects: ReadonlyArray<ProjectFacts>;
   readonly views: ReadonlyArray<TaskView>;
+  readonly guidanceWaiting?: ReadonlyMap<string, number>;
 }) {
   const tally = new Map<string, { tasks: number; needs: number }>();
   for (const view of options.views) {
@@ -3433,8 +3447,10 @@ export function projectViews(options: {
       tasks: counted.tasks,
       needs: counted.needs,
     };
+    const waiting = options.guidanceWaiting?.get(project.id) ?? 0;
+    const asked: ProjectView = waiting === 0 ? view : { ...view, guidanceWaiting: waiting };
     const dated: ProjectView =
-      project.archivedAt === undefined ? view : { ...view, archivedAt: project.archivedAt };
+      project.archivedAt === undefined ? asked : { ...asked, archivedAt: project.archivedAt };
     const repository: ProjectView =
       project.repository === undefined || project.forge === undefined
         ? dated

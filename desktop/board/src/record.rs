@@ -124,6 +124,12 @@ pub enum Form {
     },
 }
 
+/// The note a follow-up Run starts with, the drafts composed after it, and why the host refused it.
+pub struct SendBack {
+    pub note: TextEdit,
+    pub refused: Option<String>,
+}
+
 /// One question of an answer form, and what was sent for it once it was.
 pub struct Asked {
     pub id: String,
@@ -153,6 +159,8 @@ pub struct Record {
     pub items: HashMap<String, Item>,
     /// The plan file shown on Plan.
     pub plan_file: Option<String>,
+    /// Whether Plan shows its files' markdown source rather than rendered.
+    pub raw: bool,
     /// A followed location the diff does not show, read-only.
     pub source: Option<Landing>,
     /// The agent picked on Terminal.
@@ -173,11 +181,18 @@ pub struct Record {
     /// The span selected in a plan file, which the composer comments on.
     pub anchor: Option<Anchor>,
     pub comment: TextEdit,
+    /// What the open comment box makes its draft.
+    pub kind: review::Kind,
     /// The draft whose words the composer is editing.
     pub editing: Option<String>,
     /// The delivery choice picked for review comments.
     pub to: Option<String>,
     pub form: Option<Form>,
+    /// The Send back form, open while the drafts are to start a follow-up Run.
+    pub send_back: Option<SendBack>,
+    /// Whether the host offers a follow-up of the Run, and the status it was last asked at.
+    pub follows_up: bool,
+    pub offers_at: Option<String>,
     /// Whether the log was read whole, past what the record carries.
     pub whole_log: bool,
     /// Items to open aside once read.
@@ -187,6 +202,8 @@ pub struct Record {
     /// The record's drawn width, which decides whether the drafts sit beside a tab or under it.
     pub width: f32,
     pub flow_height: f32,
+    /// The height Review & test's stacked parts scroll in, which a diff below its rail fills.
+    pub review_height: f32,
     /// Whether the Run's active Step is chosen on Flow once its Flow is read.
     pub at_active: bool,
     /// The evidence items opened under their rows: a check's output, a kept log, a note.
@@ -211,8 +228,8 @@ pub struct Record {
     pub changes: Option<Result<Option<TaskChangesSuccess>, String>>,
     /// The Review tab's finding the Diff tab was opened at, which Back returns to.
     pub from_finding: Option<usize>,
-    /// What the Run offers that ships its change, read with the change's diff.
-    pub ships: Vec<collie_desktop_protocol::generated::OffersSuccessItem>,
+    /// What the Run offers now, read with a change's diff and on Review & test.
+    pub offers: Vec<collie_desktop_protocol::generated::OffersSuccessItem>,
     /// The Task as the Archived page listed it, when it was opened from there.
     pub archived: Option<collie_desktop_protocol::generated::FinishedTask>,
 }
@@ -236,6 +253,7 @@ impl Record {
             chosen: None,
             items: HashMap::new(),
             plan_file: None,
+            raw: false,
             source: None,
             picked: None,
             split: None,
@@ -247,14 +265,19 @@ impl Record {
             part: None,
             anchor: None,
             comment: TextEdit::default(),
+            kind: review::Kind::Comment,
             editing: None,
             to: None,
             form: None,
+            send_back: None,
+            follows_up: false,
+            offers_at: None,
             whole_log: false,
             opening: Vec::new(),
             entry: None,
             width: 0.0,
             flow_height: 0.0,
+            review_height: 0.0,
             at_active: false,
             expanded: Vec::new(),
             folds: Vec::new(),
@@ -268,7 +291,7 @@ impl Record {
             live: overview::Live::default(),
             changes: None,
             from_finding: None,
-            ships: Vec::new(),
+            offers: Vec::new(),
             archived: None,
         }
     }
@@ -372,6 +395,7 @@ impl Records {
                 Some(Draft {
                     id: format!("post:{}", post.key),
                     anchor: post.anchor.clone()?,
+                    kind: review::Kind::Comment,
                     text: post.body().into(),
                 })
             });
@@ -406,6 +430,8 @@ pub struct Kept {
     pub report_only: bool,
     pub archived: Option<collie_desktop_protocol::generated::FinishedTask>,
     pub folds: Vec<String>,
+    /// Whether the plan's files are shown as their markdown source.
+    pub raw: bool,
 }
 
 /// What the Flow's inspector shows: the Step chosen, else the Run's current one; the run or
@@ -538,6 +564,7 @@ impl App {
                 report_only: record.artefacts.report_only,
                 archived: record.archived.clone(),
                 folds: record.folds.clone(),
+                raw: record.raw,
             },
         };
         let said = (
@@ -595,13 +622,19 @@ impl App {
             }
             return;
         };
+        let raw = self
+            .record
+            .open
+            .as_ref()
+            .filter(|r| r.task.as_ref() == Some(&left.task))
+            .map_or(left.kept.raw, |r| r.raw);
         self.open_record_in(
             left.installation,
             left.run,
             left.machine,
             Some(left.task),
             Some(&left.tab),
-            left.kept,
+            Kept { raw, ..left.kept },
         );
         if let Some(key) = left.focus {
             tx.focus_when_shown(key, true);
@@ -686,6 +719,7 @@ impl App {
         let mut record = Record::new(installation.clone(), run.clone(), machine, self.opened);
         record.chosen = opening.as_ref().map(|o| o.view.clone());
         record.folds = kept.folds;
+        record.raw = kept.raw;
         if let Some(fold) = opening
             .and_then(|o| o.fold)
             .filter(|f| !record.folds.contains(f))
@@ -816,6 +850,14 @@ impl App {
         };
         match heard {
             Ok(kept) => {
+                let (was, now) = (
+                    plan_stamps(record.detail()),
+                    plan_stamps(kept.detail.as_ref()),
+                );
+                record.items.retain(|item, _| {
+                    item.strip_prefix("plan:")
+                        .is_none_or(|file| was.get(file) == now.get(file))
+                });
                 record.artefacts.dirty = true;
                 let flow = kept.detail.as_ref().and_then(|d| d.flow.clone().flatten());
                 record.kept = Some(kept);
@@ -824,6 +866,7 @@ impl App {
                 }
                 self.diff_files_changed();
                 self.tab_opened();
+                self.ask_follow_up();
                 self.read_catalogue_once();
             }
             Err(why) => record.ended = Some(why),
@@ -865,6 +908,13 @@ impl App {
             .open
             .as_ref()
             .is_some_and(|r| r.serial == opened || opened == self.opened)
+    }
+
+    /// Whether the open record's Task has more than one merge request, so a diff draft names its own.
+    pub fn many_mrs(&self) -> bool {
+        self.task_of_record()
+            .and_then(|task| task.mrs.as_ref())
+            .is_some_and(|mrs| mrs.len() > 1)
     }
 
     /// The board's card for the open record's Run, where its Machine lists it.
@@ -1001,11 +1051,11 @@ impl App {
         }
     }
 
-    /// Review & test shows its diff while it has no review text to read.
+    /// Review & test shows its diff while it has no review text to read; its Checks are beside it.
     fn record_view_of(&self, asked: &str) -> String {
         let texts = self
             .tab_facts()
-            .is_some_and(|f| f.review_text || f.findings || f.target || f.checks);
+            .is_some_and(|f| f.review_text || f.findings || f.target || (f.checks && !f.diff));
         if asked == "review" && !texts {
             "diff"
         } else {
@@ -1106,7 +1156,15 @@ impl App {
                 self.read_task_runs();
                 self.read_task_changes();
             }
-            "diff" => self.read_diff(),
+            tab @ ("review" | "diff") => {
+                if tab == "diff" {
+                    self.read_diff();
+                }
+                self.read_task_context();
+                self.read_task_runs();
+                self.read_task_changes();
+                self.ask_follow_up();
+            }
             "plan" => self.read_plan_file(),
             "evidence" => {
                 self.read_shots();
@@ -1962,6 +2020,25 @@ impl App {
         }
         self.opened_aside(item);
     }
+}
+
+/// Each plan file's stamp as a record gives it, past which a copy of the file read is stale.
+pub(crate) fn plan_stamps(detail: Option<&Detail>) -> HashMap<String, String> {
+    let Some(plan) = detail.and_then(|d| d.plan.as_ref()) else {
+        return HashMap::new();
+    };
+    let revised = plan.sent.iter().flat_map(|s| &s.revised);
+    let tickets = plan.tickets.iter();
+    let mut stamps = HashMap::<String, String>::new();
+    revised
+        .map(|c| (c.file.clone(), format!("{:?}", c.sections)))
+        .chain(std::iter::once((
+            "SPEC.md".into(),
+            format!("{:?}", plan.spec_stamp),
+        )))
+        .chain(tickets.map(|t| (format!("issues/{}", t.file), format!("{:?}", t.stamp))))
+        .for_each(|(file, stamp)| stamps.entry(file).or_default().push_str(&stamp));
+    stamps
 }
 
 /// What the parts read so far come to: the whole item or why not, or its bytes to read on from.
