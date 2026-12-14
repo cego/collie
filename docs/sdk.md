@@ -1215,6 +1215,12 @@ the first.
   requires the host's stage proof for that exact head or tag. A moved head, stale answer
   or failed gate keeps it in Needs you, naming the failure. Answer it through the normal
   answer path; the declaration grants no authority and never answers the question.
+- **Mark what only the human may pick.** An option's `shipping: "merge" | "stage" | "deploy"`
+  says picking it ships, and `humansSay: true` on an option, or on the whole question,
+  says it is the human's say. A Project's Manager is refused any of these whatever its
+  [grants](using.md#what-a-manager-does-on-its-own), as it is the answer to a shipping Go and
+  the start of a definition declared with `shipsOnStart: true`, one whose start can ship
+  with no further Go (Release and Stage).
 - **The question survives a restart**, and so does its answer. What is waiting is in
   `run show`, and `run answer <run> <value> --decision <name>` settles it.
 

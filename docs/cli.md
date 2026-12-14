@@ -950,6 +950,7 @@ collie project manager project-1a2b3c4d --set default
 collie project manager project-1a2b3c4d --set routine=next --set quiet=22:00-07:00 --set check-in=2h
 collie project manager project-1a2b3c4d --pause
 collie project manager project-1a2b3c4d --rotate
+collie project manager project-1a2b3c4d --grant heal=ask --grant past_usage=ask
 collie project tell project-1a2b3c4d "Refunds wait for Friday's release."
 ```
 
@@ -966,9 +967,14 @@ paused, once resumed), and is
 refused alongside `--set`, `--pause` or `--resume`. `routine=warm|next`,
 `quiet=HH:MM-HH:MM|none` and `check-in=off|30m|2h` set when it wakes, and `--pause` and
 `--resume` stop and restart its wakes and check-in ([when it wakes](using.md#project-managers)).
+`--grant <kind>=own|ask`, repeatable, sets what the Manager does on its own for `start`,
+`follow_up`, `heal`, `answer` and `past_usage`, leaving the other grants as they are, and
+answers with every grant; `merge_default`, `release` and `stage` are refused, since they are
+always yours ([what a Manager does on its own](using.md#what-a-manager-does-on-its-own)).
+An agent may set a grant to `ask`; only you, or chat carrying your words, set one to `own`.
 `project tell` wakes it now with the words and what is held for it, and is refused while it
 is paused. The actions are `manager_open {project}`, `manager_set {project, agent?, effort?,
-fallbacks?, default?, wake?: {routine?, quiet?, checkIn?}, paused?}` (`quiet: null` clears
+fallbacks?, default?, wake?: {routine?, quiet?, checkIn?}, paused?, grants?: {<kind>: own|ask}}` (`quiet: null` clears
 it), `manager_rotate {project}`, `manager_tell {project, words?}` and `manager_reply {to, words}`, which puts a Manager's
 reply in the Flock's News.
 

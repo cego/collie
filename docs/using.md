@@ -3713,6 +3713,32 @@ on you or idle with a proposal or escalation it raised still unanswered, or `asl
 is idle. It also carries when it last woke and why, how many News items are held for it, when
 its last turn ended, and whether it is paused.
 
+#### What a Manager does on its own
+
+Each Project's grants say which of its Manager's acts it takes on its own (`own`, the
+default) and which it must ask you for (`ask`). The board's Project carries them as
+`manager.grants`, and `collie project manager <project> --grant <kind>=own|ask` or
+`manager_set {project, grants}` sets them, a few at a time:
+
+- `start`: starting a Run, creating a Task, taking an offer, a Linear intake, and editing a
+  Task's spec or adopting its plan.
+- `follow_up`: a follow-up on a Run, or delivering to one.
+- `heal`: resuming, holding, releasing a hold on, or stopping a Run. This `release` lets a
+  held Run go on; it is not shipping.
+- `answer`: answering a Run's question.
+- `past_usage`: with `ask`, a Manager whose first choice is out of usage is not woken and
+  starts no fallback. The Project carries `manager.outOfUsage`, with `until` when its window
+  resets, and Desktop sends the Project's News to the Flock's chat until it has room again.
+  With `own`, it moves to a fallback as below.
+
+A Manager refused for a grant at `ask` is told so, with nothing done, on every door: an act,
+a proposal, a control or a front-door call. It raises an Escalation with what it wanted as an
+option, and you pick. Merging into the default branch, releasing and staging are never a
+Manager's, and no grant changes that: it is refused a question's shipping Go, an option that
+ships or is marked yours, and the start of Release or Stage, whose definitions declare that
+their start can ship. An agent, the Manager included, may set a grant to `ask`; only you, or
+chat carrying your words, set one back to `own`. A changed grant is told to a live Manager.
+
 **The Manager wakes on its Project's News.** The host judges only when something happens: a
 News item about one of the Project's Runs is journaled, the Manager's turn ends, someone tells
 it, or its check-in fires; nothing polls. A Decision or a consequential item is urgent: it
