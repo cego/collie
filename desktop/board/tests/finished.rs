@@ -418,6 +418,58 @@ fn an_archived_task_opens_on_its_overview_and_back_returns_to_the_page() {
 }
 
 #[test]
+fn an_archived_tasks_crumbs_keep_one_height_and_place_on_every_tab() {
+    let harness = Harness::new();
+    let mut runtime = runtime_of(&harness);
+    press(&mut runtime, "nav-archived");
+    harness.fake.answer("finishedTasks", Ok(page(vec![], None)));
+    harness.fake.answer(
+        "finishedTasks",
+        Ok(page(
+            vec![archived(
+                "inst-pc",
+                "t1",
+                "Show why a Run waits in collie status, and which Step it waits on",
+                2.0,
+                "r-build",
+            )],
+            None,
+        )),
+    );
+    settle(&harness, &mut runtime);
+    press(&mut runtime, "archived-open-inst-pc-t1");
+    harness.fake.push("runDetail", Ok(settled("r-build")));
+    settle(&harness, &mut runtime);
+    let crumbs = |runtime: &Runtime<App>| -> Vec<[f32; 4]> {
+        ["crumb-board", "crumb-project", "crumb-task"]
+            .iter()
+            .map(|key| {
+                runtime
+                    .elements()
+                    .into_iter()
+                    .find(|e| e.key.as_deref() == Some(*key) && !e.exiting)
+                    .unwrap_or_else(|| panic!("no {key}"))
+                    .rect
+            })
+            .collect()
+    };
+    let on_overview = crumbs(&runtime);
+    press(&mut runtime, "tab-review");
+    let on_review = crumbs(&runtime);
+    for rects in [&on_overview, &on_review] {
+        assert!(
+            rects.iter().all(|r| (r[3] - rects[0][3]).abs() < 0.5),
+            "one height: {rects:?}"
+        );
+    }
+    assert_eq!(
+        (on_overview[2][0], on_overview[2][2]),
+        (on_review[2][0], on_review[2][2]),
+        "the Task's crumb is drawn in the same place, type and padding"
+    );
+}
+
+#[test]
 fn pages_from_two_machines_merge_newest_first_and_older_reads_only_the_machine_it_waits_on() {
     let harness = Harness::new();
     let mut runtime = runtime_of(&harness);

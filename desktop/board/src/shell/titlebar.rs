@@ -489,24 +489,32 @@ pub fn breadcrumb(app: &App, k: &Kit) -> El {
                     .a11y_hidden(),
             );
         }
+        let crumb = text(said)
+            .font(if i == last { k.ty.ui_medium } else { k.ty.ui })
+            .color(k.c.text_strong)
+            .px(6.0);
         let crumb = match up {
-            Some(up) => Button::new(said)
-                .variant(ButtonVariant::Ghost)
-                .control_size(ControlSize::Small)
+            Some(up) => crumb
+                .role("button")
+                .focusable(true)
+                .focus_ring(2.0, 0.0, k.c.border_focus)
+                .radius(4.0)
+                .hover(k.c.hover)
                 .on_press_tx(move |app: &mut App, tx: &mut Tx| match &up {
                     Up::Board => app.open_scope(None, tx),
                     Up::Project(scope) => app.open_scope(Some(scope.clone()), tx),
                     Up::Archived => app.back(),
                     Up::Overview => app.show_overview(),
-                })
-                .build(k),
-            None => text(said)
-                .font(if i == last { k.ty.ui_medium } else { k.ty.ui })
-                .color(k.c.text_strong)
-                .truncate()
-                .px(6.0),
+                }),
+            None => crumb,
         };
-        trail = trail.child(crumb.key(key.to_string()).shrink().min_w(0.0));
+        // Only the place itself gives way; the crumbs above it stay readable.
+        let crumb = if i == last {
+            crumb.truncate().min_w(0.0)
+        } else {
+            crumb
+        };
+        trail = trail.child(crumb.key(key.to_string()));
     }
     trail
 }
