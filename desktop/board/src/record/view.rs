@@ -987,6 +987,7 @@ fn task_meta(app: &App, record: &Record, task: &Task, k: &Kit) -> El {
     let mut meta = row()
         .key("record-meta")
         .gap(6.0)
+        .flex_wrap()
         .center_y()
         .min_w(0.0)
         .child(said(crate::board::model::column_of(task).label().into()).key("record-phase"))
