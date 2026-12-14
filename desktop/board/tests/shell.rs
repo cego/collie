@@ -362,7 +362,9 @@ fn the_board_row_counts_what_needs_you() {
     let mut app = live_app(&harness, &[]);
     let mut needs = snapshot("p-mk-pc", "mk-pc");
     needs["message"]["tasks"] = json!([{
-        "id": "t1", "name": "Ask", "project": "content", "state": "blocked", "steps": [],
+        "id": "t1", "name": "Ask", "project": "content", "state": "blocked",
+        "phase": "building", "needs": true,
+        "steps": [],
         "sentence": "", "age": "5m", "drift": null, "held": null, "heldBy": null,
         "decision": null, "agents": [], "children": [], "mr": null, "branch": null,
         "disposition": null, "landed": false, "ended": null, "mrState": null,
@@ -717,6 +719,7 @@ fn the_sidebar_groups_its_pages_under_flock_and_playbook() {
         sidebar_said(&runtime),
         [
             "Board",
+            "Unsorted",
             "Projects:",
             "Archived",
             "Flock:",
@@ -1044,4 +1047,170 @@ fn each_scope_keeps_whether_its_chat_is_open() {
     assert!(open(&mut runtime), "a Project's chat starts open");
     runtime.update(|app, tx| app.open_scope(None, tx));
     assert!(!open(&mut runtime), "the Flock's chat stays closed");
+}
+
+fn unsorted_task(id: &str, name: &str) -> Value {
+    task_card(id, name, json!({"projectId": null}))
+}
+
+#[test]
+fn the_unsorted_row_counts_every_machines_tasks_in_no_project() {
+    let harness = Harness::<App>::new();
+    let mut app = live_app(&harness, &[]);
+    app.apply(
+        serde_json::from_value(board_of(vec![
+            unsorted_task("t-1", "Refunds"),
+            task_card("t-2", "Payouts", in_payments()),
+        ]))
+        .unwrap(),
+    );
+    let mut vm = snapshot("p-vm-mk", "vm-mk");
+    vm["message"]["tasks"] = json!([
+        unsorted_task("t-3", "Ledger"),
+        task_card("t-4", "From an older host", json!({})),
+    ]);
+    app.apply(serde_json::from_value(vm).unwrap());
+    let runtime = sized(app, 1600.0);
+    let said = sidebar_said(&runtime);
+    assert_eq!(said[..2], ["Board", "Unsorted (2)"], "{said:?}");
+}
+
+fn drag_onto(runtime: &mut Runtime<App>, card: &str, row: &str) {
+    settled(runtime);
+    let (x, y) = runtime.find(card).unwrap_or_else(|| panic!("no {card}"));
+    let (to_x, to_y) = runtime.find(row).unwrap_or_else(|| panic!("no {row}"));
+    runtime.pointer_move(x, y);
+    runtime.frame(0.1);
+    runtime.pointer_down(x, y);
+    runtime.frame(0.1);
+    runtime.pointer_move(x + 20.0, y);
+    runtime.frame(0.1);
+    runtime.pointer_move(to_x, to_y);
+    runtime.frame(0.1);
+    runtime.pointer_up(to_x, to_y);
+    runtime.frame(0.1);
+}
+
+#[test]
+fn a_card_dragged_onto_a_project_or_unsorted_is_filed_there_and_nowhere_else() {
+    let harness = Harness::<App>::new();
+    harness.fake.will_answer("act", Ok(json!("1 filed")));
+    harness.fake.will_answer("act", Ok(json!("1 filed")));
+    let mut app = live_app(&harness, &[]);
+    let mut payouts = task_card("t-2", "Payouts", in_payments());
+    payouts["membershipSeq"] = json!(4.0);
+    app.apply(
+        serde_json::from_value(board_of(vec![unsorted_task("t-1", "Refunds"), payouts])).unwrap(),
+    );
+    let mut runtime = sized(app, 1600.0);
+    drag_onto(
+        &mut runtime,
+        "card-t-1",
+        "project-inst-mk-pc-project-payments",
+    );
+    drag_onto(&mut runtime, "card-t-2", "nav-unsorted");
+    // A Task in a Project, so a row that wrongly took it as Unsorted would send a filing.
+    drag_onto(&mut runtime, "card-t-2", "nav-machines");
+    let filings: Vec<Value> = harness
+        .fake
+        .asked_of("act")
+        .into_iter()
+        .map(|asked| asked["action"].clone())
+        .collect();
+    assert_eq!(
+        filings,
+        [
+            json!({"_tag": "TaskFile", "filings": [{"task": "t-1",
+                "project": {"installation": "inst-mk-pc", "id": "project-payments"}}]}),
+            json!({"_tag": "TaskFile", "filings": [{"task": "t-2", "expected": 4.0}]}),
+        ]
+    );
+}
+
+#[test]
+fn choosing_a_project_in_the_sidebar_opens_its_page_on_the_board_tab_and_the_breadcrumb_names_it() {
+    let harness = Harness::<App>::new();
+    let mut app = live_app(&harness, &[]);
+    app.apply(
+        serde_json::from_value(board_of(vec![task_card(
+            "t1",
+            "Handle duplicate refunds",
+            in_payments(),
+        )]))
+        .unwrap(),
+    );
+    let mut runtime = runtime(app);
+    tap(&mut runtime, "project-inst-mk-pc-project-payments", 100.0);
+    assert_eq!(label_of(&runtime, "breadcrumb"), "Board › Payments");
+    assert_eq!(label_of(&runtime, "project-name"), "Payments");
+    let tree = runtime.accessibility_json();
+    let chosen: Vec<(&str, bool)> = [
+        "project-tab-board",
+        "project-tab-about",
+        "project-tab-guidance",
+    ]
+    .into_iter()
+    .map(|key| {
+        let tab = keyed(&tree, key).unwrap_or_else(|| panic!("no {key}"));
+        let selected = tab["states"]
+            .as_array()
+            .is_some_and(|states| states.iter().any(|s| s == "selected"));
+        (key, selected)
+    })
+    .collect();
+    assert_eq!(
+        chosen,
+        [
+            ("project-tab-board", true),
+            ("project-tab-about", false),
+            ("project-tab-guidance", false),
+        ]
+    );
+    assert!(
+        element(&runtime, "card-t1").is_some(),
+        "the Board tab is the Project's board"
+    );
+}
+
+#[test]
+fn a_machines_served_suggestions_are_suggested_rows_under_the_projects_and_an_older_host_adds_none()
+{
+    let harness = Harness::<App>::new();
+    let mut app = live_app(&harness, &[]);
+    let mut pc = board_of(vec![
+        unsorted_task("t-1", "Refunds"),
+        unsorted_task("t-2", "Ledger"),
+    ]);
+    pc["message"]["suggestions"] = json!([
+        {"key": "repo:github.com/cego/content", "name": "Content",
+            "repository": "github.com/cego/content", "forge": "github", "tasks": ["t-1"]},
+        {"key": "linear:lp-1", "name": "Ledger v2", "linear": {"id": "lp-1", "name": "Ledger v2",
+            "url": "https://linear.app/cego/project/ledger-v2"}, "tasks": ["t-2"]},
+    ]);
+    app.apply(serde_json::from_value(pc).unwrap());
+    let mut older = snapshot("p-vm-mk", "vm-mk");
+    older["message"]["tasks"] = json!([unsorted_task("t-3", "Docs")]);
+    app.apply(serde_json::from_value(older).unwrap());
+    let runtime = sized(app, 1600.0);
+    let said = sidebar_said(&runtime);
+    let projects = said
+        .iter()
+        .position(|s| s == "Projects:")
+        .expect("Projects");
+    let archived = said.iter().position(|s| s == "Archived").expect("Archived");
+    let suggested: Vec<&str> = said[projects..archived]
+        .iter()
+        .filter(|s| s.ends_with("(suggested)"))
+        .map(String::as_str)
+        .collect();
+    assert_eq!(
+        suggested,
+        ["Content (suggested)", "Ledger v2 (suggested)"],
+        "{said:?}"
+    );
+    assert_eq!(
+        said.iter().filter(|s| s.ends_with("(suggested)")).count(),
+        2,
+        "vm-mk serves none: {said:?}"
+    );
 }
