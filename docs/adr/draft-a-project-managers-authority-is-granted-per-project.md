@@ -62,7 +62,7 @@ the grants as locked, and setting one is refused:
   `answer` to a marked question, or one that picks a marked option, whatever its `answer`
   grant says, and tells it to escalate with that option as its recommendation. So the
   human's pick of an escalated `Release` is the answer that starts the Release Run, and the
-  Release Run inherits it as their Go (`releasedByHuman`). `Finish` and an ordinary
+  Release Run inherits it as their first Go (`releasedByHuman`). `Finish` and an ordinary
   Choice carry no mark and stay under `answer`.
 - **An answer recorded as the human's say.** Some unmarked options act or record in the
   operator's name. Release's `Release without a Helle claim` (`workflows/staging.ts`,
@@ -87,28 +87,35 @@ the grants as locked, and setting one is refused:
     with no parent and no recorded offer, so `releasedByHuman` is false
     (`workflows/release.workflow.ts:590-616`, `:844-859`) and the Run asks its marked Go
     on the Run before it merges (`:1690-1705`).
-  - **A human taking the Release offer, or picking `Release` at "What next?"**, is itself
-    the Go: the host records an offer's start only for a human, and a parent's `Release`
-    answered by a human counts (`releasedByHuman`, `:590-616`), so the Run reads the Go as
-    given (`given-go`, `:844-859`) and merges and tags with no further prompt
-    (`go-n.given`, `:1690-1705`; Release ADR D8 and D9; this ADR's D8), as long as the head
-    it read at its start has not moved and no approval was withdrawn (`holdsFor`); only
-    then is the marked Go asked again. A human who picks `Release` gets no second chance to
-    stop it at a Go. That is why an
-    escalated `Release` is the human's pick: its actions run as the human, so the pick is
-    the start and the Go together.
+  - **A human taking the Release offer, or picking `Release` at "What next?"**, is the
+    first Go and only that: the host records an offer's start only for a human, and a
+    parent's `Release` answered by a human counts (`releasedByHuman`, `:590-616`), so the
+    Run reads the first Go as given (`given-go`, `:844-859`) and takes its first option
+    without asking (`go-n.given`, `:1690-1705`; Release ADR D8; this ADR's D8), as long as
+    the head it read at its start has not moved and no approval was withdrawn (`holdsFor`);
+    otherwise the marked first Go is asked. What that first Go does depends on the merge
+    request (`:939-945`). For a package it is `Release`, so the Run merges and tags at once.
+    For an application with merge-request test or stage jobs it stages the head unmerged,
+    and the production Go is still asked (`:1829-1847`): send it, leave it for whoever plays
+    production, or `Finish`, which merges nothing. So an escalated `Release` is the human's
+    pick: its actions run as the human, so the pick is the start and the first Go together,
+    and any later Go stays the human's to answer (above).
 
-  The harm, for Invariant 1: a Manager's `take_offer` would be recorded as no human's
-  start, so it would ask its Go, but a Manager that could start Releases at will would fill
-  the human's Ready to release with Runs nobody asked for, each holding Helle claims while
-  it waits. Recovery is limited to what Release ADR D9 allows: a Release Run started on an
-  already merged merge request goes on only where it takes over the landing of a Run that
-  landed it and ended without succeeding (`take-over`, `:883-894`), and
-  `src/landing.ts:282-304` refuses it unless that Run landed the exact commit the forge
-  reports merged, so a merge made by hand on the forge is never recovered. That Go was spent
-  by a human, since a Manager can never answer one (above). A tag Run over a set of merges
-  (`together`, `:715`) is not ordinary recovery; it is a Release start like any other,
-  refused to a Manager.
+  The harm, for Invariant 1, is recovery. A Release Run started on a merge request that is
+  already merged takes over the landing of a Run that landed it and ended without
+  succeeding, and then claims, tags and stages without a new first Go (Release ADR D9;
+  `take-over`, `:883-894`, `:1002-1017`). That Go was given for the earlier Run. Whether
+  to finish its release now is a fresh decision to put a tag on production, and a Manager
+  starting the Run would make it for the human. The host cannot tell a recovery from a fresh
+  Release at the start, before the Run reads its merge request, so no Release start is a
+  Manager's; a fresh one it was refused would only have waited for the human's Go anyway.
+  Recovery needs a qualifying landing record: `src/landing.ts:282-304` refuses a merge
+  request no Run on this host landed, one still being released or already released, and
+  one merged at another commit than the recorded landing. A merge recorded as landed under
+  Release ADR D8, including one the operator's login merged by hand at the attempted head
+  after an interrupted attempt (`src/landing.ts:84-104`), qualifies; a merge without such
+  a record cannot be recovered. A tag Run over a set of merges (`together`, `:715`) is not
+  ordinary recovery; it is a Release start like any other, refused to a Manager.
 
 - **Stage.** A Stage Run's start is its own request: it asks for no Go. When every Helle
   project it needs is free, it claims them all and puts the merge request's unmerged head on
