@@ -2041,10 +2041,12 @@ long plan opens like the first. While the Task is in Planning, the spec reader h
 **Approve: Hand to Collie…** under its bar, which opens the same Hand to Collie form, and the
 Task's header hides its own Hand to Collie while the reader is open. Until the host says the
 plan is ready, it says what is still missing in the host's words instead, wrapped to the
-reader's width; while the host's ready revision is newer than the one shown, it names that
+reader's width and scrolled with the spec, so a long list never pushes the spec out of reach; while the host's ready revision is newer than the one shown, it names that
 revision and waits for it to be read. There, on a Machine whose Collie takes comments for the
 Task chat, selecting text in the spec or a ticket opens the comment box, before any Run exists;
-those drafts are the Task's own, and go as plan comments do below. Outside Planning the reader
+those drafts are the Task's own, and go as plan comments do below. In either reader the drafts sit
+beside the file only where the reader is wide enough for its files, a readable file and the
+drafts; otherwise they sit under the file, so they never cover its controls. Outside Planning the reader
 has no Approve and takes no comments.
 
 **Hand to Collie** in Desktop starts the Run from a ready plan with one click. It is on the
@@ -2892,7 +2894,7 @@ and **Send**. While the Task is in Planning, **The Task chat** is listed first a
 gives it every draft as one message (`task_chat` with `text`), the same message a builder
 would get, and starts the chat if none is live. Only a Machine whose board says its Collie
 takes that text (`taskChatText`) lists the Task chat; an older one lists the other recipients
-only. While the Task chat is taking them, that Task's Send waits, and what it answered is said
+only, and so does one that refused that text once, until its next board. While the Task chat is taking them, that Task's Send waits, and what it answered is said
 on that Task's record only. Your explicit recipient choice takes precedence. Plan comments ask for revision
 without answering the Run's next-choice menu. The line it leaves says whether the agent was
 seen to take it, or whether the message is queued durably until the agent is idle.

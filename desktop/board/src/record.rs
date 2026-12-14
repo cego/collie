@@ -206,6 +206,8 @@ pub struct Record {
     pub entry: Option<String>,
     /// The record's drawn width, which decides whether the drafts sit beside a tab or under it.
     pub width: f32,
+    /// The plan reader's drawn width, which decides whether its drafts sit beside it or under it.
+    pub reader_width: f32,
     pub flow_height: f32,
     /// The height Review & test's stacked parts scroll in, which a diff below its rail fills.
     pub review_height: f32,
@@ -282,6 +284,7 @@ impl Record {
             opening: Vec::new(),
             entry: None,
             width: 0.0,
+            reader_width: 0.0,
             flow_height: 0.0,
             review_height: 0.0,
             at_active: false,
@@ -354,6 +357,7 @@ impl Records {
             .iter()
             .filter(|(key, _)| {
                 **key != own
+                    && key.0 == own.0
                     && record
                         .task
                         .as_ref()

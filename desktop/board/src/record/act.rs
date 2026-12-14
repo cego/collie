@@ -923,10 +923,17 @@ impl App {
                         app.hold_task_chat(installation, task, opened.chat);
                         ("Sent to the Task chat.".to_string(), false)
                     }
-                    Ok(TaskChatSuccess::NotOffered(_)) => (
-                        format!("{machine}'s Collie cannot send comments to the Task chat. Send them to another recipient."),
-                        true,
-                    ),
+                    Ok(TaskChatSuccess::NotOffered(_)) => {
+                        for shown in &mut app.machines {
+                            if shown.machine.installation == installation {
+                                shown.task_chat_text = false;
+                            }
+                        }
+                        (
+                            format!("{machine}'s Collie cannot send comments to the Task chat. Send them to another recipient."),
+                            true,
+                        )
+                    }
                     Err(why) => (why.to_string(), true),
                 };
                 if here {

@@ -3760,9 +3760,22 @@ pub(super) fn reader(app: &App, record: &Record, read: Read<'_>, k: &Kit) -> El 
         }))
         .children(back)
         .child(bar)
-        .children(approve)
         .children(composer)
-        .child(scrolled("plan-scroll", reading));
+        .child(scrolled(
+            "plan-scroll",
+            col().gap(8.0).w_full().children(approve).child(reading),
+        ));
+    let drafts = match spec.is_none() || comments {
+        true => app.record.drafts_of(record),
+        false => Vec::new(),
+    };
+    let tray = (!drafts.is_empty() && app.record_archived().is_none())
+        .then(|| review_panel(app, record, &drafts, k));
+    let beside = record.reader_width >= READER_BESIDE_W;
+    let (content, tray) = match (tray, beside) {
+        (Some(tray), false) => (content.child(tray.w_full().h(180.0)), None),
+        (tray, _) => (content, tray.map(|tray| tray.w(300.0))),
+    };
     let both = row()
         .gap(16.0)
         .grow(1.0)
@@ -3775,12 +3788,21 @@ pub(super) fn reader(app: &App, record: &Record, read: Read<'_>, k: &Kit) -> El 
                 .h_full()
                 .child(scrolled("plan-files-scroll", files)),
         )
-        .child(content);
-    if spec.is_some() && !comments {
-        return both;
-    }
-    with_drafts(app, record, both, k)
+        .child(content)
+        .children(tray)
+        .on_layout(|app: &mut App, rect: [f32; 4]| {
+            if let Some(record) = &mut app.record.open
+                && (record.reader_width - rect[2]).abs() > 0.5
+            {
+                record.reader_width = rect[2];
+            }
+        });
+    both
 }
+
+/// The plan reader's width from which its drafts sit beside it: its files, a readable file and
+/// the drafts.
+const READER_BESIDE_W: f32 = 1060.0;
 
 /// The kinds a draft can be, in the order the comment box offers them.
 pub(super) const KINDS: [Kind; 3] = [Kind::Comment, Kind::Replace, Kind::Delete];

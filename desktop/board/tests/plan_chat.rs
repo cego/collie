@@ -1573,6 +1573,20 @@ fn a_task_chat_that_answers_not_offered_keeps_the_drafts() {
         "the drafts are kept"
     );
     assert!(said_in(&runtime, "record-notice").contains("cannot send comments to the Task chat"));
+    assert!(
+        !keys_starting(&runtime, "deliver-to").contains(&"deliver-to-task-chat".to_string()),
+        "{:?}",
+        keys_starting(&runtime, "deliver-to")
+    );
+    assert!(!said_in(&runtime, "deliver-to").contains("Task chat"));
+    assert!(said_in(&runtime, "review-goes").contains("planner"));
+    press(&mut runtime, "send-review");
+    assert_eq!(
+        harness.fake.asked_of("taskChat").len(),
+        1,
+        "the refused chat is not asked again"
+    );
+    assert_eq!(acts(&harness, "Deliver").len(), 1);
 }
 
 #[test]
@@ -1729,6 +1743,111 @@ fn approve_and_why_it_waits_fit_the_reader_at_1180_with_the_chat_open() {
     assert!(
         h >= 30.0,
         "the reasons wrap rather than cut off: {h} points high"
+    );
+}
+
+#[test]
+fn a_spec_draft_stays_with_its_machine_when_another_has_a_task_of_the_same_id() {
+    let harness = Harness::new();
+    let mut runtime = reading_the_spec(&harness, ready_to_hand_over(json!({})), (1720.0, 1600.0));
+    comment_on_spec(
+        &mut runtime,
+        "SPEC.md",
+        "Retry refunds",
+        "Say which refunds",
+    );
+    let mut mac = snapshot(ready_to_hand_over(json!({})));
+    mac["machine"] = json!({"installation": "inst-mac", "profile": "p-mac", "name": "mk-mac"});
+    mac["message"]["installation"] = json!("inst-mac");
+    heard(&harness, &mut runtime, mac);
+    runtime.update(|app, _| app.open_card("inst-mac:t-plan"));
+    settle(&harness, &mut runtime);
+    let open = runtime.state.record.open.as_ref().unwrap();
+    assert_eq!(open.installation, "inst-mac");
+    assert!(
+        runtime.state.record.drafts_of(open).is_empty(),
+        "{:?}",
+        runtime.state.record.drafts_of(open)
+    );
+}
+
+/// The left and right edges of `key`, and its top and bottom.
+fn edges(runtime: &Runtime<App>, key: &str) -> (f32, f32, f32, f32) {
+    let [x, y, w, h] = rect(runtime, key);
+    (x, x + w, y, y + h)
+}
+
+#[test]
+fn with_drafts_the_reader_keeps_its_controls_and_a_readable_spec_at_1180_and_1720_with_the_chat_open()
+ {
+    let chat = json!({"terminal": "t-plan-chat", "harness": "claude", "model": "opus",
+        "status": "idle"});
+    for (w, h) in [(1180.0f32, 800.0f32), (1720.0, 1000.0)] {
+        let mut task = ready_to_hand_over(json!({}));
+        task["chat"] = chat.clone();
+        let harness = Harness::new();
+        let mut runtime = reading_the_spec(&harness, task, (w, h));
+        comment_on_spec(
+            &mut runtime,
+            "SPEC.md",
+            "Retry refunds",
+            "Say which refunds",
+        );
+        runtime.update(|app, _| app.choose_plan_span(spec_anchor("SPEC.md", "retried once")));
+        runtime.invalidate();
+        runtime.frame(1.0);
+        runtime.frame(1.1);
+        let (tray_left, tray_right, tray_top, _) = edges(&runtime, "send-review");
+        let (_, _, review_top, _) = edges(&runtime, "review-goes");
+        for key in ["plan-shown", "plan-approve", "draft-kind", "plan-scroll"] {
+            let (left, right, top, bottom) = edges(&runtime, key);
+            assert!(
+                right <= w && left >= 0.0,
+                "{key} spans {left}..{right} at {w}"
+            );
+            let apart =
+                right <= tray_left || left >= tray_right || bottom <= review_top.min(tray_top);
+            assert!(
+                apart,
+                "the drafts cover {key} at {w}: {left}..{right}, {top}..{bottom}"
+            );
+        }
+        let [_, _, spec_w, spec_h] = rect(&runtime, "plan-scroll");
+        assert!(
+            spec_w >= rect(&runtime, "plan-shown")[2] && spec_h >= 100.0,
+            "the spec is {spec_w}x{spec_h} at {w}"
+        );
+    }
+}
+
+#[test]
+fn many_missing_reasons_scroll_with_the_spec_at_1180() {
+    let missing: Vec<String> = (1..=30)
+        .map(|n| format!("Ticket {n:02} has no acceptance criteria."))
+        .collect();
+    let mut task = ready_to_hand_over(json!({"missing": missing}));
+    task["chat"] = json!({"terminal": "t-plan-chat", "harness": "claude", "model": "opus",
+        "status": "idle"});
+    let harness = Harness::new();
+    let runtime = reading_the_spec(&harness, task, (1180.0, 800.0));
+    let (_, _, scroll_top, scroll_bottom) = edges(&runtime, "plan-scroll");
+    assert!(
+        scroll_bottom - scroll_top >= 100.0,
+        "the spec scrolls in {scroll_top}..{scroll_bottom}"
+    );
+    assert!(
+        scroll_bottom <= 800.0,
+        "the scroller ends at {scroll_bottom}"
+    );
+    let (_, _, reasons_top, reasons_bottom) = edges(&runtime, "plan-approve-missing");
+    let (_, _, text_top, _) = edges(&runtime, "plan-text");
+    assert!(
+        reasons_top >= scroll_top,
+        "the reasons scroll with the spec"
+    );
+    assert!(
+        text_top >= reasons_bottom,
+        "the spec follows the reasons in the same scroll"
     );
 }
 
