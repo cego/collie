@@ -24,6 +24,11 @@ Run reads which it was from what the host recorded: who answered its parent's qu
 who started it, which the host records only for a human. Nothing an Input or an Output says
 is read, so no agent can give a go by starting a Run.
 
+A Project Manager's start is no go either. Its `merge_shared` grant is, for a merge into a
+shared branch of its Project, and only under the conditions of D10 of
+[ADR-draft-a-merge-request-is-released-on-a-humans-go](draft-a-merge-request-is-released-on-a-humans-go.md),
+judged at each go. The head it merges is proved as any other (ADR-0010).
+
 **D2. It holds while nothing it was given on is worse.** The Release Run reads the merge
 request when it starts, which the human's Release itself does: its head, and who the forge
 names as approving it then, however far from ready it is, since a pipeline still running
@@ -36,8 +41,8 @@ the forge saying it can merge, so neither can be worse than when the go was give
 **D3. Nothing else changes.** Every wait stays: the approval, the answered comments, the
 Checks and pipeline at the head, the forge's mergeability, the Helle claim and the go's own
 check after it. A Release Run started any other way — by `then=release`, by an agent, or by
-a human's `collie run start release` — asks the go as before. The production go is asked as
-before.
+a human's `collie run start release` — asks the go as before, except a Manager's merge its grant covers (D1). The
+production go is asked as before.
 
 ## Consequences
 

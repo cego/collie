@@ -1,6 +1,6 @@
 # A merge request is released by a Run of its own, on a human's go
 
-**Status: accepted, to be built.** Builds on
+**Status: accepted, to be built; amended 2026-12-14 by D10.** Builds on
 [ADR-0050](0050-a-merge-request-is-its-forges.md) D4 (what Collie decides on, it reads
 itself) and D5 (whose a merge request is),
 [ADR-0054](0054-a-reviews-fix-works-in-the-reviewed-branchs-checkout.md) D1 (the reviewed
@@ -242,6 +242,34 @@ ended without succeeding, at the merged commit the forge reports. It then:
 - for an application, asks the second go afresh.
 
 A merge request merged by hand, or one a Run already released, still fails at the start.
+
+**D10. One merge is a Manager's to go: into its Project's shared branch, under its grant.**
+(Amended 2026-12-14, for slice 14.) The rule of 2026-10-13 has this one exception: a
+**Go** ([CONTEXT.md](../../CONTEXT.md)) for a merge into a **Shared branch** of a Project
+is given by that Project's Manager's `merge_shared` grant ([ADR-draft-a-project-managers-authority-is-granted-per-project](draft-a-project-managers-authority-is-granted-per-project.md)),
+when the forge allows the merge. The host judges it at each Go, never at the start, and every
+one of these must hold then:
+
+- the Run was started by that Project's Manager;
+- the Project's `merge_shared` grant is `own` ("On its own");
+- the Run only merges: no tag, no stage, no deploy;
+- every merge request it would merge targets, as the forge reads it then, a shared branch of
+  that same Project that is not the repository's default branch.
+
+Where any fails, the Go is asked of the human as D5 says. The shared branch's **Final merge
+request** ([ADR-draft-tasks-merge-into-a-shared-branch](draft-tasks-merge-into-a-shared-branch.md)) targets the default branch, so its Go stays the human's, as does every
+other merge, tag, stage and production. A granted Go changes nothing else: the D3 wait, the
+D5 readiness, the proof of the head (ADR-0010), the head-pinned merge of D7 and the landing
+of D8 are the same.
+
+The harm, for Invariant 1 ([AGENTS.md](../../AGENTS.md)): this rule guards publication to
+the default branch and to production without the human's Go. A shared branch reaches
+neither except through its final merge request, which stays the human's. The forge's branch
+protection, required approvals and required pipelines are the rules the human set for that
+branch, and the merge waits on them as on any target; Collie adds none of its own. The grant
+is the human's standing say, revocable per Project, and an agent may only narrow it, never
+widen it. Each granted merge is logged in the **Manager log** with **Revert the merge**
+([CONTEXT.md](../../CONTEXT.md)) as its undo.
 
 ## What this does not decide
 

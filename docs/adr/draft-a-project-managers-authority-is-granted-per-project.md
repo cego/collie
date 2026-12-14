@@ -1,6 +1,7 @@
 # A Project Manager's authority is granted per Project
 
-**Status: accepted, to be built.** The design's A7, without its shared-branch exception.
+**Status: accepted, to be built.** The design's A7; its shared-branch exception was added
+on 2026-12-14 as the sixth kind, `merge_shared`.
 It amends D4 of
 [ADR-draft-a-project-manager-is-a-long-lived-agent-of-its-project](draft-a-project-manager-is-a-long-lived-agent-of-its-project.md),
 fills the seam its D10 left for the Manager's own record and limits, and settles the
@@ -26,18 +27,19 @@ handover alone, without what it already decided.
 
 ## Decision
 
-**D1. The human grants a Manager five kinds of act per Project.** Each **Manager grant**
+**D1. The human grants a Manager six kinds of act per Project.** Each **Manager grant**
 is `own` ("On its own") or `ask` ("Ask me"), kept on the Project record beside its
 Manager override, and every kind defaults to `own`, so a new Project's Manager manages
 without setup:
 
-| Kind         | Label                        | The acts it covers                                                                         |
-| ------------ | ---------------------------- | ------------------------------------------------------------------------------------------ |
-| `start`      | Start work                   | `start`, `create_task`, `take_offer`, `linear_intake`, `task_edit_spec`, `task_adopt_plan` |
-| `follow_up`  | Follow up                    | `followup`, `deliver`                                                                      |
-| `heal`       | Heal stuck Runs              | `resume`, `hold`, `release` (lifting a hold), `stop`                                       |
-| `answer`     | Answer Run questions         | `answer`                                                                                   |
-| `past_usage` | Keep going past usage limits | the fallback judgement before a wake (D5)                                                  |
+| Kind           | Label                        | The acts it covers                                                                         |
+| -------------- | ---------------------------- | ------------------------------------------------------------------------------------------ |
+| `start`        | Start work                   | `start`, `create_task`, `take_offer`, `linear_intake`, `task_edit_spec`, `task_adopt_plan` |
+| `follow_up`    | Follow up                    | `followup`, `deliver`                                                                      |
+| `heal`         | Heal stuck Runs              | `resume`, `hold`, `release` (lifting a hold), `stop`                                       |
+| `answer`       | Answer Run questions         | `answer`                                                                                   |
+| `past_usage`   | Keep going past usage limits | the fallback judgement before a wake (D5)                                                  |
+| `merge_shared` | Merge into a shared branch   | the **Go** of a merge into a shared branch of its Project (D12)                            |
 
 An absent kind takes its default. A kind this host does not know is kept and ignored, so
 a later kind is one more row. Acts outside the table are not gated, as today: gating them
@@ -257,6 +259,17 @@ counted by the reader from the entries' times, so the host keeps no clock for it
 Desktop labels the side tabs **Log** and **Grants**, never "Decisions" or "Authority",
 which name a Task's **Decision** and a Run's **Authority**.
 
+**D12. `merge_shared` is judged at the Go, not at admission.** (Amended 2026-12-14, for
+slice 14.) Its default is `own`. D3's admission does not judge it: starting a Release Run
+that waits harms nothing, and its start is `start` or `answer` as before. The host judges it
+at each Go instead, where the merge happens, under D10 of
+[ADR-draft-a-merge-request-is-released-on-a-humans-go](draft-a-merge-request-is-released-on-a-humans-go.md),
+which states its conditions and its harm for Invariant 1, and is asked again at every Go, so a
+narrowed grant or a retargeted merge request takes effect at the next one. A granted merge
+that lands is logged (D6) by the host, from its own records, with **Revert the merge**
+([CONTEXT.md](../../CONTEXT.md)) as its undo: D7's inverse for it starts `revert-merge` with
+that merge request. A merge into the default branch stays locked (D2).
+
 ## Consequences
 
 - The operator can trust a Project's Manager by degrees, and an act they set to "Ask me"
@@ -265,8 +278,8 @@ which name a Task's **Decision** and a Run's **Authority**.
   door's act is carried out, not in a door.
 - Every new wire field is optional: an older Desktop ignores grants, the log and options,
   and its yes to an Escalation with options is refused for want of an option.
-- Slice 14 adds merging a Task's merge request into a shared branch of its Project as one
-  more kind, with a revert as its undo, in an amendment to this ADR.
+- A Manager merges a ready Task into its Project's shared branch with nobody asked, unless
+  the human sets `merge_shared` to "Ask me" (D12).
 
 ## Rejected
 
