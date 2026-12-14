@@ -698,7 +698,7 @@ fn acting(harness: &Harness<App>, runtime: &mut Runtime<App>) -> Vec<String> {
 }
 
 fn with_a_plan_draft(runtime: &mut Runtime<App>) {
-    use collie_desktop_board::record::review::{Anchor, Draft};
+    use collie_desktop_board::record::review::{Anchor, Draft, Kind};
     runtime.state.record.drafts.insert(
         ("inst-pc".to_string(), "r-build".to_string()),
         vec![Draft {
@@ -708,6 +708,7 @@ fn with_a_plan_draft(runtime: &mut Runtime<App>) {
                 quote: "duplicate refunds".into(),
                 run: None,
             },
+            kind: Kind::Comment,
             text: "Say which refund wins".into(),
         }],
     );
