@@ -3,13 +3,14 @@ import * as Arr from "effect/Array";
 import * as Str from "effect/String";
 import { pipe as pipe_ } from "effect/Function";
 import { Result } from "effect";
-import { afterMergeIn, checksIn, criteriaIn } from "./plan";
+import { afterMergeIn, checksIn, criteriaIn, REPO_LINE } from "./plan";
 
 export interface SpecTicket {
   // WARNING: the ticket's one number however it was padded, so `3` is `03` in every revision.
   readonly id: string;
   readonly title: string;
   readonly blockedBy: ReadonlyArray<string>;
+  readonly repo?: string | null;
   readonly criteria: ReadonlyArray<string>;
   readonly afterMerge: ReadonlyArray<string>;
   readonly checks: ReadonlyArray<string>;
@@ -75,6 +76,8 @@ const blockersIn = (body: string) => {
   return Arr.map(ids, ticketNumber);
 };
 
+export const repoIn = (body: string) => Str.trim(REPO_LINE.exec(body)?.[1] ?? "") || null;
+
 export const requirementsIn = (text: string) =>
   Arr.filterMap(sectionAfter(text, /^#+\s+requirements\b/i) ?? [], (line) =>
     line === "" ? Result.failVoid : Result.succeed(line),
@@ -108,6 +111,7 @@ export function ticketsInSpec(text: string) {
       id: ticketNumber(digits),
       title: Str.trim(found[2] ?? ""),
       blockedBy: blockersIn(body),
+      repo: repoIn(body),
       criteria: criteriaIn(body),
       afterMerge: afterMergeIn(body),
       checks: checksIn(body),

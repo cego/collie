@@ -1113,6 +1113,11 @@ export interface HostApi {
    * its card links it, says it waits on it, and follows what the forge says of it.
    */
   readonly mergeRequest: (runId: string, url: string) => Effect.Effect<void>;
+  /** The Project's shared branch a merge request merges into, by its forge or a Run carrying it; null where none is shared. */
+  readonly sharedTarget: (
+    mr: string,
+    cwd: string,
+  ) => Effect.Effect<{ readonly branch: string; readonly name: string } | null>;
   /** The merge request this Run recorded, or null where it recorded none. */
   readonly recordedMergeRequest: (runId: string) => Effect.Effect<string | null>;
   /** The child Run this Run started as `invocation`, or null where it started none. */
@@ -2154,6 +2159,8 @@ export interface ActionFacts {
   readonly diffTarget: string | null;
   /** The shared claims it still holds, by the projects claimed; null where it holds none. */
   readonly claim: string | null;
+  /** The shared branch its merge request merges into, where a Project here names one; Release and Stage wait for that branch's final merge request. */
+  readonly sharedTarget?: string;
 }
 
 /**

@@ -17,6 +17,7 @@ export interface ExecutionResult {
   readonly outcome?: string;
   readonly receipt?: { readonly installation: string; readonly task: string };
   readonly chat?: TaskChatOpened;
+  readonly run?: string;
 }
 
 export type Executor<K extends ActionKind> = (
