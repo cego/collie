@@ -626,18 +626,25 @@ fn empty_said(column: Column) -> &'static str {
     }
 }
 
-/// Done as a quiet list under its days, newest first: each Task's name, stronger while unseen, and
-/// Project dot, and how it ended and when on the right; a run of the same name folds into one row.
+/// Done as a quiet list: unseen Tasks first, each on its own row, then the rest under their days,
+/// newest first, a run of the same name and Project folded into one row.
 fn done_list(app: &App, k: &Kit, done: &[&Placed<'_>], ids: &HashMap<String, String>) -> El {
     let now = app.board.now();
-    let offset = app.offset() as i64;
+    let fixed = app.board.utc_offset.map(i64::from);
+    let offset = move |ms: f64| fixed.unwrap_or_else(|| crate::record::when::local_offset(ms));
     let ended = |p: &Placed<'_>| p.task.ended.unwrap_or(p.task.at);
     let mut done = done.to_vec();
     done.sort_by(|a, b| ended(b).total_cmp(&ended(a)));
+    let (unseen, seen): (Vec<_>, Vec<_>) =
+        done.into_iter().partition(|p| p.task.unseen == Some(true));
     let mut days: Vec<(String, Vec<&Placed<'_>>)> = Vec::new();
-    for p in done {
+    if !unseen.is_empty() {
+        days.push(("Unseen".into(), unseen));
+    }
+    let dated = days.len();
+    for p in seen {
         let day = crate::record::when::day_at(ended(p), now, offset);
-        match days.last_mut() {
+        match days.get_mut(dated..).and_then(|days| days.last_mut()) {
             Some((last, rows)) if *last == day => rows.push(p),
             _ => days.push((day, vec![p])),
         }
@@ -654,9 +661,18 @@ fn done_list(app: &App, k: &Kit, done: &[&Placed<'_>], ids: &HashMap<String, Str
                 .pt(if at == 0 { 0.0 } else { 8.0 })
                 .pl(8.0),
         );
-        for same in rows.chunk_by(|a, b| a.task.name == b.task.name) {
+        if at < dated {
+            list = list.children(
+                rows.iter()
+                    .map(|p| done_row(app, k, p, ids, now, &offset, true)),
+            );
+            continue;
+        }
+        for same in rows
+            .chunk_by(|a, b| a.task.name == b.task.name && a.task.project_id == b.task.project_id)
+        {
             if let [one] = same {
-                list = list.child(done_row(app, k, one, ids, now, offset));
+                list = list.child(done_row(app, k, one, ids, now, &offset, false));
                 continue;
             }
             let fold = format!(
@@ -664,18 +680,22 @@ fn done_list(app: &App, k: &Kit, done: &[&Placed<'_>], ids: &HashMap<String, Str
                 ids[&same[0].key].trim_start_matches("card-")
             );
             let open = app.board.done_open.contains(&fold);
-            let (name, when) = (&same[0].task.name, ended_said(same[0], now, offset));
+            let (name, when) = (&same[0].task.name, ended_said(same[0], now, &offset));
+            let project = project_of(app, same[0].task);
+            let mut said = vec![format!("{name}, {} times, the last {when}", same.len())];
+            if app.nav.scope.is_none()
+                && let Some(project) = &project
+            {
+                said.push(project.clone());
+            }
             let toggled = fold.clone();
             let line = row()
                 .grow(1.0)
                 .min_w(0.0)
                 .gap(8.0)
                 .center_y()
-                .child(done_title(
-                    k,
-                    name,
-                    same.iter().any(|p| p.task.unseen == Some(true)),
-                ))
+                .children(project.map(|name| project_dot(k, &fold, name)))
+                .child(done_title(k, name, false))
                 .child(
                     text(format!("×{}", same.len()))
                         .font(k.ty.small_medium)
@@ -692,8 +712,12 @@ fn done_list(app: &App, k: &Kit, done: &[&Placed<'_>], ids: &HashMap<String, Str
                     )
                     .color(k.c.icon_muted),
                 )
-                .child(done_time(k, same[0], offset));
-            let head = Button::new(format!("{name}, {} times, the last {when}", same.len()))
+                .child(done_time(
+                    k,
+                    same[0].task,
+                    crate::record::when::time_at(ended(same[0]), offset(ended(same[0]))),
+                ));
+            let head = Button::new(said.join(" · "))
                 .variant(ButtonVariant::Ghost)
                 .control_size(ControlSize::Small)
                 .expanded(open)
@@ -706,7 +730,12 @@ fn done_list(app: &App, k: &Kit, done: &[&Placed<'_>], ids: &HashMap<String, Str
                 .build(k)
                 .w_full()
                 .min_w(0.0)
-                .key(fold);
+                .key(fold.clone());
+            let head = if !open && same.iter().any(|p| refocused(app, &ids[&p.key])) {
+                takes_focus(head, fold)
+            } else {
+                head
+            };
             list = list.child(if app.board.needs_only {
                 head.opacity(DIMMED)
             } else {
@@ -715,7 +744,7 @@ fn done_list(app: &App, k: &Kit, done: &[&Placed<'_>], ids: &HashMap<String, Str
             if open {
                 list = list.children(
                     same.iter()
-                        .map(|p| done_row(app, k, p, ids, now, offset).pl(16.0)),
+                        .map(|p| done_row(app, k, p, ids, now, &offset, false).pl(16.0)),
                 );
             }
         }
@@ -723,13 +752,30 @@ fn done_list(app: &App, k: &Kit, done: &[&Placed<'_>], ids: &HashMap<String, Str
     list
 }
 
-fn ended_said(p: &Placed<'_>, now: f64, offset: i64) -> String {
+/// Whether the keyboard is waiting to come back to a control of the card `watched`.
+fn refocused(app: &App, watched: &str) -> bool {
+    app.board.refocus.as_ref().is_some_and(|asked| {
+        asked == watched
+            || asked
+                .strip_prefix(watched)
+                .is_some_and(|rest| rest.starts_with('-'))
+    })
+}
+
+fn takes_focus(el: El, key: String) -> El {
+    el.on_layout_tx(move |app: &mut App, _, tx| {
+        app.board.refocus = None;
+        tx.focus_when_shown(key.clone(), true);
+    })
+}
+
+fn ended_said(p: &Placed<'_>, now: f64, offset: &dyn Fn(f64) -> i64) -> String {
     let task = p.task;
     let at = iso_of(task.ended.unwrap_or(task.at));
     format!(
         "{} {}",
         ending(task),
-        crate::record::when::when_at(&at, now, |_| offset)
+        crate::record::when::when_at(&at, now, offset)
     )
 }
 
@@ -759,10 +805,8 @@ fn done_title(k: &Kit, name: &str, unseen: bool) -> El {
         .min_w(0.0)
 }
 
-/// When a Done row ended, on its day: just the time when it Landed, else how it ended too.
-fn done_time(k: &Kit, p: &Placed<'_>, offset: i64) -> El {
-    let task = p.task;
-    let time = crate::record::when::time_at(task.ended.unwrap_or(task.at), offset);
+/// When a Done row ended: just `time` when it Landed, else how it ended too.
+fn done_time(k: &Kit, task: &Task, time: String) -> El {
     let said = if task.landed {
         time
     } else {
@@ -771,20 +815,35 @@ fn done_time(k: &Kit, p: &Placed<'_>, offset: i64) -> El {
     text(said).font(k.ty.small).color(k.c.text_faint)
 }
 
+fn project_of(app: &App, task: &Task) -> Option<String> {
+    task.project_id
+        .as_ref()
+        .and_then(|id| id.as_ref())
+        .and_then(|id| project_name(app, id))
+}
+
+fn project_dot(k: &Kit, key: &str, name: String) -> El {
+    el().key(format!("{key}-project"))
+        .w(7.0)
+        .h(7.0)
+        .radius(3.5)
+        .fill(k.c.text_faint)
+        .label(name.clone())
+        .help(name)
+}
+
+/// A Done row; `dated` says its day beside its time, where no day heading does.
 fn done_row(
     app: &App,
     k: &Kit,
     p: &Placed<'_>,
     ids: &HashMap<String, String>,
     now: f64,
-    offset: i64,
+    offset: &dyn Fn(f64) -> i64,
+    dated: bool,
 ) -> El {
     let task = p.task;
-    let project = task
-        .project_id
-        .as_ref()
-        .and_then(|id| id.as_ref())
-        .and_then(|id| project_name(app, id));
+    let project = project_of(app, task);
     let mut said = vec![task.name.clone(), ended_said(p, now, offset)];
     if app.nav.scope.is_none()
         && let Some(project) = &project
@@ -794,23 +853,20 @@ fn done_row(
     let opens = p.key.clone();
     let watched = &ids[&p.key];
     let key = format!("done-{}", watched.trim_start_matches("card-"));
-    let dot = project.map(|name| {
-        el().key(format!("{key}-project"))
-            .w(7.0)
-            .h(7.0)
-            .radius(3.5)
-            .fill(k.c.text_faint)
-            .label(name.clone())
-            .help(name)
-    });
+    let at = task.ended.unwrap_or(task.at);
+    let time = if dated {
+        crate::record::when::when_at(&iso_of(at), now, offset)
+    } else {
+        crate::record::when::time_at(at, offset(at))
+    };
     let line = row()
         .grow(1.0)
         .min_w(0.0)
         .gap(8.0)
         .center_y()
-        .children(dot)
+        .children(project.map(|name| project_dot(k, &key, name)))
         .child(done_title(k, &task.name, task.unseen == Some(true)))
-        .child(done_time(k, p, offset));
+        .child(done_time(k, task, time));
     let row = Button::new(said.join(" · "))
         .variant(ButtonVariant::Ghost)
         .control_size(ControlSize::Small)
@@ -820,17 +876,8 @@ fn done_row(
         .w_full()
         .min_w(0.0)
         .key(key.clone());
-    let prefix = format!("{watched}-");
-    let row = if app
-        .board
-        .refocus
-        .as_ref()
-        .is_some_and(|asked| asked == watched || asked.starts_with(&prefix))
-    {
-        row.on_layout_tx(move |app: &mut App, _, tx| {
-            app.board.refocus = None;
-            tx.focus_when_shown(key.clone(), true);
-        })
+    let row = if refocused(app, watched) {
+        takes_focus(row, key)
     } else {
         row
     };

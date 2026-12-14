@@ -658,8 +658,10 @@ Desktop draws the same Tasks as the loop they go round, in four columns by the p
 host serves: **Planning**, **Building**, **Review & test** and **Done**. Each column's head
 counts its Tasks and, in amber, how many need you; inside it, Tasks that need you come
 first, then the newest. A card that needs you wears an amber **Needs you** chip, and the
-sidebar counts those per Project. Done is a quiet list, a line per Task with how it ended,
-the day and its Project, unseen first, with **Archived Tasks** at its foot. A Task from a
+sidebar counts those per Project. Done is a quiet list, a line per Task with its Project's dot,
+how it ended and when: unseen Tasks first under **Unseen**, each on its own line, then the rest
+under their days, newest first, where a run of one name from one Project folds into a line with
+its count. **Archived Tasks** is at its foot. A Task from a
 host that serves no phase is drawn in Building with no chip, its question still on its
 card. The headline says `N need you · moving · plans ready to hand over · quiet`, leaving
 out a clause that counts nothing. **Needs you only** dims every other card and leaves the

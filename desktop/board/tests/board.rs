@@ -229,7 +229,7 @@ fn runtime_of(harness: &Harness<App>, items: Vec<Value>) -> Runtime<App> {
 }
 
 #[test]
-fn done_lists_the_newest_first_seen_or_not_and_counts_every_finished_one() {
+fn done_lists_an_unseen_task_first_and_counts_every_finished_one() {
     let harness = Harness::new();
     let runtime = runtime_of(
         &harness,
@@ -263,7 +263,11 @@ fn done_lists_the_newest_first_seen_or_not_and_counts_every_finished_one() {
                 .map(String::from)
         })
         .collect();
-    assert_eq!(rows, ["done-t-seen", "done-t-unseen"]);
+    assert_eq!(rows, ["done-t-unseen", "done-t-seen"]);
+    assert_eq!(
+        keyed_in(&runtime, "done-list", "done-day-")[0]["name"],
+        "Unseen"
+    );
     let (done, _) = runtime.presented("done").expect("the Done column");
     let (fold, _) = runtime
         .presented("finished-archived")
@@ -410,6 +414,77 @@ fn done_folds_a_run_of_same_named_rows_into_one_with_a_count_that_opens_them() {
     ));
     press(&mut runtime, "done-fold-t-1");
     assert_eq!(rows(&runtime), ["done-t-other", "done-fold-t-1"]);
+}
+
+#[test]
+fn an_unseen_task_is_never_folded_behind_a_same_named_one() {
+    let harness = Harness::new();
+    let ended = |id: &str, ago: f64, unseen: bool| {
+        phased(
+            id,
+            "PM tick",
+            "done",
+            "done",
+            json!({"landed": true, "unseen": unseen, "ended": NOW - ago * 60_000.0}),
+        )
+    };
+    let runtime = runtime_of(
+        &harness,
+        vec![snapshot(
+            &pc(),
+            vec![
+                ended("t-1", 60.0, false),
+                ended("t-2", 70.0, true),
+                ended("t-3", 80.0, false),
+            ],
+        )],
+    );
+    let rows: Vec<String> = keyed_in(&runtime, "done-list", "done-")
+        .iter()
+        .filter_map(|n| n["key"].as_str().map(String::from))
+        .filter(|k| !k.starts_with("done-day-") && k != "done-list")
+        .collect();
+    assert_eq!(rows, ["done-t-2", "done-fold-t-1"]);
+    let fold = node(&runtime, "done-fold-t-1").unwrap();
+    assert!(
+        fold["name"].as_str().unwrap().contains("2 times"),
+        "{}",
+        fold["name"]
+    );
+}
+
+#[test]
+fn a_folded_done_row_keeps_its_projects_dot_named_for_the_reader() {
+    let harness = Harness::new();
+    let refunds = |id: &str, ago: f64| {
+        in_payments(
+            phased(
+                id,
+                "Refunds",
+                "done",
+                "done",
+                json!({"landed": true, "ended": NOW - ago * 60_000.0}),
+            ),
+            false,
+        )
+    };
+    let runtime = runtime_of(
+        &harness,
+        vec![snapshot_with(
+            &pc(),
+            vec![refunds("t-1", 60.0), refunds("t-2", 70.0)],
+            vec![project("project-payments", "Payments", false, false)],
+        )],
+    );
+    assert!(
+        runtime
+            .elements()
+            .iter()
+            .any(|e| e.key.as_deref() == Some("done-fold-t-1-project")),
+        "the fold's Project dot"
+    );
+    let name = node(&runtime, "done-fold-t-1").unwrap()["name"].clone();
+    assert!(name.as_str().unwrap().ends_with("Payments"), "{name}");
 }
 
 #[test]
