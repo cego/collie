@@ -1225,6 +1225,48 @@ test("a put-off suggestion keeps its Not now and marks an issue no longer finish
     }),
   ));
 
+test("a put-off suggestion marks an issue stale that lost its release tag, though the backlog leaves it unjudged", () => {
+  const tagged = (carried: ReadonlyArray<string>) => {
+    const returned: ForgeModel = {
+      ...forgeModel("github", PAYMENTS_REPO),
+      mrs: [
+        { project: PAYMENTS_REPO, iid: "7", state: "merged", mergedSha: MERGED },
+        { project: PAYMENTS_REPO, iid: "8", state: "merged", mergedSha: MERGED_8 },
+      ],
+      releases: [{ tag: "v1.4.0", sha: "be11e5d" }],
+      ancestry: { be11e5d: carried },
+    };
+    return returned;
+  };
+  return hosting(tagged([MERGED, MERGED_8]), "github", (host, faked) =>
+    Effect.gen(function* () {
+      const { door, payments, proposal, hash } = yield* finishedIssues(host, true);
+      yield* (yield* operatorOf(host)).decline({ proposal, hash, request: "not-now" });
+      yield* faked.set(tagged([MERGED]));
+      expect(rowOf(yield* backlogOf(door, payments), "PAY-2")?.finished?.verdict).toBe("unjudged");
+      expect((yield* backlogOf(door, payments)).suggestion).toMatchObject({
+        id: proposal,
+        hash,
+        stale: [1],
+        putOff: true,
+      });
+    }),
+  );
+});
+
+test("a yes still moves an issue whose identifier changed when it moved team in the same Project", () =>
+  hosting(bothMerged(), "github", (host) =>
+    Effect.gen(function* () {
+      const { proposal, hash } = yield* finishedIssues(host, true);
+      const at = Option.getOrThrow(
+        Arr.findFirstIndex(linear.issues, (one) => one.id === issueId(2)),
+      );
+      linear.issues[at] = { ...linear.issues[at]!, identifier: "OPS-19" };
+      yield* (yield* operatorOf(host)).confirm({ proposal, hash, request: "move-1" });
+      expect(Arr.map(moves(), (one) => one.variables.id)).toContain(issueId(1));
+    }),
+  ));
+
 test("a yes to a suggestion no longer current is refused before Linear is written, though no read replaced it", () =>
   hosting(bothMerged(), "github", (host) =>
     Effect.gen(function* () {

@@ -108,17 +108,19 @@ export const readIssues = Effect.fn("Backlog.readIssues")(function* (
 const taskOf = Effect.fn("Backlog.taskOf")(function* (
   link: { readonly installation: string; readonly task: string } | undefined,
   label: string,
+  named: boolean,
 ) {
   if (link === undefined) {
     return {};
   }
-  const local = yield* readTask(link.task);
+  const local = named ? yield* readTask(link.task) : null;
   return { task: { installation: link.installation, id: link.task, name: local?.label ?? label } };
 });
 
 const linked = Effect.fn("Backlog.linked")(function* (
   workspace: string,
   items: ReadonlyArray<Item & { readonly key: string; readonly label: string }>,
+  named = true,
 ) {
   const rows = yield* LinearIndex.use((index) =>
     index.taken(
@@ -128,7 +130,7 @@ const linked = Effect.fn("Backlog.linked")(function* (
   );
   return yield* Effect.forEach(items, ({ key, label, ...item }) =>
     Effect.map(
-      taskOf(Option.getOrUndefined(Arr.findFirst(rows, (row) => row.issue === key)), label),
+      taskOf(Option.getOrUndefined(Arr.findFirst(rows, (row) => row.issue === key)), label, named),
       (task) => ({ ...item, ...task }),
     ),
   );
@@ -315,12 +317,6 @@ const judgedWith = Effect.fn("Backlog.judged")(function* (
   });
 });
 
-const judged = (env: PluginEnv, items: ReadonlyArray<Item>, taskRuns: TaskRuns) =>
-  Effect.map(
-    judgedWith(env, items, taskRuns),
-    Arr.map((one) => one.item),
-  );
-
 const linearSource = Effect.fn("Backlog.linear")(function* (
   env: PluginEnv,
   project: string,
@@ -357,7 +353,11 @@ const linearSource = Effect.fn("Backlog.linear")(function* (
       return one.assignee === null ? item : { ...item, assignee: one.assignee.name };
     }),
   );
-  const read = taskRuns === undefined ? items : yield* judged(env, items, taskRuns);
+  const checked =
+    taskRuns === undefined
+      ? Arr.map(items, (item) => ({ item, waits: undefined }))
+      : yield* judgedWith(env, items, taskRuns);
+  const read = Arr.map(checked, (one) => one.item);
   const returned: ProjectBacklog = { source, items: read, next: page.success.next };
   // WARNING: suggested from the first page only, so an issue past it is not suggested until it reaches that page.
   if (suggest === undefined || after !== undefined) {
@@ -370,8 +370,12 @@ const linearSource = Effect.fn("Backlog.linear")(function* (
       : [];
   });
   const unjudged = Arr.flatMap(page.success.issues, (issue) => {
-    const item = Arr.findFirst(read, (one) => one.ref === issue.identifier);
-    return Option.isSome(item) && item.value.finished?.verdict === "unjudged" ? [issue.id] : [];
+    const one = Arr.findFirst(checked, (one) => one.item.ref === issue.identifier);
+    return Option.isSome(one) &&
+      one.value.item.finished?.verdict === "unjudged" &&
+      one.value.waits === undefined
+      ? [issue.id]
+      : [];
   });
   const suggested: ProjectBacklog = {
     ...returned,
@@ -702,33 +706,31 @@ export const notCurrent = Effect.fn("Backlog.notCurrent")(function* (
         Arr.map(moving, (action) => action.issue),
       ),
     ),
-    Effect.flatMap((issues) =>
-      linked(
+    Effect.flatMap((issues) => {
+      const kept = Arr.filter(issues, (issue) => issue.project?.id === link.id);
+      return linked(
         link.workspace,
-        Arr.flatMap(issues, (issue) =>
-          issue.project?.id === link.id
-            ? [
-                {
-                  key: issue.id,
-                  label: `${issue.identifier} ${issue.title}`,
-                  ref: issue.identifier,
-                  title: issue.title,
-                  state: "",
-                  url: issue.url,
-                },
-              ]
-            : [],
-        ),
-      ),
-    ),
-    Effect.flatMap((items) => judgedWith(env, items, taskRuns)),
+        Arr.map(kept, (issue) => ({
+          key: issue.id,
+          label: `${issue.identifier} ${issue.title}`,
+          ref: issue.identifier,
+          title: issue.title,
+          state: "",
+          url: issue.url,
+        })),
+        false,
+      ).pipe(
+        Effect.flatMap((items) => judgedWith(env, items, taskRuns)),
+        Effect.map(Arr.zipWith(kept, (one, issue) => ({ id: issue.id, waits: one.waits }))),
+      );
+    }),
     Effect.result,
   );
   if (Result.isFailure(checked)) {
     return `the issues could not be read to check they are still finished: ${checked.failure.message}; nothing was moved`;
   }
   const gone = Arr.flatMap(moving, (action) => {
-    const found = Arr.findFirst(checked.success, (one) => one.item.ref === action.identifier);
+    const found = Arr.findFirst(checked.success, (one) => one.id === action.issue);
     return Option.isNone(found)
       ? [`${action.identifier} is no longer in the Project`]
       : found.value.waits === undefined

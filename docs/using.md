@@ -1460,7 +1460,8 @@ or chat carrying your words. An agent's yes is refused, since it waits for the o
 yes each issue is read again: one Linear already completed or canceled, or that someone moved
 out of the state it was suggested from, is skipped and named; the rest are moved and read back.
 When the finished set changes, the host records a new suggestion and declines the old one
-itself; an issue the forge could not be read for this time does not change it. You may leave issues out of the yes (`--skip` on
+itself; an issue the forge could not be read for this time does not change it, unless what was read
+says it waits. You may leave issues out of the yes (`--skip` on
 `collie confirm`, an unticked issue in Desktop): those stay as they are, and are suggested
 again only when another issue is finished. After a yes, an issue whose move failed, or that
 was skipped because it had moved, is suggested again on the next read. Declining it yourself
@@ -1468,7 +1469,7 @@ is Not now: the backlog answers it with `putOff`, and nothing is suggested again
 issue is finished. Your later yes to the suggestion you put off still moves it, while it is the
 Project's latest; once another issue is finished it is replaced, and the yes is refused. An
 issue of a put-off suggestion that is no longer finished (its Task has a Run going again, or a
-merge request stopped counting) is marked `stale` in it, and Desktop leaves it unticked; the
+merge request stopped counting, even while its forge cannot be read) is marked `stale` in it, and Desktop leaves it unticked; the
 suggestion and your Not now are kept, and the issue's return is not counted as another issue
 finished. Before any yes moves anything, the host reads the issues it would move from Linear again, in one
 read, and refuses the yes, moving nothing, if one has left the Project, cannot be read, or has a
