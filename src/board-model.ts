@@ -626,6 +626,54 @@ export type ManagerWokenBy = (typeof MANAGER_WOKEN_BY)[number];
 const ManagerOutOfUsage = Schema.Struct({ until: Schema.optionalKey(Schema.String) }).annotate({
   identifier: "ManagerOutOfUsage",
 });
+export const ManagerLogReceipt = Schema.Struct({
+  request: Schema.String,
+  state: Schema.String,
+  note: Schema.String,
+  run: Schema.optionalKey(Schema.String),
+}).annotate({ identifier: "ManagerLogReceipt" });
+
+const LoggedAction = Schema.StructWithRest(Schema.Struct({ kind: Schema.String }), [
+  Schema.Record(Schema.String, Schema.Json),
+]);
+
+export const ManagerLogEntry = Schema.Struct({
+  id: Schema.String,
+  at: Schema.String,
+  kind: Schema.Literals(["acted", "escalated"]),
+  act: Schema.optionalKey(LoggedAction),
+  grant: Schema.optionalKey(Schema.String),
+  task: Schema.optionalKey(Schema.String),
+  run: Schema.optionalKey(Schema.String),
+  why: Schema.optionalKey(Schema.String),
+  evidence: Schema.Array(Schema.String),
+  receipt: Schema.optionalKey(ManagerLogReceipt),
+  undo: Schema.optionalKey(
+    Schema.Struct({ label: Schema.String, action: LoggedAction }).annotate({
+      identifier: "ManagerUndo",
+    }),
+  ),
+  undone: Schema.optionalKey(
+    Schema.Struct({ at: Schema.String, by: Schema.String, receipt: ManagerLogReceipt }).annotate({
+      identifier: "ManagerUndone",
+    }),
+  ),
+}).annotate({ identifier: "ManagerLogEntry" });
+export type ManagerLogEntry = typeof ManagerLogEntry.Type;
+
+export const ManagerLogPage = Schema.Struct({
+  entries: Schema.Array(ManagerLogEntry),
+  count: Schema.Int,
+  next: Schema.optionalKey(Schema.String),
+}).annotate({ identifier: "ManagerLogPage" });
+export type ManagerLogPage = typeof ManagerLogPage.Type;
+
+export const ManagerLogMarker = Schema.Struct({
+  latest: Schema.String,
+  count: Schema.Int,
+}).annotate({ identifier: "ManagerLogMarker" });
+export type ManagerLogMarker = typeof ManagerLogMarker.Type;
+
 export const ProjectView = Schema.Struct({
   installation: Schema.String,
   id: Schema.String,
@@ -676,12 +724,14 @@ export const ProjectView = Schema.Struct({
       rotated: Schema.optionalKey(ManagerRotated),
       grants: Schema.optionalKey(ManagerGrants),
       outOfUsage: Schema.optionalKey(ManagerOutOfUsage),
+      log: Schema.optionalKey(ManagerLogMarker),
     }).annotate({ identifier: "ProjectManager" }),
   ),
   // WARNING: also beside manager, so a Protocol 5 reader of a Project with no live Manager still decodes it.
   grants: Schema.optionalKey(ManagerGrants),
   // WARNING: its Manager's first choice has no room and past_usage is ask, so nothing is woken until usage returns.
   outOfUsage: Schema.optionalKey(ManagerOutOfUsage),
+  log: Schema.optionalKey(ManagerLogMarker),
 });
 export type ProjectView = typeof ProjectView.Type;
 export const ProjectSuggestion = Schema.Struct({
@@ -1832,6 +1882,7 @@ export const ManagerReport = Schema.Struct({
     checkIn: Schema.optionalKey(Schema.Literals(["off", "30m", "2h"])),
     paused: Schema.optionalKey(Schema.Boolean),
   }),
+  log: Schema.optionalKey(ManagerLogPage),
 });
 
 export const newsItemText = ({ text, project }: (typeof NewsBatch.Type)["items"][number]) =>
@@ -2162,6 +2213,8 @@ export const FrontDoorRpcs = RpcGroup.make(
       request: Schema.String,
       // WARNING: names the Task a destructive choice is about; its actions wait for the operator's confirm.
       escalate: Schema.optionalKey(Schema.String),
+      why: Schema.optionalKey(Schema.String),
+      evidence: Schema.optionalKey(Schema.Array(Schema.String)),
     },
     success: SteerOutcome,
   }),
@@ -2169,6 +2222,8 @@ export const FrontDoorRpcs = RpcGroup.make(
     payload: {
       actions: Schema.Array(Schema.Json),
       request: Schema.String,
+      why: Schema.optionalKey(Schema.String),
+      evidence: Schema.optionalKey(Schema.Array(Schema.String)),
       shown: Schema.optional(RunRevision),
     },
     success: Schema.Array(ActionResult),
@@ -2389,7 +2444,11 @@ export const FrontDoorRpcs = RpcGroup.make(
     error: Schema.Union([HostRefused, RequestConflict]),
   }),
   Rpc.make("manager", {
-    payload: { project: Schema.String },
+    payload: {
+      project: Schema.String,
+      before: Schema.optionalKey(Schema.String),
+      limit: Schema.optionalKey(Schema.Int),
+    },
     success: ManagerReport,
     error: HostRefused,
   }),
@@ -3531,6 +3590,7 @@ export interface ProjectFacts {
   readonly manager?: ProjectView["manager"];
   readonly grants?: ProjectView["grants"];
   readonly outOfUsage?: ProjectView["outOfUsage"];
+  readonly log?: ProjectView["log"];
 }
 // WARNING: counted per Task, so two questions on one Task add one to Needs you.
 export function projectViews(options: {
@@ -3581,6 +3641,7 @@ export function projectViews(options: {
     const state = {
       ...(project.grants !== undefined && { grants: project.grants }),
       ...(project.outOfUsage !== undefined && { outOfUsage: project.outOfUsage }),
+      ...(project.log !== undefined && { log: project.log }),
     };
     const managed: ProjectView = { ...described, ...state };
     return project.manager === undefined

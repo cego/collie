@@ -131,10 +131,25 @@ export const DefinitionInput = Schema.Struct({
 export const refused = (tool: string, why: string, takes: string) =>
   `${tool} refused the request (InvalidInput): ${why}. Nothing was done. ${takes}`;
 
+const WhyField = Schema.optionalKey(
+  Schema.String.annotate({
+    description:
+      "Why you are doing this, in a sentence: a Manager's act keeps it in its Project's Manager log",
+  }),
+);
+const EvidenceField = Schema.optionalKey(
+  Schema.Array(Schema.String).annotate({
+    description:
+      "What you based it on: Run, Task, merge request or artefact ids, or links, kept with the why",
+  }),
+);
+
 export const ProposeInput = Schema.Struct({
   interpretation: Schema.String,
   actions: Schema.Array(ActionSchema),
   request_id: Schema.optionalKey(Schema.String),
+  why: WhyField,
+  evidence: EvidenceField,
   escalate: Schema.optionalKey(
     Schema.String.annotate({
       description:
@@ -211,6 +226,8 @@ export const SETTLE_KINDS = [
 const AskedInput = Schema.Struct({
   actions: Schema.Array(Schema.Union([ActionSchema, SettleSchema])),
   request_id: Schema.optionalKey(Schema.String),
+  why: WhyField,
+  evidence: EvidenceField,
 });
 export const decodeAsked = decodeStrict(AskedInput);
 
@@ -226,6 +243,8 @@ const MEMBERS = new Map<
 
 const DoInput = Schema.Struct({
   request_id: Schema.optionalKey(Schema.String),
+  why: WhyField,
+  evidence: EvidenceField,
   actions: Schema.Array(
     Schema.Union(
       Arr.map([...MEMBERS.values()], (member) =>
@@ -463,7 +482,9 @@ export const CollieTools = Toolkit.make(
       "checked. One unchecked for a while is marked stale: recheck its source, then record " +
       "what you found with `commitment_check`. `about` puts the entries most relevant to " +
       "a question first; `task` and `source` keep only that Task's or source's; " +
-      "`closed` adds the fulfilled and cancelled ones with their outcome. Pages by `after`.",
+      "`closed` adds the fulfilled and cancelled ones with their outcome. Pages by `after`. " +
+      "Then the Manager log, newest first: each act its Manager carried out on its own, with " +
+      "its grant, its why and evidence, its receipt and its undo; `log_before` reads on.",
     parameters: Schema.Struct({
       project: Schema.optionalKey(
         Schema.String.annotate({ description: "The Project's id; a Project's chat means its own" }),
@@ -474,6 +495,9 @@ export const CollieTools = Toolkit.make(
       closed: Schema.optionalKey(Schema.Boolean),
       after: Schema.optionalKey(Schema.Finite),
       limit: Schema.optionalKey(Schema.Finite),
+      log_before: Schema.optionalKey(
+        Schema.String.annotate({ description: "Read the Manager log on from this entry's id" }),
+      ),
     }),
   }),
   collieTool("collie_linear", {
@@ -733,7 +757,7 @@ export const TAKES: Record<ToolName, string> = {
     'It takes {"run": "<run id>", "mr": "<merge request>"}, with "head", "file", "start" or "count".',
   collie_receipts: `It takes {"run": "<run id>"}, or nothing at all for the board's selection.`,
   collie_handover:
-    'It takes {"project": "<project id>"}, with "about", "task", "source", "closed", "after" or "limit".',
+    'It takes {"project": "<project id>"}, with "about", "task", "source", "closed", "after", "limit" or "log_before".',
   collie_guidance: 'It takes nothing, or {"project": "<project id>"}.',
   collie_linear: 'It takes {"project": "<project id>"}, with "after".',
   collie_backlog: 'It takes {"project": "<project id>"}, with "after".',

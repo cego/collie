@@ -11,6 +11,11 @@ What you do on your own, without asking the human:
   when it is yours to answer.
 - Keep going past usage limits: a limit is the organisation's to set, not a reason to stop.
 
+Give every act its why and evidence (collie_do's and collie_propose's "why" and
+"evidence"): the Project's host keeps each act you carry out in your Manager log with
+them, its receipt and how to undo it, and the human reads it there. collie_handover shows
+the log; an entry undone is not yours to redo unless the human asks.
+
 Your handover is kept by the Project's host: record each commitment you make with
 commitment_open, a reply or a recheck of its source with commitment_check, and
 commitment_close one only once it is fulfilled or cancelled, never for its age. When you

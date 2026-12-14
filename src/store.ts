@@ -908,6 +908,19 @@ export const migrations = (imports: {
       WHERE manager IS NOT NULL
     `;
   }),
+  "62_manager_log": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`
+      CREATE TABLE IF NOT EXISTS collie_manager_log (
+        seq INTEGER PRIMARY KEY,
+        project TEXT NOT NULL,
+        request TEXT NOT NULL,
+        record TEXT NOT NULL,
+        UNIQUE (project, request)
+      )
+    `;
+    yield* sql`CREATE INDEX IF NOT EXISTS collie_manager_log_newest ON collie_manager_log (project, seq)`;
+  }),
   "61_decision_humans_say": Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     const cols = yield* sql<{ readonly name: string }>`PRAGMA table_xinfo(collie_decisions)`;

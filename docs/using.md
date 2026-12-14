@@ -3902,6 +3902,41 @@ marked with one of them, and the start of Release or Stage, whose definitions na
 their start ships under. An agent, the Manager included, may set a grant to `ask`; only you, or
 chat carrying your words, set one back to `own`. A changed grant is told to a live Manager.
 
+#### The Manager log
+
+**Every act a Manager carries out on its own is one entry in its Project's Manager log**, kept
+in the database of the host that keeps the Project. An act that applied and one that failed
+are both kept, with its outcome; one refused for a grant is not, since nothing was done. Task
+posts, commitments, following a Task and an undo itself make no entry; a Task Decision makes
+one. Each entry has an id (`log-<n>`), when, the act, the grant it was taken under, the Task
+or Run it was about, the Manager's why and evidence (`No reason given` when it gave none),
+and its receipt: the request id, `applied` or `failed`, what the host said and, for a
+start, the new Run. The same request asked again keeps its one entry.
+
+An entry whose act applied may carry an undo, which is what Collie carries out to reverse it:
+
+- a start, a taken offer or a follow-up that started a Run: **Stop the Run**;
+- a stop: **Resume it**; a hold: **Lift the hold**; a lifted hold: **Hold it again**;
+- filing a Task: filing it back into the Manager's Project;
+- adding a Schedule: removing it; pausing or resuming one: the other;
+- starring or unstarring a Project: the other.
+
+Anything else has no undo, such as an answer, a delivery, a new Task or a Decision: it has
+already happened. `collie project manager <project> --undo log-<n>`, or
+`manager_undo {project, entry}` from an agent or chat, carries out the undo as whoever asks,
+under the same checks and grants as if they had asked for it themselves. It applies once:
+asked again, or by two at once, the second is refused as already undone. The entry then
+says who undid it, when and the receipt, and the Manager is told. An undo that does not
+apply leaves the entry as it was and says why, as does one whose target has moved on: a Run
+already stopped or finished, a Run no longer stopped, held or not held.
+
+`collie project manager <project> --log` reads the log newest first, 20 entries at a time,
+and `--before log-<n>` reads on; `--json` answers `{entries, count, next}`. The host's
+`manager` front-door call answers the same pages, and the Manager reads them at the end of
+`collie_handover`, with `log_before`. The board's Project carries `log`, its newest entry's id
+and the count. A rotated Manager's first message carries its grants and the newest 20
+entries, with how many older ones were left out and which were undone.
+
 **The Manager wakes on its Project's News.** The host judges only when something happens: a
 News item about one of the Project's Runs is journaled, the Manager's turn ends, someone tells
 it, or its check-in fires; nothing polls. A Decision or a consequential item is urgent: it

@@ -942,7 +942,7 @@ by id, and anyone brings it back with `project_artefact_restore`.
 
 An agent reaches all of this through `collie_do`'s `project_create`, `project_set_repository`, `project_star`,
 `project_unstar`, `project_archive`, `project_restore`, `task_file`, `task_follow`,
-`task_unfollow`, `task_archive`, `task_restore`, `task_chat`, `manager_open`, `manager_set`, `manager_rotate`, `manager_tell` and `manager_reply`, which take the same ids and are carried out by the Machine that owns them. Labels come from the work and existing Task
+`task_unfollow`, `task_archive`, `task_restore`, `task_chat`, `manager_open`, `manager_set`, `manager_rotate`, `manager_undo`, `manager_tell` and `manager_reply`, which take the same ids and are carried out by the Machine that owns them. Labels come from the work and existing Task
 labels, and do not decide membership. A label you change is left alone.
 
 ```sh
@@ -954,6 +954,10 @@ collie project manager project-1a2b3c4d --set routine=next --set quiet=22:00-07:
 collie project manager project-1a2b3c4d --pause
 collie project manager project-1a2b3c4d --rotate
 collie project manager project-1a2b3c4d --grant heal=ask --grant past_usage=ask
+collie project manager project-1a2b3c4d --log --json
+collie project manager project-1a2b3c4d --log --before log-41
+collie project manager project-1a2b3c4d --undo log-42
+collie act '{"kind":"stop","run":"run-1a2b3c4d"}' --why "it retries a dead endpoint" --evidence run-1a2b3c4d
 collie project tell project-1a2b3c4d "Refunds wait for Friday's release."
 ```
 
@@ -975,10 +979,18 @@ refused alongside `--set`, `--pause` or `--resume`. `routine=warm|next`,
 answers with every grant; `merge_default`, `release` and `stage` are refused, since they are
 always yours ([what a Manager does on its own](using.md#what-a-manager-does-on-its-own)).
 An agent may set a grant to `ask`; only you, or chat carrying your words, set one to `own`.
+`--log` reads the Project's [Manager log](using.md#the-manager-log), each act its Manager
+carried out on its own with its receipt and undo, newest first, 20 at a time; `--before
+<entry>` reads on, and `--json` answers `{entries, count, next}`. `--undo <entry>` carries
+out the entry's undo as you, under the usual checks, once: a second undo, an entry with no
+undo and a target that has moved on (a Run already stopped, say) are refused with the entry
+left as it was. `collie act`'s `--why` and repeatable `--evidence`, and `collie_do`'s and
+`collie_propose`'s `why` and `evidence`, are kept on a Manager's entry; a proposal's `why` is
+also its audit line's `reason`.
 `project tell` wakes it now with the words and what is held for it, and is refused while it
 is paused. The actions are `manager_open {project}`, `manager_set {project, agent?, effort?,
 fallbacks?, default?, wake?: {routine?, quiet?, checkIn?}, paused?, grants?: {<kind>: own|ask}}` (`quiet: null` clears
-it), `manager_rotate {project}`, `manager_tell {project, words?}` and `manager_reply {to, words}`, which puts a Manager's
+it), `manager_rotate {project}`, `manager_undo {project, entry}`, `manager_tell {project, words?}` and `manager_reply {to, words}`, which puts a Manager's
 reply in the Flock's News.
 
 An agent's commands retain their Run's Task scope, with related Runs reachable through

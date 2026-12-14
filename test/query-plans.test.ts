@@ -18,6 +18,7 @@ import { tasksMrs } from "../src/board";
 import { runEffect } from "./support/effect";
 import { isVersionProbe, issued } from "./support/records";
 import { pushedBy } from "../src/pushes";
+import { ManagerLog, managerLogLayer } from "../src/manager-log";
 
 interface PlanRow {
   readonly id: number;
@@ -687,6 +688,59 @@ test("a backlog read takes the Runs and the branch rows of all its Tasks in one 
         expect((yield* issued(store.inTasks(["task-1", "task-2", "task-3"]))).statements).toBe(1);
         expect(yield* issued(store.inTasks([]))).toMatchObject({ statements: 0 });
         expect((yield* issued(tasksMrs([[], [], []]))).statements).toBe(1);
+      }).pipe(Effect.provide(layer));
+    }).pipe(Effect.scoped),
+  ));
+
+test("a Manager log page reads newest first by its index, and a warm board reads no log", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const dir = yield* fs.makeTempDirectoryScoped({ prefix: "collie-manager-log-reads-" });
+      const layer = managerLogLayer.pipe(
+        Layer.provideMerge(storeLayer(dir)),
+        Layer.provideMerge(SqliteClient.layer({ filename: `${dir}/host.db` })),
+        Layer.provideMerge(Reactivity.layer),
+      );
+      yield* Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const log = yield* ManagerLog;
+        assertIndexed(
+          "ManagerLog.page",
+          yield* explain(
+            sql,
+            `SELECT seq, record FROM collie_manager_log WHERE project = ? AND seq < ? ORDER BY seq DESC LIMIT ?`,
+            ["p", 10, 21],
+          ),
+          { requireSubstrings: ["collie_manager_log_newest"] },
+        );
+        assertIndexed(
+          "ManagerLog.put",
+          yield* explain(
+            sql,
+            `SELECT seq, record FROM collie_manager_log WHERE project = ? AND request = ?`,
+            ["p", "r"],
+          ),
+        );
+        expect(
+          yield* explain(
+            sql,
+            `SELECT project, max(seq) AS latest, count(*) AS count FROM collie_manager_log GROUP BY project`,
+          ),
+        ).toEqual([expect.stringContaining("USING COVERING INDEX collie_manager_log_newest")]);
+        for (const at of [1, 2, 3]) {
+          yield* log.put("p", `r-${at}`, {
+            at: "2026-12-14T00:00:00.000Z",
+            kind: "acted",
+            evidence: [],
+          });
+        }
+        const page = yield* issued(log.page("p", undefined, 2));
+        expect(page.statements).toBe(2);
+        expect(page.value).toMatchObject({ count: 3, next: "log-2" });
+        const warm = yield* issued(log.markers);
+        expect(warm.statements).toBe(0);
+        expect(warm.value.get("p")).toEqual({ latest: "log-3", count: 3 });
       }).pipe(Effect.provide(layer));
     }).pipe(Effect.scoped),
   ));

@@ -1952,6 +1952,14 @@ const opResultOf: (said: SteerOutcome) => OpResult = (said) => {
     : err("operation_failed", said.human);
 };
 
+const reasonsOf = (given: {
+  readonly why?: string | undefined;
+  readonly evidence?: ReadonlyArray<string> | undefined;
+}) => ({
+  ...(given.why !== undefined && given.why !== "" && { why: given.why }),
+  ...(given.evidence !== undefined && given.evidence.length > 0 && { evidence: given.evidence }),
+});
+
 export const proposeActions: (
   env: PluginEnv,
   options: {
@@ -1961,6 +1969,8 @@ export const proposeActions: (
     readonly actions: ReadonlyArray<Action>;
     readonly request: string;
     readonly escalate?: string | undefined;
+    readonly why?: string | undefined;
+    readonly evidence?: ReadonlyArray<string> | undefined;
   },
 ) => Effect.Effect<OpResult, never, Client> = (env, options) =>
   asks(
@@ -1971,6 +1981,7 @@ export const proposeActions: (
         interpretation: options.interpretation,
         actions: options.actions,
         request: options.request,
+        ...reasonsOf(options),
       };
       return client.propose(
         options.escalate === undefined ? asked : { ...asked, escalate: options.escalate },
@@ -2007,6 +2018,8 @@ export const actAsked: (
     readonly door: Door;
     readonly actions: ReadonlyArray<Action>;
     readonly request: string;
+    readonly why?: string | undefined;
+    readonly evidence?: ReadonlyArray<string> | undefined;
   },
 ) => Effect.Effect<ReadonlyArray<ActionResult>, never, Client> = (env, options) =>
   (options.actions.length === 1 &&
@@ -2014,19 +2027,30 @@ export const actAsked: (
   options.actions[0].machine !== undefined
     ? asks(
         { ...env, machine: options.actions[0].machine },
-        (client) => client.act({ actions: options.actions, request: options.request }),
+        (client) =>
+          client.act({ actions: options.actions, request: options.request, ...reasonsOf(options) }),
         options.door,
       )
     : options.actions.length === 1 && "run" in options.actions[0]!
       ? asksRun(
           env,
           options.actions[0].run,
-          (client) => client.act({ actions: options.actions, request: options.request }),
+          (client) =>
+            client.act({
+              actions: options.actions,
+              request: options.request,
+              ...reasonsOf(options),
+            }),
           options.door,
         )
       : asks(
           env,
-          (client) => client.act({ actions: options.actions, request: options.request }),
+          (client) =>
+            client.act({
+              actions: options.actions,
+              request: options.request,
+              ...reasonsOf(options),
+            }),
           options.door,
         )
   ).pipe(

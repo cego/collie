@@ -8,6 +8,7 @@ import { answerIntake, requestedOver } from "./review-requests";
 import * as Reactivity from "effect/reactivity/Reactivity";
 import * as Arr from "effect/Array";
 import * as Predicate from "effect/Predicate";
+import type { ExecutionResult } from "./executors";
 import { branchMovement } from "./recovery";
 import { descriptionSources } from "./project-sources";
 import * as Str from "effect/String";
@@ -237,6 +238,7 @@ import { Herdr, isSettled } from "./herdr";
 import type { AgentInfo, ManagerTerminal, TaskChatTerminal } from "./herdr";
 import { managerFace } from "./manager";
 import { managerMemo, managerReport, managersMoved, wakeManager } from "./manager-wake";
+import { logMarkers, logPage } from "./manager-log";
 import { takeForwarded } from "./manager-forward";
 import { taskOffers } from "./offers";
 import type { Offer } from "./offers";
@@ -361,6 +363,8 @@ import {
   carryOutAsked,
   managerAdmission,
   grantsHeldFor,
+  byAStep,
+  logManagerAct,
   createSuggested,
   declineEscalation,
   followUpField,
@@ -1164,10 +1168,45 @@ const managerBound =
                   }
                 });
                 const answer = handler(payload, options);
-                return Stream.isStream(answer)
-                  ? Stream.unwrap(Effect.as(refusal, answer))
-                  : // WARNING: a handler that answers no Stream answers an Effect.
-                    Effect.andThen(refusal, answer as Effect.Effect<object, HostRefused>);
+                if (Stream.isStream(answer)) {
+                  return Stream.unwrap(Effect.as(refusal, answer));
+                }
+                const asked = Option.getOrUndefined(decodeDoorAsked(payload));
+                const action = asked === undefined ? null : doorAction(name, asked);
+                const request = asked?.request;
+                const logged = (outcome: ExecutionResult) => {
+                  if (action === null || request === undefined || byAStep(request)) {
+                    return Effect.void;
+                  }
+                  const client = servedAs(declared, options).client;
+                  return logManagerAct(
+                    env,
+                    action,
+                    {
+                      origin: stampIn(declared, client).origin,
+                      ...voiceIn(declared, client),
+                      requestId: request,
+                    },
+                    request,
+                    outcome,
+                  ).pipe(Effect.provideContext(bun), Effect.orDie);
+                };
+                return Effect.andThen(
+                  refusal,
+                  // WARNING: a handler that answers no Stream answers an Effect.
+                  (answer as Effect.Effect<object, HostRefused>).pipe(
+                    Effect.tap((answered) =>
+                      logged({
+                        state: "applied",
+                        note: "",
+                        ...(name === "start" &&
+                          "runId" in answered &&
+                          Predicate.isString(answered.runId) && { run: answered.runId }),
+                      }),
+                    ),
+                    Effect.tapError((cause) => logged({ state: "failed", note: cause.reason })),
+                  ),
+                );
               },
         ) as H,
     );
@@ -1974,6 +2013,7 @@ const ACTED_KINDS = new Set<string>([
   "manager_set",
   "manager_tell",
   "manager_rotate",
+  "manager_undo",
   "manager_reply",
   "task_start",
   "task_edit_spec",
@@ -2203,6 +2243,7 @@ const hostBoard = (dir: string) =>
           return [];
         }
         const projects = yield* listProjects;
+        const logs = yield* logMarkers;
         const raised =
           managersRead.size === 0
             ? new Set<string>()
@@ -2232,6 +2273,7 @@ const hostBoard = (dir: string) =>
             ),
             grants: grantsOf(one),
             outOfUsage: managerMemo(one.id)?.outOfUsage,
+            log: logs.get(one.id),
           })),
           views,
         });
@@ -4859,7 +4901,7 @@ export const frontDoorHandlers = (
           ),
         propose: ({ herd, request: requestId, ...given }, { client }) => {
           const scrubbed = scrubJson(given);
-          const { interpretation, actions, escalate } = scrubbed.value;
+          const { interpretation, actions, escalate, why, evidence } = scrubbed.value;
           const removed = scrubbed.removed;
           return Effect.gen(function* () {
             const asker = askerEnv(client);
@@ -4874,13 +4916,14 @@ export const frontDoorHandlers = (
             if (key === null) {
               return outcomeOf(err("invalid_state", "No Herd to keep the request in."));
             }
-            const actor = { ...whoOf(client), requestId };
+            const actor = { ...whoOf(client), requestId, why, evidence };
             return yield* once(
               yield* herdDir(env.stateDir, key),
               {
                 operation: "propose",
                 request: requestId,
                 ...whoOf(client),
+                reason: why,
                 asked:
                   escalate === undefined
                     ? { interpretation, actions }
@@ -4917,7 +4960,7 @@ export const frontDoorHandlers = (
             Effect.provideContext(hosted),
           );
         },
-        act: ({ actions: given, request, shown }, { client }) => {
+        act: ({ actions: given, request, shown, why, evidence }, { client }) => {
           const scrubbed = Arr.map(given, (one) => scrubJson(one));
           const actions = Arr.map(scrubbed, (one) => one.value);
           const targets = Arr.map(actions, (one) => Option.getOrUndefined(targetOf(one)));
@@ -4997,6 +5040,8 @@ export const frontDoorHandlers = (
                         : carryOutAsked(askerEnv(client), decoded, {
                             ...whoOf(client),
                             requestId: request,
+                            why,
+                            evidence,
                           }).pipe(
                             Effect.flatMap((results) =>
                               Option.match(
@@ -5686,7 +5731,13 @@ export const frontDoorHandlers = (
               }),
             ),
           ),
-        manager: ({ project }) => plainly(managerReport(env, project)),
+        manager: ({ project, before, limit }) =>
+          plainly(
+            Effect.map(
+              Effect.all([managerReport(env, project), logPage(project, before, limit)]),
+              ([report, log]) => ({ ...report, log }),
+            ),
+          ),
         news: ({ herd, conversation, as, request, keys }, { client }) =>
           plainly(
             Effect.gen(function* () {

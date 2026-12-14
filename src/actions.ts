@@ -301,6 +301,13 @@ export const ActionSchema = Schema.Union([
     ),
   }),
   Schema.Struct({
+    kind: Schema.Literal("manager_undo"),
+    project: Schema.String.annotate({ description: "The Project's id" }),
+    entry: Schema.String.annotate({
+      description: "The Manager log entry to undo, by the id collie_handover lists",
+    }),
+  }),
+  Schema.Struct({
     kind: Schema.Literal("manager_rotate"),
     project: Schema.String.annotate({ description: "The Project's id" }),
   }),

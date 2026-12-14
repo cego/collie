@@ -259,6 +259,8 @@ export interface Actor extends Voice {
   readonly origin: FrontDoor;
   readonly requestId: string;
   readonly from?: Where | undefined;
+  readonly why?: string | undefined;
+  readonly evidence?: ReadonlyArray<string> | undefined;
 }
 
 export interface Voice {
@@ -940,6 +942,7 @@ const NOT_ABOUT_A_RUN: ReadonlySet<ActionKind> = new Set([
   "manager_set",
   "manager_tell",
   "manager_rotate",
+  "manager_undo",
   "manager_reply",
   "task_start",
   "task_edit_spec",
