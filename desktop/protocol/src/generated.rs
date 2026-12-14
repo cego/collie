@@ -3219,6 +3219,10 @@ pub enum ActPayloadAction {
     TaskRestore(TaskRestore),
     TaskPost(TaskPost),
     CriterionTick(CriterionTick),
+    ManagerOpen(ManagerOpen),
+    ManagerTell(ManagerTell),
+    ManagerSet(ManagerSet),
+    ManagerRotate(ManagerRotate),
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -3752,6 +3756,106 @@ pub struct CriterionTick {
 pub enum CriterionTickTag {
     #[serde(rename = "CriterionTick")]
     CriterionTick,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ManagerOpen {
+    #[serde(rename = "_tag")]
+    pub tag: ManagerOpenTag,
+    pub project: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum ManagerOpenTag {
+    #[serde(rename = "ManagerOpen")]
+    ManagerOpen,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ManagerTell {
+    #[serde(rename = "_tag")]
+    pub tag: ManagerTellTag,
+    pub project: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub words: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum ManagerTellTag {
+    #[serde(rename = "ManagerTell")]
+    ManagerTell,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ManagerSet {
+    #[serde(rename = "_tag")]
+    pub tag: ManagerSetTag,
+    pub project: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fallbacks: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wake: Option<ManagerWakeSet>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paused: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum ManagerSetTag {
+    #[serde(rename = "ManagerSet")]
+    ManagerSet,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ManagerWakeSet {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub routine: Option<Routine>,
+    #[serde(default, skip_serializing_if = "Option::is_none", with = "crate::double_option")]
+    pub quiet: Option<Option<Quiet>>,
+    #[serde(rename = "checkIn", default, skip_serializing_if = "Option::is_none")]
+    pub check_in: Option<CheckIn>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum Routine {
+    #[serde(rename = "warm")]
+    Warm,
+    #[serde(rename = "next")]
+    Next,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Quiet {
+    pub from: String,
+    pub to: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum CheckIn {
+    #[serde(rename = "off")]
+    Off,
+    #[serde(rename = "30m")]
+    Every30m,
+    #[serde(rename = "2h")]
+    Every2h,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ManagerRotate {
+    #[serde(rename = "_tag")]
+    pub tag: ManagerRotateTag,
+    pub project: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum ManagerRotateTag {
+    #[serde(rename = "ManagerRotate")]
+    ManagerRotate,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -5795,4 +5899,96 @@ pub enum ArchivedBy {
     Age,
     #[serde(rename = "hand")]
     Hand,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ManagerSuccess {
+    pub wakes: Vec<Wake>,
+    pub rotations: Vec<ManagerRotationEntry>,
+    pub agent: Vec<ManagerChainEntry>,
+    pub usage: ManagerUsage,
+    pub held: Vec<Item>,
+    pub policy: Policy,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Wake {
+    pub at: String,
+    pub by: ManagerWokenBy,
+    pub items: Vec<Item>,
+    pub omitted: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub words: Option<String>,
+    pub delivery: Delivery,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rotation: Option<ManagerRotation>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Item {
+    pub key: String,
+    pub run: String,
+    pub text: String,
+    pub at: String,
+    pub significance: Significance,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum Significance {
+    #[serde(rename = "routine")]
+    Routine,
+    #[serde(rename = "try-it")]
+    TryIt,
+    #[serde(rename = "decision")]
+    Decision,
+    #[serde(rename = "consequential")]
+    Consequential,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum Delivery {
+    #[serde(rename = "read")]
+    Read,
+    #[serde(rename = "uncertain")]
+    Uncertain,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ManagerRotationEntry {
+    pub at: String,
+    pub cause: ManagerRotation,
+    pub harness: String,
+    pub model: String,
+    pub effort: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ManagerChainEntry {
+    pub harness: String,
+    pub model: String,
+    pub effort: Option<String>,
+    pub running: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ManagerUsage {
+    pub turns: i64,
+    pub tokens: f64,
+    pub context: Option<f64>,
+    #[serde(rename = "perTurn")]
+    pub per_turn: Option<f64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Policy {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub routine: Option<Routine>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quiet: Option<Quiet>,
+    #[serde(rename = "checkIn", default, skip_serializing_if = "Option::is_none")]
+    pub check_in: Option<CheckIn>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paused: Option<bool>,
 }

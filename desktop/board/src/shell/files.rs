@@ -76,6 +76,9 @@ impl App {
     }
 
     fn shown_side(&self) -> Option<Side> {
+        if self.nav.page == crate::shell::Page::Manager {
+            return self.manager.is_some().then_some(Side::Manager);
+        }
         let side = if self.record_tab() == "terminal" {
             self.focused_side()
         } else {

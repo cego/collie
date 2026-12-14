@@ -1507,6 +1507,34 @@ that opens the artefact, and once the artefact is removed it is drawn as its wor
 remove one. An archived Project's list is read-only. A host that does not keep
 a Project's artefacts shows no list.
 
+### A Project's Project Manager tab
+
+While a Project's host serves its Manager's face (see [Project Managers](#project-managers)),
+the Project's page has a **Project Manager** tab. A host that serves no face, or refuses the
+`manager` call, draws no tab, and the page stays as it was. Opening the tab sends
+`manager_open` and draws the Manager's core terminal, framed "Project Manager" with its
+status, harness · model · effort and Machine, as Go to pane draws a Run's agent.
+
+Above the terminal a strip says its state (Asleep, Woken, Working or Waiting on you), what
+woke it and how long ago, today's turns, its cache ("warm, cools in N min" for 5 minutes
+after its last turn ended, then cold) and its context. **Wake now** sends `manager_tell`, and
+**Pause** and **Resume** send `manager_set`. While the Manager runs on a fallback, a notice
+says what it moved to and why, such as "Moved to Codex · gpt-6.2-sol: Claude usage ran out".
+
+Beside the terminal, three tabs:
+
+- **Handover**: what the Manager owes and waits on, as `collie_handover` reports it.
+- **News & wakes**: each recent wake with what it carried, what is held for the next one, the
+  cold-cache rule, quiet hours, and the routine and check-in choices, each saved with
+  `manager_set`.
+- **Agent**: the agent chain from the `manager` call, marked "Your default" or "Overridden
+  for this Project". An override of harness/model, fallbacks or effort, and **Back to
+  default**, go through `manager_set`; usage, the rotations and **Rotate now**
+  (`manager_rotate`) are below.
+
+Settings › Agents lists `manager.agent`, `manager.effort` and `manager.fallbacks` under
+"Who does the work", beside the steps' own agent and fallbacks; an edit sets the Flock's value.
+
 ### A Project's Linear project
 
 A Project can be linked to a Linear project, its planning backlog. The Machine that keeps the

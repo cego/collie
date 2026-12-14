@@ -40,6 +40,8 @@ pub struct App {
     /// A working Flow Step's pane, drawn in its Terminal part.
     pub step: Option<shell::panes::Held>,
     pub popped: Vec<Option<shell::panes::Held>>,
+    /// The shown Project Manager tab's terminal.
+    pub manager: Option<shell::panes::Held>,
     pub pop_outs: Vec<Option<shell::panes::Out>>,
     pub pop_window: Option<shell::panes::PopWindow>,
     /// Counts the terminals opened, so a closed one's late frames are dropped.

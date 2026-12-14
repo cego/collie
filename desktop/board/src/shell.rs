@@ -43,6 +43,8 @@ pub enum Page {
     Suggested,
     /// A Project's backlog, a tab of its page.
     Backlog,
+    /// A Project's Project Manager, a tab of its page while its host serves one.
+    Manager,
 }
 
 impl Page {
@@ -74,6 +76,7 @@ impl Page {
             Page::Settings => "Settings",
             Page::About => "About",
             Page::Backlog => "Backlog",
+            Page::Manager => "Project Manager",
         }
     }
 
@@ -92,6 +95,7 @@ impl Page {
             Page::Settings => "nav-settings",
             Page::About => "nav-about",
             Page::Backlog => "nav-backlog",
+            Page::Manager => "nav-manager",
         }
     }
 
@@ -109,6 +113,7 @@ impl Page {
             Page::Settings => &icons::SETTINGS,
             Page::About => &icons::INFO,
             Page::Backlog => &icons::INFO,
+            Page::Manager => &icons::TERMINAL,
         }
     }
 }
@@ -244,6 +249,7 @@ impl App {
     pub(crate) fn enter_scope(&mut self, scope: Option<Scope>) {
         // WARNING: an open record and its pane belong to the scope left; its Run carries on.
         self.back();
+        self.give_back_manager();
         let leaving = self.view_key();
         let mut left = self.view_of();
         left.chat_open = self.nav.chat.is_open();
@@ -299,7 +305,7 @@ impl App {
                 Some((_, project)) => format!("{} {}", project.name, self.nav.page.title()),
                 None => self.nav.page.title().to_string(),
             },
-            (Page::About | Page::Backlog, Some((_, project))) => {
+            (Page::About | Page::Backlog | Page::Manager, Some((_, project))) => {
                 format!("{} {}", project.name, self.nav.page.title())
             }
             (page, _) => page.title().to_string(),
@@ -316,6 +322,9 @@ impl App {
         if page == Page::Board {
             self.back();
         }
+        if page != Page::Manager {
+            self.give_back_manager();
+        }
         self.nav.returns_to = None;
         self.nav.page = page;
         match page {
@@ -330,6 +339,7 @@ impl App {
             Page::Archived => pages::archived::Archived::opened(self),
             Page::Settings => pages::settings::Settings::opened(self),
             Page::About => pages::about::About::opened(self),
+            Page::Manager => pages::manager::Manager::opened(self),
         }
     }
 
@@ -802,6 +812,7 @@ fn page_of(app: &App, k: &Kit, layer: &mut Vec<El>, cx: &Cx<App>) -> El {
         Page::About => pages::about::view(app, k, layer),
         Page::Suggested => pages::suggested::view(app, k, layer),
         Page::Backlog => pages::backlog::view(app, k, layer),
+        Page::Manager => pages::manager::view(app, k, layer),
     }
 }
 
@@ -811,7 +822,7 @@ pub fn view(app: &App, cx: &mut Cx<App>) -> El {
     let mut layer = Vec::new();
     let rail = app.rail_at(cx.window_size().0);
     let sidebar = sidebar(app, k, side, rail, &mut layer);
-    for held in [&app.terminal, &app.beside, &app.step]
+    for held in [&app.terminal, &app.beside, &app.step, &app.manager]
         .into_iter()
         .flatten()
     {

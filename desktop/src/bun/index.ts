@@ -144,6 +144,8 @@ import {
   projectAboutOn,
   projectSourcesOn,
   projectRepositoriesOn,
+  managerOn,
+  projectHandoverOn,
   projectBacklogOn,
   capabilitiesOn,
   endChildren,
@@ -1488,6 +1490,10 @@ const main = Effect.gen(function* () {
       doorTo(doors, installation).pipe(Effect.flatMap((door) => projectAboutOn(door, project))),
     projectDescriptionSources: ({ installation, ...about }) =>
       doorTo(doors, installation).pipe(Effect.flatMap((door) => projectSourcesOn(door, about))),
+    manager: ({ installation, project }) =>
+      doorTo(doors, installation).pipe(Effect.flatMap((door) => managerOn(door, project))),
+    projectHandover: ({ installation, project }) =>
+      doorTo(doors, installation).pipe(Effect.flatMap((door) => projectHandoverOn(door, project))),
     projectRepositories: ({ installation }) =>
       doorTo(doors, installation).pipe(Effect.flatMap(projectRepositoriesOn)),
     projectBacklog: ({ installation, project, after }) =>

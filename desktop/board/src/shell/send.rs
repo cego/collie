@@ -123,7 +123,7 @@ impl App {
                 match side {
                     Side::Shown | Side::Beside => self.focus_side(side),
                     Side::Popped(n) => self.show_pop_out(n),
-                    Side::Step => {}
+                    Side::Step | Side::Manager => {}
                 }
             }
             To::Chat { installation, task } => {

@@ -1295,6 +1295,7 @@ impl App {
         match side {
             Side::Shown => self.reconnect(),
             Side::Beside | Side::Step | Side::Popped(_) => self.attach_pane(side),
+            Side::Manager => self.attach_manager(),
         }
     }
 
@@ -1329,7 +1330,7 @@ impl App {
                 Some(agent) => Some(agent),
                 None => return,
             },
-            Side::Popped(_) => return,
+            Side::Popped(_) | Side::Manager => return,
         };
         let tabs = self.terminal_tabs();
         let popped = |name: &str| self.popped_at(&record.installation, name).is_some();
@@ -1514,7 +1515,7 @@ impl App {
         let other = match side {
             Side::Shown => Side::Beside,
             Side::Beside => Side::Shown,
-            Side::Step | Side::Popped(_) => return,
+            Side::Step | Side::Popped(_) | Side::Manager => return,
         };
         if let Some(record) = &mut self.record.open {
             record.focus = side;
@@ -1548,7 +1549,9 @@ impl App {
         };
         match side {
             Side::Beside => record.split = Some(agent),
-            Side::Shown | Side::Step | Side::Popped(_) => record.picked = Some(agent),
+            Side::Shown | Side::Step | Side::Popped(_) | Side::Manager => {
+                record.picked = Some(agent)
+            }
         }
         self.attach_pane(side);
     }
@@ -1558,6 +1561,8 @@ impl App {
             if let Some(out) = &mut self.pop_outs[n] {
                 out.menu = !out.menu;
             }
+        } else if side == Side::Manager {
+            self.pages.manager.menu = !self.pages.manager.menu;
         } else if let Some(record) = &mut self.record.open {
             record.pane_menu = (record.pane_menu != Some(side)).then_some(side);
         }
@@ -1570,6 +1575,7 @@ impl App {
         for out in self.pop_outs.iter_mut().flatten() {
             out.menu = false;
         }
+        self.pages.manager.menu = false;
     }
 
     /// The pop-out window drawing `agent` of `installation`, if one does.
@@ -1589,7 +1595,7 @@ impl App {
         let picked = match side {
             Side::Shown => record.picked.as_deref(),
             Side::Beside => record.split.as_deref(),
-            Side::Step | Side::Popped(_) => None,
+            Side::Step | Side::Popped(_) | Side::Manager => None,
         };
         self.pane(side)
             .is_none()

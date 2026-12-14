@@ -888,6 +888,8 @@ const SCENES: &[Scene] = &[
     ("project-backlog", project_backlog),
     ("project-backlog-linear", project_backlog_linear),
     ("project-backlog-unreadable", project_backlog_unreadable),
+    ("project-manager", project_manager),
+    ("project-manager-fallback", project_manager_fallback),
     ("settings-board", settings_board),
     ("receipt", receipt),
     ("new-project", new_project),
@@ -1195,5 +1197,67 @@ fn project_backlog_unreadable(app: &mut App) {
             json!({"reason": "no LINEAR_API_KEY in ~/.config/collie/linear.env",
             "fix": "sign in to Linear in Settings, or set LINEAR_API_KEY in ~/.config/collie/linear.env"}),
         ),
+    );
+}
+
+/// Collie's Project Manager tab, its host answering `manager` with two wakes and a held item.
+fn manager_scene(app: &mut App, face: Value, tab: collie_desktop_board::pages::manager::Tab) {
+    project(app);
+    app.board.clock = collie_desktop_board::pages::clock::epoch_ms("2026-12-09T12:00:00.000Z");
+    app.machines[0].projects[0].manager = Some(serde_json::from_value(face).unwrap());
+    let harness = Harness::<App>::new();
+    app.core = Some(harness.core.clone());
+    app.open_page(collie_desktop_board::shell::Page::Manager);
+    app.pages.manager.tab = tab;
+    harness.fake.answer(
+        "manager",
+        Ok(json!({
+            "wakes": [
+                {"at": "2026-12-09T11:20:00.000Z", "by": "check-in", "omitted": 0,
+                    "delivery": "read", "items": []},
+                {"at": "2026-12-09T11:56:00.000Z", "by": "news", "omitted": 0,
+                    "delivery": "read", "items": [
+                        {"key": "k1", "run": "r-1", "text": "Refunds: its Run ended",
+                            "at": "2026-12-09T11:55:00.000Z", "significance": "decision"},
+                        {"key": "k2", "run": "r-2", "text": "Ledger: a review comment disputed",
+                            "at": "2026-12-09T11:55:30.000Z", "significance": "decision"}]}],
+            "rotations": [{"at": "2026-12-08T09:00:00.000Z", "cause": "size",
+                "harness": "claude", "model": "opus", "effort": "high"}],
+            "agent": [
+                {"harness": "claude", "model": "opus", "effort": "high", "running": true},
+                {"harness": "codex", "model": "gpt-6.2-sol", "effort": null, "running": false}],
+            "usage": {"turns": 14, "tokens": 182000.0, "context": 41000.0, "perTurn": 1.4},
+            "held": [{"key": "k3", "run": "r-3", "text": "Ledger: a merge request opened",
+                "at": "2026-12-09T11:59:00.000Z", "significance": "routine"}],
+            "policy": {"routine": "warm", "checkIn": "30m",
+                "quiet": {"from": "22:00", "to": "07:00"}},
+        })),
+    );
+    harness.fake.answer(
+        "projectHandover",
+        Ok(json!("2 open commitment(s).\n- review ticket 01 once its reviewer answers\n- tell mk when Ledger merges")),
+    );
+    harness.settle(app);
+}
+
+fn project_manager(app: &mut App) {
+    manager_scene(
+        app,
+        json!({"terminal": "collie-manager-collie", "harness": "claude", "model": "opus",
+            "effort": "high", "state": "waiting", "overridden": false, "held": 1.0,
+            "paused": false, "lastTurnEnded": "2026-12-09T11:58:00.000Z",
+            "woke": {"at": "2026-12-09T11:56:00.000Z", "by": "news"}}),
+        collie_desktop_board::pages::manager::Tab::News,
+    );
+}
+
+fn project_manager_fallback(app: &mut App) {
+    manager_scene(
+        app,
+        json!({"terminal": "collie-manager-collie", "harness": "codex", "model": "gpt-6.2-sol",
+            "effort": "high", "state": "asleep", "overridden": true, "held": 0.0,
+            "paused": false, "woke": {"at": "2026-12-09T11:20:00.000Z", "by": "check-in"},
+            "fallback": {"from": "claude/opus", "why": "Claude usage ran out"}}),
+        collie_desktop_board::pages::manager::Tab::Agent,
     );
 }

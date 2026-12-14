@@ -513,16 +513,24 @@ fn fallbacks_control(app: &App, page: &Settings, row: &Row, k: &Kit, layer: &mut
     let busy = page.choosing || page.saving.contains(&row.id());
     let values = agents::fallback_values(&row.value);
     let n = values.len();
+    let (list_key, one) = match row.key.as_str() {
+        "fallbacks" => ("fallbacks", "fallback"),
+        _ => ("manager-fallbacks", "manager-fallback"),
+    };
     let mut list = col()
-        .key("fallbacks")
+        .key(list_key)
         .role("list")
-        .label("Fall back to")
+        .label(row.label.clone())
         .gap(6.0)
         .w_full();
     if values.is_empty() {
         list = list.child(muted(
             k,
-            "None: a step whose Subscription is used up waits for the reset.",
+            if one == "fallback" {
+                "None: a step whose Subscription is used up waits for the reset."
+            } else {
+                "None: a Project Manager whose Subscription is used up waits for the reset."
+            },
         ));
     }
     for (at, value) in values.iter().enumerate() {
@@ -541,7 +549,7 @@ fn fallbacks_control(app: &App, page: &Settings, row: &Row, k: &Kit, layer: &mut
             };
         list = list.child(
             across()
-                .key(format!("fallback-{at}"))
+                .key(format!("{one}-{at}"))
                 .role("listitem")
                 .label(value.clone())
                 .gap(8.0)
@@ -569,21 +577,21 @@ fn fallbacks_control(app: &App, page: &Settings, row: &Row, k: &Kit, layer: &mut
                 .child(act(
                     k.glyph.chevron_up,
                     format!("Move {value} up"),
-                    format!("fallback-{at}-up"),
+                    format!("{one}-{at}-up"),
                     Fallback::Up(at),
                     at == 0,
                 ))
                 .child(act(
                     k.glyph.chevron_down,
                     format!("Move {value} down"),
-                    format!("fallback-{at}-down"),
+                    format!("{one}-{at}-down"),
                     Fallback::Down(at),
                     at + 1 == n,
                 ))
                 .child(act(
                     k.glyph.close,
                     format!("Remove {value}"),
-                    format!("fallback-{at}-remove"),
+                    format!("{one}-{at}-remove"),
                     Fallback::Remove(at),
                     false,
                 )),
@@ -595,7 +603,11 @@ fn fallbacks_control(app: &App, page: &Settings, row: &Row, k: &Kit, layer: &mut
         page,
         k,
         layer,
-        "fallback-add",
+        if one == "fallback" {
+            "fallback-add"
+        } else {
+            "manager-fallback-add"
+        },
         "Add a fallback",
         &options,
         None,
@@ -694,7 +706,10 @@ fn inline_control(
                     })),
             )
         }
-        "fallbacks" | "release.approval_channel" | "slack.notification_channel" => None,
+        "fallbacks"
+        | "manager.fallbacks"
+        | "release.approval_channel"
+        | "slack.notification_channel" => None,
         "projects.create_suggested" => {
             let r = row.clone();
             Some(
@@ -766,9 +781,7 @@ fn inline_control(
                     move |app: &mut App, v: String| super::set(app, &r, &v),
                 ))
             }
-            Kind::Text | Kind::Number | Kind::List
-                if !row.multiline && row.sub != "Who does the work" =>
-            {
+            Kind::Text | Kind::Number | Kind::List if !row.multiline => {
                 Some(text_control(page, row, k).w_full().max_w(CONTROL))
             }
             _ => None,
@@ -858,7 +871,7 @@ fn setting_row(app: &App, page: &Settings, row: &Row, k: &Kit, layer: &mut Vec<E
         );
     }
     let block = match row.key.as_str() {
-        "fallbacks" => Some(fallbacks_control(app, page, row, k, layer)),
+        "fallbacks" | "manager.fallbacks" => Some(fallbacks_control(app, page, row, k, layer)),
         "release.approval_channel" | "slack.notification_channel" => {
             Some(destination_control(page, row, k, layer, id.clone()))
         }

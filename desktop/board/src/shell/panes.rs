@@ -18,6 +18,7 @@ pub enum Side {
     Beside,
     Step,
     Popped(usize),
+    Manager,
 }
 
 pub const POP_OUTS: usize = 16;
@@ -132,6 +133,7 @@ impl App {
             Side::Shown => self.terminal.as_ref(),
             Side::Beside => self.beside.as_ref(),
             Side::Step => self.step.as_ref(),
+            Side::Manager => self.manager.as_ref(),
             Side::Popped(n) => self.popped.get(n)?.as_ref(),
         }
     }
@@ -145,17 +147,23 @@ impl App {
             Side::Shown => &mut self.terminal,
             Side::Beside => &mut self.beside,
             Side::Step => &mut self.step,
+            Side::Manager => &mut self.manager,
             Side::Popped(n) => &mut self.popped[n],
         }
     }
 
     /// The held pane whose id is `opened`; none once it was replaced or given back.
     pub(crate) fn held_mut(&mut self, opened: u64) -> Option<&mut Held> {
-        [&mut self.terminal, &mut self.beside, &mut self.step]
-            .into_iter()
-            .chain(self.popped.iter_mut())
-            .flatten()
-            .find(|held| held.id == opened)
+        [
+            &mut self.terminal,
+            &mut self.beside,
+            &mut self.step,
+            &mut self.manager,
+        ]
+        .into_iter()
+        .chain(self.popped.iter_mut())
+        .flatten()
+        .find(|held| held.id == opened)
     }
 
     /// What the `opened`th terminal's stream said; a terminal since replaced hears nothing.

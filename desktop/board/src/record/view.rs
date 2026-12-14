@@ -4081,6 +4081,10 @@ fn step_tab(app: &mut App) -> Option<&mut Pane> {
     app.step.as_mut().map(|held| &mut held.tab)
 }
 
+fn manager_tab(app: &mut App) -> Option<&mut Pane> {
+    app.manager.as_mut().map(|held| &mut held.tab)
+}
+
 fn popped_tab(app: &mut App, n: usize) -> Option<&mut Pane> {
     app.popped.get_mut(n)?.as_mut().map(|held| &mut held.tab)
 }
@@ -4118,6 +4122,7 @@ fn pane_grid(held: Option<&Held>, side: Side, link: &Link, k: &Kit) -> Vec<El> {
             Side::Beside => terminal(&held.tab, beside_tab),
             Side::Step => terminal(&held.tab, step_tab),
             Side::Popped(n) => terminal(&held.tab, move |app: &mut App| popped_tab(app, n)),
+            Side::Manager => terminal(&held.tab, manager_tab),
         }
     });
     grid.into_iter().chain(over).collect()
@@ -4146,20 +4151,20 @@ fn icon_action(icon: &'static rune::Icon, label: &str) -> IconButton {
 
 /// What a pane's frame names and offers, read from the record it is drawn in, or kept from
 /// the record a popped-out pane left.
-struct Framed {
-    label: String,
-    state: String,
-    runs: Option<String>,
-    installation: String,
-    machine: String,
-    narrow: bool,
+pub(crate) struct Framed {
+    pub label: String,
+    pub state: String,
+    pub runs: Option<String>,
+    pub installation: String,
+    pub machine: String,
+    pub narrow: bool,
     /// Whether the record is split, where Split is offered.
-    split: Option<bool>,
-    menu_open: bool,
+    pub split: Option<bool>,
+    pub menu_open: bool,
     /// Whether it offers Pop out: a pane already in its own window does not.
-    pops: bool,
+    pub pops: bool,
     /// A Task chat's attach command, which its menu copies.
-    attach: Option<String>,
+    pub attach: Option<String>,
 }
 
 fn framed_in(app: &App, record: &Record, side: Side, tabs: &[super::agents::AgentTab]) -> Framed {
@@ -4204,7 +4209,14 @@ fn framed_out(app: &App, n: usize, out: &crate::shell::panes::Out) -> Framed {
     }
 }
 
-fn pane_frame(app: &App, side: Side, framed: Framed, lead: El, k: &Kit, layer: &mut Vec<El>) -> El {
+pub(crate) fn pane_frame(
+    app: &App,
+    side: Side,
+    framed: Framed,
+    lead: El,
+    k: &Kit,
+    layer: &mut Vec<El>,
+) -> El {
     let held = app.pane(side);
     let (glyph, status) = agent_status(&framed.state);
     let runs = framed.runs.clone().map(|said| {
@@ -4267,6 +4279,7 @@ fn pane_frame(app: &App, side: Side, framed: Framed, lead: El, k: &Kit, layer: &
         Side::Beside => "pane-beside".to_string(),
         Side::Step => "pane-step".to_string(),
         Side::Popped(n) => format!("pane-popped-{n}"),
+        Side::Manager => "pane-manager".to_string(),
     };
     let trigger = icon_action(&icons::MORE, "Pane actions")
         .expanded(framed.menu_open)

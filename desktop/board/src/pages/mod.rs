@@ -11,6 +11,7 @@ pub mod flock;
 pub mod guidance;
 pub mod in_sync;
 pub mod machines;
+pub mod manager;
 pub mod onboard;
 pub mod project;
 pub mod project_artefacts;
@@ -32,4 +33,5 @@ pub struct Pages {
     pub about: about::About,
     pub archived: archived::Archived,
     pub backlog: backlog::Backlog,
+    pub manager: manager::Manager,
 }

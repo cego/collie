@@ -342,6 +342,41 @@ test("New Task on a backlog row reaches the host as the intake of its issue into
     }),
   ));
 
+test("the Project Manager tab's Wake now, settings, Back to default and Rotate now reach the host as its manager actions", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const told = yield* sent(
+        { _tag: "ManagerTell", project: "pay" },
+        { kind: "manager_tell", state: "applied", note: "woken" },
+      );
+      expect(told.decoded).toEqual([{ kind: "manager_tell", project: "pay" }]);
+      const set = yield* sent(
+        { _tag: "ManagerSet", project: "pay", agent: "codex/gpt-6.2-sol", default: false },
+        { kind: "manager_set", state: "applied", note: "set" },
+      );
+      expect(set.decoded).toEqual([
+        { kind: "manager_set", project: "pay", agent: "codex/gpt-6.2-sol" },
+      ]);
+      const back = yield* sent(
+        { _tag: "ManagerSet", project: "pay", default: true },
+        { kind: "manager_set", state: "applied", note: "back to the default" },
+      );
+      expect(back.decoded).toEqual([{ kind: "manager_set", project: "pay", default: true }]);
+      const wake = yield* sent(
+        { _tag: "ManagerSet", project: "pay", wake: { checkIn: "30m", quiet: null } },
+        { kind: "manager_set", state: "applied", note: "set" },
+      );
+      expect(wake.decoded).toEqual([
+        { kind: "manager_set", project: "pay", wake: { checkIn: "30m", quiet: null } },
+      ]);
+      const rotated = yield* sent(
+        { _tag: "ManagerRotate", project: "pay" },
+        { kind: "manager_rotate", state: "applied", note: "rotating" },
+      );
+      expect(rotated.decoded).toEqual([{ kind: "manager_rotate", project: "pay" }]);
+    }),
+  ));
+
 const asking = (capabilities: Door["capabilities"]) => {
   // WARNING: a capabilities read calls only `capabilities`.
   const desktop = { capabilities } as Door;
