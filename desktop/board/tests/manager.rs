@@ -27,18 +27,46 @@ fn face(over: Value) -> Value {
     face
 }
 
-fn board(manager: Option<Value>) -> FlockItem {
-    let mut pay = json!({ "installation": "i-vm", "id": "pay", "name": "Payments",
+fn project(id: &str, name: &str, manager: Option<Value>) -> Value {
+    let mut project = json!({ "installation": "i-vm", "id": id, "name": name,
         "starred": false, "archived": false, "tasks": 0.0, "needs": 0.0 });
     if let Some(manager) = manager {
-        pay["manager"] = manager;
+        project["manager"] = manager;
     }
+    project
+}
+
+fn snapshot(projects: Vec<Value>, tasks: Value) -> FlockItem {
     serde_json::from_value(json!({
         "machine": { "installation": "i-vm", "profile": "p-vm", "name": "vm" },
         "message": { "_tag": "Snapshot", "installation": "i-vm", "build": "0.35.0",
-            "protocol": 5, "herds": [], "tasks": [], "seq": 1, "projects": [pay] },
+            "protocol": 5, "herds": [], "tasks": tasks, "seq": 1, "projects": projects },
     }))
     .unwrap()
+}
+
+fn board(manager: Option<Value>) -> FlockItem {
+    snapshot(vec![project("pay", "Payments", manager)], json!([]))
+}
+
+fn task(name: &str, run: &str) -> Value {
+    json!({ "id": format!("t-{run}"), "name": name, "project": "pay", "state": "active",
+        "steps": [], "sentence": "", "age": "5m", "drift": null, "held": null, "heldBy": null,
+        "decision": null, "agents": [], "children": [], "mr": null, "branch": null,
+        "disposition": null, "landed": false, "ended": null, "mrState": null,
+        "planReady": false, "offer": null, "run": run, "runs": [run], "at": 0.0 })
+}
+
+fn scope(id: &str) -> collie_desktop_board::board::model::Scope {
+    collie_desktop_board::board::model::Scope {
+        installation: "i-vm".into(),
+        id: id.into(),
+    }
+}
+
+fn redraw(runtime: &mut Runtime<App>) {
+    runtime.invalidate();
+    runtime.frame(1.0);
 }
 
 fn report(over: Value) -> Value {
@@ -152,7 +180,7 @@ fn the_strip_says_each_state_with_what_woke_it_the_turns_the_cache_and_the_conte
     assert!(said(&runtime, "Project Manager: Asleep"));
     assert!(said(
         &runtime,
-        "Wakes on News · last woken 4 minutes ago by News"
+        "Wakes on urgent News · last woken 4 minutes ago by Refunds: its Run ended"
     ));
     assert!(said(&runtime, "Turns today: 14"));
     assert!(said(&runtime, "Cache: warm, cools in 3 min"));
@@ -191,7 +219,7 @@ fn the_strip_says_each_state_with_what_woke_it_the_turns_the_cache_and_the_conte
     runtime.invalidate();
     runtime.frame(1.0);
     assert!(said(&runtime, "Cache: cold"), "past five minutes");
-    assert!(said(&runtime, "Wakes on News · not woken yet"));
+    assert!(said(&runtime, "Wakes on urgent News · not woken yet"));
 }
 
 #[test]
@@ -318,4 +346,290 @@ fn a_host_serving_no_manager_or_refusing_the_manager_call_has_no_project_manager
     runtime.frame_at(at);
     assert!(!shows(&runtime, "project-tab-manager"));
     assert_eq!(runtime.state.nav.page, Page::Board);
+}
+
+fn window(label: &str, used: f64) -> Value {
+    json!({ "kind": "session", "label": label, "model": null, "usedPercent": used,
+        "resetsAt": "2026-12-09T14:00:00.000Z", "reached": false })
+}
+
+fn reading(subscription: &str, windows: Value) -> Value {
+    json!({ "subscription": subscription, "account": null, "accountLabel": null, "plan": null,
+        "windows": windows, "at": NOW, "source": "claude-usage", "problem": null })
+}
+
+#[test]
+fn the_agent_tab_shows_the_running_subscriptions_own_window_on_the_projects_machine() {
+    let harness = Harness::<App>::new();
+    let (mut runtime, mut at, _) = opened(&harness, face(json!({})), report(json!({})));
+    runtime.state.pages.usage.machines = serde_json::from_value(json!([
+        { "profile": "local", "name": "mk-pc", "problem": null,
+            "readings": [reading("claude", json!([window("5-hour", 99.0)]))] },
+        { "profile": "p-vm", "name": "vm", "problem": null, "readings": [
+            reading("claude", json!([window("5-hour", 42.0), window("weekly", 71.0)])),
+            reading("chatgpt", json!([window("5-hour", 10.0)])),
+        ] },
+    ]))
+    .unwrap();
+    tap(&mut runtime, "manager-tab-agent", &mut at);
+    assert!(said(
+        &runtime,
+        "Claude subscription: 5-hour 42% used · weekly 71% used"
+    ));
+    assert!(
+        !said(&runtime, "Claude subscription: 5-hour 99%"),
+        "another Machine's account"
+    );
+    runtime.state.apply(board(Some(face(json!({
+        "harness": "codex", "model": "gpt-6.2-sol",
+        "fallback": { "from": "claude/opus", "why": "Claude usage ran out" },
+    })))));
+    redraw(&mut runtime);
+    assert!(said(&runtime, "ChatGPT subscription: 5-hour 10% used"));
+}
+
+#[test]
+fn the_strip_names_the_news_and_the_task_that_woke_the_manager() {
+    let harness = Harness::<App>::new();
+    let woke = json!({ "at": "2026-12-09T11:56:00.000Z", "by": "news" });
+    let wakes = json!([{ "at": "2026-12-09T11:56:00.000Z", "by": "news", "omitted": 0,
+        "delivery": "read", "items": [
+            { "key": "k1", "run": "r-1", "text": "a pending Choice",
+                "at": "2026-12-09T11:55:00.000Z", "significance": "decision" },
+            { "key": "k2", "run": "r-9", "text": "a Run ended",
+                "at": "2026-12-09T11:55:00.000Z", "significance": "consequential" }] }]);
+    let manager = face(json!({ "state": "working", "woke": woke }));
+    let (mut runtime, _, _) = opened(&harness, manager.clone(), report(json!({ "wakes": wakes })));
+    runtime.state.apply(snapshot(
+        vec![project("pay", "Payments", Some(manager))],
+        json!([task("Refunds", "r-1")]),
+    ));
+    redraw(&mut runtime);
+    assert!(said(
+        &runtime,
+        "Woken 4 minutes ago by a pending Choice on Refunds and 1 more"
+    ));
+}
+
+#[test]
+fn the_open_tab_reads_the_manager_again_after_an_action_or_a_changed_face() {
+    let harness = Harness::<App>::new();
+    let (mut runtime, mut at, _) = opened(&harness, face(json!({})), report(json!({})));
+    tap(&mut runtime, "manager-tab-news", &mut at);
+    tap(&mut runtime, "manager-check-in-30m", &mut at);
+    harness
+        .fake
+        .answer("act", Ok(json!("The check-in is every 30 minutes.")));
+    settle(&harness, &mut runtime);
+    assert_eq!(harness.fake.asked_of("manager").len(), 2);
+    let wakes = json!([{ "at": "2026-12-09T11:59:00.000Z", "by": "check-in", "omitted": 0,
+        "delivery": "read", "items": [], "words": "Ledger merged" }]);
+    harness.fake.answer(
+        "manager",
+        Ok(report(
+            json!({ "wakes": wakes, "policy": { "checkIn": "30m" } }),
+        )),
+    );
+    settle(&harness, &mut runtime);
+    redraw(&mut runtime);
+    assert!(said(&runtime, "Ledger merged"));
+
+    runtime
+        .state
+        .apply(board(Some(face(json!({ "state": "working" })))));
+    assert_eq!(harness.fake.asked_of("manager").len(), 3);
+    let opens = acted(&harness)
+        .into_iter()
+        .filter(|one| one["_tag"] == "ManagerOpen")
+        .count();
+    assert_eq!(opens, 1, "a read again is not another open");
+}
+
+fn open_manager(
+    harness: &Harness<App>,
+    runtime: &mut Runtime<App>,
+    id: &str,
+    read: Value,
+    at: &mut f64,
+) {
+    runtime.update(|app, tx| app.open_scope(Some(scope(id)), tx));
+    runtime.frame_at(*at);
+    tap(runtime, "project-tab-manager", at);
+    harness.fake.answer("manager", Ok(read));
+    harness
+        .fake
+        .answer("projectHandover", Ok(json!("Nothing owed.")));
+    settle(harness, runtime);
+    tap(runtime, "manager-tab-agent", at);
+}
+
+#[test]
+fn override_drafts_belong_to_their_project_and_start_from_its_agent_chain() {
+    let harness = Harness::<App>::new();
+    let mut app = flock_app(&harness);
+    app.board.clock = epoch_ms(NOW);
+    app.go_to = Some(Box::new(|_, machine, _| Tab::new(None, machine, 100, 30)));
+    app.apply(snapshot(
+        vec![
+            project("pay", "Payments", Some(face(json!({})))),
+            project(
+                "led",
+                "Ledger",
+                Some(face(json!({ "terminal": "collie-manager-led" }))),
+            ),
+        ],
+        json!([]),
+    ));
+    let mut runtime = runtime(app);
+    let mut at = 2000.0;
+    open_manager(&harness, &mut runtime, "pay", report(json!({})), &mut at);
+    assert_eq!(runtime.state.pages.manager.agent.text, "claude/opus");
+    assert_eq!(
+        runtime.state.pages.manager.fallbacks.text,
+        "codex/gpt-6.2-sol"
+    );
+    runtime.update(|app, _| app.pages.manager.agent.replace_text("pi/sonnet"));
+
+    let chain =
+        json!([{ "harness": "codex", "model": "gpt-6.2-sol", "effort": null, "running": true }]);
+    open_manager(
+        &harness,
+        &mut runtime,
+        "led",
+        report(json!({ "agent": chain })),
+        &mut at,
+    );
+    assert_eq!(runtime.state.pages.manager.agent.text, "codex/gpt-6.2-sol");
+    assert_eq!(runtime.state.pages.manager.fallbacks.text, "");
+    runtime.update(|app, _| app.pages.manager.fallbacks.replace_text("claude/opus"));
+    tap(&mut runtime, "manager-override", &mut at);
+    assert_eq!(
+        acted(&harness).last(),
+        Some(&json!({ "_tag": "ManagerSet", "project": "led", "fallbacks": ["claude/opus"] }))
+    );
+}
+
+#[test]
+fn clearing_the_fallbacks_overrides_the_shared_chain_with_none() {
+    let harness = Harness::<App>::new();
+    let (mut runtime, mut at, _) = opened(&harness, face(json!({})), report(json!({})));
+    tap(&mut runtime, "manager-tab-agent", &mut at);
+    runtime.update(|app, _| app.pages.manager.fallbacks.replace_text(""));
+    tap(&mut runtime, "manager-override", &mut at);
+    assert_eq!(
+        acted(&harness)[1..],
+        [json!({ "_tag": "ManagerSet", "project": "pay", "fallbacks": [] })]
+    );
+}
+
+#[test]
+fn a_failed_manager_read_keeps_the_tab_and_a_later_read_recovers() {
+    let harness = Harness::<App>::new();
+    let mut app = flock_app(&harness);
+    app.board.clock = epoch_ms(NOW);
+    app.go_to = Some(Box::new(|_, machine, _| Tab::new(None, machine, 100, 30)));
+    app.apply(board(Some(face(json!({})))));
+    let mut runtime = runtime(app);
+    let mut at = 2000.0;
+    runtime.update(|app, tx| app.open_scope(Some(scope("pay")), tx));
+    runtime.frame_at(at);
+    tap(&mut runtime, "project-tab-manager", &mut at);
+    tap(&mut runtime, "manager-tab-news", &mut at);
+    harness.fake.answer(
+        "manager",
+        Err(collie_desktop_board::calls::CallError(
+            "the connection was renewed".into(),
+        )),
+    );
+    settle(&harness, &mut runtime);
+    redraw(&mut runtime);
+    assert_eq!(runtime.state.nav.page, Page::Manager);
+    assert!(shows(&runtime, "project-tab-manager"));
+    assert!(said(&runtime, "the connection was renewed"));
+
+    runtime
+        .state
+        .apply(board(Some(face(json!({ "state": "working" })))));
+    harness.fake.answer("manager", Ok(report(json!({}))));
+    settle(&harness, &mut runtime);
+    redraw(&mut runtime);
+    assert!(said(&runtime, "Refunds: its Run ended"));
+}
+
+#[test]
+fn an_action_the_host_refuses_is_said_on_the_project_manager_tab() {
+    let harness = Harness::<App>::new();
+    let (mut runtime, mut at, _) = opened(&harness, face(json!({})), report(json!({})));
+    tap(&mut runtime, "manager-wake", &mut at);
+    harness
+        .fake
+        .refuse("act", "the Manager is paused; resume it first");
+    settle(&harness, &mut runtime);
+    redraw(&mut runtime);
+    assert!(said(&runtime, "the Manager is paused; resume it first"));
+}
+
+#[test]
+fn files_dropped_on_the_manager_pane_are_placed_on_its_machine_and_typed_into_it() {
+    let harness = Harness::<App>::new();
+    let (mut runtime, _, _) = opened(&harness, face(json!({})), report(json!({})));
+    runtime
+        .state
+        .drop_on_pane(vec![std::path::PathBuf::from("/home/mk/shot.png")]);
+    settle(&harness, &mut runtime);
+    assert_eq!(
+        harness.fake.asked_of("stagePaths"),
+        [json!({ "paths": ["/home/mk/shot.png"] })]
+    );
+    harness.fake.answer(
+        "stagePaths",
+        Ok(json!([{ "id": "aa/shot.png", "name": "shot.png", "size": 4.0,
+            "mediaType": "image/png", "path": "/home/mk/.local/state/collie-desktop/attachments/aa" }])),
+    );
+    settle(&harness, &mut runtime);
+    assert_eq!(
+        harness.fake.asked_of("placeFiles"),
+        [json!({ "installation": "i-vm", "ids": ["aa/shot.png"] })]
+    );
+    harness
+        .fake
+        .answer("placeFiles", Ok(json!(["/srv/collie/uploads/aa/shot.png"])));
+    settle(&harness, &mut runtime);
+    let held = runtime.state.manager.as_ref().unwrap();
+    assert_eq!(held.said, None, "typed into the pane, not left placing");
+}
+
+#[test]
+fn the_wake_policy_says_what_the_host_does_while_paused_or_holding_routine_news() {
+    let harness = Harness::<App>::new();
+    let woke = json!({ "at": "2026-12-09T11:56:00.000Z", "by": "news" });
+    let (mut runtime, mut at, _) = opened(
+        &harness,
+        face(json!({ "paused": true, "woke": woke })),
+        report(json!({ "policy": { "routine": "next", "paused": true } })),
+    );
+    tap(&mut runtime, "manager-tab-news", &mut at);
+    assert!(said(
+        &runtime,
+        "Paused · last woken 4 minutes ago by Refunds: its Run ended"
+    ));
+    assert!(said(
+        &runtime,
+        "Paused: it takes no wakes, and its News goes to the Flock chat until you resume."
+    ));
+    assert!(!said(&runtime, "at once"));
+
+    runtime
+        .state
+        .apply(board(Some(face(json!({ "woke": woke })))));
+    redraw(&mut runtime);
+    assert!(said(&runtime, "Wakes on urgent News · last woken"));
+    assert!(said(
+        &runtime,
+        "Urgent News wakes it when it is idle, or once its current turn ends."
+    ));
+    assert!(said(
+        &runtime,
+        "Routine News waits for the next wake, even while its cache is warm."
+    ));
 }

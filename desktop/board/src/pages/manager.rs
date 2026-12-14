@@ -7,11 +7,13 @@ use super::settings::agents::harness_name;
 use crate::App;
 use crate::board::model::Scope;
 use crate::calls::CallError;
+use crate::calls::Failure;
 use crate::record::view::{Framed, pane_frame, segment, segments};
 use crate::shell::Page;
 use crate::shell::panes::{Held, Side};
 use collie_desktop_protocol::generated::{
-    ManagerRotation, ManagerState, ManagerSuccess, ManagerWokenBy, ProjectManager, TerminalPayload,
+    CheckIn, ManagerRotation, ManagerState, ManagerSuccess, ManagerWokenBy, ProjectManager,
+    Routine, Subscription, TerminalPayload,
 };
 use rune::{El, TextEdit, col, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Kit, Spinner, TextInput};
@@ -39,6 +41,8 @@ pub struct Manager {
     pub tab: Tab,
     pub agent: TextEdit,
     pub fallbacks: TextEdit,
+    /// The agent and fallbacks the drafts started from, so Override sends only what changed.
+    seed: (String, String),
     pub menu: bool,
     /// Projects whose host refused the `manager` call: they draw no Project Manager tab.
     pub refused: HashSet<Scope>,
@@ -47,34 +51,53 @@ pub struct Manager {
 impl Manager {
     pub fn opened(app: &mut App) {
         let state = &mut app.pages.manager;
-        state.reads += 1;
+        if state.project != app.nav.scope {
+            state.agent = TextEdit::default();
+            state.fallbacks = TextEdit::default();
+            state.seed = Default::default();
+        }
         state.project = app.nav.scope.clone();
         state.read = None;
         state.handover = None;
         state.menu = false;
+        if state.project.is_none() {
+            return;
+        }
+        app.manager_act(json!({ "_tag": "ManagerOpen" }));
+        app.attach_manager();
+        Manager::read(app);
+    }
+
+    /// Reads the shown Manager's detail and handover again, keeping what is drawn until they come.
+    pub(crate) fn read(app: &mut App) {
+        let state = &mut app.pages.manager;
+        state.reads += 1;
         let (reads, Some(project)) = (state.reads, state.project.clone()) else {
             return;
         };
-        app.manager_act(json!({ "_tag": "ManagerOpen" }));
-        app.attach_manager();
         let Some(core) = &app.core else { return };
         let payload = json!({ "installation": project.installation, "project": project.id });
         let asked = project.clone();
-        core.request(
+        core.request_refusable(
             "manager",
             payload.clone(),
-            move |app: &mut App, read: Result<ManagerSuccess, CallError>| {
+            move |app: &mut App, read: Result<ManagerSuccess, Failure>| {
                 if app.pages.manager.reads != reads {
                     return;
                 }
-                if read.is_err() {
-                    app.pages.manager.refused.insert(asked);
-                    if app.nav.page == Page::Manager {
-                        app.open_page(Page::Board);
+                match read {
+                    Err(failed) if failed.refused => {
+                        app.pages.manager.refused.insert(asked);
+                        if app.nav.page == Page::Manager {
+                            app.open_page(Page::Board);
+                        }
                     }
-                    return;
+                    Err(failed) => app.pages.manager.read = Some(Err(failed.said)),
+                    Ok(read) => {
+                        app.pages.manager.seeded(&read);
+                        app.pages.manager.read = Some(Ok(read));
+                    }
                 }
-                app.pages.manager.read = Some(read.map_err(|why| why.0));
             },
         );
         core.request(
@@ -89,6 +112,49 @@ impl Manager {
     }
 }
 
+impl Manager {
+    /// Starts untouched drafts from the agent chain the host answered.
+    fn seeded(&mut self, read: &ManagerSuccess) {
+        let named: Vec<String> = read
+            .agent
+            .iter()
+            .map(|entry| format!("{}/{}", entry.harness, entry.model))
+            .collect();
+        let seed = (
+            named.first().cloned().unwrap_or_default(),
+            named.get(1..).unwrap_or_default().join(", "),
+        );
+        if (self.agent.text.as_str(), self.fallbacks.text.as_str())
+            == (self.seed.0.as_str(), self.seed.1.as_str())
+        {
+            self.agent.replace_text(&seed.0);
+            self.fallbacks.replace_text(&seed.1);
+        }
+        self.seed = seed;
+    }
+
+    /// What Override sets: the agent and fallbacks that differ from where the drafts started,
+    /// fallbacks cleared on purpose as none.
+    fn overrides(&self) -> Value {
+        let listed = |said: &str| -> Vec<String> {
+            said.split(',')
+                .map(|one| one.trim().to_string())
+                .filter(|one| !one.is_empty())
+                .collect()
+        };
+        let agent = self.agent.text.trim();
+        let fallbacks = listed(&self.fallbacks.text);
+        let mut set = json!({});
+        if !agent.is_empty() && agent != self.seed.0 {
+            set["agent"] = json!(agent);
+        }
+        if fallbacks != listed(&self.seed.1) {
+            set["fallbacks"] = json!(fallbacks);
+        }
+        set
+    }
+}
+
 impl App {
     /// The served face of the Project whose Manager tab is shown, while its host serves one.
     pub fn manager_face(&self, scope: &Scope) -> Option<&ProjectManager> {
@@ -96,6 +162,42 @@ impl App {
             return None;
         }
         self.project_of(scope)?.1.manager.as_ref()
+    }
+
+    /// The shown Manager's face, while its tab is open.
+    pub(crate) fn shown_manager(&self) -> Option<ProjectManager> {
+        if self.nav.page != Page::Manager {
+            return None;
+        }
+        self.manager_face(self.pages.manager.project.as_ref()?)
+            .cloned()
+    }
+
+    /// After the board changed: a changed face is read again, its terminal attached if new.
+    pub(crate) fn manager_heard(&mut self, was: Option<ProjectManager>) {
+        let Some(now) = self.shown_manager() else {
+            return;
+        };
+        if Some(&now) == was.as_ref() {
+            return;
+        }
+        if self.manager.as_ref().and_then(|held| held.agent.as_deref()) != Some(&now.terminal) {
+            self.attach_manager();
+        }
+        Manager::read(self);
+    }
+
+    /// The installation and Machine name of the shown Manager's Project.
+    pub(crate) fn manager_machine(&self) -> Option<(String, String)> {
+        let project = self.pages.manager.project.as_ref()?;
+        let machine = self
+            .machines
+            .iter()
+            .find(|shown| shown.machine.installation == project.installation)
+            .map_or(project.installation.clone(), |shown| {
+                shown.machine.name.clone()
+            });
+        Some((project.installation.clone(), machine))
     }
 
     fn manager_act(&mut self, mut action: Value) {
@@ -125,14 +227,10 @@ impl App {
         else {
             return;
         };
+        let Some((_, machine)) = self.manager_machine() else {
+            return;
+        };
         let Some(go_to) = &self.go_to else { return };
-        let machine = self
-            .machines
-            .iter()
-            .find(|shown| shown.machine.installation == project.installation)
-            .map_or(project.installation.clone(), |shown| {
-                shown.machine.name.clone()
-            });
         let (cols, rows) = self.manager.as_ref().map_or((100, 30), |held| {
             let (cols, rows) = held.size();
             (cols.into(), rows.into())
@@ -200,16 +298,113 @@ fn woken_by(by: &ManagerWokenBy) -> &'static str {
     }
 }
 
-fn woke_said(face: &ProjectManager, now: f64) -> String {
-    let woke = face
-        .woke
-        .as_ref()
-        .map(|woke| format!("{} by {}", ago(&woke.at, now), woken_by(&woke.by)));
+/// What woke it: the News its wake carried and that News's Task where the report has them.
+fn woken_by_said(app: &App, by: &ManagerWokenBy, at: &str) -> String {
+    let carried = match &app.pages.manager.read {
+        Some(Ok(read)) => read
+            .wakes
+            .iter()
+            .find(|wake| wake.at == at && wake.by == *by),
+        _ => None,
+    };
+    let Some((first, wake)) = carried.and_then(|wake| Some((wake.items.first()?, wake))) else {
+        return woken_by(by).into();
+    };
+    let mut said = first.text.clone();
+    let task = app
+        .machines
+        .iter()
+        .flat_map(|shown| &shown.cards)
+        .find(|card| card.runs.contains(&first.run));
+    if let Some(task) = task {
+        said.push_str(&format!(" on {}", task.name));
+    }
+    let more = wake.items.len() as i64 - 1 + wake.omitted;
+    if more > 0 {
+        said.push_str(&format!(" and {more} more"));
+    }
+    said
+}
+
+fn woke_said(app: &App, face: &ProjectManager, now: f64) -> String {
+    let woke = face.woke.as_ref().map(|woke| {
+        format!(
+            "{} by {}",
+            ago(&woke.at, now),
+            woken_by_said(app, &woke.by, &woke.at)
+        )
+    });
+    let asleep = if face.paused {
+        "Paused"
+    } else {
+        "Wakes on urgent News"
+    };
     match (&face.state, woke) {
-        (ManagerState::Asleep, Some(woke)) => format!("Wakes on News · last woken {woke}"),
-        (ManagerState::Asleep, None) => "Wakes on News · not woken yet".into(),
+        (ManagerState::Asleep, Some(woke)) => format!("{asleep} · last woken {woke}"),
+        (ManagerState::Asleep, None) => format!("{asleep} · not woken yet"),
         (_, Some(woke)) => format!("Woken {woke}"),
         (_, None) => "Woken".into(),
+    }
+}
+
+fn subscription_of(face: &ProjectManager) -> Option<(Subscription, &'static str)> {
+    let provider = face.model.split('/').next().unwrap_or_default();
+    match (face.harness.as_str(), provider) {
+        ("claude", _) | (_, "anthropic") => Some((Subscription::Claude, "Claude")),
+        ("codex", _) | (_, "openai") => Some((Subscription::Chatgpt, "ChatGPT")),
+        _ => None,
+    }
+}
+
+/// The running agent's subscription window, as its Project's Machine last read it.
+fn window_said(app: &App, face: &ProjectManager, now: f64) -> Option<String> {
+    let (subscription, name) = subscription_of(face)?;
+    let project = app.pages.manager.project.as_ref()?;
+    let shown = app
+        .machines
+        .iter()
+        .find(|shown| shown.machine.installation == project.installation)?;
+    let reading = app
+        .pages
+        .usage
+        .machines
+        .iter()
+        .filter(|machine| machine.profile == shown.machine.profile)
+        .flat_map(|machine| &machine.readings)
+        .filter(|reading| reading.subscription == subscription && !reading.windows.is_empty())
+        .max_by(|a, b| a.at.cmp(&b.at));
+    let Some(reading) = reading else {
+        return Some(format!(
+            "No {name} subscription window read on {} yet",
+            shown.machine.name
+        ));
+    };
+    let windows: Vec<String> = reading
+        .windows
+        .iter()
+        .map(|window| super::usage::current(window, now))
+        .map(|window| {
+            if window.reached {
+                format!("{} reached", window.label)
+            } else {
+                format!("{} {:.0}% used", window.label, window.used_percent)
+            }
+        })
+        .collect();
+    Some(format!("{name} subscription: {}", windows.join(" · ")))
+}
+
+fn policy_said(face: &ProjectManager, routine: Option<&Routine>) -> &'static str {
+    if face.paused {
+        return "Paused: it takes no wakes, and its News goes to the Flock chat until you resume.";
+    }
+    match routine {
+        Some(Routine::Next) => {
+            "Urgent News wakes it when it is idle, or once its current turn ends. Routine News waits for the next wake, even while its cache is warm."
+        }
+        _ => {
+            "Urgent News wakes it when it is idle, or once its current turn ends. Routine News wakes it only within 5 minutes of its last turn ending and outside quiet hours; otherwise it waits for the next wake."
+        }
     }
 }
 
@@ -275,7 +470,7 @@ fn strip(app: &App, k: &Kit, face: &ProjectManager) -> El {
                         .font(k.ty.body_medium)
                         .color(k.c.text_strong),
                 )
-                .child(stat(k, "manager-woke", woke_said(face, now))),
+                .child(stat(k, "manager-woke", woke_said(app, face, now))),
         )
         .child(stat(
             k,
@@ -362,7 +557,7 @@ fn chosen(
     }))
 }
 
-fn news(read: &ManagerSuccess, k: &Kit, now: f64) -> El {
+fn news(read: &ManagerSuccess, face: &ProjectManager, k: &Kit, now: f64) -> El {
     let item = |text_: &str| muted(k, format!("· {text_}"));
     let wakes = read.wakes.iter().rev().map(|wake| {
         let mut said = format!("{} by {}", ago(&wake.at, now), woken_by(&wake.by));
@@ -378,13 +573,13 @@ fn news(read: &ManagerSuccess, k: &Kit, now: f64) -> El {
     let held: Vec<El> = read.held.iter().map(|one| item(&one.text)).collect();
     let policy = &read.policy;
     let routine = policy.routine.as_ref().map(|r| match r {
-        collie_desktop_protocol::generated::Routine::Warm => "warm",
-        collie_desktop_protocol::generated::Routine::Next => "next",
+        Routine::Warm => "warm",
+        Routine::Next => "next",
     });
     let check_in = policy.check_in.as_ref().map(|c| match c {
-        collie_desktop_protocol::generated::CheckIn::Off => "off",
-        collie_desktop_protocol::generated::CheckIn::Every30m => "30m",
-        collie_desktop_protocol::generated::CheckIn::Every2h => "2h",
+        CheckIn::Off => "off",
+        CheckIn::Every30m => "30m",
+        CheckIn::Every2h => "2h",
     });
     let quiet = match &policy.quiet {
         Some(quiet) => format!("Quiet hours: {} to {}", quiet.from, quiet.to),
@@ -398,14 +593,14 @@ fn news(read: &ManagerSuccess, k: &Kit, now: f64) -> El {
         .children(held.is_empty().then(|| muted(k, "Nothing held.")))
         .children(held)
         .child(heading(k, "Wake policy"))
-        .child(muted(
-            k,
-            "Urgent News wakes it at once. Routine News goes at once only while its last turn ended within the last 5 minutes and outside quiet hours; otherwise it waits for the next wake.",
-        ))
+        .child(muted(k, policy_said(face, policy.routine.as_ref())))
         .child(chosen(
             k,
             "manager-routine",
-            &[("warm", "Routine while warm"), ("next", "Routine at the next wake")],
+            &[
+                ("warm", "Routine while warm"),
+                ("next", "Routine at the next wake"),
+            ],
             Some(routine.unwrap_or("warm")),
             |value| json!({ "wake": { "routine": value } }),
         ))
@@ -501,22 +696,7 @@ fn agent(app: &App, k: &Kit, face: &ProjectManager, read: &ManagerSuccess, now: 
                     |app| &mut app.pages.manager.fallbacks,
                 ))
                 .child(button(k, "manager-override", "Override", |app| {
-                    let state = &app.pages.manager;
-                    let agent = state.agent.text.trim().to_string();
-                    let fallbacks: Vec<String> = state
-                        .fallbacks
-                        .text
-                        .split(',')
-                        .map(|one| one.trim().to_string())
-                        .filter(|one| !one.is_empty())
-                        .collect();
-                    let mut set = json!({});
-                    if !agent.is_empty() {
-                        set["agent"] = json!(agent);
-                    }
-                    if !fallbacks.is_empty() {
-                        set["fallbacks"] = json!(fallbacks);
-                    }
+                    let set = app.pages.manager.overrides();
                     if set.as_object().is_some_and(|set| !set.is_empty()) {
                         app.manager_set(set);
                     }
@@ -536,6 +716,10 @@ fn agent(app: &App, k: &Kit, face: &ProjectManager, read: &ManagerSuccess, now: 
         }))
         .child(heading(k, "Usage"))
         .child(muted(k, used))
+        .children(
+            window_said(app, face, now)
+                .map(|said| muted(k, said.clone()).key("manager-window").label(said)),
+        )
         .child(heading(k, "Rotations"))
         .children(
             read.rotations
@@ -549,22 +733,7 @@ fn agent(app: &App, k: &Kit, face: &ProjectManager, read: &ManagerSuccess, now: 
 }
 
 fn pane(app: &App, k: &Kit, face: &ProjectManager, layer: &mut Vec<El>) -> El {
-    let (installation, machine) = app
-        .pages
-        .manager
-        .project
-        .as_ref()
-        .map(|scope| {
-            let machine = app
-                .machines
-                .iter()
-                .find(|shown| shown.machine.installation == scope.installation)
-                .map_or(scope.installation.clone(), |shown| {
-                    shown.machine.name.clone()
-                });
-            (scope.installation.clone(), machine)
-        })
-        .unwrap_or_default();
+    let (installation, machine) = app.manager_machine().unwrap_or_default();
     let state = match face.state {
         ManagerState::Working | ManagerState::Woken => "working",
         ManagerState::Waiting => "blocked",
@@ -595,6 +764,9 @@ fn pane(app: &App, k: &Kit, face: &ProjectManager, layer: &mut Vec<El>) -> El {
 }
 
 pub fn view(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
+    if !app.board.notices.is_empty() {
+        layer.push(crate::board::view::notices(app, k));
+    }
     let Some(face) = app
         .pages
         .manager
@@ -621,7 +793,7 @@ pub fn view(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
         (Tab::Handover, _) => handover(app, k),
         (_, None) => reading(k, "Reading the Project Manager…"),
         (_, Some(Err(why))) => toned(k, why.clone(), Tone::Bad),
-        (Tab::News, Some(Ok(read))) => news(read, k, now),
+        (Tab::News, Some(Ok(read))) => news(read, face, k, now),
         (Tab::Agent, Some(Ok(read))) => agent(app, k, face, read, now),
     };
     col()

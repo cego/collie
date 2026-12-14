@@ -440,7 +440,9 @@ impl App {
         let seen = self.board.focus_seen.borrow().clone();
         self.pages.machines.heard(&item);
         let was_live = self.record_live();
+        let manager = self.shown_manager();
         model::apply_item(&mut self.machines, &mut self.board.flock, item);
+        self.manager_heard(manager);
         if !was_live && self.record_live() {
             self.route_returned();
         }
@@ -1013,6 +1015,9 @@ impl App {
                 let tag = again.action["_tag"].as_str().unwrap_or_default();
                 if tag == "ProjectCreate" {
                     self.new_project_answered(&again.request, Ok(&said));
+                }
+                if tag.starts_with("Manager") && self.nav.page == crate::shell::Page::Manager {
+                    crate::pages::manager::Manager::read(self);
                 }
                 let said = if tag == "ProjectArchive" {
                     format!("{said} Its open Tasks stay on the board and keep running.")
