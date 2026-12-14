@@ -4,6 +4,7 @@
 
 use collie_desktop_board::calls::testing::Harness;
 use collie_desktop_board::{App, view};
+use collie_desktop_protocol::rpc::Notice;
 use rune::AppSpec;
 use serde_json::{Value, json};
 
@@ -852,6 +853,55 @@ fn settings_notifications(app: &mut App) {
     app.pages.settings.section = "Notifications".into();
 }
 
+/// The board with a session's worth of notifications posted, short and long.
+fn notifications(app: &mut App) {
+    board(app);
+    let said = [
+        ("Needs you", "Release · #832 asks a question"),
+        (
+            "Parked",
+            "Keep editorial game lists in Content parked: the build could not reach the database \
+             after three tries, and its Heal is waiting on a human to restart the stage",
+        ),
+        ("Landed", "Employee Agent Gateway PM tick"),
+        (
+            "Review ready",
+            "Plan Release set stacked merge request retarget and empty tag fix",
+        ),
+    ];
+    for at in 0..24 {
+        let (title, body) = said[at % said.len()];
+        app.notified(Notice {
+            title: title.into(),
+            body: body.into(),
+            silent: false,
+        });
+    }
+}
+
+/// The board with the chat in its own window.
+fn chat_popped(app: &mut App) {
+    board(app);
+    app.chat.popped = true;
+    collie_desktop_chat::Host::popped(app, true);
+}
+
+fn notifications_docked(app: &mut App) {
+    notifications(app);
+    app.nav.chat.set_open(true);
+}
+
+fn chat_docked(app: &mut App) {
+    board(app);
+    app.nav.chat.set_open(true);
+}
+
+fn notifications_popped(app: &mut App) {
+    notifications(app);
+    app.chat.popped = true;
+    collie_desktop_chat::Host::popped(app, true);
+}
+
 type Scene = (&'static str, fn(&mut App));
 
 const SCENES: &[Scene] = &[
@@ -892,6 +942,11 @@ const SCENES: &[Scene] = &[
     ("receipt", receipt),
     ("new-project", new_project),
     ("new-project-changed", new_project_changed),
+    ("notifications", notifications),
+    ("notifications-popped", notifications_popped),
+    ("chat-popped", chat_popped),
+    ("notifications-docked", notifications_docked),
+    ("chat-docked", chat_docked),
 ];
 
 fn readme_of(repository: &str, text: &str) -> Value {
