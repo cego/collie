@@ -305,9 +305,10 @@ test("a Run's agent is refused archiving a Task or a Project, by act or by the e
         { kind: "project_archive" as const, project },
         { kind: "task_archive" as const, task },
       ]) {
+        const why = action.kind === "project_archive" ? "would end its Manager" : "planted";
         expect(yield* refusal(agent, action, `agent-${action.kind}`)).toMatchObject({
           _tag: "HostRefused",
-          reason: expect.stringContaining("planted"),
+          reason: expect.stringContaining(why),
         });
         expect(
           yield* executorFor(action.kind)!(
@@ -315,7 +316,7 @@ test("a Run's agent is refused archiving a Task or a Project, by act or by the e
             { origin: "agent", requestId: `agent-proposed-${action.kind}` },
             host.env(),
           ),
-        ).toMatchObject({ state: "failed", note: expect.stringContaining("planted") });
+        ).toMatchObject({ state: "failed", note: expect.stringContaining(why) });
       }
       expect(finished(yield* cardOf(chat, task))).toBe(true);
       expect(yield* projectArchived).toBe(false);

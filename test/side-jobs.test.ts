@@ -14,6 +14,7 @@ import { Herdr } from "../src/herdr";
 import { connect } from "../src/host";
 import { shareBoard } from "../src/board-stream";
 import { boardLookup, sideJobs } from "../src/side-jobs";
+import { managerReply } from "../src/manager-wake";
 import type { Requested } from "../src/review-requests";
 import { newsPath, pending, read as readNews } from "../src/news";
 import { herdOf } from "../src/steering";
@@ -227,6 +228,59 @@ test("the host retires an answered question's News, and a finished Run's once it
         ).toEqual([asked, ended]);
       }),
     ["proof.workflow.ts", "helper.ts", "notes.md"],
+  ));
+
+test("a Manager's reply outlives a side-jobs round that holds no Run", () =>
+  runOnPath(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const stateDir = yield* fs.makeTempDirectoryScoped({ prefix: "collie-side-reply-" });
+      const env = readEnv({
+        COLLIE_STATE_DIR: stateDir,
+        HC_SOCKET: `${stateDir}/none.sock`,
+        COLLIE_CWD: stateDir,
+      });
+      yield* managerReply(env, { to: "the refunds question", words: "Friday.", key: "r-1" });
+      let rounds = 0;
+      const { boards } = yield* shareBoard({
+        build: Effect.sync(() => {
+          rounds++;
+          return { runs: [], views: [], ...boardLookup([]) };
+        }),
+        changed: Stream.never,
+      });
+      const board = Stream.runHead(boards).pipe(
+        Effect.flatMap((latest) =>
+          latest._tag === "Some" ? Effect.succeed(latest.value) : Effect.never,
+        ),
+      );
+      yield* sideJobs({
+        env,
+        herdr: new Herdr(env),
+        board,
+        boards,
+        rows: board,
+        panels: new Map(),
+        record: () => Effect.void,
+        stop: () => Effect.void,
+        watches: NO_WATCHES,
+        requested: NO_REQUESTS,
+        intake: {
+          me: { installation: "here", host: "here" },
+          peers: Effect.succeed([]),
+          ask: () => Effect.die("no peers"),
+        },
+        asking: Effect.succeed(new Set<string>()),
+        sweepers: Effect.succeed([]),
+      }).pipe(Effect.timeout("12 seconds"), Effect.ignore, fastForward);
+      const lines = yield* readNews(
+        yield* newsPath(stateDir, yield* herdOf(env.raw.HC_SOCKET ?? null)),
+      );
+      expect(rounds).toBe(1);
+      expect(Arr.map(pending(lines, "flock@pc").items, (item) => item.text)).toEqual([
+        "A Manager, to the refunds question: Friday.",
+      ]);
+    }),
   ));
 
 test("News and the merge watch read the host's latest board, and list no Runs of their own", () =>

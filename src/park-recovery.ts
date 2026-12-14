@@ -28,6 +28,7 @@ import { appendJournal, readJournal } from "./journal";
 import { machineName } from "./peers";
 import { machineHerd } from "./steering";
 import { liveHerds } from "./herds";
+import { managersHear } from "./manager-wake";
 import { append as appendNews, newsPath, supersede } from "./news";
 import { epochMs, isoAt, nowIso } from "./time";
 import { mrId } from "./board-model";
@@ -72,12 +73,15 @@ export const recoveryFailing = (
       }
       const file = yield* newsPath(env.stateDir, herd);
       if (failing !== null) {
-        yield* appendNews(file, {
+        const added = yield* appendNews(file, {
           key,
           run: failing.run,
           text: failing.text,
           significance: "consequential",
         });
+        if (added && herd === own) {
+          yield* managersHear(env, [], [failing.run]);
+        }
       } else {
         yield* supersede(file, (item) => item.key !== key);
       }

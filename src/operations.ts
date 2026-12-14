@@ -776,6 +776,8 @@ export const request = Effect.fn("operations.request")(function* (
     allowedNow: [],
     intentVersions: Rec.fromEntries(Arr.map([...intents], ([id, at]) => [id, at.version] as const)),
     by: actorName(options.actor),
+    ...(options.actor.origin === "agent" &&
+      options.actor.project !== undefined && { manager: options.actor.project.id }),
   };
   const bound =
     Struct.keys(addressed).length === 0 ? proposal : { ...proposal, incarnations: addressed };
