@@ -13,7 +13,7 @@ use crate::shell::Page;
 use crate::shell::panes::{Held, Side};
 use collie_desktop_protocol::generated::{
     CheckIn, ManagerRotation, ManagerState, ManagerSuccess, ManagerWokenBy, ProjectManager,
-    Routine, Subscription, TerminalPayload,
+    Routine, Significance, Subscription, TerminalPayload,
 };
 use rune::{El, TextEdit, col, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Kit, Spinner, TextInput};
@@ -124,10 +124,10 @@ impl Manager {
             named.first().cloned().unwrap_or_default(),
             named.get(1..).unwrap_or_default().join(", "),
         );
-        if (self.agent.text.as_str(), self.fallbacks.text.as_str())
-            == (self.seed.0.as_str(), self.seed.1.as_str())
-        {
+        if self.agent.text == self.seed.0 {
             self.agent.replace_text(&seed.0);
+        }
+        if self.fallbacks.text == self.seed.1 {
             self.fallbacks.replace_text(&seed.1);
         }
         self.seed = seed;
@@ -173,15 +173,23 @@ impl App {
             .cloned()
     }
 
-    /// After the board changed: a changed face is read again, its terminal attached if new.
+    /// After the board changed: a changed face is read again, its terminal attached if new or
+    /// rotated; a face gone leaves the tab for the Project's board.
     pub(crate) fn manager_heard(&mut self, was: Option<ProjectManager>) {
+        if self.nav.page != Page::Manager {
+            return;
+        }
         let Some(now) = self.shown_manager() else {
+            self.open_page(Page::Board);
             return;
         };
         if Some(&now) == was.as_ref() {
             return;
         }
-        if self.manager.as_ref().and_then(|held| held.agent.as_deref()) != Some(&now.terminal) {
+        let renamed =
+            self.manager.as_ref().and_then(|held| held.agent.as_deref()) != Some(&now.terminal);
+        let rotated = was.as_ref().map(|was| &was.rotated) != Some(&now.rotated);
+        if renamed || rotated {
             self.attach_manager();
         }
         Manager::read(self);
@@ -298,8 +306,12 @@ fn woken_by(by: &ManagerWokenBy) -> &'static str {
     }
 }
 
-/// What woke it: the News its wake carried and that News's Task where the report has them.
+/// What woke it: for a News wake, the newest urgent item it carried (else the newest) and its
+/// Task; any other wake is its own cause.
 fn woken_by_said(app: &App, by: &ManagerWokenBy, at: &str) -> String {
+    if !matches!(by, ManagerWokenBy::News | ManagerWokenBy::Turn) {
+        return woken_by(by).into();
+    }
     let carried = match &app.pages.manager.read {
         Some(Ok(read)) => read
             .wakes
@@ -307,7 +319,21 @@ fn woken_by_said(app: &App, by: &ManagerWokenBy, at: &str) -> String {
             .find(|wake| wake.at == at && wake.by == *by),
         _ => None,
     };
-    let Some((first, wake)) = carried.and_then(|wake| Some((wake.items.first()?, wake))) else {
+    let trigger = carried.and_then(|wake| {
+        let first = wake
+            .items
+            .iter()
+            .rev()
+            .find(|item| {
+                matches!(
+                    item.significance,
+                    Significance::Decision | Significance::Consequential
+                )
+            })
+            .or(wake.items.last())?;
+        Some((first, wake))
+    });
+    let Some((first, wake)) = trigger else {
         return woken_by(by).into();
     };
     let mut said = first.text.clone();
@@ -319,7 +345,7 @@ fn woken_by_said(app: &App, by: &ManagerWokenBy, at: &str) -> String {
     if let Some(task) = task {
         said.push_str(&format!(" on {}", task.name));
     }
-    let more = wake.items.len() as i64 - 1 + wake.omitted;
+    let more = wake.items.len() - 1;
     if more > 0 {
         said.push_str(&format!(" and {more} more"));
     }
@@ -350,8 +376,10 @@ fn woke_said(app: &App, face: &ProjectManager, now: f64) -> String {
 fn subscription_of(face: &ProjectManager) -> Option<(Subscription, &'static str)> {
     let provider = face.model.split('/').next().unwrap_or_default();
     match (face.harness.as_str(), provider) {
-        ("claude", _) | (_, "anthropic") => Some((Subscription::Claude, "Claude")),
-        ("codex", _) | (_, "openai") => Some((Subscription::Chatgpt, "ChatGPT")),
+        ("claude", _) | ("pi" | "opencode", "anthropic") => Some((Subscription::Claude, "Claude")),
+        ("codex", _) | ("pi" | "opencode", "openai-codex") => {
+            Some((Subscription::Chatgpt, "ChatGPT"))
+        }
         _ => None,
     }
 }

@@ -392,23 +392,106 @@ fn the_agent_tab_shows_the_running_subscriptions_own_window_on_the_projects_mach
 fn the_strip_names_the_news_and_the_task_that_woke_the_manager() {
     let harness = Harness::<App>::new();
     let woke = json!({ "at": "2026-12-09T11:56:00.000Z", "by": "news" });
-    let wakes = json!([{ "at": "2026-12-09T11:56:00.000Z", "by": "news", "omitted": 0,
+    let wakes = json!([{ "at": "2026-12-09T11:56:00.000Z", "by": "news", "omitted": 3,
         "delivery": "read", "items": [
+            { "key": "k2", "run": "r-9", "text": "Ledger is ready to try",
+                "at": "2026-12-09T11:50:00.000Z", "significance": "routine" },
             { "key": "k1", "run": "r-1", "text": "a pending Choice",
-                "at": "2026-12-09T11:55:00.000Z", "significance": "decision" },
-            { "key": "k2", "run": "r-9", "text": "a Run ended",
-                "at": "2026-12-09T11:55:00.000Z", "significance": "consequential" }] }]);
+                "at": "2026-12-09T11:55:00.000Z", "significance": "decision" }] },
+        { "at": "2026-12-09T11:58:00.000Z", "by": "tell", "omitted": 0, "delivery": "read",
+            "words": "Look at Ledger", "items": [{ "key": "k3", "run": "r-1",
+                "text": "a Run ended", "at": "2026-12-09T11:57:00.000Z",
+                "significance": "consequential" }] }]);
     let manager = face(json!({ "state": "working", "woke": woke }));
     let (mut runtime, _, _) = opened(&harness, manager.clone(), report(json!({ "wakes": wakes })));
     runtime.state.apply(snapshot(
         vec![project("pay", "Payments", Some(manager))],
-        json!([task("Refunds", "r-1")]),
+        json!([task("Refunds", "r-1"), task("Ledger", "r-9")]),
     ));
     redraw(&mut runtime);
     assert!(said(
         &runtime,
         "Woken 4 minutes ago by a pending Choice on Refunds and 1 more"
     ));
+    assert!(!said(&runtime, "and 4 more"), "News not carried");
+
+    let told = face(json!({ "state": "working",
+        "woke": { "at": "2026-12-09T11:58:00.000Z", "by": "tell" } }));
+    runtime.state.apply(snapshot(
+        vec![project("pay", "Payments", Some(told))],
+        json!([task("Refunds", "r-1"), task("Ledger", "r-9")]),
+    ));
+    redraw(&mut runtime);
+    assert!(said(&runtime, "Woken 2 minutes ago by a message"));
+}
+
+#[test]
+fn only_the_providers_a_subscription_serves_show_its_window() {
+    let harness = Harness::<App>::new();
+    let pi = face(json!({ "harness": "opencode", "model": "openai-codex/gpt-5.6-sol" }));
+    let (mut runtime, mut at, _) = opened(&harness, pi, report(json!({})));
+    runtime.state.pages.usage.machines = serde_json::from_value(json!([
+        { "profile": "p-vm", "name": "vm", "problem": null,
+            "readings": [reading("chatgpt", json!([window("5-hour", 10.0)]))] },
+    ]))
+    .unwrap();
+    tap(&mut runtime, "manager-tab-agent", &mut at);
+    assert!(said(&runtime, "ChatGPT subscription: 5-hour 10% used"));
+
+    runtime.state.apply(board(Some(face(
+        json!({ "harness": "pi", "model": "openai/gpt-5.6" }),
+    ))));
+    redraw(&mut runtime);
+    assert!(!said(&runtime, "subscription"), "an API key has no window");
+}
+
+#[test]
+fn a_manager_gone_from_the_board_leaves_its_tab_for_the_project_board() {
+    let harness = Harness::<App>::new();
+    let (mut runtime, _, _) = opened(&harness, face(json!({})), report(json!({})));
+    runtime.state.apply(board(None));
+    redraw(&mut runtime);
+    assert_eq!(runtime.state.nav.page, Page::Board);
+    assert!(runtime.state.manager.is_none(), "its terminal given back");
+}
+
+#[test]
+fn a_rotation_under_the_same_terminal_name_attaches_the_new_terminal() {
+    let harness = Harness::<App>::new();
+    let (mut runtime, _, asked) = opened(&harness, face(json!({})), report(json!({})));
+    assert_eq!(asked.lock().unwrap().len(), 1);
+    runtime.state.apply(board(Some(face(json!({
+        "rotated": { "at": "2026-12-09T11:59:00.000Z", "cause": "asked" },
+    })))));
+    let attached = asked.lock().unwrap();
+    assert_eq!(attached.len(), 2);
+    assert_eq!(attached[1].terminal.as_deref(), Some("collie-manager-pay"));
+}
+
+#[test]
+fn an_edited_override_field_keeps_its_draft_while_the_other_follows_the_host() {
+    let harness = Harness::<App>::new();
+    let (mut runtime, mut at, _) = opened(&harness, face(json!({})), report(json!({})));
+    tap(&mut runtime, "manager-tab-agent", &mut at);
+    runtime.update(|app, _| app.pages.manager.agent.replace_text("pi/sonnet"));
+    runtime
+        .state
+        .apply(board(Some(face(json!({ "state": "working" })))));
+    let chain = json!([
+        { "harness": "claude", "model": "opus", "effort": "high", "running": true },
+        { "harness": "codex", "model": "gpt-7", "effort": null, "running": false },
+    ]);
+    harness
+        .fake
+        .answer("manager", Ok(report(json!({ "agent": chain }))));
+    settle(&harness, &mut runtime);
+    assert_eq!(runtime.state.pages.manager.agent.text, "pi/sonnet");
+    assert_eq!(runtime.state.pages.manager.fallbacks.text, "codex/gpt-7");
+    tap(&mut runtime, "manager-override", &mut at);
+    assert_eq!(
+        acted(&harness).last(),
+        Some(&json!({ "_tag": "ManagerSet", "project": "pay", "agent": "pi/sonnet" }))
+    );
 }
 
 #[test]

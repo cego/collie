@@ -1511,19 +1511,24 @@ a Project's artefacts shows no list.
 
 While a Project's host serves its Manager's face (see [Project Managers](#project-managers)),
 the Project's page has a **Project Manager** tab. A host that serves no face, or refuses the
-`manager` call, draws no tab, and the page stays as it was. Opening the tab sends
+`manager` call, draws no tab, and the page stays as it was. When the face goes while the tab
+is open, the page goes back to the Project's board and the terminal is let go. Opening the tab sends
 `manager_open` and draws the Manager's core terminal, framed "Project Manager" with its
 status, harness · model · effort and Machine, as Go to pane draws a Run's agent.
 
 Above the terminal a strip says its state (Asleep, Woken, Working or Waiting on you), what
-woke it and how long ago (the News its wake carried and that News's Task, such as "a pending
-Choice on Refunds", where the `manager` call names them), or "Paused" while it is paused, today's turns, its cache ("warm, cools in N min" for 5 minutes
+woke it and how long ago, or "Paused" while it is paused. A News wake names the newest urgent
+item it carried (the newest item when none was urgent), that item's Task and how many more it
+carried, such as "a pending Choice on Refunds and 1 more", where the `manager` call names
+them; a message, check-in, resume or rotation is named as that even when it carried News, and
+News left uncarried is not counted. The strip also says today's turns, its cache ("warm, cools in N min" for 5 minutes
 after its last turn ended, then cold) and its context. **Wake now** sends `manager_tell`, and
 **Pause** and **Resume** send `manager_set`; what the host says of an action, a refusal
 included, shows on the tab. While the Manager runs on a fallback, a notice says what it moved
 to and why, such as "Moved to Codex · gpt-6.2-sol: Claude usage ran out". The tab reads the
 `manager` call again after each of its actions and each change to the face, and a failed
-read is shown there and read again rather than hiding the tab. Files pasted or dropped on its
+read is shown there and read again rather than hiding the tab. A rotation attaches the new
+terminal, even under the same name. Files pasted or dropped on its
 terminal are placed on the Project's Machine.
 
 Beside the terminal, three tabs:
@@ -1537,8 +1542,10 @@ Beside the terminal, three tabs:
 - **Agent**: the agent chain from the `manager` call, marked "Your default" or "Overridden
   for this Project". An override of harness/model, fallbacks or effort, and **Back to
   default**, go through `manager_set`. The override's fields start from the Project's own chain,
-  and Override sends only what was changed; emptied fallbacks give the Project none. Usage,
-  with the running agent's subscription window as its Project's Machine last read it, the
+  each following a re-read until it is edited, and Override sends only what was changed;
+  emptied fallbacks give the Project none. Usage, with the running agent's subscription window
+  as its Project's Machine last read it (Claude for Claude Code or an `anthropic/` model on pi
+  or OpenCode, ChatGPT for Codex or an `openai-codex/` model on them, none otherwise), the
   rotations and **Rotate now** (`manager_rotate`) are below.
 
 Settings › Agents lists `manager.agent`, `manager.effort` and `manager.fallbacks` under
