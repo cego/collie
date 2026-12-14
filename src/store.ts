@@ -870,7 +870,7 @@ export const migrations = (imports: {
       }
     }
   }),
-  "58_archive_merged_into": Effect.gen(function* () {
+  "59_archive_merged_into": Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     const columns = yield* sql<{ readonly name: string }>`PRAGMA table_info(collie_archive)`;
     for (const column of ["merged_into", "merged_into_shared"]) {

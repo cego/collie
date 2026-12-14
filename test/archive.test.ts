@@ -630,6 +630,34 @@ test("the first start of this version archives every folded card at its last Run
     }),
   ));
 
+test("a host whose database master migrated through 58_guidance_waiting gains the archive's merged-into columns on upgrade", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const dir = yield* fs.makeTempDirectoryScoped({ prefix: "collie-archive-merged-into-" });
+      const database = Layer.orDie(SqliteClient.layer({ filename: `${dir}/host.db` }));
+      const records = recordsLayer.pipe(
+        Layer.provideMerge(storeLayer()),
+        Layer.provideMerge(database),
+        Layer.provide(Reactivity.layer),
+      );
+      yield* Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        yield* Store;
+        yield* sql`ALTER TABLE collie_archive DROP COLUMN merged_into`;
+        yield* sql`ALTER TABLE collie_archive DROP COLUMN merged_into_shared`;
+        yield* sql`DELETE FROM collie_migrations WHERE migration_id > 58`;
+
+        yield* migrate(undefined);
+
+        const columns = yield* sql<{ readonly name: string }>`PRAGMA table_info(collie_archive)`;
+        expect(Arr.map(columns, (one) => one.name)).toEqual(
+          expect.arrayContaining(["merged_into", "merged_into_shared"]),
+        );
+      }).pipe(Effect.provide(records));
+    }),
+  ));
+
 test("a Task archived by hand and then by its age keeps the first archive's time", () =>
   runEffect(
     Effect.gen(function* () {
