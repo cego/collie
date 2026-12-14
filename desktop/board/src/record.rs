@@ -2115,8 +2115,8 @@ pub fn run_diff(client: &Client, installation: &str, run: &str) -> Result<String
         .collect())
 }
 
-pub(crate) fn flow_of(board: &mut App) -> &mut flow::FlowMap {
-    board.flow.as_mut().expect("a Flow map")
+pub(crate) fn flow_of(board: &mut App) -> Option<&mut flow::FlowMap> {
+    board.flow.as_mut()
 }
 
 /// What ran `agent`, as its Run's record says: "harness · model", "default" for the harness's own.
