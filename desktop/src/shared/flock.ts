@@ -295,6 +295,7 @@ export const DesktopAction = Schema.Union([
     hash: Schema.String,
     // WARNING: guidance or a project_description only: the operator's own wording, accepted instead of the proposed one.
     text: Schema.optionalKey(Schema.String),
+    skip: Schema.optionalKey(Schema.Array(Schema.Int)),
   }),
   Schema.TaggedStruct("Decline", { proposal: Schema.String, hash: Schema.String }),
   Schema.TaggedStruct("Guidance", { project: Schema.String, text: Schema.String }),
@@ -334,6 +335,7 @@ export const DesktopAction = Schema.Union([
   Schema.TaggedStruct("ProjectSuggestionDismiss", { key: Schema.String }),
   Schema.TaggedStruct("LinearIntake", { issue: Schema.String, project: Schema.String }),
   Schema.TaggedStruct("IssueIntake", { issue: Schema.String, project: Schema.String }),
+  Schema.TaggedStruct("LinearMoveBack", { issue: Schema.String }),
   Schema.TaggedStruct("ProjectStar", { project: Schema.String }),
   Schema.TaggedStruct("ProjectUnstar", { project: Schema.String }),
   Schema.TaggedStruct("ProjectArchive", { project: Schema.String }),

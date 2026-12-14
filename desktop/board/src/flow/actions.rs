@@ -171,6 +171,7 @@ pub fn confirm(proposal: &Proposal) -> ActPayloadAction {
         proposal: proposal.id.clone(),
         hash: proposal.hash.clone(),
         text: None,
+        skip: None,
     })
 }
 

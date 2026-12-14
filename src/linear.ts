@@ -68,7 +68,7 @@ const ask = Effect.fn("Linear.ask")(function* <S extends Schema.Top>(
   creds: LinearCredentials,
   operation: string,
   query: string,
-  variables: Readonly<Record<string, string | number | null>>,
+  variables: Readonly<Record<string, string | number | ReadonlyArray<string> | null>>,
   schema: S,
   writes = false,
 ) {
@@ -563,6 +563,44 @@ export const linearBacklog = Effect.fn("Linear.backlog")(function* (
     issues: issues.nodes,
     next: issues.pageInfo.hasNextPage ? issues.pageInfo.endCursor : null,
   };
+});
+
+const ISSUES_BY_ID = `query IssuesById($ids: [ID!]!, $first: Int!) {
+  organization { id name }
+  issues(first: $first, filter: { id: { in: $ids } }) {
+    nodes { id identifier title url project { id } }
+  }
+}`;
+
+const IssuesById = Schema.Struct({
+  organization: Schema.Struct({ id: Schema.String, name: Schema.String }),
+  issues: Schema.Struct({
+    nodes: Schema.Array(
+      Schema.Struct({
+        id: Schema.String,
+        identifier: Schema.String,
+        title: Schema.String,
+        url: Schema.String,
+        project: Schema.NullOr(Schema.Struct({ id: Schema.String })),
+      }),
+    ),
+  }),
+});
+
+export const linearIssuesById = Effect.fn("Linear.issuesById")(function* (
+  creds: LinearCredentials,
+  link: LinearLink,
+  ids: ReadonlyArray<string>,
+) {
+  const read = yield* ask(
+    creds,
+    "IssuesById",
+    ISSUES_BY_ID,
+    { ids, first: ids.length },
+    IssuesById,
+  );
+  yield* readable(link, read.organization, true);
+  return read.issues.nodes;
 });
 
 const ISSUE_STATE = `query IssueState($id: String!) {

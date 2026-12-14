@@ -3226,6 +3226,7 @@ pub enum ActPayloadAction {
     ProjectSuggestionDismiss(ProjectSuggestionDismiss),
     LinearIntake(LinearIntake),
     IssueIntake(IssueIntake),
+    LinearMoveBack(LinearMoveBack),
     ProjectStar(ProjectStar),
     ProjectUnstar(ProjectUnstar),
     ProjectArchive(ProjectArchive),
@@ -3318,6 +3319,8 @@ pub struct Confirm {
     pub hash: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skip: Option<Vec<i64>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -3538,6 +3541,19 @@ pub struct IssueIntake {
 pub enum IssueIntakeTag {
     #[serde(rename = "IssueIntake")]
     IssueIntake,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LinearMoveBack {
+    #[serde(rename = "_tag")]
+    pub tag: LinearMoveBackTag,
+    pub issue: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum LinearMoveBackTag {
+    #[serde(rename = "LinearMoveBack")]
+    LinearMoveBack,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -4788,11 +4804,11 @@ pub struct ProjectBacklogSuccess {
     pub items: Vec<BacklogItem>,
     pub next: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub suggestion: Option<BacklogSuggestion>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub moved: Option<BacklogMoved>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unreadable: Option<BacklogUnreadable>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub suggestion: Option<ProjectBacklogSuccessSuggestion>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub moved: Option<Moved>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -4840,7 +4856,7 @@ pub struct BacklogItem {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub task: Option<BacklogTask>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub finished: Option<Finished>,
+    pub finished: Option<BacklogFinished>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -4851,24 +4867,24 @@ pub struct BacklogTask {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Finished {
-    pub mrs: Vec<FinishedMr>,
+pub struct BacklogFinished {
+    pub mrs: Vec<BacklogMergeRequest>,
     pub going: bool,
     pub verdict: Verdict,
     pub why: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct FinishedMr {
+pub struct BacklogMergeRequest {
     pub id: String,
     pub url: String,
-    pub state: FinishedMrState,
+    pub state: BacklogMergeRequestState,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tag: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub enum FinishedMrState {
+pub enum BacklogMergeRequestState {
     #[serde(rename = "open")]
     Open,
     #[serde(rename = "merged")]
@@ -4890,34 +4906,40 @@ pub enum Verdict {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct BacklogUnreadable {
-    pub reason: String,
-    pub fix: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct ProjectBacklogSuccessSuggestion {
+pub struct BacklogSuggestion {
     pub id: String,
     pub hash: String,
     pub state: String,
     pub issues: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub states: Option<Vec<String>>,
     #[serde(rename = "putOff", default, skip_serializing_if = "Option::is_none")]
     pub put_off: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stale: Option<Vec<i64>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Moved {
+pub struct BacklogMoved {
     pub at: String,
     pub state: String,
-    pub issues: Vec<Issue>,
+    pub issues: Vec<BacklogMovedIssue>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Issue {
+pub struct BacklogMovedIssue {
     pub id: String,
     pub r#ref: String,
     #[serde(rename = "canMoveBack")]
     pub can_move_back: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BacklogUnreadable {
+    pub reason: String,
+    pub fix: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
