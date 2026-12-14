@@ -3111,7 +3111,11 @@ for another reason is reported as `<server>: could not connect: <Codex's error>`
 it, since the server is not in Codex's own config; a server Codex's config has is Codex's to report.
 Its threads run with no approval prompts and
 no sandbox, so its shell and file edits reach this computer without asking first, as on the
-other harnesses, and Collie's system prompt goes in as developer instructions. The Flock
+other harnesses, and Collie's system prompt goes in as developer instructions. Under that
+`never` policy Codex refuses any MCP tool not marked read-only, so Desktop pre-approves the
+tools of its own `collie_desktop` server, and only those: the chat can act, and Collie's host
+still decides what each action may do. Another server's tool that needs approval is still
+refused. The Flock
 chat's thread instead runs in Codex's `read-only` sandbox with `features.shell_tool = false`:
 with no shell it still views a local image with Codex's own `view_image`, reads other files
 only on a Machine, through `collie_read`, `collie_glob` and `collie_grep`, and cannot read a
