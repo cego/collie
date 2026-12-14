@@ -48,6 +48,7 @@ export type Suggest = (
   link: LinearLink,
   finishing: ReadonlyArray<Finishing>,
   unjudged: ReadonlyArray<string>,
+  refs: ReadonlyMap<string, string>,
 ) => Effect.Effect<Suggested>;
 
 class NoProject extends Data.TaggedError("NoProject")<{ readonly message: string }> {}
@@ -379,7 +380,13 @@ const linearSource = Effect.fn("Backlog.linear")(function* (
   });
   const suggested: ProjectBacklog = {
     ...returned,
-    ...(yield* suggest(project, link, finishing, unjudged)),
+    ...(yield* suggest(
+      project,
+      link,
+      finishing,
+      unjudged,
+      new Map(Arr.map(page.success.issues, (issue) => [issue.id, issue.identifier] as const)),
+    )),
   };
   return suggested;
 });
@@ -389,14 +396,19 @@ const heldBy = (line: ProposalRecord) =>
   Arr.flatMap(line.actions, (action) =>
     action.kind === "linear_complete" ? [action.issue] : Arr.empty<string>(),
   );
-const suggestionOf = (line: ProposalRecord, putOff: boolean, stale: ReadonlyArray<number> = []) => {
+const suggestionOf = (
+  line: ProposalRecord,
+  putOff: boolean,
+  stale: ReadonlyArray<number> = [],
+  refs: ReadonlyMap<string, string> = new Map(),
+) => {
   const [first] = line.actions;
   const returned: Suggestion = {
     id: line.id,
     hash: line.content_hash,
     state: first?.kind === "linear_complete" ? first.state.name : "",
     issues: Arr.flatMap(line.actions, (action) =>
-      action.kind === "linear_complete" ? [action.identifier] : [],
+      action.kind === "linear_complete" ? [refs.get(action.issue) ?? action.identifier] : [],
     ),
     states: Arr.flatMap(line.actions, (action) =>
       action.kind === "linear_complete" ? [action.state.name] : [],
@@ -446,6 +458,7 @@ const decide = (
   lines: ReadonlyArray<ProposalLine>,
   judged: ReadonlyArray<string>,
   unjudged: ReadonlyArray<string>,
+  refs: ReadonlyMap<string, string>,
 ) => {
   const movedBack = new Set(
     Arr.flatMap(finishedMoves(lines), (move) => (move.back ? [move.action.issue] : [])),
@@ -476,21 +489,21 @@ const decide = (
       (line.kind === "confirmed" || line.kind === "declined") && line.id === latest.id,
   );
   const settled = effectiveAnswer(answers);
+  const stale = Arr.flatMap(held, (id, index) =>
+    finished.includes(id) || unjudged.includes(id) ? [] : [index],
+  );
   if (settled === undefined) {
     const kept =
       Arr.some(held, (id) => unjudged.includes(id)) || (!grows && finished.length === held.length);
-    return kept ? answer(suggestionOf(latest, false)) : record(finished, latest.id);
+    return kept ? answer(suggestionOf(latest, false, stale, refs)) : record(finished, latest.id);
   }
   if (doorIn(settled.by) === "host") {
     return record(finished);
   }
   if (settled.kind === "declined") {
-    const stale = Arr.flatMap(held, (id, index) =>
-      finished.includes(id) || unjudged.includes(id) ? [] : [index],
-    );
     return grows
       ? record(finished)
-      : answer(finished.length === 0 ? undefined : suggestionOf(latest, true, stale));
+      : answer(finished.length === 0 ? undefined : suggestionOf(latest, true, stale, refs));
   }
   const steps = Arr.filter(
     lines,
@@ -546,9 +559,10 @@ export const suggestFinished = Effect.fn("Backlog.suggestFinished")(function* (
   link: LinearLink,
   finishing: ReadonlyArray<Finishing>,
   unjudged: ReadonlyArray<string>,
+  refs: ReadonlyMap<string, string>,
 ) {
   const lines = yield* readJournal(`project:${project}`);
-  const suggestion = yield* suggestFrom(env, project, link, finishing, unjudged, lines);
+  const suggestion = yield* suggestFrom(env, project, link, finishing, unjudged, refs, lines);
   const moved = movedOf(lines);
   let returned: Suggested = {};
   if (suggestion !== undefined) {
@@ -568,11 +582,12 @@ const suggestFrom = Effect.fn("Backlog.suggestFrom")(
     link: LinearLink,
     finishing: ReadonlyArray<Finishing>,
     unjudged: ReadonlyArray<string>,
+    refs: ReadonlyMap<string, string>,
     lines: ReadonlyArray<ProposalLine>,
   ) {
     const journal = `project:${project}`;
     const finished = Arr.map(finishing, (one) => one.issue.id);
-    const first = decide(lines, finished, unjudged);
+    const first = decide(lines, finished, unjudged, refs);
     if (first.kind === "answer") {
       return first.suggestion;
     }
@@ -580,7 +595,7 @@ const suggestFrom = Effect.fn("Backlog.suggestFrom")(
     const actions = yield* proposedMoves(env, project, link, recorded);
     return yield* atomically(
       Effect.gen(function* () {
-        const now = decide(yield* readJournal(journal), finished, unjudged);
+        const now = decide(yield* readJournal(journal), finished, unjudged, refs);
         if (now.kind === "answer") {
           return now.suggestion;
         }

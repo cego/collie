@@ -42,15 +42,11 @@ pub struct Backlog {
     pub refused: Option<String>,
     /// Why the page after the shown ones could not be read.
     more_failed: Option<String>,
-    /// The host judges finished issues, so the Done row and each row's why are drawn.
     pub finished: bool,
-    /// The suggestion the ticks below are for.
     ticks_of: Option<String>,
     /// The suggestion's issues left as they are, by action index.
     pub unticked: BTreeSet<usize>,
-    /// A put-off suggestion drawn again by Show the suggestion.
     pub shown: bool,
-    /// The Done row's replies still with the host.
     answering: usize,
     /// Which Done row batch is out, so a reply to an earlier one is dropped.
     batch: u64,
@@ -279,7 +275,6 @@ impl App {
         self.done_act(back);
     }
 
-    /// Starts a batch of `replies`, unless one is out or the Project is archived.
     fn done_batch(&mut self, replies: usize) -> Option<u64> {
         if replies == 0 || self.core.is_none() || self.backlog_archived() {
             return None;
@@ -294,7 +289,6 @@ impl App {
         Some(state.batch)
     }
 
-    /// Each action goes with the issue its refusal is said against, if it is about one.
     fn done_act(&mut self, actions: Vec<(Option<String>, ActPayloadAction)>) {
         let Some(batch) = self.done_batch(actions.len()) else {
             return;
@@ -304,7 +298,6 @@ impl App {
         }
     }
 
-    /// The backlog is read again once the batch's last reply is in.
     fn done_send(&self, batch: u64, issue: Option<String>, action: ActPayloadAction) {
         let (Some(project), Some(core)) = (&self.pages.backlog.project, &self.core) else {
             return;
@@ -574,7 +567,6 @@ fn issues(n: usize) -> String {
     format!("{n} issue{}", if n == 1 { "" } else { "s" })
 }
 
-/// Each destination state with the refs bound for it, in the order first named.
 fn bound<'a>(pairs: impl Iterator<Item = (&'a str, &'a str)>) -> Vec<(&'a str, Vec<&'a str>)> {
     let mut groups: Vec<(&str, Vec<&str>)> = Vec::new();
     for (r#ref, to) in pairs {
@@ -594,7 +586,6 @@ fn said_bound(groups: &[(&str, Vec<&str>)]) -> String {
         .join("; ")
 }
 
-/// The issues the human unticked, and those no longer finished, which cannot be ticked.
 fn left_out(suggestion: &BacklogSuggestion, unticked: &BTreeSet<usize>) -> BTreeSet<usize> {
     let stale = suggestion
         .stale
@@ -661,7 +652,6 @@ fn done_issue(
         }))
 }
 
-/// The row that asks to move the finished issues in Linear, or says it was put off.
 fn done_row(
     k: &Kit,
     read: &ProjectBacklogSuccess,
@@ -796,7 +786,6 @@ fn done_row(
     panel(k, "done-row", title).children(part)
 }
 
-/// What the newest move did, with Undo, while it is less than a day old.
 /// `busy` is None where nothing may be changed, as on an archived Project.
 fn receipt(k: &Kit, moved: &BacklogMoved, now: f64, busy: Option<bool>) -> Option<El> {
     let at = clock::epoch_ms(&moved.at)?;

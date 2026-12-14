@@ -6688,12 +6688,10 @@ fn a_host_without_project_backlog_says_to_upgrade_and_is_not_asked() {
     assert!(harness.fake.asked_of("projectBacklog").is_empty());
 }
 
-/// A Project's Backlog tab on a host that reads backlogs, with finishedIssues when finished.
 fn done_backlog_of(harness: &Harness<App>, finished: bool, read: Value) -> Runtime<App> {
     done_backlog_in(harness, finished, read, json!({}))
 }
 
-/// The same, with `more` set on the Project.
 fn done_backlog_in(
     harness: &Harness<App>,
     finished: bool,
@@ -6744,7 +6742,6 @@ fn judged(r#ref: &str, title: &str, verdict: &str, why: &str, mr: Value) -> Valu
     item
 }
 
-/// Three finished issues, one merged and waiting for production, one not taken in.
 fn finished_read(suggestion: Option<Value>, moved: Option<Value>) -> Value {
     let mut read = json!({"source": {"kind": "linear", "name": "Payments v2",
             "url": "https://linear.app/cego/project/payments-v2-1a2b"},
@@ -6772,7 +6769,6 @@ fn suggested() -> Value {
         "issues": ["PAY-1", "PAY-2", "PAY-3"]})
 }
 
-/// Each issue of the Done row as it is said: its ref, title and evidence.
 fn done_issues(runtime: &Runtime<App>) -> Vec<String> {
     let tree = runtime.accessibility_json();
     within(&tree)
@@ -7005,7 +7001,6 @@ fn a_kept_suggestion_whose_issue_is_unjudged_says_the_forge_reason_and_claims_no
     );
 }
 
-/// Every refusal the Done row shows, in order.
 fn done_refusals(runtime: &Runtime<App>) -> Vec<String> {
     let tree = runtime.accessibility_json();
     within(&tree)

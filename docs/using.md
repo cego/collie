@@ -1471,7 +1471,10 @@ Project's latest; once another issue is finished it is replaced, and the yes is 
 issue of a put-off suggestion that is no longer finished (its Task has a Run going again, or a
 merge request stopped counting, even while its forge cannot be read) is marked `stale` in it, and Desktop leaves it unticked; the
 suggestion and your Not now are kept, and the issue's return is not counted as another issue
-finished. Before any yes moves anything, the host reads the issues it would move from Linear again, in one
+finished. A suggestion kept because the forge could not be read for one of its issues marks
+another that is known to wait `stale` the same way. A suggestion names each issue by its
+identifier in Linear now, so one that moved team shows its new one, while the Proposal, its hash
+and its indices stay as they were. Before any yes moves anything, the host reads the issues it would move from Linear again, in one
 read, and refuses the yes, moving nothing, if one has left the Project, cannot be read, or has a
 fact that says it waits: no merge request, one still open, one waiting for production, neither a
 production environment nor a release tag, or a Run of its Task going. A forge that cannot be read

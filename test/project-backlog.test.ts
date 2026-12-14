@@ -514,7 +514,7 @@ for (const [forge, repository, url, id] of [
   ["github", PAYMENTS_REPO, PULL, "github.com/cego/payments#7"],
   ["gitlab", LAB_REPO, LAB_MR, "gitlab.example.com/cego/payments!7"],
 ] as const) {
-  test(`a ${forge} repository with no production environment is finished by a release tag that contains the merge, and waits without one`, () => {
+  test(`a ${forge} repository with no production environment is finished by a release tag that contains the merge, and is unjudged without one while a yes is refused`, () => {
     const model = (over: Partial<ForgeModel>) => {
       const returned: ForgeModel = {
         ...forgeModel(forge, repository),
@@ -1254,7 +1254,70 @@ test("a put-off suggestion marks an issue stale that lost its release tag, thoug
   );
 });
 
-test("a yes still moves an issue whose identifier changed when it moved team in the same Project", () =>
+test("a suggestion names an issue by its current identifier after it moved team, pending and put off alike, keeping its id and hash", () =>
+  hosting(bothMerged(), "github", (host) =>
+    Effect.gen(function* () {
+      const { door, payments, proposal, hash } = yield* finishedIssues(host, true);
+      const at = Option.getOrThrow(
+        Arr.findFirstIndex(linear.issues, (one) => one.id === issueId(2)),
+      );
+      linear.issues[at] = { ...linear.issues[at]!, identifier: "OPS-19" };
+      const renamed = { id: proposal, hash, issues: ["PAY-1", "OPS-19"] };
+      expect((yield* backlogOf(door, payments)).suggestion).toMatchObject(renamed);
+      yield* (yield* operatorOf(host)).decline({ proposal, hash, request: "not-now" });
+      expect((yield* backlogOf(door, payments)).suggestion).toMatchObject({
+        ...renamed,
+        putOff: true,
+      });
+    }),
+  ));
+
+test("a pending suggestion kept while one issue is unjudged marks another that waits stale", () =>
+  hosting(
+    mergedPull({
+      mrs: [
+        { project: PAYMENTS_REPO, iid: "7", state: "merged", mergedSha: MERGED },
+        { project: PAYMENTS_REPO, iid: "8", state: "merged", mergedSha: MERGED_8 },
+        { project: PAYMENTS_REPO, iid: "9", state: "merged", mergedSha: MERGED },
+      ],
+      environments: production(MERGED_8),
+      ancestry: { [MERGED_8]: [MERGED] },
+    }),
+    "github",
+    (host, faked) =>
+      Effect.gen(function* () {
+        const door = yield* host.door;
+        const { payments, task } = yield* linkedIssue(door);
+        withReleased(linear);
+        yield* worked(host, task, "owns-mr", PULL);
+        const second = yield* acted(
+          door,
+          { kind: "linear_intake", issue: "PAY-2", project: payments },
+          "in-PAY-2",
+        );
+        yield* worked(host, second?.task ?? "", "owns-mr", PULL_8);
+        const third = yield* acted(
+          door,
+          { kind: "linear_intake", issue: "PAY-3", project: payments },
+          "in-PAY-3",
+        );
+        yield* worked(host, third?.task ?? "", "owns-mr", PULL_9);
+        const suggestion = (yield* backlogOf(door, payments)).suggestion;
+        expect(suggestion?.issues).toEqual(["PAY-1", "PAY-2", "PAY-3"]);
+        yield* worked(host, second?.task ?? "", "asks-on-mr", PULL_8);
+        yield* faked.set(bothMerged());
+        const read = yield* backlogOf(door, payments);
+        expect(rowOf(read, "PAY-3")?.finished?.verdict).toBe("unjudged");
+        expect(read.suggestion).toMatchObject({
+          id: suggestion?.id,
+          hash: suggestion?.hash,
+          stale: [1],
+        });
+        expect(read.suggestion?.putOff).toBeUndefined();
+      }),
+  ));
+
+test("a yes moves both issues though one changed identifier when it moved team in the same Project", () =>
   hosting(bothMerged(), "github", (host) =>
     Effect.gen(function* () {
       const { proposal, hash } = yield* finishedIssues(host, true);
@@ -1263,7 +1326,7 @@ test("a yes still moves an issue whose identifier changed when it moved team in 
       );
       linear.issues[at] = { ...linear.issues[at]!, identifier: "OPS-19" };
       yield* (yield* operatorOf(host)).confirm({ proposal, hash, request: "move-1" });
-      expect(Arr.map(moves(), (one) => one.variables.id)).toContain(issueId(1));
+      expect(Arr.map(moves(), (one) => one.variables.id)).toEqual([issueId(1), issueId(2)]);
     }),
   ));
 
