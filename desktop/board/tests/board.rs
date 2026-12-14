@@ -275,6 +275,52 @@ fn done_lists_an_unseen_task_first_and_counts_every_finished_one() {
 }
 
 #[test]
+fn a_long_done_row_ends_inside_done_and_is_cut_with_an_ellipsis() {
+    let harness = Harness::new();
+    let name = "Employee Agent Gateway PM management tick for 23 tasks on the platform";
+    let mut runtime = runtime_of(
+        &harness,
+        vec![snapshot(
+            &pc(),
+            vec![phased(
+                "t-1",
+                name,
+                "done",
+                "done",
+                json!({"landed": true, "ended": NOW - DAY}),
+            )],
+        )],
+    );
+    for size in [(960.0, 720.0), (1920.0, 1080.0)] {
+        runtime.set_viewport(size, 1.0);
+        settle_layout(&mut runtime);
+        let elements = runtime.elements();
+        let done = elements
+            .iter()
+            .find(|e| e.key.as_deref() == Some("done"))
+            .expect("the Done column");
+        let row = elements
+            .iter()
+            .find(|e| e.key.as_deref() == Some("done-t-1"))
+            .expect("the row");
+        let words = elements
+            .iter()
+            .find(|e| e.path.starts_with(&format!("{}/", row.path)) && e.text.is_some())
+            .expect("the row's words");
+        assert!(
+            words.rect[0] + words.rect[2] <= done.rect[0] + done.rect[2] + 0.5,
+            "the row's words at {:?} run past Done at {:?} ({size:?})",
+            words.rect,
+            done.rect
+        );
+        assert!(
+            words.text_cut,
+            "the row's words are clipped, not cut with an ellipsis ({size:?})"
+        );
+    }
+}
+
+#[test]
 fn done_starts_its_rows_and_archived_tasks_at_its_left_edge_like_every_column() {
     let harness = Harness::new();
     let mut runtime = runtime_of(

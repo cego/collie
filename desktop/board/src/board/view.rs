@@ -662,12 +662,24 @@ fn done_list(app: &App, k: &Kit, done: &[&Placed<'_>], ids: &HashMap<String, Str
         let opens = p.key.clone();
         let watched = &ids[&p.key];
         let key = format!("done-{}", watched.trim_start_matches("card-"));
-        let row = Button::new(said.join(" · "))
+        let said = said.join(" · ");
+        let shown = said.clone();
+        let row = Button::new(said)
             .variant(ButtonVariant::Ghost)
             .control_size(ControlSize::Small)
+            .label_with(move |font, ink| {
+                text(shown.clone())
+                    .font(font)
+                    .color(ink)
+                    .truncate()
+                    .help_when_truncated(shown)
+                    .grow(1.0)
+                    .shrink()
+                    .min_w(0.0)
+            })
             .on_press(move |app: &mut App| app.open_card(&opens))
             .build(k)
-            .self_start()
+            .min_w(0.0)
             .key(key.clone());
         let prefix = format!("{watched}-");
         let row = if app
