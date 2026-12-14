@@ -207,7 +207,6 @@ fn planning(app: &mut App) {
     harness.settle(app);
 }
 
-/// A planning Task on Plan & chat: its Task chat beside the plan panel, with `hand_over` and `decision`.
 fn planned(app: &mut App, hand_over: Value, decision: Value) {
     use base64::Engine;
     use collie_desktop_terminal::view::Tab;

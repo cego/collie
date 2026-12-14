@@ -1068,7 +1068,6 @@ fn decisions(app: &App, record: &Record, k: &Kit) -> Option<El> {
     Some(section("overview-decisions", "Open decisions", k, each))
 }
 
-/// One open question, where it comes from and its own questionnaire.
 pub(super) fn decision(app: &App, record: &Record, question: &Question, k: &Kit) -> El {
     let source = source_of(question, &record.machine);
     col()

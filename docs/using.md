@@ -1980,8 +1980,9 @@ revision's ticket and criterion counts, or, under "Before it can be handed over"
 still missing in the host's words. Desktop never decides this from the spec itself. Once a Run
 was started from that revision, the panel names it instead. A host too old to say shows the
 spec with no readiness. A Task whose Run has a plan shows that plan, as below, under the spec
-when the Task also keeps one: the spec then scrolls in a short band of its own, with **Read and
-review** beside its revision, so the Run's plan and the readiness under it stay in view.
+when the Task also keeps one. The whole panel scrolls as one, so every question, ticket, **Read
+and review** (beside the revision) and the readiness under the Run's plan can be reached however
+long the spec is.
 
 The Task's open Decisions show above the plan, under **Needs you**: each Run's question with the
 same form its card and Overview answer it with, and a Proposal, such as an agent's hand-over

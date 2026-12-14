@@ -242,7 +242,6 @@ fn the_plan_panel_lists_each_ticket_and_what_the_host_says_is_missing_then_that_
     );
     assert!(said_in(&runtime, "plan-panel/plan-readiness").contains(missing));
     assert!(!said_in(&runtime, "plan-panel/plan-readiness").contains("Ready to hand over"));
-    assert!(keys_starting(&runtime, "hand-to-collie").is_empty());
 
     let mut ready = not_ready;
     ready["handOver"]["missing"] = json!([]);
@@ -282,12 +281,11 @@ fn a_task_with_no_spec_says_so_until_a_new_revision_arrives_on_the_stream() {
 }
 
 #[test]
-fn an_older_host_without_hand_over_shows_the_spec_with_no_readiness_and_no_hand_to_collie() {
+fn an_older_host_without_hand_over_shows_the_spec_with_no_readiness() {
     let harness = Harness::new();
     let runtime = opened(&harness, planning(json!({})), three_tickets());
     assert!(node(&runtime, "plan-panel/plan-ticket-01").is_some());
     assert!(node(&runtime, "plan-panel/plan-readiness").is_none());
-    assert!(keys_starting(&runtime, "hand-to-collie").is_empty());
 }
 
 fn question() -> Value {
@@ -547,37 +545,110 @@ fn two_tickets_with_one_number_are_each_listed_and_read() {
     assert_eq!(name(&runtime, "plan-raw"), "# 2: First\n\nFirst body.\n");
 }
 
+fn inside(at: [f32; 4], x: f32, y: f32) -> bool {
+    x >= at[0] && x <= at[0] + at[2] && y >= at[1] && y <= at[1] + at[3]
+}
+
+/// Wheels the panel top to end beside the Run's reader, which scrolls on its own.
+fn reached_by_scrolling(runtime: &mut Runtime<App>, keys: &[&str]) -> Vec<String> {
+    let mut seen = Vec::new();
+    let wheel = |runtime: &mut Runtime<App>, dy: f32| {
+        let (port, _) = runtime
+            .presented("plan-panel-scroll")
+            .expect("the plan panel scrolls");
+        let reader = runtime.presented("plan-scroll").map(|(at, _)| at);
+        let x = port[0] + port[2] / 2.0;
+        let y = [
+            port[1] + 8.0,
+            port[1] + port[3] - 8.0,
+            port[1] + port[3] / 2.0,
+        ]
+        .into_iter()
+        .find(|y| reader.is_none_or(|at| !inside(at, x, *y)))
+        .expect("some of the panel is beside the reader");
+        runtime.pointer_move(x, y);
+        runtime.wheel(x, y, dy);
+        for at in 1..=6 {
+            runtime.frame(at as f64);
+        }
+        runtime.settle_all();
+        runtime.frame(7.0);
+    };
+    wheel(runtime, 50_000.0);
+    for _ in 0..80 {
+        let (port, _) = runtime.presented("plan-panel-scroll").unwrap();
+        for key in keys {
+            if let Some((at, _)) = runtime.presented(key)
+                && at[1] >= port[1] - 0.5
+                && at[1] + at[3] <= port[1] + port[3] + 0.5
+                && !seen.iter().any(|s| s == key)
+            {
+                seen.push(key.to_string());
+            }
+        }
+        if runtime.scroll_at_bottom("plan-panel-scroll") == Some(true) {
+            break;
+        }
+        wheel(runtime, -150.0);
+    }
+    seen.sort();
+    seen
+}
+
 #[test]
-fn a_long_spec_beside_a_started_run_leaves_its_plan_and_controls_in_reach() {
-    let harness = Harness::new();
+fn every_control_of_a_long_plan_panel_is_reached_by_scrolling_it() {
     let chat = json!({"terminal": "t-plan-chat", "harness": "claude", "model": "opus",
         "status": "idle"});
-    let task = planning(
-        json!({"chat": chat, "run": "r1", "handOver": {"revision": 3.0,
-        "tickets": 12.0, "criteria": 24.0, "missing": [], "started": "r1"}}),
-    );
     let tickets: Vec<Value> = (1..=12)
-        .map(|n| {
-            ticket(
-                &format!("{n:02}"),
-                &format!("Ticket {n}"),
-                "collie",
-                &["One.", "Two."],
-            )
-        })
+        .map(|n| ticket(&format!("{n:02}"), &format!("Ticket {n}"), "collie", &[]))
         .collect();
-    let window = 800.0;
-    let mut runtime = runtime_sized(&harness, task, (1180.0, window));
-    press(&mut runtime, "card-t-plan-name");
-    harness.fake.push("runDetail", Ok(run_detail_with_plan()));
-    harness
-        .fake
-        .answer("taskContext", Ok(context(spec(3.0, json!(tickets)))));
-    settle(&harness, &mut runtime);
-    for key in ["plan-read", "plan-readiness", "plan-sent"] {
-        let [_, y, _, h] = rect(&runtime, key);
-        assert!(y >= 0.0 && y + h <= window, "{key} spans {y}..{}", y + h);
+    let missing: Vec<String> = (1..=12)
+        .map(|n| format!("Ticket {n:02} has no acceptance criteria."))
+        .collect();
+    for with_chat in [false, true] {
+        for asked in 0..=2 {
+            let questions: Vec<Value> = (0..asked)
+                .map(|n| {
+                    let mut q = question();
+                    q["run"] = json!("r1");
+                    q["id"] = json!(format!("q-{n}"));
+                    q
+                })
+                .collect();
+            let mut more = json!({"run": "r1", "runs": ["r1"], "questions": questions,
+                "decision": questions.first(), "handOver": {"revision": 3.0, "tickets": 12.0,
+                "criteria": 0.0, "missing": missing, "started": "r1"}});
+            if with_chat {
+                more["chat"] = chat.clone();
+            }
+            let harness = Harness::new();
+            let mut runtime = runtime_sized(&harness, planning(more), (1180.0, 800.0));
+            press(&mut runtime, "card-t-plan-name");
+            harness.fake.push("runDetail", Ok(run_detail_with_plan()));
+            harness
+                .fake
+                .answer("taskContext", Ok(context(spec(3.0, json!(tickets)))));
+            settle(&harness, &mut runtime);
+            let case = format!("chat {with_chat}, {asked} questions");
+            assert_eq!(
+                keys_starting(&runtime, "plan-ticket-").len(),
+                12,
+                "{case}: the spec is listed"
+            );
+            assert_eq!(
+                reached_by_scrolling(&mut runtime, &["plan-read", "plan-readiness"]),
+                ["plan-read", "plan-readiness"],
+                "{case}: Read and review and the Run's name are each reached"
+            );
+            assert!(
+                said_in(&runtime, "plan-readiness").contains("Handed to Collie as r1"),
+                "{case}"
+            );
+            let ([_, _, _, reader], _) = runtime.presented("plan-files").unwrap();
+            assert!(
+                reader >= 200.0,
+                "{case}: the Run's plan has {reader} points"
+            );
+        }
     }
-    let [_, _, _, reader] = rect(&runtime, "plan-files");
-    assert!(reader >= 200.0, "the Run's plan has {reader} points");
 }

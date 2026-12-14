@@ -3,20 +3,18 @@
 
 use super::Record;
 use super::overview::{decision, read_of};
-use super::view::{heading, markdown, quiet, section, ticket_files};
+use super::view::{heading, markdown, quiet, scrolled, section, ticket_files};
 use crate::App;
 use crate::board::answers::open_questions;
 use crate::board::view::proposed;
 use collie_desktop_protocol::generated::{
     Decision, HandOver, Task, TaskContextSuccessCurrent, TaskContextSuccessCurrentTicket,
 };
-use rune::{El, ScrollSpec, col, row, text};
+use rune::{El, col, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Kit};
 
-const SUMMARY_MAX_H: f32 = 240.0;
-const RUN_PLAN_MIN_H: f32 = 240.0;
+const RUN_PLAN_H: f32 = 520.0;
 
-/// `run_plan` is the Run's own plan, drawn below the spec when the Task keeps one.
 pub(super) fn panel(app: &App, record: &Record, run_plan: Option<El>, k: &Kit) -> El {
     let task = app.task_of_record();
     let panel = col()
@@ -26,40 +24,21 @@ pub(super) fn panel(app: &App, record: &Record, run_plan: Option<El>, k: &Kit) -
         .children(task.and_then(|task| decisions(app, record, task, k)));
     let panel = match run_plan {
         Some(run_plan) => panel
-            .grow(1.0)
-            .min_h(0.0)
             .children(
                 read_of(record)
                     .and_then(|read| read.current.as_ref())
-                    .map(|_| {
-                        col()
-                            .key("plan-summary")
-                            .max_h(SUMMARY_MAX_H)
-                            .min_h(0.0)
-                            .w_full()
-                            .scroll(ScrollSpec {
-                                stick_bottom: false,
-                            })
-                            .scroll_edge_fade(16.0)
-                            .child(spec(record, k))
-                    }),
+                    .map(|_| spec(record, k)),
             )
-            .child(
-                col()
-                    .grow(1.0)
-                    .min_h(RUN_PLAN_MIN_H)
-                    .w_full()
-                    .child(run_plan),
-            ),
+            .child(col().h(RUN_PLAN_H).w_full().child(run_plan)),
         None => panel.child(spec(record, k)),
     };
-    panel.children(
+    let panel = panel.children(
         task.and_then(|task| task.hand_over.as_ref())
             .map(|h| readiness(h, k)),
-    )
+    );
+    scrolled("plan-panel-scroll", panel)
 }
 
-/// The Task's open Decisions as its card has them: each Run question, and a Proposal.
 fn decisions(app: &App, record: &Record, task: &Task, k: &Kit) -> Option<El> {
     app.record_archived().is_none().then_some(())?;
     let mut each: Vec<El> = open_questions(task)

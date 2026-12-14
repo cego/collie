@@ -1046,7 +1046,6 @@ pub(crate) fn recovery_list(k: &Kit, key: String, lines: Vec<String>) -> El {
         }))
 }
 
-/// A Task's Proposal with its Review…, as its card and the Task's Plan & chat panel draw it.
 pub(crate) fn proposed(proposal: &Proposal, key: String, id: &str, live: bool, k: &Kit) -> El {
     let c = &k.c;
     let actions = proposal.actions.iter().enumerate().map(|(at, action)| {

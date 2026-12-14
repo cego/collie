@@ -29,7 +29,7 @@ use rune_kit::{
 };
 use std::collections::HashMap;
 
-fn scrolled(key: &str, content: El) -> El {
+pub(super) fn scrolled(key: &str, content: El) -> El {
     let scroller = col()
         .key(key.to_string())
         .grow(1.0)
@@ -649,11 +649,7 @@ fn plan_and_chat(app: &App, record: &Record, k: &Kit) -> El {
         )
         .child(match wide {
             true => col().grow(1.0).w(0.0).min_h(0.0).h_full().child(plan),
-            false => col()
-                .w(360.0)
-                .min_h(0.0)
-                .h_full()
-                .child(scrolled("plan-scroll", plan)),
+            false => col().w(360.0).min_h(0.0).h_full().child(plan),
         })
 }
 
@@ -3125,7 +3121,6 @@ impl App {
         }
     }
 
-    /// Shows the plan's files as their markdown source, or rendered, while the Task is open.
     /// Opens the plan reader on a file of the Task spec, or closes it back to the plan panel.
     pub fn read_spec(&mut self, file: Option<String>) {
         if let Some(record) = &mut self.record.open {
@@ -3133,6 +3128,7 @@ impl App {
         }
     }
 
+    /// Shows the plan's files as their markdown source, or rendered, while the Task is open.
     pub fn show_plan_raw(&mut self, raw: bool) {
         if let Some(record) = &mut self.record.open {
             record.raw = raw;
@@ -3444,13 +3440,11 @@ fn plan_tab(app: &App, record: &Record, k: &Kit) -> El {
     }
 }
 
-/// What the plan reader reads: a Run's plan files, or the Task spec with a file per ticket.
 pub(super) enum Read<'a> {
     Run(&'a Plan),
     Spec(&'a TaskContextSuccessCurrent),
 }
 
-/// Each spec ticket's path in the reader; a number the spec repeats gets `-2`, `-3`… after it.
 pub(super) fn ticket_files(
     spec: &TaskContextSuccessCurrent,
 ) -> Vec<(String, &TaskContextSuccessCurrentTicket)> {
