@@ -63,9 +63,31 @@ the grants as locked, and setting one is refused:
   grant says, and tells it to escalate with that option as its recommendation. So the
   human's pick of an escalated `Release` is the answer that starts the Release Run, and the
   Release Run inherits it as their Go (`releasedByHuman`). `Finish` and an ordinary
-  Choice carry no mark and stay under `answer`. A Manager's `start` or `take_offer` of a
-  Release Run stays under `start`: it publishes nothing, because the Run asks a marked Go
-  only the human answers.
+  Choice carry no mark and stay under `answer`.
+- **An answer recorded as the human's say.** Some unmarked options act or record in the
+  operator's name. Release's `Release without a Helle claim` (`workflows/staging.ts`,
+  worded by `workflows/release.workflow.ts`) merges and tags with no claim and is recorded
+  as "released without a Helle claim on the human's say", which Release ADR D6 leaves to
+  the human. `Post for approval` posts the merge request in the team's channel as the
+  operator
+  ([ADR-draft-a-release-shares-its-merge-request-on-a-humans-say](draft-a-release-shares-its-merge-request-on-a-humans-say.md)
+  D2), and `I shared it` records that the operator shared it. The harm, for Invariant 1:
+  a Manager's pick of one would put the operator's name on a waiver, a post or a claim they
+  never made. So an option, or a whole question, can declare itself the human's say, and
+  Release declares these three. The admission of D3 refuses a Manager's `answer` that picks
+  one, whatever its `answer` grant says, and tells it to escalate. Release's other options,
+  `Wait for changes` and `Try again` among them, act in nobody's name and stay under
+  `answer`.
+- **Starting a Release or a Stage.** A Workflow whose start can ship without a further Go
+  declares so in its definition, and the admission of D3 refuses a Manager's `start` or
+  `take_offer` of one, whatever its `start` grant says, and tells it to escalate with the
+  start as its recommendation; the human's pick is then their start. Release declares it:
+  a Release Run started on a merge request already merged recovers that release, taking
+  over the landing or tagging a set of merges, and tags and stages without asking a Go
+  again (Release ADR D9). The host cannot tell a fresh Release from a recovery before the
+  Run reads its merge request, and a Go given earlier, perhaps by a human merging on the
+  forge, is not a Go to tag now. So no Release start is the Manager's: the human's start
+  covers both, and a fresh Release still waits for its marked Go.
 - **Stage.** A Stage Run's start is its own request: it asks for no Go. When every Helle
   project it needs is free, it claims them all and puts the merge request's unmerged head on
   stage before its first question; when some are held, it asks first, offering to queue for
@@ -75,14 +97,16 @@ the grants as locked, and setting one is refused:
   with nobody there to test the head or to answer `Done` or `Leave it on stage`, which give
   them back; a tester who comes next finds stage and the claims taken and waits on a Run no
   one watches. A human's start, or an agent's carrying the human's words, has someone who
-  asked to test. So a Workflow whose start is its own Go declares it in its definition, as
-  Stage's will, and the admission of D3 refuses a Manager's `start` or `take_offer` of one,
-  and a Manager's `answer` to any question a Run of one asks: its claim, adoption and
-  unclaimed choices (`workflows/staging.ts`) and its "Test it there" choice of `Done`,
-  `Stage again` or `Leave it on stage`, also for a Stage Run started as implement's child.
-  It reads that declaration, never the Workflow's name
-  ([ADR-0029](0029-one-host-acts-for-a-run-and-a-workflows-name-decides-nothing.md)).
+  asked to test. So Stage declares that its start can ship without a further Go, which
+  refuses a Manager's start as above, and declares every question it asks the human's say:
+  its claim, adoption and unclaimed choices (`workflows/staging.ts`) and its "Test it
+  there" choice of `Done`, `Stage again` or `Leave it on stage`, also for a Stage Run
+  started as implement's child.
   Any other actor starts and answers Stage as the Stage ADR's D1 says.
+
+Every one of these is read from a declaration, never from a Workflow's name
+([ADR-0029](0029-one-host-acts-for-a-run-and-a-workflows-name-decides-nothing.md)).
+
 - **Archive a Project.** Slice 11's D5 refusal, unchanged: archiving ends the Manager, so
   an agent could remove the oversight over its own work.
 

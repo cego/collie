@@ -332,8 +332,10 @@ the default) or `ask` ("Ask me"). The host refuses a Manager's act whose grant i
 and tells it to raise an **Escalation** with the act as an option; acts outside the five are
 not gated. Locked to the human, and opened by no grant: answering a Go (a question marked
 `shipping`) or picking an option marked so, such as `Release` or `Stage` at "What
-next?", so merging into the default branch, releasing and staging; starting a Stage, whose
-start is its own Go, or answering any question a Stage Run asks; and archiving a Project. Anyone may narrow a grant to `ask`; only the
+next?", so merging into the default branch, releasing and staging; picking an option
+declared the human's say, such as Release's `Release without a Helle claim` or `Post for
+approval`, or answering any question a Stage Run asks; starting a Release or a Stage, whose
+start can ship without a further Go; and archiving a Project. Anyone may narrow a grant to `ask`; only the
 human widens one to `own`, since a Manager that could would authorise itself. A human, or
 chat carrying their words, is never bound by them. Not a Run's **Authority**, which is what
 Collie may do to one Run without a new request ([ADR-draft-a-project-managers-authority-is-granted-per-project](docs/adr/draft-a-project-managers-authority-is-granted-per-project.md)).
