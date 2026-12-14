@@ -353,6 +353,7 @@ impl App {
         } else {
             &form.asked
         });
+        let sent = form.revision;
         form.sending = true;
         form.why = None;
         core.request(
@@ -366,12 +367,15 @@ impl App {
                 }
                 Err(refused) => {
                     if let Some(form) = open_form(app) {
+                        form.sending = false;
+                        if form.revision != sent {
+                            return;
+                        }
                         // WARNING: `handOverReady` in src/run-actions.ts words a stale revision so.
                         if refused.0.contains("'s spec is at revision") {
-                            form.refused = Some(form.revision);
+                            form.refused = Some(sent);
                         }
                         form.why = Some(refused.0);
-                        form.sending = false;
                     }
                 }
             },

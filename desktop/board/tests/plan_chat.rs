@@ -1120,6 +1120,27 @@ fn reload_starts_only_a_fresh_ready_revision_and_names_a_run_already_started() {
 }
 
 #[test]
+fn a_refusal_of_the_sent_revision_does_not_stop_a_newer_one_reloaded_while_it_was_sent() {
+    let harness = Harness::new();
+    let mut runtime = handing(&harness);
+    press(&mut runtime, "hand-start");
+    let fresh = ready_to_hand_over(json!({"revision": 4.0}));
+    heard(&harness, &mut runtime, upsert(2, fresh));
+    press(&mut runtime, "hand-reload");
+    let words = "Task t-plan's spec is at revision 4, not 3: read revision 4 and hand that over";
+    assert!(
+        harness
+            .fake
+            .answer("taskStart", Err(CallError(words.into())))
+    );
+    settle(&harness, &mut runtime);
+    assert!(!start_is_off(&runtime), "revision 4 is ready and unsent");
+    press(&mut runtime, "hand-start");
+    assert_eq!(starts(&harness).len(), 2);
+    assert_eq!(starts(&harness)[1]["revision"], 4);
+}
+
+#[test]
 fn the_card_and_header_keep_naming_the_started_run_once_the_task_is_building() {
     let building = ready_to_hand_over(json!({"started": "run-9"}));
     let mut building = building;
