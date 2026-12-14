@@ -6,6 +6,7 @@ use crate::App;
 use crate::board::cards::read_mr_ref;
 use crate::board::model::{self, Scope};
 use crate::calls::CallError;
+use crate::shell::Page;
 use collie_desktop_protocol::generated::{
     ActPayload, ActPayloadAction, Capabilities, ProjectSharedBranch, ProjectSharedBranchTag,
     SharedBranchRead, SharedBranchTaskState, SharedBranchTrial, SharedBranches as Read,
@@ -20,6 +21,7 @@ const NO_REPOSITORY_SAID: &str =
     "Give this Project a repository first: a shared branch is a branch in it.";
 
 pub struct NewShared {
+    request: Option<String>,
     name: TextEdit,
     branch: Option<TextEdit>,
     sending: bool,
@@ -40,6 +42,8 @@ pub struct SharedBranches {
     pub capable: Option<bool>,
     pub failed: Option<String>,
     pub read: Option<Read>,
+    /// The repository `read` is of: a start goes there.
+    repository: Option<String>,
     pub asked: Option<Asked>,
 }
 
@@ -109,8 +113,10 @@ impl App {
         let Some(project) = self.pages.shared.project.clone() else {
             return;
         };
+        let repository = self.shared_repository();
         let Some(core) = &self.core else { return };
         let state = &mut self.pages.shared;
+        state.repository = repository;
         state.reads += 1;
         let reads = state.reads;
         core.request(
@@ -135,9 +141,10 @@ impl App {
     /// Starts `shared-branch` on the asked branch, with `final` for its final merge request.
     fn start_shared(&mut self, at: usize, last: bool) {
         self.pages.shared.asked = None;
-        let (Some(project), Some(repository)) =
-            (self.pages.shared.project.clone(), self.shared_repository())
-        else {
+        let (Some(project), Some(repository)) = (
+            self.pages.shared.project.clone(),
+            self.pages.shared.repository.clone(),
+        ) else {
             return;
         };
         let Some(branch) = self
@@ -161,10 +168,41 @@ impl App {
         );
     }
 
+    /// A Project given another repository is read again; nothing starts on the old read.
+    pub fn shared_heard(&mut self) {
+        if self.pages.shared.capable != Some(true) {
+            return;
+        }
+        let now = self.shared_repository();
+        let state = &mut self.pages.shared;
+        if now == state.repository {
+            return;
+        }
+        state.reads += 1;
+        state.read = None;
+        state.failed = None;
+        state.repository = None;
+        if !matches!(state.asked, Some(Asked::New(_))) {
+            state.asked = None;
+        }
+        if now.is_some() {
+            self.read_shared();
+        }
+    }
+
+    fn open_shared_task(&mut self, key: &str) {
+        self.open_card(key);
+        if self.record.open.is_some() {
+            self.nav.page = Page::Board;
+            self.nav.returns_to = Some(Page::SharedBranches);
+        }
+    }
+
     fn open_new_shared(&mut self) {
         let mut name = TextEdit::new("");
         name.focused = true;
         self.pages.shared.asked = Some(Asked::New(Box::new(NewShared {
+            request: None,
             name,
             branch: None,
             sending: false,
@@ -187,6 +225,7 @@ impl App {
             return;
         };
         let NewShared {
+            request: asked,
             name,
             branch,
             sending,
@@ -202,28 +241,41 @@ impl App {
             .filter(|given| !given.is_empty() && *given != branch_of(&named));
         *sending = true;
         *refused = None;
+        let request = request_id();
+        *asked = Some(request.clone());
         core.request(
             "act",
             ActPayload {
-                installation: project.installation,
+                installation: project.installation.clone(),
                 action: ActPayloadAction::ProjectSharedBranch(ProjectSharedBranch {
                     tag: ProjectSharedBranchTag::ProjectSharedBranch,
-                    project: project.id,
+                    project: project.id.clone(),
                     name: named,
                     branch,
                 }),
-                request: Some(Some(request_id())),
+                request: Some(Some(request.clone())),
                 unsent: None,
             },
-            move |app: &mut App, said: Result<String, CallError>| match said {
-                Ok(_) => {
-                    app.pages.shared.asked = None;
-                    app.read_shared();
-                }
-                Err(why) => {
-                    if let Some(Asked::New(new)) = &mut app.pages.shared.asked {
-                        new.sending = false;
-                        new.refused = Some(why.0);
+            move |app: &mut App, said: Result<String, CallError>| {
+                let state = &mut app.pages.shared;
+                let mine = match &mut state.asked {
+                    Some(Asked::New(new)) if new.request.as_deref() == Some(&request) => Some(new),
+                    _ => None,
+                };
+                match said {
+                    Ok(_) => {
+                        if mine.is_some() {
+                            state.asked = None;
+                        }
+                        if state.project.as_ref() == Some(&project) {
+                            app.read_shared();
+                        }
+                    }
+                    Err(why) => {
+                        if let Some(new) = mine {
+                            new.sending = false;
+                            new.refused = Some(why.0);
+                        }
                     }
                 }
             },
@@ -341,7 +393,7 @@ fn tasks_part(
                 .role("link")
                 .label(said)
                 .focusable(true)
-                .on_press(move |app: &mut App| app.open_card(&key))
+                .on_press(move |app: &mut App| app.open_shared_task(&key))
                 .w_full()
                 .gap(12.0)
                 .center_y()
@@ -374,78 +426,73 @@ fn tasks_part(
 fn current_part(k: &Kit, at: usize, one: &SharedBranchRead, live: bool) -> El {
     let mut part = panel(k, format!("shared-{at}-current"), "Keeping it current")
         .child(heading(k, "Keeping it current"));
-    match (&one.behind, &one.trial) {
-        (_, SharedBranchTrial::Unavailable(why)) => {
-            part = part.child(toned(
-                k,
-                format!("Collie could not try the merge: {}", why.why),
-                Tone::Warn,
-            ));
+    let current = one.behind.as_ref().is_some_and(|behind| behind.count == 0);
+    if current {
+        return part.child(toned(
+            k,
+            format!("Up to date with {}", one.target),
+            Tone::Ok,
+        ));
+    }
+    if let Some(behind) = &one.behind {
+        part = part.child(toned(
+            k,
+            format!(
+                "{} behind {}",
+                plural(behind.count.max(0) as usize, "commit"),
+                one.target
+            ),
+            Tone::Warn,
+        ));
+        part = part.children(behind.commits.iter().map(|commit| {
+            let sha: String = commit.sha.chars().take(7).collect();
+            let said = format!("{sha} {}", commit.subject);
+            text(said.clone())
+                .label(said)
+                .font(k.ty.text_small)
+                .color(k.c.text_base)
+                .truncate()
+                .w_full()
+        }));
+    }
+    part = part.child(match &one.trial {
+        SharedBranchTrial::Conflicts(conflicts) => {
+            let said = format!(
+                "A trial merge found {}: {}",
+                plural(conflicts.files.len(), "conflicting file"),
+                conflicts.files.join(", ")
+            );
+            toned(k, said.clone(), Tone::Bad)
+                .key(format!("shared-{at}-conflicts"))
+                .label(said)
         }
-        (Some(behind), _) if behind.count == 0 => {
-            part = part.child(toned(
-                k,
-                format!("Up to date with {}", one.target),
-                Tone::Ok,
-            ));
-        }
-        (behind, trial) => {
-            if let Some(behind) = behind {
-                part = part.child(toned(
+        SharedBranchTrial::Unavailable(why) => toned(
+            k,
+            format!("Collie could not try the merge: {}", why.why),
+            Tone::Warn,
+        ),
+        _ => muted(k, "A trial merge found no conflicts."),
+    });
+    if live {
+        part = part.child(
+            row()
+                .gap(8.0)
+                .center_y()
+                .child(
+                    Button::new(format!("Merge {} in…", one.target))
+                        .variant(ButtonVariant::Contrast)
+                        .control_size(ControlSize::Small)
+                        .on_press(move |app: &mut App| {
+                            app.pages.shared.asked = Some(Asked::Merge(at))
+                        })
+                        .build(k)
+                        .key(format!("shared-{at}-merge")),
+                )
+                .child(muted(
                     k,
-                    format!(
-                        "{} behind {}",
-                        plural(behind.count.max(0) as usize, "commit"),
-                        one.target
-                    ),
-                    Tone::Warn,
-                ));
-                part = part.children(behind.commits.iter().map(|commit| {
-                    let sha: String = commit.sha.chars().take(7).collect();
-                    let said = format!("{sha} {}", commit.subject);
-                    text(said.clone())
-                        .label(said)
-                        .font(k.ty.text_small)
-                        .color(k.c.text_base)
-                        .truncate()
-                        .w_full()
-                }));
-            }
-            part = part.child(match trial {
-                SharedBranchTrial::Conflicts(conflicts) => {
-                    let said = format!(
-                        "A trial merge found {}: {}",
-                        plural(conflicts.files.len(), "conflicting file"),
-                        conflicts.files.join(", ")
-                    );
-                    toned(k, said.clone(), Tone::Bad)
-                        .key(format!("shared-{at}-conflicts"))
-                        .label(said)
-                }
-                _ => muted(k, "A trial merge found no conflicts."),
-            });
-            if live {
-                part = part.child(
-                    row()
-                        .gap(8.0)
-                        .center_y()
-                        .child(
-                            Button::new(format!("Merge {} in…", one.target))
-                                .variant(ButtonVariant::Contrast)
-                                .control_size(ControlSize::Small)
-                                .on_press(move |app: &mut App| {
-                                    app.pages.shared.asked = Some(Asked::Merge(at))
-                                })
-                                .build(k)
-                                .key(format!("shared-{at}-merge")),
-                        )
-                        .child(muted(
-                            k,
-                            "A merge commit. Never a rebase, never a force push.",
-                        )),
-                );
-            }
-        }
+                    "A merge commit. Never a rebase, never a force push.",
+                )),
+        );
     }
     part
 }
@@ -453,6 +500,7 @@ fn current_part(k: &Kit, at: usize, one: &SharedBranchRead, live: bool) -> El {
 fn final_part(k: &Kit, at: usize, one: &SharedBranchRead, installation: &str, live: bool) -> El {
     let merged = merged_count(one);
     let behind = behind_count(one);
+    let final_open = one.r#final.as_ref().is_some_and(|last| last.mr.is_some());
     let mut part = panel(k, format!("shared-{at}-final-part"), "Final merge request")
         .child(heading(k, "Final merge request"))
         .child(tick(
@@ -470,32 +518,29 @@ fn final_part(k: &Kit, at: usize, one: &SharedBranchRead, installation: &str, li
         .child(tick(
             k,
             format!("shared-{at}-final-open"),
-            one.r#final.is_some(),
+            final_open,
             "Final merge request open".into(),
         ));
-    match &one.r#final {
-        Some(last) => {
-            let key = model::card_key(installation, &last.task);
-            part = part.child(
-                Button::new("Open its Task")
-                    .variant(ButtonVariant::Outline)
-                    .control_size(ControlSize::Small)
-                    .on_press(move |app: &mut App| app.open_card(&key))
-                    .build(k)
-                    .key(format!("shared-{at}-final-task")),
-            );
-        }
-        None if live => {
-            part = part.child(
-                Button::new("Open the final merge request…")
-                    .variant(ButtonVariant::Outline)
-                    .control_size(ControlSize::Small)
-                    .on_press(move |app: &mut App| app.pages.shared.asked = Some(Asked::Final(at)))
-                    .build(k)
-                    .key(format!("shared-{at}-final")),
-            );
-        }
-        None => {}
+    if let Some(last) = &one.r#final {
+        let key = model::card_key(installation, &last.task);
+        part = part.child(
+            Button::new("Open its Task")
+                .variant(ButtonVariant::Outline)
+                .control_size(ControlSize::Small)
+                .on_press(move |app: &mut App| app.open_shared_task(&key))
+                .build(k)
+                .key(format!("shared-{at}-final-task")),
+        );
+    }
+    if live && !final_open {
+        part = part.child(
+            Button::new("Open the final merge request…")
+                .variant(ButtonVariant::Outline)
+                .control_size(ControlSize::Small)
+                .on_press(move |app: &mut App| app.pages.shared.asked = Some(Asked::Final(at)))
+                .build(k)
+                .key(format!("shared-{at}-final")),
+        );
     }
     part.child(muted(
         k,
@@ -682,6 +727,7 @@ fn dialog(app: &App, k: &Kit, layer: &mut Vec<El>) {
             let NewShared {
                 name,
                 branch,
+                request: _,
                 sending,
                 refused,
             } = &**new;

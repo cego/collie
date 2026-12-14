@@ -1437,7 +1437,9 @@ and how many are merged in; how far behind the default branch it is, with those 
 what a trial merge found, and **Merge master in…**, which says it makes a merge commit and
 never rebases or force-pushes before it starts `shared-branch` on the branch; and the final
 merge request's checklist, with **Open the final merge request…**, which names what is not
-ready yet and starts `shared-branch` with `final`, or **Open its Task** once it is open.
+ready yet and starts `shared-branch` with `final` until that merge request is open, and
+**Open its Task** once its Task exists; a linked Task opens on its page, and **Back** returns
+to the tab. Giving the Project another repository reads the tab again.
 **New shared branch** asks only for the name; **Change…** shows the branch it makes,
 `feature/<name>`, to change it. A Project with no repository is told to set one, and a Machine
 whose host is too old to read shared branches says it needs an upgrade.

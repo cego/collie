@@ -457,6 +457,7 @@ impl App {
         self.settle_dialog();
         self.settle_check();
         self.about_heard();
+        self.shared_heard();
         self.say_receipts();
         // A record closes when its card leaves the Flock, except a Task's whose Machine is still
         // listed: an archived Task's host still holds its records.
