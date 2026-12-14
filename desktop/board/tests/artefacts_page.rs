@@ -506,6 +506,7 @@ fn filters_that_match_nothing_say_so_and_clearing_them_brings_the_list_back() {
     settle(&harness, &mut runtime);
     runtime.frame_at(100.0);
     assert!(said(&runtime, "Nothing matches"));
+    support::says_from_its_left(&runtime, "artefacts-empty");
     let mut at = 200.0;
     tap(&mut runtime, "artefacts-clear", &mut at);
     assert_eq!(

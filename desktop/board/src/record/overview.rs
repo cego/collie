@@ -1173,7 +1173,16 @@ fn runs(app: &App, record: &Record, task: Option<&Task>, k: &Kit) -> Option<El> 
             said = format!("{said} · asks you");
         }
         let pick = run.clone();
+        let line = said.clone();
         Button::new(said)
+            .label_with(move |font, ink| {
+                text(line)
+                    .font(font)
+                    .color(ink)
+                    .truncate()
+                    .grow(1.0)
+                    .min_w(0.0)
+            })
             .variant(if shown {
                 ButtonVariant::Contrast
             } else {

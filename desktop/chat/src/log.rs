@@ -267,7 +267,6 @@ fn placeholder(k: &Kit, key: &str, mark: El, title: &str, said: &str) -> El {
     col()
         .key(key.to_string())
         .gap(6.0)
-        .items_center()
         .w_full()
         .pt(72.0)
         .px(24.0)
@@ -290,8 +289,7 @@ fn placeholder(k: &Kit, key: &str, mark: El, title: &str, said: &str) -> El {
                 .font(k.ty.text_xsmall)
                 .color(k.c.text_muted)
                 .wrap()
-                .max_w(280.0)
-                .align(rune::Align::Center),
+                .max_w(280.0),
         )
 }
 

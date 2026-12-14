@@ -228,7 +228,7 @@ fn popped<S: Host>(k: &Kit) -> El {
         .label("The chat is in its own window")
         .grow(1.0)
         .w_full()
-        .items_center()
+        .items_start()
         .gap(6.0)
         .pt(96.0)
         .px(24.0)

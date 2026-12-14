@@ -232,6 +232,7 @@ fn the_conversation_is_read_as_it_opens_and_shows_each_part() {
         assert_eq!(window.asked(tag).len(), 1, "subscribed to {tag}");
     }
     assert!(window.has("chat-loading"), "{:?}", window.keys());
+    support::says_from_its_left(&window.rt, "chat-loading");
 
     window.answer("transcript", conversation());
     assert!(!window.has("chat-loading"));
@@ -260,6 +261,7 @@ fn the_conversation_is_read_as_it_opens_and_shows_each_part() {
 fn an_empty_conversation_says_what_the_chat_is_for() {
     let window = Window::reading(json!([]));
     assert!(window.said("chat-empty").contains("Ask about the Flock"));
+    support::says_from_its_left(&window.rt, "chat-empty");
 }
 
 #[test]
@@ -1073,6 +1075,7 @@ fn popping_the_chat_out_moves_it_to_its_own_window_and_back() {
     window.rt.update(|board, _| board.nav.chat.set_open(true));
     window.settle();
     assert!(window.has("chat-popped"), "{:?}", window.keys());
+    support::says_from_its_left(&window.rt, "chat-popped");
     assert!(
         !window.has("composer"),
         "one message box, in the chat's window"

@@ -307,7 +307,6 @@ pub fn unsorted(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
             .w_full()
             .gap(4.0)
             .py(32.0)
-            .center()
             .child(
                 text("Everything is filed")
                     .font(k.ty.ui_medium)

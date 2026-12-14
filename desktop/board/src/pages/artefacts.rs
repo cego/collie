@@ -1439,7 +1439,7 @@ pub fn view(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
                 .w_full()
                 .padding(24.0)
                 .gap(8.0)
-                .items_center()
+                .items_start()
                 .radius(k.radius.md)
                 .border(1.0, k.c.border_muted)
                 .child(

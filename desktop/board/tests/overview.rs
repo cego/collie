@@ -1,6 +1,8 @@
 //! A Task's Overview as the human meets it: opened from its card, read from the Task's spec,
 //! its open decisions answered in place, and Back and the breadcrumb keeping the Task.
 
+mod support;
+
 use collie_desktop_board::App;
 use collie_desktop_board::calls::testing::Harness;
 use collie_desktop_board::view;
@@ -275,6 +277,7 @@ fn the_overview_reads_the_goal_and_done_when_from_the_tasks_current_spec_and_lis
     );
     assert!(said_in(&runtime, "overview-done").contains("A replayed refund request is refused."));
     assert!(node(&runtime, "overview-runs/overview-run-r-review").is_some());
+    support::says_from_its_left(&runtime, "overview-runs/overview-run-r-review");
     assert!(node(&runtime, "overview-runs/overview-run-r-implement").is_none());
     assert_eq!(
         name(&runtime, "overview-runs/overview-runs-earlier"),

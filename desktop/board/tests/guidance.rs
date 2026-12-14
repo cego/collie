@@ -437,6 +437,7 @@ fn with_no_proposal_and_no_guidance_the_page_says_what_guidance_is_and_how_it_ar
         &runtime,
         "Agents propose it when they learn something worth keeping"
     ));
+    support::says_from_its_left(&runtime, "guidance-empty");
 }
 
 #[test]

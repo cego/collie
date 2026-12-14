@@ -3387,6 +3387,7 @@ fn a_resource_page_opens_a_related_task_in_the_project_it_is_filed_into() {
         related["name"], "Refunds · Payments",
         "the link names the Project it opens in"
     );
+    support::says_from_its_left(&runtime, "related-inst-pc:t-1");
     // The other pages that name a Machine carry the same link.
     press(&mut runtime, "nav-usage");
     assert!(
@@ -5686,6 +5687,7 @@ fn the_unsorted_page_lists_the_cards_in_no_project_and_says_when_everything_is_f
     press(&mut runtime, "nav-unsorted");
     assert!(cards_in(&runtime, "unsorted-page").is_empty());
     let empty = node(&runtime, "unsorted-empty").expect("the empty state");
+    support::says_from_its_left(&runtime, "unsorted-empty");
     let said: Vec<&str> = within(&empty)
         .into_iter()
         .filter_map(|n| n["name"].as_str())
