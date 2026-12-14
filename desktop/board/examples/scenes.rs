@@ -942,6 +942,74 @@ fn guidance_write(app: &mut App) {
     }
 }
 
+/// The test Flock with two Projects on its first Machine, the Unsorted page open.
+fn unsorted_empty(app: &mut App) {
+    board(app);
+    let installation = app.machines[0].machine.installation.clone();
+    for (id, name) in [("content", "Content"), ("payments", "Payments")] {
+        app.machines[0].projects.push(
+            serde_json::from_value(json!({"installation": installation, "id": id, "name": name,
+                "starred": false, "archived": false, "tasks": 3.0, "needs": 0.0,
+                "repository": format!("github.com/cego/{id}")}))
+            .unwrap(),
+        );
+    }
+    app.open_page(collie_desktop_board::shell::Page::Unsorted);
+}
+
+/// The Unsorted page with every Task of the test Flock in no Project.
+fn unsorted(app: &mut App) {
+    unsorted_empty(app);
+    for shown in &mut app.machines {
+        for card in &mut shown.cards {
+            card.project_id = Some(None);
+        }
+    }
+}
+
+/// Unsorted with the first Machine suggesting Content for its first unsorted Task.
+fn unsorted_suggested(app: &mut App) {
+    unsorted(app);
+    app.machines[0]
+        .projects
+        .retain(|project| project.id != "content");
+    let first = app.machines[0].cards[0].id.clone();
+    app.machines[0].suggestions.push(
+        serde_json::from_value(
+            json!({"key": "repo:gitlab.com/spilnu/content", "name": "Content",
+            "repository": "gitlab.com/spilnu/content", "forge": "gitlab", "tasks": [first]}),
+        )
+        .unwrap(),
+    );
+}
+
+/// The Content suggestion's own page.
+fn suggested(app: &mut App) {
+    unsorted_suggested(app);
+    app.nav.suggested = Some((
+        app.machines[0].machine.installation.clone(),
+        "repo:gitlab.com/spilnu/content".into(),
+    ));
+    app.nav.page = collie_desktop_board::shell::Page::Suggested;
+}
+
+/// Move to Project opened from the first unsorted card's menu.
+fn move_to_project(app: &mut App) {
+    unsorted(app);
+    for card in &mut app.machines[0].cards {
+        card.mrs = Some(vec![
+            serde_json::from_value(json!({"id": "github.com/cego/payments#12",
+                "mr": "https://github.com/cego/payments/pull/12", "label": "cego/payments#12",
+                "short": "payments#12", "url": "https://github.com/cego/payments/pull/12",
+                "run": card.run, "state": "open", "checks": null, "head": null, "ready": false,
+                "disposition": null, "waitsOn": []}))
+            .unwrap(),
+        ]);
+    }
+    let key = app.placed()[0].key.clone();
+    app.move_card(&key);
+}
+
 fn settings_chat_closed(app: &mut App) {
     settings(app);
     app.nav.chat.set_open(false);
@@ -982,7 +1050,301 @@ const SCENES: &[Scene] = &[
     ("archived-task", archived_task),
     ("workflows", workflows),
     ("artefacts", artefacts),
+    ("unsorted", unsorted),
+    ("unsorted-empty", unsorted_empty),
+    ("unsorted-suggested", unsorted_suggested),
+    ("suggested", suggested),
+    ("move-to-project", move_to_project),
+    ("project", project),
+    ("project-about", project_about),
+    ("project-guidance", project_guidance),
+    ("project-backlog", project_backlog),
+    ("project-backlog-linear", project_backlog_linear),
+    ("project-backlog-unreadable", project_backlog_unreadable),
+    ("settings-board", settings_board),
+    ("receipt", receipt),
+    ("new-project", new_project),
+    ("new-project-changed", new_project_changed),
 ];
+
+fn readme_of(repository: &str, text: &str) -> Value {
+    json!({"sources": [{"kind": "readme", "name": "README.md",
+        "source": format!("readme:{repository}"), "text": text}]})
+}
+
+/// New Project on this computer, prefilled from the Content suggestion and its README.
+fn new_project_on(app: &mut App) -> Harness<App> {
+    unsorted_suggested(app);
+    let harness = Harness::<App>::new();
+    app.core = Some(harness.core.clone());
+    app.new_project();
+    harness.fake.answer(
+        "projectDescriptionSources",
+        Ok(readme_of(
+            "gitlab.com/spilnu/content",
+            "# Content\n\nSpilnu's articles, landing pages and the CMS that publishes them.",
+        )),
+    );
+    harness.settle(app);
+    harness
+}
+
+fn new_project(app: &mut App) {
+    new_project_on(app);
+}
+
+/// New Project after "Change, or make a different Project…", another checkout chosen.
+fn new_project_changed(app: &mut App) {
+    let harness = new_project_on(app);
+    app.toggle_new_project();
+    harness.fake.answer(
+        "projectRepositories",
+        Ok(json!([
+            {"path": "/home/mk/projects/content", "repository": "gitlab.com/spilnu/content",
+                "forge": "gitlab"},
+            {"path": "/home/mk/projects/ledger", "repository": "github.com/cego/ledger",
+                "forge": "github"},
+        ])),
+    );
+    harness.settle(app);
+    app.choose_new_project_repository(Some("github.com/cego/ledger".into()));
+    harness.fake.answer(
+        "projectDescriptionSources",
+        Ok(readme_of(
+            "github.com/cego/ledger",
+            "# Ledger\n\nBooks every payment and settles it against the bank each night.",
+        )),
+    );
+    harness.settle(app);
+}
+
+fn settings_board(app: &mut App) {
+    settings(app);
+    app.pages.settings.section = "Board".into();
+}
+
+/// The board as the first Machine says Collie created Content and moved two Tasks in.
+fn receipt(app: &mut App) {
+    board(app);
+    let harness = Harness::<App>::new();
+    app.core = Some(harness.core.clone());
+    let shown = &mut app.machines[0];
+    let installation = shown.machine.installation.clone();
+    let scope = json!({"installation": installation, "id": "content"});
+    let moved: Vec<String> = shown
+        .cards
+        .iter()
+        .take(2)
+        .map(|card| card.id.clone())
+        .collect();
+    for card in shown.cards.iter_mut().take(2) {
+        card.project_id = Some(Some(serde_json::from_value(scope.clone()).unwrap()));
+    }
+    let snapshot: Value = serde_json::from_str(
+        FLOCK
+            .lines()
+            .find(|line| line.contains("\"Snapshot\"") && line.contains(&installation))
+            .unwrap(),
+    )
+    .unwrap();
+    let machine = snapshot["machine"].clone();
+    app.apply(
+        serde_json::from_value(json!({"machine": machine, "message": {"_tag": "Projects",
+            "seq": 2, "projects": [{"installation": installation, "id": "content",
+                "name": "Content", "starred": false, "archived": false, "tasks": 2.0,
+                "needs": 0.0, "repository": "gitlab.com/spilnu/content", "forge": "gitlab",
+                "origin": {"suggestion": "repo:gitlab.com/spilnu/content", "by": "collie",
+                    "auto": true, "moved": moved}}]}}))
+        .unwrap(),
+    );
+    harness.fake.push("settings", Ok(json!({})));
+    harness.settle(app);
+}
+
+/// The Collie Project's page on its Board tab, its Tasks filed into it and one proposal waiting.
+fn project(app: &mut App) {
+    board(app);
+    let harness = Harness::<App>::new();
+    app.core = Some(harness.core.clone());
+    let installation = app.machines[0].machine.installation.clone();
+    app.machines[0].projects.push(
+        serde_json::from_value(json!({"installation": installation, "id": "collie",
+            "name": "Collie", "starred": true, "archived": false, "tasks": 3.0, "needs": 1.0,
+            "guidanceWaiting": 1.0,
+            "repository": "github.com/cego/collie", "forge": "github",
+            "linear": {"name": "Collie", "url": "https://linear.app/cego/project/collie"}}))
+        .unwrap(),
+    );
+    let scope = json!({"installation": installation, "id": "collie"});
+    for card in &mut app.machines[0].cards {
+        card.project_id = Some(Some(serde_json::from_value(scope.clone()).unwrap()));
+    }
+    app.nav.scope = Some(collie_desktop_board::board::model::Scope {
+        installation: installation.clone(),
+        id: "collie".into(),
+    });
+    app.read_guidance();
+    harness.fake.answer(
+        "guidance",
+        Ok(
+            json!([{"installation": installation, "profile": "local", "name": "Local",
+            "guidance": [
+                proposal("g1", "pending",
+                    "Run the Strapi seeder against prod only from a tagged release.",
+                    json!({"project": "collie", "project_name": "Collie"})),
+                proposal("g2", "accepted", "Seed prod only from a tagged release.",
+                    json!({"project": "collie", "project_name": "Collie", "approver": "mk",
+                        "answered_at": "2026-12-08T10:40:00.000Z"})),
+            ],
+            "problem": null, "unreachable": false}]),
+        ),
+    );
+    harness.settle(app);
+}
+
+fn project_about(app: &mut App) {
+    project(app);
+    let harness = Harness::<App>::new();
+    app.core = Some(harness.core.clone());
+    app.open_page(collie_desktop_board::shell::Page::About);
+    harness.fake.answer(
+        "capabilities",
+        Ok(json!({"files": true, "artefacts": true, "faces": true, "projectDescription": true})),
+    );
+    harness.settle(app);
+    harness.fake.answer(
+        "projectAbout",
+        Ok(json!({"project": "collie", "name": "Collie", "archived": false,
+            "description": {"text": "# Collie\n\nCollie codifies agent workflows as TypeScript modules run by one Effect program. The CLI, Desktop and Collie's tools reach the same services.\n\n## Goals\n\n- The human should not have to manage each agent.\n- Anything a human can do, an agent can do.\n\n## Links\n\n- [PRODUCT.md](https://github.com/cego/collie/blob/master/PRODUCT.md)",
+                "revision": 3, "at": "2026-12-08T10:40:00.000Z", "by": "mk"},
+            "proposals": []})),
+    );
+    harness.settle(app);
+}
+
+/// The Project's Backlog tab, its host answering `items` from `source`; each `Some(i)` links
+/// the board's i-th card.
+fn backlog_scene(
+    app: &mut App,
+    source: Value,
+    items: &[(&str, &str, &str, Option<usize>)],
+    unreadable: Option<Value>,
+) {
+    let harness = Harness::<App>::new();
+    app.core = Some(harness.core.clone());
+    app.open_page(collie_desktop_board::shell::Page::Backlog);
+    harness.fake.answer(
+        "capabilities",
+        Ok(json!({"files": true, "artefacts": true, "faces": true, "projectBacklog": true})),
+    );
+    harness.settle(app);
+    let shown = &app.machines[0];
+    let items: Vec<Value> = items
+        .iter()
+        .map(|(r#ref, title, state, card)| {
+            let mut item = json!({"ref": r#ref, "title": title, "state": state,
+                "url": format!("https://example.test/{ref}")});
+            if let Some(card) = card.and_then(|i| shown.cards.get(i)) {
+                item["task"] = json!({"installation": shown.machine.installation,
+                    "id": card.id, "name": card.name});
+            }
+            item
+        })
+        .collect();
+    let mut read = json!({"source": source, "items": items, "next": null});
+    if let Some(unreadable) = unreadable {
+        read["unreadable"] = unreadable;
+    }
+    harness.fake.answer("projectBacklog", Ok(read));
+    harness.settle(app);
+}
+
+/// Collie's backlog from its repository's GitHub issues, with no Linear project linked.
+fn project_backlog(app: &mut App) {
+    project(app);
+    if let Some(collie) = app.machines[0]
+        .projects
+        .iter_mut()
+        .find(|p| p.id == "collie")
+    {
+        collie.linear = None;
+    }
+    backlog_scene(
+        app,
+        json!({"kind": "issues", "repository": "github.com/cego/collie", "forge": "github",
+            "url": "https://github.com/cego/collie/issues"}),
+        &[
+            (
+                "#740",
+                "Prove the revised benchmark on identical trees",
+                "Open",
+                Some(0),
+            ),
+            (
+                "#743",
+                "Restart test polls for eight seconds",
+                "Open",
+                Some(1),
+            ),
+            (
+                "#746",
+                "Host restart keeps the caller's environment; long profiles finish",
+                "Open",
+                None,
+            ),
+            (
+                "#751",
+                "Say which Machine a backlog row was taken in on",
+                "Open",
+                None,
+            ),
+        ],
+        None,
+    );
+}
+
+/// A backlog from a linked Linear project.
+fn project_backlog_linear(app: &mut App) {
+    project(app);
+    backlog_scene(
+        app,
+        json!({"kind": "linear", "name": "Collie",
+            "url": "https://linear.app/cego/project/collie"}),
+        &[
+            (
+                "PRO-87",
+                "Preview a signup promotion's terms on the UK sites",
+                "In Review",
+                Some(0),
+            ),
+            (
+                "FRO-1047",
+                "Remove the bottom text on Spilnu /bingo",
+                "Todo",
+                None,
+            ),
+            (
+                "FRO-990",
+                "Load chat emoji data on picker open and apply the blocked list",
+                "Backlog",
+                None,
+            ),
+            (
+                "FRO-1042",
+                "Pin the Spilnu landing heading to A, include crawlers in DK A/B tests",
+                "In Progress",
+                Some(2),
+            ),
+        ],
+        None,
+    );
+}
+
+fn project_guidance(app: &mut App) {
+    project(app);
+    app.nav.page = collie_desktop_board::shell::Page::Guidance;
+    app.pages.guidance.project = app.nav.scope.clone();
+}
 
 fn main() {
     rune::App::new(AppSpec {
@@ -992,4 +1354,19 @@ fn main() {
         ..AppSpec::new("Collie", (1280.0, 860.0), App::default, view)
     })
     .run();
+}
+
+/// Collie's Linear backlog on a Machine that has no Linear key.
+fn project_backlog_unreadable(app: &mut App) {
+    project(app);
+    backlog_scene(
+        app,
+        json!({"kind": "linear", "name": "Collie",
+            "url": "https://linear.app/cego/project/collie"}),
+        &[],
+        Some(
+            json!({"reason": "no LINEAR_API_KEY in ~/.config/collie/linear.env",
+            "fix": "sign in to Linear in Settings, or set LINEAR_API_KEY in ~/.config/collie/linear.env"}),
+        ),
+    );
 }

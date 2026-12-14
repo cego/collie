@@ -94,6 +94,7 @@ fn unset_said(key: &str) -> Option<&'static str> {
         "standing_direction" => Some("Unset: nothing kept"),
         "release.approval_channel" => Some("Unset: shares nothing"),
         "slack.notification_channel" => Some("Unset: toasts only"),
+        "projects.create_suggested" => Some("Default: ask me"),
         _ => None,
     }
 }

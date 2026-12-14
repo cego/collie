@@ -696,7 +696,8 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
             if (repository !== undefined && "error" in repository) {
               return yield* Effect.fail(`${repository.error}; nothing was created`);
             }
-            const linearAsked = action.linear ?? from?.suggestion.linear?.id;
+            const linearAsked =
+              action.linear === null ? undefined : (action.linear ?? from?.suggestion.linear?.id);
             const link =
               linearAsked === undefined ? undefined : yield* linearProject(env, linearAsked);
             if (link !== undefined && Result.isFailure(link)) {
