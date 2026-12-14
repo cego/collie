@@ -810,8 +810,9 @@ const finishedIssues = (host: Host, two: boolean) =>
     const { payments, task } = yield* linkedIssue(door);
     withReleased(linear);
     yield* worked(host, task, "owns-mr", PULL);
+    let second: { task?: string } | undefined;
     if (two) {
-      const second = yield* acted(
+      second = yield* acted(
         door,
         { kind: "linear_intake", issue: "PAY-2", project: payments },
         "in-PAY-2",
@@ -820,7 +821,13 @@ const finishedIssues = (host: Host, two: boolean) =>
     }
     const suggestion = (yield* backlogOf(door, payments)).suggestion;
     expect(suggestion?.issues).toEqual(two ? ["PAY-1", "PAY-2"] : ["PAY-1"]);
-    return { door, payments, proposal: suggestion?.id ?? "", hash: suggestion?.hash ?? "" };
+    return {
+      door,
+      payments,
+      second: second?.task ?? "",
+      proposal: suggestion?.id ?? "",
+      hash: suggestion?.hash ?? "",
+    };
   });
 
 test("the operator's yes moves each suggested issue to that state, even after the 30 minutes other proposals last", () =>
@@ -1167,8 +1174,37 @@ test("Not now holds across reads, and the human's later yes confirms the suggest
       const twice = yield* operator
         .confirm({ proposal, hash, request: "move-2" })
         .pipe(Effect.flip);
-      expect(twice).toMatchObject({ refused: "not_pending" });
+      expect(twice).toMatchObject({ detail: `"${proposal}" is already confirmed` });
+      const late = yield* operator
+        .decline({ proposal, hash, request: "not-now-2" })
+        .pipe(Effect.flip);
+      expect(late).toMatchObject({ detail: `"${proposal}" is already confirmed` });
       expect(moves()).toHaveLength(1);
+    }),
+  ));
+
+test("a put-off suggestion holding an issue no longer finished is put off without it, and the yes to the old one is refused", () =>
+  hosting(bothMerged(), "github", (host) =>
+    Effect.gen(function* () {
+      const { door, payments, second, proposal, hash } = yield* finishedIssues(host, true);
+      const operator = yield* operatorOf(host);
+      yield* operator.decline({ proposal, hash, request: "not-now" });
+      yield* worked(host, second, "asks-on-mr", PULL_8);
+      const put = (yield* backlogOf(door, payments)).suggestion;
+      expect(put).toMatchObject({ issues: ["PAY-1"], putOff: true });
+      expect(put?.id).not.toBe(proposal);
+      const stale = yield* operator
+        .confirm({ proposal, hash, request: "move-old" })
+        .pipe(Effect.flip);
+      expect(stale).toMatchObject({ refused: "not_pending" });
+      expect(moves()).toHaveLength(0);
+      const carried = yield* operator.confirm({
+        proposal: put?.id ?? "",
+        hash: put?.hash ?? "",
+        request: "move-1",
+      });
+      expect(carried.results).toMatchObject([{ kind: "linear_complete", state: "applied" }]);
+      expect(Arr.map(moves(), (one) => one.variables.id)).toEqual([issueId(1)]);
     }),
   ));
 

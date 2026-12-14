@@ -18,6 +18,7 @@ import {
   append,
   atomically,
   doorIn,
+  effectiveAnswer,
   finishedMoves,
   isFinishedSuggestion,
   LEFT_AS_IT_IS,
@@ -416,6 +417,7 @@ type Decision =
       readonly kind: "record";
       readonly ids: ReadonlyArray<string>;
       readonly declining: string | undefined;
+      readonly notNow: NonNullable<ReturnType<typeof effectiveAnswer>> | undefined;
     };
 
 const decide = (
@@ -431,10 +433,14 @@ const decide = (
     kind: "answer",
     suggestion,
   });
-  const record: (ids: ReadonlyArray<string>, declining?: string) => Decision = (ids, declining) =>
+  const record: (
+    ids: ReadonlyArray<string>,
+    declining?: string,
+    notNow?: NonNullable<ReturnType<typeof effectiveAnswer>>,
+  ) => Decision = (ids, declining, notNow) =>
     ids.length === 0 && declining === undefined
       ? answer(undefined)
-      : { kind: "record", ids, declining };
+      : { kind: "record", ids, declining, notNow };
   const latest = Option.getOrUndefined(
     Arr.findLast(
       lines,
@@ -451,9 +457,7 @@ const decide = (
     (line): line is Extract<ProposalLine, { kind: "confirmed" | "declined" }> =>
       (line.kind === "confirmed" || line.kind === "declined") && line.id === latest.id,
   );
-  const settled =
-    Option.getOrUndefined(Arr.findFirst(answers, (line) => line.kind === "confirmed")) ??
-    answers[0];
+  const settled = effectiveAnswer(answers);
   if (settled === undefined) {
     const kept =
       Arr.some(held, (id) => unjudged.includes(id)) || (!grows && finished.length === held.length);
@@ -463,8 +467,13 @@ const decide = (
     return record(finished);
   }
   if (settled.kind === "declined") {
-    return grows
-      ? record(finished)
+    const stale = Arr.some(held, (id) => !finished.includes(id) && !unjudged.includes(id));
+    if (grows) {
+      return record(finished);
+    }
+    // WARNING: an issue no longer finished leaves the put-off suggestion, and the human's Not now carries to what is left.
+    return stale
+      ? record(finished, undefined, settled)
       : answer(finished.length === 0 ? undefined : suggestionOf(latest, true));
   }
   const steps = Arr.filter(
@@ -559,7 +568,11 @@ const suggestFrom = Effect.fn("Backlog.suggestFrom")(
         if (now.kind === "answer") {
           return now.suggestion;
         }
-        if (!sameIds(now.ids, first.ids) || now.declining !== first.declining) {
+        if (
+          !sameIds(now.ids, first.ids) ||
+          now.declining !== first.declining ||
+          (now.notNow !== undefined) !== (first.notNow !== undefined)
+        ) {
           return undefined;
         }
         const at = yield* nowIso;
@@ -581,7 +594,10 @@ const suggestFrom = Effect.fn("Backlog.suggestFrom")(
           by: HOST,
         });
         yield* append(journal, made);
-        return suggestionOf(made, false);
+        if (now.notNow !== undefined) {
+          yield* append(journal, { ...now.notNow, id: made.id });
+        }
+        return suggestionOf(made, now.notNow !== undefined);
       }),
     );
   },

@@ -1466,7 +1466,11 @@ again only when another issue is finished. After a yes, an issue whose move fail
 was skipped because it had moved, is suggested again on the next read. Declining it yourself
 is Not now: the backlog answers it with `putOff`, and nothing is suggested again until another
 issue is finished. Your later yes to the suggestion you put off still moves it, while it is the
-Project's latest; once another issue is finished it is replaced, and the yes is refused. Moving needs the Machine's Linear key to have
+Project's latest; once another issue is finished it is replaced, and the yes is refused. An
+issue of a put-off suggestion that is no longer finished (its Task has a Run going again, or a
+merge request stopped counting) leaves it: the rest is suggested anew, still put off, and the yes
+to the old suggestion is refused. Once you have said yes, a repeated yes or Not now is refused as
+already confirmed. Moving needs the Machine's Linear key to have
 write access; a key without it fails the move with Linear's message and "give this Machine's
 Linear key write access".
 
