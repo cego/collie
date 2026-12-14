@@ -5321,6 +5321,14 @@ export const hostLayer: (options: {
             return;
           }
           if ("repair" in wait) {
+            if (Option.isSome(before) && before.value.approval !== undefined) {
+              const { approval: _stale, ...waited } = before.value;
+              yield* runRecords.setControl(
+                AWAITING,
+                runId,
+                yield* Schema.encodeEffect(AwaitingJson)(waited).pipe(Effect.orDie),
+              );
+            }
             return yield* host.parked(runId, wait.repair, wait.cause);
           }
           const awaiting: Awaiting = {

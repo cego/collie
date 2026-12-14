@@ -270,6 +270,7 @@ export const watching = (
     entry: string,
     request: string,
     input: Readonly<Record<string, Schema.Json>>,
+    task: string | null = null,
   ) {
     const registry = yield* Registry;
     const generation: Generation = yield* registry.load(entry);
@@ -279,7 +280,7 @@ export const watching = (
       project: rig.projectDir,
       input,
       text: {},
-      task: null,
+      task,
     });
   });
 

@@ -13,6 +13,7 @@ import { installFakeSkills } from "./support/defs";
 import { fixtures } from "./support/host";
 import { until, watching } from "./support/watching";
 import { PROJECT } from "./support/forge";
+import { writeTask } from "../src/task";
 import type { FakeMr, ForgeModel } from "./support/forge";
 
 const HEAD = Str.repeat("a", 40);
@@ -37,12 +38,25 @@ const waitingMr: (over: Partial<FakeMr>) => FakeMr = (over) => ({
   ...over,
 });
 
-const forgeWith: (over: Partial<FakeMr>) => ForgeModel = (over) => ({
+const forgeWith: (over: Partial<FakeMr>, more?: ReadonlyArray<FakeMr>) => ForgeModel = (
+  over,
+  more = [],
+) => ({
   installed: true,
   loggedIn: ["gitlab.example.com"],
   login: "mk",
-  mrs: [waitingMr(over)],
+  mrs: [waitingMr(over), ...more],
 });
+
+const OTHER_MR = "https://gitlab.example.com/group/app/-/merge_requests/31";
+const waitingOnCi: FakeMr = {
+  project: PROJECT.gitlab,
+  iid: "31",
+  state: "open",
+  head: HEAD,
+  targetBranch: "feature/checkout-v2",
+  mergeable: "running",
+};
 
 let rig: Rig;
 
@@ -92,6 +106,9 @@ const following = (board: Stream.Stream<BoardMessage | { readonly wire: string }
   });
 
 type Host = ReturnType<typeof watching>;
+
+const named = <A, E, R>(what: string, waited: Effect.Effect<A, E, R>) =>
+  Effect.catchDefect(waited, () => Effect.die(new Error(`${what} never came`)));
 
 const hosting = <A, E>(
   start: ForgeModel,
@@ -161,3 +178,110 @@ for (const [canApprove, mine, needs] of [
       ),
     ));
 }
+
+test("a newer Run of the same Task waiting on CI does not hide an approval that is still yours to give", () =>
+  hosting(forgeWith({ canApprove: true }, [waitingOnCi]), (host, forge) =>
+    host.session(
+      forge,
+      Effect.gen(function* () {
+        const door = yield* host.door;
+        const cardOf = yield* following(door.board());
+        yield* writeTask({
+          id: "task-checkout",
+          workspace: null,
+          label: "Project | Checkout",
+          cwd: rig.projectDir,
+          created_at: "2026-12-14T00:00:00.000Z",
+        });
+        const first = yield* host.started(
+          `${fixtures}/awaits-review.workflow.ts`,
+          "waits",
+          { mr: MR, cwd: rig.projectDir, proved: HEAD },
+          "task-checkout",
+        );
+        yield* named(
+          "the first Run's approval",
+          until(
+            () => Effect.sync(() => cardOf(first.runId)),
+            (card) => card?.approval !== undefined,
+            600,
+          ),
+        );
+        const second = yield* host.started(
+          `${fixtures}/awaits-review.workflow.ts`,
+          "waits on ci",
+          { mr: OTHER_MR, cwd: rig.projectDir, proved: HEAD },
+          "task-checkout",
+        );
+        yield* named(
+          "the second Run's wait on CI",
+          until(
+            () => host.status(second.runId),
+            (view) => view?.awaiting != null,
+            600,
+          ),
+        );
+        yield* named(
+          "the second Run on the first Run's card",
+          until(
+            () => Effect.sync(() => cardOf(second.runId)),
+            (card) => card?.runs.includes(first.runId) === true,
+            600,
+          ),
+        );
+        for (const _ of Arr.range(1, 5)) {
+          yield* Effect.sleep("1 second");
+          const card = cardOf(first.runId);
+          expect(card?.approval?.mr).toBe(MR);
+          expect(card?.needs).toBe(true);
+        }
+      }).pipe(Effect.orDie),
+    ),
+  ));
+
+test("a review that parks on changes requested no longer carries the approval it waited on", () =>
+  hosting(forgeWith({ canApprove: true }), (host, forge) =>
+    host.session(
+      forge,
+      Effect.gen(function* () {
+        const door = yield* host.door;
+        const cardOf = yield* following(door.board());
+        const { runId } = yield* host.started(`${fixtures}/awaits-review.workflow.ts`, "waits", {
+          mr: MR,
+          cwd: rig.projectDir,
+          proved: HEAD,
+        });
+        yield* named(
+          "the first Run's approval",
+          until(
+            () => Effect.sync(() => cardOf(runId)),
+            (card) => card?.approval?.mine === true,
+            600,
+          ),
+        );
+        const { mergeable: _unapproved, ...waiting } = waitingMr({
+          canApprove: true,
+          changesRequested: true,
+          rules: [{ name: "/apps/checkout/", codeOwner: true, required: 1, approvers: ["carol"] }],
+        });
+        yield* forge.set({ ...forgeWith({}), mrs: [waiting] });
+        yield* named(
+          "the park",
+          until(
+            () => host.status(runId),
+            (view) => view?.parked != null,
+            600,
+          ),
+        );
+        const parked = yield* named(
+          "the parked card without its approval",
+          until(
+            () => Effect.sync(() => cardOf(runId)),
+            (card) => card !== undefined && card.approval === undefined,
+            30,
+          ),
+        );
+        expect(parked!.approval).toBeUndefined();
+      }).pipe(Effect.orDie),
+    ),
+  ));

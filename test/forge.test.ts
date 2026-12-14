@@ -3581,6 +3581,77 @@ test("GitHub says a missing approval is the logged-in user's as a requested code
     }),
   ));
 
+test("GitHub never asks for an approval from a login whose approval already stands and cannot count", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const review = yield* reviewOn(
+        "github",
+        {
+          author: "alice",
+          reviews: [{ id: 1, author: "me", state: "APPROVED", at: "2026-10-20T10:01:00Z" }],
+        },
+        { reviewsRequired: { classic: 1 } },
+      );
+      expect(waitOf(review)).toEqual({
+        branch: "main",
+        mine: false,
+        rules: [
+          { name: "main's branch protection", kind: "branch", required: 1, given: 0, who: null },
+        ],
+      });
+    }),
+  ));
+
+test("GitHub tells a branch's remaining count apart from code owners it still waits on", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const twoAndOwners = { reviewsRequired: { classic: 2, codeOwners: true } };
+      const ownerApproved = yield* reviewOn(
+        "github",
+        {
+          author: "alice",
+          reviews: [{ id: 1, author: "carol", state: "APPROVED", at: "2026-10-20T10:01:00Z" }],
+        },
+        twoAndOwners,
+      );
+      expect(waitOf(ownerApproved)).toEqual({
+        branch: "main",
+        mine: true,
+        rules: [
+          { name: "main's branch protection", kind: "branch", required: 2, given: 1, who: null },
+        ],
+      });
+      const ownerAsked = yield* reviewOn(
+        "github",
+        { author: "alice", requested: [{ login: "carol", codeOwner: true }] },
+        twoAndOwners,
+      );
+      expect(waitOf(ownerAsked)?.rules).toEqual([
+        {
+          name: "the code owners",
+          kind: "code_owner",
+          required: 1,
+          given: 0,
+          who: [{ kind: "user", name: "carol" }],
+        },
+        { name: "main's branch protection", kind: "branch", required: 2, given: 0, who: null },
+      ]);
+    }),
+  ));
+
+test("GitHub keeps a review it knows is required when the branch's protection cannot be read, saying nothing it cannot", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const review = yield* reviewOn(
+        "github",
+        { author: "alice" },
+        { reviewsRequired: { classic: 1 }, protectionDown: true },
+      );
+      expect(review).toMatchObject({ ok: true, approved: false });
+      expect(waitOf(review)).toEqual({ branch: "main", mine: null, rules: [] });
+    }),
+  ));
+
 test("GitHub with no review required is approved unless an external reviewer asks for changes", () =>
   runEffect(
     Effect.gen(function* () {

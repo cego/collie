@@ -773,8 +773,9 @@ approval on `<mr>`.", with no notification and nothing in News, until the wait o
 hours (2 days for a person), when it parks. Waiting on an approval, the Task carries the
 forge's approval wait: each rule still wanting approvals, its counts and who may give it,
 where the forge says. Where the forge says the approval is yours to give, the Task is in
-Needs you instead; where it says you may not, or cannot say (a GitHub code-owner team, a
-GitLab tier without approval rules), it stays under Working. The wait is gone once the
+Needs you instead; where it says you may not, or cannot say (a GitHub code-owner team),
+it stays under Working. Below GitLab Premium the forge does not name the approvers, but it
+still says whether you may approve, and that alone decides Needs you. The wait is gone once the
 forge reads approved. Terminal failed CI at the proved head goes to
 the same agent's fixer, even when local Checks pass or none are configured. The finding
 names the failed head, check or pipeline, and its forge URL when available. A failure the target branch's newest pipeline shares, test by test, is not the

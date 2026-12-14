@@ -9,6 +9,7 @@ import type {
   ChangeDiff,
   ChangeDiffRead,
   ChangeThread,
+  ApprovalRule,
   ApprovalWait,
   Approver,
   ChangeThreadsRead,
@@ -1089,13 +1090,10 @@ function readReview(ref: MrRef, cwd: string) {
         : `${said.baseRefName} requires ${rule.count} approval(s) and has ${others.length} besides ${me}'s own`;
     });
     const approval = yield* Effect.gen(function* () {
-      if (unapproved === "" || decision === "CHANGES_REQUESTED") {
+      if (unapproved === "" || decision === "CHANGES_REQUESTED" || changesRequested) {
         return undefined;
       }
       const rule = yield* required;
-      if (!rule.ok) {
-        return undefined;
-      }
       const asked: Answered<typeof Requests.Type> = yield* graphqlAs(
         Requests,
         LOGIN,
@@ -1115,39 +1113,45 @@ function readReview(ref: MrRef, cwd: string) {
             : [];
         return found;
       });
-      const mine =
-        said.author?.login === me
-          ? false
-          : !asked.ok
-            ? null
-            : !rule.codeOwners
-              ? MAY_REVIEW.has(asked.value.repository.viewerPermission ?? "")
-              : Arr.some(owners, (one) => one.kind === "user" && one.name === me)
-                ? true
-                : Arr.some(owners, (one) => one.kind === "team")
-                  ? null
-                  : false;
-      const returned: ApprovalWait = {
-        branch: base,
-        mine,
-        rules: [
-          rule.codeOwners
-            ? {
-                name: "the code owners",
-                kind: "code_owner",
-                required: Math.max(rule.count, 1),
-                given: others.length,
-                who: requests === null ? null : owners,
-              }
-            : {
+      const ownersWanted = rule.ok
+        ? rule.codeOwners && (requests === null || owners.length > 0)
+        : owners.length > 0;
+      const ownerRule: ReadonlyArray<ApprovalRule> = ownersWanted
+        ? [
+            {
+              name: "the code owners",
+              kind: "code_owner",
+              required: 1,
+              given: 0,
+              who: requests === null ? null : owners,
+            },
+          ]
+        : [];
+      const countRule: ReadonlyArray<ApprovalRule> =
+        rule.ok && others.length + ownerRule.length < rule.count
+          ? [
+              {
                 name: `${base}'s branch protection`,
                 kind: "branch",
                 required: rule.count,
                 given: others.length,
                 who: null,
               },
-        ],
-      };
+            ]
+          : [];
+      const mine =
+        said.author?.login === me || approvers.includes(me)
+          ? false
+          : ownerRule.length > 0
+            ? Arr.some(owners, (one) => one.kind === "user" && one.name === me)
+              ? true
+              : requests === null || Arr.some(owners, (one) => one.kind === "team")
+                ? null
+                : false
+            : countRule.length > 0 && asked.ok
+              ? MAY_REVIEW.has(asked.value.repository.viewerPermission ?? "")
+              : null;
+      const returned: ApprovalWait = { branch: base, mine, rules: [...ownerRule, ...countRule] };
       return returned;
     });
     const head = said.headRefOid ?? "";
