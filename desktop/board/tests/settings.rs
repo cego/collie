@@ -1030,6 +1030,34 @@ fn an_agent_choice_is_saved_as_one_change_with_what_it_drops() {
 }
 
 #[test]
+fn the_project_managers_agent_effort_and_fallbacks_sit_with_who_does_the_work_and_set_the_flocks_value()
+ {
+    let held = flock(json!({}));
+    for key in ["manager.agent", "manager.effort", "manager.fallbacks"] {
+        assert_eq!(row(&held, key).sub, "Who does the work", "{key}");
+    }
+    let (harness, mut runtime) = opened();
+    assert!(element(&runtime, "manager-fallbacks").is_some());
+    assert!(
+        element(&runtime, "fallbacks").is_some(),
+        "the steps' own list stays"
+    );
+    tap(&mut runtime, "flock-manager-agent", 1000.0);
+    type_text(&mut runtime, "codex/gpt-6.2-sol", 1100.0);
+    press(&mut runtime, Key::Enter, 1200.0);
+    tap(&mut runtime, "flock-manager-effort", 1400.0);
+    type_text(&mut runtime, "max", 1500.0);
+    press(&mut runtime, Key::Enter, 1600.0);
+    assert_eq!(
+        harness.fake.asked_of("setFlockSetting"),
+        [
+            json!({ "key": "manager.agent", "value": "codex/gpt-6.2-sol" }),
+            json!({ "key": "manager.effort", "value": "max" }),
+        ]
+    );
+}
+
+#[test]
 fn a_token_is_typed_masked_until_revealed_and_saved_for_every_machine() {
     let (harness, mut runtime) = opened_on("Connections");
     tap(&mut runtime, "details-gitlab", 1000.0);

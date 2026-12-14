@@ -1679,6 +1679,72 @@ that opens the artefact, and once the artefact is removed it is drawn as its wor
 remove one. An archived Project's list is read-only. A host that does not keep
 a Project's artefacts shows no list.
 
+### A Project's Project Manager tab
+
+While a Project's host serves its Manager's face (see [Project Managers](#project-managers)),
+the Project's page has a **Project Manager** tab. A host that serves no face, or refuses the
+`manager` call, draws no tab, and the page stays as it was. When the face goes while the tab
+is open, the page goes back to the Project's board and the terminal is let go. Opening the tab sends
+`manager_open` and draws the Manager's core terminal, framed "Project Manager" with its
+status, harness · model · effort and Machine, as Go to pane draws a Run's agent.
+
+Above the terminal a strip says its state (Asleep, Woken, Working or Waiting on you), what
+woke it and how long ago, or "Paused" while it is paused. A News wake names the newest urgent
+item it carried (the newest item when none was urgent), that item's Task and how many more it
+carried, such as "a pending Choice on Refunds and 1 more", where the `manager` call names
+them; a message, check-in, resume or rotation is named as that even when it carried News, a
+turn wake that carried only a rotation held through the turn (Rotate now or a size rotation) is
+named as that rotation, here and in News & wakes, and News left uncarried is not counted. In
+News & wakes, any other wake that rotated keeps its cause with the rotation beside it, such as
+"by its resume, rotated (asked)". The strip also says today's turns, its cache ("warm, cools in N min" for 5 minutes
+after its last turn ended, then cold) and its context. **Wake now** sends `manager_tell`, and
+**Pause** and **Resume** send `manager_set`; what the host says of an action, a refusal
+included, shows on the tab. While the Manager runs on a fallback, a notice says what it moved
+to and why, such as "Moved to Codex · gpt-6.2-sol: Claude usage ran out". The tab reads the
+`manager` call again after each of its actions and each change to the face, and a failed
+read is shown there and read again rather than hiding the tab. A rotation attaches the new
+terminal, even under the same name. Files pasted or dropped on its
+terminal are placed on the Project's Machine.
+
+Beside the terminal, three tabs:
+
+- **Handover**: what the Manager owes and waits on, as `collie_handover` reports it.
+- **News & wakes**: each recent wake with what it carried, what is held for the next one, the
+  wake policy as the host applies it (urgent News waits for a working Manager's turn to end,
+  routine News goes only while its cache is warm, or always waits under "Routine at the next
+  wake", and a paused Manager takes no wakes), quiet hours, and the routine and check-in choices, each saved with
+  `manager_set`.
+- **Agent**: the agent chain from the `manager` call, marked "Your default" or "Overridden
+  for this Project". An override of harness/model, fallbacks or effort, and **Back to
+  default**, go through `manager_set`. The override's fields start from the Project's own chain,
+  each following a re-read until it is edited, and Override sends only what was changed;
+  emptied fallbacks give the Project none. Usage, with the running agent's subscription window
+  as its Project's Machine last read it (Claude for Claude Code or an `anthropic/` model on pi
+  or OpenCode, ChatGPT for Codex or an `openai-codex/` model on them, none otherwise), the
+  rotations and **Rotate now** (`manager_rotate`) are below.
+
+On the Project's **Board** tab the Manager's rail stands where the Project chat would: its
+state, what woke it, **N waiting on you** while Tasks need you (it opens the tab), the start of
+its handover, **Open**, and **Ask or tell the Project Manager…**, which sends your words with
+`manager_tell`. The words stay in the box until the host takes them, unless you edited them after
+sending. **Send** waits for the host's answer before it sends again, and so does a **Try
+again** of a failed ask. While the Manager is paused, **Send** sends nothing. Waiting Tasks are counted across the Flock, wherever they run. The chat beside the board is then the Flock chat's, since the Project has no
+chat of its own. In a window narrower than 1440 points the rail folds to a strip above the
+board with only its state, what woke it and what waits on you. The sidebar draws the
+Manager's state glyph on its Project's row (Asleep, Woken, Working or Waiting on you, named
+"Project Manager: <state>"); a Project with no Manager has none.
+
+**Send to Project Manager**, on the bar that counts selected cards, sends their references to
+their Projects' Managers. Cards all of one Project's open its **Project Manager** tab and are
+typed into the Manager's terminal as one paste with a trailing space and no Enter, as
+**Send to…** types; cards of several Projects go to each Manager with `manager_tell`, and so do
+references whose Manager terminal cannot be drawn, or is left for another page before it
+draws. A card on one Machine goes to its Project's
+Manager on the Machine that keeps the Project.
+
+Settings › Agents lists `manager.agent`, `manager.effort` and `manager.fallbacks` under
+"Who does the work", beside the steps' own agent and fallbacks; an edit sets the Flock's value.
+
 ### A Project's Linear project
 
 A Project can be linked to a Linear project, its planning backlog. The Machine that keeps the
@@ -2134,7 +2200,9 @@ Step panes, and every pop-out window), then each live Task chat that is not draw
 status. Choosing a pane types into it and focuses it, bringing a pop-out window forward;
 choosing a Task chat opens its Task's record on it, as **Chat about this Task** does, and types
 once its terminal draws. Leaving that record or its Terminal tab before then types nothing, nor
-does a host that does not open the chat. Dragging a card onto a pane is not offered yet.
+does a host that does not open the chat. While the Task's Project has a Project Manager, the list
+ends with it; choosing it opens the Project's **Project Manager** tab and types once its terminal
+draws. Dragging a card onto a pane is not offered yet.
 
 The quick switcher (**Ctrl K**) lists terminals too, under **Terminals**: each board Task's
 Task chat, live ones first with their status and the rest as "Not started", then the panes
@@ -3066,9 +3134,15 @@ with the Machine's name. A Machine whose Collie is too old to answer is named wi
 Collie on <machine>", and the others still answer.
 
 The Flock chat can ask Project Managers a question with `collie_ask_managers`, naming each
-Project as `<machine>:<project>`. The question is a turn in that Project's own chat, so the
+Project as `<machine>:<project>`. A Manager its Project's host runs is told the question
+with `manager_tell` and asked to answer with `manager_reply`; the tool says "asked; its answer
+will arrive here as News" at once, and the answer comes to the Flock chat as News. A
+`manager_tell` whose reply was lost is said as not confirmed, with its request id, rather than
+as not asked, since the Manager may have it already. For a
+Project whose host runs no Manager, or whose Manager is paused, the question is a turn in that
+Project's own chat, so the
 question and the Manager's work stay in the Manager's conversation. All the Managers are asked
-at once. A Manager that is busy answers when its turn ends. The Flock chat waits up to 10
+at once. A Manager that is busy answers when its turn ends. A Project chat that closes mid-question, because its host's Manager has started listening, is said as not answered; one that fails, such as when it cannot save its session, says why. Either way the other Managers' answers still come back. The Flock chat waits up to 10
 minutes for each one. A Manager that has not answered by then is listed as not answered yet,
 with its conversation, and keeps working: its reply appears in its Project chat. The Flock chat
 hears only the Manager's final reply, listed under its Project and conversation. The tools the Manager used,
@@ -3380,9 +3454,15 @@ table or a diagram scrolls, within itself. The record's markdown wraps the same 
 Each conversation hears its own News. A Project's chat hears its Project's items; the Flock
 chat hears every other item, and says why it came there: no Project owns it, its Project is
 archived, or its Project is not reachable from here (no board Desktop holds lists it). A
-Task's chat hears none. Each item names its Machine, Run and Task. Desktop keeps a chat for
-every unarchived Project from the start, and its harness starts only with its first turn, so
-a Project's chat nobody has opened still hears and speaks first. News reaches a chat from
+Project whose host runs its [Project Manager](#project-managers) has no chat in Desktop: its
+Manager hears its News on the host, and no Desktop chat does: a chat Desktop opened for it
+before its Manager listened is closed once it does. While that Manager is paused,
+its Project's News comes to the Flock chat instead, saying "its Project's Manager is paused". A
+Task's chat hears none. Each item names its Machine, Run and Task. Desktop keeps a chat from
+the start for every unarchived Project whose host runs no Manager, and its harness starts
+only with its first turn, so a Project's chat nobody has opened still hears and speaks first.
+A Project whose Manager is paused gets a chat only when the Flock chat asks that Manager a
+question. News reaches a chat from
 every Herd on every Machine as one batch: what matters most first —
 decisions, then consequential outcomes, then what is worth trying, then the routine — and
 by time within each, a screen's worth, saying per Machine what it left out ("and 7 older

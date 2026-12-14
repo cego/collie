@@ -292,11 +292,12 @@ _Avoid_: "Hand to Collie" as a term; it is Desktop's label for `task_start`.
 **Project chat** — The **Flock chat** focused on one **Project**, with its own history and
 each turn starting with that Project's **Tasks**. It is not an overseer: it keeps this
 computer's write, edit and shell tools and each Machine's `collie_write` and `collie_edit`.
-It stands in for the **Project Manager** only where the Project's host serves none, or
-the Manager is paused; for a Project whose host runs a listening Manager, Desktop keeps no
-Project chat. Where it stands in, it hears its Project's **News** and speaks first about
-it, even when nobody has opened it since Desktop started: Desktop keeps one for every such
-unarchived Project, and its harness starts on its first turn. Opening that Project brings
+It stands in for the **Project Manager** only where the Project's host serves none: there it
+hears its Project's **News** and speaks first about it, even when nobody has opened it since
+Desktop started, since Desktop keeps one for every such unarchived Project and its harness
+starts on its first turn. While a Manager is paused, its Project's News goes to the **Flock
+chat**, and its Project chat is opened only when the Flock chat asks that Manager a question.
+For a Project whose host runs a listening Manager, Desktop keeps no Project chat. Opening that Project brings
 its conversation back beside its board.
 
 **Project Manager** — The long-lived agent of one unarchived **Project**: a harness's own

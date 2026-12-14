@@ -6,6 +6,7 @@ import {
   Deferred,
   Duration,
   Effect,
+  Cause,
   Exit,
   Fiber,
   FileSystem,
@@ -755,10 +756,19 @@ export const openFlockChat = Effect.fn("FlockChat.open")(function* (opts: {
       Effect.gen(function* () {
         // WARNING: forked into the chat's own scope, so a Manager past the deadline keeps its turn and its reply lands in its conversation.
         const answering = yield* consulting(question).pipe(Effect.forkIn(scope));
-        return yield* Fiber.join(answering).pipe(
-          Effect.timeoutOption(MANAGER_DEADLINE),
-          Effect.map(Option.getOrElse(() => ({ session: id, unanswered: true as const }))),
-        );
+        const ended = yield* Fiber.await(answering).pipe(Effect.timeoutOption(MANAGER_DEADLINE));
+        const consulted: Consulted = Option.match(ended, {
+          onNone: () => ({ session: id, unanswered: true as const }),
+          onSome: Exit.match({
+            onSuccess: (answered) => answered,
+            onFailure: (cause) => ({
+              refused: Cause.hasInterruptsOnly(cause)
+                ? "its chat closed before it answered, since its host's Manager now listens; ask again to reach that Manager"
+                : `its chat failed before it answered: ${Str.split(Cause.pretty(cause), "\n")[0]}`,
+            }),
+          }),
+        });
+        return consulted;
       }),
     transcript: Effect.suspend(() => drivers[heldOn]?.transcript(id) ?? Effect.succeed([])),
     conversations: Effect.suspend(() =>

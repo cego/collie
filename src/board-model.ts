@@ -1785,7 +1785,7 @@ export const ManagerReport = Schema.Struct({
       harness: Schema.String,
       model: Schema.String,
       effort: Schema.String,
-    }).annotate({ identifier: "ManagerRotation" }),
+    }).annotate({ identifier: "ManagerRotationEntry" }),
   ),
   agent: Schema.Array(
     Schema.Struct({

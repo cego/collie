@@ -2,7 +2,7 @@
 //! Task chat as one paste with a trailing space and no Enter.
 
 use crate::App;
-use crate::board::model::card_key;
+use crate::board::model::{Scope, card_key};
 use crate::shell::panes::Side;
 use rune::{El, Tx, col};
 use rune_kit::{Button, ButtonVariant, Dialog as Modal, Kit};
@@ -16,6 +16,8 @@ pub enum To {
         installation: String,
         task: String,
     },
+    /// The Project Manager of the reference's Project, whose tab is opened first.
+    Manager(Scope),
 }
 
 /// A pane drawn now: where, the agent or Task chat terminal it shows and what names it.
@@ -110,6 +112,7 @@ impl App {
         match side {
             Side::Shown | Side::Beside => self.focus_side(side),
             Side::Popped(n) => self.show_pop_out(n),
+            Side::Manager => {}
             Side::Step => {
                 // A Step's grid takes keys only while it holds the window's focus.
                 tx.focus("terminal-grid", false);
@@ -156,7 +159,36 @@ impl App {
                 ));
             }
         }
+        if let Some((scope, name)) = self
+            .send_to
+            .as_deref()
+            .and_then(|r| self.project_of_reference(r))
+            && let Some(face) = self.manager_face(&scope)
+        {
+            let machine = self.machine_name(&scope.installation);
+            targets.push((
+                To::Manager(scope.clone()),
+                format!(
+                    "Project Manager of {name} on {machine}, {}",
+                    crate::pages::manager::manager_said(face)
+                ),
+            ));
+        }
         targets
+    }
+
+    fn project_of_reference(&self, reference: &str) -> Option<(Scope, String)> {
+        let placed = self
+            .placed()
+            .into_iter()
+            .find(|p| format!("{}:{}", p.machine, p.task.id) == reference)?;
+        let project = placed.task.project_id.clone()??;
+        let scope = Scope {
+            installation: project.installation,
+            id: project.id,
+        };
+        let name = self.project_of(&scope)?.1.name.clone();
+        Some((scope, name))
     }
 
     /// Types the reference into the chosen terminal and shows it.
@@ -189,6 +221,7 @@ impl App {
                 });
                 self.chat_about_task();
             }
+            To::Manager(scope) => self.paste_to_manager(&scope, text),
         }
     }
 }
@@ -208,6 +241,9 @@ pub fn dialog(app: &App, k: &Kit, layer: &mut Vec<El>) {
             let key = match &to {
                 To::Pane(side) => format!("send-to-pane-{side:?}"),
                 To::Chat { installation, task } => format!("send-to-chat-{installation}-{task}"),
+                To::Manager(scope) => {
+                    format!("send-to-manager-{}-{}", scope.installation, scope.id)
+                }
             };
             Button::new(label)
                 .variant(ButtonVariant::Ghost)

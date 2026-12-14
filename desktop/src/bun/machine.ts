@@ -1531,7 +1531,11 @@ const collieAction = (
     | Extract<DesktopAction, { _tag: "CriterionTick" }>
     | Extract<DesktopAction, { _tag: "TaskUnfollow" }>
     | Extract<DesktopAction, { _tag: "TaskArchive" }>
-    | Extract<DesktopAction, { _tag: "TaskRestore" }>,
+    | Extract<DesktopAction, { _tag: "TaskRestore" }>
+    | Extract<DesktopAction, { _tag: "ManagerOpen" }>
+    | Extract<DesktopAction, { _tag: "ManagerTell" }>
+    | Extract<DesktopAction, { _tag: "ManagerSet" }>
+    | Extract<DesktopAction, { _tag: "ManagerRotate" }>,
 ) => {
   const returned: Action = (() => {
     switch (action._tag) {
@@ -1605,6 +1609,20 @@ const collieAction = (
         return { kind: "task_archive", task: action.task };
       case "TaskRestore":
         return { kind: "task_restore", task: action.task };
+      case "ManagerOpen":
+        return { kind: "manager_open", project: action.project };
+      case "ManagerTell":
+        return action.words === undefined
+          ? { kind: "manager_tell", project: action.project }
+          : { kind: "manager_tell", project: action.project, words: action.words };
+      case "ManagerSet": {
+        const { _tag, default: back, ...fields } = action;
+        return back === true
+          ? { kind: "manager_set", ...fields, default: true }
+          : { kind: "manager_set", ...fields };
+      }
+      case "ManagerRotate":
+        return { kind: "manager_rotate", project: action.project };
     }
   })();
   return returned;
@@ -1684,6 +1702,14 @@ const aboutOf = (action: DesktopAction) => {
       return { about: action.task, what: `a post to ${action.task}` };
     case "CriterionTick":
       return { about: action.task, what: `a criterion tick on ${action.task}` };
+    case "ManagerOpen":
+      return { about: action.project, what: `opening the Manager of ${action.project}` };
+    case "ManagerTell":
+      return { about: action.project, what: `waking the Manager of ${action.project}` };
+    case "ManagerSet":
+      return { about: action.project, what: `the Manager settings of ${action.project}` };
+    case "ManagerRotate":
+      return { about: action.project, what: `rotating the Manager of ${action.project}` };
     default:
       return {
         about: action.runId,
@@ -1912,6 +1938,10 @@ export const act = (
       case "CriterionTick":
       case "TaskArchive":
       case "TaskRestore":
+      case "ManagerOpen":
+      case "ManagerTell":
+      case "ManagerSet":
+      case "ManagerRotate":
         return door.act({ actions: [collieAction(action)], request }).pipe(
           Effect.flatMap(([done]) =>
             done?.state === "applied"
@@ -2072,6 +2102,10 @@ export const projectSourcesOn = (
   door: Reached,
   about: { readonly project?: string; readonly repository?: string },
 ) => over(door, door.desktop.projectDescriptionSources(about));
+export const managerOn = (door: Reached, project: string) =>
+  over(door, door.desktop.manager({ project }));
+export const projectHandoverOn = (door: Reached, project: string) =>
+  over(door, door.desktop.read({ tool: "collie_handover", input: { project } }));
 export const projectRepositoriesOn = (door: Reached) =>
   over(door, door.desktop.projectRepositories());
 export const projectBacklogOn = (door: Reached, project: string, after: string | undefined) =>
