@@ -605,50 +605,61 @@ fn every_control_of_a_long_plan_panel_is_reached_by_scrolling_it() {
     let missing: Vec<String> = (1..=12)
         .map(|n| format!("Ticket {n:02} has no acceptance criteria."))
         .collect();
-    for with_chat in [false, true] {
-        for asked in 0..=2 {
-            let questions: Vec<Value> = (0..asked)
-                .map(|n| {
-                    let mut q = question();
-                    q["run"] = json!("r1");
-                    q["id"] = json!(format!("q-{n}"));
-                    q
-                })
-                .collect();
-            let mut more = json!({"run": "r1", "runs": ["r1"], "questions": questions,
+    for (with_chat, asked, started) in [false, true]
+        .into_iter()
+        .flat_map(|chat| (0..=2).map(move |asked| (chat, asked)))
+        .flat_map(|(chat, asked)| [Some("r1"), None].map(move |run| (chat, asked, run)))
+    {
+        let questions: Vec<Value> = (0..asked)
+            .map(|n| {
+                let mut q = question();
+                q["run"] = json!("r1");
+                q["id"] = json!(format!("q-{n}"));
+                q
+            })
+            .collect();
+        let mut more = json!({"run": "r1", "runs": ["r1"], "questions": questions,
                 "decision": questions.first(), "handOver": {"revision": 3.0, "tickets": 12.0,
-                "criteria": 0.0, "missing": missing, "started": "r1"}});
-            if with_chat {
-                more["chat"] = chat.clone();
-            }
-            let harness = Harness::new();
-            let mut runtime = runtime_sized(&harness, planning(more), (1180.0, 800.0));
-            press(&mut runtime, "card-t-plan-name");
-            harness.fake.push("runDetail", Ok(run_detail_with_plan()));
-            harness
-                .fake
-                .answer("taskContext", Ok(context(spec(3.0, json!(tickets)))));
-            settle(&harness, &mut runtime);
-            let case = format!("chat {with_chat}, {asked} questions");
-            assert_eq!(
-                keys_starting(&runtime, "plan-ticket-").len(),
-                12,
-                "{case}: the spec is listed"
-            );
-            assert_eq!(
-                reached_by_scrolling(&mut runtime, &["plan-read", "plan-readiness"]),
-                ["plan-read", "plan-readiness"],
-                "{case}: Read and review and the Run's name are each reached"
-            );
-            assert!(
-                said_in(&runtime, "plan-readiness").contains("Handed to Collie as r1"),
-                "{case}"
-            );
-            let ([_, _, _, reader], _) = runtime.presented("plan-files").unwrap();
-            assert!(
-                reader >= 200.0,
-                "{case}: the Run's plan has {reader} points"
-            );
+                "criteria": 0.0, "missing": missing, "started": started}});
+        if with_chat {
+            more["chat"] = chat.clone();
         }
+        let harness = Harness::new();
+        let mut runtime = runtime_sized(&harness, planning(more), (1180.0, 800.0));
+        press(&mut runtime, "card-t-plan-name");
+        harness.fake.push("runDetail", Ok(run_detail_with_plan()));
+        harness
+            .fake
+            .answer("taskContext", Ok(context(spec(3.0, json!(tickets)))));
+        settle(&harness, &mut runtime);
+        let case = format!("chat {with_chat}, {asked} questions, started {started:?}");
+        assert_eq!(
+            keys_starting(&runtime, "plan-ticket-").len(),
+            12,
+            "{case}: the spec is listed"
+        );
+        let last = match started {
+            Some(_) => "plan-readiness",
+            None => "plan-missing-11",
+        };
+        let mut wanted = ["plan-read", "plan-sent", last];
+        wanted.sort();
+        assert_eq!(
+            reached_by_scrolling(&mut runtime, &wanted),
+            wanted,
+            "{case}: Read and review, the Run's plan and the last of readiness are each reached"
+        );
+        assert!(
+            said_in(&runtime, "plan-readiness").contains(match started {
+                Some(_) => "Handed to Collie as r1",
+                None => "Ticket 12 has no acceptance criteria.",
+            }),
+            "{case}"
+        );
+        let ([_, _, _, reader], _) = runtime.presented("plan-files").unwrap();
+        assert!(
+            reader >= 200.0,
+            "{case}: the Run's plan has {reader} points"
+        );
     }
 }
