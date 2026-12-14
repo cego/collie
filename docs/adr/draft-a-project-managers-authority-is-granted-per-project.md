@@ -78,27 +78,45 @@ the grants as locked, and setting one is refused:
   one, whatever its `answer` grant says, and tells it to escalate. Release's other options,
   `Wait for changes` and `Try again` among them, act in nobody's name and stay under
   `answer`.
-- **Starting a Release or a Stage.** A Workflow whose start can ship without a further Go
-  declares so in its definition, and the admission of D3 refuses a Manager's `start` or
-  `take_offer` of one, whatever its `start` grant says, and tells it to escalate with the
-  start as its recommendation; the human's pick is then their start. Release declares it:
-  a Release Run started on a merge request already merged recovers that release, taking
-  over the landing or tagging a set of merges, and tags and stages without asking a Go
-  again (Release ADR D9). The host cannot tell a fresh Release from a recovery before the
-  Run reads its merge request, and a Go given earlier, perhaps by a human merging on the
-  forge, is not a Go to tag now. So no Release start is the Manager's: the human's start
-  covers both, and a fresh Release still waits for its marked Go.
+- **Starting a Release.** No Release start is a Manager's. A Workflow whose start can
+  ship without a further Go declares so in its definition, Release and Stage among them, and
+  the admission of D3 refuses a Manager's `start` or `take_offer` of one, whatever its
+  `start` grant says, and tells it to escalate with the start as its recommendation. The
+  human's two ways to start a Release differ, and both stay theirs:
+  - **A human's direct start** (`collie run start release`, `start`) is a fresh Release
+    with no parent and no recorded offer, so `releasedByHuman` is false
+    (`workflows/release.workflow.ts:590-616`, `:844-859`) and the Run asks its marked Go
+    on the Run before it merges (`:1690-1705`).
+  - **A human taking the Release offer, or picking `Release` at "What next?"**, is itself
+    the Go: the host records an offer's start only for a human, and a parent's `Release`
+    answered by a human counts (`releasedByHuman`, `:590-616`), so the Run reads the Go as
+    given (`given-go`, `:844-859`) and merges and tags with no further prompt
+    (`go-n.given`, `:1690-1705`; Release ADR D8 and D9; this ADR's D8). That is why an
+    escalated `Release` is the human's pick: its actions run as the human, so the pick is
+    the start and the Go together.
+
+  The harm, for Invariant 1: a Manager's `take_offer` would be recorded as no human's
+  start, so it would ask its Go, but a Manager that could start Releases at will would fill
+  the human's Ready to release with Runs nobody asked for, each holding Helle claims while
+  it waits. Recovery is limited to what Release ADR D9 allows: a Release Run started on an
+  already merged merge request goes on only where it takes over the landing of a Run that
+  landed it and ended without succeeding (`take-over`, `:883-894`), whose Go was spent
+  by a human, since a Manager can never answer one (above). A tag Run over a set of merges
+  (`together`, `:715`) is not ordinary recovery; it is a Release start like any other,
+  refused to a Manager.
+
 - **Stage.** A Stage Run's start is its own request: it asks for no Go. When every Helle
   project it needs is free, it claims them all and puts the merge request's unmerged head on
   stage before its first question; when some are held, it asks first, offering to queue for
-  them, to stage only what is free, or to finish. The harm, for Invariant 1: a Manager acts
+  them or to finish, and to stage only what is free only when some of its deploy jobs are
+  free (`workflows/stage.workflow.ts:422-429`). The harm, for Invariant 1: a Manager acts
   unattended, on News, with nobody who asked to test. A Stage it starts, or whose queue or
   restaging choice it answers, takes free stage capacity and holds those projects' claims
   with nobody there to test the head or to answer `Done` or `Leave it on stage`, which give
   them back; a tester who comes next finds stage and the claims taken and waits on a Run no
   one watches. A human's start, or an agent's carrying the human's words, has someone who
   asked to test. So Stage declares that its start can ship without a further Go, which
-  refuses a Manager's start as above, and declares every question it asks the human's say:
+  refuses a Manager's start as Release's is, and declares every question it asks the human's say:
   its claim, adoption and unclaimed choices (`workflows/staging.ts`) and its "Test it
   there" choice of `Done`, `Stage again` or `Leave it on stage`, also for a Stage Run
   started as implement's child.

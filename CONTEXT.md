@@ -1076,7 +1076,9 @@ is that Run's first Go for the head it read at its start, while nobody's approva
 The first holds for one head: a head that moves takes it back.
 The second holds for what it sends. Before a merge, that is the head on stage, so the same
 rule applies. After one, it is one tag and the production jobs that tag names. Who answered
-is recorded, never a reason to refuse. A Workflow can declare the Go's action and head
+is recorded, never a reason to refuse, except to a **Project Manager**: its **Manager
+grants** never let it answer a Go, pick an option that gives one, or start a Release or a
+Stage. A Workflow can declare the Go's action and head
 or tag on `ask`; the host shows it in **Ready to ship** only while its gates hold.
 Merge and Stage from a Release Run use **Ready to release**; Deploy uses the host's
 recorded stage proof for that head or tag. Staging an open merge request without merging it is
