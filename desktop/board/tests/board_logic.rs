@@ -9,8 +9,8 @@ use collie_desktop_board::board::cards::{
     CardAction, card_actions, card_flow, mr_foot, primary_action,
 };
 use collie_desktop_board::board::model::{
-    Column, Flock, Scope, Shown, apply_item, column_of, fallback_of, needs_of, placed,
-    project_rows, reaching, reaching_said, scoped,
+    Column, Flock, Scope, Shown, apply_item, column_of, fallback_of, needs_of, needs_you, placed,
+    project_rows, reaching, reaching_said, scoped, sort_board,
 };
 use collie_desktop_board::board::questionnaire::{Does, Event, HOLD, Questionnaire, Where};
 use collie_desktop_board::board::{backoff, renewal_due};
@@ -901,6 +901,62 @@ fn needs_you_counts_a_task_once_however_many_questions_it_carries() {
         vec![project("project-payments", "Payments", false, false)],
     )]);
     assert_eq!(needs_of(&machines, &payments()), 1);
+}
+
+/// A Task whose Release Run waits on the forge's approval, as the host serves it: `needs` only
+/// where `sectionOf` put it in Needs you.
+fn awaiting_approval(id: &str, at: f64, mine: Value, needs: bool) -> Value {
+    let mut more = json!({"phase": "review", "at": at,
+        "projectId": {"installation": "inst-pc", "id": "project-payments"},
+        "approval": {"mr": "https://gitlab.example.com/group/app/-/merge_requests/716",
+            "forge": "gitlab", "branch": "feature/checkout-v2", "mine": mine,
+            "rules": [{"name": "the code owners of apps/checkout", "kind": "code_owner",
+                "required": 1.0, "given": 0.0, "who": [{"kind": "user", "name": "carol"}]}]}});
+    if needs {
+        more["needs"] = json!(true);
+    }
+    task(id, "active", more)
+}
+
+#[test]
+fn a_task_waiting_on_the_forges_approval_needs_you_only_where_it_is_yours() {
+    for (mine, needs) in [(json!(true), true), (json!(false), false), (Value::Null, false)] {
+        let served = awaiting_approval("t-716", 1.0, mine.clone(), needs);
+        let card: Task = serde_json::from_value(served.clone()).unwrap();
+        assert_eq!(card.approval.as_ref().map(|a| a.mine), Some(mine.as_bool()));
+        assert_eq!(needs_you(&card), needs, "mine: {mine}");
+        let (machines, _) = heard(vec![with_projects(
+            vec![served],
+            vec![project("project-payments", "Payments", false, false)],
+        )]);
+        assert_eq!(needs_of(&machines, &payments()), usize::from(needs));
+    }
+}
+
+#[test]
+fn a_task_without_an_approval_decodes_and_sorts_as_before() {
+    let plain = task(
+        "t-plain",
+        "active",
+        json!({"phase": "review", "at": 3.0,
+            "projectId": {"installation": "inst-pc", "id": "project-payments"}}),
+    );
+    let card: Task = serde_json::from_value(plain.clone()).unwrap();
+    assert_eq!(card.approval, None);
+    let (machines, _) = heard(vec![with_projects(
+        vec![
+            plain,
+            awaiting_approval("t-others", 2.0, json!(false), false),
+            awaiting_approval("t-mine", 1.0, json!(true), true),
+        ],
+        vec![project("project-payments", "Payments", false, false)],
+    )]);
+    let mut all = placed(&machines);
+    sort_board(&mut all);
+    assert_eq!(
+        all.iter().map(|one| one.task.id.as_str()).collect::<Vec<_>>(),
+        ["t-mine", "t-plain", "t-others"]
+    );
 }
 
 #[test]

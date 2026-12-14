@@ -334,6 +334,8 @@ pub struct Task {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub needs: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval: Option<TaskApproval>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target: Option<Target>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chat: Option<Chat>,
@@ -936,6 +938,50 @@ pub enum Phase {
     Review,
     #[serde(rename = "done")]
     Done,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TaskApproval {
+    pub mr: String,
+    pub forge: Forge,
+    pub branch: String,
+    pub rules: Vec<ApprovalRule>,
+    pub mine: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ApprovalRule {
+    pub name: String,
+    pub kind: ApprovalRuleKind,
+    pub required: f64,
+    pub given: f64,
+    pub who: Option<Vec<Approver>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum ApprovalRuleKind {
+    #[serde(rename = "code_owner")]
+    CodeOwner,
+    #[serde(rename = "rule")]
+    Rule,
+    #[serde(rename = "branch")]
+    Branch,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Approver {
+    pub kind: ApproverKind,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum ApproverKind {
+    #[serde(rename = "user")]
+    User,
+    #[serde(rename = "group")]
+    Group,
+    #[serde(rename = "team")]
+    Team,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

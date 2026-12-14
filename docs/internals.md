@@ -1306,8 +1306,22 @@ what the review read says, never on an agent's Output
   supplies the names. See GitLab's [approval details](https://docs.gitlab.com/api/merge_request_approvals/#retrieve-approval-details-for-a-merge-request).
   GitHub's `APPROVED`
   stands where Collie's login has no approving review, else only where others reach the
-  base branch's required count, from its protection and rulesets. A count that cannot be
-  read, or code owners' review, is not approved, and the read says why.
+  base branch's required count, from its protection and rulesets. Where the branch
+  requires code owners' review, `reviewDecision` decides: `APPROVED` is approved,
+  `REVIEW_REQUIRED` is not. A count that cannot be read is not approved, and the read
+  says why.
+  An unapproved read also carries the **approval wait**: the target branch, each rule
+  still wanting approvals with its name, kind (`code_owner`, `rule` or `branch`),
+  required and given counts (Collie's login not counted), and `who` may give them, and
+  `mine`, whether the logged-in user may. GitLab's `mine` is the approvals endpoint's
+  `user_can_approve`; its rules and `who` (eligible users, then groups) come from
+  `approval_state`, and where that is refused (below Premium) the one rule is the merge
+  request's own count with `who` null. GitHub's code-owner rule lists the users and teams
+  requested as code owners; a branch that needs only a count is one `branch` rule with
+  `who` null. GitHub's `mine` is false for the pull request's author, true for a
+  requested code-owner user, or where only a count is needed and the login has write
+  access, and null where only a team is requested, since a team's members are not read.
+  Null is **unknown**: it never puts the Task in Needs you.
 - **`reply(ref, comment, body)`** posts `body` as it is: in the comment's thread where it
   has one (a GitLab discussion, a GitHub review comment's replies), else as a new comment.
   It never resolves a thread.
