@@ -644,14 +644,13 @@ export const ProjectView = Schema.Struct({
   origin: Schema.optionalKey(ProjectOrigin),
   // WARNING: when the description last changed, never its text: projectAbout reads that.
   described_at: Schema.optionalKey(Schema.String),
-  // WARNING: absent where this host keeps no such Project; terminal to effort are absent while no Manager terminal is live.
   manager: Schema.optionalKey(
     Schema.Struct({
-      terminal: Schema.optionalKey(Schema.String),
-      harness: Schema.optionalKey(Schema.String),
-      model: Schema.optionalKey(Schema.String),
-      effort: Schema.optionalKey(Schema.String),
-      state: Schema.Literals(["closed", "asleep", "woken", "working", "waiting"]).annotate({
+      terminal: Schema.String,
+      harness: Schema.String,
+      model: Schema.String,
+      effort: Schema.String,
+      state: Schema.Literals(["asleep", "woken", "working", "waiting"]).annotate({
         identifier: "ManagerState",
       }),
       overridden: Schema.Boolean,
@@ -672,14 +671,15 @@ export const ProjectView = Schema.Struct({
         }),
       ),
       rotated: Schema.optionalKey(ManagerRotated),
-      grants: Schema.optionalKey(ManagerGrants),
-      // WARNING: its first choice has no room and past_usage is ask, so nothing is woken until usage returns.
-      outOfUsage: Schema.optionalKey(
-        Schema.Struct({ until: Schema.optionalKey(Schema.String) }).annotate({
-          identifier: "ManagerOutOfUsage",
-        }),
-      ),
     }).annotate({ identifier: "ProjectManager" }),
+  ),
+  // WARNING: beside manager, not in it, so a Protocol 5 reader of a Project with no live Manager still decodes it.
+  grants: Schema.optionalKey(ManagerGrants),
+  // WARNING: its Manager's first choice has no room and past_usage is ask, so nothing is woken until usage returns.
+  outOfUsage: Schema.optionalKey(
+    Schema.Struct({ until: Schema.optionalKey(Schema.String) }).annotate({
+      identifier: "ManagerOutOfUsage",
+    }),
   ),
 });
 export type ProjectView = typeof ProjectView.Type;
@@ -3516,6 +3516,8 @@ export interface ProjectFacts {
   readonly origin?: ProjectOrigin | undefined;
   readonly described_at?: string | undefined;
   readonly manager?: ProjectView["manager"];
+  readonly grants?: ProjectView["grants"];
+  readonly outOfUsage?: ProjectView["outOfUsage"];
 }
 // WARNING: counted per Task, so two questions on one Task add one to Needs you.
 export function projectViews(options: {
@@ -3563,7 +3565,12 @@ export function projectViews(options: {
       project.described_at === undefined
         ? linked
         : { ...linked, described_at: project.described_at };
-    return project.manager === undefined ? described : { ...described, manager: project.manager };
+    const managed: ProjectView = {
+      ...described,
+      ...(project.grants !== undefined && { grants: project.grants }),
+      ...(project.outOfUsage !== undefined && { outOfUsage: project.outOfUsage }),
+    };
+    return project.manager === undefined ? managed : { ...managed, manager: project.manager };
   });
 }
 const SECTION_ORDER = new Map(Arr.map(SECTIONS, ([section], at) => [section, at]));

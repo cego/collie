@@ -294,8 +294,8 @@ test("a Project's view carries its Manager once opened, in the state core report
         const project = yield* projectNamed(world, "Watched");
         const projectWhen = yield* projectsDrawn(world);
         const before = yield* projectWhen((one) => one !== undefined, project);
-        expect(before?.manager?.state).toBe("closed");
-        expect(before?.manager?.terminal).toBeUndefined();
+        expect(before?.manager).toBeUndefined();
+        expect(before?.grants?.start).toBe("own");
 
         const terminal = (yield* open(world, project, "open-1"))?.manager?.terminal ?? "";
         yield* core.report(terminal, "working");

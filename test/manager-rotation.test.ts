@@ -224,7 +224,7 @@ test("with past_usage at ask an exhausted first choice keeps the Manager where i
 
         yield* claudeUsed(world, 100);
         yield* act(world, { kind: "manager_tell", project, words: "First." }, "tell-1");
-        const tired = yield* projectWhen((one) => one?.manager?.outOfUsage !== undefined, project);
+        const tired = yield* projectWhen((one) => one?.outOfUsage !== undefined, project);
         expect(tired?.manager?.fallback).toBeUndefined();
         expect(yield* launches(core, terminal)).toHaveLength(1);
         expect(yield* sendsTo(core, terminal)).toEqual([]);
@@ -243,7 +243,7 @@ test("with past_usage at ask an exhausted first choice keeps the Manager where i
           harness: "codex",
         });
         yield* projectWhen(
-          (one) => one?.manager?.fallback !== undefined && one.manager.outOfUsage === undefined,
+          (one) => one?.manager?.fallback !== undefined && one.outOfUsage === undefined,
           project,
         );
       }),
@@ -276,7 +276,7 @@ test("with past_usage at ask and no fallback, an exhausted Manager is not told a
 
         yield* claudeUsed(world, 100);
         yield* act(world, { kind: "manager_tell", project, words: "First." }, "tell-1");
-        yield* projectWhen((one) => one?.manager?.outOfUsage !== undefined, project);
+        yield* projectWhen((one) => one?.outOfUsage !== undefined, project);
         expect(yield* sendsTo(core, terminal)).toEqual([]);
 
         yield* claudeUsed(world, 10);
@@ -286,7 +286,7 @@ test("with past_usage at ask and no fallback, an exhausted Manager is not told a
           (sent) => sent.length === 1,
         );
         expect(told).toContain("Second.");
-        yield* projectWhen((one) => one?.manager?.outOfUsage === undefined, project);
+        yield* projectWhen((one) => one?.outOfUsage === undefined, project);
       }),
     [],
   ));
@@ -314,10 +314,9 @@ test("a Manager never opened, exhausted with past_usage at ask, starts nowhere a
         const projectWhen = yield* projectsDrawn(world);
         yield* claudeUsed(world, 100);
         yield* act(world, { kind: "manager_tell", project, words: "First." }, "tell-1");
-        const drawn = yield* projectWhen((one) => one?.manager?.outOfUsage !== undefined, project);
-        expect(drawn?.manager?.state).toBe("closed");
-        expect(drawn?.manager?.terminal).toBeUndefined();
-        expect(drawn?.manager?.grants?.past_usage).toBe("ask");
+        const drawn = yield* projectWhen((one) => one?.outOfUsage !== undefined, project);
+        expect(drawn?.manager).toBeUndefined();
+        expect(drawn?.grants?.past_usage).toBe("ask");
         expect(yield* launches(core, terminal)).toEqual([]);
       }),
     [],

@@ -3707,9 +3707,8 @@ It runs on `manager.agent` at `manager.effort`, `claude/opus` at `high` unless y
 them in Settings under Agents, with `manager.fallbacks` behind it. `collie project manager
 <project> --set agent=…` (or `effort=…`, `fallbacks=…`) overrides them for one Project, and
 `--set default` drops the override; a live Manager moves onto it as a rotation, below. The Project on
-the board always carries its Manager's grants, whether it is overridden, and its state, which is `closed`
-until a Manager is live. While it is live, it also carries its terminal, harness, model and effort, and its
-state is `woken` while the turn a wake started runs, `working`, `waiting` when it is blocked
+the board always carries its Manager's `grants`, and `manager` once a Manager is live: whether it is
+overridden, its terminal, harness, model and effort, and its state, which is `woken` while the turn a wake started runs, `working`, `waiting` when it is blocked
 on you or idle with a proposal or escalation it raised still unanswered, or `asleep` when it
 is idle. It also carries when it last woke and why, how many News items are held for it, when
 its last turn ended, and whether it is paused.
@@ -3718,19 +3717,20 @@ its last turn ended, and whether it is paused.
 
 Each Project's grants say which of its Manager's acts it takes on its own (`own`, the
 default) and which it must ask you for (`ask`). The board's Project carries them as
-`manager.grants`, `collie project manager <project>` and the Manager's `collie_handover`
+`grants`, `collie project manager <project>` and the Manager's `collie_handover`
 answer them, and `collie project manager <project> --grant <kind>=own|ask` or
 `manager_set {project, grants}` sets them, a few at a time. From the Flock's chat a
 `manager_set` goes to the Machine that keeps the Project:
 
 - `start`: starting a Run, creating a Task, taking an offer, a Linear intake, and editing a
   Task's spec or adopting its plan.
-- `follow_up`: a follow-up on a Run, or delivering to one.
+- `follow_up`: a follow-up on a Run, or delivering to one. A follow-up into a Workflow that ships
+  on start, or by an offer that ships, stays yours like the take of that offer.
 - `heal`: resuming, holding, releasing a hold on, or stopping a Run. This `release` lets a
   held Run go on; it is not shipping.
 - `answer`: answering a Run's question.
 - `past_usage`: with `ask`, a Manager whose first choice is out of usage is not woken and
-  starts no fallback. The Project carries `manager.outOfUsage`, with `until` when its window
+  starts no fallback. The Project carries `outOfUsage`, with `until` when its window
   resets, and Desktop sends the Project's News to the Flock's chat until it has room again.
   With `own`, it moves to a fallback as below.
 

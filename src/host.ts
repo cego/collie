@@ -383,6 +383,7 @@ import {
 } from "./registry";
 import { listTasks, readTask, TASKS, TaskSchema } from "./task";
 import {
+  grantsOf,
   hostInstallation,
   isArchived,
   isStarred,
@@ -1153,6 +1154,7 @@ const managerBound =
                       origin: stampIn(declared, client).origin,
                       ...voiceIn(declared, client),
                     },
+                    new Map(),
                     name === "start" ? asked.value.project : undefined,
                   ).pipe(Effect.provideContext(bun), Effect.orDie);
                   if (refused !== null) {
@@ -2226,6 +2228,8 @@ const hostBoard = (dir: string) =>
               managerMemo(one.id),
               raised.has(one.id),
             ),
+            grants: grantsOf(one),
+            outOfUsage: managerMemo(one.id)?.outOfUsage,
           })),
           views,
         });

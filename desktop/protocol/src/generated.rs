@@ -118,6 +118,10 @@ pub struct Project {
     pub described_at: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub manager: Option<ProjectManager>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grants: Option<ManagerGrants>,
+    #[serde(rename = "outOfUsage", default, skip_serializing_if = "Option::is_none")]
+    pub out_of_usage: Option<ManagerOutOfUsage>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -144,14 +148,10 @@ pub struct Origin {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ProjectManager {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub terminal: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub harness: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub model: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub effort: Option<String>,
+    pub terminal: String,
+    pub harness: String,
+    pub model: String,
+    pub effort: String,
     pub state: ManagerState,
     pub overridden: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -164,16 +164,10 @@ pub struct ProjectManager {
     pub fallback: Option<ManagerFallback>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rotated: Option<ManagerRotated>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub grants: Option<ManagerGrants>,
-    #[serde(rename = "outOfUsage", default, skip_serializing_if = "Option::is_none")]
-    pub out_of_usage: Option<ManagerOutOfUsage>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum ManagerState {
-    #[serde(rename = "closed")]
-    Closed,
     #[serde(rename = "asleep")]
     Asleep,
     #[serde(rename = "woken")]

@@ -2,12 +2,18 @@ import * as Arr from "effect/Array";
 import * as Predicate from "effect/Predicate";
 import * as Str from "effect/String";
 import { expect, test } from "bun:test";
-import { Effect } from "effect";
+import { Effect, FileSystem } from "effect";
 import * as RpcClient from "effect/rpc/RpcClient";
 import { VOICE_HEADER, voiceHeader } from "../src/board-model";
 import type { Action } from "../src/actions";
 import { connect, frontDoor, socketOf } from "../src/host";
-import { hostInstallation } from "../src/project";
+import { readEnv } from "../src/env";
+import { hostInstallation, newProject, writeProject } from "../src/project";
+import { recordsAt } from "../src/records";
+import { grantsFor } from "../src/run-actions";
+import type { GrantsHeld } from "../src/run-actions";
+import { runEffect } from "./support/effect";
+import { issued } from "./support/records";
 import { until } from "./support/host";
 import { proves } from "./support/world";
 import type { World } from "./support/world";
@@ -139,6 +145,16 @@ test("an agent narrows a Manager's grant but cannot widen it, the next act sees 
         );
         expect(Arr.some(told, Str.includes("heal: ask"))).toBe(true);
         expect((yield* actAs(manager, { kind: "release", run }, "m-5"))?.state).toBe("applied");
+        const batch = yield* manager.act({
+          actions: [
+            { kind: "hold", run },
+            { kind: "manager_set", project, grants: { heal: "ask" } },
+            { kind: "release", run },
+          ],
+          request: "m-6",
+        });
+        expect(Arr.map(batch, (one) => one.state)).toEqual(["applied", "applied", "skipped"]);
+        yield* actAs(human, { kind: "manager_set", project, grants: { heal: "own" } }, "h-3");
 
         const handover = yield* human.read({
           tool: "collie_handover",
@@ -150,9 +166,9 @@ test("an agent narrows a Manager's grant but cannot widen it, the next act sees 
         const policy = (yield* human.manager({ project })).policy;
         expect(policy.routine).toBe("next");
         const projectWhen = yield* projectsDrawn(world);
-        const drawn = yield* projectWhen((one) => one?.manager?.grants?.heal === "own", project);
+        const drawn = yield* projectWhen((one) => one?.grants?.heal === "own", project);
         expect(drawn?.manager?.effort).toBe("low");
-        expect(drawn?.manager?.grants).toEqual({
+        expect(drawn?.grants).toEqual({
           start: "own",
           follow_up: "own",
           heal: "own",
@@ -329,6 +345,37 @@ test("with no grant set a Manager starts a Run and follows one up on its own", (
     ["plain-follow.workflow.ts"],
   ));
 
+test("a Manager whose Project is archived or missing is refused, never admitted for want of grants", () =>
+  proves(
+    "collie-grants-archived-",
+    (world) =>
+      Effect.gen(function* () {
+        yield* connect(world.state);
+        const installation = (yield* hostInstallation(world.state)) ?? "";
+        const human = yield* doorAs(world, { frontDoor: "desktop" });
+        const project =
+          (yield* actAs(human, { kind: "project_create", name: "Payments" }, "p-1"))?.project ?? "";
+        expect((yield* actAs(human, { kind: "project_archive", project }, "a-1"))?.state).toBe(
+          "applied",
+        );
+        const start = {
+          kind: "start",
+          workflow: "plain-follow",
+          inputs: { work: "refunds" },
+          workspace: world.project,
+        } satisfies Action;
+        for (const [index, id] of [project, "project-missing"].entries()) {
+          const manager = yield* doorAs(world, managerVoice(installation, id));
+          const started = yield* actAs(manager, start, `m-${index}`);
+          expect({ state: started?.state, note: started?.note }).toMatchObject({
+            state: "skipped",
+            note: expect.stringContaining("archived or missing"),
+          });
+        }
+      }),
+    ["plain-follow.workflow.ts"],
+  ));
+
 test("with start at ask a Manager's start through the CLI's own payload is refused, and on a shared chat channel each request is judged by the conversation it names", () =>
   proves(
     "collie-grants-payload-",
@@ -414,4 +461,34 @@ test("with start at ask a Manager's start through the CLI's own payload is refus
         expect(chats).toContain("heal");
       }),
     ["attended.workflow.ts", "plain-follow.workflow.ts"],
+  ));
+
+test("one batch reads its Manager's Project once", () =>
+  runEffect(
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const stateDir = yield* fs.makeTempDirectoryScoped({ prefix: "collie-grants-held-" });
+        yield* fs.writeFileString(`${stateDir}/installation`, "inst-here");
+        const env = readEnv({
+          ...process.env,
+          COLLIE_STATE_DIR: stateDir,
+          COLLIE_ROOT: process.cwd(),
+          COLLIE_USER_DIR: stateDir,
+          COLLIE_CWD: stateDir,
+        });
+        yield* Effect.gen(function* () {
+          const made = yield* newProject({ name: "Payments" });
+          yield* writeProject(made);
+          const held: GrantsHeld = new Map();
+          const read = grantsFor(env, { installation: "inst-here", id: made.id }, held);
+          const first = yield* issued(read);
+          const again = yield* issued(read);
+          expect(first.value).toMatchObject({ name: "Payments" });
+          expect(first.statements).toBeGreaterThan(0);
+          expect(again.value).toEqual(first.value);
+          expect(again.statements).toBe(0);
+        }).pipe(Effect.provide(recordsAt(stateDir)));
+      }),
+    ),
   ));

@@ -171,7 +171,7 @@ const flockOf = <A, E>(
         projects: () => [
           { ...PAYMENTS, archived: false },
           { ...ARCHIVED, archived: true },
-          { ...TIRED, archived: false, manager: { outOfUsage: { until: "2026-12-10T18:00:00Z" } } },
+          { ...TIRED, archived: false, outOfUsage: { until: "2026-12-10T18:00:00Z" } },
         ],
         proactive: () => settings.proactive !== false,
         machineRule: () => undefined,

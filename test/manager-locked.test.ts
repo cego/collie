@@ -192,3 +192,53 @@ test("a Manager is refused, whatever its grants, an answer that ships or is the 
       }),
     ["locked-asks.workflow.ts", "ships-on-start.workflow.ts"],
   ));
+
+test("a Manager's implicit follow-up into a Workflow that ships on start is refused at the act and the door, as its explicit offer is", () =>
+  proves(
+    "collie-manager-follow-ships-",
+    (world) =>
+      Effect.gen(function* () {
+        const client = yield* connect(world.state);
+        const installation = (yield* hostInstallation(world.state)) ?? "";
+        const human = yield* doorAs(world, { frontDoor: "desktop" });
+        const project =
+          (yield* actAs(human, { kind: "project_create", name: "Payments" }, "p-1"))?.project ?? "";
+        const task =
+          (yield* actAs(
+            human,
+            { kind: "create_task", instruction: "Ship refunds", project },
+            "t-1",
+          ))?.task ?? "";
+        const run = (yield* human.start({
+          project: world.project,
+          id: "ship-follow",
+          request: "start-1",
+          input: { work: "refunds" },
+          task,
+        })).runId;
+        yield* until(
+          () => client.run({ runId: run }).pipe(Effect.orDie),
+          (view) => view?.status.status === "complete",
+        );
+        const manager = yield* doorAs(world, {
+          frontDoor: "agent",
+          project: { installation, id: project },
+        });
+        const followed = yield* actAs(manager, { kind: "followup", run, text: "again" }, "m-1");
+        expect({ state: followed?.state, note: followed?.note }).toMatchObject({
+          state: "skipped",
+          note: expect.stringContaining("ship with no further Go"),
+        });
+        const door = yield* manager.followUp({ runId: run, text: "again", request: "m-2" }).pipe(
+          Effect.match({
+            onFailure: (cause) =>
+              Predicate.hasProperty(cause, "reason") && Predicate.isString(cause.reason)
+                ? cause.reason
+                : "refused without a reason",
+            onSuccess: () => null,
+          }),
+        );
+        expect(door).toContain("ship with no further Go");
+      }),
+    ["ship-follow.workflow.ts"],
+  ));

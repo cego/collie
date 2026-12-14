@@ -3742,6 +3742,7 @@ const carryOutHeld = Effect.fn("runActions.carryOut")(function* (
       run: "run" in action ? action.run : null,
     });
   });
+  const held: GrantsHeld = new Map();
   for (const [index, proposed] of judged.actions.entries()) {
     if (skip.includes(index)) {
       yield* settle(index, "skipped", LEFT_AS_IT_IS);
@@ -3776,7 +3777,7 @@ const carryOutHeld = Effect.fn("runActions.carryOut")(function* (
       break;
     }
     const refusal =
-      (yield* managerAdmission(env, action, actor)) ??
+      (yield* managerAdmission(env, action, actor, held)) ??
       (yield* admissionFor(env, action, {
         ...judged.proposal,
         intent_versions: expectedVersions,
@@ -3792,6 +3793,9 @@ const carryOutHeld = Effect.fn("runActions.carryOut")(function* (
       env,
     );
     yield* settle(index, outcome.state, outcome.note);
+    if (action.kind === "manager_set") {
+      held.clear();
+    }
     if (outcome.state === "failed" && "run" in action) {
       failedRuns.add(action.run);
     }
@@ -3999,8 +4003,24 @@ const GRANTED: Partial<Record<Action["kind"], GrantKind>> = {
 const ESCALATE = (kind: string) =>
   `Raise an Escalation with collie_propose's escalate, with this ${kind} as an option, and the human picks. Nothing was done.`;
 
+export type GrantsHeld = Map<string, ProjectGrants | string | null>;
+
 // WARNING: a Project kept on another Machine is asked there; no answer refuses, never admits.
-const grantsFor = Effect.fn("runActions.grantsFor")(function* (
+export const grantsFor = Effect.fn("runActions.grantsFor")(function* (
+  env: PluginEnv,
+  manager: ProjectRef,
+  held: GrantsHeld,
+) {
+  const key = `${manager.installation}/${manager.id}`;
+  if (held.has(key)) {
+    return held.get(key) ?? null;
+  }
+  const read = yield* ownersGrants(env, manager);
+  held.set(key, read);
+  return read;
+});
+
+const ownersGrants = Effect.fn("runActions.ownersGrants")(function* (
   env: PluginEnv,
   manager: ProjectRef,
 ) {
@@ -4032,6 +4052,7 @@ export const managerAdmission = Effect.fn("runActions.managerAdmission")(functio
   env: PluginEnv,
   action: Action,
   actor: Asker,
+  held: GrantsHeld,
   startCwd?: string,
 ) {
   const manager = actor.project;
@@ -4047,9 +4068,9 @@ export const managerAdmission = Effect.fn("runActions.managerAdmission")(functio
   if (lock === null && kind === undefined) {
     return null;
   }
-  const grants = yield* grantsFor(env, manager);
+  const grants = yield* grantsFor(env, manager, held);
   if (grants === null) {
-    return null;
+    return `${manager.id} is archived or missing on its Machine, so its Manager has no grants to act on. Nothing was done.`;
   }
   if (isString(grants)) {
     return `${manager.id}'s Manager may not ${action.kind} on its own now: ${grants}`;
@@ -4098,17 +4119,22 @@ const shipLock = Effect.fn("runActions.shipLock")(function* (
   if (action.kind === "start") {
     return yield* startShips(env, startCwd ?? (yield* startedIn(env, action)), action.workflow);
   }
-  if (action.kind === "take_offer") {
+  if (action.kind === "take_offer" || action.kind === "followup") {
     const offers = yield* offersOf(env, action.run);
+    // WARNING: a followup takes the first follow-up offer, as the host's followUp does.
     const offer =
-      "ok" in offers ? Option.none() : Arr.findFirst(offers, (one) => one.id === action.offer);
+      "ok" in offers
+        ? Option.none()
+        : Arr.findFirst(offers, (one) =>
+            action.kind === "take_offer" ? one.id === action.offer : one.kind === "follow-up",
+          );
     if (Option.isNone(offer)) {
       return null;
     }
     if (offer.value.ships !== undefined) {
       return {
         grant: offer.value.ships === "merge" ? ("merge_default" as const) : ("release" as const),
-        why: `taking ${action.offer} ships it (${offer.value.ships})`,
+        why: `taking ${offer.value.id} ships it (${offer.value.ships})`,
       };
     }
     const run = yield* findRun(env, action.run);
@@ -4389,6 +4415,7 @@ export const carryOutAsked = Effect.fn("runActions.carryOutAsked")(function* (
     manager?: ManagerOpened;
     grants?: Record<string, string>;
   }> = [];
+  const held: GrantsHeld = new Map();
   for (const [index, action] of actions.entries()) {
     const executor = executorFor(action.kind);
     if (!executor) {
@@ -4400,12 +4427,16 @@ export const carryOutAsked = Effect.fn("runActions.carryOutAsked")(function* (
       continue;
     }
     const refusal =
-      (yield* managerAdmission(env, action, actor)) ?? (yield* admissionFor(env, action, null));
+      (yield* managerAdmission(env, action, actor, held)) ??
+      (yield* admissionFor(env, action, null));
     if (refusal !== null) {
       results.push({ kind: action.kind, state: "skipped", note: refusal });
       continue;
     }
     const outcome = yield* executor(action, stepOf(actor, index), env);
+    if (action.kind === "manager_set") {
+      held.clear();
+    }
     results.push({ kind: action.kind, ...outcome, note: outcome.note ?? "" });
     if (outcome.state === "failed") {
       break;

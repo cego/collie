@@ -29,7 +29,7 @@ import {
   parseProfile,
   roleProfile,
 } from "./profile";
-import { grantsOf, hostInstallation } from "./project";
+import { hostInstallation } from "./project";
 import type { ProjectRecord } from "./project";
 import type { Asker } from "./proposals";
 import { isString } from "./schema";
@@ -87,37 +87,34 @@ type Face = NonNullable<ProjectView["manager"]>;
 
 export const managerFace = (
   running: ManagerTerminal | undefined,
-  project: Pick<ProjectRecord, "manager" | "wake" | "grants">,
+  project: Pick<ProjectRecord, "manager" | "wake">,
   told:
     | (Pick<Face, "woke" | "lastTurnEnded" | "held" | "rotated"> & {
         readonly fallback?: Face["fallback"] | undefined;
-        readonly outOfUsage?: Face["outOfUsage"] | undefined;
       })
     | undefined,
   raised: boolean,
 ) => {
+  if (running === undefined) {
+    return undefined;
+  }
   const woke = told?.woke;
   const ended = told?.lastTurnEnded;
   const fallback = told?.fallback;
   const rotated = told?.rotated;
-  const outOfUsage = told?.outOfUsage;
   const face: Face = {
-    ...(running !== undefined && {
-      terminal: running.terminal,
-      harness: running.harness,
-      model: running.model,
-      effort: running.effort,
-    }),
+    terminal: running.terminal,
+    harness: running.harness,
+    model: running.model,
+    effort: running.effort,
     state:
-      running === undefined
-        ? "closed"
-        : running.status === "working"
-          ? woke !== undefined && (ended === undefined || woke.at > ended)
-            ? "woken"
-            : "working"
-          : running.status === "blocked" || raised
-            ? "waiting"
-            : "asleep",
+      running.status === "working"
+        ? woke !== undefined && (ended === undefined || woke.at > ended)
+          ? "woken"
+          : "working"
+        : running.status === "blocked" || raised
+          ? "waiting"
+          : "asleep",
     overridden: project.manager !== undefined,
     held: told?.held ?? 0,
     paused: project.wake?.paused === true,
@@ -125,8 +122,6 @@ export const managerFace = (
     ...(ended !== undefined && { lastTurnEnded: ended }),
     ...(fallback !== undefined && { fallback }),
     ...(rotated !== undefined && { rotated }),
-    grants: grantsOf(project),
-    ...(outOfUsage !== undefined && { outOfUsage }),
   };
   return face;
 };

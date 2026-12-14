@@ -140,9 +140,7 @@ export interface FlockChat {
   readonly helle?: Effect.Effect<HelleCredentials | null, string>;
   // WARNING: absent is no Project known, so every Project's News is the Flock's.
   readonly projects?: () => ReadonlyArray<
-    Pick<ProjectView, "installation" | "id" | "archived"> & {
-      readonly manager?: Pick<NonNullable<ProjectView["manager"]>, "outOfUsage"> | undefined;
-    }
+    Pick<ProjectView, "installation" | "id" | "archived" | "outOfUsage">
   >;
   // WARNING: absent where Desktop keeps no Project chats, as in a test or the CLI.
   readonly consult?: (scope: ChatScope, question: string) => Effect.Effect<Consulted>;
@@ -1213,7 +1211,7 @@ const whyInFlock = (flock: FlockChat, { project }: NewsItem) => {
   if (known.value.archived) {
     return "its Project is archived";
   }
-  const tired = known.value.manager?.outOfUsage;
+  const tired = known.value.outOfUsage;
   return tired === undefined
     ? undefined
     : tired.until === undefined
