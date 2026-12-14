@@ -102,7 +102,7 @@ pub fn dialog(app: &App, k: &Kit, layer: &mut Vec<El>) {
         return;
     };
     match open {
-        Dialog::NewProject(new) => super::new_project::dialog(new, k, layer),
+        Dialog::NewProject(_) => {}
         Dialog::Repository { project, read, .. } => {
             let current = app
                 .scoped_project()

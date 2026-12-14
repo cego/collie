@@ -19,6 +19,7 @@ use collie_desktop_protocol::generated::{About, LostState};
 pub use dialogs::dialog;
 pub(crate) use dialogs::form as question_form;
 pub use model::{Flock, Placed, Shown};
+pub use new_project::dialog as new_project_dialog;
 pub use view::{view, view_in};
 
 use crate::App;

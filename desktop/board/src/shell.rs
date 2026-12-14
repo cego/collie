@@ -858,6 +858,9 @@ pub fn view(app: &App, cx: &mut Cx<App>) -> El {
         .titlebar_inset(cx.titlebar_inset())
         .reduced_motion(cx.is_reduced_motion())
         .build(k);
+    if let Some(crate::board::Dialog::NewProject(new)) = &app.board.dialog {
+        crate::board::new_project_dialog(new, k, &mut layer);
+    }
     crate::standing::view(app, k, &mut layer);
     titlebar::switcher(app, k, &mut layer);
     send::dialog(app, k, &mut layer);

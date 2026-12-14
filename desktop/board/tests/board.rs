@@ -7216,6 +7216,34 @@ fn a_receipt_drawn_behind_a_dialog_keeps_its_undo_for_a_full_time_after_it_close
 }
 
 #[test]
+fn new_project_opened_from_the_toolbar_on_archived_shows_there_and_lets_its_receipt_go() {
+    let harness = Harness::new();
+    let mut runtime = runtime_of(&harness, vec![created_by_collie()]);
+    local_settings(&harness, &mut runtime, json!({}));
+    press(&mut runtime, Page::Archived.key());
+    assert_eq!(runtime.state.nav.page, Page::Archived);
+    assert!(!runtime.state.expire_toasts(1_000.0));
+    open_new_project(&harness, &mut runtime);
+    assert!(
+        node(&runtime, "new-project-form").is_some(),
+        "New Project shows over Archived"
+    );
+    runtime.key(KeyEvent {
+        key: Key::Escape,
+        mods: Mods::default(),
+    });
+    runtime.frame(1.0);
+    assert!(runtime.state.board.dialog.is_none());
+    assert_eq!(runtime.state.nav.page, Page::Archived);
+    assert!(!runtime.state.expire_toasts(2_000.0));
+    assert!(
+        runtime.state.expire_toasts(7_000.0),
+        "the receipt goes once its time is over"
+    );
+    assert!(runtime.state.board.notices.is_empty());
+}
+
+#[test]
 fn another_creates_answer_leaves_new_project_open_and_is_told_as_its_own() {
     let harness = Harness::new();
     let mut runtime = runtime_of(&harness, new_project_board(true));
