@@ -204,6 +204,13 @@ impl FlowMap {
         }
     }
 
+    /// The Step the inspector shows: the chosen one, else the current one.
+    pub fn inspected(&self) -> Option<Spot> {
+        self.selected
+            .clone()
+            .or_else(|| spot_of(&self.flow.current))
+    }
+
     /// Chooses the Run's active Step, its details shown and the Step scrolled into view.
     pub fn open_active(&mut self) {
         if let Some(spot) = active(&self.flow) {

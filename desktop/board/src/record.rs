@@ -1186,12 +1186,7 @@ impl App {
     pub fn step_work(&self) -> Option<StepWork<'_>> {
         let record = self.record.open.as_ref()?;
         let map = self.flow.as_ref()?;
-        let spot = map.selected.clone().or_else(|| {
-            map.flow.current.as_ref().map(|c| flow::Spot {
-                run: c.run.clone(),
-                node: c.node.clone(),
-            })
-        })?;
+        let spot = map.inspected()?;
         let parent = flow::node_at(&map.flow, &spot)?;
         let node = record
             .entry

@@ -1603,6 +1603,9 @@ fn flow_tab(app: &App, record: &Record, k: &Kit) -> El {
                 && (record.flow_height - height).abs() > 0.5
             {
                 record.flow_height = height;
+                if let Some(map) = &mut app.flow {
+                    map.reveal = map.inspected();
+                }
             }
         })
         .child(toolbar)
