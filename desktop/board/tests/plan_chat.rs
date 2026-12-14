@@ -91,10 +91,10 @@ fn context(current: Value) -> Value {
 }
 
 fn runtime_of(harness: &Harness<App>, task: Value) -> Runtime<App> {
-    runtime_sized(harness, task, 1720.0)
+    runtime_sized(harness, task, (1720.0, 1600.0))
 }
 
-fn runtime_sized(harness: &Harness<App>, task: Value, width: f32) -> Runtime<App> {
+fn runtime_sized(harness: &Harness<App>, task: Value, size: (f32, f32)) -> Runtime<App> {
     let mut app = App::default();
     app.core = Some(harness.core.clone());
     app.board.clock = Some(NOW);
@@ -103,7 +103,7 @@ fn runtime_sized(harness: &Harness<App>, task: Value, width: f32) -> Runtime<App
     let mut runtime = Runtime::new(
         app,
         view,
-        (width, 1600.0),
+        size,
         Env {
             system_dark: true,
             scale: 1.0,
@@ -445,6 +445,27 @@ fn a_ticket_a_new_revision_removes_leaves_the_reader_on_the_spec() {
     assert_eq!(name(&runtime, "plan-raw"), SPEC_TEXT);
 }
 
+fn run_detail_with_plan() -> Value {
+    json!({"detail": {
+        "id": "r1", "dir": "/runs/r1", "title": "Plan it", "status": "running",
+        "revision": {"epoch": "e1", "seq": 7.0},
+        "inputs": [], "steps": [], "handoffs": [], "outputs": [],
+        "review": {"_tag": "None", "reason": "no review"},
+        "attention": {"category": "none", "reason": "", "explanation": "", "actions": []},
+        "outcome": {"gaps": [], "metrics": {"verifications": {"pass": 0, "fail": 0,
+            "unstable": 0, "byCollie": 0}, "slices": {"done": 0, "total": 0}, "rework": 0,
+            "halts": [], "obstacles": []}},
+        "finishedAt": 0, "findings": [], "verifications": [], "steering": [], "evidence": [],
+        "plan": {
+            "spec": {"_tag": "Text", "text": "# Refunds\n", "truncated": false},
+            "tickets": [],
+            "sent": {"at": "2026-11-10T09:21:00Z", "by": {"name": "mk", "origin": "human"},
+                "added": [], "removed": [], "revised": []}
+        },
+        "agents": []
+    }, "asOf": null, "bytes": 100})
+}
+
 fn rect(runtime: &Runtime<App>, key: &str) -> [f32; 4] {
     runtime
         .elements()
@@ -459,7 +480,7 @@ fn back_to_the_plan_stays_inside_a_narrow_window_beside_the_task_chat() {
     let harness = Harness::new();
     let chat = json!({"terminal": "t-plan-chat", "harness": "claude", "model": "opus",
         "status": "idle"});
-    let mut runtime = runtime_sized(&harness, planning(json!({"chat": chat})), 1180.0);
+    let mut runtime = runtime_sized(&harness, planning(json!({"chat": chat})), (1180.0, 1600.0));
     press(&mut runtime, "card-t-plan-name");
     harness
         .fake
@@ -479,27 +500,7 @@ fn a_runs_sent_plan_stays_reviewable_on_a_task_that_keeps_a_spec() {
     let harness = Harness::new();
     let mut runtime = runtime_of(&harness, planning(json!({"run": "r1"})));
     press(&mut runtime, "card-t-plan-name");
-    harness.fake.push(
-        "runDetail",
-        Ok(json!({"detail": {
-            "id": "r1", "dir": "/runs/r1", "title": "Plan it", "status": "running",
-            "revision": {"epoch": "e1", "seq": 7.0},
-            "inputs": [], "steps": [], "handoffs": [], "outputs": [],
-            "review": {"_tag": "None", "reason": "no review"},
-            "attention": {"category": "none", "reason": "", "explanation": "", "actions": []},
-            "outcome": {"gaps": [], "metrics": {"verifications": {"pass": 0, "fail": 0,
-                "unstable": 0, "byCollie": 0}, "slices": {"done": 0, "total": 0}, "rework": 0,
-                "halts": [], "obstacles": []}},
-            "finishedAt": 0, "findings": [], "verifications": [], "steering": [], "evidence": [],
-            "plan": {
-                "spec": {"_tag": "Text", "text": "# Refunds\n", "truncated": false},
-                "tickets": [],
-                "sent": {"at": "2026-11-10T09:21:00Z", "by": {"name": "mk", "origin": "human"},
-                    "added": [], "removed": [], "revised": []}
-            },
-            "agents": []
-        }, "asOf": null, "bytes": 100})),
-    );
+    harness.fake.push("runDetail", Ok(run_detail_with_plan()));
     harness
         .fake
         .answer("taskContext", Ok(context(three_tickets())));
@@ -544,4 +545,39 @@ fn two_tickets_with_one_number_are_each_listed_and_read() {
     assert_eq!(name(&runtime, "plan-raw"), "# 2: Second\n\nSecond body.\n");
     press(&mut runtime, "plan-file-ticket-2");
     assert_eq!(name(&runtime, "plan-raw"), "# 2: First\n\nFirst body.\n");
+}
+
+#[test]
+fn a_long_spec_beside_a_started_run_leaves_its_plan_and_controls_in_reach() {
+    let harness = Harness::new();
+    let chat = json!({"terminal": "t-plan-chat", "harness": "claude", "model": "opus",
+        "status": "idle"});
+    let task = planning(
+        json!({"chat": chat, "run": "r1", "handOver": {"revision": 3.0,
+        "tickets": 12.0, "criteria": 24.0, "missing": [], "started": "r1"}}),
+    );
+    let tickets: Vec<Value> = (1..=12)
+        .map(|n| {
+            ticket(
+                &format!("{n:02}"),
+                &format!("Ticket {n}"),
+                "collie",
+                &["One.", "Two."],
+            )
+        })
+        .collect();
+    let window = 800.0;
+    let mut runtime = runtime_sized(&harness, task, (1180.0, window));
+    press(&mut runtime, "card-t-plan-name");
+    harness.fake.push("runDetail", Ok(run_detail_with_plan()));
+    harness
+        .fake
+        .answer("taskContext", Ok(context(spec(3.0, json!(tickets)))));
+    settle(&harness, &mut runtime);
+    for key in ["plan-read", "plan-readiness", "plan-sent"] {
+        let [_, y, _, h] = rect(&runtime, key);
+        assert!(y >= 0.0 && y + h <= window, "{key} spans {y}..{}", y + h);
+    }
+    let [_, _, _, reader] = rect(&runtime, "plan-files");
+    assert!(reader >= 200.0, "the Run's plan has {reader} points");
 }
