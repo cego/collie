@@ -1468,9 +1468,11 @@ is Not now: the backlog answers it with `putOff`, and nothing is suggested again
 issue is finished. Your later yes to the suggestion you put off still moves it, while it is the
 Project's latest; once another issue is finished it is replaced, and the yes is refused. An
 issue of a put-off suggestion that is no longer finished (its Task has a Run going again, or a
-merge request stopped counting) leaves it: the rest is suggested anew, still put off, and the yes
-to the old suggestion is refused. Once you have said yes, a repeated yes or Not now is refused as
-already confirmed. Moving needs the Machine's Linear key to have
+merge request stopped counting) is marked `stale` in it, and Desktop leaves it unticked; the
+suggestion and your Not now are kept, and the issue's return is not counted as another issue
+finished. Before any yes moves anything, the host reads the backlog again and refuses it,
+moving nothing, if an issue it would move is no longer finished or the backlog cannot be read.
+Once you have said yes, a repeated yes or Not now is refused as already confirmed. Moving needs the Machine's Linear key to have
 write access; a key without it fails the move with Linear's message and "give this Machine's
 Linear key write access".
 

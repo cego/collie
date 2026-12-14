@@ -20,7 +20,8 @@ import {
   resolveLinearTeam,
 } from "./linear";
 import { LinearIndex } from "./linear-index";
-import { issueKey, parseIssue, readIssues } from "./backlog";
+import { issueKey, notCurrent, parseIssue, readIssues } from "./backlog";
+import type { TaskRuns } from "./backlog";
 import type { LinearAdmission, LinearProgress } from "./linear-index";
 import { leaksIn, refusal } from "./public-text";
 import { latest, readDispositions } from "./disposition";
@@ -2864,9 +2865,10 @@ export const carryOut = (
   ownRequest = false,
   edited?: string,
   skip: ReadonlyArray<number> = [],
+  taskRuns?: TaskRuns,
 ) =>
   Effect.flatMap(describedIn(proposalId), (project) => {
-    const carried = carryOutHeld(env, proposalId, hash, actor, ownRequest, edited, skip);
+    const carried = carryOutHeld(env, proposalId, hash, actor, ownRequest, edited, skip, taskRuns);
     return project === null ? carried : withProjectLock(project, carried);
   });
 
@@ -2878,6 +2880,7 @@ const carryOutHeld = Effect.fn("runActions.carryOut")(function* (
   ownRequest = false,
   edited?: string,
   skip: ReadonlyArray<number> = [],
+  taskRuns?: TaskRuns,
 ) {
   // WARNING: without registration every action is refused as executor_missing, which would misstate this build.
   yield* registerRunExecutors();
@@ -2915,6 +2918,12 @@ const carryOutHeld = Effect.fn("runActions.carryOut")(function* (
             ? `"${proposalId}" has ${actions.length} actions, so ${Arr.join(Arr.map(outside, String), ", ")} names none; nothing was carried out`
             : `only a suggestion to move finished Linear issues leaves actions out, since its moves do not depend on each other; nothing of "${proposalId}" was carried out`,
       });
+    }
+  }
+  if (proposal !== undefined && isFinishedSuggestion(proposal)) {
+    const stale = yield* notCurrent(env, proposal, skip, taskRuns);
+    if (stale !== undefined) {
+      return yield* new ProposalRefused({ refused: "not_current", detail: stale });
     }
   }
   const asked = proposal?.actions.length === 1 ? proposal.actions[0] : undefined;

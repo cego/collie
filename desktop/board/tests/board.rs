@@ -6907,6 +6907,27 @@ fn not_now_declines_and_a_put_off_suggestion_is_shown_again_without_asking_the_h
     assert_eq!(harness.fake.asked_of("projectBacklog").len(), asked);
 }
 
+#[test]
+fn a_put_off_suggestions_stale_issue_is_not_counted_ticked_or_moved() {
+    let harness = Harness::new();
+    let mut put_off = suggested();
+    put_off["putOff"] = json!(true);
+    put_off["stale"] = json!([1]);
+    let mut runtime = done_backlog_of(&harness, true, finished_read(Some(put_off), None));
+    assert_eq!(
+        named(&runtime, "done-put-off"),
+        "2 issues look finished. You said not now."
+    );
+    press(&mut runtime, "done-show");
+    assert!(ticked(&runtime, "PAY-1"));
+    assert!(!ticked(&runtime, "PAY-2"), "no longer finished");
+    press(&mut runtime, "done-move");
+    assert_eq!(
+        acts(&harness).last().unwrap()["action"],
+        json!({"_tag": "Confirm", "proposal": "p-done", "hash": "h-done", "skip": [1]})
+    );
+}
+
 fn moved_at(at: &str) -> Value {
     json!({"at": at, "state": "Done", "issues": [
         {"id": "lin-1", "ref": "PAY-1", "canMoveBack": true},

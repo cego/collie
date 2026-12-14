@@ -1183,31 +1183,56 @@ test("Not now holds across reads, and the human's later yes confirms the suggest
     }),
   ));
 
-test("a put-off suggestion holding an issue no longer finished is put off without it, and the yes to the old one is refused", () =>
-  hosting(bothMerged(), "github", (host) =>
+test("a put-off suggestion keeps its Not now and marks an issue no longer finished stale, and that issue's return is not growth", () =>
+  hosting(bothMerged(), "github", (host, faked) =>
     Effect.gen(function* () {
-      const { door, payments, second, proposal, hash } = yield* finishedIssues(host, true);
+      const { door, payments, proposal, hash } = yield* finishedIssues(host, true);
       const operator = yield* operatorOf(host);
       yield* operator.decline({ proposal, hash, request: "not-now" });
-      yield* worked(host, second, "asks-on-mr", PULL_8);
-      const put = (yield* backlogOf(door, payments)).suggestion;
-      expect(put).toMatchObject({ issues: ["PAY-1"], putOff: true });
-      expect(put?.id).not.toBe(proposal);
-      const stale = yield* operator
-        .confirm({ proposal, hash, request: "move-old" })
-        .pipe(Effect.flip);
-      expect(stale).toMatchObject({ refused: "not_pending" });
-      expect(moves()).toHaveLength(0);
-      const carried = yield* operator.confirm({
-        proposal: put?.id ?? "",
-        hash: put?.hash ?? "",
-        request: "move-1",
+      yield* faked.set(
+        mergedPull({
+          mrs: [
+            { project: PAYMENTS_REPO, iid: "7", state: "merged", mergedSha: MERGED },
+            { project: PAYMENTS_REPO, iid: "8", state: "merged", mergedSha: MERGED_8 },
+          ],
+          environments: production(MERGED),
+        }),
+      );
+      expect((yield* backlogOf(door, payments)).suggestion).toMatchObject({
+        id: proposal,
+        issues: ["PAY-1", "PAY-2"],
+        stale: [1],
+        putOff: true,
       });
-      expect(carried.results).toMatchObject([{ kind: "linear_complete", state: "applied" }]);
-      expect(Arr.map(moves(), (one) => one.variables.id)).toEqual([issueId(1)]);
+      yield* faked.set(bothMerged());
+      const back = (yield* backlogOf(door, payments)).suggestion;
+      expect(back).toMatchObject({ id: proposal, putOff: true });
+      expect(back?.stale).toBeUndefined();
     }),
   ));
 
+test("a yes to a suggestion no longer current is refused before Linear is written, though no read replaced it", () =>
+  hosting(bothMerged(), "github", (host) =>
+    Effect.gen(function* () {
+      const { second, proposal, hash } = yield* finishedIssues(host, true);
+      yield* worked(host, second, "asks-on-mr", PULL_8);
+      const operator = yield* operatorOf(host);
+      const refused = yield* operator
+        .confirm({ proposal, hash, request: "move-1" })
+        .pipe(Effect.flip);
+      expect(refused).toMatchObject({
+        refused: "not_current",
+        detail: expect.stringContaining("PAY-2 is no longer finished: A Run is still going"),
+      });
+      expect(moves()).toHaveLength(0);
+      const carried = yield* operator.confirm({ proposal, hash, request: "move-2", skip: [1] });
+      expect(carried.results).toMatchObject([
+        { kind: "linear_complete", state: "applied" },
+        { kind: "linear_complete", state: "skipped" },
+      ]);
+      expect(Arr.map(moves(), (one) => one.variables.id)).toEqual([issueId(1)]);
+    }),
+  ));
 test("leaving an action out of a guidance proposal is refused as invalid input and nothing of it is carried out", () =>
   hosting(mergedPull(), "github", (host) =>
     Effect.gen(function* () {

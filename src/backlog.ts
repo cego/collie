@@ -367,7 +367,7 @@ const heldBy = (line: ProposalRecord) =>
   Arr.flatMap(line.actions, (action) =>
     action.kind === "linear_complete" ? [action.issue] : Arr.empty<string>(),
   );
-const suggestionOf = (line: ProposalRecord, putOff: boolean) => {
+const suggestionOf = (line: ProposalRecord, putOff: boolean, stale: ReadonlyArray<number> = []) => {
   const [first] = line.actions;
   const returned: Suggestion = {
     id: line.id,
@@ -380,7 +380,8 @@ const suggestionOf = (line: ProposalRecord, putOff: boolean) => {
       action.kind === "linear_complete" ? [action.state.name] : [],
     ),
   };
-  return putOff ? { ...returned, putOff: true as const } : returned;
+  const marked = stale.length === 0 ? returned : { ...returned, stale };
+  return putOff ? { ...marked, putOff: true as const } : marked;
 };
 
 const proposedMoves = Effect.fn("Backlog.proposedMoves")(function* (
@@ -417,7 +418,6 @@ type Decision =
       readonly kind: "record";
       readonly ids: ReadonlyArray<string>;
       readonly declining: string | undefined;
-      readonly notNow: NonNullable<ReturnType<typeof effectiveAnswer>> | undefined;
     };
 
 const decide = (
@@ -433,14 +433,10 @@ const decide = (
     kind: "answer",
     suggestion,
   });
-  const record: (
-    ids: ReadonlyArray<string>,
-    declining?: string,
-    notNow?: NonNullable<ReturnType<typeof effectiveAnswer>>,
-  ) => Decision = (ids, declining, notNow) =>
+  const record: (ids: ReadonlyArray<string>, declining?: string) => Decision = (ids, declining) =>
     ids.length === 0 && declining === undefined
       ? answer(undefined)
-      : { kind: "record", ids, declining, notNow };
+      : { kind: "record", ids, declining };
   const latest = Option.getOrUndefined(
     Arr.findLast(
       lines,
@@ -467,14 +463,12 @@ const decide = (
     return record(finished);
   }
   if (settled.kind === "declined") {
-    const stale = Arr.some(held, (id) => !finished.includes(id) && !unjudged.includes(id));
-    if (grows) {
-      return record(finished);
-    }
-    // WARNING: an issue no longer finished leaves the put-off suggestion, and the human's Not now carries to what is left.
-    return stale
-      ? record(finished, undefined, settled)
-      : answer(finished.length === 0 ? undefined : suggestionOf(latest, true));
+    const stale = Arr.flatMap(held, (id, index) =>
+      finished.includes(id) || unjudged.includes(id) ? [] : [index],
+    );
+    return grows
+      ? record(finished)
+      : answer(finished.length === 0 ? undefined : suggestionOf(latest, true, stale));
   }
   const steps = Arr.filter(
     lines,
@@ -568,11 +562,7 @@ const suggestFrom = Effect.fn("Backlog.suggestFrom")(
         if (now.kind === "answer") {
           return now.suggestion;
         }
-        if (
-          !sameIds(now.ids, first.ids) ||
-          now.declining !== first.declining ||
-          (now.notNow !== undefined) !== (first.notNow !== undefined)
-        ) {
+        if (!sameIds(now.ids, first.ids) || now.declining !== first.declining) {
           return undefined;
         }
         const at = yield* nowIso;
@@ -594,10 +584,7 @@ const suggestFrom = Effect.fn("Backlog.suggestFrom")(
           by: HOST,
         });
         yield* append(journal, made);
-        if (now.notNow !== undefined) {
-          yield* append(journal, { ...now.notNow, id: made.id });
-        }
-        return suggestionOf(made, now.notNow !== undefined);
+        return suggestionOf(made, false);
       }),
     );
   },
@@ -665,6 +652,44 @@ export const projectBacklog = Effect.fn("Backlog.project")(function* (
     },
   };
   return returned;
+});
+
+// WARNING: a suggestion is never replaced while Linear, the forge or the Task's Runs say nothing new, so a yes checks again here.
+export const notCurrent = Effect.fn("Backlog.notCurrent")(function* (
+  env: PluginEnv,
+  proposal: ProposalRecord,
+  skip: ReadonlyArray<number>,
+  taskRuns: TaskRuns | undefined,
+) {
+  const moving = Arr.flatMap(proposal.actions, (action, index) =>
+    action.kind === "linear_complete" && !skip.includes(index) ? [action] : [],
+  );
+  const [first] = moving;
+  if (first === undefined) {
+    return undefined;
+  }
+  if (taskRuns === undefined) {
+    return "only the host can check that the issues are still finished; nothing was moved";
+  }
+  const result = yield* projectBacklog(env, first.project, undefined, taskRuns).pipe(Effect.result);
+  if (Result.isFailure(result)) {
+    return `${result.failure.message}; nothing was moved`;
+  }
+  const read = result.success;
+  if (read.unreadable !== undefined) {
+    return `the backlog could not be read to check the issues are still finished: ${read.unreadable.reason}; nothing was moved`;
+  }
+  const gone = Arr.flatMap(moving, (action) => {
+    const finished = Option.getOrUndefined(
+      Arr.findFirst(read.items, (item) => item.ref === action.identifier),
+    )?.finished;
+    return finished === undefined ||
+      finished.verdict === "finished" ||
+      finished.verdict === "unjudged"
+      ? []
+      : [`${action.identifier} is no longer finished: ${finished.why}`];
+  });
+  return gone.length === 0 ? undefined : `${Arr.join(gone, "; ")}; nothing was moved`;
 });
 
 const MR_WORDS = {

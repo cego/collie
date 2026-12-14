@@ -679,6 +679,8 @@ export const ProjectBacklog = Schema.Struct({
       // WARNING: each issue's own team's completed state, in issues' order; state is only the first's.
       states: Schema.optionalKey(Schema.Array(Schema.String)),
       putOff: Schema.optionalKey(Schema.Boolean),
+      // WARNING: action indices of a put-off suggestion's issues no longer finished; a yes leaves them out.
+      stale: Schema.optionalKey(Schema.Array(Schema.Int)),
     }).annotate({ identifier: "BacklogSuggestion" }),
   ),
   moved: Schema.optionalKey(

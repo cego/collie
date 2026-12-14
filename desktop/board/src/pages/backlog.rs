@@ -135,6 +135,10 @@ impl App {
                             state.unticked.clear();
                             state.shown = false;
                         }
+                        let stale = page.suggestion.as_ref().and_then(|s| s.stale.as_ref());
+                        state
+                            .unticked
+                            .extend(stale.into_iter().flatten().map(|&index| index as usize));
                         state.read = Some(page);
                         state.failed = None;
                         state.more_failed = None;
@@ -662,7 +666,7 @@ fn done_row(
     state: &Backlog,
     archived: bool,
 ) -> El {
-    let n = suggestion.issues.len();
+    let n = suggestion.issues.len() - suggestion.stale.as_ref().map_or(0, Vec::len);
     let put_off = suggestion.put_off == Some(true);
     if put_off && !state.shown {
         let said = format!(

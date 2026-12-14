@@ -4686,6 +4686,8 @@ pub struct BacklogSuggestion {
     pub states: Option<Vec<String>>,
     #[serde(rename = "putOff", default, skip_serializing_if = "Option::is_none")]
     pub put_off: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stale: Option<Vec<i64>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
