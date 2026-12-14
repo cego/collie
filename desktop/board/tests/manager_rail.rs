@@ -5,15 +5,15 @@ mod support;
 
 use collie_desktop_board::App;
 use collie_desktop_board::board::model::{Scope, card_key};
-use collie_desktop_board::calls::Post;
 use collie_desktop_board::calls::testing::Harness;
+use collie_desktop_board::calls::{CallError, Post};
 use collie_desktop_board::pages::clock::epoch_ms;
 use collie_desktop_board::shell::Page;
 use collie_desktop_board::shell::panes;
 use collie_desktop_board::view;
 use collie_desktop_protocol::generated::FlockItem;
 use collie_desktop_terminal::view::Link;
-use rune::{Env, Runtime};
+use rune::{Env, Key, KeyEvent, Mods, Runtime};
 use serde_json::{Value, json};
 use std::sync::Arc;
 use support::pane::{Queued, pane_core, typed_after, until};
@@ -390,6 +390,51 @@ fn sending_again_before_the_host_answers_tells_the_manager_once() {
     harness.fake.answer("act", Ok(json!("Told.")));
     settle(&harness, &mut runtime);
     assert_eq!(runtime.state.pages.manager.ask.text, "");
+}
+
+#[test]
+fn trying_a_failed_ask_again_holds_send_until_the_host_answers() {
+    let harness = Harness::<App>::new();
+    let mut runtime = scoped(&harness, Some(face(json!({}))));
+    runtime.update(|app, _| app.pages.manager.ask.replace_text("Why is refunds slow?"));
+    let mut at = 2000.0;
+    tap(&mut runtime, "manager-ask-send", &mut at);
+    harness
+        .fake
+        .answer("act", Err(CallError("Collie on vm is busy".into())));
+    settle(&harness, &mut runtime);
+    let failed = runtime.state.board.notices.last().unwrap().id;
+    runtime.update(|app, _| app.try_again(failed));
+    tap(&mut runtime, "manager-ask-send", &mut at);
+    runtime.update(|app, _| app.ask_manager());
+    assert_eq!(
+        told(&harness).len(),
+        2,
+        "the first send and its Try again, nothing more"
+    );
+}
+
+#[test]
+fn an_answer_keeps_a_draft_typed_again_after_the_ask_was_sent() {
+    let harness = Harness::<App>::new();
+    let mut runtime = scoped(&harness, Some(face(json!({}))));
+    runtime.update(|app, _| app.pages.manager.ask.replace_text("Why is refunds slow?"));
+    let mut at = 2000.0;
+    tap(&mut runtime, "manager-ask-send", &mut at);
+    tap(&mut runtime, "manager-ask", &mut at);
+    for key in [Key::End, Key::Text(" ".into())] {
+        runtime.key(KeyEvent {
+            key,
+            mods: Mods::default(),
+        });
+    }
+    redraw(&mut runtime);
+    let typed = runtime.state.pages.manager.ask.text.clone();
+    assert_eq!(typed.trim(), "Why is refunds slow?");
+    assert_ne!(typed, "Why is refunds slow?");
+    harness.fake.answer("act", Ok(json!("Told.")));
+    settle(&harness, &mut runtime);
+    assert_eq!(runtime.state.pages.manager.ask.text, typed);
 }
 
 #[test]

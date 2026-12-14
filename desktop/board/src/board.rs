@@ -1173,6 +1173,7 @@ impl App {
         };
         let notice = self.board.notices.remove(at);
         if let Some(again) = notice.again {
+            self.manager_retold(&again.request);
             self.send(again);
         }
     }

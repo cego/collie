@@ -47,9 +47,10 @@ pub struct Manager {
     pub menu: bool,
     /// The rail's "Ask or tell the Project Manager…" draft.
     pub ask: TextEdit,
-    /// The rail's last ask, and whether the host has yet to answer it.
-    asked: Option<String>,
+    /// The rail's last ask and the draft's edit it sent, and whether the host has yet to answer it.
+    asked: Option<(String, u64)>,
     pub asking: bool,
+    edits: u64,
     /// A read of `project` is on its way, so opening its tab waits for it rather than asking again.
     reading: bool,
     /// Projects whose host refused the `manager` call: they draw no Project Manager tab.
@@ -279,7 +280,7 @@ impl App {
             return;
         }
         let asked = self.tell_manager(&scope, words);
-        self.pages.manager.asked = Some(asked);
+        self.pages.manager.asked = Some((asked, self.pages.manager.edits));
         self.pages.manager.asking = true;
     }
 
@@ -287,12 +288,25 @@ impl App {
     /// was edited since.
     pub(crate) fn manager_told(&mut self, request: &str, action: &Value, taken: bool) {
         let rail = &mut self.pages.manager;
-        if rail.asked.as_deref() != Some(request) {
+        let Some((_, sent)) = rail.asked.as_ref().filter(|(asked, _)| asked == request) else {
             return;
-        }
+        };
+        let unedited = *sent == rail.edits;
         rail.asking = false;
-        if taken && action["words"] == rail.ask.text.trim() {
+        if taken && unedited && action["words"] == rail.ask.text.trim() {
             rail.ask = TextEdit::default();
+        }
+    }
+
+    /// A Try again of the rail's own ask holds Send until the host answers it.
+    pub(crate) fn manager_retold(&mut self, request: &str) {
+        let rail = &mut self.pages.manager;
+        if rail
+            .asked
+            .as_ref()
+            .is_some_and(|(asked, _)| asked == request)
+        {
+            rail.asking = true;
         }
     }
 
@@ -1168,6 +1182,7 @@ pub fn rail(app: &App, k: &Kit, scope: &Scope, face: &ProjectManager, narrow: bo
                 .label("Ask or tell the Project Manager")
                 .placeholder("Ask or tell the Project Manager…")
                 .on_edit(|app: &mut App| &mut app.pages.manager.ask)
+                .on_change(|app: &mut App, _| app.pages.manager.edits += 1)
                 .on_submit(|app: &mut App, _| app.ask_manager())
                 .build(k)
                 .key("manager-ask")

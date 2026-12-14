@@ -17,7 +17,7 @@ import {
   flow,
   Result,
 } from "effect";
-import type { Scope } from "effect";
+import { Exit, Scope } from "effect";
 import type * as SecureRandom from "effect/crypto/SecureRandom";
 import { TestClock } from "effect/testing";
 import type { NewsBatch } from "../src/board-model";
@@ -1512,6 +1512,7 @@ const scopedPair = <A, E>(
     readonly payments: Effect.Success<ReturnType<typeof openFlockChat>>;
     readonly ledger: Effect.Success<ReturnType<typeof openFlockChat>>;
     readonly dir: string;
+    readonly closePayments: Effect.Effect<void>;
   }) => Effect.Effect<
     A,
     E,
@@ -1577,11 +1578,12 @@ const scopedPair = <A, E>(
         consult: (scope, question) =>
           managers.get(scope.id)?.asked(question) ?? Effect.succeed({ refused: "no such chat" }),
       });
+      const paymentsScope = yield* Scope.fork(yield* Effect.scope);
       const payments = yield* openFlockChat({
         ...options,
         scope: PAYMENTS,
         projectName: () => "Payments",
-      });
+      }).pipe(Scope.provide(paymentsScope));
       const ledger = yield* openFlockChat({
         ...options,
         scope: LEDGER,
@@ -1589,7 +1591,13 @@ const scopedPair = <A, E>(
       });
       managers.set(PAYMENTS.id, payments);
       managers.set(LEDGER.id, ledger);
-      return yield* body({ flock, payments, ledger, dir });
+      return yield* body({
+        flock,
+        payments,
+        ledger,
+        dir,
+        closePayments: Scope.close(paymentsScope, Exit.void),
+      });
     }).pipe(Effect.scoped, Effect.provide(platformLayer)),
   );
 
@@ -1868,6 +1876,45 @@ test("a Manager past its deadline is named with its conversation and keeps its t
       expect(words).toHaveLength(2);
       expect(words[1]).toBe("And now?");
       expect(yield* ledger.transcript).toHaveLength(1);
+    }).pipe(Effect.ensuring(Deferred.succeed(gate, undefined)), Effect.provide(TestClock.layer())),
+  );
+});
+
+test("a Manager whose chat closes mid-question is said not to have answered, while the others asked at once answer", () => {
+  const seen: Seen = {
+    prompts: [],
+    contents: [],
+    context: [],
+    refusals: [],
+    interrupts: [],
+    sessions: [],
+    servers: [],
+    efforts: [],
+    transcripts: new Map(),
+  };
+  const gate = Deferred.makeUnsafe<void>();
+  const { claude, chats } = twoManagers(seen, gate);
+  return scopedPair(claude, ({ flock, closePayments }) =>
+    Effect.gen(function* () {
+      yield* Stream.runDrain(flock.send("How are Payments and Ledger?", null, false));
+      const asking = yield* callFlockTool(
+        Option.getOrThrow(Arr.findFirst(chats, (chat) => chat.scope === undefined)),
+        "collie_ask_managers",
+        {
+          projects: ["vm-mk:project-1", "vm-mk:project-2"],
+          question: "Which of your Tasks is slow",
+        },
+      ).pipe(Effect.forkChild);
+      yield* eventually(() => Arr.filter(seen.prompts, asks).length === 2);
+      const closing = yield* Effect.forkChild(closePayments);
+      yield* TestClock.withLive(Effect.sleep("50 millis"));
+      yield* Deferred.succeed(gate, undefined);
+      yield* Fiber.join(closing);
+      const said = yield* Fiber.join(asking);
+      expect(said).toContain(LEDGER_SAYS);
+      expect(Str.split(said, "vm-mk:project-2")[0]).toContain(
+        "## vm-mk:project-1\nIts Manager did not answer: ",
+      );
     }).pipe(Effect.ensuring(Deferred.succeed(gate, undefined)), Effect.provide(TestClock.layer())),
   );
 });

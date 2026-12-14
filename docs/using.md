@@ -1554,8 +1554,9 @@ Beside the terminal, three tabs:
 On the Project's **Board** tab the Manager's rail stands where the Project chat would: its
 state, what woke it, **N waiting on you** while Tasks need you (it opens the tab), the start of
 its handover, **Open**, and **Ask or tell the Project Manager…**, which sends your words with
-`manager_tell`. The words stay in the box until the host takes them, **Send** waits for the
-host's answer before it sends again, and while the Manager is paused it sends nothing. Waiting Tasks are counted across the Flock, wherever they run. The chat beside the board is then the Flock chat's, since the Project has no
+`manager_tell`. The words stay in the box until the host takes them, unless you edited them after
+sending. **Send** waits for the host's answer before it sends again, and so does a **Try
+again** of a failed ask. While the Manager is paused, **Send** sends nothing. Waiting Tasks are counted across the Flock, wherever they run. The chat beside the board is then the Flock chat's, since the Project has no
 chat of its own. In a window narrower than 1440 points the rail folds to a strip above the
 board with only its state, what woke it and what waits on you. The sidebar draws the
 Manager's state glyph on its Project's row (Asleep, Woken, Working or Waiting on you, named
@@ -2962,7 +2963,7 @@ as not asked, since the Manager may have it already. For a
 Project whose host runs no Manager, or whose Manager is paused, the question is a turn in that
 Project's own chat, so the
 question and the Manager's work stay in the Manager's conversation. All the Managers are asked
-at once. A Manager that is busy answers when its turn ends. The Flock chat waits up to 10
+at once. A Manager that is busy answers when its turn ends. A Project chat that closes mid-question, because its host's Manager has started listening, is said as not answered, and the other Managers' answers still come back. The Flock chat waits up to 10
 minutes for each one. A Manager that has not answered by then is listed as not answered yet,
 with its conversation, and keeps working: its reply appears in its Project chat. The Flock chat
 hears only the Manager's final reply, listed under its Project and conversation. The tools the Manager used,
