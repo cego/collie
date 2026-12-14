@@ -9,7 +9,7 @@ import type { Filing } from "./task";
 import type { ManagerOpened, TaskChatOpened } from "./board-model";
 
 export interface ExecutionResult {
-  readonly state: "applied" | "failed";
+  readonly state: "applied" | "failed" | "skipped";
   readonly note?: string;
   readonly task?: string;
   readonly project?: string;
