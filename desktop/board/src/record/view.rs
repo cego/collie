@@ -967,13 +967,22 @@ fn task_meta(app: &App, record: &Record, task: &Task, k: &Kit) -> El {
             1 => "Run 1".to_string(),
             all => format!("Run {at} of {all}"),
         };
-        Button::new(words)
-            .variant(ButtonVariant::Ghost)
-            .control_size(ControlSize::Small)
+        row()
+            .key("record-runs")
+            .role("button")
+            .label(words.clone())
+            .focusable(true)
+            .focus_ring(2.0, 0.0, k.c.border_focus)
+            .radius(4.0)
+            .hover(k.c.hover)
             .help("Every Run of this Task is in the Flow")
             .on_press(|app: &mut App| app.show_tab("flow"))
-            .build(k)
-            .key("record-runs")
+            .child(
+                text(words)
+                    .font(k.ty.text_xsmall)
+                    .color(k.c.text_base)
+                    .a11y_hidden(),
+            )
     });
     let mut meta = row()
         .key("record-meta")
