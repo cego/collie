@@ -16,6 +16,7 @@ import type { DriverContext } from "../desktop/src/bun/driver";
 import { ends } from "../desktop/src/shared/agui";
 import type { AguiEvent } from "../desktop/src/shared/agui";
 import { aboutNote } from "../desktop/src/shared/chat-view";
+import type { ChatScope } from "../desktop/src/shared/chat-view";
 import { offersOf, opensOn } from "../desktop/src/bun/chat-choices";
 import { harnessLists } from "../desktop/src/bun/harness-lists";
 import { changeSettings } from "../desktop/src/bun/settings";
@@ -31,6 +32,7 @@ let answers: Readonly<Record<string, string>> | null = null;
 interface Configured {
   readonly servers?: (issues: IssueServers) => UserMcpServers;
   readonly codexConfig?: (issues: IssueServers) => string;
+  readonly scope?: ChatScope | "flock";
 }
 interface IssueServers {
   readonly signedIn: string;
@@ -148,6 +150,9 @@ const withCodex = <A, E>(
         flock: {
           machines: () => [],
           conversation: "flock@test",
+          ...(configured.scope !== "flock" && {
+            scope: configured.scope ?? { installation: "inst-payments", id: "project-payments" },
+          }),
           said: () => "Hi",
           attachments: () => undefined,
           uploaded: new Map(),
@@ -254,6 +259,32 @@ test("Codex streams a turn's reasoning, text and one row per tool, refuses what 
         cache_creation_input_tokens: 0,
       });
       expect(session.limited()).toBe(false);
+    }),
+  ));
+
+const threadStart = (scope: ChatScope | "flock") =>
+  withCodex(
+    (driver) =>
+      Effect.gen(function* () {
+        const session = yield* driver.open("codex-overseer", "default", null);
+        yield* Effect.addFinalizer(() => session.close);
+        yield* session.offer("inspect");
+        return inspected(yield* turn(session)).start;
+      }),
+    { scope },
+  );
+
+test("the Flock chat's Codex thread starts without the shell tool in a read-only sandbox, and a Project chat's with its shell and no sandbox", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const flock = yield* Effect.promise(() => threadStart("flock"));
+      expect(flock.sandbox).toBe("read-only");
+      expect(flock.config).toMatchObject({ "features.shell_tool": false });
+      const project = yield* Effect.promise(() =>
+        threadStart({ installation: "inst-payments", id: "project-payments" }),
+      );
+      expect(project.sandbox).toBe("danger-full-access");
+      expect(project.config).not.toHaveProperty(["features.shell_tool"]);
     }),
   ));
 

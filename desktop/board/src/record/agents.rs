@@ -13,6 +13,8 @@ pub struct AgentTab {
     pub state: String,
     pub now: Option<String>,
     pub shown: bool,
+    /// The Task chat: `name` is its core terminal, attached by name rather than through a Run.
+    pub chat: bool,
 }
 
 /// A card agent's status once core no longer has it (`ENDED_AGENT` in `src/board-model.ts`).
@@ -59,6 +61,7 @@ pub fn agent_tabs(agents: &[Agent], shown: Option<&Agent>) -> Vec<AgentTab> {
                 },
                 now: agent.now.clone(),
                 shown: shown.is_some_and(|s| s.name == agent.name),
+                chat: false,
             }
         })
         .collect()
@@ -89,6 +92,18 @@ pub struct DeliveryChoice {
     pub label: String,
     pub to: Option<String>,
     pub agent: Option<String>,
+}
+
+/// The choice that starts a follow-up Run with the drafts, where nobody is live to take them.
+pub const FOLLOW_UP: &str = "@follow-up";
+
+pub fn follow_up_choice() -> DeliveryChoice {
+    DeliveryChoice {
+        key: FOLLOW_UP.into(),
+        label: "A follow-up Run".into(),
+        to: None,
+        agent: None,
+    }
 }
 
 /// The first board protocol whose hosts take a delivery to a role or to no agent.
@@ -208,6 +223,7 @@ pub fn asked_for(agents: &[Agent], run: &str, picked: Option<&str>) -> Option<Ag
                     state: "ended".into(),
                     now: None,
                     shown: false,
+                    chat: false,
                 }),
         );
     }

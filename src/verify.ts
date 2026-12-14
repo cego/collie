@@ -568,6 +568,22 @@ export const readProofsOf = Effect.fn("Verify.readProofsOf")(function* (
       );
 });
 const ProofJson = Schema.fromJsonString(ProofSchema);
+const decodeProof = Schema.decodeOption(ProofJson);
+
+export const readLatestProofs = Effect.fn("Verify.readLatestProofs")(function* (runDir: string) {
+  const at = verificationsPath(runDir);
+  const projected = yield* RunRecords.use((records) =>
+    records.latestVerifications === undefined
+      ? Effect.succeed<Option.Option<ReadonlyArray<string>>>(Option.none())
+      : Effect.map(records.latestVerifications(at.run), (rows) =>
+          Option.some(Arr.map(rows, (row) => row.line)),
+        ),
+  );
+  if (Option.isSome(projected)) {
+    return Arr.flatMap(projected.value, (line) => Option.toArray(decodeProof(line)));
+  }
+  return yield* readProofsOf([runDir]);
+});
 
 // WARNING: a command run outside the Run would attach its real result to the wrong tree.
 export const insideRun = Effect.fn("Verify.insideRun")(function* (

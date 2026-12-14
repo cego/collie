@@ -22,7 +22,7 @@ export interface RunDetail {
 export type MrLanding =
   | { readonly _tag: "Open" }
   | { readonly _tag: "Closed" }
-  | { readonly _tag: "Merged"; readonly onDefault: boolean }
+  | { readonly _tag: "Merged"; readonly onTarget: boolean }
   | { readonly _tag: "Unreadable" };
 
 export interface RunLine {
@@ -114,7 +114,7 @@ function oneOf(
     };
     return returned;
   }
-  if (landing?._tag === "Merged" && landing.onDefault) {
+  if (landing?._tag === "Merged" && landing.onTarget) {
     const returned: One = { _tag: "Landed" };
     return returned;
   }

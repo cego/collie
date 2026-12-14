@@ -493,8 +493,11 @@ pub fn own_rows(
                 sync_ok,
                 detail,
                 at: values.map(|_| read.unwrap().at),
-                projects_root: values
-                    .map(|v| v.projects_root.clone().unwrap_or_else(|| "Not set".into())),
+                projects_root: values.map(|v| {
+                    v.projects_root
+                        .clone()
+                        .unwrap_or_else(|| "Not reported".into())
+                }),
                 chat_harness: values
                     .map(|v| v.chat_harness.clone().unwrap_or_else(|| "Not set".into())),
                 harnesses: values.map(|v| v.harnesses.clone()).unwrap_or_default(),

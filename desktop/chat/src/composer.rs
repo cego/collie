@@ -4,7 +4,8 @@
 
 use crate::attachments::{iso_of, pasted_paths};
 use crate::chat::{
-    Chat, Open, choose_setting, clipboard_files, pick, send, stage_image, stage_paths, stay,
+    Chat, Listed, Open, answer_again, choose_setting, clipboard_files, discard_unsent,
+    dismiss_failed, pick, send, stage_image, stage_paths, stay,
 };
 use crate::choices::{
     ChoiceSelect, chat_selects, choice_notices, empty_change, reply_button, typed_entry,
@@ -111,9 +112,49 @@ pub(crate) fn footer<S: Host>(chat: &Chat, k: &Kit, layer: &mut Vec<El>) -> El {
                 Button::new("Dismiss")
                     .control_size(ControlSize::Small)
                     .variant(ButtonVariant::Ghost)
-                    .on_press(|s: &mut S| s.chat_mut().failed = None)
+                    .on_press(|s: &mut S| dismiss_failed(s))
                     .build(k)
                     .key("chat-failed-dismiss"),
+            ),
+        )
+    });
+    let unsent = chat.unsent.iter().map(|u| {
+        let typed = u.typed.clone();
+        let n = u.n;
+        notice(
+            k,
+            &format!("chat-unsent-{n}"),
+            &icons::ALERT,
+            k.c.danger,
+            &format!("Your answer was not sent: {}", u.typed),
+            None,
+            Some(
+                row()
+                    .gap(4.0)
+                    .children(chat.can_answer_again(n).then(|| {
+                        Button::new("Send again")
+                            .control_size(ControlSize::Small)
+                            .variant(ButtonVariant::Ghost)
+                            .on_press(move |s: &mut S| answer_again(s, n))
+                            .build(k)
+                            .key("chat-unsent-again")
+                    }))
+                    .child(
+                        Button::new("Copy")
+                            .control_size(ControlSize::Small)
+                            .variant(ButtonVariant::Ghost)
+                            .on_press_tx(move |_: &mut S, tx| tx.copy(typed.clone()))
+                            .build(k)
+                            .key("chat-unsent-copy"),
+                    )
+                    .child(
+                        Button::new("Discard")
+                            .control_size(ControlSize::Small)
+                            .variant(ButtonVariant::Ghost)
+                            .on_press(move |s: &mut S| discard_unsent(s, n))
+                            .build(k)
+                            .key("chat-unsent-discard"),
+                    ),
             ),
         )
     });
@@ -125,9 +166,101 @@ pub(crate) fn footer<S: Host>(chat: &Chat, k: &Kit, layer: &mut Vec<El>) -> El {
         .pt(4.0)
         .pb(12.0)
         .children(failed)
+        .children(unsent)
         .children(waiting)
         .children(reply)
+        .child(status_line::<S>(chat, k, layer))
         .child(prompt::<S>(chat, k, layer))
+}
+
+/// Whether the chat is free, and the scope's Tasks that work and that wait on the human.
+fn status_line<S: Host>(chat: &Chat, k: &Kit, layer: &mut Vec<El>) -> El {
+    let doing = if chat.transcript.running {
+        "Replying"
+    } else if chat.desktop_speaking {
+        "Hearing what Desktop noticed"
+    } else {
+        "Free to type"
+    };
+    let waiting = chat.background.waiting.len();
+    row()
+        .key("chat-status")
+        .role("status")
+        .gap(4.0)
+        .center_y()
+        .w_full()
+        .px(4.0)
+        .child(
+            text(doing)
+                .key("chat-status-doing")
+                .font(k.ty.text_xsmall)
+                .color(k.c.text_muted),
+        )
+        .child(rune::el().grow(1.0))
+        .child(listed_menu::<S>(
+            chat,
+            k,
+            layer,
+            Open::Working,
+            "status-working",
+            format!("{} working", chat.background.working.len()),
+            &chat.background.working,
+        ))
+        .child(listed_menu::<S>(
+            chat,
+            k,
+            layer,
+            Open::Waiting,
+            "status-waiting",
+            format!(
+                "{waiting} {} on you",
+                if waiting == 1 { "waits" } else { "wait" }
+            ),
+            &chat.background.waiting,
+        ))
+}
+
+/// A count on the status line, opening the list of its Tasks; each opens its card's record.
+fn listed_menu<S: Host>(
+    chat: &Chat,
+    k: &Kit,
+    layer: &mut Vec<El>,
+    which: Open,
+    name: &str,
+    said: String,
+    tasks: &[Listed],
+) -> El {
+    let open = chat.menu == Some(which);
+    let trigger = Button::new(said)
+        .variant(ButtonVariant::Ghost)
+        .control_size(ControlSize::Small)
+        .expanded(open)
+        .on_press(move |s: &mut S| s.chat_mut().menu = (!open).then_some(which))
+        .build(k)
+        .key(format!("chat-{name}"));
+    let mut menu = Menu::new(format!("chat-{name}-menu"))
+        .trigger(trigger)
+        .open(open)
+        .placement(Placement::TopEnd)
+        .min_width(260.0)
+        .on_close(|s: &mut S| s.chat_mut().menu = None);
+    if tasks.is_empty() {
+        menu = menu.item(MenuItem::new("No Tasks").disabled(true));
+    }
+    for task in tasks {
+        let about = task.about.clone();
+        menu = menu.item(
+            MenuItem::new(task.title.clone())
+                .key(format!("chat-{name}-task-{}", task.key))
+                .on_select(move |s: &mut S| {
+                    s.chat_mut().menu = None;
+                    if let Some(why) = s.open_about(&about) {
+                        s.chat_mut().failed = Some(why);
+                    }
+                }),
+        );
+    }
+    menu.build(k, layer)
 }
 
 fn about_chip<S: Host>(chat: &Chat, k: &Kit) -> Option<El> {
@@ -199,7 +332,9 @@ fn prompt<S: Host>(chat: &Chat, k: &Kit, layer: &mut Vec<El>) -> El {
         .key("composer")
         .label(format!("Message the {}", crate::pane::title(chat)))
         .placeholder(
-            if running {
+            if chat.open_question().is_some() {
+                "Enter answers the question, or type your own answer"
+            } else if running {
                 "Enter queues it, Ctrl+Enter sends it now"
             } else if chat.scope.as_ref().is_some_and(|s| s.kind.is_some()) {
                 "Ask about this Task"

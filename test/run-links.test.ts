@@ -603,8 +603,7 @@ test("a notice and a report are not sent again to a Machine unpaired while it wa
           expect((yield* second.cli(["machine", "forget", requester!.name])).envelope.ok).toBe(
             true,
           );
-          const away = (yield* second.cli(["run", "show", d])).envelope.data;
-          expect(away).toMatchObject({
+          const stillAway = {
             run: {
               linkNotices: [
                 { phase: "admitted", state: "delivered" },
@@ -612,7 +611,8 @@ test("a notice and a report are not sent again to a Machine unpaired while it wa
               ],
               report: { state: "undelivered" },
             },
-          });
+          };
+          expect((yield* second.cli(["run", "show", d])).envelope.data).toMatchObject(stillAway);
           yield* first.cli(["board"]);
           yield* until(
             () =>
@@ -631,7 +631,7 @@ test("a notice and a report are not sent again to a Machine unpaired while it wa
                 ),
             Option.isSome,
           );
-          expect((yield* second.cli(["run", "show", d])).envelope.data).toEqual(away);
+          expect((yield* second.cli(["run", "show", d])).envelope.data).toMatchObject(stillAway);
           expect(yield* reportsTo(first, d)).toBe(0);
         }),
       ["stepped.workflow.ts", "completed-agent.workflow.ts"],

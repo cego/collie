@@ -17,11 +17,9 @@ export const StepMeta = Schema.Struct({
 });
 export type StepMeta = typeof StepMeta.Type;
 
-export const StepPlace = Schema.Union([
-  Schema.Struct({ round: Schema.Int, of: Schema.NullOr(Schema.Int) }),
-  Schema.Struct({ item: Schema.String, items: Schema.Array(Schema.String) }),
-]);
-export type StepPlace = typeof StepPlace.Type;
+import { StepPlace } from "./verify-model";
+
+export { StepPlace };
 
 export interface At {
   readonly step: string;

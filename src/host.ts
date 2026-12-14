@@ -1,12 +1,15 @@
 import type { Verification, VerifyEvent } from "./verify-model";
-import { Artefacts } from "./artefacts";
+import { Artefacts, WatchesCollections, projectOwner } from "./artefacts";
+import type { Owner } from "./artefacts";
 import { submitOutput } from "./output-submit";
 import { Artefact } from "./artefact-model";
 
 import { answerIntake, requestedOver } from "./review-requests";
 import * as Reactivity from "effect/reactivity/Reactivity";
 import * as Arr from "effect/Array";
+import * as Predicate from "effect/Predicate";
 import { branchMovement } from "./recovery";
+import { descriptionSources } from "./project-sources";
 import * as Str from "effect/String";
 import * as Rec from "effect/Record";
 import { pipe } from "effect/Function";
@@ -69,9 +72,16 @@ import {
   summaryOf,
 } from "./run-list";
 import { hostDatabase } from "./records";
-import { MovedFacts, StoreWrites, movedFactsLayer, named, tellAtGrace } from "./store-writes";
+import {
+  MovedFacts,
+  StoreWrites,
+  dataVersion,
+  movedFactsLayer,
+  named,
+  tellAtGrace,
+} from "./store-writes";
 import type { Moved } from "./store-writes";
-import type * as SqlClient from "effect/sql/SqlClient";
+import * as SqlClient from "effect/sql/SqlClient";
 import type { Records } from "./records";
 import { RUN_RECORDS, RunRecords, runRecordsLayer } from "./run-records";
 import { controlOf, controlSet, HOLD, untilControlSet } from "./controls";
@@ -103,6 +113,7 @@ import {
   RunView,
   Steered,
   foundationLayer,
+  PinnedPublishHead,
   registryLayer,
   Registry,
   Reliance,
@@ -114,6 +125,8 @@ import {
 } from "./engine";
 import type { HostServices, KeptViews, Locate, Tending } from "./engine";
 import { RequestedBy, sortBoard } from "./board-model";
+import { TaskContext } from "./task-context";
+import { readinessKeeper, withHandOvers } from "./task-hand-over";
 import { CardRows, writeCards } from "./card-rows";
 import type { Written } from "./card-rows";
 import { MERGE_REQUESTS } from "./merge-requests";
@@ -167,7 +180,7 @@ import { runLog } from "./agent-end";
 import { hostLogger, rotateInPlace } from "./host-log";
 import { handoffsDir, handoffsIn } from "./handoffs";
 import { Catalogue, discover, searchPath } from "./discovery";
-import { readFinishedTasks, readTaskContext, readTaskRuns } from "./task-record";
+import { readFinishedTasks, readTaskContext, readTaskRuns, taskEvidence } from "./task-record";
 import { readTaskChanges } from "./task-changes";
 import { readDefinitions } from "./authoring";
 import { SharedDefinition } from "./definitions-model";
@@ -193,9 +206,12 @@ import {
   renovateClonesSweeper,
   measurementTreesSweeper,
   keptVerdicts,
+  beginPass,
   runCheckoutsSweeper,
   buildCachesSweeper,
+  clusterMessagesSweeper,
   retentionSweeper,
+  usageLedgerSweeper,
   runnersSweeper,
   settlingOf,
   stateSweeper,
@@ -218,11 +234,14 @@ import { withoutOwnMarks } from "./agent-leftovers";
 import { currentEnv, leaveLauncher, withoutHerdrOne, withoutLauncher } from "./env";
 import { installation as installedRelease, RELEASE_TAG } from "./release";
 import { Herdr, isSettled } from "./herdr";
-import type { AgentInfo } from "./herdr";
+import type { AgentInfo, ManagerTerminal, TaskChatTerminal } from "./herdr";
+import { managerFace } from "./manager";
+import { managerMemo, managerReport, managersMoved, wakeManager } from "./manager-wake";
+import { takeForwarded } from "./manager-forward";
 import { taskOffers } from "./offers";
 import type { Offer } from "./offers";
 import { buildBoard, earliestDue, ownedMrs, taskFlowOf } from "./board";
-import type { KeptCards } from "./board";
+import type { KeptCard, KeptCards } from "./board";
 import { mrOf, readForge, watchedMr } from "./merges";
 import type { MrPanels } from "./merges";
 import { mrIdIn, projectHere, shell } from "./mr";
@@ -270,6 +289,8 @@ import type {
   FrontDoor,
   OfferView,
   ProjectView,
+  ProjectSuggestion,
+  TaskChat,
   TaskView,
   Where,
 } from "./board-model";
@@ -289,6 +310,7 @@ import { markSeenSince, readSeen, recordSeen } from "./seen";
 import { readReplies } from "./replies";
 import {
   NEWS_TRAIL,
+  NewsItem,
   newsPath,
   newsTrail,
   pending as pendingNews,
@@ -315,10 +337,15 @@ import {
   actorName,
   answeredBy,
   guidanceListing,
+  guidanceWaiting,
+  projectAbout,
   journalOf,
   LineSchema as ProposalLineSchema,
   PROPOSALS,
+  Proposals,
   proposalsOf,
+  raisedByManagers,
+  everyProposal,
   read as readProposals,
   RecordSchema,
   reconcileStep,
@@ -326,8 +353,23 @@ import {
   voiceOf,
 } from "./proposals";
 import type { ProposalLine, ProposalRecord, Asker, Voice } from "./proposals";
-import { carryOut, carryOutAsked, declineEscalation, followUpField, startIn } from "./run-actions";
-import { projectsRoot } from "./projects";
+import {
+  archiveRefusal,
+  projectArchiveRefusal,
+  carryOut,
+  carryOutAsked,
+  createSuggested,
+  declineEscalation,
+  followUpField,
+  startIn,
+  taskChatWhere,
+  handOverReady,
+} from "./run-actions";
+import { projectRepositories, projectsRoot } from "./projects";
+import { readSharedBranches } from "./shared-branches";
+import { CREATE_SUGGESTED, projectSuggestions } from "./suggestions";
+import { projectBacklog, suggestFinished } from "./backlog";
+import type { TaskRuns } from "./backlog";
 import { retitleGenericTasks } from "./tasknames";
 import { VerifySpecSchema } from "./verify-spec";
 import {
@@ -344,6 +386,7 @@ import {
   isStarred,
   listProjects,
   ProjectSchema,
+  readProject,
   PROJECTS,
 } from "./project";
 import { LinearAdmission, LinearClaim, LinearIndex, LinearReceipt } from "./linear-index";
@@ -351,6 +394,7 @@ import { epochMs, nowIso } from "./time";
 import { appendLog } from "./oversight";
 import { decodeVerifying, VERIFYING, verifyingOf } from "./verify";
 import { reason } from "./naming";
+import { planOwnerOf, planSent } from "./plan-sent";
 import { editString, globFiles, grepFiles, readPart, writeWhole } from "./host-files";
 import { receive, uploadsDir } from "./uploads";
 import { ownInventory, readOwnWords, SESSION_STORES } from "./own-words";
@@ -359,6 +403,7 @@ import {
   readConfig,
   loadDefaults,
   SettingRefused,
+  SETTINGS_MOVED,
   sharedSettings,
   takeShared,
 } from "./config";
@@ -553,6 +598,12 @@ export const HostRpcs = RpcGroup.make(
     success: Schema.Boolean,
     error: Schema.Union([HostRefused, RequestConflict]),
   }),
+  // WARNING: a peer's News for a Project kept here; answers how many items were new.
+  Rpc.make("managerNews", {
+    payload: { project: Schema.String, items: Schema.Array(NewsItem) },
+    success: Schema.Finite,
+    error: HostRefused,
+  }),
   Rpc.make("load", {
     payload: { entry: Schema.String },
     success: Loaded,
@@ -695,6 +746,7 @@ export const HostRpcs = RpcGroup.make(
       agent: Schema.optional(Schema.String),
       mode: Schema.optional(Schema.Literals(["boundary", "now", "interrupt"])),
       attachments: Schema.optional(Attachments),
+      plan: Schema.optional(Schema.Boolean),
     },
     success: Steered,
     error: Schema.Union([HostRefused, RequestConflict]),
@@ -1158,6 +1210,29 @@ const handlers = (
               ),
             );
           }).pipe(Effect.provideContext(bun)),
+        managerNews: ({ project, items }, { client }) =>
+          Effect.gen(function* () {
+            const sender = stampIn(declared, client).from?.machine;
+            const paired =
+              sender !== undefined &&
+              Arr.some(yield* peersOf(dir), (one) => one.installation === sender.installation);
+            if (!paired) {
+              return yield* new HostRefused({
+                reason: "only a paired Machine can send a Project's News",
+              });
+            }
+            const record = yield* readProject(project);
+            if (record === null || isArchived(record)) {
+              return 0;
+            }
+            const added = yield* takeForwarded(dir, sender.installation, project, items).pipe(
+              Effect.mapError((cause) => new HostRefused({ reason: reason(cause) })),
+            );
+            if (added > 0) {
+              yield* Effect.forkDetach(wakeManager({ ...env, stateDir: dir }, project, "news"));
+            }
+            return added;
+          }).pipe(Effect.provideContext(bun)),
         identity: () =>
           Effect.succeed({
             build: BUILD,
@@ -1498,7 +1573,7 @@ const handlers = (
             registry.grant({ runId, name, command }),
           ).pipe(Effect.provideContext(bun)),
         steer: (
-          { runId, text: given, request, to, operation, agent, mode, attachments, step },
+          { runId, text: given, request, to, operation, agent, mode, attachments, step, plan },
           { client },
         ) => {
           const { text, removed } = scrub(given);
@@ -1560,8 +1635,8 @@ const handlers = (
                       "\n",
                     ),
                   ),
-                  Effect.flatMap((told) =>
-                    registry.steer({
+                  Effect.flatMap((told) => {
+                    const steered = registry.steer({
                       runId,
                       text: told,
                       request,
@@ -1571,8 +1646,31 @@ const handlers = (
                       mode,
                       actor,
                       step,
-                    }),
-                  ),
+                    });
+                    return plan === true
+                      ? Effect.gen(function* () {
+                          const view = yield* registry.view(runId);
+                          if (view === null) {
+                            return yield* steered;
+                          }
+                          const owner = yield* planOwnerOf(factsOfView(dir, view), (id) =>
+                            registry
+                              .view(id)
+                              .pipe(
+                                Effect.map((one) => (one === null ? null : factsOfView(dir, one))),
+                              ),
+                          );
+                          return yield* planSent(
+                            owner,
+                            {
+                              name: whoActed(actorOf(actor, request)),
+                              origin: actor.origin,
+                            },
+                            steered,
+                          );
+                        })
+                      : steered;
+                  }),
                   Effect.map(saying(removed)),
                 ),
               );
@@ -1632,15 +1730,33 @@ const ACTED_KINDS = new Set<string>([
   "project_archive",
   "project_restore",
   "project_link_linear",
+  "project_set_repository",
+  "project_shared_branch",
+  "project_suggestion_dismiss",
   "project_unlink_linear",
+  "project_describe",
+  "project_artefact_remove",
+  "project_artefact_restore",
   "linear_intake",
+  "issue_intake",
   "linear_publish",
   "linear_progress",
+  "linear_move_back",
   "task_file",
   "task_follow",
   "task_unfollow",
+  "task_archive",
+  "task_restore",
+  "task_chat",
+  "manager_open",
+  "manager_set",
+  "manager_tell",
+  "manager_rotate",
+  "manager_reply",
+  "task_start",
   "task_edit_spec",
   "task_adopt_plan",
+  "criterion_tick",
   "task_post",
   "task_decision",
   "task_challenge",
@@ -1733,12 +1849,62 @@ const hostBoard = (dir: string) =>
     // WARNING: Told synchronously, so a record opened after aliveNow draws it.
     const agentsSeen = new Set<(alive: ReadonlyArray<AgentInfo>) => void>();
     const rosterTold = (alive: ReadonlyArray<AgentInfo>) =>
-      Effect.sync(() => {
+      Effect.suspend(() => {
+        const was = new Map(
+          Arr.map(agentsRead?.alive ?? [], (agent) => [agent.name, agent.status]),
+        );
         agentsRead = { alive };
         for (const told of agentsSeen) {
           told(alive);
         }
+        return alive.length === was.size &&
+          Arr.every(alive, (agent) => was.get(agent.name) === agent.status)
+          ? Effect.void
+          : CardRows.use((rows) => rows.agentTurned).pipe(Effect.provideContext(bun));
       });
+    let chatsRead: ReadonlyMap<string, TaskChat> = new Map();
+    const chatsTold = (chats: ReadonlyArray<TaskChatTerminal>) =>
+      Effect.sync(() => {
+        chatsRead = new Map(
+          Arr.map(chats, ({ task, terminal, harness, model, status }) => [
+            task,
+            { terminal, harness, model, status },
+          ]),
+        );
+      });
+    let managersRead: ReadonlyMap<string, ManagerTerminal> = new Map();
+    const managersTold = (managers: ReadonlyArray<ManagerTerminal>) =>
+      Effect.sync(() => {
+        managersRead = new Map(Arr.map(managers, (one) => [one.project, one]));
+      });
+    // WARNING: laid over the built views, never kept in a card: a chat comes and goes without its Task moving.
+    const withChats = (views: ReadonlyArray<TaskView>) =>
+      chatsRead.size === 0
+        ? views
+        : Arr.map(views, (view) => {
+            const chat = chatsRead.get(view.id);
+            return chat === undefined ? view : { ...view, chat };
+          });
+    const readinessKept = readinessKeeper();
+    let boardProposals: ReadonlyArray<ProposalLine> = [];
+    const handOversOn = (
+      views: ReadonlyArray<TaskView>,
+      run: (id: string) => RunFacts | undefined,
+    ) =>
+      Effect.flatMap(Clock.currentTimeMillis, (now) =>
+        withHandOvers({
+          stateDir: env.stateDir,
+          views,
+          run,
+          proposals: boardProposals,
+          now,
+          kept: readinessKept,
+          readinessOf: (tasks) =>
+            TaskContext.use((context) => context.readinessOf(tasks)).pipe(
+              Effect.provideContext(bun),
+            ),
+        }),
+      );
     // WARNING: core's event stream keeps the roster; it is listed only once, for a board built before the stream's first snapshot.
     const agentsNow = Effect.suspend(() =>
       agentsRead === undefined
@@ -1804,14 +1970,33 @@ const hostBoard = (dir: string) =>
           return [];
         }
         const projects = yield* listProjects;
+        const raised =
+          managersRead.size === 0
+            ? new Set<string>()
+            : raisedByManagers(
+                yield* Proposals.use((proposals) => proposals.ofManagers),
+                yield* Clock.currentTimeMillis,
+              );
         return projectViews({
           installation,
+          guidanceWaiting: yield* guidanceWaiting,
           projects: Arr.map(projects, (one) => ({
             id: one.id,
             name: one.name,
             starred: isStarred(one),
             archived: isArchived(one),
+            archivedAt: one.archived_at === undefined ? undefined : epochMs(one.archived_at),
             linear: one.linear,
+            repository: one.repository,
+            forge: one.forge,
+            origin: one.origin,
+            described_at: one.description?.at,
+            manager: managerFace(
+              managersRead.get(one.id),
+              one,
+              managerMemo(one.id),
+              raised.has(one.id),
+            ),
           })),
           views,
         });
@@ -1836,29 +2021,29 @@ const hostBoard = (dir: string) =>
     // WARNING: the previous host's cards stand until the first pass, unconfirmed until it finds their sources unmoved.
     const rows = cards === undefined ? [] : yield* CardRows.use((rows) => rows.all);
     const seeded = new Map<string, TaskView>();
+    const written: Written = new Map();
     for (const row of rows) {
       seeded.set(row.task, row.view);
-      cards?.kept.set(row.task, {
+      const kept: KeptCard = {
         key: "",
         digest: row.digest,
         due: row.due,
         view: row.view,
         unconfirmed: true,
-      });
+      };
+      written.set(row.task, { view: row.view, kept });
+      // WARNING: a card an older host wrote has no phase, so it is derived again rather than confirmed.
+      if (row.view.phase !== undefined) {
+        cards?.kept.set(row.task, kept);
+      }
     }
     // WARNING: none left is no board to show; the first pass's board is the first.
     let projected: ReadonlyArray<TaskView> | null =
       cards === undefined || rows.length === 0
         ? null
         : sortBoard(Arr.map(rows, (row) => ({ ...row.view, confirmed: false, asOf: row.at })));
-    const written: Written = new Map(
-      Arr.flatMap(rows, (row) => {
-        const kept = cards?.kept.get(row.task);
-        return kept === undefined ? [] : [[row.task, { view: row.view, kept }] as const];
-      }),
-    );
-    const project = (views: ReadonlyArray<TaskView>, moved: number) =>
-      (cards === undefined ? Effect.void : writeCards(cards, written)(views, moved)).pipe(
+    const project = (views: ReadonlyArray<TaskView>, moved: number, turns: number) =>
+      (cards === undefined ? Effect.void : writeCards(cards, written)(views, moved, turns)).pipe(
         Effect.provideContext(bun),
         Effect.catchCause((cause) =>
           Effect.logWarning("the board's cards were not written", cause),
@@ -1889,12 +2074,16 @@ const hostBoard = (dir: string) =>
         }
         const refused = yield* hostRefuses;
         soonest = Infinity;
+        const defaults = yield* loadDefaults(env.userDir);
+        boardProposals = yield* everyProposal;
         return yield* buildBoard({
           env,
+          proposals: boardProposals,
           runs: facts,
           alive,
           collecting: new Set(yield* checks.collecting),
-          quietMs: (yield* loadDefaults(env.userDir)).boardQuietMs,
+          quietMs: defaults.boardQuietMs,
+          doneDays: defaults.doneDays,
           offers: (runId) =>
             registry.offers(runId).pipe(
               Effect.provideContext(hosted),
@@ -1972,7 +2161,13 @@ const hostBoard = (dir: string) =>
           Effect.gen(function* () {
             const views = yield* boardOf(facts, alive, moved);
             const projects = yield* projectsOf(views).pipe(Effect.provideContext(bun));
-            return { views, projects };
+            const unassigned = Arr.flatMap(views, (view) =>
+              (view.projectId ?? null) === null ? [view.id] : [],
+            );
+            const suggestions = yield* projectSuggestions(env, unassigned).pipe(
+              Effect.provideContext(bun),
+            );
+            return { views, projects, suggestions };
           });
         if (model === undefined) {
           const facts = yield* live;
@@ -2008,13 +2203,15 @@ const hostBoard = (dir: string) =>
     let filled = false;
     const listing = Effect.gen(function* () {
       const started = yield* Clock.currentTimeMillis;
-      const moved = yield* CardRows.use((rows) => rows.moved).pipe(Effect.provideContext(bun));
+      const { moved, turns } = yield* CardRows.use((rows) =>
+        Effect.all({ moved: rows.moved, turns: rows.agentTurns }),
+      ).pipe(Effect.provideContext(bun));
       const built = yield* listingOf(agentsNow);
       if (model === undefined) {
-        return built;
+        return { ...built, views: withChats(yield* handOversOn(built.views, built.run)) };
       }
       const views = model.stamp(built.views);
-      yield* project(views, moved);
+      yield* project(views, moved, turns);
       if (!filled) {
         filled = true;
         projected = null;
@@ -2030,7 +2227,7 @@ const hostBoard = (dir: string) =>
           `the Run model holds ${built.runs().length} Runs, filled in ${took} ms; ${confirmed} of ${rows.length} cards the last host left were confirmed unchanged`,
         );
       }
-      return { ...built, views };
+      return { ...built, views: withChats(yield* handOversOn(views, built.run)) };
     });
     const aliveOf = (agents: typeof agentsNow) =>
       Effect.map(agents, ({ alive }) => alive).pipe(Effect.provideContext(bun));
@@ -2039,6 +2236,7 @@ const hostBoard = (dir: string) =>
     // WARNING: Fresh sessions, not the board's cached ones: a session opened since would look gone.
     const sweepersOver = <E, F>(board: BoardSource<E, F>) =>
       Effect.gen(function* () {
+        const kept = yield* beginPass(keptCheckouts);
         const herds = yield* liveHerds(herdr, env);
         const sessions = Arr.map(herds, (session) => session.herdr);
         const all = yield* board.runs;
@@ -2070,7 +2268,7 @@ const hostBoard = (dir: string) =>
               tasks,
               protect: [env.pluginRoot],
             }),
-            kept: keptCheckouts,
+            kept,
           }),
           generationsSweeper(generationsDir()),
           stateSweeper(env.stateDir, new Set(Arr.map(all, (run) => run.id))),
@@ -2082,8 +2280,8 @@ const hostBoard = (dir: string) =>
           agentLeftoversSweeper({ stateDir: env.stateDir, runs: all, sessions: herds }),
           renovateClonesSweeper(env.stateDir, all),
           measurementTreesSweeper(env.stateDir, all),
-          runCheckoutsSweeper({ runs: all, sessions: herds, kept: keptCheckouts }),
-          buildCachesSweeper(board.runs.pipe(Effect.orElseSucceed(() => [])), keptCheckouts),
+          runCheckoutsSweeper({ runs: all, sessions: herds, kept }),
+          buildCachesSweeper(board.runs.pipe(Effect.orElseSucceed(() => [])), kept),
           desktopSweeper(
             desktopRootOf(dataHomeOf(env.home, env.raw["XDG_DATA_HOME"])),
             `${env.raw["XDG_STATE_HOME"] || `${env.home}/.local/state`}/collie-desktop`,
@@ -2092,6 +2290,24 @@ const hostBoard = (dir: string) =>
               : `${desktopRootOf(dataHomeOf(env.home, env.raw["XDG_DATA_HOME"]))}/app/Resources/version.json`,
           ),
           // WARNING: Last: a Task is kept while its workspace or checkout remains.
+          clusterMessagesSweeper({
+            facts: Effect.all({
+              archived: CardRows.use((rows) => rows.archive),
+              runs: board.runs,
+            }).pipe(
+              Effect.orElseSucceed(() => ({ archived: new Map(), runs: [] })),
+              Effect.provideContext(bun),
+            ),
+          }),
+          usageLedgerSweeper({
+            facts: Effect.all({
+              archived: CardRows.use((rows) => rows.archive),
+              runs: board.runs,
+            }).pipe(
+              Effect.orElseSucceed(() => ({ archived: new Map(), runs: [] })),
+              Effect.provideContext(bun),
+            ),
+          }),
           retentionSweeper({
             stateDir: env.stateDir,
             sessions,
@@ -2105,7 +2321,7 @@ const hostBoard = (dir: string) =>
             ),
             retire: (ids, still) =>
               registry.retire(ids, still).pipe(Effect.provideContext(storage)),
-            kept: keptCheckouts,
+            kept,
           }),
         ];
       }).pipe(
@@ -2161,6 +2377,8 @@ const hostBoard = (dir: string) =>
       offered,
       unlisted,
       rosterTold,
+      chatsTold,
+      managersTold,
       due: Effect.sync(() => (cards === undefined ? soonest : earliestDue(cards))),
       agentsSeen,
       alive: aliveOf(agentsNow),
@@ -2191,7 +2409,10 @@ const hostBoard = (dir: string) =>
 
 class SharedBoard extends Context.Service<
   SharedBoard,
-  Omit<Effect.Success<ReturnType<typeof hostBoard>>, "listing" | "rosterTold" | "due"> & {
+  Omit<
+    Effect.Success<ReturnType<typeof hostBoard>>,
+    "listing" | "rosterTold" | "chatsTold" | "managersTold" | "due"
+  > & {
     readonly changed: Stream.Stream<void>;
     readonly writes: Stream.Stream<void>;
     readonly roster: Stream.Stream<void>;
@@ -2202,12 +2423,14 @@ class SharedBoard extends Context.Service<
       readonly views: ReadonlyArray<TaskView>;
       readonly alive: ReadonlyArray<AgentInfo>;
       readonly projects: ReadonlyArray<ProjectView>;
+      readonly suggestions: ReadonlyArray<ProjectSuggestion>;
     }>;
     readonly built: Stream.Stream<{
       readonly covers: number;
       readonly board: {
         readonly views: ReadonlyArray<TaskView>;
         readonly projects: ReadonlyArray<ProjectView>;
+        readonly suggestions: ReadonlyArray<ProjectSuggestion>;
       };
     }>;
     readonly noted: () => number;
@@ -2218,6 +2441,7 @@ class SharedBoard extends Context.Service<
 >()("collie/SharedBoard") {}
 
 const BOARD_TABLES = [
+  SETTINGS_MOVED,
   DELIVERIES,
   LAUNCHES,
   PROPOSALS,
@@ -2242,7 +2466,13 @@ export const sharedBoardLayer = (dir: string) =>
       const reactivity = yield* Reactivity.Reactivity;
       const model = Option.getOrUndefined(yield* Effect.serviceOption(RunModel));
       const facts = Option.getOrUndefined(yield* Effect.serviceOption(MovedFacts));
-      const { listing, rosterTold, due, ...board } = yield* hostBoard(dir);
+      const { listing, rosterTold, chatsTold, managersTold, due, ...board } = yield* hostBoard(dir);
+      const chats = board.herdr
+        .taskChats()
+        .pipe(Stream.provideContext(board.bun), Stream.mapEffect(chatsTold));
+      const managers = board.herdr
+        .managers()
+        .pipe(Stream.provideContext(board.bun), Stream.mapEffect(managersTold));
       const roster = yield* board.herdr
         .agentRoster((agent, resynced) => {
           if (!resynced) {
@@ -2263,6 +2493,9 @@ export const sharedBoardLayer = (dir: string) =>
             Stream.map(() => undefined),
           ),
           roster,
+          chats,
+          managers,
+          managersMoved,
           store.watching(Effect.void),
           boardTableWrites.pipe(Stream.provideService(Reactivity.Reactivity, reactivity)),
         ],
@@ -2480,7 +2713,7 @@ const sideJobsLayer = (
       });
       yield* Effect.forkScoped(
         sideJobs({
-          env,
+          env: { ...env, hostStamp: stamp },
           herdr,
           board: Effect.map(board, (built) => ({ views: built.views, runs: built.runs() })),
           boards: Stream.map(boards, (built) => ({
@@ -2605,6 +2838,12 @@ const finishTakenOver = (stateDir: string) =>
     return followed;
   });
 
+export const newsOwner = Effect.fn("Host.newsOwner")(function* (runId: string) {
+  const run = yield* Store.use((store) => store.run(runId));
+  const task = run === null || run.task === null ? null : yield* readTask(run.task);
+  return task?.project ?? null;
+});
+
 export const frontDoorHandlers = (
   dir: string,
   installation: string,
@@ -2622,7 +2861,7 @@ export const frontDoorHandlers = (
       const layerScope = yield* Effect.scope;
       const checks = yield* CheckProcesses;
       const offerShared = Effect.asVoid(Effect.forkIn(userDirMoved, layerScope));
-      const hosted = yield* Effect.context<HostServices>();
+      const hosted = yield* Effect.context<HostServices | Registry>();
       const reliance = yield* Reliance;
       const facts = Option.getOrUndefined(yield* Effect.serviceOption(MovedFacts));
       const {
@@ -2639,8 +2878,23 @@ export const frontDoorHandlers = (
         nudges,
         ...shared
       } = yield* SharedBoard;
+      const taskRuns: TaskRuns = (tasks) =>
+        registry.scoped({ _tag: "tasks", tasks }).pipe(Effect.map(Arr.map(shared.factsOf)));
       const collecting = yield* Collecting;
       const forgeHttp = yield* ForgeHttp;
+      const failedSuggestions = new Map<string, string>();
+      const creating = yield* Semaphore.make(1);
+      const createWaiting = createSuggested(env, failedSuggestions).pipe(
+        creating.withPermits(1),
+        Effect.provideContext(bun),
+        Effect.ignore({ log: "Warn" }),
+      );
+      yield* Effect.forkScoped(
+        shared.built.pipe(
+          Stream.filter(({ board }) => board.suggestions.length > 0),
+          Stream.runForEach(() => createWaiting),
+        ),
+      );
       const first = projected();
       const head = liveHerds(herdr, env).pipe(
         Effect.map((sessions) => ({
@@ -2672,7 +2926,11 @@ export const frontDoorHandlers = (
         shared.built.pipe(
           Stream.map(({ covers, board }) => ({
             covers,
-            board: { tasks: board.views, projects: board.projects },
+            board: {
+              tasks: board.views,
+              projects: board.projects,
+              suggestions: board.suggestions,
+            },
           })),
         ),
       );
@@ -2902,6 +3160,49 @@ export const frontDoorHandlers = (
             () => new HostRefused({ reason: `no Run ${runId}` }),
           ),
         );
+      interface OwnedBy {
+        readonly facts: Owner;
+        readonly run: RunFacts | undefined;
+        readonly trail: string;
+        readonly address: { readonly owner: string; readonly run?: string };
+      }
+      // WARNING: a Project's artefacts are kept with its own audit, never in a Run's directory.
+      const ownerAsked = (asked: { readonly runId?: string; readonly project?: string }) => {
+        const { runId, project } = asked;
+        if ((runId === undefined) === (project === undefined)) {
+          return Effect.fail(
+            new HostRefused({ reason: "Name either a Run or a Project, not both or neither" }),
+          );
+        }
+        if (runId !== undefined) {
+          return Effect.map(known(runId), (view) => {
+            const run = factsOfView(env.stateDir, view);
+            const owned: OwnedBy = {
+              facts: run,
+              run,
+              trail: trail(runId),
+              address: { owner: runId, run: runId },
+            };
+            return owned;
+          });
+        }
+        return readProject(project!).pipe(
+          Effect.filterOrFail(
+            (found) => found !== null,
+            () => new HostRefused({ reason: `No Project "${project}" here.` }),
+          ),
+          Effect.map((found) => {
+            const facts = projectOwner(env.stateDir, found.id);
+            const owned: OwnedBy = {
+              facts,
+              run: undefined,
+              trail: facts.dir,
+              address: { owner: found.id },
+            };
+            return owned;
+          }),
+        );
+      };
       const mrsOfTask = (view: RunView) =>
         Effect.gen(function* () {
           const runs =
@@ -3198,10 +3499,7 @@ export const frontDoorHandlers = (
           if (view === null) {
             return null;
           }
-          const board = Option.match(yield* Stream.runHead(shared.boards), {
-            onNone: () => [],
-            onSome: (built) => built.views,
-          });
+          const board = (yield* shared.latest).views;
           const card = Option.getOrUndefined(
             Arr.findFirst(board, (one) => one.runs.includes(runId)),
           );
@@ -3222,6 +3520,7 @@ export const frontDoorHandlers = (
           views: registry.scoped({ _tag: "live" }),
           reconnects,
           panels,
+          targetBranch: registry.targetBranch,
           resume: (view, request, park) =>
             auditedControl(view.runId, "resume", request, { origin: "host" })((known) =>
               Effect.gen(function* () {
@@ -3305,6 +3604,11 @@ export const frontDoorHandlers = (
               new HostRefused({ reason: "only the host starts a Run as a Schedule" }),
             );
           }
+          if (frontDoor === "collie") {
+            return Effect.fail(
+              new HostRefused({ reason: "only the host acts as Collie on its own" }),
+            );
+          }
           if (already !== undefined && already.frontDoor !== frontDoor) {
             return Effect.fail(
               new HostRefused({ reason: `this channel is already ${already.frontDoor}` }),
@@ -3312,7 +3616,10 @@ export const frontDoorHandlers = (
           }
           return Effect.gen(function* () {
             let where = from;
-            if (frontDoor === "agent" && from?.machine === undefined) {
+            const spoken = voiceOf(voice);
+            const manager =
+              frontDoor === "agent" && from === undefined && spoken.project !== undefined;
+            if (frontDoor === "agent" && from?.machine === undefined && !manager) {
               const entry =
                 from?.agent === undefined
                   ? undefined
@@ -3329,12 +3636,11 @@ export const frontDoorHandlers = (
                 machine: { installation, name: machineName() },
               };
             }
-            const spoken = voiceOf(voice);
             const voices = new Map(already?.voices);
             if (spoken.conversation !== undefined) {
               voices.set(spoken.conversation, spoken);
             }
-            const voiced = frontDoor === "chat" ? { voice: spoken, voices } : {};
+            const voiced = frontDoor === "chat" || manager ? { voice: spoken, voices } : {};
             if (already !== undefined) {
               declared.set(client.id, { ...already, ...voiced });
               return;
@@ -3525,10 +3831,12 @@ export const frontDoorHandlers = (
                     pushOnly,
                     skipCi,
                     replaceDescription,
-                    head: pin.head,
                     branch: pin.branch,
                   })
-                  .pipe(Effect.mapError((error) => new HostRefused({ reason: error.reason })));
+                  .pipe(
+                    Effect.provideService(PinnedPublishHead, pin.head),
+                    Effect.mapError((error) => new HostRefused({ reason: error.reason })),
+                  );
                 if (!pushOnly) {
                   yield* registry.mergeRequest(runId, published.url);
                 }
@@ -3632,29 +3940,130 @@ export const frontDoorHandlers = (
             Effect.provideContext(bun),
           ),
         taskContext: ({ task, revision, before, limit, compare }) =>
-          readTaskContext({ task, revision, before, limit, compare }).pipe(
-            Effect.mapError((cause) => new HostRefused({ reason: reason(cause) })),
-            Effect.provideContext(bun),
-          ),
-        taskRuns: ({ task, before, limit }) =>
-          readTaskRuns({
-            installation,
-            runs: registry.scoped({ _tag: "task", task }).pipe(Effect.map(Arr.map(shared.factsOf))),
-            evidence: (run) => Effect.map(artefacts.reconcile(run), (read) => read.items),
+          readTaskContext({
             task,
+            stateDir: dir,
+            revision,
             before,
             limit,
+            compare,
+          }).pipe(
+            Effect.mapError((cause) => new HostRefused({ reason: reason(cause) })),
+            Effect.provideContext(bun),
+            Effect.provideService(Registry, registry),
+          ),
+        taskRuns: ({ task, before, limit }) =>
+          Effect.gen(function* () {
+            const read = yield* readTaskRuns({
+              installation,
+              machine: env.machine ?? machineName(),
+              runs: registry
+                .scoped({ _tag: "task", task })
+                .pipe(Effect.map(Arr.map(shared.factsOf))),
+              known: (runs) =>
+                registry
+                  .scoped({ _tag: "runs", runs })
+                  .pipe(Effect.map(Arr.map((view) => shared.factsOf(view).id))),
+              evidence: (run) => Effect.map(artefacts.cached(run), (read) => read.items),
+              task,
+              before,
+              limit,
+            });
+            if (read === null) {
+              return null;
+            }
+            if (read.page.length > 0) {
+              const archive = yield* CardRows.use((rows) => rows.archiveOf([task]));
+              if (archive.get(task)?.archived != null) {
+                yield* artefacts.scheduleDiscovery(read.page).pipe(Effect.forkIn(controls));
+              }
+            }
+            return read.record;
           }).pipe(
             Effect.mapError((cause) => new HostRefused({ reason: reason(cause) })),
             Effect.provideContext(bun),
           ),
+        taskRunEvidence: ({ runs }) =>
+          artefacts.changed(runs).pipe(
+            Stream.merge(
+              Stream.fromEffectDrain(
+                Effect.gen(function* () {
+                  const facts: Array<RunFacts> = [];
+                  for (const run of runs) {
+                    const view = yield* registry.view(run);
+                    if (view !== null) {
+                      facts.push(shared.factsOf(view));
+                    }
+                  }
+                  const tasks = [
+                    ...new Set(Arr.flatMap(facts, (run) => (run.task === null ? [] : [run.task]))),
+                  ];
+                  const archive = yield* CardRows.use((rows) => rows.archiveOf(tasks));
+                  yield* artefacts.follow(
+                    Arr.filter(
+                      facts,
+                      (run) => run.task !== null && archive.get(run.task)?.archived != null,
+                    ),
+                  );
+                }).pipe(Effect.provideContext(bun)),
+              ),
+            ),
+            Stream.debounce("100 millis"),
+            Stream.mapEffect(() =>
+              Effect.forEach(
+                runs,
+                (run) =>
+                  Effect.map(artefacts.cached({ id: run }), ({ items }) => ({
+                    run,
+                    evidence: taskEvidence(items),
+                  })),
+                { concurrency: 4 },
+              ),
+            ),
+          ),
         taskChanges: ({ task }) =>
-          readTaskChanges({ env, installation, task }).pipe(
+          readTaskChanges({
+            installation,
+            runs: registry.scoped({ _tag: "task", task }).pipe(Effect.map(Arr.map(shared.factsOf))),
+            task,
+          }).pipe(
             Effect.mapError((cause) => new HostRefused({ reason: reason(cause) })),
             Effect.provideContext(bun),
           ),
-        finishedTasks: ({ project, before, limit }) =>
-          readFinishedTasks({ installation, project, before, limit }).pipe(
+        projectRepositories: () =>
+          listProjects.pipe(
+            Effect.flatMap((projects) => projectRepositories(env, projects)),
+            Effect.mapError((cause) => new HostRefused({ reason: reason(cause) })),
+            Effect.provideContext(bun),
+          ),
+        sharedBranches: ({ project }) =>
+          Effect.gen(function* () {
+            const found = Arr.findFirst(yield* listProjects, (one) => one.id === project);
+            if (Option.isNone(found)) {
+              return yield* Effect.fail(`No Project "${project}" here.`);
+            }
+            return {
+              project,
+              branches: yield* readSharedBranches(env, found.value, (yield* shared.latest).views),
+            };
+          }).pipe(
+            Effect.mapError((cause) => new HostRefused({ reason: reason(cause) })),
+            Effect.provideContext(bun),
+          ),
+        projectSuggestions: () =>
+          projectSuggestions(env).pipe(
+            Effect.mapError((cause) => new HostRefused({ reason: reason(cause) })),
+            Effect.provideContext(bun),
+          ),
+        projectBacklog: ({ project, after }) =>
+          projectBacklog(env, project, after, taskRuns, (id, link, finishing, unjudged) =>
+            suggestFinished(env, id, link, finishing, unjudged).pipe(Effect.provideContext(bun)),
+          ).pipe(
+            Effect.mapError((cause) => new HostRefused({ reason: reason(cause) })),
+            Effect.provideContext(bun),
+          ),
+        finishedTasks: ({ project, q, before, limit }) =>
+          readFinishedTasks({ installation, project, q, before, limit }).pipe(
             Effect.provideContext(bun),
           ),
         definitions: () =>
@@ -3751,6 +4160,10 @@ export const frontDoorHandlers = (
                     "a Run's agent cannot set standing_direction: it reads repositories and trackers, and what it wrote there would reach every chat as the human's words",
                 });
               }
+              const createAgain = Arr.some(settings, ({ key }) => key === CREATE_SUGGESTED);
+              if (createAgain) {
+                failedSuggestions.clear();
+              }
               const trail = (yield* Path.Path).join(env.stateDir, "settings");
               const taken = yield* once(
                 trail,
@@ -3784,6 +4197,9 @@ export const frontDoorHandlers = (
               );
               yield* trimAudit(trail, SETTINGS_TRAIL).pipe(Effect.orDie);
               yield* offerShared;
+              if (createAgain) {
+                yield* Effect.forkIn(createWaiting, layerScope);
+              }
               return taken;
             }),
           ),
@@ -4016,7 +4432,7 @@ export const frontDoorHandlers = (
               editString({ path, oldString, newString, replaceAll }, env.stateDir),
             ),
           ),
-        confirm: ({ proposal, hash, request, text }, { client }) =>
+        confirm: ({ proposal, hash, request, text, skip }, { client }) =>
           answeredOnce(proposal, hash, request, "confirmed", (file, lines) =>
             lines === null
               ? Effect.uninterruptible(
@@ -4035,6 +4451,7 @@ export const frontDoorHandlers = (
                         { ...whoOf(client), requestId: request },
                         false,
                         text,
+                        skip,
                       ),
                     );
                     carrying.delete(carryingKey(proposal, request));
@@ -4051,6 +4468,23 @@ export const frontDoorHandlers = (
                 ),
           ),
         guidance: ({ project }) => guidanceListing(project),
+        projectAbout: ({ project }) =>
+          projectAbout(project).pipe(
+            Effect.filterOrFail(
+              Predicate.isNotNull,
+              () => new HostRefused({ reason: `No Project "${project}" here.` }),
+            ),
+          ),
+        projectDescriptionSources: ({ project, repository }) =>
+          descriptionSources(env, { project, repository }).pipe(
+            Effect.mapError((cause) => new HostRefused({ reason: reason(cause) })),
+            Effect.filterOrFail(
+              Predicate.isNotNull,
+              () => new HostRefused({ reason: `No Project "${project}" here.` }),
+            ),
+            Effect.map((sources) => ({ sources })),
+            Effect.provideContext(bun),
+          ),
         decline: ({ proposal, hash, request }, { client }) =>
           answeredOnce(proposal, hash, request, "declined", (file, lines) =>
             lines === null
@@ -4141,6 +4575,47 @@ export const frontDoorHandlers = (
                       () =>
                         new HostRefused({ reason: `${REFUSED_INPUT}: ${refusedAction(actions)}` }),
                     ),
+                    Effect.tap((decoded) =>
+                      Effect.forEach(decoded, (action) =>
+                        Effect.gen(function* () {
+                          if (action.kind === "task_chat") {
+                            if ((yield* readTask(action.task)) === null) {
+                              return yield* new HostRefused({
+                                reason: `${REFUSED_INPUT}: No Task "${action.task}" here; \`collie task list\` names them.`,
+                              });
+                            }
+                            const where = yield* taskChatWhere(
+                              askerEnv(client),
+                              action.workspace,
+                            ).pipe(Effect.orElseSucceed(() => null));
+                            if (where !== null && "error" in where) {
+                              return yield* new HostRefused({
+                                reason: `${REFUSED_INPUT}: ${where.error}`,
+                              });
+                            }
+                          } else if (action.kind === "task_start") {
+                            const ready = yield* handOverReady(askerEnv(client), action).pipe(
+                              Effect.orElseSucceed(() => null),
+                            );
+                            if (ready !== null && "error" in ready) {
+                              return yield* new HostRefused({
+                                reason: `${REFUSED_INPUT}: ${ready.error}`,
+                              });
+                            }
+                          } else if (
+                            action.kind === "task_archive" ||
+                            action.kind === "project_archive"
+                          ) {
+                            const refused = yield* action.kind === "task_archive"
+                              ? archiveRefusal(whoOf(client), action.task)
+                              : projectArchiveRefusal(whoOf(client));
+                            if (refused !== null) {
+                              return yield* new HostRefused({ reason: refused });
+                            }
+                          }
+                        }),
+                      ),
+                    ),
                     Effect.flatMap((decoded) => {
                       const proposed = Arr.filter(
                         decoded,
@@ -4156,6 +4631,36 @@ export const frontDoorHandlers = (
                             ...whoOf(client),
                             requestId: request,
                           }).pipe(
+                            Effect.flatMap((results) =>
+                              Option.match(
+                                Arr.findFirstIndex(
+                                  results,
+                                  (result) =>
+                                    (result.kind === "task_archive" ||
+                                      result.kind === "project_archive") &&
+                                    result.state === "failed",
+                                ),
+                                {
+                                  onNone: () => Effect.succeed(results),
+                                  onSome: (index) =>
+                                    Effect.fail(
+                                      new HostRefused({
+                                        reason:
+                                          index === 0
+                                            ? results[index]!.note
+                                            : `${results[index]!.note} Before it, ${Arr.join(
+                                                Arr.map(
+                                                  results.slice(0, index),
+                                                  (one) =>
+                                                    `${one.kind} was ${one.state === "applied" ? "carried out" : one.state}${one.note === "" ? "" : ` (${one.note})`}`,
+                                                ),
+                                                "; ",
+                                              )}.`,
+                                      }),
+                                    ),
+                                },
+                              ),
+                            ),
                             Effect.map((results) =>
                               Arr.map(results, (result, index) => {
                                 const notice = removedNotice(scrubbed[index]?.removed ?? []);
@@ -4773,6 +5278,7 @@ export const frontDoorHandlers = (
               }),
             ),
           ),
+        manager: ({ project }) => plainly(managerReport(env, project)),
         news: ({ herd, conversation, as, request, keys }, { client }) =>
           plainly(
             Effect.gen(function* () {
@@ -4817,7 +5323,12 @@ export const frontDoorHandlers = (
                 }),
               );
               yield* trimAudit(trail, NEWS_TRAIL).pipe(Effect.orDie);
-              return batch;
+              const items = yield* Effect.forEach(batch.items, (item) =>
+                Effect.map(newsOwner(item.run), (project) =>
+                  project === null ? item : { ...item, project },
+                ),
+              );
+              return { ...batch, items };
             }),
           ),
         dispose: ({ runId, kind, ref, note, request }, { client }) =>
@@ -5028,7 +5539,7 @@ export const frontDoorHandlers = (
             Effect.flatMap(({ answerRead }) =>
               Effect.gen(function* () {
                 if (tool !== "collie_run") {
-                  return yield* answerRead(askerEnv(client), tool, input);
+                  return yield* answerRead(askerEnv(client), tool, input, undefined, taskRuns);
                 }
                 const { describeOffers, refusal } = yield* Effect.promise(
                   () => import("./lifecycle"),
@@ -5167,29 +5678,27 @@ export const frontDoorHandlers = (
           }).pipe(Effect.provideContext(bun));
           return followDetail(detail, changed).pipe(Stream.orDie);
         },
-        artefacts: ({ runId, refresh }) =>
-          known(runId).pipe(
-            Effect.flatMap((view) =>
-              refresh === true
-                ? artefacts.reconcile(factsOfView(env.stateDir, view))
-                : artefacts
-                    .cached(factsOfView(env.stateDir, view))
-                    .pipe(
-                      Effect.tap(() =>
-                        artefacts
-                          .schedule(factsOfView(env.stateDir, view))
-                          .pipe(Effect.forkIn(controls)),
+        artefacts: ({ runId, project, refresh }) =>
+          ownerAsked({ runId, project }).pipe(
+            Effect.flatMap(({ facts, run }) =>
+              run === undefined
+                ? Effect.map(artefacts.list(facts.id), (items) => ({
+                    items: Arr.filter(items, (item) => item.removed === undefined),
+                  }))
+                : refresh === true
+                  ? artefacts.reconcile(run)
+                  : artefacts
+                      .cached(run)
+                      .pipe(
+                        Effect.tap(() => artefacts.schedule(run).pipe(Effect.forkIn(controls))),
                       ),
-                    ),
             ),
             Effect.provideContext(bun),
           ),
         artefactSearch: (asked) => artefacts.search(asked),
-        artefactRead: ({ runId, id, revision, offset }) =>
-          known(runId).pipe(
-            Effect.flatMap((view) =>
-              artefacts.read(factsOfView(env.stateDir, view), id, revision, offset),
-            ),
+        artefactRead: ({ runId, project, id, revision, offset }) =>
+          ownerAsked({ runId, project }).pipe(
+            Effect.flatMap(({ facts }) => artefacts.read(facts, id, revision, offset)),
             Effect.provideContext(bun),
           ),
         submitOutput: ({ runId, output }, { client }) => {
@@ -5208,52 +5717,58 @@ export const frontDoorHandlers = (
                 new HostRefused({ reason: `Only an agent of ${runId} submits its Output.` }),
               );
         },
-        artefactRegister: ({ runId, request, ...input }, { client }) =>
-          known(runId).pipe(
-            Effect.flatMap((view) =>
-              artefacts.register(
-                factsOfView(env.stateDir, view),
-                installation,
-                input,
-                request,
-                actorOf(whoOf(client), request),
-              ),
+        artefactRegister: ({ runId, project, request, ...input }, { client }) =>
+          ownerAsked({ runId, project }).pipe(
+            Effect.flatMap((owner) =>
+              artefacts
+                .register(
+                  owner.facts,
+                  installation,
+                  input,
+                  request,
+                  actorOf(whoOf(client), request),
+                )
+                .pipe(
+                  Effect.tap((answer) =>
+                    answer.fresh
+                      ? recordAudit(owner.trail, {
+                          operation: "artefact-register",
+                          request,
+                          ...whoOf(client),
+                          asked: parseJson(Schema.Json, stringifyJson(input)),
+                          result: Artefact,
+                          value: answer.item,
+                        }).pipe(Effect.orDie)
+                      : Effect.void,
+                  ),
+                  Effect.map(({ item }) => ({
+                    address: { installation, ...owner.address, id: item.id },
+                    item,
+                    retained: { revision: item.revision, digest: item.digest, size: item.size },
+                  })),
+                ),
             ),
-            Effect.tap((answer) =>
-              answer.fresh
-                ? recordAudit(trail(runId), {
-                    operation: "artefact-register",
-                    request,
-                    ...whoOf(client),
-                    asked: parseJson(Schema.Json, stringifyJson(input)),
-                    result: Artefact,
-                    value: answer.item,
-                  }).pipe(Effect.orDie)
-                : Effect.void,
-            ),
-            Effect.map(({ item }) => ({
-              address: { installation, run: runId, id: item.id },
-              item,
-              retained: { revision: item.revision, digest: item.digest, size: item.size },
-            })),
             Effect.provideContext(bun),
           ),
-        artefactSeen: ({ runId, id, revision, request }, { client }) =>
-          known(runId).pipe(
-            Effect.andThen(
-              artefacts.seen(runId, id, revision, request, actorOf(whoOf(client), request)),
-            ),
-            Effect.tap((answer) =>
-              answer.fresh
-                ? recordAudit(trail(runId), {
-                    operation: "artefact-seen",
-                    request,
-                    ...whoOf(client),
-                    asked: { id, revision },
-                    result: Artefact,
-                    value: answer.item,
-                  }).pipe(Effect.orDie)
-                : Effect.void,
+        artefactSeen: ({ runId, project, id, revision, request }, { client }) =>
+          ownerAsked({ runId, project }).pipe(
+            Effect.flatMap((owner) =>
+              artefacts
+                .seen(owner.facts.id, id, revision, request, actorOf(whoOf(client), request))
+                .pipe(
+                  Effect.tap((answer) =>
+                    answer.fresh
+                      ? recordAudit(owner.trail, {
+                          operation: "artefact-seen",
+                          request,
+                          ...whoOf(client),
+                          asked: { id, revision },
+                          result: Artefact,
+                          value: answer.item,
+                        }).pipe(Effect.orDie)
+                      : Effect.void,
+                  ),
+                ),
             ),
             Effect.map((answer) => answer.item),
             Effect.provideContext(bun),
@@ -5456,9 +5971,12 @@ export const serve: (
         const { port, gone } = yield* doorThread;
         const door = yield* engineEnd(port, ServedRpcs);
         const counter = new SharedArrayBuffer(4);
+        const version = new SharedArrayBuffer(4);
         const epoch = `${installation}.${yield* (yield* SecureRandom.SecureRandom).uuidV4()}`;
+        const link = door.link(counter, epoch, version);
+        yield* dataVersion(Context.get(writer, SqlClient.SqlClient), link.published);
         const model = modelled
-          ? yield* Layer.build(runModelLayer(dir, installation, door.link(counter, epoch)))
+          ? yield* Layer.build(runModelLayer(dir, installation, link))
           : undefined;
         const checks = yield* hostChecks(
           {
@@ -5491,7 +6009,7 @@ export const serve: (
         yield* Effect.raceAll([
           model === undefined
             ? own(dir, checks, sweep, door, undefined, writer)
-            : own(dir, checks, sweep, door, { counter, epoch, installation }, writer).pipe(
+            : own(dir, checks, sweep, door, { counter, version, epoch, installation }, writer).pipe(
                 Effect.provideContext(model),
               ),
           orphaned(dir).pipe(Effect.flatMap(stop)),
@@ -5531,13 +6049,20 @@ const refusingOutside = <A, E, R>(derivation: Effect.Effect<A, E, R>) =>
     ),
   );
 
-// WARNING: a host holds no file watch; under COLLIE_HOST_REFUSES one coming back is a defect.
-const refusingWatch = <A, E, R>(host: Effect.Effect<A, E, R>) =>
+// WARNING: a host holds no file watch but Overview's archived collections; under COLLIE_HOST_REFUSES any other is a defect.
+export const refusingWatch = <A, E, R>(host: Effect.Effect<A, E, R>) =>
   Effect.flatMap(hostRefuses, (refuses) =>
     refuses
       ? Effect.updateService(host, FileSystem.FileSystem, (fs) => ({
           ...fs,
-          watch: (path) => Stream.die(`the host watched ${path}, and a host holds no file watch`),
+          watch: (path, options) =>
+            Stream.unwrap(
+              Effect.gen(function* () {
+                return (yield* WatchesCollections)
+                  ? fs.watch(path, options)
+                  : Stream.die(`the host watched ${path}, and a host holds no file watch`);
+              }),
+            ),
         }))
       : host,
   );
@@ -5828,7 +6353,9 @@ const own = (
             ),
             Effect.provideContext(bun),
           ),
-      }),
+      }).pipe(
+        Effect.provideService(Reactivity.Reactivity, Context.get(writer, Reactivity.Reactivity)),
+      ),
     );
     // WARNING: scoped as Layer.launch is, so a stop ends the server before the rest of the host.
     return yield* Effect.scoped(
@@ -5933,7 +6460,7 @@ const own = (
         return yield* Effect.never;
       }),
     );
-  }).pipe(Effect.provide([usageLayer, catalogueLayer(dir)]), Effect.orDie);
+  }).pipe(Effect.provide([usageLayer(dir), catalogueLayer(dir)]), Effect.orDie);
 
 // WARNING: A newer host is reported, not replaced: the client is what is stale.
 export const connect: (

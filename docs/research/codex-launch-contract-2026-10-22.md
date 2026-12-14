@@ -29,7 +29,7 @@ Both VM implement parent Runs report startup failure. Both machines classify the
 
 Collie waits for `host.herdr.agentStart` in [`src/agents.ts`](../../src/agents.ts#L1842). Only after that returns does it register the agent, record the launch, write its prompt, and call `awaitReady` at line 1962. The observed start timeout occurs before all those later steps. That ordering explains the live combination of an existing TUI and server, no Run-named agent, and no first Delivery. [`start` and `launch`](../../src/agents.ts#L1842), [`awaitReady`](../../src/compaction.ts#L634)
 
-The pinned herdr 0.9.3 start loop confirms the mechanism. Its `agent_status` match keeps waiting on `working`; Codex's special acceptance of `interactive_ready` applies only to `unknown`, while the ordinary acceptance path requires `idle` or `done`. A pane classified as working therefore cannot pass this start boundary just because its composer is available. The fetched source exactly matches [herdr 0.9.3 `wait_for_started_agent`](https://github.com/herdrdev/herdr/blob/v0.9.3/src/cli/agent.rs#L609). The pin is recorded in [`herdr-pin.json`](../../herdr-pin.json).
+The pinned herdr 0.9.3 start loop confirms the mechanism. Its `agent_status` match keeps waiting on `working`; Codex's special acceptance of `interactive_ready` applies only to `unknown`, while the ordinary acceptance path requires `idle` or `done`. A pane classified as working therefore cannot pass this start boundary just because its composer is available. The fetched source exactly matches [herdr 0.9.3 `wait_for_started_agent`](https://github.com/herdrdev/herdr/blob/v0.9.3/src/cli/agent.rs#L609). The pin was recorded in `herdr-pin.json`, removed since.
 
 Codex's own source confirms that `Ask Codex to do anything` is its empty composer placeholder; the displayed text is not evidence that it is executing the Run's task. The working title is explained below by unresolved MCP startup, even though no model turn has begun. [Codex 0.162.1 placeholder](https://github.com/openai/codex/blob/rust-v0.162.1/codex-rs/tui/src/chatwidget.rs#L2062)
 
@@ -124,7 +124,7 @@ The thread's one-line rollout, its `session_meta`, was written at 12:31:23.855 U
 
 ## Test gaps and required proof
 
-The current launch tests use a fake herdr boundary. The Codex control tests use a fake WebSocket server; the installed-harness checks are opt-in and inspect help and generated schemas. Those checks can remain green while the TUI and execution server receive different MCP configurations and herdr never finishes startup. [`test/agents.test.ts`](../../test/agents.test.ts#L1), [`test/compaction-codex.test.ts`](../../test/compaction-codex.test.ts#L406), [`test/support/codex-server.ts`](../../test/support/codex-server.ts#L1), [opt-in switch](../../test/support/live.ts#L12)
+The current launch tests use a fake herdr boundary. The Codex control tests use a fake WebSocket server; the installed-harness checks are opt-in and inspect help and generated schemas. Those checks can remain green while the TUI and execution server receive different MCP configurations and herdr never finishes startup. `test/agents.test.ts` (removed since), [`test/compaction-codex.test.ts`](../../test/compaction-codex.test.ts#L406), [`test/support/codex-server.ts`](../../test/support/codex-server.ts#L1), [opt-in switch](../../test/support/live.ts#L12)
 
 The fix plan should require all of the following:
 

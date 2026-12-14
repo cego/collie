@@ -1,7 +1,8 @@
 // WARNING: a send is not a receipt: an item stays pending until the conversation itself says otherwise.
 import * as Arr from "effect/Array";
 import { Effect, FileSystem, Path, Schema, flow, Result } from "effect";
-import { NEWS_BATCH, NewsReceipt, Significance } from "./board-model";
+import { NEWS_BATCH, NewsReceipt, Significance, newsItemText } from "./board-model";
+import type { NewsBatch } from "./board-model";
 import { appendJournal, readJournal } from "./journal";
 import { herdDir } from "./steering";
 import { nowIso } from "./time";
@@ -10,7 +11,7 @@ export const KEEP = 200;
 
 export const NATIVE = "native";
 
-const ItemSchema = Schema.Struct({
+export const NewsItem = Schema.Struct({
   key: Schema.String,
   run: Schema.String,
   text: Schema.String,
@@ -18,10 +19,10 @@ const ItemSchema = Schema.Struct({
   // WARNING: items written before significance existed decode as routine.
   significance: Significance.pipe(Schema.withDecodingDefaultKey(Effect.succeed("routine"))),
 });
-export type Item = Schema.Schema.Type<typeof ItemSchema>;
+export type Item = Schema.Schema.Type<typeof NewsItem>;
 
 const LineSchema = Schema.Union([
-  Schema.Struct({ kind: Schema.Literal("item"), ...ItemSchema.fields }),
+  Schema.Struct({ kind: Schema.Literal("item"), ...NewsItem.fields }),
   // WARNING: read is the only receipt that counts; uncertain is kept, not retried, since a repeated ambiguous delivery is the same news twice.
   Schema.Struct({
     kind: NewsReceipt,
@@ -50,10 +51,7 @@ export const newsTrail = Effect.fn("News.trail")(function* (stateDir: string, ke
 export const read = (file: string) =>
   readJournal(file, LineJson).pipe(Effect.orElseSucceed(() => []));
 
-export interface Batch {
-  readonly items: ReadonlyArray<Item>;
-  readonly omitted: number;
-}
+export type Batch = typeof NewsBatch.Type;
 
 // WARNING: a sent item stays pending: a transport accepting it is not a conversation receiving it.
 export function pending(lines: ReadonlyArray<Line>, conversation = NATIVE, bound = NEWS_BATCH) {
@@ -185,7 +183,7 @@ export function asText(batch: Batch) {
   }
   return Arr.join(
     [
-      ...Arr.map(batch.items, (item) => `- ${item.text}`),
+      ...Arr.map(batch.items, (item) => `- ${newsItemText(item)}`),
       ...(batch.omitted > 0
         ? [`- (${batch.omitted} older item(s) not listed here; they are still waiting)`]
         : []),

@@ -49,6 +49,7 @@ const MemoryWaitJson = Schema.fromJsonString(
   }),
 );
 export type MemoryWait = typeof MemoryWaitJson.Type;
+const decodeMemoryWait = Schema.decodeOption(MemoryWaitJson);
 
 export const memorySentence = (memory: Memory & { known: true }) =>
   `waiting for memory on ${machineName()}: ${(memory.available / GB).toFixed(1)} of ${(memory.total / GB).toFixed(1)} GB available${memory.pressure !== null && memory.pressure >= PRESSURE_HIGH ? `, pressure ${memory.pressure.toFixed(1)}` : ""}`;
@@ -59,7 +60,7 @@ const waitsOf = (runId: string) =>
     const now = yield* Clock.currentTimeMillis;
     const waits: Array<MemoryWait> = [];
     for (const row of rows) {
-      const decoded = Schema.decodeOption(MemoryWaitJson)(row.data);
+      const decoded = decodeMemoryWait(row.data);
       if (Option.isSome(decoded) && now - decoded.value.read <= 3 * decoded.value.every) {
         waits.push(decoded.value);
       }

@@ -12,7 +12,13 @@ import type { TerminalEvent } from "../desktop/src/shared/flock";
 import { connect } from "../src/hc";
 import { CORE_WINDOW, serveFakeHc } from "./support/fake-hc";
 import { socketDir } from "./support/fake-ssh";
-import { attachCore, inTerminal, launched, openTerminal } from "../desktop/src/bun/terminal";
+import {
+  attachCore,
+  inTerminal,
+  launched,
+  openTerminal,
+  terminalRpcs,
+} from "../desktop/src/bun/terminal";
 import { runEffect } from "./support/effect";
 import { armTripwire, untripped } from "./support/herdr-tripwire";
 
@@ -162,7 +168,7 @@ const drawn = (event: TerminalEvent | undefined) =>
     ? new TextDecoder().decode(Result.getOrThrow(Base64.decode(event.bytes)))
     : `not a frame: ${event?._tag}`;
 
-const shownAll = (opened: { readonly events: Stream.Stream<TerminalEvent> }) =>
+const shownAll = <E>(opened: { readonly events: Stream.Stream<TerminalEvent, E> }) =>
   Effect.gen(function* () {
     const shown = yield* Queue.unbounded<TerminalEvent>();
     yield* Effect.forkScoped(
@@ -361,6 +367,128 @@ test("reconnecting asks the host again and attaches to the replacement core term
           { terminal: "builder-1", text: "builder-1\r" },
           { terminal: "builder-2", text: "builder-2\r" },
         ]);
+      }),
+    ).pipe(Effect.provide(BunServices.layer)),
+  ));
+
+const twoPanesRig = Effect.gen(function* () {
+  const rig = yield* coreRig;
+  const shell = Bun.env.SHELL;
+  Bun.env.SHELL = `${rig.dir}/shell`;
+  yield* Effect.addFinalizer(() => Effect.sync(() => (Bun.env.SHELL = shell)));
+  yield* Effect.scoped(
+    Effect.flatMap(connect(rig.core.socketPath), (hc) =>
+      hc.call("terminal.run", { name: "builder-2", argv: ["claude"], cwd: rig.dir }),
+    ),
+  );
+  return rig;
+});
+
+const onCore = (terminal: string) => {
+  const at: PaneAt = {
+    session: null,
+    workspace: terminal,
+    tab: null,
+    core: terminal,
+  };
+  return at;
+};
+
+const byName = () => {
+  const focus: Partial<Door> = {
+    focus: () => Effect.die("the host was asked to focus"),
+  };
+  // WARNING: paneAt reads only focus of the door, and must not call it for a core terminal.
+  const door: Reached = { machine: { profile: "local", name: "mk-pc" }, desktop: focus as Door };
+  const route = localRoute([], "mk-pc");
+  return terminalRpcs(
+    () => Effect.succeed(door),
+    () => route,
+    Effect.succeed("rq-1"),
+  );
+};
+
+test("two panes are attached at once: each pane's keys reach only its terminal, and one ending leaves the other drawing", () =>
+  runEffect(
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { core, told } = yield* twoPanesRig;
+        const rpcs = byName();
+        yield* core.print("builder-1", "one> ");
+        yield* core.print("builder-2", "two> ");
+        const first = yield* shownAll({
+          events: rpcs.terminal({
+            installation: "i-local",
+            pane: "p1",
+            terminal: "builder-1",
+            cols: 80,
+            rows: 24,
+          }),
+        });
+        const second = yield* shownAll({
+          events: rpcs.terminal({
+            installation: "i-local",
+            pane: "p2",
+            terminal: "builder-2",
+            cols: 80,
+            rows: 24,
+          }),
+        });
+        for (const shown of [first, second]) {
+          expect((yield* Queue.take(shown))._tag).toBe("Opened");
+          yield* Queue.take(shown);
+        }
+
+        yield* rpcs.terminalSend({ pane: "p1", command: { type: "terminal.input", text: "a\r" } });
+        yield* rpcs.terminalSend({ pane: "p2", command: { type: "terminal.input", text: "b\r" } });
+        const said = yield* told(
+          (entries) => Arr.filter(entries, (entry) => entry.cmd === "attach.data").length === 2,
+        );
+        const typed = Arr.map(
+          Arr.filter(said, (entry) => entry.cmd === "attach.data"),
+          (entry) => entry.params,
+        );
+        expect(typed).toHaveLength(2);
+        expect(typed).toEqual(
+          expect.arrayContaining([
+            { terminal: "builder-1", text: "a\r" },
+            { terminal: "builder-2", text: "b\r" },
+          ]),
+        );
+
+        yield* core.exit("builder-1", 0);
+        expect(yield* Queue.take(first)).toEqual({ _tag: "Ended", reason: "exited with code 0" });
+        yield* core.print("builder-2", "still here\r\n");
+        expect(drawn(yield* Queue.take(second))).toBe("still here\r\n");
+      }),
+    ).pipe(Effect.provide(BunServices.layer)),
+  ));
+
+test("a core terminal named on its Machine is attached by name, with no focus asked of the host", () =>
+  runEffect(
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { core, told } = yield* twoPanesRig;
+        yield* core.print("builder-2", "chat> ");
+        const events = byName().terminal({
+          installation: "i-local",
+          pane: "p1",
+          terminal: "builder-2",
+          cols: 80,
+          rows: 24,
+        });
+        const [at, painted] = yield* Stream.runCollect(Stream.take(events, 2));
+        expect(at).toEqual({ _tag: "Opened", at: onCore("builder-2") });
+        expect(drawn(painted)).toContain("chat> ");
+        const said = yield* told((entries) =>
+          Arr.some(entries, (entry) => entry.cmd === "terminal.attach"),
+        );
+        expect(
+          Arr.map(
+            Arr.filter(said, (entry) => entry.cmd === "terminal.attach"),
+            (entry) => entry.params,
+          ),
+        ).toEqual([expect.objectContaining({ terminal: "builder-2" })]);
       }),
     ).pipe(Effect.provide(BunServices.layer)),
   ));

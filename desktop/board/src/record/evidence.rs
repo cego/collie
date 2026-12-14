@@ -2,7 +2,9 @@
 //! `evidence.ts` and `planProgress` in `plan-view.ts`. Rune has no web view, so a report or a
 //! video opens in the browser, written aside first (ADR-0066).
 
-use collie_desktop_protocol::generated::{EvidenceItem, Ticket};
+use collie_desktop_protocol::generated::{
+    EvidenceItem, Expect, Ticket, Verification, VerificationResult,
+};
 use std::path::PathBuf;
 
 const MEDIA: [(&str, &str); 11] = [
@@ -18,6 +20,32 @@ const MEDIA: [(&str, &str); 11] = [
     ("mov", "video/quicktime"),
     ("ogv", "video/ogg"),
 ];
+
+/// Whether a check's attempt did what it was expected to; a check is proved by its newest.
+pub fn proved(attempt: &Verification) -> bool {
+    matches!(
+        (&attempt.result, &attempt.expect),
+        (VerificationResult::Pass, Expect::Pass) | (VerificationResult::Fail, Expect::Fail)
+    )
+}
+
+/// Each check's attempts, newest first, the checks in the order they first ran.
+pub fn check_groups(all: &[Verification]) -> Vec<Vec<&Verification>> {
+    let mut groups: Vec<Vec<&Verification>> = Vec::new();
+    for attempt in all {
+        match groups
+            .iter_mut()
+            .find(|group| group[0].name == attempt.name)
+        {
+            Some(group) => group.insert(0, attempt),
+            None => groups.push(vec![attempt]),
+        }
+    }
+    for group in &mut groups {
+        group.sort_by(|a, b| b.at.cmp(&a.at));
+    }
+    groups
+}
 
 /// An image's or a video's media type, by its extension; none for anything else.
 pub fn media_type(name: &str) -> Option<&'static str> {

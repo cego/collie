@@ -11,7 +11,8 @@ fn drawn() -> Value {
         "confirmed": {"type": "boolean"},
         "then": {"type": "string", "enum": ["", "finish", "release"]},
         "count": {"type": "integer"},
-        "ratio": {"anyOf": [{"type": "number"}, {"type": "string", "enum": ["NaN"]}]},
+        "ratio": {"anyOf": [{"type": "number"}, {"type": "integer"}]},
+        "amount": {"anyOf": [{"type": "number"}, {"type": "string", "enum": ["NaN"]}]},
         "reviewers": {"type": "array", "items": {"type": "string"}},
         "note": {"type": "string", "default": "as it is"},
         "extra": {"type": "object"},
@@ -23,6 +24,16 @@ fn entries(pairs: &[(&str, &str)]) -> Vec<(String, Option<String>)> {
         .iter()
         .map(|(name, entry)| (name.to_string(), Some(entry.to_string())))
         .collect()
+}
+
+#[test]
+fn a_union_of_a_number_and_free_text_takes_text() {
+    let arguments = json!({ "properties": {
+        "size": { "anyOf": [{ "type": "number" }, { "type": "string" }] } } });
+    assert_eq!(
+        offer_input(Some(&arguments), &entries(&[("size", "auto")])),
+        Ok(json!({ "size": "auto" }))
+    );
 }
 
 #[test]
@@ -38,6 +49,7 @@ fn each_field_takes_the_control_its_schema_draws_with_its_label_help_and_default
     );
     assert_eq!(of("count").control, Control::Integer);
     assert_eq!(of("ratio").control, Control::Number);
+    assert_eq!(of("amount").control, Control::Json(Holds::Anything));
     assert_eq!(of("reviewers").control, Control::List);
     assert_eq!(of("note").initial.as_deref(), Some("as it is"));
     assert!(of("note").required);
@@ -57,13 +69,14 @@ fn entries_are_sent_as_their_fields_take_them_and_false_stays_false() {
                 ("then", ""),
                 ("count", " 3 "),
                 ("ratio", "0.5"),
+                ("amount", "0.25"),
                 ("reviewers", "alice\n\n bob \n"),
                 ("note", "kept"),
                 ("extra", r#"{"a":1}"#),
             ]),
         ),
         Ok(
-            json!({"notify": false, "confirmed": true, "then": "", "count": 3, "ratio": 0.5,
+            json!({"notify": false, "confirmed": true, "then": "", "count": 3, "ratio": 0.5, "amount": 0.25,
             "reviewers": ["alice", "bob"], "note": "kept", "extra": {"a": 1}})
         )
     );

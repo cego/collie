@@ -46,7 +46,7 @@ pub struct Setting {
     pub group: &'static str,
     pub label: String,
     pub description: String,
-    /// `minutes`, `tokens` or `percent`.
+    /// `minutes`, `tokens`, `percent` or `days`.
     pub unit: Option<&'static str>,
     /// This Machine's alone: never shared with the Flock.
     pub machine: bool,
@@ -217,6 +217,36 @@ pub fn settings() -> Vec<Setting> {
                 "Agents",
                 "Fall back to",
                 "When the agent a step would run on has used up its subscription, the step runs on the first of these with usage left: a harness, or harness/model, in order. Empty keeps it waiting for the reset.",
+            ),
+        ),
+        of(
+            "manager.agent",
+            Text,
+            "claude/opus",
+            words(
+                "Agents",
+                "Project Manager",
+                "The harness, or harness/model, every Project's Manager runs on, unless its Project overrides it.",
+            ),
+        ),
+        of(
+            "manager.effort",
+            Text,
+            "high",
+            words(
+                "Agents",
+                "Project Manager's reasoning effort",
+                "How hard every Project's Manager thinks, unless its Project overrides it.",
+            ),
+        ),
+        of(
+            "manager.fallbacks",
+            List,
+            "",
+            words(
+                "Agents",
+                "Project Manager falls back to",
+                "When a Project Manager's agent has used up its subscription, the first of these with usage left: a harness, or harness/model, in order.",
             ),
         ),
         choice(
@@ -459,6 +489,17 @@ pub fn settings() -> Vec<Setting> {
             .unit("minutes"),
         ),
         of(
+            "board.done_days",
+            Number,
+            "1",
+            words(
+                "Board",
+                "Days in Done",
+                "How many whole days a Finished Task stays in Done after its last activity. Lowering it immediately archives Seen Finished Tasks older than the new limit. Unseen Tasks stay until you see them. Raising it leaves archived Tasks archived.",
+            )
+            .unit("days"),
+        ),
+        of(
             "run_model",
             Boolean,
             "true",
@@ -466,6 +507,16 @@ pub fn settings() -> Vec<Setting> {
                 "Board",
                 "Run model",
                 "Whether the host keeps every Run in memory and serves the board from it. Off reads every Run from disk on each change, as before. Read when the host starts.",
+            ),
+        ),
+        of(
+            "projects.create_suggested",
+            Boolean,
+            "false",
+            words(
+                "Board",
+                "Suggested Projects",
+                "Whether Collie creates a suggested Project and moves its Tasks in by itself (create them), or leaves it suggested for you to create or dismiss (ask me). A suggestion a Project was ever created from or names is never created again.",
             ),
         ),
         of(

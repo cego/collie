@@ -34,6 +34,8 @@ import { forgetExecution, NEEDS_INPUT, REFUSED_INPUT, Registry, runDir } from ".
 import type { HostServices } from "./engine";
 import type { PluginEnv } from "./env";
 import { Herdr } from "./herdr";
+import { managerTerminal } from "./manager";
+import { CHECK_IN_WORKFLOW, wakeManager } from "./manager-wake";
 import { reason } from "./naming";
 import { freshTaskLabel } from "./tasknames";
 import { projectsRoot } from "./projects";
@@ -112,6 +114,13 @@ const upcoming = (record: ScheduleRecord) =>
     ? record.pending
     : null;
 
+const CHECK_IN_REFUSED = {
+  held: "the Manager held it",
+  paused: "the Manager is paused",
+  quiet: "quiet hours",
+  gone: "the Project is archived or gone",
+} as const;
+
 const hostZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone;
 
 export const schedulesLayer = (options: {
@@ -182,6 +191,8 @@ export const schedulesLayer = (options: {
               run: outcome.run,
               status,
             };
+          } else if (outcome.kind === "woke") {
+            said = { kind: "run", run: outcome.terminal, status: "woke" };
           } else {
             said = outcome;
           }
@@ -349,6 +360,9 @@ export const schedulesLayer = (options: {
           Effect.orDie,
         );
 
+      const checkIn = (project: string) =>
+        wakeManager(env, project, "check-in").pipe(Effect.provideContext(hosted));
+
       const startOccurrence = Effect.fn("Schedules.startOccurrence")(function* (
         name: string,
         epoch: string,
@@ -371,12 +385,24 @@ export const schedulesLayer = (options: {
               yield* write({ ...record, last: { occurrence, outcome } });
               return outcome;
             }
-            const outcome = yield* startSaved(record.start, { name, occurrence }).pipe(
-              Effect.map((run) => ({ kind: "started" as const, run })),
-              Effect.catch((failure) =>
-                Effect.succeed(refused("reason" in failure ? failure.reason : reason(failure))),
-              ),
-            );
+            const project = record.start.inputs.project ?? "";
+            const outcome: OccurrenceOutcome =
+              record.start.workflow === CHECK_IN_WORKFLOW
+                ? yield* checkIn(project).pipe(
+                    Effect.map((woke) =>
+                      woke === "woke"
+                        ? { kind: "woke" as const, terminal: managerTerminal(project) }
+                        : refused(CHECK_IN_REFUSED[woke]),
+                    ),
+                  )
+                : yield* startSaved(record.start, { name, occurrence }).pipe(
+                    Effect.map((run) => ({ kind: "started" as const, run })),
+                    Effect.catch((failure) =>
+                      Effect.succeed(
+                        refused("reason" in failure ? failure.reason : reason(failure)),
+                      ),
+                    ),
+                  );
             yield* write(
               outcome.kind === "started"
                 ? {
@@ -583,7 +609,9 @@ export const schedulesLayer = (options: {
           if (Result.isFailure(cron)) {
             return yield* refusedInput(cron.failure);
           }
-          yield* checkStart(change.start, request);
+          if (change.start.workflow !== CHECK_IN_WORKFLOW) {
+            yield* checkStart(change.start, request);
+          }
           const at = yield* now;
           const added: ScheduleRecord = {
             name: change.name,

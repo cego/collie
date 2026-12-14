@@ -25,6 +25,7 @@ import { epochMs } from "../time";
 import type {
   DeployTier,
   ProductionWaitRead,
+  ReleasedRead,
   DeployedRead,
   StagingEnvironment,
   StagingRead,
@@ -1429,7 +1430,9 @@ const Deployment = Schema.Struct({
   environment: Schema.String,
   production_environment: optionalFlag,
 });
-const Statuses = Schema.Array(Schema.Struct({ state: Schema.String, log_url: optionalText }));
+const Statuses = Schema.Array(
+  Schema.Struct({ state: Schema.String, log_url: optionalText, environment_url: optionalText }),
+);
 const Compare = Schema.Struct({ status: Schema.String });
 const RunState = Schema.Struct({ status: Schema.String, conclusion: optionalText });
 
@@ -1585,6 +1588,33 @@ function productionWait(ref: MrRef, mergedSha: string, cwd: string) {
   return returned;
 }
 
+const LatestRelease = Schema.Struct({ tag_name: Schema.String });
+
+function releasedIn(ref: MrRef, mergedSha: string, cwd: string) {
+  const returned: Effect.Effect<ReleasedRead, never, ForgeHttp> = Effect.gen(function* () {
+    if (mergedSha === "" || ref.project === null) {
+      return { ok: false, reason: "no merged commit to look for" };
+    }
+    const repo = `repos/${mrPath(ref)}`;
+    const latest = yield* rest(LatestRelease, cwd, `${repo}/releases/latest`);
+    if (!latest.ok) {
+      return latest.status === 404 ? { ok: true, tag: null } : latest;
+    }
+    const tag = latest.value.tag_name;
+    const compared = yield* rest(
+      Compare,
+      cwd,
+      `${repo}/compare/${mergedSha}...${encodeURIComponent(tag)}`,
+    );
+    if (!compared.ok) {
+      return compared;
+    }
+    const carries = compared.value.status === "identical" || compared.value.status === "ahead";
+    return { ok: true, tag: carries ? tag : null };
+  });
+  return returned;
+}
+
 const isStaging = (name: string) => /^(?:.+[-_/ ])?(?:stage|staging)(?:[-_/ ].+)?$/i.test(name);
 
 function stagingEnvironments<R>(
@@ -1656,6 +1686,7 @@ function stagingEnvironments<R>(
       }
       let live: string | null = null;
       let hasCommit = false;
+      let url: string | undefined;
       for (const deployment of all.value) {
         const candidate = deployment.sha === commit;
         if (live !== null && (!candidate || hasCommit)) {
@@ -1671,6 +1702,7 @@ function stagingEnvironments<R>(
         }
         if (live === null && latest.value[0]?.state === "success") {
           live = deployment.sha;
+          url = latest.value[0].environment_url || undefined;
         }
         const link =
           /^https:\/\/github\.com\/([^/]+\/[^/]+)\/actions\/runs\/\d+\/job\/(\d+)(?:[/?#]|$)/.exec(
@@ -1688,7 +1720,7 @@ function stagingEnvironments<R>(
           hasCommit = true;
         }
       }
-      environments.push({ name, live, hasCommit });
+      environments.push(url ? { name, live, hasCommit, url } : { name, live, hasCommit });
     }
     return { ok: true, environments };
   });
@@ -2180,6 +2212,7 @@ export const github: Forge = {
     ),
   liveTier,
   productionWait,
+  releasedIn,
   deployed,
   stagingEnvironments,
   runStatus,

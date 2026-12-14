@@ -77,6 +77,13 @@ fn settle(runtime: &mut Runtime<App>, harness: &Harness<App>, at: f64) {
 
 /// Build box's r1 open on Evidence, with a check, a kept log and a handoff note.
 fn evidence(harness: &Harness<App>) -> Runtime<App> {
+    let checks = json!([{"id": "v1", "name": "bun test", "result": "fail", "expect": "pass",
+        "exit": 1, "at": "2026-11-05T11:00:00Z", "by": "collie"}]);
+    open_on(harness, "evidence", checks)
+}
+
+/// Build box's r1 open on `tab`, with `checks` as its verifications.
+fn open_on(harness: &Harness<App>, tab: &str, checks: Value) -> Runtime<App> {
     let mut app = App::default();
     for line in FLOCK.lines() {
         app.apply(serde_json::from_str(line).unwrap());
@@ -93,12 +100,12 @@ fn evidence(harness: &Harness<App>) -> Runtime<App> {
         },
     );
     runtime.frame(0.0);
-    runtime.update(|app, _| {
+    runtime.update(move |app, _| {
         app.open_record(
             "inst-build".into(),
             "r1".into(),
             "Build box".into(),
-            Some("evidence"),
+            Some(tab),
         )
     });
     let detail = json!({
@@ -110,8 +117,7 @@ fn evidence(harness: &Harness<App>) -> Runtime<App> {
         "outcome": {"gaps": [], "metrics": {"verifications": {"pass": 0, "fail": 0, "unstable": 0, "byCollie": 0},
             "slices": {"done": 0, "total": 0}, "rework": 0, "halts": [], "obstacles": []}},
         "finishedAt": 0, "findings": [], "steering": [],
-        "verifications": [{"id": "v1", "name": "bun test", "result": "fail", "expect": "pass",
-            "exit": 1, "at": "2026-11-05T11:00:00Z", "by": "collie"}],
+        "verifications": checks,
         "evidence": [{"name": "build.log", "bytes": 120}],
         "handoffFiles": [{"name": "notes.md", "bytes": 40}]
     });
@@ -249,4 +255,72 @@ fn an_output_that_could_not_be_read_says_so() {
             .is_some_and(|s| s.starts_with("Could not be read")),
         "{said}"
     );
+}
+
+/// `test` failed then passed, `repro` failed as it was expected to, `lint` passed then failed,
+/// and `e2e` was unstable.
+fn four_checks() -> Value {
+    let check = |id: &str, name: &str, result: &str, expect: &str, exit: i32, at: &str| {
+        json!({"id": id, "name": name, "result": result, "expect": expect, "exit": exit,
+            "at": format!("2026-11-05T{at}:00Z"), "by": "agent", "step": "build"})
+    };
+    json!([
+        check("t1", "test", "fail", "pass", 1, "10:00"),
+        check("r1", "repro", "fail", "fail", 1, "10:05"),
+        check("l1", "lint", "pass", "pass", 0, "10:10"),
+        check("t2", "test", "pass", "pass", 0, "10:30"),
+        check("e1", "e2e", "unstable", "pass", 3, "10:40"),
+        check("l2", "lint", "fail", "pass", 2, "10:50"),
+    ])
+}
+
+fn label(runtime: &Runtime<App>, key: &str) -> String {
+    named(runtime, key)["name"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string()
+}
+
+#[test]
+fn evidence_groups_each_check_by_name_and_proves_it_by_its_newest_attempt() {
+    let harness = Harness::<App>::new();
+    let mut runtime = open_on(&harness, "evidence", four_checks());
+    for (check, said) in [
+        ("test", "test: proved, 2 attempts"),
+        ("repro", "repro: proved, 1 attempt"),
+        ("lint", "lint: not proved, 2 attempts"),
+        ("e2e", "e2e: not proved, 1 attempt"),
+    ] {
+        assert_eq!(label(&runtime, &format!("checks-{check}")), said);
+    }
+    for (row, said) in [
+        ("check-t2", "test: pass, expected pass, exit 0"),
+        ("check-r1", "repro: fail, expected fail, exit 1"),
+        ("check-l2", "lint: fail, expected pass, exit 2"),
+        ("check-e1", "e2e: unstable, expected pass, exit 3"),
+    ] {
+        assert_eq!(label(&runtime, row), said, "the newest attempt leads");
+    }
+    assert!(!shown(&runtime, "check-t1"), "earlier attempts are folded");
+    tap(&mut runtime, "fold-check-test", 200.0);
+    assert_eq!(
+        label(&runtime, "check-t1"),
+        "test: fail, expected pass, exit 1"
+    );
+}
+
+#[test]
+fn review_and_test_lists_only_unproved_checks_and_all_checks_opens_to_every_one() {
+    let harness = Harness::<App>::new();
+    let mut runtime = open_on(&harness, "review", four_checks());
+    assert_eq!(runtime.state.record_tab(), "review");
+    let listed = |runtime: &Runtime<App>| {
+        ["test", "repro", "lint", "e2e"]
+            .into_iter()
+            .filter(|check| shown(runtime, &format!("checks-{check}")))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(listed(&runtime), ["lint", "e2e"]);
+    tap(&mut runtime, "fold-all-checks", 200.0);
+    assert_eq!(listed(&runtime), ["test", "repro", "lint", "e2e"]);
 }

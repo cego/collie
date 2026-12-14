@@ -26,9 +26,8 @@ fn through<T: DeserializeOwned + Serialize>(value: Value) -> serde_json::Result<
 pub fn retyped(tag: &str, part: Part, value: Value) -> serde_json::Result<Value> {
     match (tag, part) {
         // A stream ends with void, as `flock`'s payload is.
-        ("flock" | "say" | "runDetail", Part::Done) | ("flock", Part::Payload) => {
-            through::<()>(value)
-        }
+        ("flock" | "say" | "runDetail" | "taskRunEvidence", Part::Done)
+        | ("flock", Part::Payload) => through::<()>(value),
         ("flock", Part::Chunk) => through::<FlockItem>(value),
         ("syncNow", Part::Payload) => through::<SyncNowPayload>(value),
         ("syncNow", Part::Done) => through::<SyncNowSuccess>(value),
@@ -38,6 +37,16 @@ pub fn retyped(tag: &str, part: Part, value: Value) -> serde_json::Result<Value>
         ("runDetail", Part::Payload) => through::<crate::generated::RunDetailPayload>(value),
         ("runDetail", Part::Chunk) => through::<crate::generated::KeptRecord>(value),
         ("runDetail", Part::Error) => through::<ActionFailed>(value),
+        ("taskRuns", Part::Payload) => through::<crate::generated::TaskRunsPayload>(value),
+        ("taskRuns", Part::Done) => through::<Option<crate::generated::TaskRunsSuccess>>(value),
+        ("taskRuns", Part::Error) => through::<ActionFailed>(value),
+        ("taskRunEvidence", Part::Payload) => {
+            through::<crate::generated::TaskRunEvidencePayload>(value)
+        }
+        ("taskRunEvidence", Part::Chunk) => {
+            through::<Vec<crate::generated::TaskRunEvidence>>(value)
+        }
+        ("taskRunEvidence", Part::Error) => through::<ActionFailed>(value),
         ("artefacts", Part::Payload) => through::<crate::generated::ArtefactsPayload>(value),
         ("artefacts", Part::Done) => through::<crate::generated::ArtefactCollection>(value),
         ("artefactSearch", Part::Payload) => {

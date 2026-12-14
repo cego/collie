@@ -1,5 +1,7 @@
 # Ready to ship is a section of its own
 
+Amended by [ADR-draft-the-board-is-the-loop](draft-the-board-is-the-loop.md): D1's sections remain the host's and `collie board`'s; Desktop draws Phase columns, with Ready to ship as a card's state in Review & test.
+
 Builds on [ADR-0025](0025-a-card-is-facts-and-an-offer-is-a-declaration.md) (an offer is a
 declaration), [ADR-0029](0029-one-host-acts-for-a-run-and-a-workflows-name-decides-nothing.md)
 (a workflow's name decides nothing),

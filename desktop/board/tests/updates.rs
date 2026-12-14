@@ -1,5 +1,5 @@
 //! Desktop's own update, told wherever the human is: the app hears `updates` from its start,
-//! and a verified update offers Restart now and Later on every page.
+//! and a verified update waits at the sidebar's foot on every page with Restart now and Later.
 
 mod support;
 use support::clock::FrameAt;
@@ -36,8 +36,54 @@ fn a_ready_update_is_offered_on_the_board_without_opening_settings() {
     assert_eq!(runtime.state.nav.page, Page::Board);
     assert!(said(&runtime, "Collie 1.3.0 is ready"));
     let mut at = 200.0;
+    tap(&mut runtime, "update-notice", &mut at);
     tap(&mut runtime, "update-restart", &mut at);
     assert_eq!(harness.fake.asked_of("restart").len(), 1);
+}
+
+#[test]
+fn a_ready_update_waits_at_the_sidebars_foot_and_later_leaves_it_to_settings() {
+    let harness = Harness::<App>::new();
+    let mut runtime = started(&harness);
+    heard(&harness, &mut runtime, news("Ready", "1.3.0"), 100.0);
+    let notice = support::path_of(&runtime, "update-notice").expect("the notice");
+    assert!(notice.contains("sidebar-footer"), "{notice}");
+    let banners: Vec<String> = runtime
+        .elements()
+        .into_iter()
+        .filter(|e| {
+            [&e.text, &e.label]
+                .iter()
+                .any(|s| s.as_deref().is_some_and(|s| s.contains("1.3.0")))
+        })
+        .map(|e| e.path)
+        .filter(|path| !path.contains("sidebar-footer"))
+        .collect();
+    assert!(banners.is_empty(), "said above the page: {banners:?}");
+
+    let mut at = 200.0;
+    tap(&mut runtime, "update-notice", &mut at);
+    assert!(shown(&runtime, "update-restart"));
+    tap(&mut runtime, "update-later", &mut at);
+    assert!(!shown(&runtime, "update-later"), "the popover closed");
+    assert!(!shown(&runtime, "update-notice"));
+
+    runtime.state.open_page(Page::Settings);
+    settle(&harness, &mut runtime);
+    runtime.frame_at(at);
+    tap(&mut runtime, "settings-nav-About", &mut at);
+    let tree = runtime.accessibility_json();
+    let restart = within(&tree)
+        .into_iter()
+        .find(|n| n["key"] == "restart-desktop")
+        .expect("Settings › About offers the restart");
+    assert_eq!(restart["name"], "Restart Collie");
+    assert!(
+        !restart["states"]
+            .as_array()
+            .is_some_and(|s| s.iter().any(|one| one == "disabled")),
+        "{restart:#}"
+    );
 }
 
 fn within(node: &Value) -> Vec<&Value> {
@@ -56,14 +102,14 @@ fn shown(runtime: &Runtime<App>, key: &str) -> bool {
 }
 
 #[test]
-fn later_puts_the_notice_away_until_the_toolbar_brings_it_back() {
+fn later_puts_the_notice_away_and_the_same_news_does_not_bring_it_back() {
     let harness = Harness::<App>::new();
     let mut runtime = started(&harness);
     heard(&harness, &mut runtime, news("Ready", "1.3.0"), 100.0);
     let mut at = 200.0;
+    tap(&mut runtime, "update-notice", &mut at);
     tap(&mut runtime, "update-later", &mut at);
     assert!(!shown(&runtime, "update-notice"));
-    assert!(said(&runtime, "Collie 1.3.0 is ready to install"));
 
     // The same news again, as each later check says it, does not bring it back.
     heard(&harness, &mut runtime, news("Ready", "1.3.0"), at);
@@ -71,10 +117,6 @@ fn later_puts_the_notice_away_until_the_toolbar_brings_it_back() {
     runtime.invalidate();
     runtime.frame_at(at + 100.0);
     assert!(!shown(&runtime, "update-notice"));
-
-    tap(&mut runtime, "update-toolbar", &mut at);
-    assert!(shown(&runtime, "update-notice"));
-    assert!(!shown(&runtime, "update-toolbar"));
     assert!(harness.fake.asked_of("restart").is_empty());
 }
 
@@ -84,6 +126,7 @@ fn a_newer_ready_version_is_offered_again_after_later() {
     let mut runtime = started(&harness);
     heard(&harness, &mut runtime, news("Ready", "1.3.0"), 100.0);
     let mut at = 200.0;
+    tap(&mut runtime, "update-notice", &mut at);
     tap(&mut runtime, "update-later", &mut at);
     heard(&harness, &mut runtime, news("Ready", "1.4.0"), at);
     assert!(shown(&runtime, "update-notice"));
@@ -99,6 +142,7 @@ fn restart_is_asked_once_however_often_it_is_pressed_and_never_without_a_press()
     }
     assert!(harness.fake.asked_of("restart").is_empty());
     let mut at = 400.0;
+    tap(&mut runtime, "update-notice", &mut at);
     tap(&mut runtime, "update-restart", &mut at);
     runtime.state.restart_to_update();
     runtime.invalidate();
@@ -125,8 +169,7 @@ fn a_refused_restart_is_said_in_the_notice_and_can_be_pressed_again() {
     let mut runtime = started(&harness);
     heard(&harness, &mut runtime, news("Ready", "1.3.0"), 100.0);
     let mut at = 200.0;
-    tap(&mut runtime, "update-later", &mut at);
-    tap(&mut runtime, "update-toolbar", &mut at);
+    tap(&mut runtime, "update-notice", &mut at);
     tap(&mut runtime, "update-restart", &mut at);
     harness.fake.answer(
         "restart",
@@ -145,11 +188,12 @@ fn a_refused_restart_is_said_in_the_notice_and_can_be_pressed_again() {
 }
 
 #[test]
-fn a_refused_restart_stays_said_after_later_until_put_off_again() {
+fn later_puts_a_refused_restart_away_too() {
     let harness = Harness::<App>::new();
     let mut runtime = started(&harness);
     heard(&harness, &mut runtime, news("Ready", "1.3.0"), 100.0);
     let mut at = 200.0;
+    tap(&mut runtime, "update-notice", &mut at);
     tap(&mut runtime, "update-restart", &mut at);
     harness.fake.answer(
         "restart",
@@ -160,7 +204,6 @@ fn a_refused_restart_stays_said_after_later_until_put_off_again() {
     runtime.invalidate();
     runtime.frame_at(at);
     assert!(!shown(&runtime, "update-notice"));
-    assert!(shown(&runtime, "update-toolbar"));
 }
 
 #[test]
@@ -169,6 +212,7 @@ fn a_restart_refused_after_later_brings_the_notice_back_to_say_why() {
     let mut runtime = started(&harness);
     heard(&harness, &mut runtime, news("Ready", "1.3.0"), 100.0);
     let mut at = 200.0;
+    tap(&mut runtime, "update-notice", &mut at);
     tap(&mut runtime, "update-later", &mut at);
     assert!(!shown(&runtime, "update-notice"));
     // Settings' Restart Collie, which `tests/settings.rs` presses.
@@ -243,6 +287,8 @@ fn a_download_is_said_in_the_toolbar_and_a_failed_check_only_in_settings() {
     runtime.state.open_page(Page::Settings);
     settle(&harness, &mut runtime);
     runtime.frame_at(300.0);
+    let mut at = 400.0;
+    tap(&mut runtime, "settings-nav-About", &mut at);
     assert!(said(&runtime, "Could not check for updates: offline"));
 }
 

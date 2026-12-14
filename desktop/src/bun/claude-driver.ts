@@ -81,6 +81,7 @@ export const claudeDriver: <Server>(
       const session = claude.query({
         prompt: Stream.toAsyncIterable(Stream.fromQueue(inbox)),
         options: sessionOptions({
+          scope: opts.flock.scope,
           cwd: opts.cwd(),
           session: known === undefined ? { sessionId: id } : { resume: id },
           model,

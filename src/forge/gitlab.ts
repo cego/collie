@@ -36,6 +36,7 @@ import type { Runner } from "../mr";
 import type {
   DeployTier,
   ProductionWaitRead,
+  ReleasedRead,
   DeployedRead,
   StagingEnvironment,
   StagingRead,
@@ -383,7 +384,9 @@ const reviewRequests = (host: string, login: string, cwd: string) =>
     },
   );
 
-const Environments = Schema.Array(Schema.Struct({ name: Schema.String, tier: optionalText }));
+const Environments = Schema.Array(
+  Schema.Struct({ name: Schema.String, tier: optionalText, external_url: optionalText }),
+);
 const Deployments = Schema.Array(
   Schema.Struct({ sha: Schema.String, environment: Schema.Struct({ name: Schema.String }) }),
 );
@@ -482,6 +485,33 @@ function productionWait(ref: MrRef, mergedSha: string, cwd: string) {
   return returned;
 }
 
+const TagRefs = Schema.Array(Schema.Struct({ name: Schema.String }));
+
+function releasedIn(ref: MrRef, mergedSha: string, cwd: string) {
+  const returned: Effect.Effect<ReleasedRead, never, ForgeHttp> = Effect.gen(function* () {
+    const reached = projectRest(ref, cwd);
+    if (!reached.ok) {
+      return reached;
+    }
+    if (mergedSha === "") {
+      return { ok: false, reason: "no merged commit to look for" };
+    }
+    const refs = yield* reached.rest(
+      TagRefs,
+      `repository/commits/${mergedSha}/refs?type=tag&per_page=100`,
+    );
+    if (!refs.ok) {
+      return refs;
+    }
+    const names = Arr.sort(
+      Arr.map(refs.value, (one) => one.name),
+      Order.make<string>((a, b) => Str.localeCompare(b, undefined, { numeric: true })(a)),
+    );
+    return { ok: true, tag: names.at(-1) ?? null };
+  });
+  return returned;
+}
+
 function deployed(ref: MrRef, tier: DeployTier, cwd: string) {
   const returned: Effect.Effect<DeployedRead, never, ForgeHttp> = Effect.gen(function* () {
     const reached = projectRest(ref, cwd);
@@ -561,6 +591,7 @@ function stagingEnvironments<R>(
       reason: `GitLab could not read ${ref.project}'s stage environments: ${reason}`,
     });
     const names: Array<string> = [];
+    const addresses = new Map<string, string>();
     for (let page = 1; ; page++) {
       const listed = yield* api.rest(Environments, `environments?per_page=100&page=${page}`);
       if (!listed.ok) {
@@ -569,6 +600,9 @@ function stagingEnvironments<R>(
       for (const env of listed.value) {
         if (env.tier === "staging") {
           names.push(env.name);
+          if (env.external_url) {
+            addresses.set(env.name, env.external_url);
+          }
         }
       }
       if (listed.value.length < 100) {
@@ -621,7 +655,10 @@ function stagingEnvironments<R>(
           break;
         }
       }
-      environments.push({ name, live, hasCommit });
+      const url = addresses.get(name);
+      environments.push(
+        url === undefined ? { name, live, hasCommit } : { name, live, hasCommit, url },
+      );
     }
     return { ok: true, environments };
   });
@@ -2001,6 +2038,7 @@ export const gitlab: Forge = {
     ),
   liveTier,
   productionWait,
+  releasedIn,
   deployed,
   stagingEnvironments,
   readReview,

@@ -1,11 +1,17 @@
 import * as Arr from "effect/Array";
 import * as Str from "effect/String";
 import { pipe as pipe_ } from "effect/Function";
+import * as BunSocketServer from "@effect/platform-bun/BunSocketServer";
+import * as RpcGroup from "effect/rpc/RpcGroup";
+import * as RpcSerialization from "effect/rpc/RpcSerialization";
+import * as RpcServer from "effect/rpc/RpcServer";
+import * as Reactivity from "effect/reactivity/Reactivity";
 import {
   ConfigProvider,
   Effect,
   Fiber,
   FileSystem,
+  Layer,
   Option,
   Schema,
   Stream,
@@ -24,7 +30,14 @@ import type { JsonObject } from "../src/schema";
 import { answerRead, checkLines, TOOLS, toolNamed } from "../src/tools";
 import { herdLines } from "../src/toolkit";
 import { buildBoard } from "../src/board";
-import { Flow, SECTIONS, sortBoard, recordIn } from "../src/board-model";
+import {
+  Flow,
+  FrontDoorRpcs,
+  IdentityRpc,
+  SECTIONS,
+  sortBoard,
+  recordIn,
+} from "../src/board-model";
 import { encodeVerifying, VERIFYING } from "../src/verify";
 import { RunRecords } from "../src/run-records";
 import { memoryWaitOf, waitForMemory } from "../src/memory-wait";
@@ -32,7 +45,7 @@ import { hostRecords, madeRun, recordsAt } from "./support/records";
 import { task } from "./support/task";
 import { runEffect } from "./support/effect";
 import { epochMs } from "../src/time";
-import { connect, frontDoor, socketOf } from "../src/host";
+import { BUILD, connect, frontDoor, socketOf } from "../src/host";
 import { MODULES, hosted, hostedRun, settledRun } from "./support/hosted";
 import { FakeBin } from "./support/bin";
 import { forgeOnPath, serveForges } from "./support/forge";
@@ -43,6 +56,10 @@ import { Rig } from "./support/recorder";
 import { chatContextFor } from "../src/statusline";
 import { takeShared } from "../src/config";
 import { machineName } from "../src/peers";
+import { FIRST_SPEC } from "./task-context.fixture";
+import { editSpec } from "../src/task-context";
+import { exec } from "./support/command";
+import { ROOT, watching } from "./support/watching";
 import { sessionOptions } from "../desktop/src/bun/session";
 import {
   editSettings,
@@ -296,12 +313,18 @@ const INVENTORY: ReadonlyArray<readonly [string, Route]> = [
   ["task create", { route: "write", tool: "collie_do" }],
   ["task file", { route: "write", tool: "collie_do" }],
   ["task intake", { route: "write", tool: "collie_do" }],
+  ["task intake-issue", { route: "write", tool: "collie_do" }],
   ["task publish", { route: "write", tool: "collie_do" }],
   ["task progress", { route: "write", tool: "collie_do" }],
   ["task follow", { route: "write", tool: "collie_do" }],
   ["task unfollow", { route: "write", tool: "collie_do" }],
+  ["task archive", { route: "write", tool: "collie_do" }],
+  ["task restore", { route: "write", tool: "collie_do" }],
+  ["task chat", { route: "write", tool: "collie_do" }],
+  ["task start", { route: "write", tool: "collie_do" }],
   ["task post", { route: "write", tool: "collie_do" }],
   ["task amend", { route: "write", tool: "collie_do" }],
+  ["act", { route: "write", tool: "collie_do" }],
   ["task changes", { route: "read", tool: "collie_task_changes", input: { task: "task-1" } }],
   ["project list", { route: "shell" }],
   ["project create", { route: "write", tool: "collie_do" }],
@@ -311,9 +334,20 @@ const INVENTORY: ReadonlyArray<readonly [string, Route]> = [
   ["project restore", { route: "write", tool: "collie_do" }],
   ["project link-linear", { route: "write", tool: "collie_do" }],
   ["project unlink-linear", { route: "write", tool: "collie_do" }],
+  ["project repository", { route: "write", tool: "collie_do" }],
+  ["project repositories", { route: "shell" }],
+  ["project shared-branch", { route: "write", tool: "collie_do" }],
+  ["project shared-branches", { route: "shell" }],
+  ["project suggestions", { route: "read", tool: "collie_herd" }],
+  ["project dismiss-suggestion", { route: "write", tool: "collie_do" }],
   ["project linear", { route: "read", tool: "collie_linear", input: { project: "p-1" } }],
+  ["project backlog", { route: "read", tool: "collie_backlog", input: { project: "p-1" } }],
   ["project handover", { route: "read", tool: "collie_handover", input: { project: "p-1" } }],
   ["project guidance", { route: "read", tool: "collie_guidance", input: {} }],
+  ["project describe", { route: "write", tool: "collie_do" }],
+  ["project show", { route: "read", tool: "collie_project", input: { project: "p-1" } }],
+  ["project manager", { route: "write", tool: "collie_do" }],
+  ["project tell", { route: "write", tool: "collie_do" }],
   ["settings list", { route: "shell" }],
   ["settings set", { route: "shell" }],
   ["run output", { route: "read", tool: "collie_run", input: { run: RUN } }],
@@ -514,6 +548,81 @@ test("every operation a human has, native chat has a route to", () =>
         expect([forbidden, kinds.includes(forbidden)]).toEqual([forbidden, false]);
       }
       expect(registeredKinds()).not.toContain("confirm");
+    }),
+  ));
+
+test("native chat and collie act record their own criterion ticks", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const rig = yield* Rig.scoped();
+      const host = watching(rig);
+      yield* rig.startCore();
+      const forge = yield* host.gitlab({ installed: true, loggedIn: [], login: "mk", mrs: [] });
+      yield* host.session(
+        forge,
+        Effect.gen(function* () {
+          const env = host.env();
+          const socket = socketOf(env.stateDir);
+          const identity = RpcGroup.make(IdentityRpc);
+          const group = FrontDoorRpcs.omit("board", "faces", "boardFresh").merge(identity);
+          const handlers = yield* host.doorHandlers;
+          yield* Layer.build(
+            RpcServer.layer(group).pipe(
+              Layer.provide(Layer.succeedContext(handlers)),
+              Layer.provide(
+                identity.toLayer({
+                  identity: () =>
+                    Effect.succeed({ build: BUILD, pid: process.pid, dir: env.stateDir }),
+                }),
+              ),
+              Layer.provide(RpcServer.layerProtocolSocketServer),
+              Layer.provide(RpcSerialization.layerNdjson),
+              Layer.provide(BunSocketServer.layer({ path: socket })),
+            ),
+          );
+          const door = yield* frontDoor(socket);
+          const [made] = yield* door.act({
+            request: "criteria-task",
+            actions: [{ kind: "create_task", instruction: "Handle duplicate refunds" }],
+          });
+          const task = made?.task ?? "";
+          const edited = yield* editSpec({
+            task,
+            text: FIRST_SPEC,
+            expected: 0,
+            actor: "the board",
+          });
+          expect(edited.applied).toBe(true);
+          const action = {
+            kind: "criterion_tick",
+            task,
+            ticket: "1",
+            criterion: "A second refund of one order refunds once.",
+            ticked: true,
+          };
+          const answer = yield* toolNamed("collie_do")!.call(env, { actions: [action] });
+          expect(answer).toContain("criterion_tick: applied");
+          expect((yield* door.taskContext({ task }))?.criteria?.[0]?.tick).toMatchObject({
+            ticked: true,
+            by: { name: "chat", origin: "chat" },
+          });
+
+          const cli = yield* exec(
+            [
+              process.execPath,
+              `${ROOT}src/main.ts`,
+              "act",
+              encodeJson({ ...action, ticked: false }),
+            ],
+            { cwd: rig.projectDir, env: env.raw },
+          );
+          expect(cli).toMatchObject({ exitCode: 0 });
+          expect((yield* door.taskContext({ task }))?.criteria?.[0]?.tick).toMatchObject({
+            ticked: false,
+            by: { name: "the CLI", origin: "cli" },
+          });
+        }),
+      );
     }),
   ));
 
@@ -878,6 +987,7 @@ test("a Machine's Native chat and Desktop's Flock chat are given the same Standi
       const env = rig.pluginEnv();
       let flock = NO_FLOCK_SETTINGS;
       const flockChat = sessionOptions({
+        scope: undefined,
         cwd: "/state/collie-desktop",
         session: { resume: "5c1e6c8e-0000-4000-8000-000000000000" },
         model: "opus",
@@ -909,7 +1019,7 @@ test("a Machine's Native chat and Desktop's Flock chat are given the same Standi
         [{ key: "standing_direction", ...flock.settings["standing_direction"]! }],
         "desktop-1",
         "2026-10-02T09:31:00.000Z",
-      );
+      ).pipe(Effect.provide(Reactivity.layer));
 
       const native = yield* chatContextFor(env);
       expect(native).toContain("Stage only; production waits for my go.");
@@ -1068,4 +1178,44 @@ test("a superseded line naming its own Run as <this machine>:<run> is refused as
       expect(said).toContain(`cannot name ${run.id}, the Run it is recorded on`);
       expect(yield* hostRecords(world.state, readDispositions(run.dir))).toEqual([]);
     }),
+  ));
+
+test("chat hands a ready spec over on the human's words as task start does, and without them proposes it", () =>
+  hosted(
+    "collie-parity-hand-over-",
+    ({ world, env }) =>
+      Effect.gen(function* () {
+        const host = yield* connect(world.state);
+        const handOver = (said: string | undefined, instruction: string) =>
+          Effect.gen(function* () {
+            const asker =
+              said === undefined ? { origin: "chat" as const } : { origin: "chat" as const, said };
+            const made = yield* toolNamed("collie_do")!.call(
+              { ...env, asker },
+              { actions: [{ kind: "create_task", instruction }] },
+            );
+            const task = /task-[0-9a-f]{8}/.exec(made)?.[0] ?? "";
+            const asked = yield* toolNamed("collie_do")!.call(
+              { ...env, asker },
+              {
+                actions: [
+                  { kind: "task_edit_spec", task, text: FIRST_SPEC, base_revision: 0 },
+                  { kind: "task_start", task, revision: 1, workspace: world.project },
+                ],
+              },
+            );
+            const run = /run-[0-9a-f]{8}/.exec(asked)?.[0];
+            return {
+              task,
+              asked,
+              in: run === undefined ? null : ((yield* host.run({ runId: run }))?.task ?? null),
+            };
+          });
+        const spoken = yield* handOver("hand the refund spec to Collie", "Refund once");
+        expect(spoken.in).toBe(spoken.task);
+        const unspoken = yield* handOver(undefined, "Refund twice");
+        expect(unspoken.asked).toContain("waiting for a human's yes");
+        expect(unspoken.in).toBeNull();
+      }),
+    ["hand-over.workflow.ts"],
   ));

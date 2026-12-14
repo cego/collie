@@ -3,15 +3,15 @@ import * as Str from "effect/String";
 import * as Order from "effect/Order";
 import * as Rec from "effect/Record";
 import { Effect, FileSystem, Option, Schema } from "effect";
-import { appendRunJournal, readRunJournal, runJournal } from "./journal";
 import { readControl, readingContext } from "./compaction";
 import type { CompactionPorts } from "./compaction";
 import { launchDir, readLaunches, stemOf } from "./launches";
 import type { Launched } from "./launches";
 import { shell } from "./mr";
+import { RunRecords, runOfDir } from "./run-records";
 import { isoAt, nowIso } from "./time";
-import { adds, ledgerOf, readSource, Source, UsageEntry } from "./usage-ledger-model";
-import type { Reading, Startup } from "./usage-ledger-model";
+import { readSource, Source, UsageEntry } from "./usage-ledger-model";
+import type { Reading, Startup, UsageTotalRow } from "./usage-ledger-model";
 
 export interface LedgerDeps {
   readonly dir: string;
@@ -31,16 +31,65 @@ export interface LedgerAgent {
 }
 
 const UsageJson = Schema.fromJsonString(UsageEntry);
-const ledgerPath = (runDir: string) => runJournal(runDir, "usage.jsonl");
+const decodeUsage = Schema.decodeUnknownOption(UsageJson);
+
+const summaryEntriesOf = (totals: ReadonlyArray<UsageTotalRow>) =>
+  Arr.map(totals, (row) => {
+    const entry: UsageEntry = {
+      what: "request",
+      key: `totals:${row.model}`,
+      at: row.updated_at,
+      agent: "summary",
+      session: "summary",
+      parent: null,
+      step: "summary",
+      harness: "summary",
+      model: row.model === "" ? null : row.model,
+      effort: null,
+      head: null,
+      count: row.requests,
+      input: row.input_tokens,
+      cacheRead: row.cache_read_tokens,
+      cacheCreation: row.cache_write_tokens,
+      output: row.output_tokens,
+      reasoning: row.reasoning_tokens,
+    };
+    return entry;
+  });
 
 export const appendUsage = (runDir: string, entry: UsageEntry) =>
-  appendRunJournal(ledgerPath(runDir), UsageJson, entry);
+  RunRecords.use((records) =>
+    records.recordUsageEntries !== undefined
+      ? records.recordUsageEntries(runOfDir(runDir), [entry])
+      : Effect.void,
+  );
+
+export const readUsageTotals = Effect.fn("UsageLedger.readTotals")(function* (runDir: string) {
+  const run = runOfDir(runDir);
+  return yield* RunRecords.use((records) =>
+    records.usageTotals !== undefined ? records.usageTotals(run) : Effect.succeed([]),
+  );
+});
 
 export const readUsage = Effect.fn("UsageLedger.read")(function* (runDir: string) {
-  const none: Array<UsageEntry> = [];
-  return yield* readRunJournal(ledgerPath(runDir), UsageJson).pipe(
-    Effect.orElseSucceed(() => none),
+  const run = runOfDir(runDir);
+  const rawEvents = yield* RunRecords.use((records) =>
+    records.usageEvents !== undefined ? records.usageEvents(run) : Effect.succeed([]),
   );
+  if (rawEvents.length > 0) {
+    const entries: Array<UsageEntry> = [];
+    for (const raw of rawEvents) {
+      const parsed = decodeUsage(raw);
+      if (Option.isSome(parsed)) {
+        entries.push(parsed.value);
+      }
+    }
+    return entries;
+  }
+  const totals = yield* RunRecords.use((records) =>
+    records.usageTotals !== undefined ? records.usageTotals(run) : Effect.succeed([]),
+  );
+  return totals.length > 0 ? summaryEntriesOf(totals) : [];
 });
 
 const STATE = "ledger.json";
@@ -133,8 +182,6 @@ export const recordFrom = Effect.fn("UsageLedger.recordFrom")(function* (
   const state = yield* readState(stateFile);
   const sources = Arr.dedupeWith([...state.sources, ...found], (a, b) => a.path === b.path);
   const { readings, offsets } = yield* readNew(sources, state.offsets);
-  const evidence = `${deps.dir}/evidence/${at.run}`;
-  const ledger = ledgerOf(yield* readUsage(evidence));
   const launches = Arr.sortWith(
     Arr.filter(
       yield* readLaunches(at.run).pipe(Effect.orElseSucceed(() => [])),
@@ -220,23 +267,12 @@ export const recordFrom = Effect.fn("UsageLedger.recordFrom")(function* (
       });
     }
   }
-  // WARNING: a Heal's sessions may be recorded before it was known to be one.
-  if (at.heal === true) {
-    for (const kept of ledger.sessions.values()) {
-      if (kept.agent === at.agent) {
-        read.push({ ...kept, recovery: true });
-      }
-    }
-  }
-
-  const batch = ledgerOf(read);
-  const fresh = Arr.filter(
-    [...batch.requests.values(), ...batch.happenings.values(), ...batch.sessions.values()],
-    (entry) => adds(ledger, entry),
+  // WARNING: a Heal's sessions may be recorded before it was known to be one; handled in-transaction against collie_run_usage_events.
+  yield* RunRecords.use((records) =>
+    records.recordUsageEntries !== undefined
+      ? records.recordUsageEntries(at.run, read, at.heal === true ? at.agent : undefined)
+      : Effect.void,
   );
-  for (const entry of fresh) {
-    yield* appendUsage(evidence, entry);
-  }
   yield* fs.makeDirectory(agent.dir, { recursive: true });
   yield* fs.writeFileString(
     stateFile,

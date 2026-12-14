@@ -1,6 +1,9 @@
 # A Project’s board and chat share a scope
 
-**Status: accepted, to be built.**
+**Status: accepted, to be built.** Its reading that the Project chat Desktop draws is the
+Project's Manager is superseded by [ADR-draft-a-project-manager-is-a-long-lived-agent-of-its-project](draft-a-project-manager-is-a-long-lived-agent-of-its-project.md) wherever the Project's host serves a Manager:
+there the Manager is a long-lived agent on that host, and the Project chat stands in for it
+only where the host serves none, or the Manager is paused.
 
 Desktop currently has one Flock chat with access to work across Machines. The existing
 board Filter changes what an operator sees. When an operator switches to a Project to
@@ -13,8 +16,10 @@ board and resumes its Project chat. Desktop already groups the Runs for a piece 
 on one Task card. Selecting a Project narrows the set of Tasks on the board.
 [Board decision](0013-the-board-is-cards-of-tasks.md)
 
-The selected Project focuses its chat; it does not bound it. A Project chat has the
-Flock chat's tools, files, shell and servers. Each turn starts with the Project's Tasks,
+The selected Project focuses its chat; it does not bound it. A Project chat has
+Collie tools, this computer's file and shell tools, each Machine's `collie_read`,
+`collie_glob`, `collie_grep`, `collie_write` and `collie_edit`, and the human's own MCP
+servers. Each turn starts with the Project's Tasks,
 and a request that names no scope is about them. Asked, it reads and acts anywhere in
 the Flock. A Project is its Tasks, across repositories and Machines, with no folder of
 its own. Every message keeps the scope it was sent in, so a reply that arrives after the
@@ -79,8 +84,8 @@ earlier decisions. Its remit includes composability, flexibility, ease of testin
 performance and usability for both agents and humans. Its context is scoped to the
 Project and the Task under discussion.
 
-Flock chat and all Project Managers share one harness, model and reasoning effort
-setting. The controls in either chat make that shared scope explicit. A change takes
+Flock chat and every Project chat share one harness, model and reasoning effort
+setting; a host-run Manager takes its own from the `manager` settings ([ADR-draft-a-project-manager-is-a-long-lived-agent-of-its-project](draft-a-project-manager-is-a-long-lived-agent-of-its-project.md)). The controls in either chat make that shared scope explicit. A change takes
 effect on the next turn. A turn in progress finishes with its original settings.
 Workflow Runs keep their own configuration.
 
@@ -92,7 +97,8 @@ can inspect and correct the handover. Completed commitments remain traceable on
 their Tasks. Each question brings in the relevant entries and source records.
 Handover maintenance leaves changes to standing guidance subject to operator approval.
 
-Project chat reaches that Project’s Manager. The operator can discuss an outcome once
+Project chat reaches that Project’s Manager where its host serves none; otherwise the
+Manager is the host-run agent of [ADR-draft-a-project-manager-is-a-long-lived-agent-of-its-project](draft-a-project-manager-is-a-long-lived-agent-of-its-project.md), and Desktop draws no Project chat for it. The operator can discuss an outcome once
 and leave the Manager to brief the relevant Runs and agents, relay their findings,
 settle technical disagreements and record decisions on the Task. It acts on reversible
 choices and escalates to the operator before a destructive action that would be

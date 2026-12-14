@@ -1,5 +1,6 @@
 // WARNING: The discipline is in the lines: `claimed:` keeps a claim from reading as a pass, and `missing` is always emitted.
 import * as Str from "effect/String";
+import { HAND_OVER_WORKFLOW, handOverLine } from "./task-hand-over";
 import * as Arr from "effect/Array";
 import * as Rec from "effect/Record";
 import { CommandLine } from "effect/process";
@@ -94,6 +95,17 @@ export function describeAction(action: Action) {
           ...(on.length === 0 ? [] : [`on ${Arr.join(on, ", ")}`]),
           ...(decided.length === 0 ? [] : [`with ${Arr.join(decided, ", ")} already decided`]),
           ...(checks.length === 0 ? [] : [`letting Collie run ${Arr.join(checks, "; ")}`]),
+        ],
+        " ",
+      );
+    }
+    case "task_start": {
+      const on = named(action.inputs ?? {});
+      return Arr.join(
+        [
+          `${handOverLine(action.task, action.revision)} with ${action.workflow ?? HAND_OVER_WORKFLOW}`,
+          `in ${action.workspace ?? "the checkout it planned in"}`,
+          ...(on.length === 0 ? [] : [`on ${Arr.join(on, ", ")}`]),
         ],
         " ",
       );

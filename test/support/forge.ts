@@ -207,6 +207,7 @@ export const ForgeModel = Schema.Struct({
         deployed: Schema.optionalKey(Schema.String),
         failed: Schema.optionalKey(Schema.String),
         job: Schema.optionalKey(Schema.String),
+        url: Schema.optionalKey(Schema.String),
         removed: Schema.optionalKey(Schema.Boolean),
         deployments: Schema.optionalKey(
           Schema.Array(
@@ -216,6 +217,7 @@ export const ForgeModel = Schema.Struct({
               job: Schema.optionalKey(Schema.String),
               jobId: Schema.optionalKey(Schema.Finite),
               logUrl: Schema.optionalKey(Schema.String),
+              url: Schema.optionalKey(Schema.String),
               pipeline: Schema.optionalKey(
                 Schema.Struct({ ref: Schema.String, sha: Schema.String }),
               ),
@@ -327,6 +329,10 @@ export const ForgeModel = Schema.Struct({
         at: Schema.String,
       }),
     ),
+  ),
+  // WARNING: oldest first, so GitHub's latest release is the last one.
+  releases: Schema.optionalKey(
+    Schema.Array(Schema.Struct({ tag: Schema.String, sha: Schema.String })),
   ),
   tags: Schema.optionalKey(
     Schema.Array(
@@ -1097,6 +1103,17 @@ function glab(model: ForgeModel, args: ReadonlyArray<string>, under: Under) {
           : json({ default_branch: model.defaultBranch ?? "main" });
       return returned;
     }
+    const tagRefs = /\/repository\/commits\/([^/?]+)\/refs\?type=tag/.exec(route);
+    if (tagRefs) {
+      const returned: Answer = json(
+        Arr.flatMap(model.releases ?? [], (release) =>
+          releaseCarries(model, release.sha, tagRefs[1]!)
+            ? [{ type: "tag", name: release.tag }]
+            : [],
+        ),
+      );
+      return returned;
+    }
     if (/^projects\/[^/]+\/protected_branches/.test(route)) {
       const returned: Answer =
         model.protectionDown === true
@@ -1125,7 +1142,11 @@ function glab(model: ForgeModel, args: ReadonlyArray<string>, under: Under) {
       const returned: Answer = json(
         pageOf(
           route,
-          Arr.map(environments, ({ name, tier }) => ({ name, tier })),
+          Arr.map(environments, ({ name, tier, url }) => ({
+            name,
+            tier,
+            external_url: url ?? null,
+          })),
         ),
       );
       return returned;
@@ -1412,6 +1433,9 @@ function glab(model: ForgeModel, args: ReadonlyArray<string>, under: Under) {
   const returned: Answer = no();
   return returned;
 }
+
+const releaseCarries = (model: ForgeModel, released: string, merged: string) =>
+  released === merged || (model.ancestry?.[released] ?? []).includes(merged);
 
 function pipelineStart(
   model: ForgeModel,
@@ -1902,6 +1926,7 @@ const deploymentsOf = (model: ForgeModel) =>
         jobId: "jobId" in one ? one.jobId : undefined,
         logUrl: "logUrl" in one ? one.logUrl : undefined,
         pipeline: "pipeline" in one ? one.pipeline : undefined,
+        url: "url" in one ? one.url : env.url,
       }),
     ),
   );
@@ -1924,6 +1949,11 @@ function ghApi(model: ForgeModel, route: string, args: ReadonlyArray<string>) {
   const issue = issueApi("github", model, route, args);
   if (issue !== null) {
     const returned: Answer = issue;
+    return returned;
+  }
+  if (/^repos\/[^/]+\/[^/]+\/releases\/latest$/.test(route)) {
+    const latest = model.releases?.at(-1);
+    const returned: Answer = latest === undefined ? no() : json({ tag_name: latest.tag });
     return returned;
   }
   if (/^repos\/[^/]+\/[^/]+$/.test(route)) {
@@ -2182,13 +2212,17 @@ function ghApi(model: ForgeModel, route: string, args: ReadonlyArray<string>) {
         state: one.state,
         log_url:
           one.logUrl ?? (jobId > 0 ? `https://${mr?.project}/actions/runs/7/job/${jobId}` : ""),
+        environment_url: one.url ?? "",
       },
     ]);
     return returned;
   }
   const compare = /\/compare\/([^.]+)\.\.\.(.+)$/.exec(route);
   if (compare) {
-    const [, merged = "", live = ""] = compare;
+    const [, merged = "", said = ""] = compare;
+    const live =
+      Option.getOrUndefined(Arr.findFirst(model.releases ?? [], (one) => one.tag === said))?.sha ??
+      said;
     if ((model.gone ?? []).includes(merged)) {
       const returned: Answer = no();
       return returned;
@@ -3193,6 +3227,10 @@ export const inProcessForgeSpawner = Layer.effect(
       const explicit = command.options.env;
       const extend = command.options.extendEnv !== false;
       return Effect.gen(function* () {
+        const cwd = command.options.cwd;
+        if (cwd !== undefined && !(yield* fs.exists(cwd))) {
+          return yield* real.spawn(command);
+        }
         const env: Record<string, string> = {};
         for (const key of GLAB_ENV_KEYS) {
           if (unset.has(key)) {
