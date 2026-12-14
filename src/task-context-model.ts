@@ -19,7 +19,9 @@ export const SpecView = Schema.Struct({
   objective: Schema.String,
   done: Schema.NullOr(Schema.String),
   text: Schema.String,
-  tickets: Schema.Array(SpecTicketView),
+  tickets: Schema.Array(
+    Schema.Struct({ ...SpecTicketView.fields, text: Schema.optionalKey(Schema.String) }),
+  ),
   // WARNING: where it came from, so an adopted revision opens its Run's plan as it stood.
   source: Schema.NullOr(
     Schema.Struct({

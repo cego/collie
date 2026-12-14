@@ -18,7 +18,7 @@ use crate::{App, flow, icons};
 use collie_desktop_protocol::generated::{
     Agent, Category, DetailMr, EvidenceItem, Finding, GlyphState, Lane, Node, NodeRun, Plan,
     PlanFileChange, PlanSent, Review, Ships, Side as FindingSide, Task, TaskChangesSuccess,
-    TaskContextSuccessCurrent, Verification, VerificationResult,
+    TaskContextSuccessCurrent, TaskContextSuccessCurrentTicket, Verification, VerificationResult,
 };
 use collie_desktop_terminal::view::{Link, Tab as Pane, rgb_of, terminal};
 use rune::{El, Key, KeyEvent, ScrollSpec, SurfaceFit, Transition, Tx, col, row, text};
@@ -589,7 +589,7 @@ fn plan_and_chat(app: &App, record: &Record, k: &Kit) -> El {
         .key("plan-chat");
     let current = super::overview::read_of(record).and_then(|read| read.current.as_ref());
     let reading = current.filter(|_| record.spec_file.is_some());
-    let run_plan = (current.is_none() && record.detail().is_some_and(|d| d.plan.is_some()))
+    let run_plan = (reading.is_none() && record.detail().is_some_and(|d| d.plan.is_some()))
         .then(|| plan_tab(app, record, k));
     let wide = reading.is_some() || run_plan.is_some();
     let plan = match reading {
@@ -3450,26 +3450,18 @@ pub(super) enum Read<'a> {
     Spec(&'a TaskContextSuccessCurrent),
 }
 
-/// A ticket's own section of the Task spec, from its heading to the next of its level or above.
-fn ticket_section(text: &str, id: &str) -> Option<String> {
-    let number = id.trim_start_matches('0');
-    let level = |line: &str| line.chars().take_while(|c| *c == '#').count();
-    let mut lines = text.lines().skip_while(|line| {
-        level(line) != 3
-            || line[3..]
-                .trim_start()
-                .trim_start_matches('0')
-                .split(|c: char| !c.is_ascii_digit())
-                .next()
-                != Some(number)
-    });
-    let heading = lines.next()?;
-    let mut section = vec![heading];
-    section.extend(lines.take_while(|line| !(1..=3).contains(&level(line))));
-    while section.last().is_some_and(|line| line.trim().is_empty()) {
-        section.pop();
-    }
-    Some(section.join("\n") + "\n")
+/// A ticket as Hand to Collie writes its file; an older host sends no text, so its criteria stand in.
+fn ticket_file(ticket: &TaskContextSuccessCurrentTicket) -> String {
+    let body = match &ticket.text {
+        Some(text) => text.trim().to_string(),
+        None => ticket
+            .criteria
+            .iter()
+            .map(|c| format!("- [ ] {c}"))
+            .collect::<Vec<_>>()
+            .join("\n"),
+    };
+    format!("# {}: {}\n\n{body}\n", ticket.id, ticket.title)
 }
 
 pub(super) fn reader(app: &App, record: &Record, read: Read<'_>, k: &Kit) -> El {
@@ -3479,7 +3471,10 @@ pub(super) fn reader(app: &App, record: &Record, read: Read<'_>, k: &Kit) -> El 
     };
     let sent = plan.and_then(|plan| plan.sent.as_ref());
     let file = match spec {
-        Some(_) => record.spec_file.clone(),
+        Some(spec) => record.spec_file.clone().filter(|file| {
+            file.strip_prefix("ticket:")
+                .is_none_or(|id| spec.tickets.iter().any(|t| t.id == id))
+        }),
         None => record.plan_file.clone(),
     }
     .unwrap_or_else(|| "SPEC.md".into());
@@ -3597,7 +3592,11 @@ pub(super) fn reader(app: &App, record: &Record, read: Read<'_>, k: &Kit) -> El 
     };
     let source = match spec {
         Some(spec) => match file.strip_prefix("ticket:") {
-            Some(id) => ticket_section(&spec.text, id).map(Ok),
+            Some(id) => spec
+                .tickets
+                .iter()
+                .find(|t| t.id == id)
+                .map(|t| Ok(ticket_file(t))),
             None => Some(Ok(spec.text.clone())),
         },
         None => plan_text(record, &file),
@@ -3673,15 +3672,17 @@ pub(super) fn reader(app: &App, record: &Record, read: Read<'_>, k: &Kit) -> El 
                 .on_pick(|app: &mut App, at, _| app.show_plan_raw(at == 1))
                 .build(k)
                 .key("plan-shown"),
-        )
-        .children(spec.map(|_| {
+        );
+    let back = spec.map(|_| {
+        row().child(
             Button::new("Back to the plan")
                 .variant(ButtonVariant::Ghost)
                 .control_size(ControlSize::Small)
                 .on_press(|app: &mut App| app.read_spec(None))
                 .build(k)
-                .key("plan-reader-back")
-        }));
+                .key("plan-reader-back"),
+        )
+    });
     let composer = record
         .anchor
         .as_ref()
@@ -3704,6 +3705,7 @@ pub(super) fn reader(app: &App, record: &Record, read: Read<'_>, k: &Kit) -> El 
                 .radius(k.radius.sm)
                 .fill(k.c.layer_02)
         }))
+        .children(back)
         .child(bar)
         .children(composer)
         .child(scrolled("plan-scroll", reading));

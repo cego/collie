@@ -5445,6 +5445,8 @@ pub struct TaskContextSuccessCurrentTicket {
     pub criteria: Vec<String>,
     #[serde(rename = "afterMerge")]
     pub after_merge: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -5479,11 +5481,24 @@ pub struct Comparison {
     pub rationale: Option<String>,
     pub sections: Vec<Section>,
     #[serde(rename = "addedTickets")]
-    pub added_tickets: Vec<TaskContextSuccessCurrentTicket>,
+    pub added_tickets: Vec<AddedTicket>,
     #[serde(rename = "removedTickets")]
-    pub removed_tickets: Vec<TaskContextSuccessCurrentTicket>,
+    pub removed_tickets: Vec<AddedTicket>,
     #[serde(rename = "changedTickets")]
     pub changed_tickets: Vec<ChangedTicket>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AddedTicket {
+    pub id: String,
+    pub title: String,
+    #[serde(rename = "blockedBy")]
+    pub blocked_by: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none", with = "crate::double_option")]
+    pub repo: Option<Option<String>>,
+    pub criteria: Vec<String>,
+    #[serde(rename = "afterMerge")]
+    pub after_merge: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

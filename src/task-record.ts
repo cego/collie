@@ -48,6 +48,7 @@ const view = (spec: TaskSpec) => {
       repo: ticket.repo ?? null,
       criteria: ticket.criteria,
       afterMerge: ticket.afterMerge,
+      text: ticket.text,
     })),
     source:
       spec.source === null

@@ -46,6 +46,11 @@ fn ticket(id: &str, title: &str, repo: &str, criteria: &[&str]) -> Value {
         "afterMerge": []})
 }
 
+fn with_text(mut ticket: Value, text: &str) -> Value {
+    ticket["text"] = json!(text);
+    ticket
+}
+
 fn spec(revision: f64, tickets: Value) -> Value {
     json!({"revision": revision, "at": "2026-12-11T11:00:00Z", "actor": "task-chat",
         "rationale": null, "objective": "A refund that timed out is retried once.",
@@ -63,7 +68,10 @@ fn three_tickets() -> Value {
                 "collie",
                 &["A timeout is recorded.", "It is recorded once."]
             ),
-            ticket("02", "Retry it once", "collie", &[]),
+            with_text(
+                ticket("02", "Retry it once", "collie", &[]),
+                "Repo: collie\n\nRetried once, never twice."
+            ),
             ticket(
                 "03",
                 "Show the retry",
@@ -83,6 +91,10 @@ fn context(current: Value) -> Value {
 }
 
 fn runtime_of(harness: &Harness<App>, task: Value) -> Runtime<App> {
+    runtime_sized(harness, task, 1720.0)
+}
+
+fn runtime_sized(harness: &Harness<App>, task: Value, width: f32) -> Runtime<App> {
     let mut app = App::default();
     app.core = Some(harness.core.clone());
     app.board.clock = Some(NOW);
@@ -91,7 +103,7 @@ fn runtime_of(harness: &Harness<App>, task: Value) -> Runtime<App> {
     let mut runtime = Runtime::new(
         app,
         view,
-        (1720.0, 1600.0),
+        (width, 1600.0),
         Env {
             system_dark: true,
             scale: 1.0,
@@ -382,12 +394,122 @@ fn read_and_review_opens_the_plan_reader_on_the_task_spec_and_its_tickets_then_c
     press(&mut runtime, "plan-file-ticket-02");
     assert_eq!(
         name(&runtime, "plan-raw"),
-        "### 02: Retry it once\n\nRepo: collie\n"
+        "# 02: Retry it once\n\nRepo: collie\n\nRetried once, never twice.\n",
+        "the host's text of the ticket, not a heading found in the spec"
+    );
+    press(&mut runtime, "plan-file-ticket-03");
+    assert_eq!(
+        name(&runtime, "plan-raw"),
+        "# 03: Show the retry\n\n- [ ] The retry is listed.\n",
+        "an older host sends no ticket text: its title and criteria"
     );
     press(&mut runtime, "plan-reader-back");
     assert!(node(&runtime, "plan-files").is_none(), "the reader closes");
     assert!(
         node(&runtime, "plan-ticket-02").is_some(),
         "on the plan panel"
+    );
+}
+
+#[test]
+fn a_ticket_a_new_revision_removes_leaves_the_reader_on_the_spec() {
+    let harness = Harness::new();
+    let task = planning(json!({}));
+    let mut runtime = opened(&harness, task.clone(), three_tickets());
+    press(&mut runtime, "plan-read");
+    press(&mut runtime, "plan-shown/segment1");
+    press(&mut runtime, "plan-file-ticket-02");
+    let mut moved = task;
+    moved["contextSeq"] = json!(2.0);
+    heard(&harness, &mut runtime, upsert(2, moved));
+    let without_02 = spec(
+        4.0,
+        json!([
+            ticket(
+                "01",
+                "Mark a timed-out refund",
+                "collie",
+                &["A timeout is recorded."]
+            ),
+            ticket(
+                "03",
+                "Show the retry",
+                "payments-web",
+                &["The retry is listed."]
+            ),
+        ]),
+    );
+    harness.fake.answer("taskContext", Ok(context(without_02)));
+    settle(&harness, &mut runtime);
+    assert!(node(&runtime, "plan-file-ticket-02").is_none());
+    assert_eq!(name(&runtime, "plan-raw"), SPEC_TEXT);
+}
+
+fn rect(runtime: &Runtime<App>, key: &str) -> [f32; 4] {
+    runtime
+        .elements()
+        .into_iter()
+        .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+        .unwrap_or_else(|| panic!("no {key}"))
+        .rect
+}
+
+#[test]
+fn back_to_the_plan_stays_inside_a_narrow_window_beside_the_task_chat() {
+    let harness = Harness::new();
+    let chat = json!({"terminal": "t-plan-chat", "harness": "claude", "model": "opus",
+        "status": "idle"});
+    let mut runtime = runtime_sized(&harness, planning(json!({"chat": chat})), 1180.0);
+    press(&mut runtime, "card-t-plan-name");
+    harness
+        .fake
+        .answer("taskContext", Ok(context(three_tickets())));
+    settle(&harness, &mut runtime);
+    assert!(
+        runtime.state.step_pane().is_some(),
+        "the Task chat is beside the plan"
+    );
+    press(&mut runtime, "plan-read");
+    let [x, _, w, _] = rect(&runtime, "plan-reader-back");
+    assert!(x >= 0.0 && x + w <= 1180.0, "Back spans {x}..{}", x + w);
+}
+
+#[test]
+fn a_runs_sent_plan_stays_reviewable_on_a_task_that_keeps_a_spec() {
+    let harness = Harness::new();
+    let mut runtime = runtime_of(&harness, planning(json!({"run": "r1"})));
+    press(&mut runtime, "card-t-plan-name");
+    harness.fake.push(
+        "runDetail",
+        Ok(json!({"detail": {
+            "id": "r1", "dir": "/runs/r1", "title": "Plan it", "status": "running",
+            "revision": {"epoch": "e1", "seq": 7.0},
+            "inputs": [], "steps": [], "handoffs": [], "outputs": [],
+            "review": {"_tag": "None", "reason": "no review"},
+            "attention": {"category": "none", "reason": "", "explanation": "", "actions": []},
+            "outcome": {"gaps": [], "metrics": {"verifications": {"pass": 0, "fail": 0,
+                "unstable": 0, "byCollie": 0}, "slices": {"done": 0, "total": 0}, "rework": 0,
+                "halts": [], "obstacles": []}},
+            "finishedAt": 0, "findings": [], "verifications": [], "steering": [], "evidence": [],
+            "plan": {
+                "spec": {"_tag": "Text", "text": "# Refunds\n", "truncated": false},
+                "tickets": [],
+                "sent": {"at": "2026-11-10T09:21:00Z", "by": {"name": "mk", "origin": "human"},
+                    "added": [], "removed": [], "revised": []}
+            },
+            "agents": []
+        }, "asOf": null, "bytes": 100})),
+    );
+    harness
+        .fake
+        .answer("taskContext", Ok(context(three_tickets())));
+    settle(&harness, &mut runtime);
+    assert!(
+        node(&runtime, "plan-sent").is_some(),
+        "the Run's sent plan is shown"
+    );
+    assert!(
+        node(&runtime, "plan-read").is_some(),
+        "and the Task spec is a press away"
     );
 }

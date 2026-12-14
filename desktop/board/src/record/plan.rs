@@ -13,7 +13,7 @@ use collie_desktop_protocol::generated::{
 use rune::{El, col, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Kit};
 
-/// `run_plan` is the Run's own plan, drawn where the Task keeps no spec.
+/// `run_plan` is the Run's own plan, drawn in place of the spec, which stays a press away.
 pub(super) fn panel(app: &App, record: &Record, run_plan: Option<El>, k: &Kit) -> El {
     let task = app.task_of_record();
     let panel = col()
@@ -22,7 +22,24 @@ pub(super) fn panel(app: &App, record: &Record, run_plan: Option<El>, k: &Kit) -
         .w_full()
         .children(task.and_then(|task| decisions(app, record, task, k)));
     let panel = match run_plan {
-        Some(run_plan) => panel.grow(1.0).min_h(0.0).child(run_plan),
+        Some(run_plan) => panel
+            .grow(1.0)
+            .min_h(0.0)
+            .children(
+                read_of(record)
+                    .and_then(|read| read.current.as_ref())
+                    .map(|current| {
+                        row()
+                            .gap(8.0)
+                            .center_y()
+                            .child(quiet(
+                                format!("Task spec, revision {}", current.revision),
+                                k,
+                            ))
+                            .child(read_and_review(k))
+                    }),
+            )
+            .child(run_plan),
         None => panel.child(spec(record, k)),
     };
     panel.children(
@@ -77,17 +94,17 @@ fn written(current: &TaskContextSuccessCurrent, k: &Kit) -> Vec<El> {
         said.push(heading("Tickets", k));
         said.extend(current.tickets.iter().map(|t| ticket(t, k)));
     }
-    said.push(
-        row().child(
-            Button::new("Read and review")
-                .variant(ButtonVariant::Outline)
-                .control_size(ControlSize::Small)
-                .on_press(|app: &mut App| app.read_spec(Some("SPEC.md".into())))
-                .build(k)
-                .key("plan-read"),
-        ),
-    );
+    said.push(row().child(read_and_review(k)));
     said
+}
+
+fn read_and_review(k: &Kit) -> El {
+    Button::new("Read and review")
+        .variant(ButtonVariant::Outline)
+        .control_size(ControlSize::Small)
+        .on_press(|app: &mut App| app.read_spec(Some("SPEC.md".into())))
+        .build(k)
+        .key("plan-read")
 }
 
 fn ticket(ticket: &TaskContextSuccessCurrentTicket, k: &Kit) -> El {

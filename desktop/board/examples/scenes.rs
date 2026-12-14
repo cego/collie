@@ -252,7 +252,7 @@ fn planned(app: &mut App, hand_over: Value, decision: Value) {
         tab
     }));
     app.open_card("inst-local:plan");
-    let ticket = |id: &str, title: &str, repo: &str, criteria: Value| json!({"id": id, "title": title, "blockedBy": [], "repo": repo, "criteria": criteria, "afterMerge": []});
+    let ticket = |id: &str, title: &str, repo: &str, criteria: Value| json!({"id": id, "title": title, "blockedBy": [], "repo": repo, "afterMerge": [], "text": format!("Repo: {repo}\n\n{}", criteria.as_array().into_iter().flatten().filter_map(Value::as_str).map(|c| format!("- [ ] {c}")).collect::<Vec<_>>().join("\n")), "criteria": criteria});
     let spec = json!({"revision": 3.0, "at": "2026-09-16T09:00:00Z", "actor": "task-chat",
         "rationale": null, "objective": "A refund the gateway dropped is retried once, then asked about.",
         "done": null, "text": "# Retry refunds the gateway dropped\n\n## Objective\n\nA refund the gateway dropped is retried once, then asked about.\n",

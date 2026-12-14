@@ -1973,13 +1973,14 @@ On **Plan & chat** you plan with the Task chat, and the panel beside it shows wh
 writes. The chat writes the plan to the Task spec (`task_edit_spec`), and the panel draws its
 current revision as the board says it moved: the objective, then each ticket with its number,
 title, how many acceptance criteria it has and its repository. **Read and review** opens the
-plan reader on the spec beside the chat, with the spec and each ticket's own section as its
-files, rendered or raw; **Back to the plan** returns to the panel. Before the chat has written one, the panel says "No spec yet". Below the
+plan reader on the spec beside the chat, with the spec and each ticket as its files (a ticket as
+Hand to Collie writes it), rendered or raw; **Back to the plan** returns to the panel. Before the chat has written one, the panel says "No spec yet". Below the
 spec, the host says whether the plan is ready to hand over: "Ready to hand over" with the
 revision's ticket and criterion counts, or, under "Before it can be handed over", each thing
 still missing in the host's words. Desktop never decides this from the spec itself. Once a Run
 was started from that revision, the panel names it instead. A host too old to say shows the
-spec with no readiness. A Task whose host keeps no spec shows its Run's plan, as below.
+spec with no readiness. A Task whose Run has a plan shows that plan, as below, with **Read and
+review** above it while the Task also keeps a spec.
 
 The Task's open Decisions show above the plan, under **Needs you**: each Run's question with the
 same form its card and Overview answer it with, and a Proposal, such as an agent's hand-over
