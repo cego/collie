@@ -183,6 +183,9 @@ pub fn heading(k: &Kit, title: &str) -> El {
         .color(k.c.text_faint)
 }
 
+/// The widest a paragraph runs, about 76 characters, however wide its page.
+pub const MEASURE: f32 = 640.0;
+
 /// One line of muted text that wraps.
 pub fn muted(k: &Kit, said: impl Into<String>) -> El {
     text(said.into())
@@ -190,6 +193,7 @@ pub fn muted(k: &Kit, said: impl Into<String>) -> El {
         .color(k.c.text_muted)
         .wrap()
         .w_full()
+        .max_w(MEASURE)
 }
 
 /// One line in a tone's colour that wraps.
@@ -205,6 +209,7 @@ pub fn toned(k: &Kit, said: impl Into<String>, tone: Tone) -> El {
         .color(color)
         .wrap()
         .w_full()
+        .max_w(MEASURE)
 }
 
 /// Monospace text that wraps anywhere, for paths and commands.
@@ -217,7 +222,7 @@ pub fn code(k: &Kit, said: impl Into<String>) -> El {
         .selection_color(k.selection())
 }
 
-/// The page's scrolling column, as wide as reads well.
+/// The page's scrolling column, as wide as its pane.
 pub fn page(key: &str, label: &str, children: Vec<El>) -> El {
     let scroller = col()
         .key(key.to_string())
@@ -231,8 +236,8 @@ pub fn page(key: &str, label: &str, children: Vec<El>) -> El {
         .scroll_edge_fade(16.0)
         .child(
             col()
+                .key("page-content")
                 .w_full()
-                .max_w(920.0)
                 .padding(20.0)
                 .gap(20.0)
                 .children(children),
@@ -319,6 +324,21 @@ pub fn prefilled(
     toggle: impl Fn(&mut App) + 'static,
     fields: impl FnOnce() -> El,
 ) -> El {
+    prefilled_as(k, key, summary, from, "Change…", open, toggle, fields)
+}
+
+/// `prefilled` with its own label for "Change…".
+#[allow(clippy::too_many_arguments)]
+pub fn prefilled_as(
+    k: &Kit,
+    key: &str,
+    summary: El,
+    from: &str,
+    change: &str,
+    open: bool,
+    toggle: impl Fn(&mut App) + 'static,
+    fields: impl FnOnce() -> El,
+) -> El {
     col()
         .key(key.to_string())
         .w_full()
@@ -327,7 +347,7 @@ pub fn prefilled(
         .child(muted(k, from.to_string()).key(format!("{key}-from")))
         .child(
             row().child(
-                rune_kit::Button::new("Change…")
+                rune_kit::Button::new(change.to_string())
                     .icon(if open {
                         &crate::icons::CHEVRON_DOWN
                     } else {

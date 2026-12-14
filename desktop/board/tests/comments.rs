@@ -432,13 +432,21 @@ fn escape_cancel_a_press_elsewhere_and_leaving_the_tab_or_file_each_close_the_bo
     closed_saving_nothing(&runtime, "a press elsewhere in the diff");
 
     let mut runtime = writing(&harness, &[], "half a thought");
-    press(&mut runtime, "tab-facts", 400.0);
-    press(&mut runtime, "tab-diff", 500.0);
+    press(&mut runtime, "tab-overview", 400.0);
+    press(&mut runtime, "tab-review", 500.0);
     closed_saving_nothing(&runtime, "leaving the tab");
 
     let mut runtime = writing(&harness, &[], "half a thought");
     press(&mut runtime, "tree-file-src/a.rs", 400.0);
     closed_saving_nothing(&runtime, "going to a file");
+}
+
+#[test]
+fn pressing_review_and_test_while_its_diff_is_shown_keeps_the_box() {
+    let harness = Harness::<App>::new();
+    let mut runtime = writing(&harness, &[], "half a thought");
+    press(&mut runtime, "tab-review", 400.0);
+    assert!(shown(&runtime, "diff-composer"), "the words are not lost");
 }
 
 #[test]
@@ -572,7 +580,7 @@ fn the_plans_box_closes_on_escape_cancel_and_leaving_the_tab_saving_nothing() {
             0 => key(&mut runtime, Key::Escape, 600.0),
             1 => press(&mut runtime, "cancel-plan-comment", 600.0),
             _ => {
-                press(&mut runtime, "tab-facts", 600.0);
+                press(&mut runtime, "tab-overview", 600.0);
                 press(&mut runtime, "tab-plan", 700.0);
             }
         }

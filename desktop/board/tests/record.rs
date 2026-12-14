@@ -28,6 +28,8 @@ use std::collections::HashMap;
 
 fn everything() -> TabFacts {
     TabFacts {
+        task: true,
+        planning: false,
         flow: false,
         loaded: true,
         plan: true,
@@ -35,9 +37,9 @@ fn everything() -> TabFacts {
         findings: true,
         target: false,
         diff: true,
+        checks: true,
+        evidence: true,
         terminal: true,
-        mr: Some("MR !12".into()),
-        mrs: Vec::new(),
         pending: Vec::new(),
     }
 }
@@ -47,81 +49,70 @@ fn values(facts: TabFacts) -> Vec<String> {
 }
 
 #[test]
-fn flow_comes_before_summary_when_the_host_supplies_it() {
-    let tabs = record_tabs(&TabFacts {
+fn a_task_with_everything_has_six_tabs_overview_first() {
+    let tabs: Vec<(String, String)> = record_tabs(&TabFacts {
         flow: true,
         ..everything()
-    });
-    let first: Vec<(&str, &str)> = tabs[..2]
-        .iter()
-        .map(|t| (t.label.as_str(), t.value.as_str()))
-        .collect();
-    assert_eq!(first, [("Flow", "flow"), ("Summary", "summary")]);
-    assert_eq!(tab_shown(&tabs, None), "flow");
-}
-
-#[test]
-fn a_run_with_everything_starts_with_summary_and_ends_with_facts() {
-    let tabs: Vec<(String, String)> = record_tabs(&everything())
-        .into_iter()
-        .map(|t| (t.label, t.value))
-        .collect();
+    })
+    .into_iter()
+    .map(|t| (t.label, t.value))
+    .collect();
     let want = [
-        ("Summary", "summary"),
-        ("Plan", "plan"),
-        ("Review", "review"),
-        ("Diff", "diff"),
+        ("Overview", "overview"),
+        ("Plan & chat", "plan"),
+        ("Flow", "flow"),
+        ("Review & test", "review"),
         ("Evidence", "evidence"),
-        ("Artefacts", "artefacts"),
-        ("Log", "log"),
-        ("Terminal", "terminal"),
-        ("MR !12", "mr"),
-        ("Facts", "facts"),
+        ("Agents", "agents"),
     ];
     assert_eq!(tabs, want.map(|(l, v)| (l.to_string(), v.to_string())));
     assert_eq!(
         values(TabFacts {
+            task: false,
             plan: false,
-            diff: false,
             ..everything()
         }),
-        [
-            "summary",
-            "review",
-            "evidence",
-            "artefacts",
-            "log",
-            "terminal",
-            "mr",
-            "facts"
-        ]
+        ["overview", "review", "evidence", "agents"],
+        "a Run outside a Task has no plan to chat about"
     );
 }
 
 #[test]
-fn review_is_kept_for_a_followed_target_alone() {
+fn review_and_test_is_kept_for_a_followed_target_alone() {
     let bare = TabFacts {
         review_text: false,
         findings: false,
+        diff: false,
+        checks: false,
         ..everything()
     };
     assert!(!values(bare.clone()).contains(&"review".to_string()));
     assert!(
         values(TabFacts {
             target: true,
-            ..bare
+            ..bare.clone()
         })
         .contains(&"review".to_string())
+    );
+    assert!(
+        values(TabFacts {
+            checks: true,
+            ..bare
+        })
+        .contains(&"review".to_string()),
+        "a Run's checks alone keep Review & test"
     );
 }
 
 #[test]
 fn a_part_still_coming_is_a_loading_tab_and_goes_once_it_came_empty() {
     let coming = TabFacts {
+        task: false,
         plan: false,
         review_text: false,
         findings: false,
         diff: false,
+        checks: false,
         ..everything()
     };
     let loading = record_tabs(&TabFacts {
@@ -138,41 +129,28 @@ fn a_part_still_coming_is_a_loading_tab_and_goes_once_it_came_empty() {
         .filter(|t| t.loading)
         .map(|t| t.value.as_str())
         .collect();
-    assert_eq!(still, ["plan", "review", "diff", "log", "mr"]);
+    assert_eq!(still, ["plan", "review"]);
     let came = record_tabs(&coming);
     assert!(came.iter().all(|t| !t.loading));
     assert_eq!(
         came.iter().map(|t| t.value.as_str()).collect::<Vec<_>>(),
-        [
-            "summary",
-            "evidence",
-            "artefacts",
-            "log",
-            "terminal",
-            "mr",
-            "facts"
-        ]
+        ["overview", "evidence", "agents"]
     );
 }
 
 #[test]
-fn several_merge_requests_each_get_a_tab_in_place_of_the_one() {
+fn several_merge_requests_are_each_named_by_their_forge() {
     let mrs: Vec<DetailMr2> = serde_json::from_value(json!([
         {"id": "gitlab.cego.dk/spilnu/api!7", "mr": "https://gitlab.cego.dk/spilnu/api/-/merge_requests/7"},
         {"id": "github.com/cego/web#8", "mr": "https://github.com/cego/web/pull/8"}
     ]))
     .unwrap();
-    let tabs = record_tabs(&TabFacts {
-        mrs: mr_tabs_of(Some(&mrs)),
-        ..everything()
-    });
-    let tail: Vec<(String, String)> = tabs
-        .iter()
-        .skip_while(|tab| !tab.value.starts_with("mr:"))
-        .map(|t| (t.label.clone(), t.value.clone()))
+    let named: Vec<(String, String)> = mr_tabs_of(Some(&mrs))
+        .into_iter()
+        .map(|t| (t.label, t.value))
         .collect();
     assert_eq!(
-        tail,
+        named,
         [
             (
                 "Merge request api!7".to_string(),
@@ -182,70 +160,84 @@ fn several_merge_requests_each_get_a_tab_in_place_of_the_one() {
                 "Pull request web#8".into(),
                 "mr:github.com/cego/web#8".into()
             ),
-            ("Facts".into(), "facts".into()),
         ]
     );
     assert!(mr_tabs_of(None).is_empty());
 }
 
 #[test]
-fn without_the_runs_details_only_log_terminal_and_facts_show() {
+fn without_the_runs_details_a_task_shows_overview_plan_evidence_and_agents() {
     let bare = TabFacts {
         loaded: false,
         plan: false,
         review_text: false,
         findings: false,
         diff: false,
-        mr: None,
+        checks: false,
         ..everything()
     };
-    assert_eq!(values(bare.clone()), ["log", "terminal", "facts"]);
+    assert_eq!(
+        values(bare.clone()),
+        ["overview", "plan", "evidence", "agents"]
+    );
     assert_eq!(
         values(TabFacts {
+            task: false,
             target: true,
             terminal: false,
             ..bare
         }),
-        ["log", "facts"]
+        ["evidence"]
     );
 }
 
 #[test]
 fn the_tab_shown_is_the_chosen_one_while_present_else_the_first() {
     let tabs = record_tabs(&everything());
-    assert_eq!(tab_shown(&tabs, None), "summary");
-    assert_eq!(tab_shown(&tabs, Some("diff")), "diff");
+    assert_eq!(tab_shown(&tabs, None), "overview");
+    assert_eq!(tab_shown(&tabs, Some("review")), "review");
     assert_eq!(
         tab_shown(
             &record_tabs(&TabFacts {
+                review_text: false,
+                findings: false,
                 diff: false,
+                checks: false,
                 ..everything()
             }),
-            Some("diff")
+            Some("review")
         ),
-        "summary"
+        "overview"
     );
     assert_eq!(
         tab_shown(
             &record_tabs(&TabFacts {
+                task: false,
                 loaded: false,
+                diff: false,
+                checks: false,
                 ..everything()
             }),
             Some("plan")
         ),
-        "log"
+        "evidence"
     );
 }
 
 #[test]
-fn brackets_step_through_tabs_past_terminal_and_j_k_move_files_only_on_diff() {
+fn brackets_step_through_tabs_past_agents_and_j_k_move_files_only_on_diff() {
     let tabs = record_tabs(&everything());
     assert_eq!(
-        tab_beside(&tabs, "log", 1).as_deref(),
-        Some("mr"),
-        "Terminal is passed over"
+        tab_beside(&tabs, "evidence", 1),
+        None,
+        "Agents is passed over"
     );
-    assert_eq!(tab_beside(&tabs, "summary", -1), None);
+    assert_eq!(
+        tab_beside(&tabs, "diff", 1).as_deref(),
+        Some("evidence"),
+        "the diff steps as Review & test"
+    );
+    assert_eq!(tab_beside(&tabs, "overview", -1), None);
     let key = |key: &str, tab: &str| {
         key_action(&KeyFacts {
             key,

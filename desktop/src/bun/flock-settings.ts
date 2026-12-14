@@ -16,6 +16,7 @@ import type { SharedSetting, SharedSettings } from "../../../src/board-model";
 import type { SharedDefinition } from "../../../src/definitions-model";
 import { latestEdits } from "../../../src/flock-settings";
 import { editSettings, FlockSettings, NO_FLOCK_SETTINGS, takeFrom } from "../shared/flock-settings";
+import type { FlockSetting } from "../shared/flock-settings";
 import { ActionFailed } from "../shared/flock";
 
 const FlockSettingsFile = Schema.fromJsonString(FlockSettings);
@@ -223,37 +224,58 @@ export const flockSync = <E, M extends SettingsMachine<E>, SaveError>(
       take: (now, name, has: ReadonlyArray<SharedSetting>) => takeFrom(now, name, has).flock,
       edits: (flock) => flock.settings,
     });
+    const commit = <A>(
+      change: (
+        current: FlockSettings,
+      ) => Effect.Effect<readonly [A, FlockSettings], ActionFailed> | readonly [A, FlockSettings],
+    ) =>
+      SubscriptionRef.modifyEffect(options.flock, (current) =>
+        Effect.gen(function* () {
+          const changed = change(current);
+          const [result, next] = Effect.isEffect(changed) ? yield* changed : changed;
+          yield* options.save(next).pipe(
+            Effect.mapError(
+              () =>
+                new ActionFailed({
+                  reason: "Not set: the Flock's settings could not be read or saved",
+                }),
+            ),
+          );
+          return [result, next] as const;
+        }),
+      ).pipe(
+        Effect.tap(() =>
+          Effect.forEach(
+            options.machines(),
+            (machine) => options.told(machine, "Delivery pending"),
+            { discard: true },
+          ),
+        ),
+        Effect.tap(() => sync.syncEvery()),
+      );
     return {
       ...sync,
       edit: (
         changes: ReadonlyArray<{ readonly key: string; readonly value: string }>,
         now: string,
       ) =>
-        SubscriptionRef.modifyEffect(options.flock, (current) =>
-          Effect.gen(function* () {
-            const edited = editSettings(current, changes, now);
-            if ("refused" in edited) {
-              return yield* new ActionFailed({ reason: edited.refused });
-            }
-            yield* options.save(edited).pipe(
-              Effect.mapError(
-                () =>
-                  new ActionFailed({
-                    reason: "Not set: the Flock's settings could not be read or saved",
-                  }),
-              ),
-            );
-            return [edited, edited] as const;
-          }),
-        ).pipe(
-          Effect.tap(() =>
-            Effect.forEach(
-              options.machines(),
-              (machine) => options.told(machine, "Delivery pending"),
-              { discard: true },
-            ),
-          ),
-          Effect.tap(() => sync.syncEvery()),
+        commit((current) => {
+          const edited = editSettings(current, changes, now);
+          return "refused" in edited
+            ? Effect.fail(new ActionFailed({ reason: edited.refused }))
+            : ([edited, edited] as const);
+        }),
+      remove: (key: string) =>
+        commit((current) => {
+          const held = current.settings[key];
+          return held === undefined
+            ? Effect.fail(new ActionFailed({ reason: `${key} is not in the Flock's settings` }))
+            : ([held, { ...current, settings: Rec.remove(current.settings, key) }] as const);
+        }),
+      restore: (key: string, held: FlockSetting) =>
+        commit(
+          (current) =>
+            [held, { ...current, settings: { ...current.settings, [key]: held } }] as const,
         ),
     };
   });

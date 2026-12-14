@@ -41,7 +41,6 @@ const prompt = (dir: string, run: string, step: string) =>
     return yield* until(
       () => fs.readFileString(file).pipe(Effect.orElseSucceed(() => "")),
       (text) => text !== "",
-      120,
     ).pipe(
       Effect.catchCause(() =>
         Effect.gen(function* () {

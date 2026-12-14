@@ -527,11 +527,7 @@ fn edit_dialog(state: &Guidance, k: &Kit, layer: &mut Vec<El>) {
 }
 
 fn line(k: &Kit, said: String) -> El {
-    text(said)
-        .font(k.ty.text_small)
-        .color(k.c.text_muted)
-        .wrap()
-        .w_full()
+    super::common::muted(k, said)
 }
 
 fn proposed(app: &App, item: &GuidanceItem) -> String {
@@ -603,6 +599,7 @@ fn wording(k: &Kit, said: &str) -> El {
         .color(k.c.text_strong)
         .wrap()
         .w_full()
+        .max_w(super::common::MEASURE)
         .selectable(true)
         .selection_color(k.selection())
 }
@@ -786,6 +783,11 @@ pub fn view(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
         .project
         .as_ref()
         .map(|scope| (scope.installation.as_str(), scope.id.as_str()));
+    let archived = state
+        .project
+        .as_ref()
+        .and_then(|p| app.project_of(p))
+        .is_some_and(|(_, project)| project.archived);
     let title = match state.project.as_ref().and_then(|p| app.project_of(p)) {
         Some((_, project)) => format!("{}'s guidance", project.name),
         None => "Guidance".to_string(),
@@ -811,14 +813,14 @@ pub fn view(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
                     "Standing instructions for a Project, in the words you approved. Agents propose them; only you accept, reword or reject.",
                 )),
         )
-        .child(
+        .children((!archived).then(|| {
             Button::new("Write guidance…")
                 .variant(ButtonVariant::Contrast)
                 .control_size(ControlSize::Small)
                 .on_press(|app: &mut App| app.write_guidance())
                 .build(k)
-                .key("guidance-write"),
-        )
+                .key("guidance-write")
+        }))
         .child(
             Button::new("Refresh")
                 .icon(&crate::icons::REFRESH)
