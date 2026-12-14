@@ -2603,6 +2603,7 @@ export interface OfferField {
   readonly help: string | null;
   readonly required: boolean;
   readonly control: OfferControl;
+  readonly titles: ReadonlyArray<string | undefined>;
   readonly initial: string | undefined;
 }
 
@@ -2622,10 +2623,11 @@ export const offerFields = (drawn: Schema.Json | null) => {
     const needed = required.includes(name);
     return {
       name,
-      label: labelOf(name),
+      label: field.title ?? labelOf(name),
       help: field.description ?? null,
       required: needed,
       control,
+      titles: titlesOf(field),
       initial:
         field.default !== undefined
           ? entryOf(control, field.default)
@@ -2699,7 +2701,7 @@ export const offerChoices = (field: OfferField) => {
     ...unset,
     ...Arr.map(optionEntries(control.options), (entry, at) => ({
       key: `option-${at}`,
-      label: optionLabel(entry),
+      label: field.titles[at] ?? optionLabel(entry),
       entry,
     })),
   ];
@@ -2719,9 +2721,12 @@ const DrawnField = Schema.Struct({
       Schema.Struct({
         type: Schema.optional(Schema.String),
         enum: Schema.optional(Schema.Array(Schema.Json)),
+        const: Schema.optional(Schema.Json),
+        title: Schema.optional(Schema.String),
       }),
     ),
   ),
+  title: Schema.optional(Schema.String),
   description: Schema.optional(Schema.String),
   default: Schema.optional(Schema.Json),
 });
@@ -2736,8 +2741,8 @@ const controlOf: (field: DrawnField) => OfferControl = (field) => {
     return { kind: "enum", options: field.enum };
   }
   const anyOf = field.anyOf ?? [];
-  if (Arr.isReadonlyArrayNonEmpty(anyOf) && Arr.every(anyOf, (one) => one.enum !== undefined)) {
-    return { kind: "enum", options: Arr.flatMap(anyOf, (one) => one.enum ?? []) };
+  if (Arr.isReadonlyArrayNonEmpty(anyOf) && Arr.every(anyOf, (one) => choiceOf(one) !== null)) {
+    return { kind: "enum", options: Arr.flatMap(anyOf, (one) => choiceOf(one) ?? []) };
   }
   const number = Arr.some(anyOf, (one) => one.type === "number");
   switch (number ? "number" : field.type) {
@@ -2758,6 +2763,17 @@ const controlOf: (field: DrawnField) => OfferControl = (field) => {
   }
 };
 const JSON_ANY: OfferControl = { kind: "json", holds: null };
+
+type DrawnChoice = NonNullable<DrawnField["anyOf"]>[number];
+const choiceOf = (one: DrawnChoice) => one.enum ?? (one.const !== undefined ? [one.const] : null);
+const titlesOf = (field: DrawnField) =>
+  field.enum !== undefined
+    ? []
+    : Arr.flatMap(field.anyOf ?? [], (one) =>
+        one.enum === undefined && one.const !== undefined
+          ? [one.title]
+          : Arr.map(choiceOf(one) ?? [], () => undefined),
+      );
 
 const optionEntries = (options: ReadonlyArray<Schema.Json>) => {
   const plain = Arr.map(options, (option) => (isText(option) ? option : encodeJson(option)));

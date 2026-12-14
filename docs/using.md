@@ -1328,7 +1328,7 @@ you choose, or **No repository** to clear it; **Link Linear…**, which takes a 
 URL; the Linear project itself when one is linked; and **Archive**, which puts the Project away
 with no question asked: its notice says its open Tasks stay on the board and keep running, and
 its **Undo** restores it. The tabs are **Board**, the Project's Tasks and its chat; **About**,
-below; **Backlog**, below; and **Guidance**, this Project's guidance alone, proposals first, the
+below; **Backlog**, below; **Shared branches**, below; and **Guidance**, this Project's guidance alone, proposals first, the
 tab counting those waiting for your answer. An archived Project's page is still read in full, but
 offers only **Restore**: no star, repository, Linear link, description, new guidance or New Task
 until it is back,
@@ -1434,15 +1434,33 @@ whether merging the default branch in would be clean or which files would confli
 and tries the merge without touching any checkout, so your work in the repository is never
 moved; a git older than 2.38 cannot try it and says so.
 
+Desktop's **Shared branches** tab on the Project's page reads the same when it opens. Each
+shared branch shows the Tasks merging into it, each linked with its state and merge request,
+and how many are merged in; how far behind the default branch it is, with those commits and
+what a trial merge found, and **Merge master in…**, which says it makes a merge commit and
+never rebases or force-pushes before it starts `shared-branch` on the branch; and the final
+merge request's checklist, with **Open the final merge request…**, which names what is not
+ready yet and starts `shared-branch` with `final` until that merge request is open, and
+**Open its Task** once its Task exists; a linked Task opens on its page, and **Back** returns
+to the tab. Giving the Project another repository reads the tab again.
+**New shared branch** asks only for the name; **Change…** shows the branch it makes,
+`feature/<name>`, to change it. A Project with no repository is told to set one, and a Machine
+whose host is too old to read shared branches says it needs an upgrade.
+
 A Task's work goes to a shared branch when one of its Runs was started with `onto` naming it,
 or when the forge reads its merge request as targeting it; the `onto` decides first, so a
 Change stacked on another names the shared branch, not its blocker's branch. Its card then carries the branch
 and the shared branch's name, while the merge request is open and once it merged; Desktop
-reads a merged one as **Merged in**: the work is Landed on the shared branch, and reaches the
-default branch with the shared branch's final merge request. A Task merging into the default
-branch carries no target. Its merge request offers **Merge** but not **Release** or **Stage**,
-which happen once, on the final merge request. A follow-up that asks where its work merges
-lists the default branch first, labelled as such, then the Task's Project's shared branches.
+reads a merged one as **Merged into** the branch: the work is Landed on the shared branch, and
+reaches the default branch with the shared branch's final merge request. A Task's **Facts** in
+Desktop say where it **Merges into**: the branch and its shared branch's name, or the default
+branch. A Task merging into the default branch carries no target. Its merge request offers
+**Merge** but not **Release** or **Stage**, which happen once, on the final merge request. A
+follow-up that asks where its work merges draws **Merge into**: the default branch, then the
+Task's Project's shared branches, with chosen the branch a follow-up naming none would merge
+into: the Run's own target, which its merge request's target counts as, else the Task's, else the default branch.
+Choosing the default branch names it, so that Run merges into it even on a Task that merges
+into a shared branch.
 
 The [`shared-branch`](workflows.md#shared-branch) Workflow keeps a shared branch current: it
 merges the default branch in, has its builder finish any conflict, runs the Checks and pushes
