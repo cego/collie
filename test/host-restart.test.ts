@@ -214,3 +214,18 @@ test.skipIf(process.platform !== "linux")(
       }).pipe(Effect.scoped),
     ),
 );
+
+test("stopping a host whose holder died without releasing its lock ends at once", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const state = yield* fs.makeTempDirectoryScoped({ prefix: "collie-dead-holder-" });
+      const gone = Bun.spawn(["true"]);
+      yield* Effect.promise(() => gone.exited);
+      yield* fs.writeFileString(`${state}/host.lock`, `{"pid":${gone.pid},"start":null}\n`);
+
+      const stopped = yield* stopHost(state).pipe(Effect.timeoutOption("2 seconds"));
+
+      expect(Option.isSome(stopped)).toBe(true);
+    }).pipe(Effect.scoped),
+  ));

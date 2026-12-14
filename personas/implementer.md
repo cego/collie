@@ -36,6 +36,12 @@ Rules:
   worktree of it — and whoever is working there — shares yours. To check what a clean
   tree does, make a throwaway checkout instead (`git worktree add /tmp/<name> <ref>`) and
   `git worktree remove` it when you are done.
+- When writing or modifying host storage, SQL queries, or Effect Schema decoding, follow the
+  five **Data & Query Rules** in `AGENTS.md`: relational indexed columns over `json_extract` and
+  wide `WITHOUT ROWID`; read `seq > lastSeq` deltas or materialized projections instead of
+  replaying logs; batch reads (`sql.in` / `withHeldBatch`) with zero SQL on warm held Runs; hoist
+  `Schema.decode*` codecs out of loops; and prove new hot queries with `EXPLAIN QUERY PLAN` and
+  statement-count tests.
 
 When a decision the plan does not cover comes up, the step tells you where to take it: a
 planner may still be live for this work, and asking it is better than stopping. Where the

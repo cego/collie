@@ -1,7 +1,18 @@
 import { expect, test } from "bun:test";
-import { Deferred, Duration, Effect, Fiber, FileSystem, Schema, flow, Result } from "effect";
+import {
+  Deferred,
+  Duration,
+  Effect,
+  Fiber,
+  FileSystem,
+  Option,
+  Schema,
+  Stream,
+  flow,
+  Result,
+} from "effect";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
-import { processStartTime, withLock } from "../src/lock";
+import { holderLives, processStartTime, withLock } from "../src/lock";
 import { runEffect } from "./support/effect";
 
 const encodeClaim = flow(
@@ -70,4 +81,24 @@ test("a withLock waiting minutes on a live holder ends within a second of being 
       expect(ended._tag).toBe("Some");
       expect(yield* fs.readFileString(lock)).toContain(`"pid":${holder.pid}`);
     }),
+  ));
+
+test("a lock holder that has exited is not living while it waits to be reaped", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+      const parent = yield* spawner.spawn(
+        ChildProcess.make("sh", ["-c", "sleep 0 & echo $!; exec sleep 30"], { stderr: "ignore" }),
+      );
+      const line = yield* parent.stdout.pipe(
+        Stream.decodeText(),
+        Stream.splitLines,
+        Stream.runHead,
+      );
+      const pid = Number(Option.getOrThrow(line));
+      const start = yield* processStartTime(pid);
+      yield* Effect.sleep("200 millis");
+
+      expect(yield* holderLives({ pid, start })).toBe(false);
+    }).pipe(Effect.scoped),
   ));

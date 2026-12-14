@@ -6,11 +6,11 @@ use collie_desktop_board::board::answers::{
     Answering, Condition, Now, Sitting, answer_key, card_question,
 };
 use collie_desktop_board::board::cards::{
-    CardAction, CardMr, card_actions, card_flow, card_mrs, primary_action,
+    CardAction, card_actions, card_flow, mr_foot, primary_action,
 };
 use collie_desktop_board::board::model::{
-    Flock, Scope, Section, Shown, apply_item, fallback_line, needs_of, placed, project_rows,
-    reaching, reaching_said, scoped, section_of,
+    Column, Flock, Scope, Shown, apply_item, column_of, fallback_of, needs_of, placed,
+    project_rows, reaching, reaching_said, scoped,
 };
 use collie_desktop_board::board::questionnaire::{Does, Event, HOLD, Questionnaire, Where};
 use collie_desktop_board::board::{backoff, renewal_due};
@@ -226,51 +226,31 @@ fn a_fan_out_cards_offers_keep_each_owning_run_and_unavailable_reason() {
     }
 }
 
-fn card(id: &str, line: &str, label: &str, url: &str) -> CardMr {
-    CardMr {
-        id: id.into(),
-        line: line.into(),
-        open: Some((label.into(), url.into())),
-    }
-}
-
 #[test]
-fn a_card_of_two_merge_requests_has_a_line_and_an_open_for_each_and_one_from_an_older_host_its_single_one()
- {
-    let app = mr(
-        "spilnu/app",
-        12,
-        json!({"ready": true, "head": "aaaaaaaabbbb"}),
-    );
-    let api = mr("spilnu/api", 7, json!({"waitsOn": [app["id"]]}));
+fn a_cards_foot_names_its_latest_merge_request_and_counts_the_others() {
+    let app = mr("spilnu/app", 12, json!({}));
+    let api = mr("spilnu/api", 7, json!({"run": "r-2"}));
+    let web = mr("spilnu/web", 3, json!({"run": "r-3"}));
     let of = |more: Value| -> Task { serde_json::from_value(task("t", "done", more)).unwrap() };
     assert_eq!(
-        card_mrs(&of(json!({"mr": app["mr"], "mrs": [app, api]}))),
-        [
-            card(
-                "gitlab.cego.dk/spilnu/app!12",
-                "app!12 · open, ready to release at aaaaaaaa",
-                "Open MR app!12",
-                "https://gitlab.cego.dk/spilnu/app/-/merge_requests/12"
-            ),
-            card(
-                "gitlab.cego.dk/spilnu/api!7",
-                "api!7 · open, not ready to release, waits on app!12",
-                "Open MR api!7",
-                "https://gitlab.cego.dk/spilnu/api/-/merge_requests/7"
-            ),
-        ]
+        mr_foot(&of(
+            json!({"mr": app["mr"], "mrs": [app.clone(), api, web.clone()]})
+        ))
+        .as_deref(),
+        Some("web!3 +2")
+    );
+    let opened = mr("spilnu/web", 4, json!({"run": "r-3"}));
+    assert_eq!(
+        mr_foot(&of(json!({"mrs": [app, opened, web]}))).as_deref(),
+        Some("web!4 +2"),
+        "the host lists the Run's own new merge request before the older one it was given"
     );
     assert_eq!(
-        card_mrs(&of(json!({"mr": app["mr"], "mrState": "open"}))),
-        [card(
-            "gitlab.cego.dk/spilnu/app!12",
-            "app!12 · open, not ready to release",
-            "Open merge request",
-            "https://gitlab.cego.dk/spilnu/app/-/merge_requests/12"
-        )]
+        mr_foot(&of(json!({"mr": app["mr"], "mrState": "open"}))).as_deref(),
+        Some("app!12"),
+        "an older host's single merge request"
     );
-    assert_eq!(card_mrs(&of(json!({}))), []);
+    assert_eq!(mr_foot(&of(json!({}))), None);
 }
 
 fn question(id: &str, run: &str) -> Question {
@@ -400,7 +380,7 @@ fn a_question_answered_elsewhere_stays_as_no_longer_open_and_one_answered_here_r
 }
 
 #[test]
-fn the_card_counts_only_questions_with_no_answer_in_flight_then_says_how_many_are_sending() {
+fn the_card_counts_only_questions_with_no_answer_in_flight_and_gives_each_answer_its_receipt() {
     let (a, b) = (question("a", "r-1"), question("b", "r-1"));
     let board: Task = serde_json::from_value(task(
         "t",
@@ -411,24 +391,31 @@ fn the_card_counts_only_questions_with_no_answer_in_flight_then_says_how_many_ar
     let mut state = Answering::default();
     let said = card_question(&board, "vm", &state).unwrap();
     assert_eq!(
-        (said.text.as_str(), said.label.as_deref()),
-        ("About a?", Some("Answer 2 questions…"))
+        (said.text.as_deref(), said.label.as_deref()),
+        (Some("About a?"), Some("Answer 2 questions…"))
     );
     sending(&mut state, &a, "yes", 1);
     let said = card_question(&board, "vm", &state).unwrap();
     assert_eq!(
-        (said.text.as_str(), said.label.as_deref()),
-        ("About b?", Some("Answer…"))
+        (said.text.as_deref(), said.label.as_deref()),
+        (Some("About b?"), Some("Answer…"))
     );
     sending(&mut state, &b, "no", 2);
-    let said = card_question(&board, "vm", &state).unwrap();
-    assert_eq!(said.pending.as_deref(), Some("Sending 2 answers to vm-mk…"));
     state.tried(&answer_key("vm", "r-1", "a"), 1, Some(true));
-    state.tried(&answer_key("vm", "r-1", "b"), 2, Some(true));
-    let said = card_question(&board, "vm", &state).unwrap();
+    let receipts = |state: &Answering| -> Vec<String> {
+        card_question(&board, "vm", state)
+            .unwrap()
+            .receipts
+            .into_iter()
+            .map(|r| r.said)
+            .collect()
+    };
     assert_eq!(
-        said.pending.as_deref(),
-        Some("Answered 2 questions; waiting for vm-mk's board")
+        receipts(&state),
+        [
+            "Answered yes; waiting for vm-mk's board",
+            "Sending no to vm-mk…"
+        ]
     );
     // A failed try takes its answer back; a try a newer answer replaced changes nothing.
     sending(&mut state, &a, "no", 3);
@@ -663,14 +650,17 @@ fn a_flow_with_no_step_under_way_says_done_only_when_every_step_is() {
     let all = card_flow(Some(&flow(&["done", "done"], Value::Null))).unwrap();
     assert_eq!(
         (all.label.as_str(), all.name.as_str()),
-        ("Done", "Flow: 2 of 2 Steps done.")
+        (
+            "Done",
+            "Flow: 2 of 2 Steps done. Steps: done Done, done Done."
+        )
     );
     let failed = card_flow(Some(&flow(&["done", "failed", "not-run"], Value::Null))).unwrap();
     assert_eq!(
         (failed.label.as_str(), failed.name.as_str()),
         (
             "1 of 3 Steps done",
-            "Flow: no Step under way. 1 of 3 Steps done."
+            "Flow: no Step under way. 1 of 3 Steps done. Steps: done Done, failed Failed, not-run Not run."
         )
     );
 }
@@ -712,28 +702,25 @@ fn a_card_names_where_a_fallback_would_move_its_runs_work() {
         serde_json::from_value(task("t", "active", json!({"agents": agents}))).unwrap()
     };
     assert_eq!(
-        fallback_line(&of(json!([
+        fallback_of(&of(json!([
             agent("child-build", "r-2", Some("pi/default")),
             agent("build", "r-1", Some("codex/gpt-5.5 high")),
         ]))),
-        Some("Falls back to codex/gpt-5.5 high".to_string())
+        Some("codex/gpt-5.5 high")
     );
     assert_eq!(
-        fallback_line(&of(json!([agent(
+        fallback_of(&of(json!([agent(
             "child-build",
             "r-2",
             Some("pi/default")
         )]))),
-        Some("Falls back to pi/default".to_string())
+        Some("pi/default")
     );
-    assert_eq!(
-        fallback_line(&of(json!([agent("build", "r-1", None)]))),
-        None
-    );
+    assert_eq!(fallback_of(&of(json!([agent("build", "r-1", None)]))), None);
 }
 
 #[test]
-fn a_queued_task_is_its_own_section_with_nothing_to_open() {
+fn a_queued_task_offers_nothing_that_needs_a_run() {
     let said = "Make the refunds page say a duplicate arrives twice";
     let card: Task = serde_json::from_value(task(
         "t-queued",
@@ -741,9 +728,6 @@ fn a_queued_task_is_its_own_section_with_nothing_to_open() {
         json!({"queued": true, "run": "", "runs": [], "sentence": said}),
     ))
     .unwrap();
-    assert_eq!(Section::Queued.label(), "Queued");
-    assert_eq!(Section::Queued.key(), "queued");
-    assert_eq!(section_of(&card), Section::Queued);
     assert_eq!(card.sentence, said);
     assert_eq!(
         card_actions(&card),
@@ -758,14 +742,13 @@ fn a_queued_task_escalated_to_the_operator_needs_them_once() {
     let escalated = task(
         "t-ledger",
         "blocked",
-        json!({"queued": true, "run": "", "runs": [],
+        json!({"queued": true, "run": "", "runs": [], "phase": "planning", "needs": true,
             "projectId": {"installation": "inst-pc", "id": "project-payments"},
             "decision": {"kind": "proposal", "id": "p-1", "hash": "h-1",
                 "text": "Retire the legacy refunds ledger",
                 "actions": [{"text": "clean up finished Runs", "allowed": true}]}}),
     );
     let card: Task = serde_json::from_value(escalated.clone()).unwrap();
-    assert_eq!(section_of(&card), Section::NeedsYou);
     assert_eq!(
         card_actions(&card),
         vec![CardAction::OpenTask, CardAction::ChatAboutTask]
@@ -778,11 +761,11 @@ fn a_queued_task_escalated_to_the_operator_needs_them_once() {
 }
 
 #[test]
-fn a_card_from_a_host_before_queued_tasks_still_sits_where_it_did() {
+fn a_card_from_a_host_before_phases_is_drawn_in_building() {
     let older = task("t-old", "active", json!({"at": 2.0}));
     let card: Task = serde_json::from_value(older.clone()).unwrap();
     assert_eq!(card.queued, None);
-    assert_eq!(section_of(&card), Section::Working);
+    assert_eq!(column_of(&card), Column::Building);
     assert_eq!(
         where_(vec![snapshot(pc(), vec![older], default_herd())]),
         pairs(&[("t-old", "")])
@@ -880,9 +863,9 @@ fn a_scope_shows_its_own_projects_tasks_and_following_only_the_ones_followed() {
     assert_eq!(every(true), ["t-1"]);
 }
 #[test]
-fn a_followed_task_stays_in_the_section_it_moved_to() {
+fn a_followed_task_stays_in_the_column_it_moved_to() {
     let membership = json!({"projectId": {"installation": "inst-pc", "id": "project-payments"},
-        "following": true});
+        "following": true, "phase": "review"});
     let (machines, _) = heard(vec![with_projects(
         vec![task("t-1", "blocked", membership.clone())],
         vec![project("project-payments", "Payments", false, false)],
@@ -891,9 +874,9 @@ fn a_followed_task_stays_in_the_section_it_moved_to() {
     assert_eq!(
         blocked
             .iter()
-            .map(|one| section_of(one.task))
+            .map(|one| column_of(one.task))
             .collect::<Vec<_>>(),
-        [Section::NeedsYou]
+        [Column::Review]
     );
 }
 #[test]
@@ -902,7 +885,7 @@ fn needs_you_counts_a_task_once_however_many_questions_it_carries() {
     let asking = task(
         "t-1",
         "blocked",
-        json!({"questions": [
+        json!({"phase": "planning", "needs": true, "questions": [
             {"kind": "question", "run": "r-1", "id": "q-1", "step": "plan", "topic": "one",
              "text": "First?", "options": []},
             {"kind": "question", "run": "r-1", "id": "q-2", "step": "plan", "topic": "two",
@@ -947,4 +930,19 @@ fn a_project_holds_the_tasks_filed_into_it_whichever_machine_owns_them() {
         "a Task on another Machine is in the Project it was filed into, named by its own Machine"
     );
     assert!(scoped(&machines, None, false).len() == 2);
+}
+
+#[test]
+fn a_card_strip_names_each_steps_state() {
+    let mut flow = flow(
+        &["done", "stopped", "not-run", "waiting", "waiting"],
+        Value::Null,
+    );
+    flow.release = 1.0;
+    flow.glyphs[4].title = "CI".into();
+    let strip = card_flow(Some(&flow)).unwrap();
+    assert_eq!(
+        strip.name,
+        "Flow: no Step under way. 1 of 4 Steps done. Steps: done Done, stopped Stopped, not-run Not run, waiting Waiting, CI Waiting."
+    );
 }

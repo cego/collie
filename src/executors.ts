@@ -6,6 +6,7 @@ import type { Action, ActionKind } from "./actions";
 import type { Actor } from "./proposals";
 import type { PluginEnv } from "./env";
 import type { Filing } from "./task";
+import type { ManagerOpened, TaskChatOpened } from "./board-model";
 
 export interface ExecutionResult {
   readonly state: "applied" | "failed";
@@ -15,6 +16,9 @@ export interface ExecutionResult {
   readonly filed?: ReadonlyArray<Filing>;
   readonly outcome?: string;
   readonly receipt?: { readonly installation: string; readonly task: string };
+  readonly chat?: TaskChatOpened;
+  readonly manager?: ManagerOpened;
+  readonly run?: string;
 }
 
 export type Executor<K extends ActionKind> = (

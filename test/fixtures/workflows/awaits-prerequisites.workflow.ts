@@ -8,9 +8,13 @@ export default defineWorkflow({
   id: "awaits-prerequisites",
   title: "Wait on a ticket's Prerequisites",
   description: "Waits until the Changes a ticket needs merged have landed.",
-  input: Schema.Struct({ ticket: Schema.String, cwd: Schema.String }),
+  input: Schema.Struct({
+    ticket: Schema.String,
+    cwd: Schema.String,
+    onto: Schema.optionalKey(Schema.String),
+  }),
   output: Schema.String,
-  hints: { ticket: "goal" },
+  hints: { ticket: "goal", onto: "target-branch" },
   run: ({ input }) =>
     Effect.gen(function* () {
       const host = yield* Host;

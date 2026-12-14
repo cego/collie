@@ -156,9 +156,10 @@ describe.skipIf(cargo === null)("DesktopRpcs between the main process and the Ru
     () =>
       runEffect(
         Effect.gen(function* () {
+          // WARNING: the Cargo cache wrapper's automatic GC detaches from the build's process group.
           const built = yield* exec(
             [cargo!, "build", "--quiet", "-p", "collie-desktop-protocol", "--bin", "roundtrip"],
-            { cwd: WORKSPACE, env: toolchainEnv() },
+            { cwd: WORKSPACE, env: { ...toolchainEnv(), MBX_GC_AUTO: "0" } },
           );
           if (built.exitCode !== 0) {
             throw new Error(`cargo could not build the roundtrip binary: ${built.stderr}`);
@@ -173,7 +174,7 @@ describe.skipIf(cargo === null)("DesktopRpcs between the main process and the Ru
     expect(new Set(Arr.map(SAID, (event) => event.type)).size).toBe(AguiEvent.members.length);
   });
 
-  test("artefact RPC parts retain revisions, nullable dates, extension metadata and errors", () =>
+  test("artefact and taskRuns RPC parts retain revisions, nullable dates, extension metadata, Dispositions and errors", () =>
     runEffect(
       Effect.gen(function* () {
         const item = {
@@ -350,6 +351,66 @@ describe.skipIf(cargo === null)("DesktopRpcs between the main process and the Ru
             { installation: "inst-1", runId: "r1", id: "a1", revision: null, request: "q1" },
             item,
           ],
+          [
+            "taskRuns",
+            { installation: "inst-1", task: "task-1", before: "r3" },
+            {
+              task: "task-1",
+              runs: [
+                {
+                  installation: "inst-1",
+                  run: "r2",
+                  workflow: "implement",
+                  state: "running",
+                  created: "2026-11-01T00:00:00Z",
+                  finished: null,
+                  evidence: [item],
+                  unavailable: null,
+                  takesOverFrom: ["r1"],
+                },
+                {
+                  installation: "inst-1",
+                  run: "r1",
+                  workflow: "implement",
+                  state: "stopped",
+                  created: "2026-10-01T00:00:00Z",
+                  finished: "2026-10-02T00:00:00Z",
+                  evidence: [],
+                  unavailable: "the run directory is gone",
+                  checkout: "/srv/checkout",
+                  disposition: {
+                    kind: "superseded",
+                    ref: "run-gone handed it to r2",
+                    at: "2026-10-03T00:00:00Z",
+                    by: "mk",
+                    note: null,
+                    successor: { run: "r2" },
+                  },
+                },
+                {
+                  installation: "inst-1",
+                  run: "r0",
+                  workflow: "implement",
+                  state: "succeeded",
+                  created: "2026-09-01T00:00:00Z",
+                  finished: "2026-09-02T00:00:00Z",
+                  evidence: [],
+                  unavailable: null,
+                  disposition: {
+                    kind: "superseded",
+                    ref: "laptop:r9",
+                    at: "2026-09-03T00:00:00Z",
+                    by: "agent:planner",
+                    note: "carried on the laptop",
+                    successor: { run: "r9", machine: "laptop" },
+                  },
+                },
+              ],
+              older: 2,
+              unreadable: null,
+            },
+          ],
+          ["taskRuns", { installation: "inst-1", task: "gone" }, null],
         ] as const;
         const sent: Array<Frame> = [];
         const tags = new Map<number, DesktopRpc>();

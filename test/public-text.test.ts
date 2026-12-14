@@ -86,7 +86,7 @@ test("each leak is given once, with why it leaks", () => {
 
 test.each([
   ["chat", chat],
-  ["Desktop's chat", systemPrompt("laptop")],
+  ["Desktop's chat", systemPrompt("laptop", undefined)],
   ["release's answers on GitLab", releaseOnGitlab],
   ["release's answers on GitHub", releaseOnGithub],
   ["tune-up's Linear issue", tuneUp],

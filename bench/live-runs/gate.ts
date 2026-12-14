@@ -83,7 +83,7 @@ export const unobserved = (series: ReadonlyArray<readonly [string, ReadonlyArray
 const GATED = [
   ["files_read_per_fact", "files_read", [1n, 1n]],
   ["commands_per_fact", "commands_spawned", [1n, 4n]],
-  ["rows_per_fact", "rows_read", [20n, 1n]],
+  ["rows_per_fact", "rows_read", [8n, 1n]],
   ["derivations_per_fact", "derivations", [1n, 2n]],
 ] as const;
 const shown = (n: number) => Math.round(n * 1000) / 1000;

@@ -6,7 +6,7 @@ import { Effect, FileSystem, Option, Schema, Stdio, Stream } from "effect";
 import type { ChildProcessSpawner } from "effect/process";
 import { Argument, Command, Flag } from "effect/cli";
 import { layers, loadDefinitions } from "../definitions";
-import { currentEnv } from "../env";
+import { currentEnv, cwdAsGiven } from "../env";
 import type { PluginEnv } from "../env";
 import { unsafePathComponent } from "../naming";
 import { err, workspaceNamed } from "../operations";
@@ -18,6 +18,7 @@ import { outOfReach } from "../run-read";
 import type { RunScope } from "../run-read";
 import { FrontDoor } from "../board-model";
 import { connect } from "../host";
+import { managerDoor } from "../manager";
 import { actorName } from "../proposals";
 import { attempt, mutation } from "../envelope";
 import type { Call, CollieError, Result } from "../envelope";
@@ -56,7 +57,7 @@ export const runScope = Effect.fn("collie.runScope")(function* (global: Global) 
   const door = yield* cliDoor(env);
   const returned: RunScope = {
     task: yield* selectedTask(global),
-    caller: Schema.is(FrontDoor)(door) ? env.raw["COLLIE_RUN"] || null : door.from.run,
+    caller: Schema.is(FrontDoor)(door) ? env.raw["COLLIE_RUN"] || null : (door.from?.run ?? null),
   };
   return returned;
 });
@@ -83,11 +84,12 @@ export const physicalDir = Effect.fn("collie.physicalDir")(function* (dir: strin
 const resolvedContext = Effect.fn("collie.resolvedContext")(function* (
   env: PluginEnv,
   workspace: NamedDirectory | null,
+  resolvePhysical = true,
 ) {
-  const physical = yield* physicalDir(env.cwd);
+  const cwd = resolvePhysical ? yield* physicalDir(env.cwd) : cwdAsGiven(env);
   const found: Extract<ContextResolution, { _tag: "ResolvedContext" }> = {
     _tag: "ResolvedContext",
-    env: physical === null ? env : { ...env, cwd: physical },
+    env: cwd === null || cwd === env.cwd ? env : { ...env, cwd },
     workspace,
   };
   return found;
@@ -100,7 +102,7 @@ const contextFailure: (result: Failure) => ContextResolution = (result) => ({
 
 export const context = Effect.fn("collie.context")(function* (
   global: Global,
-  resolveLive: boolean,
+  resolution: boolean | "literal-cwd",
   requireScope = false,
 ) {
   const id = yield* selected(global);
@@ -114,13 +116,11 @@ export const context = Effect.fn("collie.context")(function* (
     caller: yield* callerIn(baseEnv),
     asked: id === null ? null : Str.trim(id),
   };
-  if (!id) {
-    return requireScope
-      ? contextFailure(err("workspace_required", "This operation requires a workspace."))
-      : yield* resolvedContext(base, null);
+  if (!id && requireScope) {
+    return contextFailure(err("workspace_required", "This operation requires a workspace."));
   }
-  if (!resolveLive) {
-    return yield* resolvedContext(base, null);
+  if (!id || resolution !== true) {
+    return yield* resolvedContext(base, null, resolution !== "literal-cwd");
   }
 
   const named = yield* workspaceNamed(base, id);
@@ -307,13 +307,13 @@ export const root = Command.make("collie").pipe(
 
 export function answering<E, R>(
   apply: (env: PluginEnv) => Effect.Effect<Result, E, R>,
-  resolveLive = false,
+  resolution: boolean | "literal-cwd" = false,
 ) {
   return Effect.gen(function* () {
     const global = yield* root;
     yield* attempt(
       Effect.gen(function* () {
-        const resolved = yield* context(global, resolveLive);
+        const resolved = yield* context(global, resolution);
         if (resolved._tag === "ContextFailure") {
           return resolved.result;
         }
@@ -339,6 +339,10 @@ export function cliOrigin(at: { readonly terminal: boolean; readonly agent: bool
 // WARNING: all three streams, not stdout alone: a redirected command is still a person at a terminal.
 export const cliDoor = Effect.fn("Shared.cliDoor")(function* (env: PluginEnv) {
   const terminal = Boolean(process.stdin.isTTY || process.stdout.isTTY || process.stderr.isTTY);
+  const manager = yield* managerDoor(env);
+  if (manager !== null) {
+    return manager;
+  }
   // WARNING: who it is comes from its launch: core names no agent of a process.
   const named = env.raw.COLLIE_AGENT ?? "";
   if (named !== "") {
@@ -354,7 +358,7 @@ export const cliDoor = Effect.fn("Shared.cliDoor")(function* (env: PluginEnv) {
 
 export const callerIn = Effect.fn("Shared.callerIn")(function* (env: PluginEnv) {
   const door = yield* cliDoor(env);
-  return Schema.is(FrontDoor)(door) ? null : door.from.run;
+  return Schema.is(FrontDoor)(door) ? null : (door.from?.run ?? null);
 });
 
 export const actorNow = Effect.fn("Shared.actorNow")(function* (env: PluginEnv, requestId: string) {

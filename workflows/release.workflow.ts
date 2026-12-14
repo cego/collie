@@ -743,6 +743,25 @@ export default defineWorkflow({
       if (asked.head !== undefined && (tagOnly || (set !== null && set.mrs.length > 1))) {
         return yield* fail("A head names one merge request's change, so it cannot go with a set");
       }
+      if (!mergeOnly && !tagOnly) {
+        const shared = yield* Activity.make({
+          name: "shared-target",
+          success: Schema.NullOr(Schema.String),
+          execute: Effect.gen(function* () {
+            const { cwd } = yield* host.place(runId);
+            for (const given of set === null ? [asked.mr] : Arr.map(set.mrs, (one) => one.target)) {
+              const found = yield* host.sharedTarget(given, cwd);
+              if (found !== null) {
+                return found.branch;
+              }
+            }
+            return null;
+          }),
+        });
+        if (shared !== null) {
+          return yield* fail(`Release and Stage happen on ${shared}'s final merge request`);
+        }
+      }
       if (!tagOnly && set !== null && set.mrs.length > 1) {
         return yield* releaseEach(set.mrs);
       }

@@ -5,7 +5,7 @@ import * as Option from "effect/Option";
 import { Effect, FileSystem, Path, Schema } from "effect";
 import { decodeBenchmarkPlan } from "./measurement-model";
 
-export const REPO_LINE = /^\s*\*\*Repo:\*\*\s*(.*?)\s*$/m;
+export const REPO_LINE = /^[ \t]*\*\*Repo:\*\*[ \t]*(.*?)[ \t]*$/m;
 const BLOCKED_LINE = /^\s*\*\*Blocked by:\*\*\s*(.*?)\s*$/m;
 export const CHANGE_LINE = /^[ \t]*\*\*Change:\*\*[ \t]*(.*?)[ \t]*$/m;
 const NEEDS_LINE = /^[ \t]*\*\*Needs merged:\*\*[ \t]*(.*?)[ \t]*$/m;

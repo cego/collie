@@ -43,6 +43,7 @@ const RELEASE = "Release";
 const STAGE = "Stage";
 const CHECK_STAGE = "Check Stage again";
 const FINISH = "Finish";
+const MERGE = "Merge";
 
 const next = step({
   id: "next",
@@ -90,6 +91,11 @@ export default defineWorkflow({
         description: "The finished Run whose existing work this explicit follow-up recovers",
       }),
     ),
+    onto: Schema.optionalKey(
+      Schema.String.annotate({
+        description: "The branch its merge request merges into; empty is the default branch",
+      }),
+    ),
     // oxlint-disable-next-line unicorn/no-thenable -- The workflow input selects the next step using string values.
     then: Schema.optionalKey(
       Schema.Union([
@@ -110,7 +116,7 @@ export default defineWorkflow({
     },
   },
   // oxlint-disable-next-line unicorn/no-thenable -- the Input is named `then`
-  hints: { plan: "work-source", then: "reach" },
+  hints: { plan: "work-source", then: "reach", onto: "target-branch", recovery: "recovers" },
   path: [...delivery, next],
   // WARNING: the branch is built on a worktree of its own, so two Runs never share an index.
   checkout: "branch",
@@ -129,7 +135,7 @@ export default defineWorkflow({
       ships: "release",
       confirm:
         "Release waits until the merge request is approved, green and proved at its head, then asks for your go. On it, it merges, tags the release and deploys the tag to stage where it has one; production waits for a second go.",
-      eligible: (facts) => facts.mrUrl !== null,
+      eligible: (facts) => facts.mrUrl !== null && facts.sharedTarget === undefined,
     },
     {
       id: "merge",
@@ -151,14 +157,14 @@ export default defineWorkflow({
       workflow: "stage",
       when: "succeeded",
       inputs: { mr: "merge-request" },
-      eligible: (facts) => facts.mrUrl !== null,
+      eligible: (facts) => facts.mrUrl !== null && facts.sharedTarget === undefined,
     },
     {
       id: "follow-up",
       title: "Keep going on this",
       workflow: "self",
       when: "always",
-      inputs: { plan: "started-with", recovery: "run-dir" },
+      inputs: { plan: "started-with", recovery: "run-dir", onto: "started-with" },
       eligible: (facts) => facts.branch !== null && facts.nothingToLand !== true,
     },
   ],
@@ -226,6 +232,7 @@ export default defineWorkflow({
           );
           return yield* buildEach({
             plan: source.value,
+            onto: asked.onto,
             root: cwd,
             waves: plan.waves,
             changes: plan.changes ?? [],
@@ -306,6 +313,33 @@ const releasing = (delivered: {
         yield* forecast(delivery);
         return mr;
       }
+    }
+    const shared = yield* Activity.make({
+      name: "shared-target",
+      success: Schema.NullOr(Schema.String),
+      execute: Effect.map(host.sharedTarget(mr, delivered.cwd), (one) => one?.branch ?? null),
+    });
+    if (shared !== null) {
+      const chosen = yield* next(
+        ask({
+          name: "next",
+          prompt: `${mr} merges into ${shared}: Release and Stage happen on ${shared}'s final merge request. What next?`,
+          options: [{ id: MERGE, recommended: true }, FINISH],
+        }),
+        { round: 1 },
+      );
+      if (chosen !== MERGE) {
+        return mr;
+      }
+      const children = yield* Children;
+      const child = yield* children.start({
+        invocation: "release",
+        workflow: "release",
+        input: { mr, ship: "merge" },
+      });
+      return `${mr}; ${String(yield* children.result(child))}`;
+    }
+    if (delivered.then === "") {
       let stageFailed = "";
       let failedStage = "";
       const stageRefusal = (name: string) =>
@@ -371,8 +405,15 @@ const releasing = (delivered: {
     return `${mr}; ${String(yield* children.result(child))}`;
   });
 
+type ShareInput = {
+  readonly plan: string;
+  readonly then: "finish";
+  onto?: string;
+};
+
 const buildEach = (fan: {
   readonly plan: string;
+  readonly onto: string | undefined;
   readonly root: string;
   readonly waves: ReadonlyArray<ReadonlyArray<string>>;
   readonly changes: ReadonlyArray<typeof ChangeReading.Type>;
@@ -409,12 +450,19 @@ const buildEach = (fan: {
         };
         const begun = yield* Deferred.make<void>();
         const share = Effect.gen(function* () {
+          const input: ShareInput = {
+            plan: fan.plan,
+            // oxlint-disable-next-line unicorn/no-thenable -- Nobody attends a Change's share, so it ends at its merge request. implement's Input is named `then`
+            then: "finish",
+          };
+          if (fan.onto !== undefined) {
+            input.onto = fan.onto;
+          }
           const child = yield* children
             .start({
               invocation: invocation(key),
               workflow: "self",
-              // oxlint-disable-next-line unicorn/no-thenable -- Nobody attends a Change's share, so it ends at its merge request. implement's Input is named `then`
-              input: { plan: fan.plan, then: "finish" },
+              input,
               options,
             })
             .pipe(Effect.result, Effect.ensuring(Deferred.succeed(begun, undefined)));

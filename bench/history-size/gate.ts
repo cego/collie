@@ -7,6 +7,7 @@ import { root } from "./world";
 export const Sample = Schema.Struct({
   history: Schema.Finite,
   host_cpu_ms: Schema.Finite,
+  build_p99_ms: Schema.optionalKey(Schema.Finite),
   first_board_ms: Schema.Finite,
   rows_read: Schema.Finite,
   derivations: Schema.Finite,
@@ -19,6 +20,8 @@ export type Sample = typeof Sample.Type;
 // WARNING: derivations is reported, not judged: it counts the same cards again as builds coalesce differently.
 const GROWS = ["host_cpu_ms", "rows_read", "cards_derived", "first_board_ms"] as const;
 export const MARGIN = 0.1;
+export const MAX_ROWS_READ = 15_000;
+export const MAX_BUILD_P99_MS = 500;
 export const FLOORS: Record<(typeof GROWS)[number], number> = {
   host_cpu_ms: 1500,
   rows_read: 200,
@@ -36,6 +39,14 @@ export const judged = (small: Sample, large: Sample) => [
       : [];
   }),
   ...Arr.flatMap([small, large], (one) => [
+    ...(one.rows_read <= MAX_ROWS_READ
+      ? []
+      : [`rows_read exceeded ceiling at ${one.history}: ${one.rows_read} > ${MAX_ROWS_READ}`]),
+    ...(one.build_p99_ms === undefined || one.build_p99_ms <= MAX_BUILD_P99_MS
+      ? []
+      : [
+          `build_p99_ms exceeded ceiling at ${one.history}: ${one.build_p99_ms} > ${MAX_BUILD_P99_MS}`,
+        ]),
     ...(one.board_mismatches === 0
       ? []
       : [`${one.board_mismatches} board mismatches at ${one.history}`]),

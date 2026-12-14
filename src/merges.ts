@@ -536,22 +536,38 @@ const workingOn = Effect.fn("Merges.workingOn")(function* <R>(
 function withWaitingParents(ids: ReadonlyArray<string>, runs: ReadonlyArray<RunFacts>) {
   const working = new Set(ids);
   const going = (run: RunFacts) => run.state === "running" || run.state === "waiting";
-  let grew = true;
-  while (grew) {
-    grew = false;
-    for (const run of runs) {
-      if (working.has(run.id)) {
-        continue;
+  const byId = new Map<string, RunFacts>();
+  const childrenByParent = new Map<string, Array<RunFacts>>();
+  for (const run of runs) {
+    byId.set(run.id, run);
+    if (run.parent !== null) {
+      let list = childrenByParent.get(run.parent);
+      if (list === undefined) {
+        list = [];
+        childrenByParent.set(run.parent, list);
       }
-      const children = Arr.filter(runs, (child) => child.parent === run.id);
-      if (
-        !Arr.some(children, (child) => child.repo !== null) &&
-        Arr.some(children, (child) => working.has(child.id)) &&
-        Arr.every(children, (child) => working.has(child.id) || !going(child))
-      ) {
-        working.add(run.id);
-        grew = true;
-      }
+      list.push(run);
+    }
+  }
+  const queue: Array<string> = [...working];
+  for (let i = 0; i < queue.length; i++) {
+    const parentId = byId.get(queue[i]!)?.parent;
+    if (
+      parentId === null ||
+      parentId === undefined ||
+      working.has(parentId) ||
+      !byId.has(parentId)
+    ) {
+      continue;
+    }
+    const children = childrenByParent.get(parentId);
+    if (
+      children !== undefined &&
+      !Arr.some(children, (child) => child.repo !== null) &&
+      Arr.every(children, (child) => working.has(child.id) || !going(child))
+    ) {
+      working.add(parentId);
+      queue.push(parentId);
     }
   }
   return [...working];

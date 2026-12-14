@@ -107,7 +107,7 @@ export default function(pi) {
         "--session-id",
         id,
         "--system-prompt",
-        `${systemPrompt(hostname())}\n\n${piConnections(servers)}`,
+        `${systemPrompt(hostname(), context.flock.scope)}\n\n${piConnections(servers)}`,
         "--append-system-prompt",
         "",
         "--no-extensions",
@@ -121,7 +121,9 @@ export default function(pi) {
         "--no-prompt-templates",
         "--no-context-files",
         "--tools",
-        "read,bash,edit,write,grep,find,ls,tool_search,mcp__*",
+        context.flock.scope === undefined
+          ? "read,grep,find,ls,tool_search,mcp__*"
+          : "read,bash,edit,write,grep,find,ls,tool_search,mcp__*",
       ];
       if (model !== "default") {
         args.push("--model", model);

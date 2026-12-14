@@ -1,5 +1,6 @@
 import * as Arr from "effect/Array";
 import * as Str from "effect/String";
+import * as Option from "effect/Option";
 import { pipe } from "effect/Function";
 import { Schema } from "effect";
 
@@ -34,6 +35,8 @@ export interface StandInProject {
   readonly slugId: string;
   readonly name: string;
   readonly url: string;
+  content?: string;
+  description?: string;
 }
 
 // WARNING: lost makes the issue and then answers 500, as a reply dropped after Linear acted would.
@@ -180,11 +183,16 @@ const answer = (linear: LinearStandIn, request: Request, body: typeof Asked.Type
       data: {
         organization: linear.organization,
         issues: {
-          nodes: Arr.map(nodes, ({ id, identifier, title, url }) => ({
+          nodes: Arr.map(nodes, ({ id, identifier, title, url, project }) => ({
             id,
             identifier,
             title,
             url,
+            project: pipe(
+              Arr.findFirst(linear.projects, (one) => one.id === project),
+              Option.map(({ id, name, url }) => ({ id, name, url })),
+              Option.getOrNull,
+            ),
           })),
         },
       },
@@ -288,6 +296,22 @@ const answer = (linear: LinearStandIn, request: Request, body: typeof Asked.Type
       return new Response("upstream reset", { status: 500 });
     }
     return Response.json({ data: { commentCreate: { success: true, comment: commentOf(made) } } });
+  }
+  if (operation === "ProjectOverview") {
+    const project = Arr.findFirst(linear.projects, (one) => one.id === variables.id);
+    return Response.json({
+      data: {
+        organization: linear.organization,
+        project:
+          project._tag === "None"
+            ? null
+            : {
+                name: project.value.name,
+                content: project.value.content ?? null,
+                description: project.value.description ?? "",
+              },
+      },
+    });
   }
   if (operation === "Backlog") {
     const project = Arr.findFirst(linear.projects, (one) => one.id === variables.project);

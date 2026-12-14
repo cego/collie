@@ -181,7 +181,7 @@ import type { Verifying } from "./verify";
 import { agentName, launchedAs, legacyAgentName, reason, unsafePathComponent } from "./naming";
 import { machineName } from "./peers";
 import type { MachineCatalogue } from "./harness-choice";
-import { askRouteTo } from "./handoff";
+import { askRouteTo, taskChatRoute } from "./handoff";
 import { TaskContext, taskNotes } from "./task-context";
 import { epochMs, nowIso } from "./time";
 import { noteContext, noteReminder } from "./metrics";
@@ -421,6 +421,7 @@ export interface AgentsApi {
     seen: Omit<AtDispatch, "dirty"> & { readonly cwd: string; readonly dir: string | null },
   ) => Effect.Effect<void>;
   readonly askRoute: (role: string, lineage: ReadonlyArray<string>) => Effect.Effect<string>;
+  readonly taskChatRoute: (task: string) => Effect.Effect<string>;
   readonly pollMs: number;
   readonly untilStopped: (runId: string) => Effect.Effect<void>;
   readonly wakes: (
@@ -724,6 +725,7 @@ export const agentWork: <
       input: work.input,
       skills,
       cwd: work.cwd,
+      asking: place.task === null ? undefined : yield* agents.taskChatRoute(place.task),
       handover: admitted === null ? undefined : admitted.briefing,
       output,
       contract: plain ? null : jsonSchemaFor(work.output),
@@ -1853,6 +1855,7 @@ export interface PromptParts {
   readonly skills?: ReadonlyMap<string, string>;
   readonly cwd?: string;
   readonly attachments?: ReadonlyArray<Attachment>;
+  readonly asking?: string;
   readonly handover?: string;
   readonly outputSubmit?: "file" | "tool";
 }
@@ -1879,6 +1882,7 @@ function renderPrompt(parts: PromptParts) {
     Arr.filter(
       [
         Str.trim(rendered.text),
+        parts.asking ?? "",
         attachmentsSection(parts.attachments ?? []),
         parts.handover ?? "",
         parts.outputSubmit === "tool"
@@ -2559,9 +2563,10 @@ const makeAgents: (
       let since: number | null = null;
       const next = yield* nextWake(stateMoves(launched));
       for (;;) {
-        const status = yield* host.herdr
-          .agentStatus(launched.agent)
-          .pipe(Effect.orElseSucceed(() => "unknown" as const));
+        const status = yield* host.herdr.agentTurn(launched.agent).pipe(
+          Effect.map((turn) => turn.status),
+          Effect.orElseSucceed(() => "unknown" as const),
+        );
         if (status !== "working" && status !== "blocked") {
           break;
         }
@@ -3918,6 +3923,8 @@ const makeAgents: (
             (yield* may) &&
             !(yield* holdsBudgetOf(launched.runId, launched.agent)) &&
             (openQuestions.get(launched.agent)?.size ?? 0) === 0 &&
+            // WARNING: an Output already written needs no confirming read from core.
+            (yield* absent) &&
             // WARNING: `unasked` can wait out a delivery of answers, which starts a turn.
             (yield* settled) &&
             // WARNING: read last, after the turn is confirmed ended, or an Output written meanwhile is missed.
@@ -4732,6 +4739,7 @@ const makeAgents: (
         const launches = yield* launchesOf(runId);
         const atWork = settling ? steerTarget(yield* candidatesOf(runId), {})?.agent : undefined;
         for (const agent of Arr.dedupe(Arr.map(launches, (one) => one.agent))) {
+          // oxlint-disable-next-line collie/no-n-plus-one-query -- Bounded to the few agents of one held Run; served from HeldRecords.
           if ((yield* records.fact(runId, acceptedFact(agent))) === null) {
             continue;
           }
@@ -5090,6 +5098,8 @@ const makeAgents: (
       ),
     );
 
+  const liveTaskChat = (task: string) =>
+    host.herdr.taskChat(task).pipe(Effect.orElseSucceed(() => undefined));
   const checkoutOf = (cwd: string) =>
     host.checkout?.(cwd) ??
     under(
@@ -5159,8 +5169,18 @@ const makeAgents: (
         Effect.gen(function* () {
           const alive = yield* host.herdr.agentList();
           const entry = yield* lineageAgent(alive, role, lineage);
-          return askRouteTo(entry !== null && verifyIncarnation(entry, alive).ok ? entry : null);
+          const pin = yield* TaskContext.use((context) => context.pinned(lineage[0] ?? "")).pipe(
+            Effect.orElseSucceed(() => null),
+          );
+          return askRouteTo(
+            entry !== null && verifyIncarnation(entry, alive).ok ? entry : null,
+            pin === null ? null : ((yield* liveTaskChat(pin.task)) ?? null),
+          );
         }).pipe(Effect.orElseSucceed(() => askRouteTo(null))),
+      ),
+    taskChatRoute: (task) =>
+      under(liveTaskChat(task)).pipe(
+        Effect.map((chat) => (chat === undefined ? "" : taskChatRoute(chat))),
       ),
     pollMs: host.pollMs ?? DEFAULT_POLL_MS,
     collectMs: host.collectMs ?? DEFAULT_COLLECT_MS,

@@ -20,10 +20,13 @@ export const HARNESS_NAMES = ["claude", "codex", "opencode", "pi"] as const;
 export const COMPACT_AT_TOKENS = 150_000;
 export const COMPACTION_OFF = 0;
 
+export const MANAGER_AGENT = "claude/opus";
+export const MANAGER_EFFORT = "high";
+
 export type AutoCompactWindow = number | "auto";
 export const AUTO_COMPACT_WINDOW = 300_000;
-const AUTO_COMPACT_LEAST = 100_000;
-const AUTO_COMPACT_MOST = 1_000_000;
+export const AUTO_COMPACT_LEAST = 100_000;
+export const AUTO_COMPACT_MOST = 1_000_000;
 const STANDING_DIRECTION_MOST = 4000;
 
 export interface Defaults {
@@ -34,6 +37,7 @@ export interface Defaults {
   handoffTimeoutMs: number;
   quietMs: number;
   boardQuietMs: number;
+  doneDays: number;
   idleCloseMs: number;
   runModel: boolean;
   memoryHold: number;
@@ -59,6 +63,7 @@ export const FALLBACK_DEFAULTS: Defaults = {
   handoffTimeoutMs: 2 * 60 * 60 * 1000,
   quietMs: 10 * 60 * 1000,
   boardQuietMs: 5 * 60 * 1000,
+  doneDays: 1,
   idleCloseMs: 60 * 60 * 1000,
   runModel: true,
   memoryHold: 10,
@@ -87,7 +92,7 @@ export const SETTING_GROUPS = [
 ] as const;
 export type SettingGroup = (typeof SETTING_GROUPS)[number];
 
-export type SettingUnit = "minutes" | "tokens" | "percent";
+export type SettingUnit = "minutes" | "tokens" | "percent" | "days";
 
 export interface Setting {
   readonly key: string;
@@ -191,6 +196,23 @@ export const SETTINGS: ReadonlyArray<Setting> = [
     label: "Fall back to",
     description:
       "When the agent a step would run on has used up its subscription, the step runs on the first of these with usage left: a harness, or harness/model, in order. Empty keeps it waiting for the reset.",
+  }),
+  of("manager.agent", "text", MANAGER_AGENT, {
+    group: "Agents",
+    label: "Project Manager",
+    description:
+      "The harness, or harness/model, every Project's Manager runs on, unless its Project overrides it.",
+  }),
+  of("manager.effort", "text", MANAGER_EFFORT, {
+    group: "Agents",
+    label: "Project Manager's reasoning effort",
+    description: "How hard every Project's Manager thinks, unless its Project overrides it.",
+  }),
+  of("manager.fallbacks", "list", "", {
+    group: "Agents",
+    label: "Project Manager falls back to",
+    description:
+      "When a Project Manager's agent has used up its subscription, the first of these with usage left: a harness, or harness/model, in order.",
   }),
   choice("permissions", PERMISSION_MODES, D.permissions, {
     group: "Agents",
@@ -335,11 +357,24 @@ export const SETTINGS: ReadonlyArray<Setting> = [
     description: "How long a running Run may write nothing before its card calls it quiet.",
     unit: "minutes",
   }),
+  of("board.done_days", "number", String(D.doneDays), {
+    group: "Board",
+    label: "Days in Done",
+    description:
+      "How many whole days a Finished Task stays in Done after its last activity. Lowering it immediately archives Seen Finished Tasks older than the new limit. Unseen Tasks stay until you see them. Raising it leaves archived Tasks archived.",
+    unit: "days",
+  }),
   of("run_model", "boolean", String(D.runModel), {
     group: "Board",
     label: "Run model",
     description:
       "Whether the host keeps every Run in memory and serves the board from it. Off reads every Run from disk on each change, as before. Read when the host starts.",
+  }),
+  of("projects.create_suggested", "boolean", "false", {
+    group: "Board",
+    label: "Suggested Projects",
+    description:
+      "Whether Collie creates a suggested Project and moves its Tasks in by itself (create them), or leaves it suggested for you to create or dismiss (ask me). A suggestion a Project was ever created from or names is never created again.",
   }),
   of("flock_chat.proactive", "boolean", "true", {
     group: "Chat",
@@ -379,7 +414,7 @@ export const SETTINGS: ReadonlyArray<Setting> = [
   }),
 ];
 
-function fallbackProblem(entry: string) {
+export function fallbackProblem(entry: string) {
   const at = Option.getOrElse(pipe(entry, Str.indexOf("/")), () => -1);
   const harness = at === -1 ? entry : pipe(entry, Str.slice(0, at));
   if (!Arr.some(HARNESS_NAMES, (name) => name === harness)) {
@@ -430,6 +465,13 @@ export function parseSetting(key: string, typed: string) {
   }
   switch (setting.kind) {
     case "number":
+      if (key === "board.done_days") {
+        return /^\d+$/.test(said) && Number(said) >= 1 && Number.isSafeInteger(Number(said))
+          ? { value: Number(said) }
+          : {
+              refused: `board.done_days has to be a whole number of days, at least 1, not "${typed}"`,
+            };
+      }
       // WARNING: within the safe integers too: a threshold no Run can use fails every launch.
       return /^\d+$/.test(said) && Number.isSafeInteger(Number(said))
         ? { value: Number(said) }
@@ -448,13 +490,13 @@ export function parseSetting(key: string, typed: string) {
         (item) => item !== "",
       );
       const bad =
-        key === "fallbacks"
+        key === "fallbacks" || key === "manager.fallbacks"
           ? Option.getOrUndefined(
               Arr.findFirst(Arr.map(items, fallbackProblem), (one) => one !== null),
             )
           : null;
       if (bad !== undefined && bad !== null) {
-        return { refused: `fallbacks: ${bad}` };
+        return { refused: `${key}: ${bad}` };
       }
       return { value: items.length === 0 ? null : items };
     }
@@ -474,6 +516,10 @@ export function parseSetting(key: string, typed: string) {
           : {
               refused: `check_concurrency has to be auto or a whole number of at least 1, not "${typed}"`,
             };
+      }
+      if (key === "manager.agent") {
+        const bad = fallbackProblem(said);
+        return bad === null ? { value: said } : { refused: `manager.agent: ${bad}` };
       }
       if (key === "standing_direction" && said.length > STANDING_DIRECTION_MOST) {
         return {

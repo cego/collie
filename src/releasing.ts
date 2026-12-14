@@ -284,6 +284,9 @@ export const StageReadSchema = Schema.Union([
   Schema.TaggedStruct("Staged", {
     jobs: Schema.Array(JobLinkSchema),
     environments: Schema.Array(Schema.String),
+    links: Schema.optionalKey(
+      Schema.Array(Schema.Struct({ name: Schema.String, url: Schema.optionalKey(Schema.String) })),
+    ),
   }),
   Schema.TaggedStruct("Moved", {
     head: Schema.String,
@@ -788,7 +791,8 @@ export const readStage = Effect.fn("Releasing.readStage")(function* <R>(opts: {
   if (uncarried.length > 0) {
     return failed(`stage does not carry ${short(opts.head)} in ${named(uncarried)}`, environments);
   }
-  return { _tag: "Staged", jobs, environments } satisfies StageRead;
+  const links = Arr.map(reached, ({ name, url }) => (url === undefined ? { name } : { name, url }));
+  return { _tag: "Staged", jobs, environments, links } satisfies StageRead;
 });
 
 export const readRollback = Effect.fn("Releasing.readRollback")(function* <R>(opts: {

@@ -16,6 +16,7 @@ import type { DriverContext } from "../desktop/src/bun/driver";
 import { sessionOptions, userMcpServers } from "../desktop/src/bun/session";
 import { opensOn } from "../desktop/src/bun/chat-choices";
 import type { DesktopSettings } from "../desktop/src/shared/flock";
+import type { ChatScope } from "../desktop/src/shared/chat-view";
 import { NO_FLOCK_SETTINGS } from "../desktop/src/shared/flock-settings";
 import { stringifyJson } from "../src/json";
 let noticed: string | undefined;
@@ -27,7 +28,9 @@ const machines = [
   { name: "vm-mk", local: false },
 ];
 const asked: Array<string> = [];
+const PAYMENTS: ChatScope = { installation: "inst-payments", id: "project-payments" };
 const options = sessionOptions({
+  scope: PAYMENTS,
   cwd: "/state/collie-desktop",
   session: { resume: "5c1e6c8e-0000-4000-8000-000000000000" },
   model: "opus",
@@ -82,11 +85,12 @@ const openedOn = (
       server: () => "collie",
       userServers: () => Promise.resolve({}),
     };
-    // WARNING: opening a session reaches none of the context but its directory.
+    // WARNING: opening a session reaches none of the context but its directory and scope.
     yield* open(
       claudeDriver(claude, {
         dir: "/state/collie-desktop",
         cwd: () => "/state/collie-desktop",
+        flock: {},
       } as DriverContext),
     );
     return opened;
@@ -145,6 +149,57 @@ test("this computer's file tools and Bash are on and allowed, no setting source 
   expect(options.systemPrompt).toContain("<machine>:<path>");
 });
 
+const offeredIn = (scope: ChatScope | undefined) =>
+  sessionOptions({
+    scope,
+    cwd: "/state/collie-desktop",
+    session: { sessionId: "5c1e6c8e-0000-4000-8000-000000000001" },
+    model: "opus",
+    effort: "medium",
+    server: "the in-process server",
+    claude: null,
+    userServers: {},
+    ask: () => Promise.resolve(null),
+    noticed: () => undefined,
+    focus: () => undefined,
+    placement: () => undefined,
+    standing: () => undefined,
+  });
+
+test("the Flock chat's own tools only read and ask, and a Project chat's still write, edit and run a shell", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const flock = offeredIn(undefined);
+      const project = offeredIn(PAYMENTS);
+      expect(flock.tools).toEqual(["AskUserQuestion", "Read", "Glob", "Grep"]);
+      for (const name of ["Write", "Edit", "Bash"]) {
+        expect(flock.allowedTools).not.toContain(name);
+        expect(project.tools).toContain(name);
+        expect(project.allowedTools).toContain(name);
+        expect(
+          yield* Effect.promise(() => flock.canUseTool(name, { command: "ls" }, permission)),
+        ).toMatchObject({ behavior: "deny" });
+      }
+    }),
+  ));
+
+test("Collie's tools offered to the Flock chat leave out collie_write and collie_edit, and a Project chat's keep them", () => {
+  const flock = offeredIn(undefined).allowedTools;
+  const project = offeredIn(PAYMENTS).allowedTools;
+  for (const name of ["mcp__collie__collie_write", "mcp__collie__collie_edit"]) {
+    expect(flock).not.toContain(name);
+    expect(project).toContain(name);
+  }
+  for (const name of [
+    "mcp__collie__collie_read",
+    "mcp__collie__collie_grep",
+    "mcp__collie__collie_do",
+    "mcp__collie__collie_ask_managers",
+  ]) {
+    expect(flock).toContain(name);
+  }
+});
+
 test("a built-in file tool or Bash that asks anyway is allowed as it was asked", () =>
   Effect.runPromise(
     Effect.gen(function* () {
@@ -198,6 +253,7 @@ test("the human's own servers are read from Claude Code's config, and Collie's k
   expect(userMcpServers("not json")).toEqual({});
   expect(userMcpServers("{}")).toEqual({});
   const shadowed = sessionOptions({
+    scope: undefined,
     cwd: "/s",
     session: { sessionId: "x" },
     model: "opus",
@@ -329,6 +385,7 @@ test("a question in a turn nobody is watching is refused, so the turn ends rathe
   Effect.runPromise(
     Effect.gen(function* () {
       const unwatched = sessionOptions({
+        scope: undefined,
         cwd: "/state/collie-desktop",
         session: { resume: "5c1e6c8e-0000-4000-8000-000000000000" },
         model: "sonnet",

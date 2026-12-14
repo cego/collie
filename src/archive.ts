@@ -26,12 +26,14 @@ const moveCards = (cards: ReadonlyArray<string>, revive: boolean) =>
     yield* sql`UPDATE collie_archive_moves SET n = n + 1`;
     for (const card of cards) {
       yield* revive
-        ? sql`
+        ? // oxlint-disable-next-line collie/no-n-plus-one-query -- Executed inside caller's sql.withTransaction.
+          sql`
             INSERT INTO collie_archive (task, moved) VALUES (${card}, (SELECT n FROM collie_archive_moves))
             ON CONFLICT (task) DO UPDATE SET archived_at = NULL, moved = excluded.moved,
               revived_at = CASE WHEN archived_at IS NULL THEN revived_at ELSE ${at} END
           `
-        : sql`
+        : // oxlint-disable-next-line collie/no-n-plus-one-query -- Executed inside caller's sql.withTransaction.
+          sql`
             INSERT INTO collie_archive (task, moved) VALUES (${card}, (SELECT n FROM collie_archive_moves))
             ON CONFLICT (task) DO UPDATE SET moved = excluded.moved
           `;
@@ -84,19 +86,39 @@ export const archiveMigration = Effect.gen(function* () {
     INSERT OR IGNORE INTO collie_archive_moves (one, n)
     VALUES (1, (SELECT coalesce(max(moved), 0) FROM collie_archive))
   `;
+  const hasCardLatest = yield* sql<{ readonly name: string }>`
+    SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'collie_run_card_latest'
+  `.pipe(Effect.map((rows) => rows.length > 0));
+  // oxlint-disable-next-line collie/no-json-extract-in-where -- One-time migration backfilling historical archive timestamps.
+  const lineCardAt = sql`
+    (
+      SELECT max(CAST(round((julianday(json_extract(cards.line, '$.at')) - 2440587.5) * 86400000) AS INTEGER))
+      FROM collie_run_lines cards
+      WHERE cards.run = runs.run AND cards.journal = 'steering/cards.jsonl'
+        AND json_valid(cards.line) AND json_extract(cards.line, '$.kind') = 'final'
+    )
+  `;
+  const finalCardAt = hasCardLatest
+    ? sql`
+        COALESCE(
+          (
+            SELECT CAST(round((julianday(final_at) - 2440587.5) * 86400000) AS INTEGER)
+            FROM collie_run_card_latest
+            WHERE run = runs.run AND final_at IS NOT NULL
+          ),
+          ${lineCardAt}
+        )
+      `
+    : lineCardAt;
   yield* sql`
     INSERT INTO collie_archive (task, archived_at)
     SELECT card.task, COALESCE((
       SELECT max(COALESCE(
-        (
-          SELECT max(CAST(round((julianday(json_extract(cards.line, '$.at')) - 2440587.5) * 86400000) AS INTEGER))
-          FROM collie_run_lines cards
-          WHERE cards.run = runs.run AND cards.journal = 'steering/cards.jsonl'
-            AND json_extract(cards.line, '$.kind') = 'final'
-        ),
+        ${finalCardAt},
         (
           SELECT max(CAST(round((julianday(json_extract(steps.line, '$.at')) - 2440587.5) * 86400000) AS INTEGER))
-          FROM collie_run_lines steps WHERE steps.run = runs.run AND steps.journal = 'steps.jsonl'
+          FROM collie_run_lines steps
+          WHERE steps.run = runs.run AND steps.journal = 'steps.jsonl' AND json_valid(steps.line)
         ),
         activity.at,
         CAST(round((julianday(runs.admitted) - 2440587.5) * 86400000) AS INTEGER)

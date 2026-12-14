@@ -23,8 +23,10 @@ import * as SqlClient from "effect/sql/SqlClient";
 import type { Action, ActionKind } from "./actions";
 import { ActionSchema } from "./actions";
 import { nowIso, epochMs } from "./time";
-import { isArchived, listProjects } from "./project";
+import { isArchived, listProjects, readProject } from "./project";
+import { Artefacts } from "./artefacts";
 import type { ProjectRef } from "./project";
+import type { DescriptionProposal, ProjectAbout } from "./project-model";
 
 export const EXPIRES_AFTER_MS = 30 * 60 * 1000;
 
@@ -54,6 +56,8 @@ export const RecordSchema = Schema.Struct({
     }),
   ),
   by: Schema.String,
+  // WARNING: the Project whose Manager raised it, so its Manager reads as waiting on the operator.
+  manager: Schema.optionalKey(Schema.String),
   state: Schema.Literal("pending"),
 });
 
@@ -109,6 +113,8 @@ export interface ProposalsApi {
   readonly lines: (journal: string) => Effect.Effect<ReadonlyArray<ProposalLine>>;
   readonly ofRun: (run: string) => Effect.Effect<ReadonlyArray<ProposalLine>>;
   readonly all: Effect.Effect<ReadonlyArray<ProposalLine>>;
+  readonly ofManagers: Effect.Effect<ReadonlyArray<ProposalLine>>;
+  readonly guidanceWaiting: Effect.Effect<ReadonlyMap<string, number>>;
   readonly journalOf: (id: string) => Effect.Effect<string | null>;
   readonly append: (journal: string, line: ProposalLine) => Effect.Effect<void>;
   // WARNING: the read and the append are one act, so two confirmations cannot both pass.
@@ -140,6 +146,17 @@ export const proposalsLayer = Layer.effect(Proposals)(
         `.pipe(Effect.map(decoded), Effect.orDie),
       all: sql<{ readonly line: string }>`SELECT line FROM collie_proposals ORDER BY seq`.pipe(
         Effect.map(decoded),
+        Effect.orDie,
+      ),
+      ofManagers: sql<{ readonly line: string }>`
+        SELECT line FROM collie_proposals WHERE proposal IN (
+          SELECT proposal FROM collie_proposals WHERE manager IS NOT NULL
+        )
+      `.pipe(Effect.map(decoded), Effect.orDie),
+      guidanceWaiting: sql<{ readonly project: string; readonly waiting: number }>`
+        SELECT project, count(*) AS waiting FROM collie_guidance_waiting GROUP BY project
+      `.pipe(
+        Effect.map((rows) => new Map(Arr.map(rows, (row) => [row.project, row.waiting] as const))),
         Effect.orDie,
       ),
       journalOf: (id) =>
@@ -177,6 +194,8 @@ export const proposalsOf = (run: string) => Proposals.use((proposals) => proposa
 
 export const everyProposal = Proposals.use((proposals) => proposals.all);
 
+export const guidanceWaiting = Proposals.use((proposals) => proposals.guidanceWaiting);
+
 export const journalOf = (id: string) => Proposals.use((proposals) => proposals.journalOf(id));
 
 export const append = (journal: string, line: ProposalLine) =>
@@ -196,6 +215,7 @@ export interface Recorded {
   readonly card?: { readonly id: string; readonly revision: string };
   readonly incarnations?: Record<string, string>;
   readonly escalation?: ProposalRecord["escalation"];
+  readonly manager?: string;
   readonly by: string;
 }
 
@@ -221,8 +241,10 @@ export const record = Effect.fn("Proposals.record")(function* (journal: string, 
   const bound: ProposalRecord = what.card === undefined ? line : { ...line, card: what.card };
   const addressed: ProposalRecord =
     what.incarnations === undefined ? bound : { ...bound, incarnations: what.incarnations };
-  const written: ProposalRecord =
+  const escalated: ProposalRecord =
     what.escalation === undefined ? addressed : { ...addressed, escalation: what.escalation };
+  const written: ProposalRecord =
+    what.manager === undefined ? escalated : { ...escalated, manager: what.manager };
   yield* atomically(append(journal, written));
   return written;
 });
@@ -333,9 +355,14 @@ export function escalationsFor(lines: ReadonlyArray<ProposalLine>, task: string,
 export const isGuidance = (line: ProposalRecord) =>
   line.actions.length === 1 && line.actions[0]?.kind === "guidance";
 
+export const isDescription = (line: ProposalRecord) =>
+  line.actions.length === 1 && line.actions[0]?.kind === "project_description";
+
+const takesWording = (line: ProposalRecord) => isGuidance(line) || isDescription(line);
+
 // WARNING: what waits for the operator never expires and only a human's word answers it.
 const waitsForOperator = (line: ProposalRecord) =>
-  line.escalation !== undefined || isGuidance(line);
+  line.escalation !== undefined || takesWording(line);
 
 const lapsed = (line: ProposalRecord, nowMs: number) =>
   !waitsForOperator(line) && epochMs(line.expires_at) <= nowMs;
@@ -416,12 +443,15 @@ export function judgeConfirmation(
     return returned;
   }
 
-  if (edited !== undefined && (!isGuidance(found) || Str.trim(edited) === "")) {
+  if (
+    edited !== undefined &&
+    (!takesWording(found) || (isGuidance(found) && Str.trim(edited) === ""))
+  ) {
     const returned: Confirmed | { readonly refused: ConfirmRefusal; readonly detail: string } = {
       refused: "not_editable",
       detail: isGuidance(found)
         ? "guidance needs wording; accept it as proposed or write the instruction"
-        : `"${id}" is carried out as proposed; only guidance takes the operator's own wording`,
+        : `"${id}" is carried out as proposed; only guidance and a Project description take the operator's own wording`,
     };
     return returned;
   }
@@ -606,6 +636,54 @@ export const guidanceListing = Effect.fn("Proposals.guidanceListing")(function* 
   });
 });
 
+export function descriptionProposals(lines: ReadonlyArray<ProposalLine>, project: string) {
+  const answered = new Set(
+    Arr.flatMap(lines, (line) =>
+      line.kind === "confirmed" || line.kind === "declined" ? [line.id] : [],
+    ),
+  );
+  return Arr.flatMap(lines, (line) => {
+    const asked = line.kind === "proposal" ? line.actions[0] : undefined;
+    if (
+      line.kind !== "proposal" ||
+      !isDescription(line) ||
+      asked?.kind !== "project_description" ||
+      asked.project !== project ||
+      answered.has(line.id)
+    ) {
+      return [];
+    }
+    const entry: DescriptionProposal = {
+      id: line.id,
+      hash: line.content_hash,
+      text: asked.text,
+      base: asked.base,
+      rationale: line.interpretation,
+      proposed_by: doorIn(line.by),
+      proposed_at: line.created_at,
+    };
+    return [entry];
+  });
+}
+
+export const projectAbout = Effect.fn("Proposals.projectAbout")(function* (id: string) {
+  const project = yield* readProject(id);
+  if (project === null) {
+    return null;
+  }
+  const about: ProjectAbout = {
+    project: project.id,
+    name: project.name,
+    archived: isArchived(project),
+    proposals: descriptionProposals(yield* everyProposal, project.id),
+    artefacts: Arr.filter(
+      yield* Artefacts.use((catalogue) => catalogue.list(project.id)),
+      (item) => item.removed === undefined,
+    ),
+  };
+  return project.description === undefined ? about : { ...about, description: project.description };
+});
+
 export function guidanceText(entries: ReadonlyArray<GuidanceView>, project: string | undefined) {
   if (entries.length === 0) {
     return project === undefined
@@ -782,15 +860,29 @@ const NOT_ABOUT_A_RUN: ReadonlySet<ActionKind> = new Set([
   "project_archive",
   "project_restore",
   "project_link_linear",
+  "project_set_repository",
+  "project_shared_branch",
+  "project_suggestion_dismiss",
   "project_unlink_linear",
   "linear_intake",
+  "issue_intake",
   "linear_publish",
   "linear_progress",
   "task_file",
   "task_follow",
   "task_unfollow",
+  "task_archive",
+  "task_restore",
+  "task_chat",
+  "manager_open",
+  "manager_set",
+  "manager_tell",
+  "manager_rotate",
+  "manager_reply",
+  "task_start",
   "task_edit_spec",
   "task_adopt_plan",
+  "criterion_tick",
   "task_post",
   "task_decision",
   "task_challenge",
@@ -799,6 +891,10 @@ const NOT_ABOUT_A_RUN: ReadonlySet<ActionKind> = new Set([
   "commitment_check",
   "commitment_close",
   "guidance",
+  "project_describe",
+  "project_description",
+  "project_artefact_remove",
+  "project_artefact_restore",
   "update_defaults",
   "fork_definition",
   "home_cleanup",
@@ -855,6 +951,14 @@ export function admit(action: Action, ctx: AdmissionContext) {
     return "revision_moved";
   }
   return null;
+}
+
+export function raisedByManagers(lines: ReadonlyArray<ProposalLine>, nowMs: number) {
+  return new Set(
+    Arr.flatMap(unanswered(lines, nowMs), (line) =>
+      line.manager === undefined ? [] : [line.manager],
+    ),
+  );
 }
 
 // WARNING: names no Run, so pendingFor would let these expire unseen.

@@ -307,6 +307,7 @@ test("plan takes a goal and no ticket, and architecture needs a goal", () =>
       expect(inputsOf((yield* cli(["--json", "workflow", "show", "plan"])).stdout)).toEqual([
         ["goal", "goal"],
         ["then", "reach"],
+        ["onto", "target-branch"],
       ]);
       expect(inputsOf((yield* cli(["--json", "workflow", "show", "architecture"])).stdout)).toEqual(
         [["goal", "goal"]],
@@ -321,6 +322,8 @@ test("plan takes a goal and no ticket, and architecture needs a goal", () =>
         "goal=one registry",
         "--input",
         "then=",
+        "--input",
+        "onto=",
         "--input",
         "ticket=ENG-1",
       ]);
@@ -412,7 +415,7 @@ test("an agent's start names every Input, an optional one as empty, and is told 
       const plan = yield* cli(["--json", "run", "start", "plan", "--input", "goal=one registry"]);
       expect(yield* parseEnvelope(plan.stdout)).toMatchObject({
         ok: false,
-        error: { code: "needs_input", details: { inputs: [{ name: "then" }] } },
+        error: { code: "needs_input", details: { inputs: [{ name: "then" }, { name: "onto" }] } },
       });
     }),
   ));
@@ -718,7 +721,12 @@ test("forking a module writes a file that imports what it keeps, and the merge f
       const described = (yield* Schema.decodeEffect(ShownModule)(shown.stdout).pipe(Effect.orDie))
         .data.workflow;
       expect(described.layer).toBe("project");
-      expect(Arr.map(described.inputs, (one) => one.name)).toEqual(["plan", "recovery", "then"]);
+      expect(Arr.map(described.inputs, (one) => one.name)).toEqual([
+        "plan",
+        "recovery",
+        "onto",
+        "then",
+      ]);
 
       const merged = yield* cli(
         [

@@ -1,13 +1,21 @@
 import * as Arr from "effect/Array";
+import * as Str from "effect/String";
 import { expect, test } from "bun:test";
-import { Effect, FileSystem, Schema } from "effect";
+import { Clock, Effect, FileSystem, Schema, Tracer } from "effect";
+import { TestClock } from "effect/testing";
+import { act as desktopAct } from "../desktop/src/bun/machine";
 import { TaskView } from "../src/board-model";
 import { frontDoor, socketOf } from "../src/host";
-import { pinOf } from "../src/task-context";
+import { editSpec, pinOf } from "../src/task-context";
 import { collie, proves } from "./support/world";
 import type { World } from "./support/world";
 import { recordsAt } from "./support/records";
 import { FIRST_SPEC, SECOND_RATIONALE, SECOND_SPEC } from "./task-context.fixture";
+import { runEffect } from "./support/effect";
+import { Rig } from "./support/recorder";
+import { watching } from "./support/watching";
+import { CardRows } from "../src/card-rows";
+import { Store } from "../src/store";
 
 const plantPlan = (dir: string) =>
   Effect.gen(function* () {
@@ -26,6 +34,204 @@ const plantPlan = (dir: string) =>
       "# Refund a retry once\n\n**Blocked by:** 03\n**Repo:** .\n\n## Acceptance criteria\n\n- [ ] A retried request refunds once.\n",
     );
   });
+
+const FIRST_CRITERION = "A second refund of one order refunds once.";
+const HISTORY_CRITERION = "The history lists one refund.";
+
+test("the Task context lists every current criterion with the human and agent who ticked it", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const rig = yield* Rig.scoped();
+      const host = watching(rig);
+      yield* rig.startCore();
+      const forge = yield* host.gitlab({ installed: true, loggedIn: [], login: "mk", mrs: [] });
+      yield* host.session(
+        forge,
+        Effect.gen(function* () {
+          const human = yield* host.door;
+          yield* human.declare({ frontDoor: "desktop" });
+          const agent = yield* host.door;
+          yield* agent.declare({
+            frontDoor: "agent",
+            stamp: "stamp",
+            from: { agent: "refund-reviewer", machine: { installation: "peer", name: "peer" } },
+          });
+          const [made] = yield* human.act({
+            request: "new-refunds-task",
+            actions: [{ kind: "create_task", instruction: "Handle duplicate refunds" }],
+          });
+          const task = made?.task ?? "";
+          const amend = (expected: number, text: string) =>
+            editSpec({ task, text, actor: "Desktop", expected });
+          const tick = (
+            door: typeof human,
+            request: string,
+            ticket: string,
+            criterion: string,
+            ticked: boolean,
+          ) =>
+            door.act({
+              request,
+              actions: [{ kind: "criterion_tick", task, ticket, criterion, ticked }],
+            });
+          expect((yield* amend(0, SECOND_SPEC)).applied).toBe(true);
+          const checkRefund = desktopAct(
+            { machine: { profile: "local", name: "test-machine" }, desktop: human },
+            "check-refund",
+            { _tag: "CriterionTick", task, ticket: "1", criterion: FIRST_CRITERION, ticked: true },
+          );
+          yield* checkRefund;
+          expect(
+            (yield* tick(agent, "check-history", "2", HISTORY_CRITERION, true))[0]?.state,
+          ).toBe("applied");
+
+          const read = yield* human.taskContext({ task });
+          expect(read?.criteria).toEqual([
+            {
+              ticket: "1",
+              criterion: FIRST_CRITERION,
+              tick: {
+                ticked: true,
+                by: { name: "Desktop", origin: "desktop" },
+                at: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T/),
+              },
+            },
+            {
+              ticket: "2",
+              criterion: HISTORY_CRITERION,
+              tick: {
+                ticked: true,
+                by: { name: "refund-reviewer", origin: "agent" },
+                at: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T/),
+              },
+            },
+            { ticket: "3", criterion: "Two requests arriving together refund once." },
+          ]);
+
+          expect(
+            (yield* tick(agent, "uncheck-refund", "1", FIRST_CRITERION, false))[0]?.state,
+          ).toBe("applied");
+          yield* checkRefund;
+          expect((yield* human.taskContext({ task }))?.criteria?.[0]?.tick).toMatchObject({
+            ticked: false,
+            by: { name: "refund-reviewer", origin: "agent" },
+          });
+
+          const revisedWords = "The order history lists one refund.";
+          const revised = Str.replace(HISTORY_CRITERION, revisedWords)(SECOND_SPEC);
+          expect((yield* tick(human, "premature-history", "2", revisedWords, true))[0]?.state).toBe(
+            "failed",
+          );
+          expect((yield* tick(human, "wrong-ticket", "1", HISTORY_CRITERION, true))[0]?.state).toBe(
+            "failed",
+          );
+          expect((yield* amend(1, revised)).applied).toBe(true);
+          expect((yield* human.taskContext({ task, revision: 1 }))?.criteria?.[1]).toEqual({
+            ticket: "2",
+            criterion: revisedWords,
+          });
+          expect((yield* tick(human, "premature-history", "2", revisedWords, true))[0]?.state).toBe(
+            "failed",
+          );
+
+          const reformatted = "THE ORDER    HISTORY LISTS ONE REFUND.";
+          expect(
+            (yield* tick(human, "check-revised-history", "2", reformatted, true))[0]?.state,
+          ).toBe("applied");
+          expect((yield* amend(2, Str.replace(revisedWords, reformatted)(revised))).applied).toBe(
+            true,
+          );
+          expect((yield* human.taskContext({ task }))?.criteria?.[1]).toMatchObject({
+            ticket: "2",
+            criterion: reformatted,
+            tick: { ticked: true, by: { name: "Desktop", origin: "desktop" } },
+          });
+        }),
+      );
+    }),
+  ));
+
+test("the Task context stops reading archived Runs at the newest plan and omits criteria without one", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const rig = yield* Rig.scoped();
+      const host = watching(rig);
+      yield* rig.startCore();
+      const forge = yield* host.gitlab({ installed: true, loggedIn: [], login: "mk", mrs: [] });
+      let views = 0;
+      const tracer = Tracer.make({
+        span: (options) => {
+          if (options.name === "Engine.viewOf") {
+            views += 1;
+          }
+          return new Tracer.NativeSpan(options);
+        },
+      });
+      yield* host.session(
+        forge,
+        Effect.gen(function* () {
+          const door = yield* host.door;
+          const [made] = yield* door.act({
+            request: "plan-refunds-task",
+            actions: [{ kind: "create_task", instruction: "Handle duplicate refunds" }],
+          });
+          const task = made?.task ?? "";
+          const store = yield* Store;
+          const clock = yield* TestClock.make();
+          const admit = (run: string) =>
+            store
+              .admit({
+                request: `admit-${run}`,
+                run,
+                workflow: "plain",
+                project: rig.projectDir,
+                input: {},
+                provenance: {},
+                options: {},
+                generation: "plain-1",
+                execution: run,
+                task,
+                parent: null,
+              })
+              .pipe(Effect.provideService(Clock.Clock, clock));
+          yield* admit("run-empty");
+          expect(yield* door.taskContext({ task })).not.toHaveProperty("criteria");
+
+          yield* plantPlan(`${host.dir()}/runs/run-empty/plan`);
+          yield* (yield* FileSystem.FileSystem).writeFileString(
+            `${host.dir()}/runs/run-empty/plan/issues/03-concurrent.md`,
+            "# Older plan\n\n- [ ] An older criterion.\n",
+          );
+          yield* clock.setTime(1);
+          yield* admit("run-refunds-plan");
+          yield* plantPlan(`${host.dir()}/runs/run-refunds-plan/plan`);
+          yield* clock.setTime(2);
+          yield* admit("run-newest-without-plan");
+          yield* CardRows.use((rows) => rows.write([], [], [{ task, at: 3 }]));
+          views = 0;
+          expect((yield* door.taskContext({ task }))?.criteria).toEqual([
+            { ticket: "3", criterion: "Two requests arriving together refund once." },
+            { ticket: "4", criterion: "A retried request refunds once." },
+          ]);
+          expect(views).toBe(2);
+          const [checked] = yield* door.act({
+            request: "check-plan-retry",
+            actions: [
+              {
+                kind: "criterion_tick",
+                task,
+                ticket: "4",
+                criterion: "A retried request refunds once.",
+                ticked: true,
+              },
+            ],
+          });
+          expect(checked?.state).toBe("applied");
+          expect((yield* door.taskContext({ task }))?.criteria?.[1]?.tick?.ticked).toBe(true);
+        }).pipe(Effect.withTracer(tracer)),
+      );
+    }),
+  ));
 
 test("a comment on a queued Task is still its Activity when the first Run starts, and that Run's hand-over names it", () =>
   proves(

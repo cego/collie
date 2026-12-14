@@ -153,6 +153,7 @@ export function inferInput(name: string, strategy: InputStrategy, ctx: InferCont
         return { ...base, value: "false", source: "default" };
 
       case "optional":
+      case "target-branch":
       case "reach":
       case "internal":
         return { ...base, value: "", source: "default" };

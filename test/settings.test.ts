@@ -197,6 +197,9 @@ describe("Each setting explains itself", () => {
       "effort",
       ...Arr.map(harnessNames(), (harness) => `models.${harness}`),
       "fallbacks",
+      "manager.agent",
+      "manager.effort",
+      "manager.fallbacks",
       "permissions",
       "role_tools",
       "output_submit",
@@ -221,7 +224,7 @@ describe("Each setting explains itself", () => {
       "review.follow_through",
       "review.intake_machine",
     ],
-    Board: ["board_quiet_ms", "run_model"],
+    Board: ["board_quiet_ms", "board.done_days", "projects.create_suggested", "run_model"],
     Chat: ["flock_chat.proactive", "machine_rule", "standing_direction", "proactive"],
     Notifications: [
       "slack.notification_channel",
@@ -306,5 +309,16 @@ describe("Each setting explains itself", () => {
     expect(settingShown("compact_at_tokens", "372000")).toBe("372000");
     expect(settingStored("compact_at_tokens", "1000")).toEqual({ stored: "1000" });
     expect(settingStored("max_iterations", "eight")).toEqual({ stored: "eight" });
+  });
+
+  test("a Finished Task stays in Done for whole days, at least one", () => {
+    expect(parseSetting("board.done_days", "3")).toEqual({ value: 3 });
+    for (const typed of ["0", "1.5", "soon"]) {
+      expect(parseSetting("board.done_days", typed)).toEqual({
+        refused: `board.done_days has to be a whole number of days, at least 1, not "${typed}"`,
+      });
+    }
+    expect(settingStored("board.done_days", "3")).toEqual({ stored: "3" });
+    expect(settingShown("board.done_days", "3")).toBe("3");
   });
 });
