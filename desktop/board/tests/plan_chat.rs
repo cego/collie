@@ -1149,6 +1149,47 @@ fn a_refusal_of_the_sent_revision_does_not_stop_a_newer_one_reloaded_while_it_wa
 }
 
 #[test]
+fn a_workspace_whose_workflows_fail_or_are_none_still_says_how_the_pending_start_ended() {
+    let refused = "Task t-plan's spec is at revision 4, not 3: read revision 4 and hand that over";
+    let lookups = [
+        (
+            Err(CallError("unreachable".into())),
+            "Its Workflows could not be read: unreachable",
+        ),
+        (Ok(json!([])), "No Workflow here builds from a plan"),
+    ];
+    let answers = [
+        (
+            Err(CallError(refused.into())),
+            format!("Revision 3 was refused: {refused}"),
+        ),
+        (
+            Ok(json!({"_tag": "Started", "run": "run-11"})),
+            "Revision 3 was handed to Collie as run-11".to_string(),
+        ),
+    ];
+    for (lookup, lookup_said) in &lookups {
+        for (answer, outcome) in &answers {
+            let harness = Harness::new();
+            let mut runtime = handing(&harness);
+            press(&mut runtime, "hand-start");
+            let fresh = ready_to_hand_over(json!({"revision": 4.0}));
+            heard(&harness, &mut runtime, upsert(2, fresh));
+            press(&mut runtime, "hand-reload");
+            press(&mut runtime, "hand-change");
+            retyped(&mut runtime, "hand-workspace", "/home/mk/work/other");
+            key(&mut runtime, Key::Enter);
+            assert!(harness.fake.answer("workflows", lookup.clone()));
+            assert!(harness.fake.answer("taskStart", answer.clone()));
+            settle(&harness, &mut runtime);
+            let said = said_in(&runtime, "hand-why");
+            assert!(said.contains(lookup_said), "{said}");
+            assert!(said.contains(outcome.as_str()), "{said}");
+        }
+    }
+}
+
+#[test]
 fn a_run_started_for_a_revision_two_reloads_ago_is_named_and_the_newest_stays_startable() {
     let harness = Harness::new();
     let mut runtime = handing(&harness);

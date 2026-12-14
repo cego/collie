@@ -459,17 +459,20 @@ fn quiet(said: String, key: &str, k: &Kit) -> El {
 
 /// What keeps Start off, said once: the Workflows, a refusal, or the board's newer hand-over.
 fn blocked(form: &HandOverForm, live: Option<&HandOver>) -> Option<String> {
-    match &form.workflows {
-        Some(Err(why)) => return Some(format!("Its Workflows could not be read: {why}")),
-        Some(Ok(found)) if found.is_empty() => {
-            return Some("No Workflow here builds from a plan".into());
-        }
-        _ => {}
-    }
-    let said: Vec<String> = [form.why.clone(), attempted(form), on_the_board(form, live)]
-        .into_iter()
-        .flatten()
-        .collect();
+    let lookup = match &form.workflows {
+        Some(Err(why)) => Some(format!("Its Workflows could not be read: {why}")),
+        Some(Ok(found)) if found.is_empty() => Some("No Workflow here builds from a plan".into()),
+        _ => None,
+    };
+    let said: Vec<String> = [
+        lookup,
+        form.why.clone(),
+        attempted(form),
+        on_the_board(form, live),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
     (!said.is_empty()).then(|| said.join("\n"))
 }
 
