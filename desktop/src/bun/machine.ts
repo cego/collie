@@ -43,6 +43,7 @@ import {
   FrontDoorRpcs,
   IdentityRpc,
   HostRefused,
+  choiceSaid,
   leftSaid,
 } from "../../../src/board-model";
 import type {
@@ -51,6 +52,7 @@ import type {
   BoardSnapshot,
   ProposalRefused,
   RequestConflict,
+  RunAgent,
   RunDetail,
   RunRevision,
   StaleAct,
@@ -61,6 +63,7 @@ import { HerdrMachine, PeerView as PeerSchema } from "../../../src/peers-model";
 import type { PeerView } from "../../../src/peers-model";
 import { MUX_BOUND, muxArgv, remoteCollie, riderArgv } from "../../../src/ssh-argv";
 import { ActionFailed } from "../shared/flock";
+import type { TaskChatAnswer } from "../shared/flock";
 import type {
   Credential,
   DesktopAction,
@@ -1508,10 +1511,15 @@ const filedSaid = (filed: ActionResult["filed"]) =>
 const collieAction = (
   action:
     | Extract<DesktopAction, { _tag: "ProjectCreate" }>
+    | Extract<DesktopAction, { _tag: "ProjectSuggestionDismiss" }>
+    | Extract<DesktopAction, { _tag: "LinearIntake" }>
+    | Extract<DesktopAction, { _tag: "IssueIntake" }>
     | Extract<DesktopAction, { _tag: "ProjectStar" }>
     | Extract<DesktopAction, { _tag: "ProjectUnstar" }>
     | Extract<DesktopAction, { _tag: "ProjectArchive" }>
     | Extract<DesktopAction, { _tag: "ProjectRestore" }>
+    | Extract<DesktopAction, { _tag: "ProjectSetRepository" }>
+    | Extract<DesktopAction, { _tag: "ProjectLinkLinear" }>
     | Extract<DesktopAction, { _tag: "ProjectDescribe" }>
     | Extract<DesktopAction, { _tag: "ProjectArtefactRemove" }>
     | Extract<DesktopAction, { _tag: "ProjectArtefactRestore" }>
@@ -1525,8 +1533,16 @@ const collieAction = (
 ) => {
   const returned: Action = (() => {
     switch (action._tag) {
-      case "ProjectCreate":
-        return { kind: "project_create", name: action.name };
+      case "ProjectCreate": {
+        const { _tag, ...fields } = action;
+        return { kind: "project_create", ...fields };
+      }
+      case "ProjectSuggestionDismiss":
+        return { kind: "project_suggestion_dismiss", key: action.key };
+      case "LinearIntake":
+        return { kind: "linear_intake", issue: action.issue, project: action.project };
+      case "IssueIntake":
+        return { kind: "issue_intake", issue: action.issue, project: action.project };
       case "ProjectStar":
         return { kind: "project_star", project: action.project };
       case "ProjectUnstar":
@@ -1535,6 +1551,14 @@ const collieAction = (
         return { kind: "project_archive", project: action.project };
       case "ProjectRestore":
         return { kind: "project_restore", project: action.project };
+      case "ProjectSetRepository":
+        return {
+          kind: "project_set_repository",
+          project: action.project,
+          repository: action.repository,
+        };
+      case "ProjectLinkLinear":
+        return { kind: "project_link_linear", project: action.project, linear: action.linear };
       case "ProjectDescribe": {
         const describe: Mutable<Extract<Action, { kind: "project_describe" }>> = {
           kind: "project_describe",
@@ -1598,6 +1622,14 @@ const aboutOf = (action: DesktopAction) => {
       };
     case "ProjectCreate":
       return { about: action.name, what: `a Project called ${action.name}` };
+    case "ProjectSuggestionDismiss":
+      return { about: action.key, what: `dismissing the suggestion ${action.key}` };
+    case "LinearIntake":
+    case "IssueIntake":
+      return {
+        about: action.issue,
+        what: `taking ${action.issue} in as a Task of ${action.project}`,
+      };
     case "ProjectStar":
     case "ProjectUnstar":
     case "ProjectArchive":
@@ -1608,6 +1640,10 @@ const aboutOf = (action: DesktopAction) => {
       };
     case "ProjectDescribe":
       return { about: action.project, what: `the description of ${action.project}` };
+    case "ProjectSetRepository":
+      return { about: action.project, what: `the repository of ${action.project}` };
+    case "ProjectLinkLinear":
+      return { about: action.project, what: `the Linear link of ${action.project}` };
     case "ProjectArtefactRemove":
       return { about: action.project, what: `removing ${action.id} from ${action.project}` };
     case "ProjectArtefactRestore":
@@ -1779,6 +1815,9 @@ export const act = (
         if (action.step !== undefined) {
           deliver.step = action.step;
         }
+        if (action.plan !== undefined) {
+          deliver.plan = action.plan;
+        }
         return door
           .act({
             actions: [deliver],
@@ -1816,10 +1855,15 @@ export const act = (
           );
       case "Start":
       case "ProjectCreate":
+      case "ProjectSuggestionDismiss":
+      case "LinearIntake":
+      case "IssueIntake":
       case "ProjectStar":
       case "ProjectUnstar":
       case "ProjectArchive":
       case "ProjectRestore":
+      case "ProjectSetRepository":
+      case "ProjectLinkLinear":
       case "ProjectDescribe":
       case "ProjectArtefactRemove":
       case "ProjectArtefactRestore":
@@ -1925,6 +1969,36 @@ export const doorTo: <D>(
     : Effect.succeed(door);
 };
 
+const UNKNOWN_TASK_CHAT = 'has kind "task_chat"';
+
+export const taskChatOver =
+  <D extends Reached>(doors: ReadonlyMap<string, D>, uuid: Effect.Effect<string>) =>
+  ({ installation, task }: { readonly installation: string; readonly task: string }) =>
+    Effect.gen(function* () {
+      const door = yield* doorTo(doors, installation);
+      return yield* taskChatOn(door, yield* uuid, task);
+    });
+
+export const taskChatOn = (door: Reached, request: string, task: string) =>
+  over(door, door.desktop.act({ actions: [{ kind: "task_chat", task }], request }), request).pipe(
+    Effect.flatMap(([done]) => {
+      if (done?.state === "applied" && done.chat !== undefined) {
+        const opened: TaskChatAnswer = { _tag: "Opened", chat: done.chat };
+        return Effect.succeed(opened);
+      }
+      return Effect.fail(
+        new ActionFailed({ request, reason: done?.note || "the host said nothing about it" }),
+      );
+    }),
+    Effect.catchIf(
+      (failed) => failed.refused === true && Str.includes(UNKNOWN_TASK_CHAT)(failed.reason),
+      () => {
+        const offered: TaskChatAnswer = { _tag: "NotOffered" };
+        return Effect.succeed(offered);
+      },
+    ),
+  );
+
 export const focusOn = (door: Reached, request: string, runId: string, agent?: string) =>
   over(
     door,
@@ -1954,8 +2028,14 @@ export const taskChangesOn = (door: Reached, task: string) =>
 
 export const projectAboutOn = (door: Reached, project: string) =>
   over(door, door.desktop.projectAbout({ project }));
-export const projectSourcesOn = (door: Reached, project: string) =>
-  over(door, door.desktop.projectDescriptionSources({ project }));
+export const projectSourcesOn = (
+  door: Reached,
+  about: { readonly project?: string; readonly repository?: string },
+) => over(door, door.desktop.projectDescriptionSources(about));
+export const projectRepositoriesOn = (door: Reached) =>
+  over(door, door.desktop.projectRepositories());
+export const projectBacklogOn = (door: Reached, project: string, after: string | undefined) =>
+  over(door, door.desktop.projectBacklog(after === undefined ? { project } : { project, after }));
 export const capabilitiesOn = (door: Reached) =>
   door.desktop.capabilities().pipe(
     Effect.catchCause((cause) => {
@@ -2296,10 +2376,13 @@ export const artefactSeenOn = (
     request,
   );
 
-export const usageOn = ({ profile, name }: KnownMachine, door: Pick<Door, "usage">) =>
-  door.usage().pipe(
-    Effect.map((readings) => ({ profile, name, readings, problem: null })),
-    Effect.mapError(refusal()),
+const answeredOr = <A, Answered, Unanswered>(
+  ask: Effect.Effect<A, ActionFailed>,
+  answered: (value: A) => Answered,
+  unanswered: (problem: string) => Unanswered,
+) =>
+  ask.pipe(
+    Effect.map(answered),
     Effect.timeoutOrElse({
       duration: "15 seconds",
       orElse: () => Effect.fail(new ActionFailed({ reason: "its host did not answer in time" })),
@@ -2316,7 +2399,71 @@ export const usageOn = ({ profile, name }: KnownMachine, door: Pick<Door, "usage
             pipe_(String(defect.success), Str.startsWith("Unknown request tag"))
           ? UPGRADE_SAID
           : Str.split(Cause.pretty(cause), "\n")[0];
-      return Effect.succeed({ profile, name, readings: [], problem });
+      return Effect.succeed(unanswered(problem ?? ""));
+    }),
+  );
+
+export const usageOn = ({ profile, name }: KnownMachine, door: Pick<Door, "usage">) =>
+  answeredOr(
+    door.usage().pipe(Effect.mapError(refusal())),
+    (readings) => ({ profile, name, readings, problem: null }),
+    (problem) => ({ profile, name, readings: [], problem }),
+  );
+
+export const fellBackOf = (
+  run: string,
+  launches: ReadonlyArray<RunAgent>,
+  live: ReadonlyArray<string>,
+) => {
+  const latest = new Map<string, RunAgent>();
+  for (const one of launches) {
+    if (live.includes(one.agent)) {
+      latest.set(one.agent, one);
+    }
+  }
+  return Arr.flatMap([...latest.values()], (one) =>
+    one.from === null
+      ? []
+      : [{ run, agent: one.agent, on: choiceSaid(one), from: choiceSaid(one.from) }],
+  );
+};
+
+export const launchesOn = (door: Pick<Door, "runDetail">) => (run: string) =>
+  door.runDetail({ runId: run, tail: false, pages: 1, refreshMr: false, parts: true }).pipe(
+    Stream.runHead,
+    Effect.map((read) =>
+      Option.isSome(read) && read.value !== null && !("_tag" in read.value)
+        ? (read.value.agents ?? [])
+        : [],
+    ),
+    Effect.mapError(refusal()),
+  );
+
+export const fallbacksOn = (
+  { profile, name }: KnownMachine,
+  launches: (run: string) => Effect.Effect<ReadonlyArray<RunAgent>, ActionFailed>,
+  live: ReadonlyArray<{ readonly run: string; readonly agents: ReadonlyArray<string> }>,
+) =>
+  Effect.forEach(
+    live,
+    ({ run, agents }) =>
+      answeredOr(
+        launches(run),
+        (read) => ({ fallbacks: fellBackOf(run, read, agents), problem: null }),
+        (problem) => ({ fallbacks: [], problem: `${run}: ${problem}` }),
+      ),
+    { concurrency: 4 },
+  ).pipe(
+    Effect.map((reads) => {
+      const problems = Arr.filterMap(reads, (one) =>
+        one.problem === null ? Result.failVoid : Result.succeed(one.problem),
+      );
+      return {
+        profile,
+        name,
+        fallbacks: Arr.flatMap(reads, (one) => one.fallbacks),
+        problem: problems.length === 0 ? null : Arr.join(problems, "; "),
+      };
     }),
   );
 

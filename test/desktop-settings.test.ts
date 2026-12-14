@@ -523,6 +523,31 @@ test("saving one setting or an agent choice waits for a fresh exchange before ac
     }),
   ));
 
+test("a key removed from the Flock's settings leaves the shared file, and restoring it reads the same entry back", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const dir = yield* fs.makeTempDirectoryScoped({ prefix: "desktop-settings-" });
+      const retired = { value: "ticket", at: at(9), from: "vm", differed: true };
+      const trust = { value: "never", at: at(10), from: "Desktop", differed: false };
+      const held: FlockSettings = { settings: { agent_sessions: retired, trust }, synced: ["vm"] };
+      yield* writeFlockSettings(dir, held);
+      const flock = yield* SubscriptionRef.make(yield* readFlockSettings(dir));
+      const sync = yield* flockSync({
+        flock,
+        machines: () => [],
+        save: (saved) => writeFlockSettings(dir, saved).pipe(Effect.provide(BunServices.layer)),
+        request: Effect.succeed("r"),
+        told: () => Effect.void,
+      });
+      expect(yield* sync.remove("agent_sessions")).toEqual(retired);
+      expect(yield* readFlockSettings(dir)).toEqual({ settings: { trust }, synced: ["vm"] });
+      expect(Result.isFailure(yield* Effect.result(sync.remove("agent_sessions")))).toBe(true);
+      yield* sync.restore("agent_sessions", retired);
+      expect(yield* readFlockSettings(dir)).toEqual(held);
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer)),
+  ));
+
 test("an agent choice is validated and given to a Machine as one save, preserving fallbacks", () =>
   Effect.runPromise(
     Effect.gen(function* () {

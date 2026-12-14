@@ -741,6 +741,7 @@ fn machine(name: &str) -> Shown {
         herds: Vec::new(),
         cards: Vec::new(),
         projects: Vec::new(),
+        suggestions: Vec::new(),
         as_of: None,
         build: None,
         development: None,
@@ -750,6 +751,11 @@ fn machine(name: &str) -> Shown {
 }
 
 fn opened() -> (Harness<App>, Runtime<App>) {
+    opened_at(1280.0)
+}
+
+/// Settings opened in a window `width` points wide, its Flock chat docked as the shell starts it.
+fn opened_at(width: f32) -> (Harness<App>, Runtime<App>) {
     let harness = Harness::<App>::new();
     let mut app = App::default();
     app.core = Some(harness.core.clone());
@@ -771,7 +777,7 @@ fn opened() -> (Harness<App>, Runtime<App>) {
     let mut runtime = Runtime::new(
         app,
         view,
-        (1280.0, 16000.0),
+        (width, 16000.0),
         Env {
             system_dark: true,
             scale: 1.0,
@@ -800,6 +806,13 @@ fn opened() -> (Harness<App>, Runtime<App>) {
         Ok(json!({ "signedIn": null, "trouble": null })),
     );
     settle(&harness, &mut runtime, 600.0);
+    (harness, runtime)
+}
+
+/// Settings opened on the section the nav names `section`.
+fn opened_on(section: &str) -> (Harness<App>, Runtime<App>) {
+    let (harness, mut runtime) = opened();
+    tap(&mut runtime, &format!("settings-nav-{section}"), 800.0);
     (harness, runtime)
 }
 
@@ -838,7 +851,7 @@ fn element(runtime: &Runtime<App>, key: &str) -> Option<rune::ElementInfo> {
     runtime
         .elements()
         .into_iter()
-        .find(|e| e.key.as_deref() == Some(key))
+        .find(|e| e.key.as_deref() == Some(key) && !e.exiting)
 }
 
 fn said(runtime: &Runtime<App>, key: &str) -> Option<String> {
@@ -847,7 +860,7 @@ fn said(runtime: &Runtime<App>, key: &str) -> Option<String> {
 
 #[test]
 fn opening_settings_asks_the_core_for_everything_it_shows_and_draws_it() {
-    let (harness, runtime) = opened();
+    let (harness, mut runtime) = opened();
     for tag in [
         "flockSettings",
         "settings",
@@ -866,13 +879,15 @@ fn opening_settings_asks_the_core_for_everything_it_shows_and_draws_it() {
         Some("In sync with all 2 Machines")
     );
     assert_eq!(
+        said(&runtime, "settings-Agents-count").as_deref(),
+        Some("2 set by you · 18 in all")
+    );
+    tap(&mut runtime, "settings-nav-About", 800.0);
+    assert_eq!(
         said(&runtime, "update-state").as_deref(),
         Some("Collie 1.2.0 is up to date")
     );
-    assert_eq!(
-        said(&runtime, "settings-count").as_deref(),
-        Some("47 settings")
-    );
+    tap(&mut runtime, "settings-nav-Connections", 1000.0);
     assert!(element(&runtime, "connection-gitlab").is_some());
 }
 
@@ -915,14 +930,11 @@ fn a_duration_typed_in_minutes_is_set_on_enter_shows_its_progress_and_says_the_c
 
 #[test]
 fn a_set_value_says_how_far_it_reached_and_esc_puts_an_edit_back() {
-    let (harness, mut runtime) = opened();
+    let (harness, mut runtime) = opened_on("Runs");
     tap(&mut runtime, "flock-max_iterations", 1000.0);
     type_text(&mut runtime, "7", 1100.0);
     press(&mut runtime, Key::Escape, 1200.0);
-    assert_eq!(
-        said(&runtime, "flock-max_iterations-said").as_deref(),
-        Some("Default: 5")
-    );
+    assert_eq!(said(&runtime, "flock-max_iterations-said"), None);
     type_text(&mut runtime, "7", 1300.0);
     tap(&mut runtime, "flock-max_iterations-set", 1400.0);
     assert_eq!(
@@ -941,7 +953,7 @@ fn a_set_value_says_how_far_it_reached_and_esc_puts_an_edit_back() {
 
 #[test]
 fn an_edit_made_while_the_flocks_settings_cannot_be_read_is_refused_without_asking() {
-    let (harness, mut runtime) = opened();
+    let (harness, mut runtime) = opened_on("Chat");
     harness.fake.push(
         "flockSettings",
         Err(CallError("the file is unreadable".into())),
@@ -962,9 +974,11 @@ fn an_edit_made_while_the_flocks_settings_cannot_be_read_is_refused_without_aski
 
 #[test]
 fn a_switch_a_segment_and_reset_set_the_flocks_value_and_record_timing_is_saved_here() {
-    let (harness, mut runtime) = opened();
+    let (harness, mut runtime) = opened_on("Chat");
     tap(&mut runtime, "flock-proactive", 1000.0);
+    tap(&mut runtime, "settings-nav-Agents", 1200.0);
     tap(&mut runtime, "flock-trust-reset", 1400.0);
+    tap(&mut runtime, "settings-nav-Board", 1600.0);
     let (x, y) = runtime.find("desktop-record_timing").unwrap();
     let [left, _, width, _] = element(&runtime, "desktop-record_timing").unwrap().rect;
     let _ = x;
@@ -1017,7 +1031,7 @@ fn an_agent_choice_is_saved_as_one_change_with_what_it_drops() {
 
 #[test]
 fn a_token_is_typed_masked_until_revealed_and_saved_for_every_machine() {
-    let (harness, mut runtime) = opened();
+    let (harness, mut runtime) = opened_on("Connections");
     tap(&mut runtime, "details-gitlab", 1000.0);
     let field = element(&runtime, "gitlab-token").expect("the GitLab token field");
     let input = runtime
@@ -1052,7 +1066,7 @@ fn a_token_is_typed_masked_until_revealed_and_saved_for_every_machine() {
 
 #[test]
 fn helles_token_is_saved_only_once_helle_says_whose_it_is() {
-    let (harness, mut runtime) = opened();
+    let (harness, mut runtime) = opened_on("Connections");
     tap(&mut runtime, "details-helle", 1000.0);
     tap(&mut runtime, "helle-token", 1200.0);
     type_text(&mut runtime, "hl-1", 1300.0);
@@ -1079,7 +1093,7 @@ fn helles_token_is_saved_only_once_helle_says_whose_it_is() {
 
 #[test]
 fn a_linear_key_is_saved_only_once_linear_says_whose_it_is() {
-    let (harness, mut runtime) = opened();
+    let (harness, mut runtime) = opened_on("Connections");
     tap(&mut runtime, "details-linear", 1000.0);
     assert_eq!(
         said(&runtime, "linear-kept").as_deref(),
@@ -1113,7 +1127,7 @@ fn a_linear_key_is_saved_only_once_linear_says_whose_it_is() {
 
 #[test]
 fn helles_copy_button_writes_the_command_to_the_clipboard() {
-    let (harness, mut runtime) = opened();
+    let (harness, mut runtime) = opened_on("Connections");
     let clipboard = rune::clipboard::memory();
     clipboard.set_text("what was copied before");
     runtime.use_clipboard(&clipboard);
@@ -1130,7 +1144,7 @@ fn helles_copy_button_writes_the_command_to_the_clipboard() {
 
 #[test]
 fn gitlab_paste_reads_the_clipboard_and_uses_the_typed_tokens_save() {
-    let (harness, mut runtime) = opened();
+    let (harness, mut runtime) = opened_on("Connections");
     let clipboard = rune::clipboard::memory();
     clipboard.set_text(" \t glpat-from-clipboard \n");
     runtime.use_clipboard(&clipboard);
@@ -1167,7 +1181,7 @@ fn gitlab_paste_reads_the_clipboard_and_uses_the_typed_tokens_save() {
 
 #[test]
 fn a_connections_primary_action_reuses_a_login_and_says_what_came_of_it() {
-    let (harness, mut runtime) = opened();
+    let (harness, mut runtime) = opened_on("Connections");
     harness.fake.will_answer(
         "connectionReadings",
         Ok(json!([
@@ -1194,7 +1208,7 @@ fn a_connections_primary_action_reuses_a_login_and_says_what_came_of_it() {
 
 #[test]
 fn restart_desktop_is_offered_once_an_update_is_ready() {
-    let (harness, mut runtime) = opened();
+    let (harness, mut runtime) = opened_on("About");
     assert!(element(&runtime, "restart-desktop").is_none());
     harness.fake.push(
         "updates",
@@ -1212,7 +1226,7 @@ fn the_search_keeps_the_rows_it_names_and_says_how_many() {
     type_text(&mut runtime, "quiet", 1100.0);
     assert_eq!(
         said(&runtime, "settings-count").as_deref(),
-        Some("2 of 47 settings shown")
+        Some("2 settings match “quiet”")
     );
     assert!(element(&runtime, "setting-flock-quiet_ms").is_some());
     assert!(element(&runtime, "setting-flock-trust").is_none());
@@ -1220,7 +1234,7 @@ fn the_search_keeps_the_rows_it_names_and_says_how_many() {
     tap(&mut runtime, "settings-only-set", 1300.0);
     assert_eq!(
         said(&runtime, "settings-count").as_deref(),
-        Some("1 of 47 settings shown")
+        Some("1 setting matches “quiet”")
     );
 }
 
@@ -1239,7 +1253,7 @@ fn texts_in(runtime: &Runtime<App>, key: &str) -> Vec<String> {
 
 #[test]
 fn each_machines_own_settings_are_a_row_a_machine_with_what_it_read() {
-    let (harness, mut runtime) = opened();
+    let (harness, mut runtime) = opened_on("own");
     let read: collie_desktop_protocol::generated::FlockItem = serde_json::from_value(json!({
         "_tag": "OwnRead", "machine": { "profile": "vm", "name": "vm" },
         "reading": { "values": { "projectsRoot": "/work", "chatHarness": "pi",
@@ -1273,7 +1287,7 @@ fn each_machines_own_settings_are_a_row_a_machine_with_what_it_read() {
 
 #[test]
 fn help_me_write_it_opens_the_standing_direction_dialog_and_reads_the_sessions() {
-    let (harness, mut runtime) = opened();
+    let (harness, mut runtime) = opened_on("Chat");
     assert!(!runtime.state.standing.open);
     tap(&mut runtime, "standing-setup-help", 900.0);
     assert!(runtime.state.standing.open, "the dialog is open");
@@ -1342,7 +1356,7 @@ fn a_select_opens_its_list_at_its_field_not_the_windows_corner() {
 
 #[test]
 fn a_setting_the_flock_has_kept_says_how_far_it_reached_while_the_core_gives_it_out() {
-    let (harness, mut runtime) = opened();
+    let (harness, mut runtime) = opened_on("Runs");
     tap(&mut runtime, "flock-max_iterations", 1000.0);
     type_text(&mut runtime, "7", 1100.0);
     press(&mut runtime, Key::Enter, 1200.0);
@@ -1437,5 +1451,281 @@ fn the_harness_select_lists_a_harness_no_machine_reports_and_choosing_it_does_no
     assert!(
         harness.fake.asked_of("setFlockSettings").is_empty(),
         "a harness no Machine has is not chosen"
+    );
+}
+
+/// The keys of every setting row drawn, in order.
+#[test]
+fn at_1180_with_the_chat_docked_nothing_in_a_row_is_drawn_outside_it() {
+    let (_harness, mut runtime) = opened_at(1180.0);
+    runtime.settle_all();
+    runtime.invalidate();
+    runtime.frame(0.0);
+    let shown: Vec<rune::ElementInfo> = runtime
+        .elements()
+        .into_iter()
+        .filter(|e| !e.exiting)
+        .collect();
+    let rect_of = |key: &str| {
+        shown
+            .iter()
+            .find(|e| e.key.as_deref() == Some(key))
+            .map(|e| e.rect)
+    };
+    let mut rows = 0;
+    let mut outside = vec![];
+    for e in &shown {
+        let Some(row) = e
+            .path
+            .split('/')
+            .find(|s| s.starts_with("setting-") && Some(*s) != e.key.as_deref())
+        else {
+            continue;
+        };
+        let [rx, _, rw, _] = rect_of(row).unwrap();
+        let [x, _, w, _] = e.rect;
+        rows += 1;
+        if w > 0.0 && (x < rx - 0.5 || x + w > rx + rw + 0.5) {
+            outside.push(format!("{} at {x}+{w} in {row} at {rx}+{rw}", e.path));
+        }
+    }
+    assert!(rows > 0, "no row drawn");
+    assert!(outside.is_empty(), "{outside:#?}");
+    let [nx, ny, nw, nh] = rect_of("settings-nav").unwrap();
+    let [mx, my, mw, mh] = rect_of("settings-main").unwrap();
+    let overlap = nx < mx + mw && mx < nx + nw && ny < my + mh && my < ny + nh;
+    assert!(!overlap, "the nav overlaps the settings");
+}
+
+fn rows_drawn(runtime: &Runtime<App>) -> Vec<String> {
+    runtime
+        .elements()
+        .into_iter()
+        .filter(|e| !e.exiting)
+        .filter_map(|e| e.key)
+        .filter(|k| k.starts_with("setting-"))
+        .collect()
+}
+
+#[test]
+fn the_search_finds_a_setting_in_any_section_by_what_it_does() {
+    let (_harness, mut runtime) = opened();
+    tap(&mut runtime, "settings-search", 1000.0);
+    type_text(&mut runtime, "posted as you", 1100.0);
+    assert_eq!(
+        said(&runtime, "settings-count").as_deref(),
+        Some("1 setting matches “posted as you”")
+    );
+    assert_eq!(
+        rows_drawn(&runtime),
+        ["setting-flock-slack-notification_channel"]
+    );
+}
+
+#[test]
+fn a_rows_key_default_and_last_edit_wait_behind_details_and_only_a_set_row_offers_reset() {
+    let (_harness, mut runtime) = opened();
+    assert_eq!(said(&runtime, "flock-quiet_ms-key"), None);
+    assert_eq!(said(&runtime, "flock-quiet_ms-default"), None);
+    assert_eq!(said(&runtime, "flock-quiet_ms-edit"), None);
+    assert!(element(&runtime, "flock-quiet_ms-reset").is_some());
+    assert!(element(&runtime, "flock-compact_at_tokens-reset").is_none());
+
+    tap(&mut runtime, "flock-quiet_ms-details", 1000.0);
+    assert_eq!(
+        said(&runtime, "flock-quiet_ms-key").as_deref(),
+        Some("quiet_ms")
+    );
+    assert_eq!(
+        said(&runtime, "flock-quiet_ms-default").as_deref(),
+        Some("Default: 10 minutes")
+    );
+    assert!(
+        said(&runtime, "flock-quiet_ms-edit")
+            .is_some_and(|edit| edit.starts_with("Last edit: vm · ")),
+        "the last edit is shown"
+    );
+
+    tap(&mut runtime, "flock-compact_at_tokens-details", 1400.0);
+    assert_eq!(
+        said(&runtime, "flock-compact_at_tokens-edit").as_deref(),
+        Some("Not set: uses the default")
+    );
+}
+
+#[test]
+fn a_notification_groups_switch_turns_every_kind_in_it() {
+    let (harness, mut runtime) = opened();
+    tap(&mut runtime, "settings-nav-Notifications", 1000.0);
+    tap(&mut runtime, "notifications-group-needs-you", 1400.0);
+    assert_eq!(
+        harness.fake.asked_of("setFlockSettings"),
+        [json!({ "changes": [
+            { "key": "notifications.needs-you", "value": "false" },
+            { "key": "notifications.proposal-pending", "value": "false" },
+            { "key": "notifications.drift-unresolved", "value": "false" },
+        ] })]
+    );
+}
+
+// The settings-sync panel.
+
+const HELD_AT: &str = "2026-11-01T09:00:00.000Z";
+
+/// Settings opened with the Flock's settings holding `key`, a setting this Desktop doesn't know.
+fn holding(key: &str) -> (Harness<App>, Runtime<App>) {
+    let (harness, mut runtime) = opened();
+    let mut settings = serde_json::Map::new();
+    settings.insert(key.into(), edit(json!("ticket"), HELD_AT, "vm"));
+    harness.fake.push(
+        "flockSettings",
+        Ok(json!({ "settings": settings, "synced": [] })),
+    );
+    settle(&harness, &mut runtime, 800.0);
+    (harness, runtime)
+}
+
+#[test]
+fn a_retired_setting_is_named_with_remove_and_undo_restores_the_same_entry() {
+    let (harness, mut runtime) = holding("agent_sessions");
+    assert_eq!(
+        said(&runtime, "sync-said").as_deref(),
+        Some(
+            "Settings don't sync: the Flock's settings hold agent_sessions, a setting Collie has retired."
+        )
+    );
+    assert_eq!(
+        said(&runtime, "sync-fix").as_deref(),
+        Some("Remove agent_sessions")
+    );
+    tap(&mut runtime, "sync-fix", 1000.0);
+    assert_eq!(
+        harness.fake.asked_of("removeFlockSetting"),
+        [json!({ "key": "agent_sessions" })]
+    );
+    let entry = edit(json!("ticket"), HELD_AT, "vm");
+    assert!(harness.fake.answer("removeFlockSetting", Ok(entry.clone())));
+    harness
+        .fake
+        .push("flockSettings", Ok(json!({ "settings": {}, "synced": [] })));
+    settle(&harness, &mut runtime, 1200.0);
+    assert!(element(&runtime, "sync-panel").is_none());
+    assert_eq!(
+        said(&runtime, "sync-removed").as_deref(),
+        Some("Removed agent_sessions")
+    );
+    tap(&mut runtime, "sync-undo", 1400.0);
+    assert_eq!(
+        harness.fake.asked_of("restoreFlockSetting"),
+        [json!({ "key": "agent_sessions", "setting": entry })]
+    );
+}
+
+#[test]
+fn a_setting_this_desktop_doesnt_know_and_collie_hasnt_retired_says_to_update_desktop() {
+    let (harness, runtime) = holding("next_feature");
+    assert_eq!(
+        said(&runtime, "sync-said").as_deref(),
+        Some(
+            "The Flock's settings hold next_feature, a setting this Desktop doesn't know; it may be a newer Collie's, so update this Desktop."
+        )
+    );
+    assert!(element(&runtime, "sync-fix").is_none());
+    assert!(harness.fake.asked_of("removeFlockSetting").is_empty());
+}
+
+#[test]
+fn a_machine_that_refused_the_settings_says_its_reason_and_the_fold_tries_the_sync_again() {
+    let (harness, mut runtime) = opened();
+    runtime
+        .state
+        .board
+        .flock
+        .synced
+        .set("vm", Some("the host is busy".into()));
+    settle(&harness, &mut runtime, 800.0);
+    assert_eq!(
+        said(&runtime, "sync-said").as_deref(),
+        Some("Settings didn't sync to vm: the host is busy")
+    );
+    assert!(element(&runtime, "sync-fix").is_none());
+    tap(&mut runtime, "sync-reported/trigger", 1000.0);
+    tap(&mut runtime, "sync-try", 1200.0);
+    assert_eq!(
+        harness.fake.asked_of("syncNow"),
+        [json!({ "profile": "laptop" }), json!({ "profile": "vm" })]
+    );
+}
+
+#[test]
+fn every_machine_in_sync_is_one_grey_line_and_no_fix() {
+    let (_harness, runtime) = opened();
+    assert_eq!(
+        said(&runtime, "sync-pill").as_deref(),
+        Some("In sync with all 2 Machines")
+    );
+    assert_eq!(
+        element(&runtime, "sync-pill-said")
+            .and_then(|e| e.text_color)
+            .map(|c| c.hex()),
+        Some(collie_desktop_theme::kit(true).c.text_muted.hex())
+    );
+    assert!(element(&runtime, "sync-panel").is_none());
+    assert!(element(&runtime, "sync-fix").is_none());
+}
+
+#[test]
+fn a_launch_reach_setting_is_one_this_desktop_knows() {
+    let (_harness, runtime) = holding("launch_reach.implement.collie");
+    assert!(element(&runtime, "sync-panel").is_none());
+}
+
+#[test]
+fn suggested_projects_reads_ask_me_by_default_and_create_them_sends_true() {
+    let (harness, mut runtime) = opened_on("Board");
+    let tree = runtime.accessibility_json();
+    let mut radios = Vec::new();
+    let mut stack = vec![&tree];
+    while let Some(n) = stack.pop() {
+        if n["key"] == "flock-projects-create_suggested" {
+            let mut inner = vec![n];
+            while let Some(m) = inner.pop() {
+                if m["role"] == "radio-button" {
+                    let checked = m["states"]
+                        .as_array()
+                        .is_some_and(|s| s.iter().any(|one| one == "checked"));
+                    radios.push((m["name"].as_str().unwrap_or_default().to_string(), checked));
+                }
+                inner.extend(m["children"].as_array().into_iter().flatten());
+            }
+        }
+        stack.extend(n["children"].as_array().into_iter().flatten());
+    }
+    radios.sort();
+    assert_eq!(
+        radios,
+        [
+            ("ask me".to_string(), true),
+            ("create them".to_string(), false)
+        ]
+    );
+    assert_eq!(
+        row(&flock(json!({})), "projects.create_suggested").default_said,
+        "Default: ask me"
+    );
+    let [left, _, width, _] = element(&runtime, "flock-projects-create_suggested")
+        .unwrap()
+        .rect;
+    let (_, y) = runtime.find("flock-projects-create_suggested").unwrap();
+    let x = left + width * 0.75;
+    runtime.pointer_move(x, y);
+    runtime.frame_at(1000.0);
+    runtime.pointer_down(x, y);
+    runtime.frame_at(1050.0);
+    runtime.pointer_up(x, y);
+    runtime.frame_at(1100.0);
+    assert_eq!(
+        harness.fake.asked_of("setFlockSetting"),
+        [json!({ "key": "projects.create_suggested", "value": "true" })]
     );
 }

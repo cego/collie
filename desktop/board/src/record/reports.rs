@@ -6,7 +6,7 @@ use collie_desktop_protocol::generated::{
     NarrativeState, Task,
 };
 use rune::{El, col, text};
-use rune_kit::{Button, Kit};
+use rune_kit::{Button, Kit, MenuItem};
 use serde_json::json;
 
 pub fn concise(source: &str) -> String {
@@ -158,6 +158,60 @@ pub fn report(report: &CardReport, installation: &str, task: &str, k: &Kit) -> E
         );
     }
     block
+}
+
+/// A card's report actions for its menu: Open report, then retry and the legacy reader while it is not ready.
+pub fn report_menu(task: &Task, installation: &str) -> (Option<MenuItem>, Vec<MenuItem>) {
+    let report = CardReport::of(task);
+    let open = report
+        .as_ref()
+        .and_then(|report| report.opens.clone())
+        .map(|(title, opens)| {
+            let (installation, task) = (installation.to_string(), task.id.clone());
+            MenuItem::new(format!("Open report: {title}")).on_select(move |app: &mut App| {
+                app.board.menu = None;
+                match &opens {
+                    Opens::At(address) => app.open_report(address.clone()),
+                    Opens::Shown(face) => {
+                        app.open_latest_report(installation.clone(), task.clone(), face.clone())
+                    }
+                }
+            })
+        });
+    let recovered = !crate::record::tabs::recovery_of(
+        task.park.as_ref().and_then(Option::as_ref),
+        task.recovery.as_deref(),
+        2,
+    )
+    .history
+    .is_empty();
+    let unready = report
+        .as_ref()
+        .is_none_or(|report| report.state != NarrativeState::Ready);
+    if !(report.is_some() || recovered) || !unready {
+        return (open, Vec::new());
+    }
+    let (installation, run) = report
+        .and_then(|report| report.retries)
+        .unwrap_or_else(|| (installation.to_string(), task.run.clone()));
+    let (again, run_again) = (installation.clone(), run.clone());
+    let rest = vec![
+        MenuItem::new("Retry report preparation").on_select(move |app: &mut App| {
+            app.board.menu = None;
+            app.retry_reports(again.clone(), run_again.clone())
+        }),
+        MenuItem::new("Read recovery detail").on_select(move |app: &mut App| {
+            app.board.menu = None;
+            let machine = app
+                .machines
+                .iter()
+                .find(|one| one.machine.installation == installation)
+                .map(|one| one.machine.name.clone())
+                .unwrap_or_else(|| installation.clone());
+            app.open_record(installation.clone(), run.clone(), machine, Some("summary"));
+        }),
+    ];
+    (open, rest)
 }
 
 impl App {

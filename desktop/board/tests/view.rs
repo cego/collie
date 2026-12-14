@@ -29,7 +29,7 @@ fn within(node: &Value) -> Vec<&Value> {
 }
 
 #[test]
-fn the_board_says_its_sections_in_order_with_their_cards_by_name() {
+fn the_board_says_its_columns_in_order_with_their_cards_by_name() {
     let mut runtime = Runtime::new(
         board(),
         view,
@@ -47,7 +47,7 @@ fn the_board_says_its_sections_in_order_with_their_cards_by_name() {
         .find(|n| n["key"] == "header")
         .unwrap_or_else(|| panic!("no header in {tree:#}"));
     assert_eq!(header["role"], "status");
-    assert_eq!(header["name"], "One task is waiting on you. 4 working.");
+    assert_eq!(header["name"], "1 needs you · 4 others are moving");
     let lost = nodes
         .iter()
         .find(|n| n["key"] == "lost-laptop")
@@ -57,7 +57,7 @@ fn the_board_says_its_sections_in_order_with_their_cards_by_name() {
     let sections: Vec<(&Value, Vec<&Value>)> = nodes
         .iter()
         .filter(|n| {
-            ["needs-you", "waiting", "working", "finished"]
+            ["planning", "building", "review", "done"]
                 .iter()
                 .any(|s| n["key"] == *s)
         })
@@ -78,12 +78,9 @@ fn the_board_says_its_sections_in_order_with_their_cards_by_name() {
     assert_eq!(
         sections,
         [
+            (&"Planning, 0".into(), vec![]),
             (
-                &"Needs you, 1".into(),
-                vec![&"Fix the login redirect".into()]
-            ),
-            (
-                &"Working, 4".into(),
+                &"Building, 4".into(),
                 vec![
                     &"Strapi prod seeder".into(),
                     &"Nightly evidence sweep".into(),
@@ -91,8 +88,12 @@ fn the_board_says_its_sections_in_order_with_their_cards_by_name() {
                     &"Port the Flow map".into(),
                 ]
             ),
-            // A finished card that has been seen is folded away, as today.
-            (&"Finished, 1".into(), vec![]),
+            (
+                &"Review & test, 1".into(),
+                vec![&"Fix the login redirect".into()]
+            ),
+            // Done is a list of what finished, not cards.
+            (&"Done, 1".into(), vec![]),
         ]
     );
 }
@@ -164,8 +165,10 @@ fn a_cards_record_reaches_its_pane_only_on_terminal_and_back_leaves_it_for_the_b
         [(
             TerminalPayload {
                 installation: "inst-build".into(),
-                run_id: "r1".into(),
+                pane: "2".into(),
+                run_id: Some("r1".into()),
                 agent: None,
+                terminal: None,
                 cols: 100,
                 rows: 30,
             },

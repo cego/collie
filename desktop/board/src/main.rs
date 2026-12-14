@@ -32,8 +32,12 @@ fn go_to_panes(handle: &AppHandle<App>, client: &Client) {
         loop {
             std::thread::sleep(Duration::from_millis(40));
             ticks.update_if(|board, _| {
-                if let Some(tab) = &mut board.terminal {
-                    tab.tick();
+                for held in [&mut board.terminal, &mut board.beside, &mut board.step]
+                    .into_iter()
+                    .chain(board.popped.iter_mut())
+                    .flatten()
+                {
+                    held.tick();
                 }
                 board.keep_chat_width();
                 let counted = board.keep_chat_background();
@@ -48,6 +52,34 @@ fn go_to_panes(handle: &AppHandle<App>, client: &Client) {
                     || counted
             });
         }
+    });
+}
+
+fn pop_outs(handle: &AppHandle<App>) {
+    let windows = handle.clone();
+    let open: std::cell::RefCell<Vec<Option<rune::WindowHandle>>> = Default::default();
+    handle.update(move |board, _| {
+        board.pop_window = Some(Box::new(move |n, asked, title| {
+            let mut open = open.borrow_mut();
+            match asked {
+                panes::Window::Open => {
+                    if open.len() <= n {
+                        open.resize_with(n + 1, || None);
+                    }
+                    open[n] = Some(windows.open_shared_window(panes::window(n, title)))
+                }
+                panes::Window::Focus => {
+                    if let Some(Some(window)) = open.get(n) {
+                        window.focus();
+                    }
+                }
+                panes::Window::Close => {
+                    if let Some(window) = open.get_mut(n).and_then(Option::take) {
+                        window.close();
+                    }
+                }
+            }
+        }))
     });
 }
 
@@ -436,6 +468,7 @@ fn main() {
         }
     }));
     go_to_panes(&handle, &client);
+    pop_outs(&handle);
     chat(&handle);
     chat_window(&mut app, &handle, &client);
     files_in(&handle);

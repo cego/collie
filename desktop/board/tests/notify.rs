@@ -193,11 +193,11 @@ fn a_reveal_the_failed_read_left_waiting_is_dropped_when_settings_is_opened_agai
         Err(CallError("the core is not running.".into())),
     );
     settle(&harness, &mut runtime);
+    assert_eq!(runtime.state.pages.settings.reveal, Some("Notifications"));
     runtime.state.open_page(Page::Board);
     runtime.state.open_page(Page::Settings);
-    let top = notifications_top(&harness, &mut runtime, at + 200.0);
-    assert!(
-        top >= 200.0,
-        "Settings opened from the sidebar starts at its top, Notifications at {top}"
-    );
+    // The nav shows one section at a time, so the section the bell chose stays chosen; only
+    // the scroll the failed read left waiting is dropped.
+    notifications_top(&harness, &mut runtime, at + 200.0);
+    assert_eq!(runtime.state.pages.settings.reveal, None);
 }

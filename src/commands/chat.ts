@@ -1,27 +1,22 @@
 import * as Arr from "effect/Array";
 import * as Str from "effect/String";
-import { Clock, Effect, Option, Path, Schema } from "effect";
-import * as SecureRandom from "effect/crypto/SecureRandom";
+import { Clock, Effect, Option, Schema } from "effect";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import { Argument, Command, Flag } from "effect/cli";
 import {
   CHAT_HARNESSES,
   CHAT_HARNESS_KEY,
-  chatArgs,
   chatHarnessOf,
   chatPath,
   DEFAULT_CHAT_HARNESS,
   hear,
   HookInput,
   isChatHarness,
-  mcpConfig,
   pushable,
   readChat,
-  taskChatSettings,
+  taskChatLaunch,
   whyUnavailable,
-  writeLaunchFiles,
 } from "../chat";
-import { selfCommand } from "../env";
 import type { PluginEnv } from "../env";
 import { actAsked, asks, boardSnapshot } from "../lifecycle";
 import { listRuns } from "../runs";
@@ -354,32 +349,19 @@ const openTaskChat = Effect.fn("Chat.openTask")(function* (env: PluginEnv, task:
   if (!seeded.found) {
     return err("invalid_input", `No Task "${task}" here; \`collie task list\` names them.`);
   }
-  const path = yield* Path.Path;
-  const own = path.join(env.stateDir, "task-chats", task);
   const runs = yield* listRuns(env, { _tag: "task", task });
   // WARNING: a Project is never a directory; only the Task's own checkout counts.
-  const cwd = (yield* ownCheckout(Arr.map(runs, (run) => run.worktree?.path))) ?? own;
-  const self = selfCommand();
-  const serverEnv = { COLLIE_STATE_DIR: env.stateDir, COLLIE_USER_DIR: env.userDir };
-  const files = yield* writeLaunchFiles({
-    dir: own,
-    pluginRoot: env.pluginRoot,
-    userDir: env.userDir,
-    home: env.home,
-    self,
-    serverEnv,
-    tools: [],
-    news: path.join(own, "news.jsonl"),
-    mcpConfig: mcpConfig(self, serverEnv),
-    atLaunch: seeded.text,
-    settings: taskChatSettings(self, serverEnv, task),
+  const { cwd, serverEnv, session, args } = yield* taskChatLaunch({
+    env,
+    task,
+    context: seeded.text,
+    checkout: yield* ownCheckout(Arr.map(runs, (run) => run.worktree?.path)),
   });
-  const session = yield* (yield* SecureRandom.SecureRandom).uuidV4();
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const exit = yield* Effect.scoped(
     Effect.flatMap(
       spawner.spawn(
-        ChildProcess.make("claude", chatArgs("claude", session, files, null), {
+        ChildProcess.make("claude", args, {
           cwd,
           env: serverEnv,
           extendEnv: true,

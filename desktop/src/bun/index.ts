@@ -50,7 +50,6 @@ import type {
   MachineOwnRead,
   OnboardRun,
   OnboardStep,
-  TerminalCommand,
 } from "../shared/flock";
 import { RELEASE_PUBLIC_KEY } from "../../../src/signing";
 import { pruneDesktop, sweepSshControls } from "../../../src/desktop";
@@ -110,9 +109,12 @@ import {
   DoorMap,
   doorTo,
   focusOn,
+  taskChatOver,
   offersOn,
   cardDetailOn,
   usageOn,
+  fallbacksOn,
+  launchesOn,
   cataloguesOn,
   machineOwnOn,
   schedulesOn,
@@ -141,6 +143,8 @@ import {
   finishedTasksOn,
   projectAboutOn,
   projectSourcesOn,
+  projectRepositoriesOn,
+  projectBacklogOn,
   capabilitiesOn,
   endChildren,
   flockStream,
@@ -162,7 +166,7 @@ import { slackUserSession } from "./slack-user";
 import { connectionsOn, githubLogin, readBack, reuseGitlab } from "./connection-reuse";
 import { ksshLogin } from "./kssh";
 import { flockInSyncSaid, inSync } from "../shared/in-sync";
-import { inTerminal, launched, openTerminal } from "./terminal";
+import { inTerminal, launched, terminalRpcs } from "./terminal";
 import {
   addedOnceTested,
   addToCore,
@@ -529,6 +533,7 @@ const main = Effect.gen(function* () {
       return yield* settingsSync.edit(changes, yield* nowIso);
     });
   const editFlock = (key: string, typed: string) => editFlockSettings([{ key, value: typed }]);
+  const readableFlock = Effect.suspend(() => (flockReadable ? Effect.void : unreadableFlock));
   const boards = `${Utils.paths.userData}/machines`;
   const ownDirectory = `${Utils.paths.userData}/machine-own`;
   const ownReadings = new Map(
@@ -1071,12 +1076,11 @@ const main = Effect.gen(function* () {
     Stream.runForEach(() => offer.directionChanged),
     Effect.forkIn(scope),
   );
-  let shownTerminal:
-    | {
-        readonly send: (command: TerminalCommand) => Effect.Effect<void>;
-        readonly ended: Deferred.Deferred<void>;
-      }
-    | undefined;
+  const terminals = terminalRpcs(
+    (installation) => doorTo(doors, installation),
+    (profile) => routes.get(profile)?.route,
+    uuid,
+  );
   let popped:
     | { readonly window: BrowserWindow; readonly closed: Deferred.Deferred<void> }
     | undefined;
@@ -1271,6 +1275,12 @@ const main = Effect.gen(function* () {
           return `${key} is ${now === "" ? "unset" : `now ${now}`}; connected Machines are given it now, the rest when they connect`;
         }),
       ),
+    removeFlockSetting: ({ key }) => readableFlock.pipe(Effect.andThen(settingsSync.remove(key))),
+    restoreFlockSetting: ({ key, setting }) =>
+      readableFlock.pipe(
+        Effect.andThen(settingsSync.restore(key, setting)),
+        Effect.as(`${key} is back in the Flock's settings`),
+      ),
     setFlockSettings: ({ changes }) =>
       editFlockSettings(changes).pipe(
         Effect.as("Agent choice saved; connected Machines are given it together"),
@@ -1428,6 +1438,7 @@ const main = Effect.gen(function* () {
         const request = again ?? (yield* uuid);
         return yield* actOn(doors, installation, request, action, logged, unsent);
       }),
+    taskChat: taskChatOver(doors, uuid),
     goToPane: ({ installation, runId }) =>
       Effect.gen(function* () {
         const door = yield* doorTo(doors, installation);
@@ -1444,37 +1455,7 @@ const main = Effect.gen(function* () {
         const opened = terminal !== null && (yield* launched(terminal));
         return { at, command: Result.getOrThrow(CommandLine.join(attach)), opened };
       }),
-    terminal: ({ installation, runId, agent, cols, rows }) =>
-      Stream.unwrap(
-        Effect.gen(function* () {
-          const door = yield* doorTo(doors, installation);
-          const route = routes.get(door.machine.profile)?.route;
-          if (route === undefined) {
-            return yield* new ActionFailed({ reason: "that Machine is not connected" });
-          }
-          const request = yield* uuid;
-          const opened = yield* openTerminal(
-            focusOn(door, request, runId, agent),
-            route,
-            cols,
-            rows,
-          );
-          // WARNING: one terminal at a time: a newer one ends this one.
-          if (shownTerminal !== undefined) {
-            Deferred.doneUnsafe(shownTerminal.ended, Effect.void);
-          }
-          const mine = { send: opened.send, ended: Deferred.makeUnsafe<void>() };
-          shownTerminal = mine;
-          yield* Effect.addFinalizer(() =>
-            Effect.sync(() => shownTerminal === mine && (shownTerminal = undefined)),
-          );
-          return opened.events.pipe(Stream.interruptWhen(Deferred.await(mine.ended)));
-        }),
-      ),
-    terminalSend: ({ command }) =>
-      shownTerminal === undefined
-        ? Effect.fail(new ActionFailed({ reason: "no terminal is open" }))
-        : shownTerminal.send(command),
+    ...terminals,
     openLink: ({ url }) =>
       appWindowFor(url).pipe(
         Effect.flatMap(Effect.fromNullishOr),
@@ -1505,8 +1486,14 @@ const main = Effect.gen(function* () {
       doorTo(doors, installation).pipe(Effect.flatMap((door) => taskChangesOn(door, task))),
     projectAbout: ({ installation, project }) =>
       doorTo(doors, installation).pipe(Effect.flatMap((door) => projectAboutOn(door, project))),
-    projectDescriptionSources: ({ installation, project }) =>
-      doorTo(doors, installation).pipe(Effect.flatMap((door) => projectSourcesOn(door, project))),
+    projectDescriptionSources: ({ installation, ...about }) =>
+      doorTo(doors, installation).pipe(Effect.flatMap((door) => projectSourcesOn(door, about))),
+    projectRepositories: ({ installation }) =>
+      doorTo(doors, installation).pipe(Effect.flatMap(projectRepositoriesOn)),
+    projectBacklog: ({ installation, project, after }) =>
+      doorTo(doors, installation).pipe(
+        Effect.flatMap((door) => projectBacklogOn(door, project, after)),
+      ),
     capabilities: ({ installation }) =>
       doorTo(doors, installation).pipe(Effect.flatMap(capabilitiesOn)),
     finishedTasks: ({ installation, project, q, before }) =>
@@ -1525,6 +1512,17 @@ const main = Effect.gen(function* () {
       Effect.forEach(doors.values(), (door) => usageOn(door.machine, door.desktop), {
         concurrency: "unbounded",
       }),
+    fallbacks: ({ live }) =>
+      Effect.forEach(
+        doors.entries(),
+        ([installation, door]) =>
+          fallbacksOn(
+            door.machine,
+            launchesOn(door.record),
+            Arr.filter(live, (one) => one.installation === installation),
+          ),
+        { concurrency: "unbounded" },
+      ),
     schedules: () =>
       Effect.forEach(
         doors.entries(),
