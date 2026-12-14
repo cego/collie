@@ -3626,12 +3626,6 @@ test("GitHub cannot say whose approval an unreadable code-owner request waits on
         OWNERS,
       );
       expect(waitOf(hidden)).toEqual({ branch: "main", mine: null, rules: [ownerRule] });
-      const unread = yield* approvalOn(
-        "github",
-        { author: "alice" },
-        { ...OWNERS, requestsHidden: true },
-      );
-      expect(waitOf(unread)).toEqual({ branch: "main", mine: null, rules: [ownerRule] });
       const partly = yield* approvalOn(
         "github",
         {
@@ -3656,6 +3650,40 @@ test("GitHub cannot say whose approval an unreadable code-owner request waits on
         OWNERS,
       );
       expect(waitOf(named)?.mine).toBe(true);
+    }),
+  ));
+
+test("GitHub keeps the branch's known count, and leaves the approval's being the login's unknown, where it cannot read the review requests", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const unread = { reviewsRequired: { classic: 2, codeOwners: true }, requestsHidden: true };
+      const ownerApproved = yield* approvalOn(
+        "github",
+        {
+          author: "alice",
+          reviews: [{ id: 1, author: "carol", state: "APPROVED", at: "2026-10-20T10:01:00Z" }],
+        },
+        unread,
+      );
+      expect(waitOf(ownerApproved)).toEqual({
+        branch: "main",
+        mine: null,
+        rules: [
+          { name: "main's branch protection", kind: "branch", required: 2, given: 1, who: null },
+        ],
+      });
+      const none = yield* approvalOn(
+        "github",
+        { author: "alice" },
+        { ...OWNERS, requestsHidden: true },
+      );
+      expect(waitOf(none)).toEqual({
+        branch: "main",
+        mine: null,
+        rules: [
+          { name: "main's branch protection", kind: "branch", required: 1, given: 0, who: null },
+        ],
+      });
     }),
   ));
 

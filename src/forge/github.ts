@@ -1120,9 +1120,7 @@ function readReview(ref: MrRef, cwd: string) {
         return found;
       });
       const unread = requests === null || owners.length < ownerRequests.length;
-      const ownersWanted = rule.ok
-        ? rule.codeOwners && (requests === null || ownerRequests.length > 0)
-        : ownerRequests.length > 0;
+      const ownersWanted = ownerRequests.length > 0 && (!rule.ok || rule.codeOwners);
       const ownerRule: ReadonlyArray<ApprovalRule> = ownersWanted
         ? [
             {
@@ -1155,7 +1153,7 @@ function readReview(ref: MrRef, cwd: string) {
               : unread || Arr.some(owners, (one) => one.kind === "team")
                 ? null
                 : false
-            : countRule.length > 0 && permission !== undefined
+            : countRule.length > 0 && requests !== null && permission !== undefined
               ? MAY_REVIEW.has(permission)
               : null;
       const returned: ApprovalWait = { branch: base, mine, rules: [...ownerRule, ...countRule] };
