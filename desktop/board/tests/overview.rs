@@ -1371,6 +1371,20 @@ fn the_overviews_rows_say_from_their_left() {
 }
 
 #[test]
+fn a_task_with_no_sentence_says_only_its_state_under_now() {
+    let harness = Harness::new();
+    let (mut task, _) = refunds();
+    task["sentence"] = json!("");
+    let mut runtime = runtime_of(&harness, vec![snapshot(vec![task])]);
+    press(&mut runtime, "card-t1-name");
+    let said = name(&runtime, "overview-state-said");
+    assert!(
+        !said.is_empty() && !said.trim_end().ends_with('·'),
+        "{said:?} trails a separator with nothing after it"
+    );
+}
+
+#[test]
 fn changes_that_could_not_be_read_are_retried_alone() {
     let harness = Harness::new();
     let (task, _) = refunds();

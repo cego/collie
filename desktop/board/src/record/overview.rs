@@ -897,12 +897,15 @@ pub(super) fn overview_tab(app: &App, record: &Record, k: &Kit) -> El {
 
 fn standing(record: &Record, task: &Task, k: &Kit) -> El {
     let mut body = vec![
-        text(format!("{} · {}", card_state_label(task), task.sentence))
-            .key("overview-state-said")
-            .font(k.ty.text_small)
-            .color(k.c.text_base)
-            .wrap()
-            .w_full(),
+        text(match task.sentence.trim() {
+            "" => card_state_label(task),
+            sentence => format!("{} · {sentence}", card_state_label(task)),
+        })
+        .key("overview-state-said")
+        .font(k.ty.text_small)
+        .color(k.c.text_base)
+        .wrap()
+        .w_full(),
     ];
     if let Some(strip) = cards::card_flow(task.flow.as_ref()) {
         body.push(
