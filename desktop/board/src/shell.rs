@@ -255,7 +255,7 @@ impl App {
         left.chat_open = self.nav.chat.is_open();
         self.nav.views.set(&leaving, left);
         if self.nav.scope != scope {
-            self.pages.manager.ask = rune::TextEdit::default();
+            self.forget_ask();
         }
         self.nav.scope = scope;
         self.nav.page = Page::Board;
@@ -584,7 +584,7 @@ impl Entry {
         let select = self.select;
         let takes = self.takes;
         let mut rail = row()
-            .key(self.key)
+            .key(self.key.clone())
             .role("listitem")
             .label(self.name.clone())
             .description(said.join(", "))
@@ -597,10 +597,11 @@ impl Entry {
             .focus_selected(self.selected)
             .on_press_tx(move |app: &mut App, tx: &mut Tx| select(app, tx))
             .child(lead.a11y_hidden())
-            .children(
-                self.manager
-                    .map(|(key, face)| pages::manager::manager_glyph(k, &face, 8.0).key(key)),
-            );
+            .children(self.manager.map(|(key, face)| {
+                pages::manager::manager_glyph(k, &face, 8.0)
+                    .key(key)
+                    .absolute(27.0, 23.0)
+            }));
         rail = k.interactive(rail);
         if self.selected {
             rail = rail.fill(k.c.pressed);
@@ -608,6 +609,7 @@ impl Entry {
         if let Some(badge) = self.badge.filter(|_| !self.dashed) {
             rail = rail.child(
                 row()
+                    .key(format!("{}-badge", self.key))
                     .a11y_hidden()
                     .absolute(20.0, 1.0)
                     .h(14.0)

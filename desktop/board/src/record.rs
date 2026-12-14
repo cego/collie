@@ -813,6 +813,7 @@ impl App {
 
     /// Closes the open record and leaves its terminal.
     fn close_record(&mut self) {
+        self.settle_manager_send();
         self.sending = None;
         self.give_back(Side::Beside);
         self.give_back(Side::Shown);

@@ -47,6 +47,9 @@ pub struct Manager {
     pub menu: bool,
     /// The rail's "Ask or tell the Project Manager…" draft.
     pub ask: TextEdit,
+    /// The rail's last ask, and whether the host has yet to answer it.
+    asked: Option<String>,
+    pub asking: bool,
     /// A read of `project` is on its way, so opening its tab waits for it rather than asking again.
     reading: bool,
     /// Projects whose host refused the `manager` call: they draw no Project Manager tab.
@@ -269,25 +272,57 @@ impl App {
         let Some(scope) = self.nav.scope.clone() else {
             return;
         };
-        if words.is_empty() || self.manager_face(&scope).is_none_or(|face| face.paused) {
+        if words.is_empty()
+            || self.pages.manager.asking
+            || self.manager_face(&scope).is_none_or(|face| face.paused)
+        {
             return;
         }
-        self.tell_manager(&scope, words);
+        let asked = self.tell_manager(&scope, words);
+        self.pages.manager.asked = Some(asked);
+        self.pages.manager.asking = true;
     }
 
-    /// A tell the host took clears the rail's draft, unless it was edited since.
-    pub(crate) fn manager_told(&mut self, installation: &str, action: &Value) {
-        let here = self.nav.scope.as_ref().is_some_and(|scope| {
-            scope.installation == installation && action["project"] == scope.id.as_str()
-        });
-        if here && action["words"] == self.pages.manager.ask.text.trim() {
-            self.pages.manager.ask = TextEdit::default();
+    /// The host's answer to a tell: the rail's own ask, once taken, clears its draft unless it
+    /// was edited since.
+    pub(crate) fn manager_told(&mut self, request: &str, action: &Value, taken: bool) {
+        let rail = &mut self.pages.manager;
+        if rail.asked.as_deref() != Some(request) {
+            return;
+        }
+        rail.asking = false;
+        if taken && action["words"] == rail.ask.text.trim() {
+            rail.ask = TextEdit::default();
         }
     }
 
-    pub(crate) fn tell_manager(&mut self, scope: &Scope, words: String) {
+    /// Forgets the rail's ask, so an answer to it no longer touches the draft.
+    pub(crate) fn forget_ask(&mut self) {
+        let rail = &mut self.pages.manager;
+        rail.ask = TextEdit::default();
+        rail.asked = None;
+        rail.asking = false;
+    }
+
+    pub(crate) fn tell_manager(&mut self, scope: &Scope, words: String) -> String {
         let action = json!({ "_tag": "ManagerTell", "project": scope.id, "words": words });
-        self.act(&scope.installation, action, None);
+        self.act(&scope.installation, action, None)
+    }
+
+    /// References still waiting for the Manager's pane to draw are told to it instead.
+    pub(crate) fn settle_manager_send(&mut self) {
+        let Some(terminal) = self.manager.as_ref().and_then(|held| held.agent.clone()) else {
+            return;
+        };
+        let Some(scope) = self.pages.manager.project.clone() else {
+            return;
+        };
+        let untold = self
+            .sending
+            .take_if(|s| s.terminal == terminal && s.installation == scope.installation);
+        if let Some(untold) = untold {
+            self.tell_manager(&scope, untold.text.trim_end().to_string());
+        }
     }
 
     /// The selected cards' references for their Projects' Managers: pasted with no Enter into
@@ -430,6 +465,7 @@ impl App {
     }
 
     pub(crate) fn give_back_manager(&mut self) {
+        self.settle_manager_send();
         if let Some(held) = self.manager.take() {
             held.tab.leave();
         }
@@ -1141,7 +1177,11 @@ pub fn rail(app: &App, k: &Kit, scope: &Scope, face: &ProjectManager, narrow: bo
             Button::new("Send")
                 .variant(ButtonVariant::Contrast)
                 .control_size(ControlSize::Small)
-                .disabled(face.paused || app.pages.manager.ask.text.trim().is_empty())
+                .disabled(
+                    face.paused
+                        || app.pages.manager.asking
+                        || app.pages.manager.ask.text.trim().is_empty(),
+                )
                 .on_press(App::ask_manager)
                 .build(k)
                 .key("manager-ask-send"),

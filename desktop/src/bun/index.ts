@@ -19,7 +19,6 @@ import {
   Schedule,
   Schema,
   Scope,
-  Semaphore,
   Stream,
   SubscriptionRef,
   flow,
@@ -74,7 +73,7 @@ import { piDriver } from "./pi-driver";
 import { codexDriver, readCodexModels } from "./codex-driver";
 import { readUserMcpServers } from "./session";
 import { CHILD_CWD, childEnv, localShell, takeLoginEnv, which } from "./login-env";
-import { chatDoor, projectChatsHeard } from "./flock-tools";
+import { chatDoor, heldChats, projectChatsHeard } from "./flock-tools";
 import type { ChatMachine } from "./flock-tools";
 import { carryIntoFlock, heldSettings } from "./settings";
 import type { Offers } from "./settings";
@@ -992,56 +991,45 @@ const main = Effect.gen(function* () {
     Effect.map(Effect.result),
   );
   const drafts = yield* openDrafts(own);
-  const projectChats = new Map<string, typeof chat>();
   const projectChanged = yield* PubSub.unbounded<string>();
-  const chatsOpening = yield* Semaphore.make(1);
-  // WARNING: a Project's or Task's chat opens on its first use and lives as long as Desktop, like the Flock's.
+  // WARNING: a Project's or Task's chat opens on its first use and lives until its host's Manager listens.
+  const projectChats = yield* heldChats(scope, (asked, held) =>
+    openFlockChat({
+      ...chatOptions,
+      scope: asked,
+      ...(asked.kind === "task" && {
+        focus: taskFocus((task) =>
+          doorTo(doors, asked.installation).pipe(
+            Effect.flatMap((door) => taskContextOn(door, task)),
+          ),
+        ),
+        workdir: taskWorkdir((task) =>
+          doorTo(doors, asked.installation).pipe(
+            Effect.flatMap((door) => taskRunsOn(door, task, undefined)),
+          ),
+        ),
+      }),
+      projectName: () =>
+        Option.getOrUndefined(
+          Arr.findFirst(
+            shown.machines.get(asked.installation)?.projects ?? [],
+            (project) => project.id === asked.id,
+          ),
+        )?.name,
+    }).pipe(
+      Effect.tap((opened) =>
+        opened.changed.pipe(
+          Stream.runForEach(() => PubSub.publish(projectChanged, scopeKey(asked))),
+          Effect.forkScoped,
+        ),
+      ),
+      Scope.provide(held),
+      untilStarted,
+      Effect.map(Effect.result),
+    ),
+  );
   const chatIn = (asked: ChatScope | undefined) =>
-    asked === undefined
-      ? Effect.succeed(chat)
-      : chatsOpening.withPermits(1)(
-          Effect.suspend(() => {
-            const key = scopeKey(asked);
-            const held = projectChats.get(key);
-            if (held !== undefined) {
-              return Effect.succeed(held);
-            }
-            return openFlockChat({
-              ...chatOptions,
-              scope: asked,
-              ...(asked.kind === "task" && {
-                focus: taskFocus((task) =>
-                  doorTo(doors, asked.installation).pipe(
-                    Effect.flatMap((door) => taskContextOn(door, task)),
-                  ),
-                ),
-                workdir: taskWorkdir((task) =>
-                  doorTo(doors, asked.installation).pipe(
-                    Effect.flatMap((door) => taskRunsOn(door, task, undefined)),
-                  ),
-                ),
-              }),
-              projectName: () =>
-                Option.getOrUndefined(
-                  Arr.findFirst(
-                    shown.machines.get(asked.installation)?.projects ?? [],
-                    (project) => project.id === asked.id,
-                  ),
-                )?.name,
-            }).pipe(
-              Effect.tap((opened) =>
-                opened.changed.pipe(
-                  Stream.runForEach(() => PubSub.publish(projectChanged, key)),
-                  Effect.forkIn(scope),
-                ),
-              ),
-              Scope.provide(scope),
-              untilStarted,
-              Effect.map(Effect.result),
-              Effect.tap((made) => Effect.sync(() => projectChats.set(key, made))),
-            );
-          }),
-        );
+    asked === undefined ? Effect.succeed(chat) : projectChats.chatIn(asked);
   const withChat = <A>(
     use: (opened: FlockConversation) => Effect.Effect<A>,
     unstarted: A,
@@ -1198,6 +1186,13 @@ const main = Effect.gen(function* () {
         ),
         Stream.provide(BunServices.layer),
         // WARNING: nudging a Project's chat opens it, so every unarchived Project listens from the start.
+        Stream.tap(() =>
+          Effect.forEach(
+            [...shown.machines.values()],
+            ({ projects }) => projectChats.retire(projects),
+            { discard: true },
+          ),
+        ),
         Stream.tap(() =>
           Effect.forEach(
             [

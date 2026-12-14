@@ -3,7 +3,8 @@ import * as Str from "effect/String";
 import { pipe } from "effect/Function";
 import { expect, test } from "bun:test";
 import { Effect, FileSystem, Queue, Stream } from "effect";
-import type { Path, Scope } from "effect";
+import { Scope } from "effect";
+import type { Path } from "effect";
 import type * as SecureRandom from "effect/crypto/SecureRandom";
 import { TestClock } from "effect/testing";
 import { platformLayer } from "../src/platform";
@@ -13,7 +14,7 @@ import { openFlockChat } from "../desktop/src/bun/chat";
 import type { FlockConversation } from "../desktop/src/bun/chat";
 import type { AguiEvent } from "../desktop/src/shared/agui";
 import type { ChatDriver, DriverContext } from "../desktop/src/bun/driver";
-import { projectChatsHeard } from "../desktop/src/bun/flock-tools";
+import { heldChats, projectChatsHeard } from "../desktop/src/bun/flock-tools";
 import type { ChatDoor, ChatMachine } from "../desktop/src/bun/flock-tools";
 import { offerOf, opensOn } from "../desktop/src/bun/chat-choices";
 import type { DesktopSettings } from "../desktop/src/shared/flock";
@@ -419,6 +420,32 @@ test("a paused Manager's Project sends its News to the Flock's chat, saying why,
         expect(desktopTurns(offered, IN_PAYMENTS)).toEqual([]);
         expect(opened).toEqual([FLOCK]);
       }),
+  ));
+
+test("A Project chat opened before its host's Manager listened is closed once it listens, and a later use opens it again", () =>
+  Effect.runPromise(
+    Effect.scoped(
+      Effect.gen(function* () {
+        const opened: Array<string> = [];
+        const closed: Array<string> = [];
+        const chats = yield* heldChats(yield* Effect.scope, (asked, held) =>
+          Effect.gen(function* () {
+            opened.push(asked.id);
+            yield* Effect.addFinalizer(() => Effect.sync(() => closed.push(asked.id)));
+            return asked.id;
+          }).pipe(Scope.provide(held)),
+        );
+        yield* chats.chatIn(PAYMENTS);
+        yield* chats.chatIn(PAYMENTS);
+        yield* chats.chatIn(REFUNDS);
+        yield* chats.retire([{ ...PAYMENTS, manager: managerFace(true) }, LEDGER]);
+        expect(closed).toEqual([]);
+        yield* chats.retire([{ ...PAYMENTS, manager: managerFace(false) }, LEDGER]);
+        expect(closed).toEqual([PAYMENTS.id]);
+        yield* chats.chatIn(PAYMENTS);
+        expect(opened).toEqual([PAYMENTS.id, REFUNDS.id, PAYMENTS.id]);
+      }),
+    ),
   ));
 
 test("Desktop opens a Project chat to listen only for an unarchived Project whose host serves no Manager", () => {

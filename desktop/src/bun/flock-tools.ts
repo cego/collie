@@ -6,7 +6,19 @@ import * as Str from "effect/String";
 import * as Num from "effect/Number";
 import { pipe } from "effect/Function";
 import type { FileSystem } from "effect";
-import { Cause, Clock, Effect, Exit, Option, Predicate, Result, Schema, Struct } from "effect";
+import {
+  Cause,
+  Clock,
+  Effect,
+  Exit,
+  Option,
+  Predicate,
+  Result,
+  Schema,
+  Scope,
+  Semaphore,
+  Struct,
+} from "effect";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Tool from "effect/ai/Tool";
 import * as Toolkit from "effect/ai/Toolkit";
@@ -52,6 +64,7 @@ import { TURN_COMMITMENTS } from "../../../src/commitments";
 import { FlockArtefacts } from "../../../src/artefact-search";
 import type { FlockSearch } from "../../../src/artefact-search";
 import type { Staged } from "../shared/attachments";
+import { scopeKey } from "../shared/chat-view";
 import type { ChatScope, Consulted } from "../shared/chat-view";
 import { runsAsOffered } from "../shared/chat-choices";
 import type { ChatChoices, Resolved } from "../shared/chat-choices";
@@ -1245,6 +1258,54 @@ export const projectChatsHeard = (
   Arr.filterMap(projects, ({ installation, id, archived, manager }) =>
     archived || manager !== undefined ? Result.failVoid : Result.succeed({ installation, id }),
   );
+
+// WARNING: each chat opens in a scope of its own, so one whose host's Manager starts listening is closed with its looks.
+export const heldChats = Effect.fnUntraced(function* <C>(
+  parent: Scope.Scope,
+  open: (asked: ChatScope, scope: Scope.Scope) => Effect.Effect<C>,
+) {
+  const held = new Map<string, { readonly chat: C; readonly closes: Scope.Closeable }>();
+  const opening = yield* Semaphore.make(1);
+  const chatIn: (asked: ChatScope) => Effect.Effect<C> = (asked) =>
+    opening.withPermits(1)(
+      Effect.suspend(() => {
+        const key = scopeKey(asked);
+        const had = held.get(key);
+        if (had !== undefined) {
+          return Effect.succeed(had.chat);
+        }
+        return Effect.gen(function* () {
+          const closes = yield* Scope.fork(parent);
+          const chat = yield* open(asked, closes);
+          held.set(key, { chat, closes });
+          return chat;
+        });
+      }),
+    );
+  const retire = (
+    projects: ReadonlyArray<{
+      readonly installation: string;
+      readonly id: string;
+      readonly manager?: { readonly paused: boolean };
+    }>,
+  ) =>
+    opening.withPermits(1)(
+      Effect.forEach(
+        projects,
+        ({ installation, id, manager }) => {
+          const key = scopeKey({ installation, id });
+          const had = held.get(key);
+          if (manager === undefined || manager.paused || had === undefined) {
+            return Effect.void;
+          }
+          held.delete(key);
+          return Scope.close(had.closes, Exit.void);
+        },
+        { discard: true },
+      ),
+    );
+  return { chatIn, retire };
+});
 
 // WARNING: a listening host Manager hears its Project's News on its host, so no chat here does.
 const managerListens = (flock: FlockChat, { project }: NewsItem) =>

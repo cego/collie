@@ -332,10 +332,140 @@ fn references_whose_manager_pane_fails_before_it_draws_are_told_to_the_manager_o
 }
 
 #[test]
+fn references_waiting_on_a_manager_pane_left_for_another_page_are_told_to_the_manager_once() {
+    for page in [Page::Backlog, Page::Board] {
+        let harness = Harness::<App>::new();
+        let (client, _typed) = pane_core();
+        let queued: Queued = Arc::default();
+        let into = queued.clone();
+        let post: Post<App> = Arc::new(move |change| into.lock().unwrap().push(change));
+        let mut runtime = scoped(&harness, Some(face(json!({}))));
+        runtime.state.go_to = Some(panes::opener(client, post));
+        runtime.update(|app, _| app.select_for_filing(&card_key("i-vm", "t-r1")));
+        let mut at = 2000.0;
+        tap(&mut runtime, "send-to-manager", &mut at);
+        assert!(
+            runtime.state.sending.is_some(),
+            "waiting for the pane to draw"
+        );
+        runtime.update(|app, _| app.open_page(page));
+        runtime.update(|app, _| app.open_page(Page::Manager));
+        let told = told(&harness);
+        assert_eq!(told.len(), 1, "{page:?}");
+        assert_eq!(told[0]["action"]["words"], "vm:t-r1");
+        assert!(runtime.state.sending.is_none(), "{page:?}");
+    }
+}
+
+#[test]
+fn a_tell_of_references_with_the_drafts_words_leaves_the_draft() {
+    let harness = Harness::<App>::new();
+    let (client, _typed) = pane_core();
+    let queued: Queued = Arc::default();
+    let into = queued.clone();
+    let post: Post<App> = Arc::new(move |change| into.lock().unwrap().push(change));
+    let mut runtime = scoped(&harness, Some(face(json!({}))));
+    runtime.state.go_to = Some(panes::opener(client, post));
+    runtime.update(|app, _| app.pages.manager.ask.replace_text("vm:t-r1"));
+    runtime.update(|app, _| app.select_for_filing(&card_key("i-vm", "t-r1")));
+    let mut at = 2000.0;
+    tap(&mut runtime, "send-to-manager", &mut at);
+    runtime.update(|app, _| app.open_page(Page::Backlog));
+    assert_eq!(told(&harness).len(), 1);
+    harness.fake.answer("act", Ok(json!("Told.")));
+    settle(&harness, &mut runtime);
+    assert_eq!(runtime.state.pages.manager.ask.text, "vm:t-r1");
+}
+
+#[test]
+fn sending_again_before_the_host_answers_tells_the_manager_once() {
+    let harness = Harness::<App>::new();
+    let mut runtime = scoped(&harness, Some(face(json!({}))));
+    runtime.update(|app, _| app.pages.manager.ask.replace_text("Why is refunds slow?"));
+    let mut at = 2000.0;
+    tap(&mut runtime, "manager-ask-send", &mut at);
+    tap(&mut runtime, "manager-ask-send", &mut at);
+    runtime.update(|app, _| app.ask_manager());
+    assert_eq!(told(&harness).len(), 1);
+    harness.fake.answer("act", Ok(json!("Told.")));
+    settle(&harness, &mut runtime);
+    assert_eq!(runtime.state.pages.manager.ask.text, "");
+}
+
+#[test]
+fn an_answer_to_an_ask_sent_before_leaving_keeps_the_same_words_typed_on_return() {
+    let harness = Harness::<App>::new();
+    let mut runtime = scoped(&harness, Some(face(json!({}))));
+    runtime.state.apply(snapshot(
+        vec![
+            project("pay", "Payments", Some(face(json!({})))),
+            project(
+                "led",
+                "Ledger",
+                Some(face(json!({ "terminal": "collie-manager-led" }))),
+            ),
+        ],
+        json!([task("r1")]),
+    ));
+    runtime.update(|app, _| app.pages.manager.ask.replace_text("Why is refunds slow?"));
+    let mut at = 2000.0;
+    tap(&mut runtime, "manager-ask-send", &mut at);
+    runtime.update(|app, tx| app.open_scope(Some(led()), tx));
+    runtime.update(|app, tx| app.open_scope(Some(pay()), tx));
+    redraw(&mut runtime);
+    runtime.update(|app, _| app.pages.manager.ask.replace_text("Why is refunds slow?"));
+    harness.fake.answer("act", Ok(json!("Told.")));
+    settle(&harness, &mut runtime);
+    assert_eq!(runtime.state.pages.manager.ask.text, "Why is refunds slow?");
+}
+
+#[test]
 fn the_compact_sidebar_draws_the_managers_glyph() {
     let harness = Harness::<App>::new();
     let runtime = scoped_at(&harness, Some(face(json!({ "state": "working" }))), 1180.0);
     assert!(path_of(&runtime, "manager-glyph-i-vm-pay").is_some());
+}
+
+#[test]
+fn the_compact_sidebar_keeps_the_managers_glyph_clear_of_the_waiting_count() {
+    let harness = Harness::<App>::new();
+    let mut runtime = scoped_at(&harness, Some(face(json!({ "state": "waiting" }))), 1180.0);
+    let mut waits = task("r3");
+    waits["phase"] = json!("building");
+    waits["needs"] = json!(true);
+    runtime.state.apply(snapshot(
+        vec![project(
+            "pay",
+            "Payments",
+            Some(face(json!({ "state": "waiting" }))),
+        )],
+        json!([waits]),
+    ));
+    redraw(&mut runtime);
+    let rect = |key: &str| {
+        runtime
+            .elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some(key) && !e.exiting)
+            .unwrap_or_else(|| panic!("no {key}"))
+            .rect
+    };
+    let [gx, gy, gw, gh] = rect("manager-glyph-i-vm-pay");
+    let [bx, by, bw, bh] = rect("project-i-vm-pay-badge");
+    let [rx, ry, rw, rh] = rect("project-i-vm-pay");
+    let apart = gx >= bx + bw || bx >= gx + gw || gy >= by + bh || by >= gy + gh;
+    assert!(
+        apart,
+        "glyph {:?} under badge {:?}",
+        [gx, gy, gw, gh],
+        [bx, by, bw, bh]
+    );
+    assert!(
+        gx >= rx && gy >= ry && gx + gw <= rx + rw && gy + gh <= ry + rh,
+        "glyph {:?} inside its row {:?}",
+        [gx, gy, gw, gh],
+        [rx, ry, rw, rh]
+    );
 }
 
 #[test]

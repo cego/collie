@@ -1554,8 +1554,8 @@ Beside the terminal, three tabs:
 On the Project's **Board** tab the Manager's rail stands where the Project chat would: its
 state, what woke it, **N waiting on you** while Tasks need you (it opens the tab), the start of
 its handover, **Open**, and **Ask or tell the Project Manager…**, which sends your words with
-`manager_tell`. The words stay in the box until the host takes them, and while the Manager is
-paused it sends nothing. Waiting Tasks are counted across the Flock, wherever they run. The chat beside the board is then the Flock chat's, since the Project has no
+`manager_tell`. The words stay in the box until the host takes them, **Send** waits for the
+host's answer before it sends again, and while the Manager is paused it sends nothing. Waiting Tasks are counted across the Flock, wherever they run. The chat beside the board is then the Flock chat's, since the Project has no
 chat of its own. In a window narrower than 1440 points the rail folds to a strip above the
 board with only its state, what woke it and what waits on you. The sidebar draws the
 Manager's state glyph on its Project's row (Asleep, Woken, Working or Waiting on you, named
@@ -1565,7 +1565,8 @@ Manager's state glyph on its Project's row (Asleep, Woken, Working or Waiting on
 their Projects' Managers. Cards all of one Project's open its **Project Manager** tab and are
 typed into the Manager's terminal as one paste with a trailing space and no Enter, as
 **Send to…** types; cards of several Projects go to each Manager with `manager_tell`, and so do
-references whose Manager terminal cannot be drawn. A card on one Machine goes to its Project's
+references whose Manager terminal cannot be drawn, or is left for another page before it
+draws. A card on one Machine goes to its Project's
 Manager on the Machine that keeps the Project.
 
 Settings › Agents lists `manager.agent`, `manager.effort` and `manager.fallbacks` under
@@ -3274,7 +3275,8 @@ Each conversation hears its own News. A Project's chat hears its Project's items
 chat hears every other item, and says why it came there: no Project owns it, its Project is
 archived, or its Project is not reachable from here (no board Desktop holds lists it). A
 Project whose host runs its [Project Manager](#project-managers) has no chat in Desktop: its
-Manager hears its News on the host, and no Desktop chat does. While that Manager is paused,
+Manager hears its News on the host, and no Desktop chat does: a chat Desktop opened for it
+before its Manager listened is closed once it does. While that Manager is paused,
 its Project's News comes to the Flock chat instead, saying "its Project's Manager is paused". A
 Task's chat hears none. Each item names its Machine, Run and Task. Desktop keeps a chat for
 every unarchived Project from the start, and its harness starts only with its first turn, so

@@ -1025,7 +1025,7 @@ impl App {
                     self.new_project_answered(&again.request, Ok(&said));
                 }
                 if tag == "ManagerTell" {
-                    self.manager_told(&again.installation, &again.action);
+                    self.manager_told(&again.request, &again.action, true);
                 }
                 if tag.starts_with("Manager") && self.nav.page == crate::shell::Page::Manager {
                     crate::pages::manager::Manager::read(self);
@@ -1061,6 +1061,9 @@ impl App {
             }
             Err(failed) => {
                 self.tried(&again.tried, &again.request, Some(Err(failed.clone())));
+                if again.action["_tag"] == "ManagerTell" {
+                    self.manager_told(&again.request, &again.action, false);
+                }
                 if again.action["_tag"] == "ProjectCreate"
                     && self.new_project_answered(&again.request, Err(&failed))
                 {
