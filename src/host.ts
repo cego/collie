@@ -125,6 +125,8 @@ import {
 } from "./engine";
 import type { HostServices, KeptViews, Locate, Tending } from "./engine";
 import { RequestedBy, sortBoard } from "./board-model";
+import { TaskContext } from "./task-context";
+import { readinessKeeper, withHandOvers } from "./task-hand-over";
 import { CardRows, writeCards } from "./card-rows";
 import type { Written } from "./card-rows";
 import { MERGE_REQUESTS } from "./merge-requests";
@@ -337,6 +339,7 @@ import {
   LineSchema as ProposalLineSchema,
   PROPOSALS,
   proposalsOf,
+  everyProposal,
   read as readProposals,
   RecordSchema,
   reconcileStep,
@@ -352,6 +355,8 @@ import {
   declineEscalation,
   followUpField,
   startIn,
+  taskChatWhere,
+  handOverReady,
 } from "./run-actions";
 import { projectRepositories, projectsRoot } from "./projects";
 import { readSharedBranches } from "./shared-branches";
@@ -1705,6 +1710,7 @@ const ACTED_KINDS = new Set<string>([
   "task_archive",
   "task_restore",
   "task_chat",
+  "task_start",
   "task_edit_spec",
   "task_adopt_plan",
   "criterion_tick",
@@ -1831,6 +1837,26 @@ const hostBoard = (dir: string) =>
             const chat = chatsRead.get(view.id);
             return chat === undefined ? view : { ...view, chat };
           });
+    const readinessKept = readinessKeeper();
+    let boardProposals: ReadonlyArray<ProposalLine> = [];
+    const handOversOn = (
+      views: ReadonlyArray<TaskView>,
+      run: (id: string) => RunFacts | undefined,
+    ) =>
+      Effect.flatMap(Clock.currentTimeMillis, (now) =>
+        withHandOvers({
+          stateDir: env.stateDir,
+          views,
+          run,
+          proposals: boardProposals,
+          now,
+          kept: readinessKept,
+          readinessOf: (tasks) =>
+            TaskContext.use((context) => context.readinessOf(tasks)).pipe(
+              Effect.provideContext(bun),
+            ),
+        }),
+      );
     // WARNING: core's event stream keeps the roster; it is listed only once, for a board built before the stream's first snapshot.
     const agentsNow = Effect.suspend(() =>
       agentsRead === undefined
@@ -1988,8 +2014,10 @@ const hostBoard = (dir: string) =>
         const refused = yield* hostRefuses;
         soonest = Infinity;
         const defaults = yield* loadDefaults(env.userDir);
+        boardProposals = yield* everyProposal;
         return yield* buildBoard({
           env,
+          proposals: boardProposals,
           runs: facts,
           alive,
           collecting: new Set(yield* checks.collecting),
@@ -2119,7 +2147,7 @@ const hostBoard = (dir: string) =>
       ).pipe(Effect.provideContext(bun));
       const built = yield* listingOf(agentsNow);
       if (model === undefined) {
-        return { ...built, views: withChats(built.views) };
+        return { ...built, views: withChats(yield* handOversOn(built.views, built.run)) };
       }
       const views = model.stamp(built.views);
       yield* project(views, moved, turns);
@@ -2138,7 +2166,7 @@ const hostBoard = (dir: string) =>
           `the Run model holds ${built.runs().length} Runs, filled in ${took} ms; ${confirmed} of ${rows.length} cards the last host left were confirmed unchanged`,
         );
       }
-      return { ...built, views: withChats(views) };
+      return { ...built, views: withChats(yield* handOversOn(views, built.run)) };
     });
     const aliveOf = (agents: typeof agentsNow) =>
       Effect.map(agents, ({ alive }) => alive).pipe(Effect.provideContext(bun));
@@ -4475,30 +4503,44 @@ export const frontDoorHandlers = (
                     ),
                     Effect.tap((decoded) =>
                       Effect.forEach(decoded, (action) =>
-                        action.kind === "task_chat"
-                          ? readTask(action.task).pipe(
-                              Effect.flatMap((found) =>
-                                found === null
-                                  ? Effect.fail(
-                                      new HostRefused({
-                                        reason: `${REFUSED_INPUT}: No Task "${action.task}" here; \`collie task list\` names them.`,
-                                      }),
-                                    )
-                                  : Effect.void,
-                              ),
-                            )
-                          : action.kind === "task_archive" || action.kind === "project_archive"
-                            ? archiveRefusal(
-                                whoOf(client),
-                                action.kind === "task_archive" ? action.task : undefined,
-                              ).pipe(
-                                Effect.flatMap((refused) =>
-                                  refused === null
-                                    ? Effect.void
-                                    : Effect.fail(new HostRefused({ reason: refused })),
-                                ),
-                              )
-                            : Effect.void,
+                        Effect.gen(function* () {
+                          if (action.kind === "task_chat") {
+                            if ((yield* readTask(action.task)) === null) {
+                              return yield* new HostRefused({
+                                reason: `${REFUSED_INPUT}: No Task "${action.task}" here; \`collie task list\` names them.`,
+                              });
+                            }
+                            const where = yield* taskChatWhere(
+                              askerEnv(client),
+                              action.workspace,
+                            ).pipe(Effect.orElseSucceed(() => null));
+                            if (where !== null && "error" in where) {
+                              return yield* new HostRefused({
+                                reason: `${REFUSED_INPUT}: ${where.error}`,
+                              });
+                            }
+                          } else if (action.kind === "task_start") {
+                            const ready = yield* handOverReady(askerEnv(client), action).pipe(
+                              Effect.orElseSucceed(() => null),
+                            );
+                            if (ready !== null && "error" in ready) {
+                              return yield* new HostRefused({
+                                reason: `${REFUSED_INPUT}: ${ready.error}`,
+                              });
+                            }
+                          } else if (
+                            action.kind === "task_archive" ||
+                            action.kind === "project_archive"
+                          ) {
+                            const refused = yield* archiveRefusal(
+                              whoOf(client),
+                              action.kind === "task_archive" ? action.task : undefined,
+                            );
+                            if (refused !== null) {
+                              return yield* new HostRefused({ reason: refused });
+                            }
+                          }
+                        }),
                       ),
                     ),
                     Effect.flatMap((decoded) => {

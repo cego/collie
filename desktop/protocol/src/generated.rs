@@ -253,6 +253,8 @@ pub struct Task {
     pub target: Option<Target>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chat: Option<Chat>,
+    #[serde(rename = "handOver", default, skip_serializing_if = "Option::is_none")]
+    pub hand_over: Option<HandOver>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -865,6 +867,15 @@ pub struct Chat {
     pub harness: String,
     pub model: String,
     pub status: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HandOver {
+    pub revision: f64,
+    pub tickets: f64,
+    pub criteria: f64,
+    pub missing: Vec<String>,
+    pub started: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

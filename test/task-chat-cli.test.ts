@@ -105,3 +105,36 @@ test("collie chat --task opens a fresh claude in the Task's own checkout or a fo
       }),
     ["plain.workflow.ts"],
   ));
+
+test("a Task chat turn that is an agent's question under its sender line is not kept on the Task as the human's note", () =>
+  proves(
+    "collie-task-turn-agent-",
+    (world) =>
+      Effect.gen(function* () {
+        yield* collie(world, ["board"]);
+        const door = yield* frontDoor(socketOf(world.state)).pipe(Effect.orDie);
+        const [made] = yield* door.act({
+          actions: [{ kind: "create_task" as const, instruction: "Answer the builder" }],
+          request: "create-1",
+        });
+        const task = made?.task ?? "";
+        const turn = (prompt: string) =>
+          collie(
+            world,
+            ["chat", "task-turn", "--task", task],
+            {},
+            undefined,
+            undefined,
+            stringifyJson({ session_id: "s", prompt }),
+          );
+        yield* turn(
+          'From build-1 of run-abc on vm-1. Answer with collie_do deliver to run-abc (or collie run steer run-abc --operation build-1 "…").\nWhere do refunds live?',
+        );
+        yield* turn("Refunds live in the ledger.");
+        const read = yield* door.taskContext({ task });
+        expect(Arr.map(read?.activity.posts ?? [], (post) => post.text)).toEqual([
+          "Refunds live in the ledger.",
+        ]);
+      }),
+    [],
+  ));

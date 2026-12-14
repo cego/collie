@@ -863,6 +863,7 @@ const NOT_ABOUT_A_RUN: ReadonlySet<ActionKind> = new Set([
   "task_archive",
   "task_restore",
   "task_chat",
+  "task_start",
   "task_edit_spec",
   "task_adopt_plan",
   "criterion_tick",

@@ -356,6 +356,22 @@ test("hot host queries use indexes without unindexed scans or TEMP B-TREE sorts"
         );
         assertIndexed("TaskContext.marksOf(ticks)", tickMarksPlan);
 
+        const latestSpecsPlan = yield* explain(
+          sql,
+          `SELECT task, record FROM collie_task_specs
+           WHERE task IN (?, ?)
+             AND revision = (SELECT MAX(revision) FROM collie_task_specs AS later WHERE later.task = collie_task_specs.task)`,
+          ["task-1", "task-2"],
+        );
+        assertIndexed("TaskContext.readinessOf(specs)", latestSpecsPlan);
+
+        const readinessPostsPlan = yield* explain(
+          sql,
+          `SELECT task, record FROM collie_task_posts WHERE task IN (?, ?)`,
+          ["task-1", "task-2"],
+        );
+        assertIndexed("TaskContext.readinessOf(posts)", readinessPostsPlan);
+
         const latestTicksPlan = yield* explain(
           sql,
           `SELECT ticket, key, ticked, name, origin, at FROM collie_criterion_ticks
