@@ -156,6 +156,26 @@ pub fn when_at(iso: &str, now: f64, offset: impl Fn(f64) -> i64) -> String {
     }
 }
 
+/// The day of an instant on a clock `offset` minutes from UTC: `Today`, `Yesterday`, `24 Oct`,
+/// or `24 Oct 2025` another year.
+pub fn day_at(ms: f64, now: f64, offset: i64) -> String {
+    let day = |ms: f64| ((ms / 60_000.0).floor() as i64 + offset).div_euclid(1440);
+    let (at, today) = (parts(ms, offset), parts(now, offset));
+    let month = MONTHS[(at.month - 1) as usize];
+    match day(now) - day(ms) {
+        0 => "Today".into(),
+        1 => "Yesterday".into(),
+        _ if at.year != today.year => format!("{} {month} {}", at.day, at.year),
+        _ => format!("{} {month}", at.day),
+    }
+}
+
+/// The time of day of an instant on a clock `offset` minutes from UTC: `06:41`.
+pub fn time_at(ms: f64, offset: i64) -> String {
+    let at = parts(ms, offset);
+    format!("{:02}:{:02}", at.hour, at.minute)
+}
+
 /// [`when_at`] on this computer's clock.
 pub fn when_of(iso: &str, now: f64) -> String {
     when_at(iso, now, local_offset)

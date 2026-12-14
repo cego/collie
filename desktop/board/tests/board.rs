@@ -229,7 +229,7 @@ fn runtime_of(harness: &Harness<App>, items: Vec<Value>) -> Runtime<App> {
 }
 
 #[test]
-fn done_lists_an_unseen_task_first_and_counts_every_finished_one() {
+fn done_lists_the_newest_first_seen_or_not_and_counts_every_finished_one() {
     let harness = Harness::new();
     let runtime = runtime_of(
         &harness,
@@ -248,7 +248,7 @@ fn done_lists_an_unseen_task_first_and_counts_every_finished_one() {
                     "Report",
                     "done",
                     "done",
-                    json!({"landed": true, "unseen": true, "ended": NOW - 2.0 * DAY}),
+                    json!({"landed": true, "unseen": true, "ended": NOW - DAY - 60_000.0}),
                 ),
             ],
         )],
@@ -263,7 +263,7 @@ fn done_lists_an_unseen_task_first_and_counts_every_finished_one() {
                 .map(String::from)
         })
         .collect();
-    assert_eq!(rows, ["done-t-unseen", "done-t-seen"]);
+    assert_eq!(rows, ["done-t-seen", "done-t-unseen"]);
     let (done, _) = runtime.presented("done").expect("the Done column");
     let (fold, _) = runtime
         .presented("finished-archived")
@@ -272,6 +272,175 @@ fn done_lists_an_unseen_task_first_and_counts_every_finished_one() {
         fold[0] >= done[0] - 0.5 && fold[0] + fold[2] <= done[0] + done[2] + 0.5,
         "Archived Tasks stays inside Done: {fold:?} in {done:?}"
     );
+}
+
+fn keyed_in(runtime: &Runtime<App>, under: &str, prefix: &str) -> Vec<Value> {
+    within(&node(runtime, under).unwrap())
+        .into_iter()
+        .filter(|n| n["key"].as_str().is_some_and(|k| k.starts_with(prefix)))
+        .cloned()
+        .collect()
+}
+
+#[test]
+fn done_groups_its_rows_under_their_days_with_each_time_right_aligned() {
+    let harness = Harness::new();
+    let ended = |id: &str, name: &str, state: &str, at: f64| {
+        phased(
+            id,
+            name,
+            state,
+            "done",
+            json!({"landed": state == "done", "unseen": false, "ended": at}),
+        )
+    };
+    let mut runtime = runtime_of(
+        &harness,
+        vec![snapshot(
+            &pc(),
+            vec![
+                ended("t-old", "Ship C", "done", NOW - 3.0 * DAY),
+                ended("t-today", "Ship A", "done", NOW - 3_600_000.0),
+                ended("t-failed", "Ship B", "failed", NOW - DAY),
+            ],
+        )],
+    );
+    let days: Vec<Value> = keyed_in(&runtime, "done-list", "done-day-")
+        .iter()
+        .map(|n| n["name"].clone())
+        .collect();
+    assert_eq!(days, ["Today", "Yesterday", "8 Nov"]);
+    for size in [(960.0, 720.0), (1920.0, 1080.0)] {
+        runtime.set_viewport(size, 1.0);
+        settle_layout(&mut runtime);
+        let elements = runtime.elements();
+        let rect_of = |key: &str| {
+            elements
+                .iter()
+                .find(|e| e.key.as_deref() == Some(key))
+                .unwrap_or_else(|| panic!("no {key}"))
+                .rect
+        };
+        let done = rect_of("done");
+        for (row, said) in [("done-t-today", "11:00"), ("done-t-failed", "Failed 12:00")] {
+            let at = rect_of(row);
+            let path = &elements
+                .iter()
+                .find(|e| e.key.as_deref() == Some(row))
+                .unwrap()
+                .path;
+            let words: Vec<_> = elements
+                .iter()
+                .filter(|e| e.path.starts_with(&format!("{path}/")) && e.text.is_some())
+                .collect();
+            let title = words[0];
+            let time = words
+                .iter()
+                .find(|e| e.text.as_deref() == Some(said))
+                .unwrap_or_else(|| panic!("{row} does not say {said}"));
+            assert!(
+                title.rect[0] - done[0] < 32.0,
+                "{row}'s title starts at {} in Done at {} ({size:?})",
+                title.rect[0],
+                done[0]
+            );
+            assert!(
+                (at[0] + at[2]) - (time.rect[0] + time.rect[2]) < 16.0
+                    && time.rect[0] + time.rect[2] <= done[0] + done[2] + 0.5,
+                "{row}'s time ends at {} in a row ending at {} ({size:?})",
+                time.rect[0] + time.rect[2],
+                at[0] + at[2]
+            );
+        }
+    }
+}
+
+#[test]
+fn done_folds_a_run_of_same_named_rows_into_one_with_a_count_that_opens_them() {
+    let harness = Harness::new();
+    let ended = |id: &str, name: &str, ago: f64| {
+        phased(
+            id,
+            name,
+            "done",
+            "done",
+            json!({"landed": true, "unseen": false, "ended": NOW - ago * 60_000.0}),
+        )
+    };
+    let mut runtime = runtime_of(
+        &harness,
+        vec![snapshot(
+            &pc(),
+            vec![
+                ended("t-1", "PM tick", 60.0),
+                ended("t-other", "Other", 30.0),
+                ended("t-2", "PM tick", 70.0),
+                ended("t-3", "PM tick", 80.0),
+            ],
+        )],
+    );
+    let rows = |runtime: &Runtime<App>| -> Vec<String> {
+        keyed_in(runtime, "done-list", "done-")
+            .iter()
+            .filter_map(|n| n["key"].as_str().map(String::from))
+            .filter(|k| !k.starts_with("done-day-") && k != "done-list")
+            .collect()
+    };
+    assert_eq!(rows(&runtime), ["done-t-other", "done-fold-t-1"]);
+    let fold = node(&runtime, "done-fold-t-1").unwrap();
+    let name = fold["name"].as_str().unwrap();
+    assert!(
+        name.starts_with("PM tick") && name.contains("3 times"),
+        "{name}"
+    );
+    press(&mut runtime, "done-fold-t-1");
+    assert_eq!(
+        rows(&runtime),
+        [
+            "done-t-other",
+            "done-fold-t-1",
+            "done-t-1",
+            "done-t-2",
+            "done-t-3"
+        ]
+    );
+    assert!(has_state(
+        &node(&runtime, "done-fold-t-1").unwrap(),
+        "expanded"
+    ));
+    press(&mut runtime, "done-fold-t-1");
+    assert_eq!(rows(&runtime), ["done-t-other", "done-fold-t-1"]);
+}
+
+#[test]
+fn a_done_row_keeps_its_projects_dot_named_for_the_reader() {
+    let harness = Harness::new();
+    let runtime = runtime_of(
+        &harness,
+        vec![snapshot_with(
+            &pc(),
+            vec![in_payments(
+                phased(
+                    "t-1",
+                    "Refunds",
+                    "done",
+                    "done",
+                    json!({"landed": true, "ended": NOW - DAY}),
+                ),
+                false,
+            )],
+            vec![project("project-payments", "Payments", false, false)],
+        )],
+    );
+    assert!(
+        runtime
+            .elements()
+            .iter()
+            .any(|e| e.key.as_deref() == Some("done-t-1-project")),
+        "the Project dot"
+    );
+    let name = node(&runtime, "done-t-1").unwrap()["name"].clone();
+    assert!(name.as_str().unwrap().ends_with("Payments"), "{name}");
 }
 
 #[test]

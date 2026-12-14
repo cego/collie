@@ -273,6 +273,8 @@ pub struct Board {
     told: usize,
     /// Needs you only: every card that does not need the human is dimmed.
     pub needs_only: bool,
+    /// The folds of the Done list that are open, by key.
+    pub done_open: std::collections::HashSet<String>,
     /// The board's width, for its columns.
     pub width: f32,
     /// The column width last drawn, so a change of it lands at once rather than springing.
