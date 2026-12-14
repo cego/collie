@@ -360,6 +360,7 @@ import {
   carryOut,
   carryOutAsked,
   managerAdmission,
+  grantsHeldFor,
   createSuggested,
   declineEscalation,
   followUpField,
@@ -1068,6 +1069,7 @@ const DoorAsked = Schema.Struct({
   text: Schema.optional(Schema.Unknown),
   offer: Schema.optional(Schema.String),
   project: Schema.optional(Schema.String),
+  request: Schema.optional(Schema.String),
 });
 const decodeDoorAsked = Schema.decodeUnknownOption(DoorAsked);
 
@@ -1154,7 +1156,7 @@ const managerBound =
                       origin: stampIn(declared, client).origin,
                       ...voiceIn(declared, client),
                     },
-                    new Map(),
+                    grantsHeldFor(asked.value.request),
                     name === "start" ? asked.value.project : undefined,
                   ).pipe(Effect.provideContext(bun), Effect.orDie);
                   if (refused !== null) {

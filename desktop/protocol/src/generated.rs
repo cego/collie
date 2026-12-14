@@ -164,6 +164,10 @@ pub struct ProjectManager {
     pub fallback: Option<ManagerFallback>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rotated: Option<ManagerRotated>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grants: Option<ManagerGrants>,
+    #[serde(rename = "outOfUsage", default, skip_serializing_if = "Option::is_none")]
+    pub out_of_usage: Option<ManagerOutOfUsage>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

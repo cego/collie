@@ -2,18 +2,12 @@ import * as Arr from "effect/Array";
 import * as Predicate from "effect/Predicate";
 import * as Str from "effect/String";
 import { expect, test } from "bun:test";
-import { Effect, FileSystem } from "effect";
+import { Effect } from "effect";
 import * as RpcClient from "effect/rpc/RpcClient";
 import { VOICE_HEADER, voiceHeader } from "../src/board-model";
 import type { Action } from "../src/actions";
 import { connect, frontDoor, socketOf } from "../src/host";
-import { readEnv } from "../src/env";
-import { hostInstallation, newProject, writeProject } from "../src/project";
-import { recordsAt } from "../src/records";
-import { grantsFor } from "../src/run-actions";
-import type { GrantsHeld } from "../src/run-actions";
-import { runEffect } from "./support/effect";
-import { issued } from "./support/records";
+import { hostInstallation } from "../src/project";
 import { until } from "./support/host";
 import { proves } from "./support/world";
 import type { World } from "./support/world";
@@ -168,6 +162,7 @@ test("an agent narrows a Manager's grant but cannot widen it, the next act sees 
         const projectWhen = yield* projectsDrawn(world);
         const drawn = yield* projectWhen((one) => one?.grants?.heal === "own", project);
         expect(drawn?.manager?.effort).toBe("low");
+        expect(drawn?.manager?.grants).toEqual(drawn?.grants);
         expect(drawn?.grants).toEqual({
           start: "own",
           follow_up: "own",
@@ -463,32 +458,67 @@ test("with start at ask a Manager's start through the CLI's own payload is refus
     ["attended.workflow.ts", "plain-follow.workflow.ts"],
   ));
 
-test("one batch reads its Manager's Project once", () =>
-  runEffect(
-    Effect.scoped(
+test("a Manager's batch of controls reads its Project's grants once, at the act and at the control door it re-enters", () =>
+  proves(
+    "collie-grants-batch-",
+    (world) =>
       Effect.gen(function* () {
-        const fs = yield* FileSystem.FileSystem;
-        const stateDir = yield* fs.makeTempDirectoryScoped({ prefix: "collie-grants-held-" });
-        yield* fs.writeFileString(`${stateDir}/installation`, "inst-here");
-        const env = readEnv({
-          ...process.env,
-          COLLIE_STATE_DIR: stateDir,
-          COLLIE_ROOT: process.cwd(),
-          COLLIE_USER_DIR: stateDir,
-          COLLIE_CWD: stateDir,
+        const spans: Array<string> = [];
+        const collector = yield* Effect.acquireRelease(
+          Effect.sync(() =>
+            Bun.serve({
+              port: 0,
+              fetch: (request) =>
+                request.text().then((sent) => {
+                  for (const [, name] of Str.matchAll(/"name":\s*"(runActions\.[A-Za-z]+)"/g)(
+                    sent,
+                  )) {
+                    spans.push(name ?? "");
+                  }
+                  return Response.json({});
+                }),
+            }),
+          ),
+          (server) => Effect.promise(() => server.stop(true)),
+        );
+        yield* connect(world.state, {
+          hostEnv: {
+            OTEL_EXPORTER_OTLP_ENDPOINT: `http://127.0.0.1:${collector.port}`,
+            COLLIE_TRACE_MIN_MS: "0",
+          },
         });
-        yield* Effect.gen(function* () {
-          const made = yield* newProject({ name: "Payments" });
-          yield* writeProject(made);
-          const held: GrantsHeld = new Map();
-          const read = grantsFor(env, { installation: "inst-here", id: made.id }, held);
-          const first = yield* issued(read);
-          const again = yield* issued(read);
-          expect(first.value).toMatchObject({ name: "Payments" });
-          expect(first.statements).toBeGreaterThan(0);
-          expect(again.value).toEqual(first.value);
-          expect(again.statements).toBe(0);
-        }).pipe(Effect.provide(recordsAt(stateDir)));
+        const installation = (yield* hostInstallation(world.state)) ?? "";
+        const human = yield* doorAs(world, { frontDoor: "desktop" });
+        const project =
+          (yield* actAs(human, { kind: "project_create", name: "Payments" }, "p-1"))?.project ?? "";
+        const task =
+          (yield* actAs(
+            human,
+            { kind: "create_task", instruction: "Handle refunds", project },
+            "t-1",
+          ))?.task ?? "";
+        const run = (yield* human.start({
+          project: world.project,
+          id: "attended",
+          request: "start-1",
+          input: { work: "refunds" },
+          task,
+        })).runId;
+        const manager = yield* doorAs(world, managerVoice(installation, project));
+        const batch = yield* manager.act({
+          actions: [
+            { kind: "hold", run },
+            { kind: "release", run },
+          ],
+          request: "m-1",
+        });
+        expect(Arr.map(batch, (one) => one.state)).toEqual(["applied", "applied"]);
+        const admitted = (name: string) => Arr.filter(spans, (one) => one === name).length;
+        yield* until(
+          () => Effect.succeed(admitted("runActions.grantsFor")),
+          (count) => count >= 4,
+        );
+        expect(admitted("runActions.ownersGrants")).toBe(1);
       }),
-    ),
+    ["attended.workflow.ts"],
   ));

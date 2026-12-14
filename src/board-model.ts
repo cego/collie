@@ -623,6 +623,9 @@ const ManagerRotated = Schema.Struct({
   cause: Schema.Literals(MANAGER_ROTATIONS).annotate({ identifier: "ManagerRotation" }),
 }).annotate({ identifier: "ManagerRotated" });
 export type ManagerWokenBy = (typeof MANAGER_WOKEN_BY)[number];
+const ManagerOutOfUsage = Schema.Struct({ until: Schema.optionalKey(Schema.String) }).annotate({
+  identifier: "ManagerOutOfUsage",
+});
 export const ProjectView = Schema.Struct({
   installation: Schema.String,
   id: Schema.String,
@@ -671,16 +674,14 @@ export const ProjectView = Schema.Struct({
         }),
       ),
       rotated: Schema.optionalKey(ManagerRotated),
+      grants: Schema.optionalKey(ManagerGrants),
+      outOfUsage: Schema.optionalKey(ManagerOutOfUsage),
     }).annotate({ identifier: "ProjectManager" }),
   ),
-  // WARNING: beside manager, not in it, so a Protocol 5 reader of a Project with no live Manager still decodes it.
+  // WARNING: also beside manager, so a Protocol 5 reader of a Project with no live Manager still decodes it.
   grants: Schema.optionalKey(ManagerGrants),
   // WARNING: its Manager's first choice has no room and past_usage is ask, so nothing is woken until usage returns.
-  outOfUsage: Schema.optionalKey(
-    Schema.Struct({ until: Schema.optionalKey(Schema.String) }).annotate({
-      identifier: "ManagerOutOfUsage",
-    }),
-  ),
+  outOfUsage: Schema.optionalKey(ManagerOutOfUsage),
 });
 export type ProjectView = typeof ProjectView.Type;
 export const ProjectSuggestion = Schema.Struct({
@@ -3565,12 +3566,14 @@ export function projectViews(options: {
       project.described_at === undefined
         ? linked
         : { ...linked, described_at: project.described_at };
-    const managed: ProjectView = {
-      ...described,
+    const state = {
       ...(project.grants !== undefined && { grants: project.grants }),
       ...(project.outOfUsage !== undefined && { outOfUsage: project.outOfUsage }),
     };
-    return project.manager === undefined ? managed : { ...managed, manager: project.manager };
+    const managed: ProjectView = { ...described, ...state };
+    return project.manager === undefined
+      ? managed
+      : { ...managed, manager: { ...project.manager, ...state } };
   });
 }
 const SECTION_ORDER = new Map(Arr.map(SECTIONS, ([section], at) => [section, at]));

@@ -3711,7 +3711,7 @@ the board always carries its Manager's `grants`, and `manager` once a Manager is
 overridden, its terminal, harness, model and effort, and its state, which is `woken` while the turn a wake started runs, `working`, `waiting` when it is blocked
 on you or idle with a proposal or escalation it raised still unanswered, or `asleep` when it
 is idle. It also carries when it last woke and why, how many News items are held for it, when
-its last turn ended, and whether it is paused.
+its last turn ended, whether it is paused, and the same `grants` and `outOfUsage` as its Project.
 
 #### What a Manager does on its own
 

@@ -213,6 +213,7 @@ import { shipGrantOf } from "./shipping";
 import type { ProposalCarried, StepResult, TaskView } from "./board-model";
 import { fingerprint } from "./verify";
 import { findRun } from "./runs";
+import { takenOffer } from "./offers";
 
 // WARNING: covers dialling the peer too, whose own identity check waits up to five seconds.
 const PROGRESS_KINDS = new Map<string, "decision" | "blocker">([
@@ -3787,11 +3788,8 @@ const carryOutHeld = Effect.fn("runActions.carryOut")(function* (
       break;
     }
     yield* stepStarted(file, proposalId, index);
-    const outcome = yield* executor(
-      action,
-      stepOf(actor, ownRequest ? index : `${proposalId}:${index}`),
-      env,
-    );
+    const step = stepOf(actor, ownRequest ? index : `${proposalId}:${index}`);
+    const outcome = yield* carriedHeld(step.requestId, held, executor(action, step, env));
     yield* settle(index, outcome.state, outcome.note);
     if (action.kind === "manager_set") {
       held.clear();
@@ -4005,6 +4003,20 @@ const ESCALATE = (kind: string) =>
 
 export type GrantsHeld = Map<string, ProjectGrants | string | null>;
 
+const heldBySteps = new Map<string, GrantsHeld>();
+export const grantsHeldFor = (request: string | undefined) => {
+  const returned: GrantsHeld =
+    (request === undefined ? undefined : heldBySteps.get(request)) ?? new Map();
+  return returned;
+};
+// WARNING: a door the step's executor re-enters under its request reuses the batch's grants.
+const carriedHeld = <A, E, R>(request: string, held: GrantsHeld, step: Effect.Effect<A, E, R>) =>
+  Effect.acquireUseRelease(
+    Effect.sync(() => heldBySteps.set(request, held)),
+    () => step,
+    () => Effect.sync(() => heldBySteps.delete(request)),
+  );
+
 // WARNING: a Project kept on another Machine is asked there; no answer refuses, never admits.
 export const grantsFor = Effect.fn("runActions.grantsFor")(function* (
   env: PluginEnv,
@@ -4121,13 +4133,10 @@ const shipLock = Effect.fn("runActions.shipLock")(function* (
   }
   if (action.kind === "take_offer" || action.kind === "followup") {
     const offers = yield* offersOf(env, action.run);
-    // WARNING: a followup takes the first follow-up offer, as the host's followUp does.
     const offer =
       "ok" in offers
         ? Option.none()
-        : Arr.findFirst(offers, (one) =>
-            action.kind === "take_offer" ? one.id === action.offer : one.kind === "follow-up",
-          );
+        : takenOffer(offers, action.kind === "take_offer" ? action.offer : null);
     if (Option.isNone(offer)) {
       return null;
     }
@@ -4433,7 +4442,8 @@ export const carryOutAsked = Effect.fn("runActions.carryOutAsked")(function* (
       results.push({ kind: action.kind, state: "skipped", note: refusal });
       continue;
     }
-    const outcome = yield* executor(action, stepOf(actor, index), env);
+    const step = stepOf(actor, index);
+    const outcome = yield* carriedHeld(step.requestId, held, executor(action, step, env));
     if (action.kind === "manager_set") {
       held.clear();
     }

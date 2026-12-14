@@ -225,6 +225,7 @@ test("with past_usage at ask an exhausted first choice keeps the Manager where i
         yield* claudeUsed(world, 100);
         yield* act(world, { kind: "manager_tell", project, words: "First." }, "tell-1");
         const tired = yield* projectWhen((one) => one?.outOfUsage !== undefined, project);
+        expect(tired?.manager?.outOfUsage).toEqual(tired?.outOfUsage);
         expect(tired?.manager?.fallback).toBeUndefined();
         expect(yield* launches(core, terminal)).toHaveLength(1);
         expect(yield* sendsTo(core, terminal)).toEqual([]);
