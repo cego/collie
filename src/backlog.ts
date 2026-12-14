@@ -9,7 +9,7 @@ import type { PluginEnv } from "./env";
 import { forgeOf } from "./forge/forge";
 import { forgeHttpLayer } from "./forge/http";
 import { LinearIndex } from "./linear-index";
-import { linearBacklog, linearCredentials, linearIssueState, resolveLinearIssue } from "./linear";
+import { linearBacklog, linearCredentials, linearIssuesById, linearIssueState } from "./linear";
 import type { LinearIssue } from "./linear";
 import { forgeOfProject, projectFromRemote, shell } from "./mr";
 import { readProject } from "./project";
@@ -205,26 +205,30 @@ const judgedMr = Effect.fn("Backlog.judgedMr")(function* (
   return returned;
 });
 
+const UNTAGGED = "No production environment and no release tag";
+
+const waitsOn = (judged: ReadonlyArray<Judged>, going: boolean) =>
+  judged.length === 0
+    ? "No merge request yet"
+    : Arr.some(judged, (one) => one.mr.state === "open")
+      ? "Merge request still open"
+      : Arr.some(judged, (one) => one.listed === true)
+        ? "Merged, waits for production"
+        : Arr.some(judged, (one) => one.untagged === true)
+          ? UNTAGGED
+          : going
+            ? "A Run is still going"
+            : undefined;
+
 const verdictOf = (judged: ReadonlyArray<Judged>, going: boolean) => {
   const verdict = (said: Finished["verdict"], why: string) => ({ verdict: said, why });
-  if (judged.length === 0) {
-    return verdict("waits", "No merge request yet");
-  }
-  if (Arr.some(judged, (one) => one.mr.state === "open")) {
-    return verdict("waits", "Merge request still open");
-  }
-  if (Arr.some(judged, (one) => one.listed === true)) {
-    return verdict("waits", "Merged, waits for production");
-  }
-  if (Arr.some(judged, (one) => one.untagged === true)) {
-    return verdict("waits", "No production environment and no release tag");
-  }
-  if (going) {
-    return verdict("waits", "A Run is still going");
-  }
   const unread = Arr.findFirst(judged, (one) => one.unread !== undefined);
   if (Option.isSome(unread)) {
     return verdict("unjudged", unread.value.unread ?? "");
+  }
+  const waits = waitsOn(judged, going);
+  if (waits !== undefined) {
+    return verdict(waits === UNTAGGED ? "unjudged" : "waits", waits);
   }
   const tags = Arr.flatMap(judged, (one) => (one.mr.tag === undefined ? [] : [one.mr.tag]));
   return verdict(
@@ -233,9 +237,14 @@ const verdictOf = (judged: ReadonlyArray<Judged>, going: boolean) => {
   );
 };
 
+interface Checked {
+  readonly item: Item;
+  readonly waits: string | undefined;
+}
+
 const going = (run: RunFacts) => run.state === "running" || run.state === "waiting";
 
-const judged = Effect.fn("Backlog.judged")(function* (
+const judgedWith = Effect.fn("Backlog.judged")(function* (
   env: PluginEnv,
   items: ReadonlyArray<Item>,
   taskRuns: TaskRuns,
@@ -273,7 +282,7 @@ const judged = Effect.fn("Backlog.judged")(function* (
               going: one.going,
               ...verdictOf(mrs, one.going),
             };
-            return [one.task, returned] as const;
+            return [one.task, { finished: returned, waits: waitsOn(mrs, one.going) }] as const;
           },
         ),
       { concurrency: 4 },
@@ -281,11 +290,13 @@ const judged = Effect.fn("Backlog.judged")(function* (
   );
   return Arr.map(items, (item) => {
     if (item.task === undefined) {
-      return item;
+      const returned: Checked = { item, waits: undefined };
+      return returned;
     }
     const kept = finished.get(item.task.id);
     if (item.task.installation === here && kept !== undefined) {
-      return { ...item, finished: kept };
+      const returned: Checked = { item: { ...item, finished: kept.finished }, waits: kept.waits };
+      return returned;
     }
     const machine = Option.getOrUndefined(
       Arr.findFirst(peers, (peer) => peer.installation === item.task?.installation),
@@ -299,9 +310,16 @@ const judged = Effect.fn("Backlog.judged")(function* (
         why: `Its Task is on ${machine?.name ?? item.task.installation}`,
       },
     };
-    return returned;
+    const checked: Checked = { item: returned, waits: undefined };
+    return checked;
   });
 });
+
+const judged = (env: PluginEnv, items: ReadonlyArray<Item>, taskRuns: TaskRuns) =>
+  Effect.map(
+    judgedWith(env, items, taskRuns),
+    Arr.map((one) => one.item),
+  );
 
 const linearSource = Effect.fn("Backlog.linear")(function* (
   env: PluginEnv,
@@ -671,61 +689,52 @@ export const notCurrent = Effect.fn("Backlog.notCurrent")(function* (
   if (taskRuns === undefined) {
     return "only the host can check that the issues are still finished; nothing was moved";
   }
-  const result = yield* projectBacklog(env, first.project, undefined, taskRuns).pipe(Effect.result);
-  if (Result.isFailure(result)) {
-    return `${result.failure.message}; nothing was moved`;
-  }
-  const read = result.success;
-  if (read.unreadable !== undefined) {
-    return `the backlog could not be read to check the issues are still finished: ${read.unreadable.reason}; nothing was moved`;
-  }
   const project = yield* readProject(first.project);
   const link = project?.linear;
-  const judgedOf = Effect.fn("Backlog.notCurrent.judged")(function* (
-    action: (typeof moving)[number],
-  ) {
-    const listed = Arr.findFirst(read.items, (item) => item.ref === action.identifier);
-    if (Option.isSome(listed)) {
-      return listed.value.finished;
-    }
-    if (link === undefined || taskRuns === undefined) {
-      return undefined;
-    }
-    const issue = yield* linearCredentials(env).pipe(
-      Effect.flatMap((creds) => resolveLinearIssue(creds, action.issue)),
-    );
-    if (issue.project?.id !== link.id) {
-      return "left" as const;
-    }
-    const [item] = yield* judged(
-      env,
-      yield* linked(link.workspace, [
-        {
-          key: issue.id,
-          label: `${issue.identifier} ${issue.title}`,
-          ref: issue.identifier,
-          title: issue.title,
-          state: "",
-          url: issue.url,
-        },
-      ]),
-      taskRuns,
-    );
-    return item?.finished;
-  });
-  const checked = yield* Effect.forEach(moving, (action) =>
-    Effect.map(judgedOf(action), (finished) => ({ action, finished })),
-  ).pipe(Effect.result);
+  if (link === undefined) {
+    return "the Project has no Linear project to check the issues are still finished in; nothing was moved";
+  }
+  const checked = yield* linearCredentials(env).pipe(
+    Effect.flatMap((creds) =>
+      linearIssuesById(
+        creds,
+        link,
+        Arr.map(moving, (action) => action.issue),
+      ),
+    ),
+    Effect.flatMap((issues) =>
+      linked(
+        link.workspace,
+        Arr.flatMap(issues, (issue) =>
+          issue.project?.id === link.id
+            ? [
+                {
+                  key: issue.id,
+                  label: `${issue.identifier} ${issue.title}`,
+                  ref: issue.identifier,
+                  title: issue.title,
+                  state: "",
+                  url: issue.url,
+                },
+              ]
+            : [],
+        ),
+      ),
+    ),
+    Effect.flatMap((items) => judgedWith(env, items, taskRuns)),
+    Effect.result,
+  );
   if (Result.isFailure(checked)) {
     return `the issues could not be read to check they are still finished: ${checked.failure.message}; nothing was moved`;
   }
-  const gone = Arr.flatMap(checked.success, ({ action, finished }) =>
-    finished === "left"
+  const gone = Arr.flatMap(moving, (action) => {
+    const found = Arr.findFirst(checked.success, (one) => one.item.ref === action.identifier);
+    return Option.isNone(found)
       ? [`${action.identifier} is no longer in the Project`]
-      : finished === undefined || finished.verdict === "finished" || finished.verdict === "unjudged"
+      : found.value.waits === undefined
         ? []
-        : [`${action.identifier} is no longer finished: ${finished.why}`],
-  );
+        : [`${action.identifier} is no longer finished: ${found.value.waits}`];
+  });
   return gone.length === 0 ? undefined : `${Arr.join(gone, "; ")}; nothing was moved`;
 });
 

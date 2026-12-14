@@ -88,6 +88,7 @@ const Asked = Schema.Struct({
     issueId: Schema.optionalKey(Schema.String),
     stateId: Schema.optionalKey(Schema.String),
     body: Schema.optionalKey(Schema.String),
+    ids: Schema.optionalKey(Schema.Array(Schema.String)),
   }),
 });
 const decodeAsked = Schema.decodeUnknownPromise(Asked);
@@ -220,6 +221,23 @@ const answer = (linear: LinearStandIn, request: Request, body: typeof Asked.Type
               Option.map(({ id, name, url }) => ({ id, name, url })),
               Option.getOrNull,
             ),
+          })),
+        },
+      },
+    });
+  }
+  if (operation === "IssuesById") {
+    const nodes = Arr.filter(linear.issues, (one) => (variables.ids ?? []).includes(one.id));
+    return Response.json({
+      data: {
+        organization: linear.organization,
+        issues: {
+          nodes: Arr.map(nodes, ({ id, identifier, title, url, project }) => ({
+            id,
+            identifier,
+            title,
+            url,
+            project: { id: project },
           })),
         },
       },

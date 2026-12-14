@@ -554,7 +554,7 @@ for (const [forge, repository, url, id] of [
         expect(rowOf(yield* backlogOf(door, payments), "PAY-1")?.finished).toEqual({
           mrs: [{ id, url, state: "merged" }],
           going: false,
-          verdict: "waits",
+          verdict: "unjudged",
           why: "No production environment and no release tag",
         });
       }),
@@ -1269,7 +1269,7 @@ test("a yes is refused for an issue that left the Project, though Linear never m
 test("a yes is refused for an issue whose Task has a Run going again, even while the forge cannot be read", () =>
   hosting(bothMerged(), "github", (host, faked) =>
     Effect.gen(function* () {
-      const { second, proposal, hash } = yield* finishedIssues(host, true);
+      const { door, payments, second, proposal, hash } = yield* finishedIssues(host, true);
       yield* worked(host, second, "asks-on-mr", PULL_8);
       yield* faked.set({ ...bothMerged(), deploysDown: true });
       const refused = yield* (yield* operatorOf(host))
@@ -1280,6 +1280,33 @@ test("a yes is refused for an issue whose Task has a Run going again, even while
         detail: expect.stringContaining("PAY-2 is no longer finished: A Run is still going"),
       });
       expect(moves()).toHaveLength(0);
+      expect(rowOf(yield* backlogOf(door, payments), "PAY-2")?.finished).toMatchObject({
+        verdict: "unjudged",
+        why: expect.stringContaining("GitHub could not be read"),
+      });
+    }),
+  ));
+
+test("a yes checks its issues in one Linear read, though they are past the backlog's first page", () =>
+  hosting(bothMerged(), "github", (host) =>
+    Effect.gen(function* () {
+      const { proposal, hash } = yield* finishedIssues(host, true);
+      const first = linear.issues[0]!;
+      linear.issues.unshift(
+        ...Arr.map(Arr.range(1, 50), (n) => ({
+          ...first,
+          id: `filler-${n}`,
+          identifier: `PAY-${100 + n}`,
+        })),
+      );
+      const from = linear.seen.length;
+      yield* (yield* operatorOf(host)).confirm({ proposal, hash, request: "move-1" });
+      const checks = Arr.filter(
+        linear.seen.slice(from),
+        (one) => one.operation !== "IssueState" && one.operation !== "MoveIssue",
+      );
+      expect(checks).toHaveLength(1);
+      expect(Arr.map(moves(), (one) => one.variables.id)).toEqual([issueId(1), issueId(2)]);
     }),
   ));
 
