@@ -2,6 +2,7 @@ import { syncerClock } from "./costs";
 import type { ForgeHere } from "./mr";
 import { ShippingGo, writeStageProof } from "./shipping";
 import { Artefacts } from "./artefacts";
+import { hostInstallation } from "./project";
 import { NarrativeReport } from "./narrative-model";
 import * as Struct from "effect/Struct";
 import * as Rec from "effect/Record";
@@ -369,7 +370,7 @@ import {
 } from "./task";
 import { appendEvent, pinRun } from "./task-context";
 import type { TaskRecord } from "./task";
-import { hostInstallation, listProjects } from "./project";
+import { listProjects } from "./project";
 import { sharingProjectOf } from "./shared-branches";
 import { sharedNamed } from "./project-model";
 import { peersOf } from "./peers";

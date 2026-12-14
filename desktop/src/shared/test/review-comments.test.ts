@@ -14,6 +14,7 @@ import {
   removeDraft,
 } from "../review-comments";
 import type { DiffAnchor, Draft } from "../review-comments";
+import fixture from "../../../fixtures/review-drafts.json";
 
 const plan: (id: string, file: string, quote: string, text: string) => Draft = (
   id,
@@ -262,3 +263,17 @@ test("a diff draft is located by its path and lines, and by the side as it was f
   ]);
   expect(said).toContain("> twenty\n> inserted\n> again");
 });
+
+// WARNING: the fixture is written in Draft's shape, as the board's Rust test reads it too.
+const cases: ReadonlyArray<{
+  readonly name: string;
+  readonly many: boolean;
+  readonly drafts: ReadonlyArray<Draft>;
+  readonly composed: ReadonlyArray<string>;
+}> = fixture as never;
+
+for (const { name, many, drafts, composed } of cases) {
+  test(`the shared fixture: ${name}`, () => {
+    expect(compose(drafts, many)).toBe(Arr.join(composed, "\n"));
+  });
+}
