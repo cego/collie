@@ -265,8 +265,8 @@ of D8 are the same.
 The harm, for Invariant 1 ([AGENTS.md](../../AGENTS.md)): this rule guards publication to
 the default branch and to production without the human's Go. A shared branch reaches
 neither except through its final merge request, which stays the human's. The forge's branch
-protection, required approvals and required pipelines are the rules the human set for that
-branch, and the merge waits on them as on any target; Collie adds none of its own. The grant
+protection, required approvals from its **Eligible approver**s and required pipelines are the
+rules the human set for that branch, and the merge waits on them as on any target; Collie adds none of its own. The grant
 is the human's standing say, revocable per Project, and an agent may only narrow it, never
 widen it. Each granted merge is logged in the **Manager log** with **Revert the merge**
 ([CONTEXT.md](../../CONTEXT.md)) as its undo.

@@ -24,10 +24,13 @@ Run reads which it was from what the host recorded: who answered its parent's qu
 who started it, which the host records only for a human. Nothing an Input or an Output says
 is read, so no agent can give a go by starting a Run.
 
-A Project Manager's start is no go either. Its `merge_shared` grant is, for a merge into a
-shared branch of its Project, and only under the conditions of D10 of
+A Project Manager's start is no go either. Its `merge_shared` grant
+(**Manager grants**, [CONTEXT.md](../../CONTEXT.md)) is the **Go** ([CONTEXT.md](../../CONTEXT.md)), for a merge into a **Shared branch** of
+its Project, and only under the conditions of D10 of
 [ADR-draft-a-merge-request-is-released-on-a-humans-go](draft-a-merge-request-is-released-on-a-humans-go.md),
-judged at each go. The head it merges is proved as any other (ADR-0010).
+judged at each go on the head the Run has proved then (ADR-0010). D2 does not bind it: D2 is
+how long a human's go lasts, and a grant is read afresh at every go, so a head that moved and
+was proved again is granted or asked under D10 alone.
 
 **D2. It holds while nothing it was given on is worse.** The Release Run reads the merge
 request when it starts, which the human's Release itself does: its head, and who the forge
@@ -47,6 +50,6 @@ production go is asked as before.
 ## Consequences
 
 - A human's Release on an unchanged head reaches the merge with nobody asked again.
-- A go is never taken over a head the human did not see: one pushed after the Release Run
-  started is asked about.
+- A human's go is never taken over a head the human did not see: one pushed after the
+  Release Run started is asked about, unless the Manager's grant gives its go (D1).
 - An approval given after the human's Release does not stop the go; one withdrawn does.

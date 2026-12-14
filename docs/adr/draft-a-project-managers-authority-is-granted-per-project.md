@@ -80,10 +80,15 @@ the grants as locked, and setting one is refused:
   one, whatever its `answer` grant says, and tells it to escalate. Release's other options,
   `Wait for changes` and `Try again` among them, act in nobody's name and stay under
   `answer`.
-- **Starting a Release.** No Release start is a Manager's. A Workflow whose start can
-  ship without a further Go declares so in its definition, Release and Stage among them, and
-  the admission of D3 refuses a Manager's `start` or `take_offer` of one, whatever its
-  `start` grant says, and tells it to escalate with the start as its recommendation. The
+- **Starting a Release.** No Release start that can tag, stage or deploy is a Manager's. A
+  Workflow whose start can ship without a further Go declares so in its definition, Release
+  and Stage among them, and the admission of D3 refuses a Manager's `start` or `take_offer`
+  of one, whatever its `start` grant says, and tells it to escalate with the start as its
+  recommendation. A **Merge** is not one: a Release start given `ship: merge` alone, as
+  implement's Merge offer declares (`ships: "merge"`), stays under `start`. It merges only on
+  a Go, the human's unless `merge_shared` gives it (D12), and its recovery of a merge request
+  already merged finishes no tag or stage (`mergeOnly` in `workflows/release.workflow.ts`),
+  so the harm below cannot follow from it. The
   human's two ways to start a Release differ, and both stay theirs:
   - **A human's direct start** (`collie run start release`, `start`) is a fresh Release
     with no parent and no recorded offer, so `releasedByHuman` is false
@@ -260,8 +265,9 @@ Desktop labels the side tabs **Log** and **Grants**, never "Decisions" or "Autho
 which name a Task's **Decision** and a Run's **Authority**.
 
 **D12. `merge_shared` is judged at the Go, not at admission.** (Amended 2026-12-14, for
-slice 14.) Its default is `own`. D3's admission does not judge it: starting a Release Run
-that waits harms nothing, and its start is `start` or `answer` as before. The host judges it
+slice 14.) Its default is `own`. D3's admission does not judge it: starting a Merge, a
+Release Run that merges alone and waits for its Go, harms nothing, so its start is `start`
+(D2) and an answer that starts it `answer`, as before. The host judges it
 at each Go instead, where the merge happens, under D10 of
 [ADR-draft-a-merge-request-is-released-on-a-humans-go](draft-a-merge-request-is-released-on-a-humans-go.md),
 which states its conditions and its harm for Invariant 1, and is asked again at every Go, so a

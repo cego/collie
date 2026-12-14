@@ -346,7 +346,7 @@ since starting a Release Run that waits harms nothing. Locked to the human, and 
 next?", so merging into the default branch, releasing and staging; picking an option
 declared the human's say, such as Release's `Release without a Helle claim` or `Post for
 approval`, or answering any question a Stage Run asks; starting a Release or a Stage, whose
-start can ship without a further Go; and archiving a Project. Anyone may narrow a grant to `ask`; only the
+start can ship without a further Go (a Merge, a Release that merges alone, is not one: its start is under `start`); and archiving a Project. Anyone may narrow a grant to `ask`; only the
 human widens one to `own`, since a Manager that could would authorise itself. A human, or
 chat carrying their words, is never bound by them. Not a Run's **Authority**, which is what
 Collie may do to one Run without a new request ([ADR-draft-a-project-managers-authority-is-granted-per-project](docs/adr/draft-a-project-managers-authority-is-granted-per-project.md)).
@@ -1161,7 +1161,7 @@ resource within its namespace, or by its URL; what a caller says of it is
 
 **Merged in** — A Task whose merge request merged into a **Shared branch**. It is **Landed** as any merged one already is; to be built, its status names the branch: "Merged into `<branch>`". One the **Project Manager** merged under its grant also carries its receipt (who, when, the merge sha) and **Revert the merge**; once reverted, it reads "Reverted on `<branch>`".
 
-**Eligible approver** — One the forge allows to approve a merge request under its rules for the target branch: a code owner, or an approval rule's eligible approver. Read from the forge, never inferred, and unknown where the forge does not say; a Task whose approvers are unknown says so and is not in **Needs you** for it.
+**Eligible approver** — One the forge allows to approve a merge request under its rules for the target branch: a code owner, or an approval rule's eligible approver. Read from the forge, never inferred, and unknown where the forge does not say, in which case the Task says the forge does not say who may approve. Whether the human is one is a read of its own: a Task waiting on an approval is in **Needs you** only where the forge says the human may give it, and stays where it is when the forge says no or does not say, whether or not the others are known.
 
 **Revert the merge** — A merge request on the target branch that reverts a merged merge request's merge commit, opened by a `revert-merge` Run in the same Task: the **Undo** of a **Project Manager**'s merge. It never pushes to the branch, merges or force-pushes; a rebase merge of several commits has no single commit to revert and is refused.
 
