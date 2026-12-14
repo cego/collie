@@ -2,10 +2,10 @@
 //! `dispositionActions` in `src/board-model.ts`), its merge requests (`card-mrs.ts`) and its
 //! Flow strip (`flow-strip.ts`). The TypeScript stays their owner.
 
-use super::model::{Placed, can_resume, is_settled};
+use super::model::{can_resume, is_settled};
 use crate::status::Status;
 use collie_desktop_protocol::generated::{
-    Action, Flow, Glyph, GlyphState, Kind, Mr, MrState, Offer, Park, State, Task,
+    Action, Decision, Flow, Glyph, GlyphState, Kind, Mr, MrState, Offer, Park, State, Task,
 };
 
 /// A merge request reference: `host/group/project` (none for an old bare iid) and its number.
@@ -286,7 +286,15 @@ pub fn card_actions(task: &Task) -> Vec<CardAction> {
     if task.queued == Some(true) {
         return vec![CardAction::OpenTask, CardAction::ChatAboutTask];
     }
-    let mut actions = vec![CardAction::GoToTab, CardAction::ChatAboutTask];
+    let mut actions = vec![CardAction::OpenTask];
+    if task
+        .agents
+        .iter()
+        .any(|one| one.status != crate::record::agents::ENDED)
+    {
+        actions.push(CardAction::GoToTab);
+    }
+    actions.push(CardAction::ChatAboutTask);
     let settled = is_settled(&task.state);
     if !settled {
         actions.extend([CardAction::Steer, CardAction::Attach]);
@@ -321,10 +329,93 @@ pub fn card_actions(task: &Task) -> Vec<CardAction> {
         });
         actions.push(CardAction::Stop);
     }
+    if task.unseen == Some(true) {
+        actions.push(CardAction::Acknowledge);
+    }
     if archivable(task) {
         actions.push(CardAction::Archive);
     }
     actions
+}
+
+/// The groups of a card's menu, in the order it shows them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MenuGroup {
+    Open,
+    Guide,
+    Offers,
+    Run,
+    Last,
+}
+
+impl MenuGroup {
+    pub const ALL: [MenuGroup; 5] = [
+        MenuGroup::Open,
+        MenuGroup::Guide,
+        MenuGroup::Offers,
+        MenuGroup::Run,
+        MenuGroup::Last,
+    ];
+
+    pub fn heading(self) -> Option<&'static str> {
+        match self {
+            MenuGroup::Open => Some("Open"),
+            MenuGroup::Guide => Some("Guide"),
+            MenuGroup::Offers => Some("What it offers"),
+            MenuGroup::Run => Some("Run"),
+            MenuGroup::Last => None,
+        }
+    }
+
+    pub fn of(action: &CardAction) -> MenuGroup {
+        match action {
+            CardAction::OpenTask
+            | CardAction::GoToTab
+            | CardAction::ChatAboutTask
+            | CardAction::OpenMr { .. } => MenuGroup::Open,
+            CardAction::Steer | CardAction::Attach | CardAction::CheckOutput => MenuGroup::Guide,
+            CardAction::Offer(_) | CardAction::Offers | CardAction::FollowUp => MenuGroup::Offers,
+            CardAction::Resume
+            | CardAction::Hold { .. }
+            | CardAction::Stop
+            | CardAction::Dispose { .. } => MenuGroup::Run,
+            CardAction::Acknowledge | CardAction::Archive => MenuGroup::Last,
+        }
+    }
+}
+
+/// `notYet` in `src/engine.ts`: the one refusal the Run's finishing lifts.
+const UNTIL_FINISHED: &str =
+    "a follow-up is a child of a finished run, and this one is still going";
+
+/// Offers refused for one shared reason, said as one line in place of a row each: the line,
+/// the reason, and the titles it stands for.
+pub fn offer_notes(task: &Task) -> Vec<(String, String, Vec<String>)> {
+    let mut by_reason: Vec<(&str, Vec<String>)> = Vec::new();
+    for offer in task.offers.as_deref().unwrap_or(task.offer.as_slice()) {
+        let Some(why) = offer.unavailable.as_deref() else {
+            continue;
+        };
+        match by_reason.iter_mut().find(|(reason, _)| *reason == why) {
+            Some((_, titles)) => titles.push(offer.title.clone()),
+            None => by_reason.push((why, vec![offer.title.clone()])),
+        }
+    }
+    let going = !is_settled(&task.state);
+    by_reason
+        .into_iter()
+        .filter(|(_, titles)| titles.len() > 1)
+        .map(|(why, titles)| {
+            let (last, rest) = titles.split_last().expect("two or more");
+            let named = format!("{} and {last}", rest.join(", "));
+            let line = if going && why == UNTIL_FINISHED {
+                format!("{named} open when this Run finishes.")
+            } else {
+                format!("{named}: {why}.")
+            };
+            (line, why.to_string(), titles)
+        })
+        .collect()
 }
 
 /// The step a park leaves the human: the Task's own offer first, else what its kind asks.
@@ -347,7 +438,7 @@ pub fn step_left(park: &Park, task: Option<&Task>) -> CardAction {
     )
 }
 
-/// Whether a card's Task is one the host archives by hand: Finished, Landed, with no merge
+/// Whether a card's Task is one the host archives by hand: settled, Landed, with no merge
 /// request still open; a lone Run's card, named by its Run, has no Task to archive.
 pub fn archivable(task: &Task) -> bool {
     let open = task.mr_state == Some(MrState::Open)
@@ -356,7 +447,8 @@ pub fn archivable(task: &Task) -> bool {
             .iter()
             .flatten()
             .any(|one| one.state == Some(MrState::Open));
-    super::model::section_of(task) == super::model::Section::Finished
+    is_settled(&task.state)
+        && task.queued != Some(true)
         && task.landed
         && task.id != task.run
         && !open
@@ -437,48 +529,6 @@ pub fn disposition_actions(task: &Task) -> Vec<CardAction> {
     kinds.into_iter().map(|kind| dispose(task, kind)).collect()
 }
 
-/// One of a Task's merge requests: its state, whether it is ready to release at which head,
-/// and what it waits on.
-pub fn mr_readiness(one: &Mr, mrs: &[Mr]) -> String {
-    let waits: Vec<String> = one
-        .waits_on
-        .iter()
-        .map(|id| {
-            mrs.iter()
-                .find(|other| &other.id == id)
-                .map_or_else(|| id.clone(), |other| other.short.clone())
-        })
-        .collect();
-    let head = one
-        .head
-        .as_ref()
-        .map(|h| format!(" at {}", h.chars().take(8).collect::<String>()))
-        .unwrap_or_default();
-    let mut parts = vec![
-        one.state
-            .as_ref()
-            .map_or("not watched", mr_state_said)
-            .to_string(),
-        if one.ready {
-            format!("ready to release{head}")
-        } else {
-            "not ready to release".into()
-        },
-    ];
-    if !waits.is_empty() {
-        parts.push(format!("waits on {}", waits.join(", ")));
-    }
-    parts.join(", ")
-}
-
-/// A merge request as a card lists it, with its own Open.
-#[derive(Debug, Clone, PartialEq)]
-pub struct CardMr {
-    pub id: String,
-    pub line: String,
-    pub open: Option<(String, String)>,
-}
-
 /// An older host's single merge request, as the list would have named it.
 fn scalar_of(task: &Task) -> Vec<Mr> {
     let (Some(text), Some(one)) = (task.mr.as_ref(), mr_ref_of(task)) else {
@@ -501,88 +551,29 @@ fn scalar_of(task: &Task) -> Vec<Mr> {
     }]
 }
 
-pub fn card_mrs(task: &Task) -> Vec<CardMr> {
+/// The latest merge request's reference, and how many others the Task has, as its foot says.
+pub fn mr_foot(task: &Task) -> Option<String> {
     let mrs = task.mrs.clone().unwrap_or_else(|| scalar_of(task));
-    let several = mrs.len() > 1;
-    mrs.iter()
-        .map(|one| {
-            let found = read_mr_ref(&one.mr).or_else(|| read_mr_ref(&format!("mr:{}", one.id)));
-            let url = one
-                .url
-                .clone()
-                .or_else(|| found.as_ref().and_then(MrRef::url));
-            CardMr {
-                id: one.id.clone(),
-                line: format!("{} · {}", one.short, mr_readiness(one, &mrs)),
-                open: found.zip(url).map(|(mr, url)| {
-                    (
-                        open_mr_label(&mr, false, several.then_some(one.short.as_str())),
-                        url,
-                    )
-                }),
-            }
-        })
-        .collect()
+    // WARNING: the host lists a Run's own merge request before the older one it was given.
+    let last_run = &mrs.last()?.run;
+    let latest = mrs.iter().find(|mr| &mr.run == last_run)?;
+    Some(match mrs.len() {
+        1 => latest.short.clone(),
+        n => format!("{} +{}", latest.short, n - 1),
+    })
 }
 
-/// A Machine's card holding a merge request, which a link opens.
-#[derive(Debug, Clone, PartialEq)]
-pub struct MrLink {
-    pub key: String,
-    pub machine: String,
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct FlockMr {
-    pub mr: CardMr,
-    pub links: Vec<MrLink>,
-}
-
-/// The merge requests each card draws, by card key: one several cards hold is drawn once, on
-/// the first in board order, with a link to each; a card draws its own only where it has
-/// several or another Machine holds one too.
-pub fn flock_mrs(placed: &[Placed<'_>]) -> Vec<(String, Vec<FlockMr>)> {
-    let mut shown: Vec<FlockMr> = Vec::new();
-    let mut first_on: Vec<(String, Vec<String>)> = Vec::new();
-    let mut held: Vec<(String, usize)> = Vec::new();
-    for one in placed {
-        let mrs = card_mrs(one.task);
-        held.push((one.key.clone(), mrs.len()));
-        for mr in mrs {
-            let link = MrLink {
-                key: one.key.clone(),
-                machine: one.machine.clone(),
-            };
-            match shown.iter_mut().find(|s| s.mr.id == mr.id) {
-                None => {
-                    match first_on.iter_mut().find(|(k, _)| *k == one.key) {
-                        Some((_, ids)) => ids.push(mr.id.clone()),
-                        None => first_on.push((one.key.clone(), vec![mr.id.clone()])),
-                    }
-                    shown.push(FlockMr {
-                        mr,
-                        links: vec![link],
-                    });
-                }
-                Some(seen) => {
-                    if !seen.links.iter().any(|l| l.key == one.key) {
-                        seen.links.push(link);
-                    }
-                }
-            }
-        }
+/// Why a Task needs the human, in a word for its card's chip.
+pub fn needs_why(task: &Task) -> &'static str {
+    if matches!(task.park, Some(Some(_))) {
+        return "Parked";
     }
-    first_on
-        .into_iter()
-        .filter_map(|(key, ids)| {
-            let rows: Vec<FlockMr> = ids
-                .iter()
-                .filter_map(|id| shown.iter().find(|s| &s.mr.id == id).cloned())
-                .collect();
-            let count = held.iter().find(|(k, _)| *k == key).map_or(0, |(_, n)| *n);
-            (count > 1 || rows.iter().any(|r| r.links.len() > 1)).then_some((key, rows))
-        })
-        .collect()
+    match task.decision {
+        Some(Decision::Question(_)) => "Question",
+        Some(Decision::Proposal(_)) => "Proposal",
+        None if task.agents.iter().any(|one| one.status == "blocked") => "Stalled",
+        None => "Blocked",
+    }
 }
 
 /// A card's Flow strip: the Run's glyphs (done Steps folded past ten), the release's, and
@@ -692,6 +683,7 @@ pub fn state_label(state: &State) -> &'static str {
 pub fn card_state_label(task: &Task) -> &'static str {
     match Status::of_task(task) {
         status @ (Status::Queued | Status::Parked | Status::Held | Status::Ready) => status.label(),
+        _ if task.state == State::Blocked => "Asks you",
         _ => state_label(&task.state),
     }
 }
