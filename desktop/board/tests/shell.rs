@@ -757,6 +757,60 @@ fn below_1300_points_the_sidebar_is_a_rail_that_says_what_it_did_and_the_toggle_
 }
 
 #[test]
+fn a_three_digit_count_in_the_rail_stays_inside_it_and_off_its_icon() {
+    let task = |n: usize| {
+        json!({
+            "id": format!("t-{n}"), "name": format!("Task {n}"), "project": "content",
+            "state": "active", "steps": [], "sentence": "", "age": "5m", "drift": null,
+            "held": null, "heldBy": null, "decision": null, "agents": [], "children": [],
+            "mr": null, "branch": null, "disposition": null, "landed": false, "ended": null,
+            "mrState": null, "planReady": false, "offer": null, "run": format!("r-{n}"),
+            "runs": [format!("r-{n}")], "at": 1.0, "projectId": null, "phase": "building",
+            "needs": false,
+        })
+    };
+    let mut app = App::default();
+    app.apply(
+        serde_json::from_value(json!({
+            "machine": {"installation": "inst-pc", "profile": "local", "name": "mk-pc"},
+            "message": {"_tag": "Snapshot", "installation": "inst-pc", "build": "0.118.0",
+                "protocol": 7, "files": true, "herds": [{"id": "h1"}], "projects": [],
+                "tasks": (0..294).map(task).collect::<Vec<_>>(), "seq": 1}
+        }))
+        .unwrap(),
+    );
+    let runtime = sized(app, 960.0);
+    let rail = sidebar_width(&runtime) as f32;
+    let parts: Vec<_> = runtime
+        .elements()
+        .into_iter()
+        .filter(|e| e.path.contains("/nav-unsorted/"))
+        .collect();
+    let count = parts
+        .iter()
+        .find(|e| e.text.as_deref() == Some("294"))
+        .expect("the count is drawn");
+    let icon = parts
+        .iter()
+        .find(|e| e.rect[2] == 16.0 && e.rect[3] == 16.0)
+        .expect("the folder icon");
+    assert!(
+        count.rect[0] >= 0.0 && count.rect[0] + count.rect[2] <= rail,
+        "the count {:?} leaves the {rail}-point rail",
+        count.rect
+    );
+    let apart = |a: [f32; 4], b: [f32; 4]| {
+        a[0] + a[2] <= b[0] || b[0] + b[2] <= a[0] || a[1] + a[3] <= b[1] || b[1] + b[3] <= a[1]
+    };
+    assert!(
+        apart(count.rect, icon.rect),
+        "the count {:?} covers the icon {:?}",
+        count.rect,
+        icon.rect
+    );
+}
+
+#[test]
 fn a_page_uses_the_width_of_a_wide_window() {
     let harness = Harness::<App>::new();
     let mut runtime = sized(support::flock_app(&harness), 1720.0);

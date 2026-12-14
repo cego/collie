@@ -552,6 +552,14 @@ impl Entry {
                     .color(ink),
                 ),
         };
+        let lead = match self.badge.filter(|_| !self.dashed) {
+            Some(badge) => col().items_center().child(lead).child(
+                text(badge)
+                    .font(k.ty.small_medium.lh(12.0))
+                    .color(k.c.text_muted),
+            ),
+            None => lead,
+        };
         let select = self.select;
         let takes = self.takes;
         let mut rail = row()
@@ -571,20 +579,6 @@ impl Entry {
         rail = k.interactive(rail);
         if self.selected {
             rail = rail.fill(k.c.pressed);
-        }
-        if let Some(badge) = self.badge.filter(|_| !self.dashed) {
-            rail = rail.child(
-                row()
-                    .a11y_hidden()
-                    .absolute(20.0, 1.0)
-                    .h(14.0)
-                    .min_w(14.0)
-                    .px(3.0)
-                    .radius(7.0)
-                    .center()
-                    .fill(k.c.layer_03)
-                    .child(text(badge).font(k.ty.small_medium).color(k.c.text_muted)),
-            );
         }
         taking(takes, rail)
     }
