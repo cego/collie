@@ -1979,8 +1979,8 @@ spec, the host says whether the plan is ready to hand over: "Ready to hand over"
 revision's ticket and criterion counts, or, under "Before it can be handed over", each thing
 still missing in the host's words. Desktop never decides this from the spec itself. Once a Run
 was started from that revision, the panel names it instead. A host too old to say shows the
-spec with no readiness. A Task whose Run has a plan shows that plan, as below, with **Read and
-review** above it while the Task also keeps a spec.
+spec with no readiness. A Task whose Run has a plan shows that plan, as below, under the spec
+when the Task also keeps one.
 
 The Task's open Decisions show above the plan, under **Needs you**: each Run's question with the
 same form its card and Overview answer it with, and a Proposal, such as an agent's hand-over

@@ -3450,6 +3450,25 @@ pub(super) enum Read<'a> {
     Spec(&'a TaskContextSuccessCurrent),
 }
 
+/// Each spec ticket's path in the reader; a number the spec repeats gets `-2`, `-3`… after it.
+pub(super) fn ticket_files(
+    spec: &TaskContextSuccessCurrent,
+) -> Vec<(String, &TaskContextSuccessCurrentTicket)> {
+    let mut seen = std::collections::HashMap::<&str, usize>::new();
+    spec.tickets
+        .iter()
+        .map(|ticket| {
+            let n = seen.entry(ticket.id.as_str()).or_default();
+            *n += 1;
+            let path = match *n {
+                1 => format!("ticket:{}", ticket.id),
+                n => format!("ticket:{}-{n}", ticket.id),
+            };
+            (path, ticket)
+        })
+        .collect()
+}
+
 /// A ticket as Hand to Collie writes its file; an older host sends no text, so its criteria stand in.
 fn ticket_file(ticket: &TaskContextSuccessCurrentTicket) -> String {
     let body = match &ticket.text {
@@ -3470,11 +3489,12 @@ pub(super) fn reader(app: &App, record: &Record, read: Read<'_>, k: &Kit) -> El 
         Read::Spec(spec) => (None, Some(spec)),
     };
     let sent = plan.and_then(|plan| plan.sent.as_ref());
+    let tickets = spec.map(ticket_files).unwrap_or_default();
     let file = match spec {
-        Some(spec) => record.spec_file.clone().filter(|file| {
-            file.strip_prefix("ticket:")
-                .is_none_or(|id| spec.tickets.iter().any(|t| t.id == id))
-        }),
+        Some(_) => record
+            .spec_file
+            .clone()
+            .filter(|file| file == "SPEC.md" || tickets.iter().any(|(path, _)| path == file)),
         None => record.plan_file.clone(),
     }
     .unwrap_or_else(|| "SPEC.md".into());
@@ -3573,13 +3593,11 @@ pub(super) fn reader(app: &App, record: &Record, read: Read<'_>, k: &Kit) -> El 
                 .flat_map(|plan| &plan.tickets)
                 .map(|t| entry(format!("issues/{}", t.file), t.title.clone(), Some(t.done))),
         )
-        .children(spec.into_iter().flat_map(|spec| &spec.tickets).map(|t| {
-            entry(
-                format!("ticket:{}", t.id),
-                format!("{} {}", t.id, t.title),
-                None,
-            )
-        }))
+        .children(
+            tickets
+                .iter()
+                .map(|(path, t)| entry(path.clone(), format!("{} {}", t.id, t.title), None)),
+        )
         .children(
             unlisted
                 .into_iter()
@@ -3591,14 +3609,11 @@ pub(super) fn reader(app: &App, record: &Record, read: Read<'_>, k: &Kit) -> El 
         _ => None,
     };
     let source = match spec {
-        Some(spec) => match file.strip_prefix("ticket:") {
-            Some(id) => spec
-                .tickets
-                .iter()
-                .find(|t| t.id == id)
-                .map(|t| Ok(ticket_file(t))),
-            None => Some(Ok(spec.text.clone())),
-        },
+        Some(spec) if file == "SPEC.md" => Some(Ok(spec.text.clone())),
+        Some(_) => tickets
+            .iter()
+            .find(|(path, _)| *path == file)
+            .map(|(_, t)| Ok(ticket_file(t))),
         None => plan_text(record, &file),
     };
     let shown = match source {

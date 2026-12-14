@@ -3,7 +3,7 @@
 
 use super::Record;
 use super::overview::{decision, read_of};
-use super::view::{heading, markdown, quiet, section};
+use super::view::{heading, markdown, quiet, section, ticket_files};
 use crate::App;
 use crate::board::answers::open_questions;
 use crate::board::view::proposed;
@@ -13,7 +13,7 @@ use collie_desktop_protocol::generated::{
 use rune::{El, col, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Kit};
 
-/// `run_plan` is the Run's own plan, drawn in place of the spec, which stays a press away.
+/// `run_plan` is the Run's own plan, drawn below the spec when the Task keeps one.
 pub(super) fn panel(app: &App, record: &Record, run_plan: Option<El>, k: &Kit) -> El {
     let task = app.task_of_record();
     let panel = col()
@@ -28,16 +28,7 @@ pub(super) fn panel(app: &App, record: &Record, run_plan: Option<El>, k: &Kit) -
             .children(
                 read_of(record)
                     .and_then(|read| read.current.as_ref())
-                    .map(|current| {
-                        row()
-                            .gap(8.0)
-                            .center_y()
-                            .child(quiet(
-                                format!("Task spec, revision {}", current.revision),
-                                k,
-                            ))
-                            .child(read_and_review(k))
-                    }),
+                    .map(|_| spec(record, k)),
             )
             .child(run_plan),
         None => panel.child(spec(record, k)),
@@ -92,7 +83,11 @@ fn written(current: &TaskContextSuccessCurrent, k: &Kit) -> Vec<El> {
     ];
     if !current.tickets.is_empty() {
         said.push(heading("Tickets", k));
-        said.extend(current.tickets.iter().map(|t| ticket(t, k)));
+        said.extend(
+            ticket_files(current)
+                .into_iter()
+                .map(|(path, t)| ticket(&path["ticket:".len()..], t, k)),
+        );
     }
     said.push(row().child(read_and_review(k)));
     said
@@ -107,7 +102,7 @@ fn read_and_review(k: &Kit) -> El {
         .key("plan-read")
 }
 
-fn ticket(ticket: &TaskContextSuccessCurrentTicket, k: &Kit) -> El {
+fn ticket(at: &str, ticket: &TaskContextSuccessCurrentTicket, k: &Kit) -> El {
     let criteria = match ticket.criteria.len() {
         0 => "no criteria".to_string(),
         1 => "1 criterion".to_string(),
@@ -119,7 +114,7 @@ fn ticket(ticket: &TaskContextSuccessCurrentTicket, k: &Kit) -> El {
     };
     let said = format!("{} {} · {about}", ticket.id, ticket.title);
     row()
-        .key(format!("plan-ticket-{}", ticket.id))
+        .key(format!("plan-ticket-{at}"))
         .role("listitem")
         .label(said)
         .gap(8.0)

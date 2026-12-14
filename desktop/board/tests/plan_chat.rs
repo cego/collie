@@ -512,4 +512,36 @@ fn a_runs_sent_plan_stays_reviewable_on_a_task_that_keeps_a_spec() {
         node(&runtime, "plan-read").is_some(),
         "and the Task spec is a press away"
     );
+    assert!(
+        said_in(&runtime, "plan-panel/plan-objective")
+            .contains("A refund that timed out is retried once.")
+    );
+    assert_eq!(
+        keys_starting(&runtime, "plan-ticket-"),
+        ["plan-ticket-01", "plan-ticket-02", "plan-ticket-03"],
+        "the spec's summary stays beside the Run's plan"
+    );
+}
+
+#[test]
+fn two_tickets_with_one_number_are_each_listed_and_read() {
+    let harness = Harness::new();
+    let twice = spec(
+        3.0,
+        json!([
+            with_text(ticket("2", "First", "collie", &["One."]), "First body."),
+            with_text(ticket("2", "Second", "collie", &["Two."]), "Second body."),
+        ]),
+    );
+    let mut runtime = opened(&harness, planning(json!({})), twice);
+    assert_eq!(
+        keys_starting(&runtime, "plan-ticket-"),
+        ["plan-ticket-2", "plan-ticket-2-2"]
+    );
+    press(&mut runtime, "plan-read");
+    press(&mut runtime, "plan-shown/segment1");
+    press(&mut runtime, "plan-file-ticket-2-2");
+    assert_eq!(name(&runtime, "plan-raw"), "# 2: Second\n\nSecond body.\n");
+    press(&mut runtime, "plan-file-ticket-2");
+    assert_eq!(name(&runtime, "plan-raw"), "# 2: First\n\nFirst body.\n");
 }
