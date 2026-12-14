@@ -1413,6 +1413,39 @@ Project, then archives it; a Task moved since stays where it is. The Project's p
 "Created by Collie from" its repository; one made from a suggestion by you or an agent names
 who made it instead.
 
+### A Project's shared branches
+
+A Project with a repository can name **shared branches**: long-lived branches that several
+Tasks' work gathers on before it reaches the default branch together, such as a redesign
+that should ship as one. `collie project shared-branch <project> "Checkout v2"` names one,
+and anyone may: you, chat or an agent. Collie pushes the default branch's head to
+`feature/checkout-v2` (or to the branch `--branch` names) in the Project's repository; a
+branch origin already has, such as one a team started by hand, is adopted as it stands and
+nothing is pushed. The Project remembers each one, who named it and when. A Project with no
+repository is told to set one first, and a name or branch the Project already shares is
+refused.
+
+`collie project shared-branches <project>` shows how each one stands against the default
+branch, worked out when you ask: how many commits behind it is, with the newest ones, and
+whether merging the default branch in would be clean or which files would conflict. It fetches
+and tries the merge without touching any checkout, so your work in the repository is never
+moved; a git older than 2.38 cannot try it and says so.
+
+A Task's work goes to a shared branch when one of its Runs was started with `onto` naming it,
+or when the forge reads its merge request as targeting it; the `onto` decides first, so a
+Change stacked on another names the shared branch, not its blocker's branch. Its card then carries the branch
+and the shared branch's name, while the merge request is open and once it merged; Desktop
+reads a merged one as **Merged in**: the work is Landed on the shared branch, and reaches the
+default branch with the shared branch's final merge request. A Task merging into the default
+branch carries no target. Its merge request offers **Merge** but not **Release** or **Stage**,
+which happen once, on the final merge request. A follow-up that asks where its work merges
+lists the default branch first, labelled as such, then the Task's Project's shared branches.
+
+The [`shared-branch`](workflows.md#shared-branch) Workflow keeps a shared branch current: it
+merges the default branch in, has its builder finish any conflict, runs the Checks and pushes
+without force. Started with `final`, it opens the shared branch's final merge request, which
+you release, merge or stage from its Task as any other.
+
 ### A Project's backlog
 
 A Project's backlog is read from what it is linked to, with no setting of its own: its Linear

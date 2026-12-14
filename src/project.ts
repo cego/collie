@@ -17,7 +17,7 @@ import * as Reactivity from "effect/reactivity/Reactivity";
 import * as SqlClient from "effect/sql/SqlClient";
 import { HeldRecords, dataVersion } from "./store-writes";
 import { nowIso } from "./time";
-import { ProjectDescription } from "./project-model";
+import { ProjectDescription, SharedBranch } from "./project-model";
 export const PROJECTS = "collie/projects";
 // WARNING: a Task's membership is qualified, because two installations' Project ids may collide.
 export const ProjectRef = Schema.Struct({
@@ -53,6 +53,7 @@ export const ProjectSchema = Schema.Struct({
   forge: Schema.optionalKey(Schema.Literals(["github", "gitlab"])),
   origin: Schema.optionalKey(ProjectOrigin),
   description: Schema.optionalKey(ProjectDescription),
+  shared_branches: Schema.optionalKey(Schema.Array(SharedBranch)),
 });
 export type ProjectRecord = Schema.Schema.Type<typeof ProjectSchema>;
 const ProjectJson = Schema.fromJsonString(ProjectSchema);

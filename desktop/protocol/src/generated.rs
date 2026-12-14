@@ -250,6 +250,8 @@ pub struct Task {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub needs: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<Target>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chat: Option<Chat>,
 }
 
@@ -848,6 +850,13 @@ pub enum Phase {
     Review,
     #[serde(rename = "done")]
     Done,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Target {
+    pub branch: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shared: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -3027,6 +3036,8 @@ pub struct Capabilities {
     pub project_backlog: Option<bool>,
     #[serde(rename = "projectDescription", default, skip_serializing_if = "Option::is_none")]
     pub project_description: Option<bool>,
+    #[serde(rename = "sharedBranches", default, skip_serializing_if = "Option::is_none")]
+    pub shared_branches: Option<bool>,
     #[serde(rename = "projectArtefacts", default, skip_serializing_if = "Option::is_none")]
     pub project_artefacts: Option<bool>,
 }

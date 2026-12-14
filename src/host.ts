@@ -354,6 +354,7 @@ import {
   startIn,
 } from "./run-actions";
 import { projectRepositories, projectsRoot } from "./projects";
+import { readSharedBranches } from "./shared-branches";
 import { CREATE_SUGGESTED, projectSuggestions } from "./suggestions";
 import { projectBacklog } from "./backlog";
 import { retitleGenericTasks } from "./tasknames";
@@ -1688,6 +1689,7 @@ const ACTED_KINDS = new Set<string>([
   "project_restore",
   "project_link_linear",
   "project_set_repository",
+  "project_shared_branch",
   "project_suggestion_dismiss",
   "project_unlink_linear",
   "project_describe",
@@ -3932,6 +3934,20 @@ export const frontDoorHandlers = (
         projectRepositories: () =>
           listProjects.pipe(
             Effect.flatMap((projects) => projectRepositories(env, projects)),
+            Effect.mapError((cause) => new HostRefused({ reason: reason(cause) })),
+            Effect.provideContext(bun),
+          ),
+        sharedBranches: ({ project }) =>
+          Effect.gen(function* () {
+            const found = Arr.findFirst(yield* listProjects, (one) => one.id === project);
+            if (Option.isNone(found)) {
+              return yield* Effect.fail(`No Project "${project}" here.`);
+            }
+            return {
+              project,
+              branches: yield* readSharedBranches(env, found.value, (yield* shared.latest).views),
+            };
+          }).pipe(
             Effect.mapError((cause) => new HostRefused({ reason: reason(cause) })),
             Effect.provideContext(bun),
           ),

@@ -244,7 +244,7 @@ import { links } from "./forge/review";
 import { integrateDefault, integratedLine } from "./integrate";
 import type { Integration } from "./integrate";
 import { ontoOf, planRunOf, strategyNamed, workSourceOf } from "./strategies";
-import { chosenTargetOf, forgeTargetOf, mergeRequestIn } from "./target-branch";
+import { chosenTargetOf, forgeTargetOf, mergeRequestIn, unreadableTarget } from "./target-branch";
 import type { TargetUnreadable } from "./target-branch";
 import { Notifier, SOUND, notificationTitle, openedSubject, wanted } from "./notify";
 import type { Sound } from "./notify";
@@ -369,6 +369,10 @@ import {
   writeTask,
 } from "./task";
 import { appendEvent, pinRun } from "./task-context";
+import type { TaskRecord } from "./task";
+import { listProjects } from "./project";
+import { sharingProjectOf } from "./shared-branches";
+import { sharedNamed } from "./project-model";
 import { peersOf } from "./peers";
 import { nowIso, epochMs, isoAt } from "./time";
 import { recordWatchEvent } from "./watch-journal";
@@ -1254,6 +1258,11 @@ export const SDK_DECLARATIONS = `declare module "collie" {
     readonly release: (runId: string) => Effect.Effect<ReadonlyArray<string>>;
     /** Records the merge request this Run opened, as a fact its card reads. */
     readonly mergeRequest: (runId: string, url: string) => Effect.Effect<void>;
+    /** The Project's shared branch a merge request merges into, by its forge or a Run carrying it; null where none is shared. */
+    readonly sharedTarget: (
+      mr: string,
+      cwd: string,
+    ) => Effect.Effect<{ readonly branch: string; readonly name: string } | null>;
     /** The merge request this Run recorded, or null where it recorded none. */
     readonly recordedMergeRequest: (runId: string) => Effect.Effect<string | null>;
     /** The child Run this Run started as \`invocation\`, or null where it started none. */
@@ -2250,6 +2259,8 @@ export const SDK_DECLARATIONS = `declare module "collie" {
     readonly diffTarget: string | null;
     /** The shared claims it still holds, by the projects claimed; null where it holds none. */
     readonly claim: string | null;
+    /** The shared branch its merge request merges into, where a Project here names one; Release and Stage wait for that branch's final merge request. */
+    readonly sharedTarget?: string;
   }
 
   export interface ActionProvider {
@@ -4108,6 +4119,12 @@ type MergesInto = (
 >;
 
 const liveMergesInto: MergesInto = (mr, cwd) => forgeTargetOf(mr, cwd, runShell);
+const keptMergesInto: MergesInto = (mr, cwd) =>
+  Effect.gen(function* () {
+    const id = yield* mrIdIn(mr, cwd, runShell);
+    const saved = id === null ? undefined : (yield* readForge("", [id])).get(id)?.target;
+    return saved || (yield* unreadableTarget(mr, "its forge has not been read yet"));
+  });
 
 // WARNING: Oversight reads the saved forge reading, as the Run Diff does, so a checkpoint never asks the forge; only a merge request not read yet is asked live.
 const savedMergesInto: MergesInto = (mr, cwd) =>
@@ -4128,6 +4145,31 @@ const targetBranchOf = (
     return (
       (yield* chosenTarget(store, runId, cwd, mergesInto)) ?? (yield* defaultBase(runShell, cwd))
     );
+  });
+
+// WARNING: a target that cannot be read is no shared branch, so Release and Stage are refused only on what the forge or a Run's onto says.
+const sharedTargetOf = (
+  store: StoreApi,
+  mr: string,
+  cwd: string,
+  carriers: ReadonlyArray<string>,
+  mergesInto: MergesInto,
+) =>
+  Effect.gen(function* () {
+    const repository = mrRefOf(mr)?.project ?? null;
+    const projects = yield* listProjects;
+    const targets = [
+      mergesInto(mr, cwd),
+      ...Arr.map(carriers, (run) => chosenTarget(store, run, cwd, mergesInto)),
+    ];
+    for (const target of targets) {
+      const branch = yield* target.pipe(Effect.orElseSucceed(() => null));
+      const shared = branch === null ? null : sharedNamed(projects, repository, branch);
+      if (shared !== null) {
+        return shared;
+      }
+    }
+    return null;
   });
 
 export const keepTarget = (
@@ -7232,6 +7274,20 @@ export const hostLayer: (options: {
             return carries;
           }).pipe(Effect.provideContext(services)),
         recordedMergeRequest: (runId) => mergeRequestOf(runId).pipe(Effect.orDie),
+        sharedTarget: (mr, cwd) =>
+          under(
+            Effect.gen(function* () {
+              const id = mrId(mr);
+              const carriers = id === null ? [] : yield* store.onMergeRequest(id);
+              return yield* sharedTargetOf(
+                store,
+                mr,
+                cwd,
+                Arr.map(carriers, (row) => row.run),
+                liveMergesInto,
+              );
+            }).pipe(Effect.provideService(RunRecords, runRecords)),
+          ).pipe(Effect.orDie),
         startedChild: (runId, invocation) =>
           store
             .run(`${runId}.${invocation}`)
@@ -9651,18 +9707,47 @@ const makeRegistry: (
     if (pointed !== null) {
       yield* store.noteMergeRequest(ask.runId, pointed, "placement");
     }
+    // WARNING: a Task working on a Project's shared branch and filed nowhere is filed in that Project, or the Project's page and progress lose it.
+    const filedIn = (made: TaskRecord) =>
+      Effect.gen(function* () {
+        if (made.project != null) {
+          return made;
+        }
+        const sharing = yield* sharingProjectOf(placing.env, placed.cwd, [
+          placed.branch ?? placed.worktree?.branch ?? "",
+          ontoOf({
+            inputs: Rec.filterMap(ask.input, (value) =>
+              isText(value) ? Result.succeed(value) : Result.failVoid,
+            ),
+            strategies: generation.hints,
+          }) ?? "",
+        ]).pipe(Effect.orElseSucceed(() => null));
+        const installation =
+          sharing === null ? null : yield* hostInstallation(placing.env.stateDir);
+        if (sharing === null || installation === null) {
+          return made;
+        }
+        const filed: TaskRecord = {
+          ...made,
+          project: { installation, id: sharing.id },
+          membership_seq: 1,
+        };
+        return filed;
+      });
     if (ask.taskLabel === undefined) {
       // WARNING: the first Run of a queued Task adopts where it was placed; until then the Task had none.
       const queued =
         ask.task == null ? null : yield* readTask(ask.task).pipe(Effect.orElseSucceed(() => null));
       if (queued !== null && isQueued(queued)) {
         const { queued_at: _, ...placedTask } = queued;
-        yield* writeTask({
-          ...placedTask,
-          workspace: opened?.id ?? ask.workspace ?? null,
-          cwd: placed.cwd,
-          root_pane: opened === null ? null : (placed.worktree?.root_pane_id ?? null),
-        }).pipe(Effect.orElseSucceed(() => queued));
+        yield* writeTask(
+          yield* filedIn({
+            ...placedTask,
+            workspace: opened?.id ?? ask.workspace ?? null,
+            cwd: placed.cwd,
+            root_pane: opened === null ? null : (placed.worktree?.root_pane_id ?? null),
+          }),
+        ).pipe(Effect.orElseSucceed(() => queued));
       }
       return { placed, task: ask.task };
     }
@@ -9688,6 +9773,7 @@ const makeRegistry: (
         rootPane,
         herd: yield* machineHerd(placing.env).pipe(Effect.orElseSucceed(() => null)),
       }).pipe(
+        Effect.flatMap(filedIn),
         Effect.flatMap((made) => writeTask(made)),
         Effect.orDie,
       ));
@@ -11523,25 +11609,59 @@ const makeRegistry: (
     );
   });
 
-  const unfilled = (offer: Offer, project: string, filled: Readonly<Record<string, Schema.Json>>) =>
-    resolve({ project, id: offer.workflow }).pipe(
-      Effect.map((target) => {
-        const field = fieldWith(target.hints, "work-source");
-        if (field !== undefined) {
-          offer = { ...offer, textField: field };
-        }
-        const rest = Arr.filter(
-          Rec.toEntries(target.fields),
-          ([name]) => !(name in filled) && target.hints[name] !== "internal",
-        );
-        if (rest.length === 0) {
-          return offer;
-        }
-        return {
-          ...offer,
-          arguments: jsonSchemaFor(Schema.Struct(Rec.fromEntries(rest))).document,
-        };
-      }),
+  const ontoChoices = (row: RunRow) =>
+    Effect.gen(function* () {
+      const base = yield* defaultBase(runShell, row.project);
+      const task = row.task === null ? null : yield* readTask(row.task);
+      const project = task?.project?.id;
+      const shared =
+        project === undefined
+          ? []
+          : (Arr.findFirst(yield* listProjects, (one) => one.id === project).pipe(
+              Option.getOrUndefined,
+            )?.shared_branches ?? []);
+      return [
+        { const: "", title: base === null ? "the default branch" : `${base} · the default branch` },
+        ...Arr.map(shared, (one) => ({ const: one.branch, title: one.name })),
+      ];
+    }).pipe(Effect.provideContext(bun));
+
+  const unfilled = (offer: Offer, row: RunRow, filled: Readonly<Record<string, Schema.Json>>) =>
+    resolve({ project: row.project, id: offer.workflow }).pipe(
+      Effect.flatMap((target) =>
+        Effect.gen(function* () {
+          const field = fieldWith(target.hints, "work-source");
+          if (field !== undefined) {
+            offer = { ...offer, textField: field };
+          }
+          const rest = Arr.filter(
+            Rec.toEntries(target.fields),
+            ([name]) => !(name in filled) && target.hints[name] !== "internal",
+          );
+          if (rest.length === 0) {
+            return offer;
+          }
+          const drawn: unknown = jsonSchemaFor(Schema.Struct(Rec.fromEntries(rest))).document;
+          const onto = Arr.findFirst(rest, ([name]) => target.hints[name] === "target-branch");
+          if (!isJsonObject(drawn)) {
+            return offer;
+          }
+          const properties: unknown = drawn["properties"];
+          if (Option.isNone(onto) || !isJsonObject(properties)) {
+            return { ...offer, arguments: drawn };
+          }
+          const [name] = onto.value;
+          const drawnOnto: unknown = properties[name];
+          const { type: _, ...said } = isJsonObject(drawnOnto) ? drawnOnto : {};
+          return {
+            ...offer,
+            arguments: {
+              ...drawn,
+              properties: { ...properties, [name]: { ...said, anyOf: yield* ontoChoices(row) } },
+            },
+          };
+        }),
+      ),
       Effect.orElseSucceed(() => offer),
     );
 
@@ -11633,6 +11753,21 @@ const makeRegistry: (
       diffTarget: pointedAt(generation, input),
       claim: yield* claimOf(runId),
     };
+    if (facts.mrUrl !== null) {
+      const shared = yield* sharedTargetOf(
+        store,
+        facts.mrUrl,
+        placedOf(row, options).cwd,
+        [runId],
+        request === undefined ? keptMergesInto : liveMergesInto,
+      ).pipe(
+        Effect.provideService(ForgeHttp, Context.get(hostServices, ForgeHttp)),
+        Effect.provideContext(bun),
+      );
+      if (shared !== null) {
+        facts.sharedTarget = shared.branch;
+      }
+    }
     const work = fieldWith(generation.hints, "work-source");
     let unread: string | null = null;
     if (
@@ -12420,7 +12555,7 @@ const makeRegistry: (
               offer.kind === "follow-up"
                 ? unfilled(
                     offer,
-                    row.project,
+                    row,
                     inputsFor(offer, { runId: row.run, runDir: where, facts, input }),
                   )
                 : unbound(offer, row.project),

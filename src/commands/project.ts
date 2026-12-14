@@ -8,9 +8,11 @@ import {
   hostProjectRepositories,
   hostProjectSuggestions,
   hostProjects,
+  hostSharedBranches,
 } from "../lifecycle";
 import { backlogText } from "../backlog";
 import { describedText } from "../project-model";
+import type { SharedBranches } from "../project-model";
 import { actAsked } from "../lifecycle";
 import { mutation } from "../envelope";
 import type { Call, CollieError, Result as CommandResult } from "../envelope";
@@ -306,6 +308,95 @@ const repositories = Command.make("repositories", {}, () =>
     "The checkouts under this Machine's Projects root, each with its repository and the Project naming it",
   ),
 );
+const sharedBranch = Command.make(
+  "shared-branch",
+  {
+    project: Argument.String("project").pipe(Argument.withDescription("The Project's id")),
+    name: Argument.String("name").pipe(
+      Argument.withDescription("What the shared branch is called"),
+    ),
+    branch: Flag.String("branch").pipe(
+      Flag.withDescription("The branch on origin; feature/<slug of name> when left out"),
+      Flag.optional,
+    ),
+    requestId: requestIdFlag,
+  },
+  (asked) =>
+    mutating(
+      {
+        operation: "project_shared_branch",
+        run: null,
+        args: { project: asked.project, name: asked.name, branch: Option.getOrNull(asked.branch) },
+      },
+      asked.requestId,
+      (env, id) =>
+        Effect.gen(function* () {
+          const action = {
+            kind: "project_shared_branch" as const,
+            project: asked.project,
+            name: asked.name,
+          };
+          const [done] = yield* actAsked(env, {
+            door: yield* cliDoor(env),
+            actions: [
+              Option.isSome(asked.branch) ? { ...action, branch: asked.branch.value } : action,
+            ],
+            request: id,
+          });
+          if (done === undefined || done.state !== "applied") {
+            return err("operation_failed", done?.note || "The host did not name it.");
+          }
+          return {
+            ok: true as const,
+            data: { project: asked.project, note: done.note },
+            human: done.note,
+          };
+        }),
+    ),
+).pipe(
+  Command.withDescription(
+    "Name a shared branch of a Project: push the default branch's head to it, or adopt it where origin has it",
+  ),
+);
+const sharedBranchesText = (read: SharedBranches) =>
+  Arr.join(
+    Arr.map(read.branches, (one) => {
+      const behind =
+        one.behind === null
+          ? "behind unknown"
+          : `${one.behind.count} behind${Arr.join(
+              Arr.map(
+                one.behind.commits,
+                (commit) => `\n  ${Str.slice(commit.sha, 0, 12)} ${commit.subject}`,
+              ),
+              "",
+            )}`;
+      const trial =
+        one.trial.state === "clean"
+          ? `merges ${one.target} in cleanly`
+          : one.trial.state === "conflicts"
+            ? `conflicts with ${one.target} in ${Arr.join(one.trial.files, ", ")}`
+            : `trial merge unavailable: ${one.trial.why}`;
+      return `${one.name}\t${one.branch} -> ${one.target}\t${trial}\t${behind}`;
+    }),
+    "\n",
+  ) || `Project ${read.project} names no shared branches.`;
+const sharedBranches = Command.make(
+  "shared-branches",
+  { project: Argument.String("project").pipe(Argument.withDescription("The Project's id")) },
+  (asked) =>
+    answering((env) =>
+      Effect.map(hostSharedBranches(env, asked.project), (read) => ({
+        ok: true as const,
+        data: read,
+        human: sharedBranchesText(read),
+      })),
+    ),
+).pipe(
+  Command.withDescription(
+    "A Project's shared branches, each with how far it is behind the default branch and whether merging that in conflicts",
+  ),
+);
 const suggestions = Command.make("suggestions", {}, () =>
   answering((env) =>
     Effect.map(hostProjectSuggestions(env), (listed) => ({
@@ -465,6 +556,8 @@ export const project = Command.make("project").pipe(
     change("restore", "project_restore", "restore", "Restore"),
     repository,
     repositories,
+    sharedBranch,
+    sharedBranches,
     suggestions,
     dismissSuggestion,
     linkLinear,
