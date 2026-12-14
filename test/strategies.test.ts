@@ -209,7 +209,7 @@ test("repository is what gitlab-repository was, and the old name is still read a
     });
   }
   expect(launchInputProblem(["repository"], { repository: "gitlab-repository" })).toBeNull();
-  expect(launchInputProblem(["text"], {})).toContain("or repository");
+  expect(launchInputProblem(["text"], {})).toContain("repository or shared-branch");
   expect(exclusiveClashes({ a: "repository", b: "gitlab-repository" })).toHaveLength(1);
   expect(strategyMeaning("repository")).toContain("GitHub");
 });

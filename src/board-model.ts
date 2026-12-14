@@ -18,7 +18,7 @@ import * as Base64Url from "effect/encoding/Base64Url";
 import * as Rpc from "effect/rpc/Rpc";
 import * as RpcGroup from "effect/rpc/RpcGroup";
 import { IntentSeedSchema } from "./intent-model";
-import { DescriptionSources, ProjectAbout } from "./project-model";
+import { DescriptionSources, ProjectAbout, SharedBranches } from "./project-model";
 import { ScheduleChange, ScheduleChanged, ScheduleListing } from "./schedule-model";
 import { Park } from "./park-cause";
 import { VerifyEvent, Pass, PrepareSchema, VerificationSchema } from "./verify-model";
@@ -492,6 +492,16 @@ export const TaskChat = Schema.Struct({
 });
 export type TaskChat = typeof TaskChat.Type;
 
+export const HandOver = Schema.Struct({
+  revision: Schema.Finite,
+  tickets: Schema.Finite,
+  criteria: Schema.Finite,
+  // WARNING: ready means empty; Desktop decides nothing from the spec's own text.
+  missing: Schema.Array(Schema.String),
+  started: Schema.NullOr(Schema.String),
+});
+export type HandOver = typeof HandOver.Type;
+
 export const TaskView = Schema.Struct({
   id: Schema.String,
   name: Schema.String,
@@ -556,8 +566,14 @@ export const TaskView = Schema.Struct({
   // WARNING: absent from an older host; Desktop then draws the Task in Building with no badge.
   phase: Schema.optionalKey(Phase),
   needs: Schema.optionalKey(Schema.Boolean),
+  // WARNING: absent where its work goes to the default branch, or its host is older.
+  target: Schema.optionalKey(
+    Schema.Struct({ branch: Schema.String, shared: Schema.optionalKey(Schema.String) }),
+  ),
   // WARNING: present only while the Task's chat terminal is live on core.
   chat: Schema.optionalKey(TaskChat),
+  // WARNING: absent where a Task's Runs were not started from its spec, or its host is older.
+  handOver: Schema.optionalKey(HandOver),
 });
 export type TaskView = typeof TaskView.Type;
 
@@ -1605,6 +1621,7 @@ export const ActionResult = Schema.Struct({
   receipt: Schema.optionalKey(Schema.Struct({ installation: Schema.String, task: Schema.String })),
   chat: Schema.optionalKey(TaskChatOpened),
   manager: Schema.optionalKey(ManagerOpened),
+  run: Schema.optionalKey(Schema.String),
 });
 export type ActionResult = typeof ActionResult.Type;
 
@@ -1858,6 +1875,7 @@ export const Capabilities = Schema.Struct({
   projectSuggestions: Schema.optionalKey(Schema.Boolean),
   projectBacklog: Schema.optionalKey(Schema.Boolean),
   projectDescription: Schema.optionalKey(Schema.Boolean),
+  sharedBranches: Schema.optionalKey(Schema.Boolean),
   projectArtefacts: Schema.optionalKey(Schema.Boolean),
 });
 export type Capabilities = typeof Capabilities.Type;
@@ -1868,6 +1886,7 @@ export const OFFERED: Capabilities = {
   projectSuggestions: true,
   projectBacklog: true,
   projectDescription: true,
+  sharedBranches: true,
   projectArtefacts: true,
 };
 export const CapabilitiesRpc = Rpc.make("capabilities", { success: Capabilities });
@@ -2266,6 +2285,11 @@ export const FrontDoorRpcs = RpcGroup.make(
   }),
   Rpc.make("projectRepositories", { success: Schema.Array(ProjectRepository), error: HostRefused }),
   Rpc.make("projectSuggestions", { success: Schema.Array(ProjectSuggestion), error: HostRefused }),
+  Rpc.make("sharedBranches", {
+    payload: { project: Schema.String },
+    success: SharedBranches,
+    error: HostRefused,
+  }),
   Rpc.make("projectBacklog", {
     payload: { project: Schema.String, after: Schema.optional(Schema.String) },
     success: ProjectBacklog,

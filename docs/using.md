@@ -882,7 +882,10 @@ production; **Merged**, one is merged or on stage, or a Run recorded it merged; 
 or **Abandoned**, what it owed was settled that way; **Stopped**, its leading Run was stopped
 with nothing to land; **Finished**, anything else, such as a review, an investigation or a plan
 with a disposition. So a Task whose merge request merged and whose last Run was stopped reads
-Merged. Beside it go the leading merge request's short reference, such as `api!42`, and whether
+Merged. A Task whose merge request merged into a branch other than the default branch, such as a
+shared branch, records that branch with its Ending and reads **Merged into `feature/checkout-v2`**:
+its work has not reached the default branch yet. A Task archived before that branch was recorded
+reads plain Merged. Beside it go the leading merge request's short reference, such as `api!42`, and whether
 its Done-days or a hand archived it. A restore keeps the record until the next archive replaces
 it. A Task archived before Endings were recorded shows none, and none is guessed. The archive
 can be searched: a word matches a Task's label, its merge request reference or its Ending, in
@@ -1266,7 +1269,7 @@ record tells its Machine it was seen, which clears it on every Desktop and board
 **Archived**, in the sidebar under the Projects, is where archived Tasks and Projects are kept;
 nothing there is deleted. **Archived Tasks** at the foot of the board's Done column opens it on the
 Project shown. Its **Tasks** list each archived Task, newest first, with its Project, how it
-ended (Released, Merged, Superseded, Abandoned, Stopped or Finished; one archived before Endings
+ended (Released, Merged, Merged into a shared branch's name such as `feature/checkout-v2`, Superseded, Abandoned, Stopped or Finished; one archived before Endings
 were recorded says _not recorded_), its merge request, when it was archived, and whether it
 went after its Done-days in Done or by hand. A search, sent when you press Enter, and a Project
 chosen from the list, archived Projects included, go to every Machine, each asked for one page;
@@ -1412,6 +1415,39 @@ it has drawn in its own settings file, so a restart does not say one again. Undo
 Project, then archives it; a Task moved since stays where it is. The Project's page says
 "Created by Collie from" its repository; one made from a suggestion by you or an agent names
 who made it instead.
+
+### A Project's shared branches
+
+A Project with a repository can name **shared branches**: long-lived branches that several
+Tasks' work gathers on before it reaches the default branch together, such as a redesign
+that should ship as one. `collie project shared-branch <project> "Checkout v2"` names one,
+and anyone may: you, chat or an agent. Collie pushes the default branch's head to
+`feature/checkout-v2` (or to the branch `--branch` names) in the Project's repository; a
+branch origin already has, such as one a team started by hand, is adopted as it stands and
+nothing is pushed. The Project remembers each one, who named it and when. A Project with no
+repository is told to set one first, and a name or branch the Project already shares is
+refused.
+
+`collie project shared-branches <project>` shows how each one stands against the default
+branch, worked out when you ask: how many commits behind it is, with the newest ones, and
+whether merging the default branch in would be clean or which files would conflict. It fetches
+and tries the merge without touching any checkout, so your work in the repository is never
+moved; a git older than 2.38 cannot try it and says so.
+
+A Task's work goes to a shared branch when one of its Runs was started with `onto` naming it,
+or when the forge reads its merge request as targeting it; the `onto` decides first, so a
+Change stacked on another names the shared branch, not its blocker's branch. Its card then carries the branch
+and the shared branch's name, while the merge request is open and once it merged; Desktop
+reads a merged one as **Merged in**: the work is Landed on the shared branch, and reaches the
+default branch with the shared branch's final merge request. A Task merging into the default
+branch carries no target. Its merge request offers **Merge** but not **Release** or **Stage**,
+which happen once, on the final merge request. A follow-up that asks where its work merges
+lists the default branch first, labelled as such, then the Task's Project's shared branches.
+
+The [`shared-branch`](workflows.md#shared-branch) Workflow keeps a shared branch current: it
+merges the default branch in, has its builder finish any conflict, runs the Checks and pushes
+without force. Started with `final`, it opens the shared branch's final merge request, which
+you release, merge or stage from its Task as any other.
 
 ### A Project's backlog
 
@@ -2031,6 +2067,13 @@ once its terminal draws. Leaving that record or its Terminal tab before then typ
 does a host that does not open the chat. While the Task's Project has a Project Manager, the list
 ends with it; choosing it opens the Project's **Project Manager** tab and types once its terminal
 draws. Dragging a card onto a pane is not offered yet.
+
+The quick switcher (**Ctrl K**) lists terminals too, under **Terminals**: each board Task's
+Task chat, live ones first with their status and the rest as "Not started", then the panes
+drawn now. Choosing a live Task chat opens its Task's record on it;
+choosing one not open asks the Task's host to start it, as **Chat about this Task** does. Choosing
+a drawn pane, a Task chat drawn included, focuses it where it is, bringing a pop-out window
+forward or giving a Flow Step's pane the keys, and attaches nothing again.
 
 The tab
 does not switch by itself when agents start or stop work. **Reconnect** looks up the
@@ -3473,6 +3516,38 @@ when you detach or Desktop closes, and asking for it again reattaches to the sam
 when its harness exits it is gone, and the next ask starts a fresh one. While it is live,
 the Task's card carries its terminal, harness, model and the status core reports.
 
+**A Task is planned in its chat before any Run.** Name where with `workspace`
+(`collie task chat <task> --workspace <checkout>`): a checkout's path or its directory name
+under the Projects root, or `projects-root`. A checkout gets a planning checkout, a git
+worktree of it detached at its remote default branch's head, in
+`task-chats/<task>/checkout` in the host's state directory. It is on no branch, so nothing
+in it is the Task's work until a Run builds it. `projects-root` plans at the Projects root.
+Asking again reuses the live chat and the same planning checkout. The chat keeps the plan in
+the Task spec with `task_edit_spec`, one `### NN Title` ticket per piece of work, each
+naming its `**Repo:**` and its acceptance criteria. Nothing removes planning checkouts yet:
+delete `task-chats/<task>/checkout` with `git worktree remove` from its source checkout
+when the Task no longer needs it.
+
+**A build's questions come back to the Task chat.** While a Task's chat is live, every
+agent of a Run in that Task is told, in its prompt, to ask it a question the plan does not
+cover with `collie_do task_chat` and a `text`, and that the answer comes back as a
+Delivery to its Run. Where a workflow names a live planner too (`askRoute`), the Task chat
+comes first and the planner after it; with neither live, the prompt reads as before. An
+agent's question arrives in the Task chat under its sender line, and the chat answers with
+`collie_do deliver` to that Run and agent. Words you send it yourself
+(`collie task chat <task> --text …`) arrive with no sender line. If the chat is not live,
+it is started first. A question an agent asks with its harness's own question tool is still
+a Decision on its Run.
+
+**Hand to Collie builds the spec you read.** The Task's card says what its current spec
+revision still lacks: tickets, acceptance criteria, a ticket's repository, an answer to a
+challenge or an open decision. Once nothing is missing, `collie task start <task>` (or
+asking chat to hand it over) writes that revision as a plan in the Task's folder and starts
+`implement` on it in the Task, where the Task planned unless you name a workspace. A
+revision that moved since you read it is refused, naming the current one. When an agent
+asks for the hand-over, it waits on the Task as a proposal for your yes; nothing starts
+until you give it.
+
 **Chat chooses a workflow by its description**, which `collie_workspaces` lists beside each
 one; an ad-hoc request that is none of the others is `general`, in either chat.
 
@@ -3806,7 +3881,9 @@ an older Collie recorded is not read at all; `collie run start` begins the same 
 ## Hand-offs between runs
 
 A Run knows about the long-lived agents of its **lineage** only: itself, the Run it was
-started from or whose plan it builds, and so on up. An `implement` given a plan's
+started from or whose plan it builds, and so on up. Before any of them, a Run in a Task is
+pointed at its Task's live Task chat (see
+[Talking to Collie about a Herd](#talking-to-collie-about-a-herd)). An `implement` given a plan's
 `runs/<id>/plan`, however it was started, asks that plan's planner;
 another Run's planner or implementer, however recently it was started from the same place,
 is never the one asked or handed work.

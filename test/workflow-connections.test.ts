@@ -256,6 +256,7 @@ test("definitions expose shipped Connection declarations and checking refuses a 
           review: { needs: [], uses: ["gitlab", "github", "slack"] },
           "review-improve": { needs: [], uses: ["gitlab", "github", "slack"] },
           "self-improve": { needs: [], uses: ["gitlab", "github"] },
+          "shared-branch": { needs: [], uses: ["gitlab", "github"] },
         };
         for (const [id, entries] of Rec.toEntries(declared)) {
           expect(
