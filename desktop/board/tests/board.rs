@@ -2373,7 +2373,7 @@ fn a_related_task_link_shows_the_task_where_following_would_hide_it() {
 }
 
 #[test]
-fn a_project_is_starred_and_archived_from_its_own_toolbar() {
+fn a_project_is_starred_and_archived_from_its_own_page() {
     let harness = Harness::new();
     let items = vec![snapshot_with(
         &pc(),
@@ -2383,7 +2383,8 @@ fn a_project_is_starred_and_archived_from_its_own_toolbar() {
     let mut runtime = runtime_of(&harness, items);
     press(&mut runtime, "project-inst-pc-project-payments");
     press(&mut runtime, "star-project");
-    press(&mut runtime, "archive-project");
+    press(&mut runtime, "project-actions");
+    choose(&mut runtime, "Archive");
     let asked: Vec<(String, String)> = acts(&harness)
         .into_iter()
         .filter_map(|asked| {
@@ -2427,7 +2428,7 @@ fn a_linked_project_and_a_task_with_a_confirmed_issue_open_linear_from_the_flock
     )];
     let mut runtime = runtime_of(&harness, items);
     assert!(
-        runtime.find("project-linear").is_none(),
+        runtime.find("project-actions").is_none(),
         "the Flock has no one link"
     );
     press(&mut runtime, "card-t-2-menu");
@@ -2444,7 +2445,8 @@ fn a_linked_project_and_a_task_with_a_confirmed_issue_open_linear_from_the_flock
     press(&mut runtime, "project-inst-pc-project-payments");
     press(&mut runtime, "card-t-1-menu");
     choose(&mut runtime, "Open PAY-1 in Linear");
-    press(&mut runtime, "project-linear");
+    press(&mut runtime, "project-actions");
+    choose(&mut runtime, "Payments v2 in Linear");
     let opened: Vec<Value> = harness
         .fake
         .asked_of("openLink")
@@ -3903,6 +3905,7 @@ fn a_running_cards_menu_reads_in_five_groups_with_one_line_for_offers_it_cannot_
             "Stop run",
             "Send to…",
             "Select for filing",
+            "Move to Project…",
             "Details",
         ]
     );
@@ -4804,7 +4807,8 @@ fn archiving_a_project_says_its_open_tasks_keep_running_and_undo_restores_it() {
     )];
     let mut runtime = runtime_of(&harness, items);
     press(&mut runtime, "project-inst-pc-project-payments");
-    press(&mut runtime, "archive-project");
+    press(&mut runtime, "project-actions");
+    choose(&mut runtime, "Archive");
     assert_eq!(
         acts(&harness).last().unwrap()["action"],
         json!({"_tag": "ProjectArchive", "project": "project-payments"})
@@ -5312,4 +5316,1732 @@ fn send_to_lists_drawn_panes_then_live_task_chats_with_status_and_is_reached_by_
         typed_settled(&mut runtime, &log),
         [(popped.to_string(), PASTED.to_string())]
     );
+}
+
+fn unsorted(card: Value) -> Value {
+    let mut card = card;
+    card["projectId"] = Value::Null;
+    card
+}
+
+#[test]
+fn the_unsorted_page_lists_the_cards_in_no_project_and_says_when_everything_is_filed() {
+    let harness = Harness::new();
+    let mut runtime = runtime_of(
+        &harness,
+        vec![
+            snapshot_with(
+                &pc(),
+                vec![
+                    unsorted(task("t-1", "Refunds", "active", json!({}))),
+                    in_payments(task("t-2", "Payouts", "active", json!({})), false),
+                ],
+                vec![project("project-payments", "Payments", false, false)],
+            ),
+            snapshot(
+                &vm(),
+                vec![
+                    unsorted(task("t-3", "Ledger", "active", json!({}))),
+                    task("t-4", "From an older host", "active", json!({})),
+                ],
+            ),
+        ],
+    );
+    press(&mut runtime, "nav-unsorted");
+    let mut listed = cards_in(&runtime, "unsorted-page");
+    listed.sort();
+    assert_eq!(listed, ["Ledger", "Refunds"]);
+    assert!(node(&runtime, "unsorted-empty").is_none());
+
+    let mut runtime = runtime_of(
+        &harness,
+        vec![snapshot_with(
+            &pc(),
+            vec![in_payments(
+                task("t-2", "Payouts", "active", json!({})),
+                false,
+            )],
+            vec![project("project-payments", "Payments", false, false)],
+        )],
+    );
+    press(&mut runtime, "nav-unsorted");
+    assert!(cards_in(&runtime, "unsorted-page").is_empty());
+    let empty = node(&runtime, "unsorted-empty").expect("the empty state");
+    let said: Vec<&str> = within(&empty)
+        .into_iter()
+        .filter_map(|n| n["name"].as_str())
+        .collect();
+    assert!(
+        said.iter()
+            .any(|s| s.contains("Every Task belongs to a Project")
+                && s.contains("New Tasks started outside a Project land here")),
+        "{empty:#}"
+    );
+    press(&mut runtime, "unsorted-new-project");
+    assert!(matches!(
+        runtime.state.board.dialog,
+        Some(Dialog::NewProject { .. })
+    ));
+}
+
+#[test]
+fn move_to_project_on_a_cards_menu_files_that_task_and_a_lost_race_names_where_it_went() {
+    let harness = Harness::new();
+    harness.fake.will_answer("act", Ok(json!("1 filed")));
+    let mut runtime = runtime_of(
+        &harness,
+        vec![snapshot_with(
+            &pc(),
+            vec![
+                unsorted(task(
+                    "t-1",
+                    "Refunds",
+                    "active",
+                    json!({"membershipSeq": 3.0, "mrs": [{"id": "github.com/cego/payments#7",
+                        "mr": "https://github.com/cego/payments/pull/7", "label": "cego/payments#7",
+                        "short": "payments#7", "url": "https://github.com/cego/payments/pull/7",
+                        "run": "r-1", "state": "open", "checks": null, "head": null, "ready": false,
+                        "disposition": null, "waitsOn": []}]}),
+                )),
+                unsorted(task("t-2", "Payouts", "active", json!({}))),
+            ],
+            vec![
+                {
+                    let mut payments = project("project-payments", "Payments", false, false);
+                    payments["tasks"] = json!(2.0);
+                    payments["repository"] = json!("github.com/cego/payments");
+                    payments
+                },
+                {
+                    let mut refunds = project("project-refunds", "Refund handling", false, false);
+                    refunds["tasks"] = json!(1.0);
+                    refunds
+                },
+            ],
+        )],
+    );
+    press(&mut runtime, "card-t-1-menu");
+    choose(&mut runtime, "Move to Project…");
+    let lines: Vec<String> = [
+        "file-into-inst-pc-project-payments",
+        "file-into-inst-pc-project-refunds",
+        "file-none",
+    ]
+    .iter()
+    .map(|key| {
+        node(&runtime, key).unwrap()["description"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string()
+    })
+    .collect();
+    assert_eq!(
+        lines,
+        [
+            "2 Tasks · github.com/cego/payments · Same repo",
+            "1 Task",
+            "No Project"
+        ],
+        "each choice says how big the Project is, where its work lives and whether that is this Task's repository"
+    );
+    let offered: Vec<String> = [
+        "file-into-inst-pc-project-payments",
+        "file-into-inst-pc-project-refunds",
+        "file-none",
+    ]
+    .iter()
+    .map(|key| {
+        node(&runtime, key).unwrap_or_else(|| panic!("no {key}"))["name"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    })
+    .collect();
+    assert_eq!(offered, ["Payments", "Refund handling", "Unsorted"]);
+    press(&mut runtime, "file-into-inst-pc-project-payments");
+    let sent = acts(&harness);
+    assert_eq!(sent.len(), 1);
+    assert_eq!(
+        sent[0]["action"]["filings"],
+        json!([{"task": "t-1", "project": {"installation": "inst-pc", "id": "project-payments"},
+            "expected": 3.0}]),
+        "only the card whose menu it was, with the membership it showed"
+    );
+
+    // Another move landed first: the host refuses, and Desktop says where the Task is.
+    press(&mut runtime, "card-t-2-menu");
+    choose(&mut runtime, "Move to Project…");
+    press(&mut runtime, "file-into-inst-pc-project-payments");
+    assert!(
+        harness
+            .fake
+            .refuse("act", "t-2: stale, in project-refunds at membership 5")
+    );
+    settle(&harness, &mut runtime);
+    let tree = runtime.accessibility_json();
+    assert!(
+        within(&tree).into_iter().any(|n| n["name"]
+            .as_str()
+            .is_some_and(|s| s.contains("“Payouts” was moved to Refund handling first"))),
+        "{tree:#}"
+    );
+}
+
+#[test]
+fn move_to_project_on_the_selection_bar_for_one_card_names_it_and_marks_its_repository() {
+    let harness = Harness::new();
+    let mut runtime = runtime_of(
+        &harness,
+        vec![snapshot_with(
+            &pc(),
+            vec![
+                unsorted(task(
+                    "t-1",
+                    "Refunds",
+                    "active",
+                    json!({"mrs": [{"id": "github.com/cego/payments!7",
+                        "mr": "https://github.com/cego/payments/-/merge_requests/7",
+                        "label": "cego/payments!7", "short": "payments!7",
+                        "url": "https://github.com/cego/payments/-/merge_requests/7",
+                        "run": "r-1", "state": "open", "checks": null, "head": null,
+                        "ready": false, "disposition": null, "waitsOn": []}]}),
+                )),
+                unsorted(task("t-2", "Payouts", "active", json!({}))),
+            ],
+            vec![{
+                let mut payments = project("project-payments", "Payments", false, false);
+                payments["tasks"] = json!(2.0);
+                payments["repository"] = json!("github.com/cego/payments");
+                payments
+            }],
+        )],
+    );
+    select_for_filing(&mut runtime, "card-t-1");
+    press_named(&mut runtime, "button", "Move to Project…");
+    assert_eq!(
+        node(&runtime, "file-task").expect("the Task's name")["name"],
+        "Refunds"
+    );
+    assert_eq!(
+        node(&runtime, "file-into-inst-pc-project-payments").unwrap()["description"],
+        "2 Tasks · github.com/cego/payments · Same repo"
+    );
+}
+
+#[test]
+fn move_to_project_on_the_selection_bar_files_both_cards_in_one_action() {
+    let harness = Harness::new();
+    harness.fake.will_answer("act", Ok(json!("2 filed")));
+    let mut runtime = runtime_of(
+        &harness,
+        vec![snapshot_with(
+            &pc(),
+            vec![
+                in_payments(
+                    task("t-1", "Refunds", "active", json!({"membershipSeq": 4.0})),
+                    false,
+                ),
+                unsorted(task(
+                    "t-2",
+                    "Payouts",
+                    "active",
+                    json!({"membershipSeq": 2.0}),
+                )),
+            ],
+            vec![project("project-payments", "Payments", false, false)],
+        )],
+    );
+    select_for_filing(&mut runtime, "card-t-1");
+    select_for_filing(&mut runtime, "card-t-2");
+    press_named(&mut runtime, "button", "Move to Project…");
+    press(&mut runtime, "file-none");
+    let sent = acts(&harness);
+    assert_eq!(sent.len(), 1, "one action names both");
+    assert_eq!(
+        sent[0]["action"]["filings"],
+        json!([{"task": "t-1", "expected": 4.0}, {"task": "t-2", "expected": 2.0}])
+    );
+}
+
+/// The names in the open menu, in order.
+fn offered_items(runtime: &Runtime<App>) -> Vec<String> {
+    let tree = runtime.accessibility_json();
+    within(&tree)
+        .into_iter()
+        .filter(|n| n["role"] == "menu-item")
+        .filter_map(|n| n["name"].as_str().map(String::from))
+        .collect()
+}
+
+fn project_tabs(runtime: &Runtime<App>) -> Vec<String> {
+    let tree = runtime.accessibility_json();
+    within(&tree)
+        .into_iter()
+        .filter(|n| n["role"] == "tab")
+        .filter(|n| {
+            n["key"]
+                .as_str()
+                .is_some_and(|key| key.starts_with("project-tab-"))
+        })
+        .filter_map(|n| n["name"].as_str().map(String::from))
+        .collect()
+}
+
+#[test]
+fn a_projects_facts_line_names_its_repository_forge_backlog_and_machine() {
+    let harness = Harness::new();
+    let mut github = project("project-payments", "Payments", false, false);
+    github["repository"] = json!("github.com/cego/payments");
+    github["forge"] = json!("github");
+    let mut linked = project("project-ledger", "Ledger", false, false);
+    linked["repository"] = json!("gitlab.com/cego/ledger");
+    linked["forge"] = json!("gitlab");
+    linked["linear"] = json!({"name": "Ledger v2",
+        "url": "https://linear.app/cego/project/ledger-v2-1a2b"});
+    let bare = project("project-docs", "Docs", false, false);
+    let mut runtime = runtime_of(
+        &harness,
+        vec![snapshot_with(&pc(), Vec::new(), vec![github, linked, bare])],
+    );
+    let mut facts = Vec::new();
+    for id in ["project-payments", "project-ledger", "project-docs"] {
+        press(&mut runtime, &format!("project-inst-pc-{id}"));
+        facts.push(node(&runtime, "project-facts").expect("the facts line")["name"].clone());
+    }
+    assert_eq!(
+        facts,
+        [
+            "github.com/cego/payments on GitHub, backlog from its issues, runs on mk-pc",
+            "gitlab.com/cego/ledger on GitLab, backlog in Linear (Ledger v2), runs on mk-pc",
+            "No repository, no backlog, runs on mk-pc",
+        ]
+    );
+}
+
+#[test]
+fn repository_lists_the_checkouts_the_host_answered_and_sets_or_clears_the_projects_repository() {
+    let harness = Harness::new();
+    let mut runtime = runtime_of(
+        &harness,
+        vec![snapshot_with(
+            &pc(),
+            Vec::new(),
+            vec![project("project-payments", "Payments", false, false)],
+        )],
+    );
+    press(&mut runtime, "project-inst-pc-project-payments");
+    let checkouts = json!([
+        {"path": "/home/mk/projects/payments", "repository": "github.com/cego/payments",
+            "forge": "github"},
+        {"path": "/home/mk/projects/ledger", "repository": "gitlab.com/cego/ledger",
+            "forge": "gitlab", "project": {"id": "project-ledger", "name": "Ledger"}},
+    ]);
+    let mut chosen = Vec::new();
+    for pick in ["repository-1", "repository-clear"] {
+        press(&mut runtime, "project-actions");
+        choose(&mut runtime, "Repository…");
+        harness
+            .fake
+            .answer("projectRepositories", Ok(checkouts.clone()));
+        settle(&harness, &mut runtime);
+        let listed: Vec<Value> = ["repository-0", "repository-1", "repository-clear"]
+            .iter()
+            .map(|key| {
+                let one = node(&runtime, key).unwrap_or_else(|| panic!("no {key}"));
+                json!([one["name"], one["description"]])
+            })
+            .collect();
+        assert_eq!(
+            listed,
+            [
+                json!([
+                    "github.com/cego/payments",
+                    "/home/mk/projects/payments · GitHub"
+                ]),
+                json!([
+                    "gitlab.com/cego/ledger",
+                    "/home/mk/projects/ledger · GitLab · Ledger names it"
+                ]),
+                json!([
+                    "No repository",
+                    "Clear it; the backlog then comes from Linear or nothing"
+                ]),
+            ]
+        );
+        press(&mut runtime, pick);
+        chosen.push(acts(&harness).last().unwrap()["action"].clone());
+    }
+    assert_eq!(
+        harness.fake.asked_of("projectRepositories"),
+        [
+            json!({"installation": "inst-pc"}),
+            json!({"installation": "inst-pc"})
+        ]
+    );
+    assert_eq!(
+        chosen,
+        [
+            json!({"_tag": "ProjectSetRepository", "project": "project-payments",
+                "repository": "gitlab.com/cego/ledger"}),
+            json!({"_tag": "ProjectSetRepository", "project": "project-payments",
+                "repository": null}),
+        ]
+    );
+}
+
+#[test]
+fn link_linear_sends_the_pasted_project_url() {
+    let harness = Harness::new();
+    let mut runtime = runtime_of(
+        &harness,
+        vec![snapshot_with(
+            &pc(),
+            Vec::new(),
+            vec![project("project-payments", "Payments", false, false)],
+        )],
+    );
+    press(&mut runtime, "project-inst-pc-project-payments");
+    press(&mut runtime, "project-actions");
+    choose(&mut runtime, "Link Linear…");
+    press(&mut runtime, "project-linear-url");
+    runtime.paste(" https://linear.app/cego/project/payments-v2-1a2b ");
+    runtime.frame(1.0);
+    press(&mut runtime, "project-link");
+    assert_eq!(
+        acts(&harness).last().unwrap()["action"],
+        json!({"_tag": "ProjectLinkLinear", "project": "project-payments",
+            "linear": "https://linear.app/cego/project/payments-v2-1a2b"})
+    );
+}
+
+#[test]
+fn an_archived_projects_page_draws_its_tabs_and_offers_none_of_its_changes() {
+    let harness = Harness::new();
+    let mut runtime = runtime_of(
+        &harness,
+        vec![snapshot_with(
+            &pc(),
+            Vec::new(),
+            vec![project("project-payments", "Payments", false, true)],
+        )],
+    );
+    press(&mut runtime, "project-inst-pc-project-payments");
+    assert_eq!(
+        project_tabs(&runtime),
+        ["Board", "About", "Backlog", "Guidance"]
+    );
+    assert!(node(&runtime, "star-project").is_none(), "no Star");
+    press(&mut runtime, "project-actions");
+    let offered = offered_items(&runtime);
+    assert!(offered.contains(&"Restore".to_string()), "{offered:?}");
+    for change in ["Repository…", "Link Linear…", "Archive"] {
+        assert!(
+            !offered.contains(&change.to_string()),
+            "{change} in {offered:?}"
+        );
+    }
+    runtime.key(KeyEvent {
+        key: Key::Escape,
+        mods: Mods::default(),
+    });
+    press(&mut runtime, "project-tab-about");
+    assert_eq!(runtime.state.nav.page, Page::About);
+    harness.fake.answer(
+        "capabilities",
+        Ok(json!({"files": true, "artefacts": true, "faces": true, "projectDescription": true})),
+    );
+    settle(&harness, &mut runtime);
+    harness.fake.answer(
+        "projectAbout",
+        Ok(
+            json!({"project": "project-payments", "name": "Payments", "archived": true,
+            "description": {"text": "# Payments", "revision": 1,
+                "at": "2026-12-01T09:30:00.000Z", "by": "mk"},
+            "proposals": []}),
+        ),
+    );
+    settle(&harness, &mut runtime);
+    runtime.settle_all();
+    runtime.frame(1.0);
+    assert!(
+        node(&runtime, "about-description").is_some(),
+        "its description is read"
+    );
+    assert!(
+        node(&runtime, "about-edit").is_none(),
+        "and offered for no edit"
+    );
+    assert_eq!(
+        project_tabs(&runtime),
+        ["Board", "About", "Backlog", "Guidance"]
+    );
+    press(&mut runtime, "project-tab-guidance");
+    harness.fake.answer("guidance", Ok(json!([])));
+    settle(&harness, &mut runtime);
+    assert_eq!(runtime.state.nav.page, Page::Guidance);
+    assert!(
+        node(&runtime, "guidance-write").is_none(),
+        "no guidance is written into it"
+    );
+}
+
+#[test]
+fn a_repository_or_linear_dialog_left_open_closes_once_its_project_is_archived() {
+    let harness = Harness::new();
+    let projects = |archived: bool| {
+        snapshot_with(
+            &pc(),
+            Vec::new(),
+            vec![project("project-payments", "Payments", false, archived)],
+        )
+    };
+    let mut runtime = runtime_of(&harness, vec![projects(false)]);
+    press(&mut runtime, "project-inst-pc-project-payments");
+    for (offer, key) in [
+        ("Repository…", "repository-clear"),
+        ("Link Linear…", "project-linear-url"),
+    ] {
+        runtime
+            .state
+            .apply(serde_json::from_value(projects(false)).unwrap());
+        runtime.frame(1.0);
+        press(&mut runtime, "project-actions");
+        choose(&mut runtime, offer);
+        assert!(node(&runtime, key).is_some(), "{offer} opens");
+        runtime
+            .state
+            .apply(serde_json::from_value(projects(true)).unwrap());
+        runtime.frame(1.0);
+        assert!(
+            node(&runtime, key).is_none(),
+            "{offer} closes once archived"
+        );
+        assert!(runtime.state.board.dialog.is_none());
+    }
+    assert!(acts(&harness).is_empty(), "nothing was sent");
+}
+
+#[test]
+fn a_projects_page_from_a_host_that_sends_no_repository_forge_or_origin_still_draws() {
+    let harness = Harness::new();
+    let older = json!({"machine": pc(), "message": {
+        "_tag": "Snapshot", "installation": "inst-pc", "build": "0.110.0",
+        "protocol": 7, "files": true, "herds": [{"id": "h1"}], "seq": 1, "tasks": [],
+        "projects": [{"installation": "inst-pc", "id": "project-payments", "name": "Payments",
+            "starred": true, "archived": false, "tasks": 0.0, "needs": 0.0}],
+    }});
+    let mut runtime = runtime_of(&harness, vec![older]);
+    press(&mut runtime, "project-inst-pc-project-payments");
+    assert_eq!(
+        node(&runtime, "project-name").expect("its name")["name"],
+        "Payments"
+    );
+    assert_eq!(
+        node(&runtime, "project-facts").expect("its facts")["name"],
+        "No repository, no backlog, runs on mk-pc"
+    );
+    assert_eq!(
+        project_tabs(&runtime),
+        ["Board", "About", "Backlog", "Guidance"]
+    );
+}
+
+const CONTENT: &str = "repo:gitlab.com/spilnu/content";
+
+/// vm-mk's board, three Tasks in no Project, two of them suggested into Content.
+fn suggesting() -> Vec<Value> {
+    let mut board = snapshot_with(
+        &vm(),
+        vec![
+            unsorted(task("t-1", "Refunds", "active", json!({}))),
+            unsorted(task("t-2", "Payouts", "active", json!({}))),
+            unsorted(task("t-3", "Docs", "active", json!({}))),
+        ],
+        Vec::new(),
+    );
+    board["message"]["suggestions"] = json!([{"key": CONTENT, "name": "Content",
+        "repository": "gitlab.com/spilnu/content", "forge": "gitlab",
+        "linear": {"id": "lp-9", "name": "Content Q1",
+            "url": "https://linear.app/cego/project/content-q1"},
+        "tasks": ["t-2", "t-1"]}]);
+    vec![snapshot(&pc(), Vec::new()), board]
+}
+
+fn named(runtime: &Runtime<App>, key: &str) -> String {
+    node(runtime, key).unwrap_or_else(|| panic!("no {key}"))["name"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string()
+}
+
+/// Whether any node drawn says all of `words`.
+fn says(runtime: &Runtime<App>, words: &[&str]) -> bool {
+    let tree = runtime.accessibility_json();
+    within(&tree).into_iter().any(|n| {
+        n["name"]
+            .as_str()
+            .is_some_and(|name| words.iter().all(|w| name.contains(w)))
+    })
+}
+
+#[test]
+fn a_suggestions_page_says_where_it_comes_from_and_create_and_move_sends_its_key() {
+    let harness = Harness::new();
+    let mut runtime = runtime_of(&harness, suggesting());
+    press(&mut runtime, &format!("suggested-inst-vm-{CONTENT}"));
+    assert_eq!(named(&runtime, "suggested-name"), "Content");
+    let facts: Vec<String> = [
+        "suggested-repository",
+        "suggested-forge",
+        "suggested-found",
+        "suggested-linear",
+    ]
+    .iter()
+    .map(|key| named(&runtime, key))
+    .collect();
+    assert_eq!(
+        facts,
+        [
+            "gitlab.com/spilnu/content",
+            "GitLab",
+            "Under the Projects root on vm-mk",
+            "Content Q1",
+        ]
+    );
+    let mut moving = cards_in(&runtime, "suggested-tasks");
+    moving.sort();
+    assert_eq!(moving, ["Payouts", "Refunds"]);
+    assert_eq!(
+        named(&runtime, "suggested-create"),
+        "Create and move 2 Tasks"
+    );
+    press(&mut runtime, "suggested-create");
+    let sent = acts(&harness).last().cloned().expect("an act");
+    assert_eq!(sent["installation"], "inst-vm");
+    assert_eq!(
+        sent["action"],
+        json!({"_tag": "ProjectCreate", "name": "Content", "suggestion": CONTENT})
+    );
+}
+
+#[test]
+fn a_create_that_skipped_a_moved_task_names_it_and_opens_the_new_project() {
+    let harness = Harness::new();
+    harness.fake.will_answer(
+        "act",
+        Ok(json!(
+            "project-c1 \"Content\", naming gitlab.com/spilnu/content, moving 1 Task in; skipped t-2, moved elsewhere meanwhile"
+        )),
+    );
+    let mut runtime = runtime_of(&harness, suggesting());
+    press(&mut runtime, &format!("suggested-inst-vm-{CONTENT}"));
+    press(&mut runtime, "suggested-create");
+    settle(&harness, &mut runtime);
+    assert!(
+        says(&runtime, &["“Payouts”", "moved elsewhere"]),
+        "the skipped Task is named"
+    );
+    assert!(!says(&runtime, &["t-2"]), "and not by its id");
+    assert_eq!(
+        runtime.state.nav.scope,
+        Some(model::Scope {
+            installation: "inst-vm".into(),
+            id: "project-c1".into()
+        })
+    );
+    assert_eq!(runtime.state.nav.page, Page::Board);
+}
+
+#[test]
+fn not_now_on_an_unsorted_callout_dismisses_the_suggestion_by_its_key() {
+    let harness = Harness::new();
+    let mut runtime = runtime_of(&harness, suggesting());
+    press(&mut runtime, "nav-unsorted");
+    let callout = format!("suggestion-inst-vm-{CONTENT}");
+    assert_eq!(named(&runtime, &callout), "Create “Content”?");
+    assert_eq!(
+        named(&runtime, &format!("{callout}-create")),
+        "Create and move 2"
+    );
+    press(&mut runtime, &format!("{callout}-dismiss"));
+    let sent = acts(&harness).last().cloned().expect("an act");
+    assert_eq!(sent["installation"], "inst-vm");
+    assert_eq!(
+        sent["action"],
+        json!({"_tag": "ProjectSuggestionDismiss", "key": CONTENT})
+    );
+}
+
+#[test]
+fn a_projects_payload_without_suggestions_decodes_and_draws_none() {
+    let harness = Harness::new();
+    let mut runtime = runtime_of(&harness, suggesting());
+    let row = format!("suggested-inst-vm-{CONTENT}");
+    assert!(node(&runtime, &row).is_some(), "suggested at first");
+    let later = json!({"machine": vm(), "message": {"_tag": "Projects", "seq": 2,
+        "projects": [project("project-docs", "Docs", false, false)]}});
+    runtime.state.apply(serde_json::from_value(later).unwrap());
+    redraw(&mut runtime);
+    assert!(node(&runtime, &row).is_none());
+    press(&mut runtime, "nav-unsorted");
+    assert!(node(&runtime, &format!("suggestion-inst-vm-{CONTENT}")).is_none());
+    let mut listed = cards_in(&runtime, "unsorted-page");
+    listed.sort();
+    assert_eq!(listed, ["Docs", "Payouts", "Refunds"]);
+}
+
+const PC_CONTENT: &str = "repo:github.com/cego/content";
+
+/// mk-pc's board after Collie created Content from its suggestion and moved Refunds and
+/// Payouts in; Payouts has since been moved on to Payments.
+fn created_by_collie() -> Value {
+    let mut content = project("project-c1", "Content", false, false);
+    content["repository"] = json!("github.com/cego/content");
+    content["forge"] = json!("github");
+    content["origin"] = json!({"suggestion": PC_CONTENT, "by": "collie", "auto": true,
+        "moved": ["t-1", "t-2"]});
+    let in_content = |mut card: Value, seq: f64| {
+        card["projectId"] = json!({"installation": "inst-pc", "id": "project-c1"});
+        card["membershipSeq"] = json!(seq);
+        card
+    };
+    snapshot_with(
+        &pc(),
+        vec![
+            in_content(task("t-1", "Refunds", "active", json!({})), 4.0),
+            in_payments(task("t-2", "Payouts", "active", json!({})), false),
+            in_content(task("t-3", "Docs", "active", json!({})), 6.0),
+        ],
+        vec![
+            content,
+            project("project-payments", "Payments", false, false),
+        ],
+    )
+}
+
+const RECEIPT: [&str; 2] = [
+    "Project “Content” created",
+    "Suggested from its repo, and your setting says to create these. 2 Tasks moved in.",
+];
+
+/// What this Desktop's own settings hold, as the core answers them.
+fn local_settings(harness: &Harness<App>, runtime: &mut Runtime<App>, held: Value) {
+    harness.fake.push("settings", Ok(held));
+    settle(harness, runtime);
+}
+
+#[test]
+fn a_project_collie_created_is_said_once_and_not_again_after_a_restart() {
+    let harness = Harness::new();
+    let mut runtime = runtime_of(&harness, vec![created_by_collie()]);
+    local_settings(&harness, &mut runtime, json!({}));
+    let drawn = runtime.accessibility_json().to_string();
+    for line in RECEIPT {
+        assert!(drawn.contains(line), "the receipt says {line}");
+    }
+    let saved = harness.fake.asked_of("setSettings");
+    assert_eq!(saved, [json!({"projectsShown": ["inst-pc/project-c1"]})]);
+    let toasts = |runtime: &Runtime<App>| {
+        runtime
+            .accessibility_json()
+            .to_string()
+            .matches("Suggested from its repo")
+            .count()
+    };
+    let drawn = toasts(&runtime);
+    runtime
+        .state
+        .apply(serde_json::from_value(created_by_collie()).unwrap());
+    redraw(&mut runtime);
+    assert_eq!(
+        toasts(&runtime),
+        drawn,
+        "a later payload draws no second receipt"
+    );
+
+    let restarted = Harness::new();
+    let mut again = runtime_of(&restarted, vec![created_by_collie()]);
+    local_settings(&restarted, &mut again, saved[0].clone());
+    assert!(
+        !says(&again, &["Suggested from its repo"]),
+        "a restart draws none"
+    );
+    assert!(restarted.fake.asked_of("setSettings").is_empty());
+}
+
+#[test]
+fn undo_on_the_receipt_archives_the_project_and_files_its_moved_tasks_still_there_back() {
+    let harness = Harness::new();
+    let mut runtime = runtime_of(&harness, vec![created_by_collie()]);
+    local_settings(&harness, &mut runtime, json!({}));
+    press_named(&mut runtime, "button", "Undo");
+    let sent: Vec<Value> = acts(&harness)
+        .into_iter()
+        .map(|act| {
+            assert_eq!(act["installation"], "inst-pc");
+            act["action"].clone()
+        })
+        .collect();
+    assert_eq!(
+        sent,
+        [
+            json!({"_tag": "TaskFile", "filings": [{"task": "t-1", "expected": 4.0}]}),
+            json!({"_tag": "ProjectArchive", "project": "project-c1"}),
+        ]
+    );
+}
+
+#[test]
+fn the_facts_line_says_collie_created_it_from_its_repository_or_who_did_from_a_suggestion() {
+    let harness = Harness::new();
+    let mut by_hand = project("project-d1", "Docs", false, false);
+    by_hand["origin"] = json!({"suggestion": "repo:github.com/cego/docs", "by": "agent",
+        "auto": false, "moved": []});
+    let mut board = created_by_collie();
+    board["message"]["projects"]
+        .as_array_mut()
+        .unwrap()
+        .push(by_hand);
+    let mut runtime = runtime_of(&harness, vec![board]);
+    let mut facts = Vec::new();
+    for id in ["project-c1", "project-d1"] {
+        press(&mut runtime, &format!("project-inst-pc-{id}"));
+        facts.push(named(&runtime, "project-facts"));
+    }
+    assert_eq!(
+        facts,
+        [
+            "github.com/cego/content on GitHub, backlog from its issues, runs on mk-pc. Created by Collie from github.com/cego/content",
+            "No repository, no backlog, runs on mk-pc. Created by an agent from a suggestion",
+        ]
+    );
+}
+
+#[test]
+fn only_the_interactive_cli_is_credited_to_you() {
+    let harness = Harness::new();
+    let mut board = created_by_collie();
+    for (id, door) in [("project-tty", "cli-tty"), ("project-script", "cli")] {
+        let mut made = project(id, id, false, false);
+        made["origin"] = json!({"suggestion": format!("repo:github.com/cego/{id}"),
+            "by": door, "auto": false, "moved": []});
+        board["message"]["projects"]
+            .as_array_mut()
+            .unwrap()
+            .push(made);
+    }
+    let mut runtime = runtime_of(&harness, vec![board]);
+    let mut facts = Vec::new();
+    for id in ["project-tty", "project-script"] {
+        press(&mut runtime, &format!("project-inst-pc-{id}"));
+        facts.push(named(&runtime, "project-facts"));
+    }
+    assert_eq!(
+        facts,
+        [
+            "No repository, no backlog, runs on mk-pc. Created by you in the CLI from a suggestion",
+            "No repository, no backlog, runs on mk-pc. Created by a script or agent through the CLI from a suggestion",
+        ]
+    );
+}
+
+/// `created_by_collie` with `more` further Projects Collie created, none with Tasks moved in.
+fn created_by_collie_and(more: usize) -> Value {
+    let mut board = created_by_collie();
+    for n in 2..2 + more {
+        let mut made = project(&format!("project-c{n}"), &format!("Repo {n}"), false, false);
+        made["repository"] = json!(format!("github.com/cego/repo-{n}"));
+        made["origin"] = json!({"suggestion": format!("repo:github.com/cego/repo-{n}"),
+            "by": "collie", "auto": true, "moved": []});
+        board["message"]["projects"]
+            .as_array_mut()
+            .unwrap()
+            .push(made);
+    }
+    board
+}
+
+fn receipts_drawn(runtime: &Runtime<App>) -> usize {
+    runtime
+        .accessibility_json()
+        .to_string()
+        .matches("your setting says to create these")
+        .count()
+}
+
+#[test]
+fn receipts_past_three_wait_and_are_saved_as_said_only_once_drawn() {
+    let harness = Harness::new();
+    let mut runtime = runtime_of(&harness, vec![created_by_collie_and(3)]);
+    local_settings(&harness, &mut runtime, json!({}));
+    assert_eq!(receipts_drawn(&runtime), 3);
+    let first = harness.fake.asked_of("setSettings");
+    assert_eq!(first.len(), 1);
+    assert_eq!(first[0]["projectsShown"].as_array().unwrap().len(), 3);
+
+    press_named(&mut runtime, "button", "Undo");
+    settle(&harness, &mut runtime);
+    assert_eq!(
+        receipts_drawn(&runtime),
+        3,
+        "the fourth takes the freed place"
+    );
+    let saved = harness.fake.asked_of("setSettings");
+    assert_eq!(
+        saved.last().unwrap()["projectsShown"],
+        json!([
+            "inst-pc/project-c1",
+            "inst-pc/project-c2",
+            "inst-pc/project-c3",
+            "inst-pc/project-c4"
+        ])
+    );
+}
+
+#[test]
+fn a_refused_undo_is_said_while_three_receipts_are_up() {
+    let harness = Harness::new();
+    let mut runtime = runtime_of(&harness, vec![created_by_collie_and(3)]);
+    local_settings(&harness, &mut runtime, json!({}));
+    press_named(&mut runtime, "button", "Undo");
+    assert!(
+        harness
+            .fake
+            .refuse("act", "Refunds was moved since; nothing filed")
+    );
+    settle(&harness, &mut runtime);
+    assert_eq!(receipts_drawn(&runtime), 3);
+    assert!(
+        says(&runtime, &["Refunds was moved since; nothing filed"]),
+        "the refusal is drawn beside the receipts"
+    );
+}
+
+#[test]
+fn undo_on_one_receipt_leaves_the_other_and_its_undo() {
+    let harness = Harness::new();
+    harness.fake.will_answer("act", Ok(json!("1 filed")));
+    harness.fake.will_answer("act", Ok(json!("Archived")));
+    let mut runtime = runtime_of(&harness, vec![created_by_collie_and(1)]);
+    local_settings(&harness, &mut runtime, json!({}));
+    assert_eq!(receipts_drawn(&runtime), 2);
+    press_named(&mut runtime, "button", "Undo");
+    settle(&harness, &mut runtime);
+    assert_eq!(receipts_drawn(&runtime), 1, "the other receipt stays");
+    assert!(says(&runtime, &["Undo"]), "with its Undo");
+}
+
+fn backlog_payments(more: Value) -> Value {
+    let mut payments = project("project-payments", "Payments", false, false);
+    for (key, value) in more.as_object().into_iter().flatten() {
+        payments[key] = value.clone();
+    }
+    payments
+}
+
+/// A Project's Backlog tab opened on a host that says whether it reads backlogs.
+fn backlog_of(
+    harness: &Harness<App>,
+    projects: Vec<Value>,
+    tasks: Vec<Value>,
+    capable: bool,
+) -> Runtime<App> {
+    let mut runtime = runtime_of(harness, vec![snapshot_with(&pc(), tasks, projects)]);
+    press(&mut runtime, "project-inst-pc-project-payments");
+    press(&mut runtime, "project-tab-backlog");
+    let mut capabilities = json!({"files": true, "artefacts": true, "faces": true});
+    if capable {
+        capabilities["projectBacklog"] = json!(true);
+    }
+    harness.fake.answer("capabilities", Ok(capabilities));
+    settle(harness, &mut runtime);
+    runtime
+}
+
+fn answer_backlog(harness: &Harness<App>, runtime: &mut Runtime<App>, read: Value) {
+    assert!(
+        harness.fake.answer("projectBacklog", Ok(read)),
+        "no projectBacklog asked"
+    );
+    settle(harness, runtime);
+    runtime.settle_all();
+    runtime.frame(1.0);
+}
+
+/// Each backlog row as it is said: issue, title, state and its Task.
+fn backlog_rows(runtime: &Runtime<App>) -> Vec<String> {
+    let tree = runtime.accessibility_json();
+    within(&tree)
+        .into_iter()
+        .filter(|n| n["role"] == "row")
+        .filter(|n| {
+            n["key"]
+                .as_str()
+                .is_some_and(|key| key.starts_with("backlog-row-"))
+        })
+        .filter_map(|n| n["name"].as_str().map(String::from))
+        .collect()
+}
+
+fn issue(r#ref: &str, title: &str, state: &str, task: Option<(&str, &str)>) -> Value {
+    let mut item = json!({"ref": r#ref, "title": title, "state": state,
+        "url": format!("https://example.test/{ref}")});
+    if let Some((id, name)) = task {
+        item["task"] = json!({"installation": "inst-pc", "id": id, "name": name});
+    }
+    item
+}
+
+#[test]
+fn the_backlog_tab_reads_its_linear_project_and_links_each_issue_to_its_task() {
+    let harness = Harness::new();
+    let mut runtime = backlog_of(
+        &harness,
+        vec![backlog_payments(json!({"linear": {"name": "Payments v2",
+            "url": "https://linear.app/cego/project/payments-v2-1a2b"}}))],
+        vec![in_payments(
+            task("t-2", "PAY-11 Refunds", "active", json!({})),
+            false,
+        )],
+        true,
+    );
+    assert_eq!(runtime.state.nav.page, Page::Backlog);
+    assert_eq!(
+        project_tabs(&runtime),
+        ["Board", "About", "Backlog", "Guidance"]
+    );
+    assert_eq!(
+        harness.fake.asked_of("projectBacklog"),
+        [json!({"installation": "inst-pc", "project": "project-payments"})]
+    );
+    answer_backlog(
+        &harness,
+        &mut runtime,
+        json!({"source": {"kind": "linear", "name": "Payments v2",
+                "url": "https://linear.app/cego/project/payments-v2-1a2b"},
+            "items": [issue("PAY-11", "Refunds", "In Progress", Some(("t-2", "PAY-11 Refunds"))),
+                issue("PAY-12", "Payouts", "Todo", None)],
+            "next": null}),
+    );
+    assert_eq!(
+        node(&runtime, "backlog-source").unwrap()["name"],
+        "Linear · Payments v2"
+    );
+    assert_eq!(
+        backlog_rows(&runtime),
+        [
+            "PAY-11 Refunds, In Progress, Task PAY-11 Refunds",
+            "PAY-12 Payouts, Todo, None yet"
+        ]
+    );
+    assert!(
+        node(&runtime, "backlog-new-PAY-11").is_none(),
+        "a taken-in issue offers no New Task"
+    );
+    press(&mut runtime, "backlog-task-PAY-11");
+    let open = runtime.state.record.open.as_ref().expect("the Task opens");
+    assert_eq!(
+        (open.installation.as_str(), open.task.as_deref()),
+        ("inst-pc", Some("t-2"))
+    );
+}
+
+#[test]
+fn new_task_on_a_backlog_row_takes_its_issue_in_and_the_row_then_links_the_task() {
+    let harness = Harness::new();
+    let mut ledger = project("project-ledger", "Ledger", false, false);
+    ledger["linear"] =
+        json!({"name": "Ledger v2", "url": "https://linear.app/cego/project/ledger-v2"});
+    let mut runtime = backlog_of(
+        &harness,
+        vec![
+            backlog_payments(json!({"repository": "github.com/cego/payments", "forge": "github"})),
+            ledger,
+        ],
+        Vec::new(),
+        true,
+    );
+    answer_backlog(
+        &harness,
+        &mut runtime,
+        json!({"source": {"kind": "issues", "repository": "github.com/cego/payments",
+                "forge": "github", "url": "https://github.com/cego/payments/issues"},
+            "items": [issue("#12", "Payouts", "Open", None)], "next": null}),
+    );
+    assert_eq!(
+        node(&runtime, "backlog-source").unwrap()["name"],
+        "GitHub issues · github.com/cego/payments"
+    );
+    press(&mut runtime, "backlog-new-#12");
+    assert_eq!(
+        acts(&harness).last().unwrap()["action"],
+        json!({"_tag": "IssueIntake", "issue": "#12", "project": "project-payments"})
+    );
+    assert!(
+        harness
+            .fake
+            .answer("act", Ok(json!("#12 is taken in as Task t-9")))
+    );
+    settle(&harness, &mut runtime);
+    assert_eq!(
+        harness.fake.asked_of("projectBacklog").len(),
+        2,
+        "the backlog is read again once the host answers"
+    );
+    answer_backlog(
+        &harness,
+        &mut runtime,
+        json!({"source": {"kind": "issues", "repository": "github.com/cego/payments",
+                "forge": "github", "url": "https://github.com/cego/payments/issues"},
+            "items": [issue("#12", "Payouts", "Open", Some(("t-9", "#12 Payouts")))],
+            "next": null}),
+    );
+    assert_eq!(
+        backlog_rows(&runtime),
+        ["#12 Payouts, Open, Task #12 Payouts"]
+    );
+
+    press(&mut runtime, "project-inst-pc-project-ledger");
+    press(&mut runtime, "project-tab-backlog");
+    harness.fake.answer(
+        "capabilities",
+        Ok(json!({"files": true, "artefacts": true, "faces": true, "projectBacklog": true})),
+    );
+    settle(&harness, &mut runtime);
+    answer_backlog(
+        &harness,
+        &mut runtime,
+        json!({"source": {"kind": "linear", "name": "Ledger v2",
+                "url": "https://linear.app/cego/project/ledger-v2"},
+            "items": [issue("LED-3", "Close the month", "Todo", None)], "next": null}),
+    );
+    press(&mut runtime, "backlog-new-LED-3");
+    assert_eq!(
+        acts(&harness).last().unwrap()["action"],
+        json!({"_tag": "LinearIntake", "issue": "LED-3", "project": "project-ledger"})
+    );
+}
+
+#[test]
+fn refresh_reads_the_backlog_again_and_its_end_asks_for_the_next_page() {
+    let harness = Harness::new();
+    let mut runtime = backlog_of(
+        &harness,
+        vec![backlog_payments(json!({"linear": {"name": "Payments v2",
+            "url": "https://linear.app/cego/project/payments-v2-1a2b"}}))],
+        Vec::new(),
+        true,
+    );
+    let source = json!({"kind": "linear", "name": "Payments v2",
+        "url": "https://linear.app/cego/project/payments-v2-1a2b"});
+    answer_backlog(
+        &harness,
+        &mut runtime,
+        json!({"source": source, "items": [issue("PAY-1", "One", "Todo", None)], "next": "c-1"}),
+    );
+    assert_eq!(
+        harness.fake.asked_of("projectBacklog").last().unwrap(),
+        &json!({"installation": "inst-pc", "project": "project-payments", "after": "c-1"}),
+        "the end of the table asks for the next page"
+    );
+    answer_backlog(
+        &harness,
+        &mut runtime,
+        json!({"source": source, "items": [issue("PAY-2", "Two", "Todo", None)], "next": null}),
+    );
+    assert_eq!(
+        backlog_rows(&runtime),
+        ["PAY-1 One, Todo, None yet", "PAY-2 Two, Todo, None yet"]
+    );
+    let asked = harness.fake.asked_of("projectBacklog").len();
+    press(&mut runtime, "backlog-refresh");
+    assert_eq!(
+        harness.fake.asked_of("projectBacklog")[asked..],
+        [json!({"installation": "inst-pc", "project": "project-payments"})]
+    );
+    answer_backlog(
+        &harness,
+        &mut runtime,
+        json!({"source": source, "items": [issue("PAY-3", "Three", "Todo", None)], "next": null}),
+    );
+    assert_eq!(backlog_rows(&runtime), ["PAY-3 Three, Todo, None yet"]);
+}
+
+#[test]
+fn an_unreadable_or_missing_backlog_says_its_fix_and_an_archived_project_offers_no_new_task() {
+    let harness = Harness::new();
+    let mut runtime = backlog_of(
+        &harness,
+        vec![backlog_payments(json!({"linear": {"name": "Payments v2",
+            "url": "https://linear.app/cego/project/payments-v2-1a2b"}}))],
+        Vec::new(),
+        true,
+    );
+    answer_backlog(
+        &harness,
+        &mut runtime,
+        json!({"source": {"kind": "linear", "name": "Payments v2",
+                "url": "https://linear.app/cego/project/payments-v2-1a2b"},
+            "items": [], "next": null,
+            "unreadable": {"reason": "this Machine has no Linear key", "fix": "sign in to Linear"}}),
+    );
+    let unreadable = node(&runtime, "backlog-unreadable").expect("the reason is drawn");
+    assert_eq!(
+        unreadable["name"],
+        "Collie could not read it: this Machine has no Linear key. Fix: sign in to Linear"
+    );
+    assert!(backlog_rows(&runtime).is_empty());
+
+    let harness = Harness::new();
+    let mut runtime = backlog_of(
+        &harness,
+        vec![backlog_payments(json!({}))],
+        Vec::new(),
+        true,
+    );
+    answer_backlog(
+        &harness,
+        &mut runtime,
+        json!({"source": null, "items": [], "next": null,
+            "unreadable": {"reason": "no source", "fix": "none"}}),
+    );
+    let empty = node(&runtime, "backlog-empty").expect("the empty state is drawn");
+    let said = empty["name"].as_str().unwrap();
+    assert!(said.contains("give the Project a repository"), "{said}");
+    assert!(said.contains("link a Linear project"), "{said}");
+    assert!(
+        node(&runtime, "backlog-repository").is_some(),
+        "Repository… is offered"
+    );
+    assert!(
+        node(&runtime, "backlog-link-linear").is_some(),
+        "Link Linear… is offered"
+    );
+
+    let harness = Harness::new();
+    let mut runtime = backlog_of(
+        &harness,
+        vec![backlog_payments(
+            json!({"archived": true, "repository": "github.com/cego/payments",
+            "forge": "github"}),
+        )],
+        Vec::new(),
+        true,
+    );
+    answer_backlog(
+        &harness,
+        &mut runtime,
+        json!({"source": {"kind": "issues", "repository": "github.com/cego/payments",
+                "forge": "github", "url": "https://github.com/cego/payments/issues"},
+            "items": [issue("#12", "Payouts", "Open", None)], "next": null}),
+    );
+    assert_eq!(backlog_rows(&runtime), ["#12 Payouts, Open, None yet"]);
+    assert!(node(&runtime, "backlog-new-#12").is_none(), "no New Task");
+    assert!(
+        node(&runtime, "backlog-link-linear").is_none(),
+        "no Link Linear"
+    );
+}
+
+#[test]
+fn an_unreadable_linear_backlog_offers_sign_in_to_linear_in_settings() {
+    let harness = Harness::new();
+    let mut runtime = backlog_of(
+        &harness,
+        vec![backlog_payments(json!({"linear": {"name": "Payments v2",
+            "url": "https://linear.app/cego/project/payments-v2-1a2b"}}))],
+        Vec::new(),
+        true,
+    );
+    answer_backlog(
+        &harness,
+        &mut runtime,
+        json!({"source": {"kind": "linear", "name": "Payments v2",
+                "url": "https://linear.app/cego/project/payments-v2-1a2b"},
+            "items": [], "next": null,
+            "unreadable": {"reason": "no LINEAR_API_KEY in ~/.collie/linear.env",
+                "fix": "give this Machine a Linear key"}}),
+    );
+    press(&mut runtime, "backlog-sign-in-linear");
+    assert_eq!(runtime.state.nav.page, Page::Settings);
+    assert_eq!(runtime.state.pages.settings.section, "Connections");
+
+    let harness = Harness::new();
+    let mut runtime = backlog_of(
+        &harness,
+        vec![backlog_payments(
+            json!({"repository": "github.com/cego/payments", "forge": "github"}),
+        )],
+        Vec::new(),
+        true,
+    );
+    answer_backlog(
+        &harness,
+        &mut runtime,
+        json!({"source": {"kind": "issues", "repository": "github.com/cego/payments",
+                "forge": "github", "url": "https://github.com/cego/payments/issues"},
+            "items": [], "next": null,
+            "unreadable": {"reason": "gh is not signed in", "fix": "gh auth login"}}),
+    );
+    assert!(
+        node(&runtime, "backlog-sign-in-linear").is_none(),
+        "an issues backlog needs no Linear sign-in"
+    );
+}
+
+#[test]
+fn a_failed_next_page_or_refresh_says_so_and_can_be_asked_again() {
+    let harness = Harness::new();
+    let mut runtime = backlog_of(
+        &harness,
+        vec![backlog_payments(json!({"linear": {"name": "Payments v2",
+            "url": "https://linear.app/cego/project/payments-v2-1a2b"}}))],
+        Vec::new(),
+        true,
+    );
+    let source = json!({"kind": "linear", "name": "Payments v2",
+        "url": "https://linear.app/cego/project/payments-v2-1a2b"});
+    answer_backlog(
+        &harness,
+        &mut runtime,
+        json!({"source": source, "items": [issue("PAY-1", "One", "Todo", None)], "next": "c-1"}),
+    );
+    assert!(harness.fake.answer(
+        "projectBacklog",
+        Err(CallError("Linear did not answer".into()))
+    ));
+    settle(&harness, &mut runtime);
+    runtime.settle_all();
+    runtime.frame(1.0);
+    assert!(
+        node(&runtime, "backlog-more").is_none(),
+        "no endless Reading more…"
+    );
+    let again = node(&runtime, "backlog-more-failed").expect("the failed page is said");
+    assert!(
+        again["name"]
+            .as_str()
+            .unwrap()
+            .contains("Linear did not answer"),
+        "{again}"
+    );
+    let asked = harness.fake.asked_of("projectBacklog").len();
+    press(&mut runtime, "backlog-more-again");
+    assert_eq!(
+        harness.fake.asked_of("projectBacklog")[asked..],
+        [json!({"installation": "inst-pc", "project": "project-payments", "after": "c-1"})]
+    );
+    answer_backlog(
+        &harness,
+        &mut runtime,
+        json!({"source": source, "items": [issue("PAY-2", "Two", "Todo", None)], "next": null}),
+    );
+    assert!(node(&runtime, "backlog-more-failed").is_none());
+
+    press(&mut runtime, "backlog-refresh");
+    assert!(harness.fake.answer(
+        "projectBacklog",
+        Err(CallError("Collie on mk-pc is busy".into()))
+    ));
+    settle(&harness, &mut runtime);
+    runtime.settle_all();
+    runtime.frame(1.0);
+    let stale = node(&runtime, "backlog-stale").expect("a failed Refresh is said");
+    assert!(
+        stale["name"]
+            .as_str()
+            .unwrap()
+            .contains("Collie on mk-pc is busy"),
+        "{stale}"
+    );
+    assert_eq!(
+        backlog_rows(&runtime),
+        ["PAY-1 One, Todo, None yet", "PAY-2 Two, Todo, None yet"],
+        "the last read stays, marked as stale"
+    );
+    press(&mut runtime, "backlog-refresh");
+    answer_backlog(
+        &harness,
+        &mut runtime,
+        json!({"source": source, "items": [issue("PAY-3", "Three", "Todo", None)], "next": null}),
+    );
+    assert!(node(&runtime, "backlog-stale").is_none());
+}
+
+#[test]
+fn a_host_without_project_backlog_says_to_upgrade_and_is_not_asked() {
+    let harness = Harness::new();
+    let mut runtime = backlog_of(
+        &harness,
+        vec![backlog_payments(
+            json!({"repository": "github.com/cego/payments", "forge": "github"}),
+        )],
+        Vec::new(),
+        false,
+    );
+    runtime.settle_all();
+    runtime.frame(1.0);
+    assert!(support::said(
+        &runtime,
+        "Upgrade this Machine's Collie host to see its backlog"
+    ));
+    assert!(harness.fake.asked_of("projectBacklog").is_empty());
+}
+
+const README: &str = "# Content\n\nSpilnu's articles and the pages around them.";
+const LEDGER_README: &str = "# Ledger\n\nBooks every payment.";
+
+/// This computer's board: one Task in no Project, suggested into Content when `suggested`.
+fn new_project_board(suggested: bool) -> Vec<Value> {
+    let mut board = snapshot_with(
+        &pc(),
+        vec![unsorted(task("t-1", "Articles", "active", json!({})))],
+        vec![project("project-payments", "Payments", false, false)],
+    );
+    if suggested {
+        board["message"]["suggestions"] = json!([{"key": CONTENT, "name": "Content",
+            "repository": "gitlab.com/spilnu/content", "forge": "gitlab", "tasks": ["t-1"]}]);
+    }
+    vec![board]
+}
+
+fn readme(repository: &str, text: &str) -> Value {
+    json!({"sources": [{"kind": "readme", "name": "README.md",
+        "source": format!("readme:{repository}"), "text": text}]})
+}
+
+fn checkouts() -> Value {
+    json!([
+        {"path": "/home/mk/projects/content", "repository": "gitlab.com/spilnu/content",
+            "forge": "gitlab"},
+        {"path": "/home/mk/projects/ledger", "repository": "github.com/cego/ledger",
+            "forge": "github"},
+    ])
+}
+
+/// Opens New Project and answers its README read of the suggestion's repository.
+fn open_new_project(harness: &Harness<App>, runtime: &mut Runtime<App>) {
+    press(runtime, "new-project");
+    harness.fake.answer(
+        "projectDescriptionSources",
+        Ok(readme("gitlab.com/spilnu/content", README)),
+    );
+    settle(harness, runtime);
+}
+
+fn change_new_project(harness: &Harness<App>, runtime: &mut Runtime<App>) {
+    press(runtime, "new-project-suggested-change");
+    harness.fake.answer("projectRepositories", Ok(checkouts()));
+    settle(harness, runtime);
+}
+
+/// What the field keyed `key` holds, as its editor tells it.
+fn field_value(runtime: &Runtime<App>, key: &str) -> Value {
+    let field = node(runtime, key).unwrap_or_else(|| panic!("no {key}"));
+    within(&field)
+        .into_iter()
+        .find_map(|n| n.get("value").filter(|v| v.is_string()).cloned())
+        .unwrap_or(Value::Null)
+}
+
+fn created(harness: &Harness<App>) -> Value {
+    let sent: Vec<Value> = acts(harness)
+        .into_iter()
+        .filter(|one| one["action"]["_tag"] == "ProjectCreate")
+        .collect();
+    assert_eq!(sent.len(), 1, "one project_create: {sent:?}");
+    assert_eq!(sent[0]["installation"], "inst-pc");
+    sent[0]["action"].clone()
+}
+
+#[test]
+fn new_project_offers_the_top_suggestion_as_one_sentence_and_create_sends_its_key_and_readme() {
+    let harness = Harness::new();
+    harness.fake.will_answer(
+        "act",
+        Ok(json!(
+            "project-c1 \"Content\", naming gitlab.com/spilnu/content, moving 1 Task in"
+        )),
+    );
+    let mut runtime = runtime_of(&harness, new_project_board(true));
+    open_new_project(&harness, &mut runtime);
+    assert_eq!(
+        harness.fake.asked_of("projectDescriptionSources"),
+        [json!({"installation": "inst-pc", "repository": "gitlab.com/spilnu/content"})]
+    );
+    assert_eq!(
+        named(&runtime, "new-project-summary"),
+        "Create Content for the repo spilnu/content, its backlog its issues. 1 unsorted Task \
+         moves in. Its description starts from README.md."
+    );
+    assert!(
+        node(&runtime, "new-project-name").is_none(),
+        "its fields wait behind Change"
+    );
+    press(&mut runtime, "create-project");
+    assert_eq!(
+        created(&harness),
+        json!({"_tag": "ProjectCreate", "name": "Content", "suggestion": CONTENT,
+            "description": README, "source": "readme:gitlab.com/spilnu/content"})
+    );
+    settle(&harness, &mut runtime);
+    assert!(
+        runtime.state.board.dialog.is_none(),
+        "it closes once created"
+    );
+    assert_eq!(
+        runtime.state.nav.scope,
+        Some(model::Scope {
+            installation: "inst-pc".into(),
+            id: "project-c1".into()
+        })
+    );
+}
+
+#[test]
+fn change_lists_the_checkouts_and_another_repository_brings_its_readme_and_no_suggestion_key() {
+    let harness = Harness::new();
+    let mut runtime = runtime_of(&harness, new_project_board(true));
+    open_new_project(&harness, &mut runtime);
+    change_new_project(&harness, &mut runtime);
+    assert_eq!(
+        harness.fake.asked_of("projectRepositories"),
+        [json!({"installation": "inst-pc"})]
+    );
+    press(&mut runtime, "new-project-repository-trigger");
+    let tree = runtime.accessibility_json();
+    let listed: Vec<&str> = within(&tree)
+        .into_iter()
+        .filter(|n| n["role"] == "list-box-option")
+        .filter_map(|n| n["name"].as_str())
+        .collect();
+    assert_eq!(
+        listed,
+        [
+            "Choose later",
+            "gitlab.com/spilnu/content",
+            "github.com/cego/ledger"
+        ]
+    );
+    let ledger = support::path_of(&runtime, "new-project-repository-content/option2")
+        .expect("the ledger checkout's option");
+    press(&mut runtime, &ledger);
+    assert_eq!(
+        harness.fake.asked_of("projectDescriptionSources").last(),
+        Some(&json!({"installation": "inst-pc", "repository": "github.com/cego/ledger"}))
+    );
+    harness.fake.answer(
+        "projectDescriptionSources",
+        Ok(readme("github.com/cego/ledger", LEDGER_README)),
+    );
+    settle(&harness, &mut runtime);
+    assert_eq!(
+        field_value(&runtime, "new-project-description"),
+        LEDGER_README
+    );
+    assert_eq!(named(&runtime, "new-project-readme"), "from README.md");
+    type_key(
+        &mut runtime,
+        "new-project-linear",
+        "https://linear.app/cego/project/ledger-1a2b",
+    );
+    press(&mut runtime, "create-project");
+    assert_eq!(
+        created(&harness),
+        json!({"_tag": "ProjectCreate", "name": "Ledger",
+            "repository": "github.com/cego/ledger",
+            "linear": "https://linear.app/cego/project/ledger-1a2b",
+            "description": LEDGER_README, "source": "readme:github.com/cego/ledger"})
+    );
+}
+
+#[test]
+fn a_prefilled_description_edited_by_hand_is_sent_with_no_source() {
+    let harness = Harness::new();
+    let mut runtime = runtime_of(&harness, new_project_board(true));
+    open_new_project(&harness, &mut runtime);
+    change_new_project(&harness, &mut runtime);
+    type_key(&mut runtime, "new-project-description", " Ours.");
+    assert!(
+        node(&runtime, "new-project-readme").is_none(),
+        "no longer README.md's"
+    );
+    press(&mut runtime, "create-project");
+    let action = created(&harness);
+    assert_eq!(
+        action["suggestion"], CONTENT,
+        "still the suggestion's repository"
+    );
+    assert!(action["description"].as_str().unwrap().contains("Ours."));
+    assert_ne!(action["description"], README);
+    assert!(action.get("source").is_none(), "{action}");
+}
+
+#[test]
+fn with_nothing_suggested_new_project_opens_its_fields_and_says_so() {
+    let harness = Harness::new();
+    let mut runtime = runtime_of(&harness, new_project_board(false));
+    press(&mut runtime, "new-project");
+    harness.fake.answer("projectRepositories", Ok(checkouts()));
+    settle(&harness, &mut runtime);
+    assert!(node(&runtime, "new-project-suggested-change").is_none());
+    for field in [
+        "new-project-name",
+        "new-project-repository",
+        "new-project-linear",
+        "new-project-description",
+    ] {
+        assert!(node(&runtime, field).is_some(), "no {field}");
+    }
+    assert!(named(&runtime, "new-project-none").starts_with("Nothing to suggest"));
+    assert!(
+        harness
+            .fake
+            .asked_of("projectDescriptionSources")
+            .is_empty()
+    );
+    type_key(&mut runtime, "new-project-name", "Docs");
+    press(&mut runtime, "create-project");
+    assert_eq!(
+        created(&harness),
+        json!({"_tag": "ProjectCreate", "name": "Docs"})
+    );
+}
+
+#[test]
+fn a_create_the_host_refuses_keeps_new_project_open_with_its_reason() {
+    let harness = Harness::new();
+    let mut runtime = runtime_of(&harness, new_project_board(false));
+    press(&mut runtime, "new-project");
+    harness.fake.answer("projectRepositories", Ok(checkouts()));
+    settle(&harness, &mut runtime);
+    type_key(&mut runtime, "new-project-name", "Docs");
+    type_key(&mut runtime, "new-project-linear", "nope-404");
+    press(&mut runtime, "create-project");
+    let why = "No Linear project matches nope-404.";
+    assert!(harness.fake.refuse("act", why));
+    settle(&harness, &mut runtime);
+    assert!(matches!(
+        runtime.state.board.dialog,
+        Some(Dialog::NewProject { .. })
+    ));
+    assert_eq!(named(&runtime, "new-project-refused"), why);
+    assert_eq!(field_value(&runtime, "new-project-name"), "Docs");
+}
+
+const OPS: &str = "https://linear.app/spilnu/project/content-ops-1a2b";
+
+fn clear_key(runtime: &mut Runtime<App>, key: &str) {
+    press(runtime, key);
+    runtime.key(KeyEvent {
+        key: Key::End,
+        mods: Mods::default(),
+    });
+    for _ in 0..80 {
+        runtime.key(KeyEvent {
+            key: Key::Backspace,
+            mods: Mods::default(),
+        });
+    }
+    runtime.frame(1.0);
+}
+
+#[test]
+fn clearing_a_suggestions_linear_project_sends_no_linear_project_with_its_key() {
+    let harness = Harness::new();
+    let mut board = new_project_board(true);
+    board[0]["message"]["suggestions"][0]["linear"] =
+        json!({"id": "lp-ops", "name": "Content ops", "url": OPS});
+    let mut runtime = runtime_of(&harness, board);
+    open_new_project(&harness, &mut runtime);
+    assert!(named(&runtime, "new-project-summary").contains("the Linear project Content ops"));
+    change_new_project(&harness, &mut runtime);
+    clear_key(&mut runtime, "new-project-linear");
+    assert_eq!(field_value(&runtime, "new-project-linear"), "");
+    assert!(named(&runtime, "new-project-summary").contains("its backlog its issues"));
+    press(&mut runtime, "create-project");
+    let action = created(&harness);
+    assert_eq!(action["suggestion"], CONTENT, "its Tasks still move in");
+    assert_eq!(action["linear"], Value::Null, "{action}");
+    assert!(
+        action.get("linear").is_some(),
+        "says no Linear project: {action}"
+    );
+}
+
+fn requests_of_creates(harness: &Harness<App>) -> Vec<Value> {
+    acts(harness)
+        .into_iter()
+        .filter(|one| one["action"]["_tag"] == "ProjectCreate")
+        .map(|one| one["request"].clone())
+        .collect()
+}
+
+#[test]
+fn new_project_sends_one_request_again_after_a_lost_answer_and_a_new_one_after_a_refusal() {
+    let harness = Harness::new();
+    let mut runtime = runtime_of(&harness, new_project_board(false));
+    press(&mut runtime, "new-project");
+    harness.fake.answer("projectRepositories", Ok(checkouts()));
+    settle(&harness, &mut runtime);
+    type_key(&mut runtime, "new-project-name", "Docs");
+    press(&mut runtime, "create-project");
+    assert!(harness.fake.answer(
+        "act",
+        Err(CallError("the connection to mk-pc dropped".into()))
+    ));
+    settle(&harness, &mut runtime);
+    assert_eq!(
+        named(&runtime, "new-project-refused"),
+        "the connection to mk-pc dropped"
+    );
+    press(&mut runtime, "create-project");
+    let sent = requests_of_creates(&harness);
+    assert_eq!(sent.len(), 2);
+    assert_eq!(
+        sent[0], sent[1],
+        "the host's once makes the retry the same create"
+    );
+    assert!(
+        harness
+            .fake
+            .refuse("act", "A Project is named Docs already.")
+    );
+    settle(&harness, &mut runtime);
+    press(&mut runtime, "create-project");
+    let sent = requests_of_creates(&harness);
+    assert_eq!(sent.len(), 3);
+    assert_ne!(sent[2], sent[1], "a refused create is asked afresh");
+}
+
+#[test]
+fn another_creates_answer_leaves_new_project_open_and_is_told_as_its_own() {
+    let harness = Harness::new();
+    let mut runtime = runtime_of(&harness, new_project_board(true));
+    runtime.state.act(
+        "inst-pc",
+        json!({"_tag": "ProjectCreate", "suggestion": CONTENT}),
+        None,
+    );
+    open_new_project(&harness, &mut runtime);
+    assert!(harness.fake.answer(
+        "act",
+        Ok(json!(
+            "project-c1 \"Content\", naming gitlab.com/spilnu/content, moving 1 Task in"
+        ))
+    ));
+    settle(&harness, &mut runtime);
+    assert!(
+        matches!(runtime.state.board.dialog, Some(Dialog::NewProject { .. })),
+        "the other create's answer is not New Project's"
+    );
+    assert_eq!(runtime.state.nav.scope, None);
+    runtime.state.act(
+        "inst-pc",
+        json!({"_tag": "ProjectCreate", "suggestion": CONTENT}),
+        None,
+    );
+    assert!(harness.fake.refuse("act", "Not suggested now."));
+    settle(&harness, &mut runtime);
+    assert!(node(&runtime, "new-project-refused").is_none());
 }

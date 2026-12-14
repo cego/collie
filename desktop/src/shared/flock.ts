@@ -54,6 +54,8 @@ import {
   RunFile,
   RunRevision,
   Startable,
+  ProjectRepository,
+  ProjectBacklog,
   sortBoard,
   TaskChatOpened,
   TaskView,
@@ -319,11 +321,26 @@ export const DesktopAction = Schema.Union([
     head: Schema.optionalKey(Schema.String),
   }),
   // WARNING: a Project is named on the Machine the action reaches, which owns it.
-  Schema.TaggedStruct("ProjectCreate", { name: Schema.String }),
+  Schema.TaggedStruct("ProjectCreate", {
+    name: Schema.String,
+    suggestion: Schema.optionalKey(Schema.String),
+    repository: Schema.optionalKey(Schema.String),
+    linear: Schema.optionalKey(Schema.NullOr(Schema.String)),
+    description: Schema.optionalKey(Schema.String),
+    source: Schema.optionalKey(Schema.String),
+  }),
+  Schema.TaggedStruct("ProjectSuggestionDismiss", { key: Schema.String }),
+  Schema.TaggedStruct("LinearIntake", { issue: Schema.String, project: Schema.String }),
+  Schema.TaggedStruct("IssueIntake", { issue: Schema.String, project: Schema.String }),
   Schema.TaggedStruct("ProjectStar", { project: Schema.String }),
   Schema.TaggedStruct("ProjectUnstar", { project: Schema.String }),
   Schema.TaggedStruct("ProjectArchive", { project: Schema.String }),
   Schema.TaggedStruct("ProjectRestore", { project: Schema.String }),
+  Schema.TaggedStruct("ProjectSetRepository", {
+    project: Schema.String,
+    repository: Schema.NullOr(Schema.String),
+  }),
+  Schema.TaggedStruct("ProjectLinkLinear", { project: Schema.String, linear: Schema.String }),
   Schema.TaggedStruct("ProjectDescribe", {
     project: Schema.String,
     text: Schema.String,
@@ -459,6 +476,7 @@ export const DesktopSettings = Schema.Struct({
   recordTiming: Schema.optionalKey(Schema.Boolean),
   setupNotNow: Schema.optionalKey(Schema.String),
   setupNever: Schema.optionalKey(Schema.Boolean),
+  projectsShown: Schema.optionalKey(Schema.Array(Schema.String)),
 });
 export type DesktopSettings = typeof DesktopSettings.Type;
 
@@ -473,6 +491,7 @@ export const DesktopSettingsChange = Schema.Struct({
   recordTiming: Schema.optionalKey(Schema.Boolean),
   setupNotNow: Schema.optionalKey(Schema.String),
   setupNever: Schema.optionalKey(Schema.Boolean),
+  projectsShown: Schema.optionalKey(Schema.Array(Schema.String)),
 });
 export type DesktopSettingsChange = typeof DesktopSettingsChange.Type;
 
@@ -693,8 +712,26 @@ export const DesktopRpcs = RpcGroup.make(
     error: ActionFailed,
   }),
   Rpc.make("projectDescriptionSources", {
-    payload: { installation: Schema.String, project: Schema.String },
+    payload: {
+      installation: Schema.String,
+      project: Schema.optionalKey(Schema.String),
+      repository: Schema.optionalKey(Schema.String),
+    },
     success: DescriptionSources,
+    error: ActionFailed,
+  }),
+  Rpc.make("projectRepositories", {
+    payload: { installation: Schema.String },
+    success: Schema.Array(ProjectRepository),
+    error: ActionFailed,
+  }),
+  Rpc.make("projectBacklog", {
+    payload: {
+      installation: Schema.String,
+      project: Schema.String,
+      after: Schema.optional(Schema.String),
+    },
+    success: ProjectBacklog,
     error: ActionFailed,
   }),
   Rpc.make("cleanup", {
