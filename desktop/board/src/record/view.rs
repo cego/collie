@@ -580,6 +580,13 @@ pub(super) fn fold(
         .children(open.then(body))
 }
 
+/// The Task spec reader is open, where Approve stands in for the header's Hand to Collie.
+fn reads_spec(app: &App, record: &Record) -> bool {
+    app.record_tab() == "plan"
+        && record.spec_file.is_some()
+        && super::overview::read_of(record).is_some_and(|read| read.current.is_some())
+}
+
 fn plan_and_chat(app: &App, record: &Record, k: &Kit) -> El {
     let chat = Button::new("Chat about this Task")
         .variant(ButtonVariant::Outline)
@@ -1067,6 +1074,7 @@ fn task_actions(app: &App, record: &Record, k: &Kit, layer: &mut Vec<El>) -> (Ve
     }
     if let Some((action, label)) = app
         .primary_of(placed.installation, task)
+        .filter(|action| *action != CardAction::HandToCollie || !reads_spec(app, record))
         .and_then(|a| crate::board::view::label_of(&a, true).map(|l| (a, l)))
     {
         let key = placed.key.clone();
@@ -3691,7 +3699,8 @@ pub(super) fn reader(app: &App, record: &Record, read: Read<'_>, k: &Kit) -> El 
                 .on_pick(|app: &mut App, at, _| app.show_plan_raw(at == 1))
                 .build(k)
                 .key("plan-shown"),
-        );
+        )
+        .children(spec.and_then(|_| super::plan::approve(app, record, k)));
     let back = spec.map(|_| {
         row().child(
             Button::new("Back to the plan")
@@ -4028,6 +4037,9 @@ fn review_panel(app: &App, record: &Record, drafts: &[Draft], k: &Kit) -> El {
             "A follow-up of Run {} starts on the same branch, with your note and these comments.",
             record.run
         ),
+        Some(p) if p.key == super::agents::TASK_CHAT => {
+            "They go privately, as one message, to the Task chat.".to_string()
+        }
         Some(p) => format!(
             "They go privately, as one message, to {} on Run {}.",
             p.label, record.run

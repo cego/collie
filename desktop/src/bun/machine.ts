@@ -1986,35 +1986,33 @@ const REFUSED_TASK_CHAT = '(kind "task_chat")';
 // WARNING: a host older than a field refuses it, so Desktop answers not offered and the board asks again without it.
 const taskChatRefused = (reason: string) =>
   Str.includes(UNKNOWN_TASK_CHAT)(reason) ||
-  (Str.includes(REFUSED_TASK_CHAT)(reason) && Str.includes("workspace")(reason));
+  (Str.includes(REFUSED_TASK_CHAT)(reason) &&
+    (Str.includes("workspace")(reason) || Str.includes('"text"')(reason)));
 
 export const taskChatOver =
   <D extends Reached>(doors: ReadonlyMap<string, D>, uuid: Effect.Effect<string>) =>
   ({
     installation,
-    task,
-    workspace,
+    ...asked
   }: {
     readonly installation: string;
     readonly task: string;
     readonly workspace?: string;
+    readonly text?: string;
   }) =>
     Effect.gen(function* () {
       const door = yield* doorTo(doors, installation);
-      return yield* taskChatOn(door, yield* uuid, task, workspace);
+      return yield* taskChatOn(door, yield* uuid, asked);
     });
 
-export const taskChatOn = (door: Reached, request: string, task: string, workspace?: string) =>
+export const taskChatOn = (
+  door: Reached,
+  request: string,
+  asked: { readonly task: string; readonly workspace?: string; readonly text?: string },
+) =>
   over(
     door,
-    door.desktop.act({
-      actions: [
-        workspace === undefined
-          ? { kind: "task_chat", task }
-          : { kind: "task_chat", task, workspace },
-      ],
-      request,
-    }),
+    door.desktop.act({ actions: [{ kind: "task_chat", ...asked }], request }),
     request,
   ).pipe(
     Effect.flatMap(([done]) => {

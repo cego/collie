@@ -2037,7 +2037,11 @@ spec with no readiness. A Task whose Run has a plan shows that plan, as below, u
 when the Task also keeps one. The whole panel scrolls as one, so every question, ticket, **Read
 and review** (beside the revision) and the readiness under the Run's plan can be reached however
 long the spec is. In either reader the list of files scrolls on its own, so the last ticket of a
-long plan opens like the first.
+long plan opens like the first. While the Task is in Planning, the spec reader's bar holds
+**Approve: Hand to Collie…**, which opens the same Hand to Collie form, and the Task's header
+hides its own Hand to Collie while the reader is open; until the host says the plan is ready,
+the bar says what is still missing in the host's words instead. Outside Planning the bar has no
+Approve.
 
 **Hand to Collie** in Desktop starts the Run from a ready plan with one click. It is on the
 panel under the readiness, as the Planning card's button and in the Task's header, and only
@@ -2880,7 +2884,10 @@ builder), a role the Run has a live agent in, or one of its live agents, labelle
 Agents tab labels them; a Run on a Machine whose Collie predates addressed deliveries
 (board protocol 3, or a saved board) offers only its live agents, with the planner first
 for plan comments and otherwise its live builder —
-and **Send**. Your explicit recipient choice takes precedence. Plan comments ask for revision
+and **Send**. While the Task is in Planning, **The Task chat** is listed first and chosen: Send
+gives it every draft as one message (`task_chat` with `text`), the same message a builder
+would get, and starts the chat if none is live. A Machine whose Collie takes no text for the
+Task chat says so when you send, keeps the drafts, and lists the other recipients only. Your explicit recipient choice takes precedence. Plan comments ask for revision
 without answering the Run's next-choice menu. The line it leaves says whether the agent was
 seen to take it, or whether the message is queued durably until the agent is idle.
 Queued acceptance clears the sent drafts: the host keeps their exact words and submits

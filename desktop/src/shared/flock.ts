@@ -559,6 +559,7 @@ export const DesktopRpcs = RpcGroup.make(
       installation: Schema.String,
       task: Schema.String,
       workspace: Schema.optionalKey(Schema.String),
+      text: Schema.optionalKey(Schema.String),
     },
     success: TaskChatAnswer,
     error: ActionFailed,

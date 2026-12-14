@@ -4,7 +4,9 @@
 use collie_desktop_board::App;
 use collie_desktop_board::calls::CallError;
 use collie_desktop_board::calls::testing::Harness;
+use collie_desktop_board::record::review::plan_anchor;
 use collie_desktop_board::view;
+use rune::edit::TextEdit;
 use rune::{Env, Key, KeyEvent, Mods, Runtime};
 use serde_json::{Value, json};
 
@@ -1390,4 +1392,151 @@ fn a_required_input_below_a_long_form_is_named_in_the_window_when_start_is_press
         in_window(&runtime, "hand-why"),
         "the reason is in the window"
     );
+}
+
+const APPROVE: &str = "Approve: Hand to Collie…";
+
+#[test]
+fn approve_in_the_readers_bar_of_a_planning_task_opens_the_same_hand_over_and_the_header_holds_none()
+ {
+    let harness = Harness::new();
+    let mut runtime = opened(&harness, ready_to_hand_over(json!({})), three_tickets());
+    assert_eq!(name(&runtime, "record-primary"), "Hand to Collie");
+    press(&mut runtime, "plan-read");
+    assert!(
+        node(&runtime, "record-primary").is_none(),
+        "the header's Hand to Collie is hidden while the reader is open"
+    );
+    assert_eq!(name(&runtime, "plan-bar/plan-approve"), APPROVE);
+    press(&mut runtime, "plan-approve");
+    workflows_read(&harness, &mut runtime);
+    assert_eq!(name(&runtime, "hand-summary"), SUMMARY);
+    runtime.update(|app, _| app.board.dialog = None);
+
+    let missing = "Ticket 02 has no acceptance criteria.";
+    heard(
+        &harness,
+        &mut runtime,
+        upsert(2, ready_to_hand_over(json!({"missing": [missing]}))),
+    );
+    assert!(node(&runtime, "plan-approve").is_none());
+    assert_eq!(name(&runtime, "plan-bar/plan-approve-missing"), missing);
+}
+
+#[test]
+fn the_reader_of_a_building_task_keeps_its_bar_with_no_approve() {
+    let harness = Harness::new();
+    let mut building = ready_to_hand_over(json!({}));
+    building["phase"] = json!("building");
+    let mut runtime = runtime_of(&harness, building);
+    press(&mut runtime, "card-t-plan-name");
+    press(&mut runtime, "tab-plan");
+    harness
+        .fake
+        .answer("taskContext", Ok(context(three_tickets())));
+    settle(&harness, &mut runtime);
+    press(&mut runtime, "plan-read");
+    assert!(node(&runtime, "plan-bar/plan-shown").is_some(), "its bar");
+    assert!(node(&runtime, "plan-approve").is_none());
+    assert!(node(&runtime, "plan-approve-missing").is_none());
+}
+
+fn has_state(node: &Value, state: &str) -> bool {
+    node["states"]
+        .as_array()
+        .is_some_and(|s| s.iter().any(|one| one == state))
+}
+
+/// A Planning Task whose Run r1 has a plan and a live planner, with two plan drafts written.
+fn two_plan_drafts(harness: &Harness<App>) -> Runtime<App> {
+    let planner = json!([{"name": "planner-1", "role": "planner", "status": "working",
+        "now": null, "run": "r1"}]);
+    let mut runtime = runtime_of(
+        harness,
+        planning(json!({"run": "r1", "runs": ["r1"], "agents": planner})),
+    );
+    press(&mut runtime, "card-t-plan-name");
+    let mut detail = run_detail_with_plan();
+    detail["detail"]["agents"] =
+        json!([{"operation": "plan", "agent": "planner-1", "harness": "claude"}]);
+    harness.fake.push("runDetail", Ok(detail));
+    harness
+        .fake
+        .answer("taskContext", Ok(context(three_tickets())));
+    settle(harness, &mut runtime);
+    for (quote, words) in [
+        ("Refunds", "Say which refunds"),
+        ("Refunds", "Name the retry"),
+    ] {
+        runtime.update(move |app, _| {
+            app.choose_plan_span(plan_anchor("SPEC.md", quote, None));
+            app.record.open.as_mut().unwrap().comment = TextEdit::new(words.to_string());
+            app.add_plan_comment();
+        });
+    }
+    runtime.invalidate();
+    runtime.frame(1.0);
+    runtime
+}
+
+#[test]
+fn plan_drafts_on_a_planning_task_go_to_the_task_chat_first_as_one_task_chat_with_their_text() {
+    let harness = Harness::new();
+    let mut runtime = two_plan_drafts(&harness);
+    let choices = keys_starting(&runtime, "deliver-to-");
+    assert_eq!(
+        choices.first().map(String::as_str),
+        Some("deliver-to-task-chat"),
+        "{choices:?}"
+    );
+    assert!(choices.len() > 1, "the planner stays listed: {choices:?}");
+    let chat = node(&runtime, "deliver-to-task-chat").unwrap();
+    assert_eq!(chat["name"], "The Task chat");
+    assert!(has_state(&chat, "checked"), "preselected: {chat:#}");
+    press(&mut runtime, "send-review");
+    let sent = harness.fake.asked_of("taskChat");
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert_eq!(sent[0]["installation"], "inst-pc");
+    assert_eq!(sent[0]["task"], "t-plan");
+    let text = sent[0]["text"].as_str().unwrap_or_default();
+    assert!(
+        text.contains("Say which refunds") && text.contains("Name the retry"),
+        "{text}"
+    );
+    assert!(acts(&harness, "Deliver").is_empty(), "no deliver");
+    harness.fake.answer(
+        "taskChat",
+        Ok(json!({"_tag": "Opened", "chat": {"terminal": "t-plan-chat",
+            "harness": "claude", "model": "opus", "attach": "hc attach t-plan-chat"}})),
+    );
+    settle(&harness, &mut runtime);
+    assert!(
+        node(&runtime, "send-review").is_none(),
+        "the drafts went once the host took them"
+    );
+}
+
+#[test]
+fn a_host_that_refuses_the_task_chats_text_leaves_it_off_the_recipient_list() {
+    let harness = Harness::new();
+    let mut runtime = two_plan_drafts(&harness);
+    press(&mut runtime, "send-review");
+    assert!(
+        harness
+            .fake
+            .answer("taskChat", Ok(json!({"_tag": "NotOffered"}))),
+        "the drafts were sent to the Task chat first"
+    );
+    settle(&harness, &mut runtime);
+    assert!(
+        node(&runtime, "send-review").is_some(),
+        "the drafts are kept"
+    );
+    assert!(
+        !keys_starting(&runtime, "deliver-to").contains(&"deliver-to-task-chat".to_string()),
+        "{:?}",
+        keys_starting(&runtime, "deliver-to")
+    );
+    assert!(!said_in(&runtime, "deliver-to").contains("Task chat"));
+    assert!(said_in(&runtime, "review-goes").contains("planner"));
 }

@@ -1249,15 +1249,8 @@ const hostAsked = <A, E>(
 
 const taskChatAsked = (
   answer: Effect.Effect<ReadonlyArray<ActionResult>, HostRefused>,
-  workspace?: string,
-) =>
-  hostAsked(answer, (client) =>
-    client.taskChat(
-      workspace === undefined
-        ? { installation: "i-vm", task: "t1" }
-        : { installation: "i-vm", task: "t1", workspace },
-    ),
-  );
+  more: { readonly workspace?: string; readonly text?: string } = {},
+) => hostAsked(answer, (client) => client.taskChat({ installation: "i-vm", task: "t1", ...more }));
 
 const createTaskAsked = (answer: Effect.Effect<ReadonlyArray<ActionResult>, HostRefused>) =>
   hostAsked(answer, (client) =>
@@ -1368,7 +1361,7 @@ test("Desktop's taskChat call carries the workspace a New Task names and gives t
     Effect.gen(function* () {
       const { said, asked } = yield* taskChatAsked(
         Effect.succeed([{ kind: "task_chat", state: "applied", note: "", chat: TASK_CHAT }]),
-        "projects-root",
+        { workspace: "projects-root" },
       );
       expect(said).toEqual(Result.succeed({ _tag: "Opened", chat: TASK_CHAT }));
       expect(asked).toEqual([
@@ -1385,7 +1378,36 @@ test("Desktop's taskChat call answers not offered when the host refuses the work
     Effect.gen(function* () {
       const reason =
         'invalid_input: actions[0] (kind "task_chat"): Expected no excess property at ["workspace"]';
-      const { said } = yield* taskChatAsked(Effect.fail(new HostRefused({ reason })), "collie");
+      const { said } = yield* taskChatAsked(Effect.fail(new HostRefused({ reason })), {
+        workspace: "collie",
+      });
+      expect(said).toEqual(Result.succeed({ _tag: "NotOffered" }));
+    }),
+  ));
+
+test("Desktop's taskChat call carries plan comments as the text for the Task chat", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const text = "2 review comments from the human in Desktop.";
+      const { said, asked } = yield* taskChatAsked(
+        Effect.succeed([{ kind: "task_chat", state: "applied", note: "", chat: TASK_CHAT }]),
+        { text },
+      );
+      expect(said).toEqual(Result.succeed({ _tag: "Opened", chat: TASK_CHAT }));
+      expect(asked).toEqual([
+        { actions: [{ kind: "task_chat", task: "t1", text }], request: "rq-1" },
+      ]);
+    }),
+  ));
+
+test("Desktop's taskChat call answers not offered when the host refuses the text", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const reason =
+        'invalid_input: actions[0] (kind "task_chat"): Expected no excess property at ["text"]';
+      const { said } = yield* taskChatAsked(Effect.fail(new HostRefused({ reason })), {
+        text: "Revise ticket 02.",
+      });
       expect(said).toEqual(Result.succeed({ _tag: "NotOffered" }));
     }),
   ));

@@ -6,6 +6,7 @@ use super::overview::{decision, read_of};
 use super::view::{heading, markdown, quiet, scrolled, section, ticket_files};
 use crate::App;
 use crate::board::answers::open_questions;
+use crate::board::model::{Column, column_of};
 use crate::board::view::proposed;
 use collie_desktop_protocol::generated::{
     Decision, HandOver, Task, TaskContextSuccessCurrent, TaskContextSuccessCurrentTicket,
@@ -37,7 +38,10 @@ pub(super) fn panel(app: &App, record: &Record, run_plan: Option<El>, k: &Kit) -
             task.and_then(|task| task.hand_over.as_ref())
                 .map(|h| readiness(h, k)),
         )
-        .children(task.and_then(|task| hand_over_button(app, record, task, k)));
+        .children(task.and_then(|task| {
+            hand_over_button(app, record, task, "Hand to Collie")
+                .map(|button| button.build(k).key("plan-hand-over"))
+        }));
     scrolled("plan-panel-scroll", panel)
 }
 
@@ -161,17 +165,41 @@ pub(crate) fn counted(n: f64, one: &str, many: &str) -> String {
     }
 }
 
-fn hand_over_button(app: &App, record: &Record, task: &Task, k: &Kit) -> Option<El> {
+fn hand_over_button(app: &App, record: &Record, task: &Task, label: &str) -> Option<Button> {
     let placed = app.placed_at(&record.machine, &task.id)?;
     app.hands_over(placed.installation, task).then_some(())?;
     let key = placed.key.clone();
     Some(
-        Button::new("Hand to Collie")
+        Button::new(label)
             .variant(ButtonVariant::Submit)
             .disabled(placed.as_of.is_some())
-            .on_press(move |app: &mut App| app.open_hand_over(&key))
-            .build(k)
-            .key("plan-hand-over"),
+            .on_press(move |app: &mut App| app.open_hand_over(&key)),
+    )
+}
+
+/// The Task spec reader's Approve while its Task is planning, or what the host says is missing.
+pub(super) fn approve(app: &App, record: &Record, k: &Kit) -> Option<El> {
+    let task = app.task_of_record()?;
+    let hand_over = task.hand_over.as_ref()?;
+    (column_of(task) == Column::Planning && hand_over.started.is_none()).then_some(())?;
+    if hand_over.missing.is_empty() {
+        let approve = hand_over_button(app, record, task, "Approve: Hand to Collie…")?;
+        return Some(
+            approve
+                .control_size(ControlSize::Small)
+                .build(k)
+                .key("plan-approve"),
+        );
+    }
+    let missing = hand_over.missing.join("; ");
+    Some(
+        text(missing.clone())
+            .key("plan-approve-missing")
+            .label(missing)
+            .font(k.ty.small)
+            .color(k.c.text_muted)
+            .truncate()
+            .shrink(),
     )
 }
 
