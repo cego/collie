@@ -1982,7 +1982,8 @@ was started from that revision, the panel names it instead. A host too old to sa
 spec with no readiness. A Task whose Run has a plan shows that plan, as below, under the spec
 when the Task also keeps one. The whole panel scrolls as one, so every question, ticket, **Read
 and review** (beside the revision) and the readiness under the Run's plan can be reached however
-long the spec is.
+long the spec is. In either reader the list of files scrolls on its own, so the last ticket of a
+long plan opens like the first.
 
 The Task's open Decisions show above the plan, under **Needs you**: each Run's question with the
 same form its card and Overview answer it with, and a Proposal, such as an agent's hand-over

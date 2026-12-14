@@ -549,32 +549,34 @@ fn inside(at: [f32; 4], x: f32, y: f32) -> bool {
     x >= at[0] && x <= at[0] + at[2] && y >= at[1] && y <= at[1] + at[3]
 }
 
+/// Wheels the plan panel at a point beside the Run's reader, which scrolls on its own.
+fn wheel_panel(runtime: &mut Runtime<App>, dy: f32) {
+    let (port, _) = runtime
+        .presented("plan-panel-scroll")
+        .expect("the plan panel scrolls");
+    let reader = runtime.presented("plan-scroll").map(|(at, _)| at);
+    let x = port[0] + port[2] / 2.0;
+    let y = [
+        port[1] + 8.0,
+        port[1] + port[3] - 8.0,
+        port[1] + port[3] / 2.0,
+    ]
+    .into_iter()
+    .find(|y| reader.is_none_or(|at| !inside(at, x, *y)))
+    .expect("some of the panel is beside the reader");
+    runtime.pointer_move(x, y);
+    runtime.wheel(x, y, dy);
+    for at in 1..=6 {
+        runtime.frame(at as f64);
+    }
+    runtime.settle_all();
+    runtime.frame(7.0);
+}
+
 /// Wheels the panel top to end beside the Run's reader, which scrolls on its own.
 fn reached_by_scrolling(runtime: &mut Runtime<App>, keys: &[&str]) -> Vec<String> {
     let mut seen = Vec::new();
-    let wheel = |runtime: &mut Runtime<App>, dy: f32| {
-        let (port, _) = runtime
-            .presented("plan-panel-scroll")
-            .expect("the plan panel scrolls");
-        let reader = runtime.presented("plan-scroll").map(|(at, _)| at);
-        let x = port[0] + port[2] / 2.0;
-        let y = [
-            port[1] + 8.0,
-            port[1] + port[3] - 8.0,
-            port[1] + port[3] / 2.0,
-        ]
-        .into_iter()
-        .find(|y| reader.is_none_or(|at| !inside(at, x, *y)))
-        .expect("some of the panel is beside the reader");
-        runtime.pointer_move(x, y);
-        runtime.wheel(x, y, dy);
-        for at in 1..=6 {
-            runtime.frame(at as f64);
-        }
-        runtime.settle_all();
-        runtime.frame(7.0);
-    };
-    wheel(runtime, 50_000.0);
+    wheel_panel(runtime, 50_000.0);
     for _ in 0..80 {
         let (port, _) = runtime.presented("plan-panel-scroll").unwrap();
         for key in keys {
@@ -589,7 +591,7 @@ fn reached_by_scrolling(runtime: &mut Runtime<App>, keys: &[&str]) -> Vec<String
         if runtime.scroll_at_bottom("plan-panel-scroll") == Some(true) {
             break;
         }
-        wheel(runtime, -150.0);
+        wheel_panel(runtime, -150.0);
     }
     seen.sort();
     seen
@@ -656,10 +658,127 @@ fn every_control_of_a_long_plan_panel_is_reached_by_scrolling_it() {
             }),
             "{case}"
         );
-        let ([_, _, _, reader], _) = runtime.presented("plan-files").unwrap();
+        let ([_, _, _, reader], _) = runtime.presented("plan-files-scroll").unwrap();
         assert!(
             reader >= 200.0,
             "{case}: the Run's plan has {reader} points"
+        );
+    }
+}
+
+/// Wheels the reader's file list until `key` is wholly in view, or the list ends without it.
+fn wheel_files_to(runtime: &mut Runtime<App>, key: &str) -> bool {
+    for _ in 0..80 {
+        let (list, _) = runtime
+            .presented("plan-files-scroll")
+            .expect("the file list scrolls");
+        let panel = runtime
+            .presented("plan-panel-scroll")
+            .map_or([0.0, 0.0, 1180.0, 800.0], |(at, _)| at);
+        let top = list[1].max(panel[1]).max(0.0);
+        let bottom = (list[1] + list[3]).min(panel[1] + panel[3]).min(800.0);
+        if let Some((at, _)) = runtime.presented(key)
+            && at[1] >= top - 0.5
+            && at[1] + at[3] <= bottom + 0.5
+        {
+            return true;
+        }
+        if runtime.scroll_at_bottom("plan-files-scroll") == Some(true) {
+            return false;
+        }
+        let (x, y) = (list[0] + list[2] / 2.0, (top + bottom) / 2.0);
+        runtime.pointer_move(x, y);
+        runtime.wheel(x, y, -150.0);
+        for at in 1..=6 {
+            runtime.frame(at as f64);
+        }
+        runtime.settle_all();
+        runtime.frame(7.0);
+    }
+    false
+}
+
+fn states(runtime: &Runtime<App>, key: &str) -> Vec<String> {
+    let found = node(runtime, key).unwrap_or_else(|| panic!("no {key}"));
+    found["states"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|s| s.as_str().map(str::to_string))
+        .collect()
+}
+
+#[test]
+fn the_last_of_thirty_tickets_is_opened_in_each_reader_at_1180_by_800() {
+    let chat = json!({"terminal": "t-plan-chat", "harness": "claude", "model": "opus",
+        "status": "idle"});
+    let spec_tickets: Vec<Value> = (1..=30)
+        .map(|n| {
+            ticket(
+                &format!("{n:02}"),
+                &format!("Ticket {n}"),
+                "collie",
+                &["One."],
+            )
+        })
+        .collect();
+    let run_tickets: Vec<Value> = (1..=30)
+        .map(|n| {
+            json!({"file": format!("{n:02}-t.md"), "title": format!("Run ticket {n}"),
+            "done": false})
+        })
+        .collect();
+    let mut detail = run_detail_with_plan();
+    detail["detail"]["plan"]["tickets"] = json!(run_tickets);
+    for with_chat in [false, true] {
+        let mut more = json!({"run": "r1", "runs": ["r1"], "handOver": {"revision": 3.0,
+            "tickets": 30.0, "criteria": 30.0, "missing": [], "started": "r1"}});
+        if with_chat {
+            more["chat"] = chat.clone();
+        }
+        let harness = Harness::new();
+        let mut runtime = runtime_sized(&harness, planning(more), (1180.0, 800.0));
+        press(&mut runtime, "card-t-plan-name");
+        harness.fake.push("runDetail", Ok(detail.clone()));
+        harness
+            .fake
+            .answer("taskContext", Ok(context(spec(3.0, json!(spec_tickets)))));
+        settle(&harness, &mut runtime);
+
+        for _ in 0..40 {
+            if runtime.scroll_at_bottom("plan-panel-scroll") == Some(true) {
+                break;
+            }
+            wheel_panel(&mut runtime, -400.0);
+        }
+        let last_run = "plan-file-issues-30-t-md";
+        assert!(
+            wheel_files_to(&mut runtime, last_run),
+            "chat {with_chat}: the Run's last ticket is reached"
+        );
+        let ([_, y, _, h], _) = runtime.presented(last_run).unwrap();
+        let ([_, ry, _, _], _) = runtime.presented("plan-readiness").unwrap();
+        assert!(
+            y + h <= ry,
+            "chat {with_chat}: the Run's last ticket ends above readiness"
+        );
+        press(&mut runtime, last_run);
+        assert!(
+            states(&runtime, last_run).iter().any(|s| s == "checked"),
+            "chat {with_chat}: the Run's last ticket is open"
+        );
+
+        wheel_panel(&mut runtime, 50_000.0);
+        press(&mut runtime, "plan-read");
+        press(&mut runtime, "plan-shown/segment1");
+        assert!(
+            wheel_files_to(&mut runtime, "plan-file-ticket-30"),
+            "chat {with_chat}: the spec's last ticket is reached"
+        );
+        press(&mut runtime, "plan-file-ticket-30");
+        assert!(
+            name(&runtime, "plan-raw").starts_with("# 30: Ticket 30"),
+            "chat {with_chat}: the spec's last ticket is open"
         );
     }
 }

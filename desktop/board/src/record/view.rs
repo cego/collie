@@ -3723,7 +3723,13 @@ pub(super) fn reader(app: &App, record: &Record, read: Read<'_>, k: &Kit) -> El 
         .grow(1.0)
         .min_h(0.0)
         .w_full()
-        .child(files)
+        .child(
+            col()
+                .w(240.0)
+                .min_h(0.0)
+                .h_full()
+                .child(scrolled("plan-files-scroll", files)),
+        )
         .child(content);
     if spec.is_some() {
         return both;
