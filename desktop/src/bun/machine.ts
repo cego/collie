@@ -1511,10 +1511,15 @@ const filedSaid = (filed: ActionResult["filed"]) =>
 const collieAction = (
   action:
     | Extract<DesktopAction, { _tag: "ProjectCreate" }>
+    | Extract<DesktopAction, { _tag: "ProjectSuggestionDismiss" }>
+    | Extract<DesktopAction, { _tag: "LinearIntake" }>
+    | Extract<DesktopAction, { _tag: "IssueIntake" }>
     | Extract<DesktopAction, { _tag: "ProjectStar" }>
     | Extract<DesktopAction, { _tag: "ProjectUnstar" }>
     | Extract<DesktopAction, { _tag: "ProjectArchive" }>
     | Extract<DesktopAction, { _tag: "ProjectRestore" }>
+    | Extract<DesktopAction, { _tag: "ProjectSetRepository" }>
+    | Extract<DesktopAction, { _tag: "ProjectLinkLinear" }>
     | Extract<DesktopAction, { _tag: "ProjectDescribe" }>
     | Extract<DesktopAction, { _tag: "ProjectArtefactRemove" }>
     | Extract<DesktopAction, { _tag: "ProjectArtefactRestore" }>
@@ -1528,8 +1533,16 @@ const collieAction = (
 ) => {
   const returned: Action = (() => {
     switch (action._tag) {
-      case "ProjectCreate":
-        return { kind: "project_create", name: action.name };
+      case "ProjectCreate": {
+        const { _tag, ...fields } = action;
+        return { kind: "project_create", ...fields };
+      }
+      case "ProjectSuggestionDismiss":
+        return { kind: "project_suggestion_dismiss", key: action.key };
+      case "LinearIntake":
+        return { kind: "linear_intake", issue: action.issue, project: action.project };
+      case "IssueIntake":
+        return { kind: "issue_intake", issue: action.issue, project: action.project };
       case "ProjectStar":
         return { kind: "project_star", project: action.project };
       case "ProjectUnstar":
@@ -1538,6 +1551,14 @@ const collieAction = (
         return { kind: "project_archive", project: action.project };
       case "ProjectRestore":
         return { kind: "project_restore", project: action.project };
+      case "ProjectSetRepository":
+        return {
+          kind: "project_set_repository",
+          project: action.project,
+          repository: action.repository,
+        };
+      case "ProjectLinkLinear":
+        return { kind: "project_link_linear", project: action.project, linear: action.linear };
       case "ProjectDescribe": {
         const describe: Mutable<Extract<Action, { kind: "project_describe" }>> = {
           kind: "project_describe",
@@ -1601,6 +1622,14 @@ const aboutOf = (action: DesktopAction) => {
       };
     case "ProjectCreate":
       return { about: action.name, what: `a Project called ${action.name}` };
+    case "ProjectSuggestionDismiss":
+      return { about: action.key, what: `dismissing the suggestion ${action.key}` };
+    case "LinearIntake":
+    case "IssueIntake":
+      return {
+        about: action.issue,
+        what: `taking ${action.issue} in as a Task of ${action.project}`,
+      };
     case "ProjectStar":
     case "ProjectUnstar":
     case "ProjectArchive":
@@ -1611,6 +1640,10 @@ const aboutOf = (action: DesktopAction) => {
       };
     case "ProjectDescribe":
       return { about: action.project, what: `the description of ${action.project}` };
+    case "ProjectSetRepository":
+      return { about: action.project, what: `the repository of ${action.project}` };
+    case "ProjectLinkLinear":
+      return { about: action.project, what: `the Linear link of ${action.project}` };
     case "ProjectArtefactRemove":
       return { about: action.project, what: `removing ${action.id} from ${action.project}` };
     case "ProjectArtefactRestore":
@@ -1819,10 +1852,15 @@ export const act = (
           );
       case "Start":
       case "ProjectCreate":
+      case "ProjectSuggestionDismiss":
+      case "LinearIntake":
+      case "IssueIntake":
       case "ProjectStar":
       case "ProjectUnstar":
       case "ProjectArchive":
       case "ProjectRestore":
+      case "ProjectSetRepository":
+      case "ProjectLinkLinear":
       case "ProjectDescribe":
       case "ProjectArtefactRemove":
       case "ProjectArtefactRestore":
@@ -1987,8 +2025,14 @@ export const taskChangesOn = (door: Reached, task: string) =>
 
 export const projectAboutOn = (door: Reached, project: string) =>
   over(door, door.desktop.projectAbout({ project }));
-export const projectSourcesOn = (door: Reached, project: string) =>
-  over(door, door.desktop.projectDescriptionSources({ project }));
+export const projectSourcesOn = (
+  door: Reached,
+  about: { readonly project?: string; readonly repository?: string },
+) => over(door, door.desktop.projectDescriptionSources(about));
+export const projectRepositoriesOn = (door: Reached) =>
+  over(door, door.desktop.projectRepositories());
+export const projectBacklogOn = (door: Reached, project: string, after: string | undefined) =>
+  over(door, door.desktop.projectBacklog(after === undefined ? { project } : { project, after }));
 export const capabilitiesOn = (door: Reached) =>
   door.desktop.capabilities().pipe(
     Effect.catchCause((cause) => {

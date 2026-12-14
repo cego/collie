@@ -114,6 +114,7 @@ export interface ProposalsApi {
   readonly ofRun: (run: string) => Effect.Effect<ReadonlyArray<ProposalLine>>;
   readonly all: Effect.Effect<ReadonlyArray<ProposalLine>>;
   readonly ofManagers: Effect.Effect<ReadonlyArray<ProposalLine>>;
+  readonly guidanceWaiting: Effect.Effect<ReadonlyMap<string, number>>;
   readonly journalOf: (id: string) => Effect.Effect<string | null>;
   readonly append: (journal: string, line: ProposalLine) => Effect.Effect<void>;
   // WARNING: the read and the append are one act, so two confirmations cannot both pass.
@@ -152,6 +153,12 @@ export const proposalsLayer = Layer.effect(Proposals)(
           SELECT proposal FROM collie_proposals WHERE manager IS NOT NULL
         )
       `.pipe(Effect.map(decoded), Effect.orDie),
+      guidanceWaiting: sql<{ readonly project: string; readonly waiting: number }>`
+        SELECT project, count(*) AS waiting FROM collie_guidance_waiting GROUP BY project
+      `.pipe(
+        Effect.map((rows) => new Map(Arr.map(rows, (row) => [row.project, row.waiting] as const))),
+        Effect.orDie,
+      ),
       journalOf: (id) =>
         sql<{ readonly journal: string }>`
           SELECT journal FROM collie_proposals WHERE proposal = ${id} AND kind = 'proposal' LIMIT 1
@@ -186,6 +193,8 @@ export const proposalsLayer = Layer.effect(Proposals)(
 export const proposalsOf = (run: string) => Proposals.use((proposals) => proposals.ofRun(run));
 
 export const everyProposal = Proposals.use((proposals) => proposals.all);
+
+export const guidanceWaiting = Proposals.use((proposals) => proposals.guidanceWaiting);
 
 export const journalOf = (id: string) => Proposals.use((proposals) => proposals.journalOf(id));
 

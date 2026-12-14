@@ -116,8 +116,9 @@ export const ActionSchema = Schema.Union([
     ),
     repository: Schema.optionalKey(Repository),
     linear: Schema.optionalKey(
-      Schema.String.annotate({
-        description: "The Linear project's URL, slug id or id, linked in the same operation",
+      Schema.NullOr(Schema.String).annotate({
+        description:
+          "The Linear project's URL, slug id or id, linked in the same operation; null links none, not even a suggestion's",
       }),
     ),
     description: Schema.optionalKey(

@@ -335,6 +335,7 @@ import {
   actorName,
   answeredBy,
   guidanceListing,
+  guidanceWaiting,
   projectAbout,
   journalOf,
   LineSchema as ProposalLineSchema,
@@ -1939,6 +1940,7 @@ const hostBoard = (dir: string) =>
               );
         return projectViews({
           installation,
+          guidanceWaiting: yield* guidanceWaiting,
           projects: Arr.map(projects, (one) => ({
             id: one.id,
             name: one.name,
