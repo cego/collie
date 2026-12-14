@@ -4056,8 +4056,10 @@ export const frontDoorHandlers = (
             Effect.provideContext(bun),
           ),
         projectBacklog: ({ project, after }) =>
-          projectBacklog(env, project, after, taskRuns, (id, link, finishing, unjudged) =>
-            suggestFinished(env, id, link, finishing, unjudged).pipe(Effect.provideContext(bun)),
+          projectBacklog(env, project, after, taskRuns, (id, link, finishing, unjudged, refs) =>
+            suggestFinished(env, id, link, finishing, unjudged, refs).pipe(
+              Effect.provideContext(bun),
+            ),
           ).pipe(
             Effect.mapError((cause) => new HostRefused({ reason: reason(cause) })),
             Effect.provideContext(bun),
@@ -4452,6 +4454,7 @@ export const frontDoorHandlers = (
                         false,
                         text,
                         skip,
+                        taskRuns,
                       ),
                     );
                     carrying.delete(carryingKey(proposal, request));

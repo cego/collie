@@ -514,7 +514,7 @@ for (const [forge, repository, url, id] of [
   ["github", PAYMENTS_REPO, PULL, "github.com/cego/payments#7"],
   ["gitlab", LAB_REPO, LAB_MR, "gitlab.example.com/cego/payments!7"],
 ] as const) {
-  test(`a ${forge} repository with no production environment is finished by a release tag that contains the merge, and unjudged without one`, () => {
+  test(`a ${forge} repository with no production environment is finished by a release tag that contains the merge, and is unjudged without one while a yes is refused`, () => {
     const model = (over: Partial<ForgeModel>) => {
       const returned: ForgeModel = {
         ...forgeModel(forge, repository),
@@ -536,7 +536,21 @@ for (const [forge, repository, url, id] of [
           why: "Released in v1.4.0",
         });
 
+        const suggestion = (yield* backlogOf(door, payments)).suggestion;
         yield* faked.set(model({ releases: [{ tag: "v1.3.0", sha: "01dbe11" }] }));
+        const refused = yield* (yield* operatorOf(host))
+          .confirm({
+            proposal: suggestion?.id ?? "",
+            hash: suggestion?.hash ?? "",
+            request: "yes-1",
+          })
+          .pipe(Effect.flip);
+        expect(refused).toMatchObject({
+          refused: "not_current",
+          detail: expect.stringContaining(
+            "PAY-1 is no longer finished: No production environment and no release tag",
+          ),
+        });
         expect(rowOf(yield* backlogOf(door, payments), "PAY-1")?.finished).toEqual({
           mrs: [{ id, url, state: "merged" }],
           going: false,
@@ -782,6 +796,7 @@ test("a backlog read with a finished issue suggests moving it to its team's comp
         hash: expect.any(String),
         state: "Released",
         issues: ["PAY-1"],
+        states: ["Released"],
       });
       expect(moves()).toEqual([]);
     }),
@@ -809,8 +824,9 @@ const finishedIssues = (host: Host, two: boolean) =>
     const { payments, task } = yield* linkedIssue(door);
     withReleased(linear);
     yield* worked(host, task, "owns-mr", PULL);
+    let second: { task?: string } | undefined;
     if (two) {
-      const second = yield* acted(
+      second = yield* acted(
         door,
         { kind: "linear_intake", issue: "PAY-2", project: payments },
         "in-PAY-2",
@@ -819,7 +835,13 @@ const finishedIssues = (host: Host, two: boolean) =>
     }
     const suggestion = (yield* backlogOf(door, payments)).suggestion;
     expect(suggestion?.issues).toEqual(two ? ["PAY-1", "PAY-2"] : ["PAY-1"]);
-    return { door, payments, proposal: suggestion?.id ?? "", hash: suggestion?.hash ?? "" };
+    return {
+      door,
+      payments,
+      second: second?.task ?? "",
+      proposal: suggestion?.id ?? "",
+      hash: suggestion?.hash ?? "",
+    };
   });
 
 test("the operator's yes moves each suggested issue to that state, even after the 30 minutes other proposals last", () =>
@@ -926,6 +948,7 @@ test("a Linear key without write access fails the move with Linear's message and
       const carried = yield* operator.confirm({ proposal, hash, request: "move-1" });
       const [step] = carried.results;
       expect(step?.state).toBe("failed");
+      expect(step?.note).toStartWith("PAY-1: ");
       expect(step?.note).toContain("Invalid scope: `write` required");
       expect(step?.note).toContain("give this Machine's Linear key write access");
       expect(linearState(1)?.name).toBe("Todo");
@@ -1036,6 +1059,7 @@ test("a grown finished set replaces the suggestion, Not now holds until another 
         hash: expect.any(String),
         state: "Released",
         issues: ["PAY-1", "PAY-2"],
+        states: ["Released", "Released"],
       });
       const second = suggestedSecond!;
       expect(second.id).not.toBe(first?.id);
@@ -1061,6 +1085,10 @@ test("a grown finished set replaces the suggestion, Not now holds until another 
       expect(third?.issues).toEqual(["PAY-1", "PAY-2", "PAY-3"]);
       expect(third?.putOff).toBeUndefined();
       expect(third?.id).not.toBe(second.id);
+      const superseded = yield* operator
+        .confirm({ proposal: second.id ?? "", hash: second.hash ?? "", request: "late-yes" })
+        .pipe(Effect.flip);
+      expect(superseded).toMatchObject({ refused: "not_pending" });
       expect(moves()).toEqual([]);
     }),
   ));
@@ -1104,9 +1132,301 @@ test("the operator's yes with the second issue left out moves only the first, an
       expect(read.moved).toEqual({
         at: expect.any(String),
         state: "Released",
-        issues: [{ id: issueId(1), ref: "PAY-1", canMoveBack: true }],
+        issues: [{ id: issueId(1), ref: "PAY-1", canMoveBack: true, state: "Released" }],
       });
       expect(read.suggestion).toBeUndefined();
+    }),
+  ));
+
+const shippedOnOps = (n: number) => {
+  linear.states.push({
+    id: "state-shipped",
+    name: "Shipped",
+    type: "completed",
+    position: 2,
+    team: "team-ops",
+  });
+  const at = Option.getOrThrow(Arr.findFirstIndex(linear.issues, (one) => one.id === issueId(n)));
+  linear.issues[at] = { ...linear.issues[at]!, team: "team-ops" };
+};
+
+test("issues of two teams are suggested to each team's own completed state, and the backlog's moved names each one's", () =>
+  hosting(bothMerged(), "github", (host) =>
+    Effect.gen(function* () {
+      shippedOnOps(2);
+      const { door, payments, proposal, hash } = yield* finishedIssues(host, true);
+      expect((yield* backlogOf(door, payments)).suggestion?.states).toEqual([
+        "Released",
+        "Shipped",
+      ]);
+      yield* (yield* operatorOf(host)).confirm({ proposal, hash, request: "move-1" });
+      expect((yield* backlogOf(door, payments)).moved?.issues).toEqual([
+        { id: issueId(1), ref: "PAY-1", canMoveBack: true, state: "Released" },
+        { id: issueId(2), ref: "PAY-2", canMoveBack: true, state: "Shipped" },
+      ]);
+    }),
+  ));
+
+test("Not now holds across reads, and the human's later yes confirms the suggestion they put off, once", () =>
+  hosting(mergedPull({ environments: production(MERGED) }), "github", (host) =>
+    Effect.gen(function* () {
+      const { door, payments, proposal, hash } = yield* finishedIssues(host, false);
+      const operator = yield* operatorOf(host);
+      yield* operator.decline({ proposal, hash, request: "not-now" });
+      for (const _ of [1, 2]) {
+        expect((yield* backlogOf(door, payments)).suggestion).toMatchObject({
+          id: proposal,
+          putOff: true,
+        });
+      }
+      const carried = yield* operator.confirm({ proposal, hash, request: "move-1" });
+      expect(carried.results).toMatchObject([{ kind: "linear_complete", state: "applied" }]);
+      expect(linearState(1)?.name).toBe("Released");
+      const read = yield* backlogOf(door, payments);
+      expect(read.suggestion).toBeUndefined();
+      expect(read.moved?.issues).toMatchObject([{ ref: "PAY-1", canMoveBack: true }]);
+      const twice = yield* operator
+        .confirm({ proposal, hash, request: "move-2" })
+        .pipe(Effect.flip);
+      expect(twice).toMatchObject({ detail: `"${proposal}" is already confirmed` });
+      const late = yield* operator
+        .decline({ proposal, hash, request: "not-now-2" })
+        .pipe(Effect.flip);
+      expect(late).toMatchObject({ detail: `"${proposal}" is already confirmed` });
+      expect(moves()).toHaveLength(1);
+    }),
+  ));
+
+test("a put-off suggestion keeps its Not now and marks an issue no longer finished stale, and that issue's return is not growth", () =>
+  hosting(bothMerged(), "github", (host, faked) =>
+    Effect.gen(function* () {
+      const { door, payments, proposal, hash } = yield* finishedIssues(host, true);
+      const operator = yield* operatorOf(host);
+      yield* operator.decline({ proposal, hash, request: "not-now" });
+      yield* faked.set(
+        mergedPull({
+          mrs: [
+            { project: PAYMENTS_REPO, iid: "7", state: "merged", mergedSha: MERGED },
+            { project: PAYMENTS_REPO, iid: "8", state: "merged", mergedSha: MERGED_8 },
+          ],
+          environments: production(MERGED),
+        }),
+      );
+      expect((yield* backlogOf(door, payments)).suggestion).toMatchObject({
+        id: proposal,
+        issues: ["PAY-1", "PAY-2"],
+        stale: [1],
+        putOff: true,
+      });
+      yield* faked.set(bothMerged());
+      const back = (yield* backlogOf(door, payments)).suggestion;
+      expect(back).toMatchObject({ id: proposal, putOff: true });
+      expect(back?.stale).toBeUndefined();
+    }),
+  ));
+
+test("a put-off suggestion marks an issue stale that lost its release tag, though the backlog leaves it unjudged", () => {
+  const tagged = (carried: ReadonlyArray<string>) => {
+    const returned: ForgeModel = {
+      ...forgeModel("github", PAYMENTS_REPO),
+      mrs: [
+        { project: PAYMENTS_REPO, iid: "7", state: "merged", mergedSha: MERGED },
+        { project: PAYMENTS_REPO, iid: "8", state: "merged", mergedSha: MERGED_8 },
+      ],
+      releases: [{ tag: "v1.4.0", sha: "be11e5d" }],
+      ancestry: { be11e5d: carried },
+    };
+    return returned;
+  };
+  return hosting(tagged([MERGED, MERGED_8]), "github", (host, faked) =>
+    Effect.gen(function* () {
+      const { door, payments, proposal, hash } = yield* finishedIssues(host, true);
+      yield* (yield* operatorOf(host)).decline({ proposal, hash, request: "not-now" });
+      yield* faked.set(tagged([MERGED]));
+      expect(rowOf(yield* backlogOf(door, payments), "PAY-2")?.finished?.verdict).toBe("unjudged");
+      expect((yield* backlogOf(door, payments)).suggestion).toMatchObject({
+        id: proposal,
+        hash,
+        stale: [1],
+        putOff: true,
+      });
+    }),
+  );
+});
+
+test("a suggestion names an issue by its current identifier after it moved team, pending and put off alike, keeping its id and hash", () =>
+  hosting(bothMerged(), "github", (host) =>
+    Effect.gen(function* () {
+      const { door, payments, proposal, hash } = yield* finishedIssues(host, true);
+      const at = Option.getOrThrow(
+        Arr.findFirstIndex(linear.issues, (one) => one.id === issueId(2)),
+      );
+      linear.issues[at] = { ...linear.issues[at]!, identifier: "OPS-19" };
+      const renamed = { id: proposal, hash, issues: ["PAY-1", "OPS-19"] };
+      expect((yield* backlogOf(door, payments)).suggestion).toMatchObject(renamed);
+      yield* (yield* operatorOf(host)).decline({ proposal, hash, request: "not-now" });
+      expect((yield* backlogOf(door, payments)).suggestion).toMatchObject({
+        ...renamed,
+        putOff: true,
+      });
+    }),
+  ));
+
+test("a pending suggestion kept while one issue is unjudged marks another that waits stale", () =>
+  hosting(
+    mergedPull({
+      mrs: [
+        { project: PAYMENTS_REPO, iid: "7", state: "merged", mergedSha: MERGED },
+        { project: PAYMENTS_REPO, iid: "8", state: "merged", mergedSha: MERGED_8 },
+        { project: PAYMENTS_REPO, iid: "9", state: "merged", mergedSha: MERGED },
+      ],
+      environments: production(MERGED_8),
+      ancestry: { [MERGED_8]: [MERGED] },
+    }),
+    "github",
+    (host, faked) =>
+      Effect.gen(function* () {
+        const door = yield* host.door;
+        const { payments, task } = yield* linkedIssue(door);
+        withReleased(linear);
+        yield* worked(host, task, "owns-mr", PULL);
+        const second = yield* acted(
+          door,
+          { kind: "linear_intake", issue: "PAY-2", project: payments },
+          "in-PAY-2",
+        );
+        yield* worked(host, second?.task ?? "", "owns-mr", PULL_8);
+        const third = yield* acted(
+          door,
+          { kind: "linear_intake", issue: "PAY-3", project: payments },
+          "in-PAY-3",
+        );
+        yield* worked(host, third?.task ?? "", "owns-mr", PULL_9);
+        const suggestion = (yield* backlogOf(door, payments)).suggestion;
+        expect(suggestion?.issues).toEqual(["PAY-1", "PAY-2", "PAY-3"]);
+        yield* worked(host, second?.task ?? "", "asks-on-mr", PULL_8);
+        yield* faked.set(bothMerged());
+        const read = yield* backlogOf(door, payments);
+        expect(rowOf(read, "PAY-3")?.finished?.verdict).toBe("unjudged");
+        expect(read.suggestion).toMatchObject({
+          id: suggestion?.id,
+          hash: suggestion?.hash,
+          stale: [1],
+        });
+        expect(read.suggestion?.putOff).toBeUndefined();
+      }),
+  ));
+
+test("a yes moves both issues though one changed identifier when it moved team in the same Project", () =>
+  hosting(bothMerged(), "github", (host) =>
+    Effect.gen(function* () {
+      const { proposal, hash } = yield* finishedIssues(host, true);
+      const at = Option.getOrThrow(
+        Arr.findFirstIndex(linear.issues, (one) => one.id === issueId(2)),
+      );
+      linear.issues[at] = { ...linear.issues[at]!, identifier: "OPS-19" };
+      yield* (yield* operatorOf(host)).confirm({ proposal, hash, request: "move-1" });
+      expect(Arr.map(moves(), (one) => one.variables.id)).toEqual([issueId(1), issueId(2)]);
+    }),
+  ));
+
+test("a yes to a suggestion no longer current is refused before Linear is written, though no read replaced it", () =>
+  hosting(bothMerged(), "github", (host) =>
+    Effect.gen(function* () {
+      const { second, proposal, hash } = yield* finishedIssues(host, true);
+      yield* worked(host, second, "asks-on-mr", PULL_8);
+      const operator = yield* operatorOf(host);
+      const refused = yield* operator
+        .confirm({ proposal, hash, request: "move-1" })
+        .pipe(Effect.flip);
+      expect(refused).toMatchObject({
+        refused: "not_current",
+        detail: expect.stringContaining("PAY-2 is no longer finished: A Run is still going"),
+      });
+      expect(moves()).toHaveLength(0);
+      const carried = yield* operator.confirm({ proposal, hash, request: "move-2", skip: [1] });
+      expect(carried.results).toMatchObject([
+        { kind: "linear_complete", state: "applied" },
+        { kind: "linear_complete", state: "skipped" },
+      ]);
+      expect(Arr.map(moves(), (one) => one.variables.id)).toEqual([issueId(1)]);
+    }),
+  ));
+test("a yes is refused for an issue that left the Project, though Linear never moved it", () =>
+  hosting(bothMerged(), "github", (host) =>
+    Effect.gen(function* () {
+      const { proposal, hash } = yield* finishedIssues(host, true);
+      const at = Option.getOrThrow(
+        Arr.findFirstIndex(linear.issues, (one) => one.id === issueId(2)),
+      );
+      linear.issues[at] = { ...linear.issues[at]!, project: linear.projects[1]!.id };
+      const refused = yield* (yield* operatorOf(host))
+        .confirm({ proposal, hash, request: "move-1" })
+        .pipe(Effect.flip);
+      expect(refused).toMatchObject({
+        refused: "not_current",
+        detail: expect.stringContaining("PAY-2 is no longer in the Project"),
+      });
+      expect(moves()).toHaveLength(0);
+    }),
+  ));
+
+test("a yes is refused for an issue whose Task has a Run going again, even while the forge cannot be read", () =>
+  hosting(bothMerged(), "github", (host, faked) =>
+    Effect.gen(function* () {
+      const { door, payments, second, proposal, hash } = yield* finishedIssues(host, true);
+      yield* worked(host, second, "asks-on-mr", PULL_8);
+      yield* faked.set({ ...bothMerged(), deploysDown: true });
+      const refused = yield* (yield* operatorOf(host))
+        .confirm({ proposal, hash, request: "move-1" })
+        .pipe(Effect.flip);
+      expect(refused).toMatchObject({
+        refused: "not_current",
+        detail: expect.stringContaining("PAY-2 is no longer finished: A Run is still going"),
+      });
+      expect(moves()).toHaveLength(0);
+      expect(rowOf(yield* backlogOf(door, payments), "PAY-2")?.finished).toMatchObject({
+        verdict: "unjudged",
+        why: expect.stringContaining("GitHub could not be read"),
+      });
+    }),
+  ));
+
+test("a yes checks its issues in one Linear read, though they are past the backlog's first page", () =>
+  hosting(bothMerged(), "github", (host) =>
+    Effect.gen(function* () {
+      const { proposal, hash } = yield* finishedIssues(host, true);
+      const first = linear.issues[0]!;
+      linear.issues.unshift(
+        ...Arr.map(Arr.range(1, 50), (n) => ({
+          ...first,
+          id: `filler-${n}`,
+          identifier: `PAY-${100 + n}`,
+        })),
+      );
+      const from = linear.seen.length;
+      yield* (yield* operatorOf(host)).confirm({ proposal, hash, request: "move-1" });
+      const checks = Arr.filter(
+        linear.seen.slice(from),
+        (one) => one.operation !== "IssueState" && one.operation !== "MoveIssue",
+      );
+      expect(checks).toHaveLength(1);
+      expect(Arr.map(moves(), (one) => one.variables.id)).toEqual([issueId(1), issueId(2)]);
+    }),
+  ));
+
+test("a second yes after a move is answered as already confirmed, even when Linear cannot be read", () =>
+  hosting(mergedPull({ environments: production(MERGED) }), "github", (host) =>
+    Effect.gen(function* () {
+      const { proposal, hash } = yield* finishedIssues(host, false);
+      const operator = yield* operatorOf(host);
+      yield* operator.confirm({ proposal, hash, request: "move-1" });
+      linear.faults.push("rate");
+      const again = yield* operator
+        .confirm({ proposal, hash, request: "move-2" })
+        .pipe(Effect.flip);
+      expect(again).toMatchObject({ detail: `"${proposal}" is already confirmed` });
+      expect(moves()).toHaveLength(1);
     }),
   ));
 
@@ -1149,7 +1469,7 @@ test("the operator's move back returns the issue to its earlier state, and the b
       ]);
       expect(linearState(1)?.name).toBe("Todo");
       expect((yield* backlogOf(door, payments)).moved?.issues).toEqual([
-        { id: issueId(1), ref: "PAY-1", canMoveBack: false },
+        { id: issueId(1), ref: "PAY-1", canMoveBack: false, state: "Released" },
       ]);
     }),
   ));
