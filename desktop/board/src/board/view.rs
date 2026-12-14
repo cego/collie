@@ -1315,6 +1315,7 @@ fn card(app: &App, k: &Kit, p: &Placed<'_>, id: &str, layer: &mut Vec<El>) -> El
                         .gap(6.0)
                         .center_y()
                         .min_w(0.0)
+                        .shrink()
                         .child(el().w(7.0).h(7.0).radius(3.5).fill(c.text_faint))
                         .child(
                             text(name.clone())

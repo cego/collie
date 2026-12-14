@@ -2299,6 +2299,64 @@ fn in_payments(mut card: Value, following: bool) -> Value {
     card
 }
 #[test]
+fn a_cards_long_project_name_truncates_before_its_menu_on_a_narrow_board() {
+    let harness = Harness::new();
+    let name = "Collie Desktop redesign of the Employee Agent Gateway";
+    let mut app = app(
+        &harness,
+        vec![snapshot_with(
+            &pc(),
+            vec![in_payments(
+                task(
+                    "t-1",
+                    "Implement",
+                    "blocked",
+                    json!({"phase": "review", "needs": true}),
+                ),
+                false,
+            )],
+            vec![project("project-payments", name, false, false)],
+        )],
+    );
+    app.nav.chat.set_open(false);
+    let mut runtime = runtime(app);
+    for size in [(960.0, 720.0), (1920.0, 1080.0)] {
+        runtime.set_viewport(size, 1.0);
+        settle_layout(&mut runtime);
+        let elements = runtime.elements();
+        let rect = |pick: &dyn Fn(&rune::ElementInfo) -> bool, what: &str| {
+            elements
+                .iter()
+                .find(|e| pick(e))
+                .unwrap_or_else(|| panic!("no {what} at {size:?}"))
+                .rect
+        };
+        let card_path = elements
+            .iter()
+            .find(|e| e.key.as_deref() == Some("card-t-1"))
+            .map(|e| format!("{}/", e.path))
+            .expect("the card");
+        let card = rect(&|e| e.key.as_deref() == Some("card-t-1"), "card");
+        let state = rect(&|e| e.key.as_deref() == Some("card-t-1-state"), "state");
+        let menu = rect(&|e| e.key.as_deref() == Some("card-t-1-menu"), "menu");
+        let chip = rect(
+            &|e| e.path.starts_with(&card_path) && e.text.as_deref() == Some(name),
+            "project",
+        );
+        for (what, part) in [("state", state), ("project", chip), ("menu", menu)] {
+            assert!(
+                inside(part, card),
+                "{what} at {part:?} leaves the card at {card:?} ({size:?})"
+            );
+        }
+        assert!(
+            !overlap(chip, menu) && !overlap(chip, state),
+            "the project at {chip:?} runs under the state {state:?} or menu {menu:?} ({size:?})"
+        );
+    }
+}
+
+#[test]
 fn the_sidebar_lists_projects_starred_first_with_what_needs_you_and_settings_still_last() {
     let harness = Harness::new();
     let items = vec![snapshot_with(
