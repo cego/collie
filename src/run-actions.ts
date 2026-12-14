@@ -3346,6 +3346,12 @@ const openingChat = (task: string) => {
 const sourceFile = (stateDir: string, task: string) =>
   Effect.map(Path.Path, (path) => path.join(stateDir, "task-chats", task, "source"));
 
+const sourcesKept = new Map<string, number>();
+
+// WARNING: a board's cached readiness is read again for a Task whose planning checkout this host cut since.
+export const sourceMarkOf = (stateDir: string, task: string) =>
+  sourcesKept.get(`${stateDir}/${task}`) ?? 0;
+
 export const planningSource = Effect.fn("RunActions.planningSource")(function* (
   stateDir: string,
   task: string,
@@ -3366,6 +3372,7 @@ const keepSource = Effect.fn("RunActions.keepSource")(function* (
   const at = yield* sourceFile(stateDir, task);
   yield* fs.makeDirectory((yield* Path.Path).dirname(at), { recursive: true });
   yield* fs.writeFileString(at, source);
+  sourcesKept.set(`${stateDir}/${task}`, sourceMarkOf(stateDir, task) + 1);
 });
 
 const forgetSource = (stateDir: string, task: string) =>

@@ -434,7 +434,12 @@ test("task_chat with a checkout's name plans in one detached worktree of it, cut
         expect(yield* planningSource(world.state, unpushed)).toBeNull();
 
         const door = yield* frontDoor(socketOf(world.state));
-        const handOverOf = (owner: string) =>
+        const handOverOf = (
+          owner: string,
+          wanted: (
+            read: { readonly revision: number; readonly workspace?: string } | undefined,
+          ) => boolean = (read) => read?.revision === 1,
+        ) =>
           until(
             () =>
               door.boardFresh().pipe(
@@ -448,7 +453,7 @@ test("task_chat with a checkout's name plans in one detached worktree of it, cut
                 ),
                 Effect.orDie,
               ),
-            (read) => read?.revision === 1,
+            wanted,
           );
         for (const owner of [task, unpushed]) {
           yield* door.act({
@@ -460,6 +465,19 @@ test("task_chat with a checkout's name plans in one detached worktree of it, cut
         }
         expect((yield* handOverOf(task))?.workspace).toBe(app);
         expect(yield* handOverOf(unpushed)).not.toHaveProperty("workspace");
+
+        const late = yield* created(world, "Plan before its checkout");
+        yield* door.act({
+          actions: [
+            { kind: "task_edit_spec" as const, task: late, text: "# Plan\n", base_revision: 0 },
+          ],
+          request: `spec-${late}`,
+        });
+        expect(yield* handOverOf(late)).not.toHaveProperty("workspace");
+        yield* chatOf(world, late, "chat-7", "app");
+        expect((yield* handOverOf(late, (read) => read?.workspace !== undefined))?.workspace).toBe(
+          app,
+        );
       }),
     [],
   ));

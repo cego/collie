@@ -5,7 +5,7 @@ use collie_desktop_board::App;
 use collie_desktop_board::calls::CallError;
 use collie_desktop_board::calls::testing::Harness;
 use collie_desktop_board::view;
-use rune::{Env, Runtime};
+use rune::{Env, Key, KeyEvent, Mods, Runtime};
 use serde_json::{Value, json};
 
 const NOW: f64 = 1_794_398_400_000.0;
@@ -837,12 +837,21 @@ fn hand_to_collie_from_the_plan_panel_says_what_it_will_do_and_sends_one_task_st
     press(&mut runtime, "hand-start");
     assert_eq!(
         starts(&harness),
-        [json!({"installation": "inst-pc", "task": "t-plan", "revision": 3, "workflow": "implement",
-            "inputs": {"onto": "master"}, "workspace": "/home/mk/work/collie"})]
+        [
+            json!({"installation": "inst-pc", "task": "t-plan", "revision": 3, "workflow": "implement",
+            "inputs": {"onto": "master"}, "workspace": "/home/mk/work/collie"})
+        ]
     );
-    assert!(harness.fake.answer("taskStart", Ok(json!({"_tag": "Started", "run": "run-9"}))));
+    assert!(
+        harness
+            .fake
+            .answer("taskStart", Ok(json!({"_tag": "Started", "run": "run-9"})))
+    );
     settle(&harness, &mut runtime);
-    assert!(node(&runtime, "hand-summary").is_none(), "the form closes once it started");
+    assert!(
+        node(&runtime, "hand-summary").is_none(),
+        "the form closes once it started"
+    );
 }
 
 #[test]
@@ -856,16 +865,26 @@ fn change_lists_only_workflows_that_take_a_work_source_with_their_inputs_at_thei
         keys_starting(&runtime, "hand-workflow-"),
         ["hand-workflow-implement", "hand-workflow-build-dir"]
     );
-    assert!(node(&runtime, "hand-input-plan").is_none(), "the plan is the spec, not typed");
-    assert_eq!(node(&runtime, "hand-input-onto/input").unwrap()["value"], "master");
+    assert!(
+        node(&runtime, "hand-input-plan").is_none(),
+        "the plan is the spec, not typed"
+    );
+    assert_eq!(
+        node(&runtime, "hand-input-onto/input").unwrap()["value"],
+        "master"
+    );
     assert!(said_in(&runtime, "hand-machine").contains("mk-pc"));
     press(&mut runtime, "hand-input-then/segment3");
-    assert!(name(&runtime, "hand-summary").ends_with("When the merge request is open, release it."));
+    assert!(
+        name(&runtime, "hand-summary").ends_with("When the merge request is open, release it.")
+    );
     press(&mut runtime, "hand-start");
     assert_eq!(
         starts(&harness),
-        [json!({"installation": "inst-pc", "task": "t-plan", "revision": 3, "workflow": "implement",
-            "inputs": {"onto": "master", "then": "release"}, "workspace": "/home/mk/work/collie"})]
+        [
+            json!({"installation": "inst-pc", "task": "t-plan", "revision": 3, "workflow": "implement",
+            "inputs": {"onto": "master", "then": "release"}, "workspace": "/home/mk/work/collie"})
+        ]
     );
 }
 
@@ -878,7 +897,11 @@ fn a_stale_revision_is_said_in_the_hosts_words_and_the_form_stays_to_reload_it()
     workflows_read(&harness, &mut runtime);
     press(&mut runtime, "hand-start");
     let words = "Task t-plan's spec is at revision 4, not 3: read revision 4 and hand that over";
-    assert!(harness.fake.answer("taskStart", Err(CallError(words.into()))));
+    assert!(
+        harness
+            .fake
+            .answer("taskStart", Err(CallError(words.into())))
+    );
     settle(&harness, &mut runtime);
     assert_eq!(name(&runtime, "hand-why"), words);
     assert_eq!(starts(&harness).len(), 1, "nothing is sent again");
@@ -888,7 +911,9 @@ fn a_stale_revision_is_said_in_the_hosts_words_and_the_form_stays_to_reload_it()
     moved["handOver"]["criteria"] = json!(12.0);
     heard(&harness, &mut runtime, upsert(2, moved));
     press(&mut runtime, "hand-reload");
-    assert!(name(&runtime, "hand-summary").contains("from spec revision 4: 4 tickets, 12 criteria."));
+    assert!(
+        name(&runtime, "hand-summary").contains("from spec revision 4: 4 tickets, 12 criteria.")
+    );
     assert!(node(&runtime, "hand-why").is_none());
     assert_eq!(starts(&harness).len(), 1);
 }
@@ -905,7 +930,9 @@ fn the_planning_card_and_the_task_header_open_the_same_hand_over_only_while_it_i
     runtime.frame(1.0);
 
     press(&mut runtime, "card-t-plan-name");
-    harness.fake.answer("taskContext", Ok(context(three_tickets())));
+    harness
+        .fake
+        .answer("taskContext", Ok(context(three_tickets())));
     settle(&harness, &mut runtime);
     press(&mut runtime, "record-primary");
     workflows_read(&harness, &mut runtime);
@@ -916,7 +943,10 @@ fn the_planning_card_and_the_task_header_open_the_same_hand_over_only_while_it_i
     heard(&harness, &mut runtime, upsert(2, not_ready));
     assert!(node(&runtime, "record-primary").is_none());
     assert!(node(&runtime, "plan-hand-over").is_none());
-    let board = runtime_of(&Harness::new(), ready_to_hand_over(json!({"missing": ["no tickets"]})));
+    let board = runtime_of(
+        &Harness::new(),
+        ready_to_hand_over(json!({"missing": ["no tickets"]})),
+    );
     assert!(node(&board, "card-t-plan-primary").is_none());
 
     let started = ready_to_hand_over(json!({"started": "run-9"}));
@@ -924,7 +954,10 @@ fn the_planning_card_and_the_task_header_open_the_same_hand_over_only_while_it_i
     assert_eq!(name(&runtime, "record-handed"), "Handed to Collie as run-9");
     assert!(node(&runtime, "record-primary").is_none());
     let board = runtime_of(&Harness::new(), started);
-    assert_eq!(name(&board, "card-t-plan-handed"), "Handed to Collie as run-9");
+    assert_eq!(
+        name(&board, "card-t-plan-handed"),
+        "Handed to Collie as run-9"
+    );
     assert!(node(&board, "card-t-plan-primary").is_none());
 }
 
@@ -935,7 +968,11 @@ fn a_host_that_takes_no_task_start_leaves_no_hand_to_collie_anywhere() {
     press(&mut runtime, "plan-panel/plan-hand-over");
     workflows_read(&harness, &mut runtime);
     press(&mut runtime, "hand-start");
-    assert!(harness.fake.answer("taskStart", Ok(json!({"_tag": "NotOffered"}))));
+    assert!(
+        harness
+            .fake
+            .answer("taskStart", Ok(json!({"_tag": "NotOffered"})))
+    );
     settle(&harness, &mut runtime);
     assert!(node(&runtime, "hand-summary").is_none());
     assert!(node(&runtime, "plan-hand-over").is_none());
@@ -943,4 +980,241 @@ fn a_host_that_takes_no_task_start_leaves_no_hand_to_collie_anywhere() {
     press(&mut runtime, "back");
     assert!(node(&runtime, "card-t-plan-name").is_some());
     assert!(node(&runtime, "card-t-plan-primary").is_none());
+}
+
+fn key(runtime: &mut Runtime<App>, key: Key) {
+    runtime.key(KeyEvent {
+        key,
+        mods: Mods::default(),
+    });
+    runtime.frame(1.0);
+}
+
+fn retyped(runtime: &mut Runtime<App>, field: &str, said: &str) {
+    press(runtime, field);
+    key(runtime, Key::End);
+    for _ in 0..60 {
+        key(runtime, Key::Backspace);
+    }
+    if !said.is_empty() {
+        key(runtime, Key::Text(said.into()));
+    }
+}
+
+fn start_is_off(runtime: &Runtime<App>) -> bool {
+    states(runtime, "hand-start")
+        .iter()
+        .any(|s| s == "disabled")
+}
+
+fn handing(harness: &Harness<App>) -> Runtime<App> {
+    let mut runtime = opened(harness, ready_to_hand_over(json!({})), three_tickets());
+    press(&mut runtime, "plan-panel/plan-hand-over");
+    workflows_read(harness, &mut runtime);
+    runtime
+}
+
+#[test]
+fn clearing_the_workspace_starts_the_run_at_the_projects_root_the_summary_names() {
+    let harness = Harness::new();
+    let mut runtime = handing(&harness);
+    press(&mut runtime, "hand-change");
+    retyped(&mut runtime, "hand-workspace", "");
+    key(&mut runtime, Key::Enter);
+    assert_eq!(
+        harness.fake.asked_of("workflows").last(),
+        Some(&json!({"installation": "inst-pc", "project": "projects-root"}))
+    );
+    workflows_read(&harness, &mut runtime);
+    assert!(name(&runtime, "hand-summary").contains(", at the Projects root, "));
+    press(&mut runtime, "hand-start");
+    assert_eq!(starts(&harness)[0]["workspace"], "projects-root");
+}
+
+#[test]
+fn start_sends_only_the_workflow_read_for_the_workspace_it_names() {
+    let harness = Harness::new();
+    let mut runtime = handing(&harness);
+    press(&mut runtime, "hand-change");
+    retyped(&mut runtime, "hand-workspace", "/home/mk/work/other");
+    assert!(start_is_off(&runtime), "an unread workspace cannot start");
+    press(&mut runtime, "hand-start");
+    assert!(starts(&harness).is_empty());
+
+    press(&mut runtime, "hand-workspace");
+    key(&mut runtime, Key::Enter);
+    assert!(start_is_off(&runtime), "nor while its Workflows are read");
+    assert!(!name(&runtime, "hand-summary").contains("merge request"));
+    assert!(
+        harness
+            .fake
+            .answer("workflows", Err(CallError("unreachable".into())))
+    );
+    settle(&harness, &mut runtime);
+    assert!(start_is_off(&runtime), "nor after they could not be read");
+    press(&mut runtime, "hand-start");
+
+    press(&mut runtime, "hand-workspace");
+    key(&mut runtime, Key::Enter);
+    assert!(harness.fake.answer("workflows", Ok(json!([]))));
+    settle(&harness, &mut runtime);
+    assert!(start_is_off(&runtime), "nor when none builds from a plan");
+    assert!(starts(&harness).is_empty());
+
+    press(&mut runtime, "hand-workspace");
+    key(&mut runtime, Key::Enter);
+    workflows_read(&harness, &mut runtime);
+    press(&mut runtime, "hand-start");
+    assert_eq!(starts(&harness)[0]["workspace"], "/home/mk/work/other");
+}
+
+fn refused_as_stale(harness: &Harness<App>, runtime: &mut Runtime<App>) {
+    press(runtime, "hand-start");
+    let words = "Task t-plan's spec is at revision 4, not 3: read revision 4 and hand that over";
+    assert!(
+        harness
+            .fake
+            .answer("taskStart", Err(CallError(words.into())))
+    );
+    settle(harness, runtime);
+}
+
+#[test]
+fn enter_in_an_input_does_not_send_a_refused_revision_again() {
+    let harness = Harness::new();
+    let mut runtime = handing(&harness);
+    refused_as_stale(&harness, &mut runtime);
+    press(&mut runtime, "hand-change");
+    press(&mut runtime, "hand-input-onto");
+    key(&mut runtime, Key::Enter);
+    assert_eq!(starts(&harness).len(), 1);
+    assert!(node(&runtime, "hand-why").is_some());
+}
+
+#[test]
+fn reload_starts_only_a_fresh_ready_revision_and_names_a_run_already_started() {
+    let harness = Harness::new();
+    let mut runtime = handing(&harness);
+    refused_as_stale(&harness, &mut runtime);
+    press(&mut runtime, "hand-reload");
+    assert!(start_is_off(&runtime), "the board still says revision 3");
+    press(&mut runtime, "hand-start");
+    assert_eq!(starts(&harness).len(), 1);
+
+    let missing = ready_to_hand_over(json!({"revision": 4.0, "missing": ["no tickets"]}));
+    heard(&harness, &mut runtime, upsert(2, missing));
+    press(&mut runtime, "hand-reload");
+    assert!(start_is_off(&runtime), "revision 4 is not ready");
+    assert!(name(&runtime, "hand-why").contains("no tickets"));
+
+    let started = ready_to_hand_over(json!({"revision": 4.0, "started": "run-10"}));
+    heard(&harness, &mut runtime, upsert(3, started));
+    press(&mut runtime, "hand-reload");
+    assert!(start_is_off(&runtime), "revision 4 was started already");
+    assert_eq!(name(&runtime, "hand-handed"), "Handed to Collie as run-10");
+    press(&mut runtime, "hand-start");
+    assert_eq!(starts(&harness).len(), 1);
+}
+
+#[test]
+fn the_card_and_header_keep_naming_the_started_run_once_the_task_is_building() {
+    let building = ready_to_hand_over(json!({"started": "run-9"}));
+    let mut building = building;
+    building["phase"] = json!("building");
+    building["queued"] = json!(false);
+    let board = runtime_of(&Harness::new(), building.clone());
+    assert_eq!(
+        name(&board, "card-t-plan-handed"),
+        "Handed to Collie as run-9"
+    );
+    let harness = Harness::new();
+    let mut runtime = runtime_of(&harness, building);
+    press(&mut runtime, "card-t-plan-name");
+    harness
+        .fake
+        .answer("taskContext", Ok(context(three_tickets())));
+    settle(&harness, &mut runtime);
+    assert_eq!(name(&runtime, "record-handed"), "Handed to Collie as run-9");
+}
+
+fn with_inputs(extra: Vec<Value>) -> Value {
+    let mut all = startable();
+    let inputs = all[0]["inputs"].as_array_mut().unwrap();
+    inputs.extend(extra);
+    all
+}
+
+#[test]
+fn every_input_and_start_of_a_long_workflow_are_reached_at_1180_by_800() {
+    let harness = Harness::new();
+    let mut runtime = runtime_sized(&harness, ready_to_hand_over(json!({})), (1180.0, 800.0));
+    press(&mut runtime, "card-t-plan-primary");
+    let extra = (1..=15)
+        .map(|at| {
+            json!({"name": format!("extra{at:02}"), "required": false,
+            "schema": {"type": "string", "default": "x"}, "strategy": "optional"})
+        })
+        .collect();
+    assert!(harness.fake.answer("workflows", Ok(with_inputs(extra))));
+    settle(&harness, &mut runtime);
+    press(&mut runtime, "hand-change");
+    let [_, y, _, h] = rect(&runtime, "hand-start");
+    assert!(y + h <= 800.0, "Start is in the window");
+    let mut reached = false;
+    for _ in 0..40 {
+        let (port, _) = runtime.presented("hand-changes").expect("Change… scrolls");
+        if let Some(([_, fy, _, fh], _)) = runtime.presented("hand-workspace")
+            && fy >= port[1] - 0.5
+            && fy + fh <= port[1] + port[3] + 0.5
+            && fy + fh <= 800.0
+        {
+            reached = true;
+            break;
+        }
+        let (x, my) = (port[0] + port[2] / 2.0, port[1] + port[3] / 2.0);
+        runtime.pointer_move(x, my);
+        runtime.wheel(x, my, -150.0);
+        for at in 1..=6 {
+            runtime.frame(at as f64);
+        }
+        runtime.settle_all();
+    }
+    assert!(reached, "the last field is reached by scrolling");
+}
+
+#[test]
+fn a_required_input_with_no_value_opens_change_and_says_so() {
+    let harness = Harness::new();
+    let mut runtime = opened(&harness, ready_to_hand_over(json!({})), three_tickets());
+    press(&mut runtime, "plan-panel/plan-hand-over");
+    let target = json!({"name": "target", "required": true, "schema": {"type": "string"},
+        "strategy": "optional"});
+    assert!(
+        harness
+            .fake
+            .answer("workflows", Ok(with_inputs(vec![target])))
+    );
+    settle(&harness, &mut runtime);
+    press(&mut runtime, "hand-start");
+    assert!(starts(&harness).is_empty());
+    assert!(said_in(&runtime, "hand-input-target-error").contains("needs a value"));
+}
+
+#[test]
+fn the_summary_says_what_happens_at_the_merge_request_from_the_reach_input_not_its_name() {
+    let harness = Harness::new();
+    let mut runtime = opened(&harness, ready_to_hand_over(json!({})), three_tickets());
+    press(&mut runtime, "plan-panel/plan-hand-over");
+    let mut all = startable();
+    all[0]["inputs"] = json!([
+        {"name": "plan", "required": true, "schema": {"type": "string"}, "strategy": "work-source"},
+        {"name": "then", "required": false, "schema": {"type": "string", "default": "note"},
+            "strategy": "optional"},
+        {"name": "afterwards", "required": false, "schema": {"type": "string", "default": "release"},
+            "strategy": "reach"}]);
+    assert!(harness.fake.answer("workflows", Ok(all)));
+    settle(&harness, &mut runtime);
+    assert!(
+        name(&runtime, "hand-summary").ends_with("When the merge request is open, release it.")
+    );
 }

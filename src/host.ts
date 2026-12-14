@@ -358,6 +358,7 @@ import {
   taskChatWhere,
   handOverReady,
   planningSource,
+  sourceMarkOf,
 } from "./run-actions";
 import { projectRepositories, projectsRoot } from "./projects";
 import { CREATE_SUGGESTED, projectSuggestions } from "./suggestions";
@@ -1850,6 +1851,7 @@ const hostBoard = (dir: string) =>
           proposals: boardProposals,
           now,
           kept: readinessKept,
+          sourced: (task) => sourceMarkOf(env.stateDir, task),
           readinessOf: (tasks) =>
             TaskContext.use((context) => context.readinessOf(tasks)).pipe(
               Effect.flatMap((read) =>

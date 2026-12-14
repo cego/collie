@@ -1988,13 +1988,15 @@ long plan opens like the first.
 **Hand to Collie** in Desktop starts the Run from a ready plan with one click. It is on the
 panel under the readiness, as the Planning card's button and in the Task's header, and only
 while the host says the plan is ready; once a Run was started from it, the card and header
-say "Handed to Collie as <run>" instead. It opens one sentence, such as "Build it with
+say "Handed to Collie as <run>", in Planning and after it, beside the Task's other actions. It opens one sentence, such as "Build it with
 implement on vm-mk, in collie, from spec revision 3: 4 tickets, 11 criteria. When the merge
 request is open, ask me.", and **Start the Run**, which sends that revision once.
 **Change…** shows the Machine, which is the Task's own, and offers the Workflow (only those
 that build from a work source), its inputs at their defaults and the workspace, which starts
-as the checkout the Task chat planned in. A refusal stays in the form in the host's words; a
-revision that moved since offers **Reload the summary**. A host that takes no `task_start`
+as the checkout the Task chat planned in; emptied, it is the Projects root. A workspace you
+type is read with Enter, and Start waits until its Workflows are read. A refusal stays in the
+form in the host's words; a revision that moved since offers **Reload the summary**, which
+starts again only a newer revision that is ready and names the Run if one was started. A host that takes no `task_start`
 shows no Hand to Collie.
 
 The Task's open Decisions show above the plan, under **Needs you**: each Run's question with the

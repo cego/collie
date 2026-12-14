@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 
 const WORK_SOURCES: [&str; 2] = ["work-source", "plan-dir"];
 const PREFERRED: &str = "implement";
+const CHANGES_MAX_H: f32 = 360.0;
 
 pub struct HandOverForm {
     pub(super) card: String,
@@ -22,12 +23,16 @@ pub struct HandOverForm {
     tickets: f64,
     criteria: f64,
     workspace: TextEdit,
+    asked: String,
     workflows: Option<Result<Vec<Startable>, String>>,
+    reaches: Vec<(String, String)>,
     chosen: Option<String>,
     inputs: Vec<offer_form::OfferEntry>,
     changing: bool,
     why: Option<String>,
-    stale: bool,
+    refused: Option<f64>,
+    missing: Vec<String>,
+    started: Option<String>,
     sending: bool,
 }
 
@@ -40,12 +45,13 @@ pub fn ready(task: &Task) -> bool {
             .is_some_and(|h| h.missing.is_empty() && h.started.is_none())
 }
 
-/// The Run a Planning Task's spec was handed over as.
+fn handed_as(run: &str) -> String {
+    format!("Handed to Collie as {run}")
+}
+
+/// The Run a Task's spec was handed over as.
 pub fn handed(task: &Task) -> Option<String> {
-    (super::model::column_of(task) == super::model::Column::Planning)
-        .then(|| task.hand_over.as_ref()?.started.clone())
-        .flatten()
-        .map(|run| format!("Handed to Collie as {run}"))
+    Some(handed_as(task.hand_over.as_ref()?.started.as_deref()?))
 }
 
 fn open_form(app: &mut App) -> Option<&mut HandOverForm> {
@@ -64,16 +70,38 @@ fn workspace_edit(app: &mut App) -> &mut TextEdit {
 }
 
 fn name_of(path: &str) -> &str {
-    path.trim_end_matches('/').rsplit('/').next().unwrap_or(path)
+    path.trim_end_matches('/')
+        .rsplit('/')
+        .next()
+        .unwrap_or(path)
 }
 
-fn then_said(inputs: &[offer_form::OfferEntry]) -> Option<&'static str> {
-    let then = inputs.iter().find(|e| e.field.name == "then")?;
-    Some(match then.choice.as_deref() {
-        Some("finish") => "When the merge request is open, finish there.",
-        Some("release") => "When the merge request is open, release it.",
-        _ => "When the merge request is open, ask me.",
-    })
+fn chosen_workflow(form: &HandOverForm) -> Option<&Startable> {
+    let chosen = form.chosen.as_deref()?;
+    let all = form.workflows.as_ref()?.as_ref().ok()?;
+    all.iter().find(|one| one.id == chosen)
+}
+
+fn can_start(form: &HandOverForm) -> bool {
+    !form.sending
+        && form.refused.is_none()
+        && form.missing.is_empty()
+        && form.started.is_none()
+        && form.workspace.text.trim() == form.asked
+        && chosen_workflow(form).is_some()
+}
+
+fn then_said(form: &HandOverForm) -> Option<&'static str> {
+    let chosen = form.chosen.as_deref()?;
+    let (_, reach) = form.reaches.iter().find(|(id, _)| id == chosen)?;
+    let then = form.inputs.iter().find(|e| e.field.name == *reach)?;
+    Some(
+        match then.choice.as_deref().unwrap_or(then.edit.text.trim()) {
+            "finish" => "When the merge request is open, finish there.",
+            "release" => "When the merge request is open, release it.",
+            _ => "When the merge request is open, ask me.",
+        },
+    )
 }
 
 /// "Build it with implement on vm-mk, in collie, from spec revision 3: 4 tickets, 11 criteria."
@@ -92,7 +120,7 @@ fn summary(form: &HandOverForm) -> String {
         counted(form.tickets, "ticket", "tickets"),
         counted(form.criteria, "criterion", "criteria"),
     );
-    match then_said(&form.inputs) {
+    match then_said(form) {
         Some(then) => format!("{said} {then}"),
         None => said,
     }
@@ -126,12 +154,16 @@ impl App {
             tickets: hand_over.tickets,
             criteria: hand_over.criteria,
             workspace: TextEdit::new(hand_over.workspace.as_deref().unwrap_or("")),
+            asked: String::new(),
             workflows: None,
+            reaches: Vec::new(),
             chosen: None,
             inputs: Vec::new(),
             changing: false,
             why: None,
-            stale: false,
+            refused: None,
+            missing: hand_over.missing,
+            started: hand_over.started,
             sending: false,
         };
         self.board.dialog = Some(Dialog::HandOver(Box::new(opened)));
@@ -152,6 +184,9 @@ impl App {
             named.clone()
         };
         form.workflows = None;
+        form.asked = named.clone();
+        form.inputs.clear();
+        let kept = form.chosen.take();
         let asked = form.installation.clone();
         core.request(
             "workflows",
@@ -160,8 +195,20 @@ impl App {
                 let Some(form) = open_form(app) else {
                     return;
                 };
-                if form.installation != asked || form.workspace.text.trim() != named {
+                if form.installation != asked || form.asked != named {
                     return;
+                }
+                if let Ok(all) = &read {
+                    form.reaches = all
+                        .iter()
+                        .filter_map(|one| {
+                            let reach = one
+                                .inputs
+                                .iter()
+                                .find(|input| input.strategy.as_deref() == Some("reach"))?;
+                            Some((one.id.clone(), reach.name.clone()))
+                        })
+                        .collect();
                 }
                 let read = read.map_err(|why| why.0).map(|all| {
                     all.into_iter()
@@ -186,10 +233,6 @@ impl App {
                         .collect::<Vec<_>>()
                 });
                 let first = match &read {
-                    Ok(found) if found.is_empty() => {
-                        form.why = Some("No Workflow here builds from a plan".into());
-                        None
-                    }
                     Ok(found) => found
                         .iter()
                         .find(|one| one.id == PREFERRED)
@@ -197,7 +240,7 @@ impl App {
                         .map(|one| one.id.clone()),
                     Err(_) => None,
                 };
-                let kept = form.chosen.clone().filter(|id| {
+                let kept = kept.filter(|id| {
                     read.as_ref()
                         .is_ok_and(|found| found.iter().any(|one| one.id == *id))
                 });
@@ -246,11 +289,17 @@ impl App {
         let Some(form) = open_form(self) else {
             return;
         };
+        if form.refused != Some(hand_over.revision) {
+            form.refused = None;
+        }
         form.revision = hand_over.revision;
         form.tickets = hand_over.tickets;
         form.criteria = hand_over.criteria;
-        form.why = None;
-        form.stale = false;
+        form.started = hand_over.started;
+        form.why = (!hand_over.missing.is_empty())
+            .then(|| format!("Not ready to hand over: {}", hand_over.missing.join("; ")))
+            .or(form.why.take().filter(|_| form.refused.is_some()));
+        form.missing = hand_over.missing;
     }
 
     fn close_hand_over(&mut self) {
@@ -266,19 +315,16 @@ impl App {
         let Some(form) = open_form(self) else {
             return;
         };
-        let Some(workflow) = form.chosen.clone() else {
-            return;
-        };
-        if form.sending {
+        if !can_start(form) {
             return;
         }
-        let arguments = form
-            .workflows
-            .as_ref()
-            .and_then(|read| read.as_ref().ok())
-            .and_then(|all| all.iter().find(|one| one.id == workflow))
-            .map(|one| one.arguments.clone());
-        let Some(read) = offer_form::read_form(arguments.as_ref(), &mut form.inputs) else {
+        let Some((workflow, arguments)) =
+            chosen_workflow(form).map(|one| (one.id.clone(), one.arguments.clone()))
+        else {
+            return;
+        };
+        let Some(read) = offer_form::read_form(Some(&arguments), &mut form.inputs) else {
+            form.changing = true;
             return;
         };
         let inputs: serde_json::Map<String, Value> = read
@@ -286,7 +332,9 @@ impl App {
             .into_iter()
             .flatten()
             .map(|(name, value)| {
-                let said = value.as_str().map_or_else(|| value.to_string(), String::from);
+                let said = value
+                    .as_str()
+                    .map_or_else(|| value.to_string(), String::from);
                 (name.clone(), Value::String(said))
             })
             .collect();
@@ -296,13 +344,13 @@ impl App {
         if !inputs.is_empty() {
             payload["inputs"] = Value::Object(inputs);
         }
-        let workspace = form.workspace.text.trim();
-        if !workspace.is_empty() {
-            payload["workspace"] = json!(workspace);
-        }
+        payload["workspace"] = json!(if form.asked.is_empty() {
+            PROJECTS_ROOT_OPTION
+        } else {
+            &form.asked
+        });
         form.sending = true;
         form.why = None;
-        form.stale = false;
         core.request(
             "taskStart",
             payload,
@@ -315,7 +363,9 @@ impl App {
                 Err(refused) => {
                     if let Some(form) = open_form(app) {
                         // WARNING: `handOverReady` in src/run-actions.ts words a stale revision so.
-                        form.stale = refused.0.contains("'s spec is at revision");
+                        if refused.0.contains("'s spec is at revision") {
+                            form.refused = Some(form.revision);
+                        }
                         form.why = Some(refused.0);
                         form.sending = false;
                     }
@@ -393,10 +443,16 @@ pub fn view(form: &HandOverForm, title: &str, k: &Kit, layer: &mut Vec<El>) {
                 ),
         );
     if form.workflows.is_none() {
-        body = body.child(quiet("Reading this Machine's Workflows…".into(), "hand-reading", k));
+        body = body.child(quiet(
+            "Reading this Machine's Workflows…".into(),
+            "hand-reading",
+            k,
+        ));
     }
     if form.changing {
-        body = body
+        let changes = col()
+            .gap(12.0)
+            .w_full()
             .child(quiet(format!("On {}", form.machine), "hand-machine", k))
             .child(workflow_picker(form, k))
             .children(offer_form::controls(
@@ -416,9 +472,31 @@ pub fn view(form: &HandOverForm, title: &str, k: &Kit, layer: &mut Vec<El>) {
                     .build(k)
                     .key("hand-workspace"),
             );
+        body = body.child(
+            col()
+                .key("hand-changes")
+                .w_full()
+                .max_h(CHANGES_MAX_H)
+                .scroll(rune::ScrollSpec {
+                    stick_bottom: false,
+                })
+                .scroll_edge_fade(16.0)
+                .child(changes),
+        );
+    }
+    if form.workspace.text.trim() != form.asked {
+        body = body.child(quiet(
+            "Press Enter in Workspace to read its Workflows".into(),
+            "hand-unread",
+            k,
+        ));
+    }
+    if let Some(run) = &form.started {
+        body = body.child(quiet(handed_as(run), "hand-handed", k));
     }
     let failed = match &form.workflows {
         Some(Err(why)) => Some(format!("Its Workflows could not be read: {why}")),
+        Some(Ok(found)) if found.is_empty() => Some("No Workflow here builds from a plan".into()),
         _ => form.why.clone(),
     };
     body = body.children(failed.map(|why| {
@@ -439,7 +517,7 @@ pub fn view(form: &HandOverForm, title: &str, k: &Kit, layer: &mut Vec<El>) {
             .grow(1.0)
             .shrink(),
     );
-    if form.stale {
+    if form.refused.is_some() || !form.missing.is_empty() {
         buttons = buttons.child(
             Button::new("Reload the summary")
                 .variant(ButtonVariant::Outline)
@@ -452,7 +530,7 @@ pub fn view(form: &HandOverForm, title: &str, k: &Kit, layer: &mut Vec<El>) {
         buttons.child(
             Button::new("Start the Run")
                 .variant(ButtonVariant::Contrast)
-                .disabled(form.sending || form.stale || form.chosen.is_none())
+                .disabled(!can_start(form))
                 .on_press(App::start_hand_over)
                 .build(k)
                 .key("hand-start"),

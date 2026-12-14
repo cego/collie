@@ -81,9 +81,9 @@ export const openDecisionsOn = (
 
 // WARNING: read only for a Task whose context mark moved, so a warm board asks no SQL.
 export const readinessKeeper = () => {
-  const kept = new Map<string, { readonly seq: number; readonly read: Readiness }>();
+  const kept = new Map<string, { readonly seq: number | string; readonly read: Readiness }>();
   return <E, R>(
-    marks: ReadonlyArray<{ readonly task: string; readonly seq: number }>,
+    marks: ReadonlyArray<{ readonly task: string; readonly seq: number | string }>,
     readinessOf: (
       tasks: ReadonlyArray<string>,
     ) => Effect.Effect<ReadonlyMap<string, Readiness>, E, R>,
@@ -140,6 +140,7 @@ export const withHandOvers = <
   readonly proposals: ReadonlyArray<ProposalLine>;
   readonly now: number;
   readonly kept: ReturnType<typeof readinessKeeper>;
+  readonly sourced?: (task: string) => number;
   readonly readinessOf: (
     tasks: ReadonlyArray<string>,
   ) => Effect.Effect<ReadonlyMap<string, Readiness>, E, R>;
@@ -163,7 +164,10 @@ export const withHandOvers = <
     const readinessOf = yield* facts.kept(
       Arr.filterMap(facts.views, (view) =>
         handed.has(view.id)
-          ? Result.succeed({ task: view.id, seq: view.contextSeq ?? 0 })
+          ? Result.succeed({
+              task: view.id,
+              seq: `${view.contextSeq ?? 0}:${facts.sourced?.(view.id) ?? 0}`,
+            })
           : Result.failVoid,
       ),
       facts.readinessOf,
