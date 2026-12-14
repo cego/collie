@@ -455,6 +455,9 @@ export const hostProjects: (
 export const hostProjectRepositories = (env: PluginEnv) =>
   hostRead(env, (client) => client.projectRepositories());
 
+export const hostSharedBranches = (env: PluginEnv, project: string) =>
+  hostRead(env, (client) => client.sharedBranches({ project }));
+
 export const hostProjectSuggestions = (env: PluginEnv) =>
   hostRead(env, (client) => client.projectSuggestions());
 

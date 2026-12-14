@@ -358,6 +358,22 @@ test("hot host queries use indexes without unindexed scans or TEMP B-TREE sorts"
         );
         assertIndexed("TaskContext.marksOf(ticks)", tickMarksPlan);
 
+        const latestSpecsPlan = yield* explain(
+          sql,
+          `SELECT task, record FROM collie_task_specs
+           WHERE task IN (?, ?)
+             AND revision = (SELECT MAX(revision) FROM collie_task_specs AS later WHERE later.task = collie_task_specs.task)`,
+          ["task-1", "task-2"],
+        );
+        assertIndexed("TaskContext.readinessOf(specs)", latestSpecsPlan);
+
+        const readinessPostsPlan = yield* explain(
+          sql,
+          `SELECT task, record FROM collie_task_posts WHERE task IN (?, ?)`,
+          ["task-1", "task-2"],
+        );
+        assertIndexed("TaskContext.readinessOf(posts)", readinessPostsPlan);
+
         const latestTicksPlan = yield* explain(
           sql,
           `SELECT ticket, key, ticked, name, origin, at FROM collie_criterion_ticks
@@ -449,6 +465,16 @@ test("hot host queries use indexes without unindexed scans or TEMP B-TREE sorts"
         const pushers = yield* issued(pushedBy(["run-1", "run-2", "run-3", "run-4", "run-5"]));
         expect(pushers.statements).toBe(1);
         expect(yield* issued(pushedBy([]))).toMatchObject({ statements: 0 });
+
+        const raisedByManagersPlan = yield* explain(
+          sql,
+          `SELECT line FROM collie_proposals WHERE proposal IN (
+             SELECT proposal FROM collie_proposals WHERE manager IS NOT NULL
+           )`,
+        );
+        assertIndexed("Proposals.ofManagers", raisedByManagersPlan, {
+          requireSubstrings: ["collie_proposals_manager", "collie_proposals_proposal"],
+        });
 
         const usageEventsPlan = yield* explain(
           sql,

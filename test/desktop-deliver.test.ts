@@ -107,6 +107,19 @@ test("review comments to a role, or to the agent at work, name only who they are
     }),
   ));
 
+test("plan comments carry the plan mark to the host, so it records what was sent", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const { decoded } = yield* sent(
+        { _tag: "Deliver", runId: "r-1", agent: "plan-2", text: "Why?", plan: true },
+        applied,
+      );
+      expect(decoded).toEqual([
+        { kind: "deliver", run: "r-1", agent: "plan-2", text: "Why?", mode: "now", plan: true },
+      ]);
+    }),
+  ));
+
 test("a note on a step still names its step", () =>
   Effect.runPromise(
     Effect.gen(function* () {
@@ -256,6 +269,26 @@ test("Repository… and Link Linear reach the host as the Project's repository, 
           project: "pay",
           linear: "https://linear.app/cego/project/pay-1a2b",
         },
+      ]);
+    }),
+  ));
+
+test("New shared branch reaches the host as project_shared_branch with its name, and a branch only when one was given", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const named = yield* sent(
+        { _tag: "ProjectSharedBranch", project: "pay", name: "Checkout v2" },
+        { kind: "project_shared_branch", state: "applied", note: "named" },
+      );
+      expect(named.decoded).toEqual([
+        { kind: "project_shared_branch", project: "pay", name: "Checkout v2" },
+      ]);
+      const branched = yield* sent(
+        { _tag: "ProjectSharedBranch", project: "pay", name: "Checkout v2", branch: "team/co" },
+        { kind: "project_shared_branch", state: "applied", note: "named" },
+      );
+      expect(branched.decoded).toEqual([
+        { kind: "project_shared_branch", project: "pay", name: "Checkout v2", branch: "team/co" },
       ]);
     }),
   ));

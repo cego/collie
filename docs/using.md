@@ -882,7 +882,10 @@ production; **Merged**, one is merged or on stage, or a Run recorded it merged; 
 or **Abandoned**, what it owed was settled that way; **Stopped**, its leading Run was stopped
 with nothing to land; **Finished**, anything else, such as a review, an investigation or a plan
 with a disposition. So a Task whose merge request merged and whose last Run was stopped reads
-Merged. Beside it go the leading merge request's short reference, such as `api!42`, and whether
+Merged. A Task whose merge request merged into a branch other than the default branch, such as a
+shared branch, records that branch with its Ending and reads **Merged into `feature/checkout-v2`**:
+its work has not reached the default branch yet. A Task archived before that branch was recorded
+reads plain Merged. Beside it go the leading merge request's short reference, such as `api!42`, and whether
 its Done-days or a hand archived it. A restore keeps the record until the next archive replaces
 it. A Task archived before Endings were recorded shows none, and none is guessed. The archive
 can be searched: a word matches a Task's label, its merge request reference or its Ending, in
@@ -1266,7 +1269,7 @@ record tells its Machine it was seen, which clears it on every Desktop and board
 **Archived**, in the sidebar under the Projects, is where archived Tasks and Projects are kept;
 nothing there is deleted. **Archived Tasks** at the foot of the board's Done column opens it on the
 Project shown. Its **Tasks** list each archived Task, newest first, with its Project, how it
-ended (Released, Merged, Superseded, Abandoned, Stopped or Finished; one archived before Endings
+ended (Released, Merged, Merged into a shared branch's name such as `feature/checkout-v2`, Superseded, Abandoned, Stopped or Finished; one archived before Endings
 were recorded says _not recorded_), its merge request, when it was archived, and whether it
 went after its Done-days in Done or by hand. A search, sent when you press Enter, and a Project
 chosen from the list, archived Projects included, go to every Machine, each asked for one page;
@@ -1325,7 +1328,7 @@ you choose, or **No repository** to clear it; **Link Linear…**, which takes a 
 URL; the Linear project itself when one is linked; and **Archive**, which puts the Project away
 with no question asked: its notice says its open Tasks stay on the board and keep running, and
 its **Undo** restores it. The tabs are **Board**, the Project's Tasks and its chat; **About**,
-below; **Backlog**, below; and **Guidance**, this Project's guidance alone, proposals first, the
+below; **Backlog**, below; **Shared branches**, below; and **Guidance**, this Project's guidance alone, proposals first, the
 tab counting those waiting for your answer. An archived Project's page is still read in full, but
 offers only **Restore**: no star, repository, Linear link, description, new guidance or New Task
 until it is back,
@@ -1412,6 +1415,57 @@ it has drawn in its own settings file, so a restart does not say one again. Undo
 Project, then archives it; a Task moved since stays where it is. The Project's page says
 "Created by Collie from" its repository; one made from a suggestion by you or an agent names
 who made it instead.
+
+### A Project's shared branches
+
+A Project with a repository can name **shared branches**: long-lived branches that several
+Tasks' work gathers on before it reaches the default branch together, such as a redesign
+that should ship as one. `collie project shared-branch <project> "Checkout v2"` names one,
+and anyone may: you, chat or an agent. Collie pushes the default branch's head to
+`feature/checkout-v2` (or to the branch `--branch` names) in the Project's repository; a
+branch origin already has, such as one a team started by hand, is adopted as it stands and
+nothing is pushed. The Project remembers each one, who named it and when. A Project with no
+repository is told to set one first, and a name or branch the Project already shares is
+refused.
+
+`collie project shared-branches <project>` shows how each one stands against the default
+branch, worked out when you ask: how many commits behind it is, with the newest ones, and
+whether merging the default branch in would be clean or which files would conflict. It fetches
+and tries the merge without touching any checkout, so your work in the repository is never
+moved; a git older than 2.38 cannot try it and says so.
+
+Desktop's **Shared branches** tab on the Project's page reads the same when it opens. Each
+shared branch shows the Tasks merging into it, each linked with its state and merge request,
+and how many are merged in; how far behind the default branch it is, with those commits and
+what a trial merge found, and **Merge master in…**, which says it makes a merge commit and
+never rebases or force-pushes before it starts `shared-branch` on the branch; and the final
+merge request's checklist, with **Open the final merge request…**, which names what is not
+ready yet and starts `shared-branch` with `final` until that merge request is open, and
+**Open its Task** once its Task exists; a linked Task opens on its page, and **Back** returns
+to the tab. Giving the Project another repository reads the tab again.
+**New shared branch** asks only for the name; **Change…** shows the branch it makes,
+`feature/<name>`, to change it. A Project with no repository is told to set one, and a Machine
+whose host is too old to read shared branches says it needs an upgrade.
+
+A Task's work goes to a shared branch when one of its Runs was started with `onto` naming it,
+or when the forge reads its merge request as targeting it; the `onto` decides first, so a
+Change stacked on another names the shared branch, not its blocker's branch. Its card then carries the branch
+and the shared branch's name, while the merge request is open and once it merged; Desktop
+reads a merged one as **Merged into** the branch: the work is Landed on the shared branch, and
+reaches the default branch with the shared branch's final merge request. A Task's **Facts** in
+Desktop say where it **Merges into**: the branch and its shared branch's name, or the default
+branch. A Task merging into the default branch carries no target. Its merge request offers
+**Merge** but not **Release** or **Stage**, which happen once, on the final merge request. A
+follow-up that asks where its work merges draws **Merge into**: the default branch, then the
+Task's Project's shared branches, with chosen the branch a follow-up naming none would merge
+into: the Run's own target, which its merge request's target counts as, else the Task's, else the default branch.
+Choosing the default branch names it, so that Run merges into it even on a Task that merges
+into a shared branch.
+
+The [`shared-branch`](workflows.md#shared-branch) Workflow keeps a shared branch current: it
+merges the default branch in, has its builder finish any conflict, runs the Checks and pushes
+without force. Started with `final`, it opens the shared branch's final merge request, which
+you release, merge or stage from its Task as any other.
 
 ### A Project's backlog
 
@@ -2042,6 +2096,13 @@ choosing a Task chat opens its Task's record on it, as **Chat about this Task** 
 once its terminal draws. Leaving that record or its Terminal tab before then types nothing, nor
 does a host that does not open the chat. Dragging a card onto a pane is not offered yet.
 
+The quick switcher (**Ctrl K**) lists terminals too, under **Terminals**: each board Task's
+Task chat, live ones first with their status and the rest as "Not started", then the panes
+drawn now. Choosing a live Task chat opens its Task's record on it;
+choosing one not open asks the Task's host to start it, as **Chat about this Task** does. Choosing
+a drawn pane, a Task chat drawn included, focuses it where it is, bringing a pop-out window
+forward or giving a Flow Step's pane the keys, and attaches nothing again.
+
 The tab
 does not switch by itself when agents start or stop work. **Reconnect** looks up the
 agent the tab showed again, so a recovered agent's new terminal is found, and never moves
@@ -2671,8 +2732,8 @@ banner. A card's record is its Task's page, which opens on **Overview** unless t
 tab or a jump chose one, or the Task is in Planning: then **Plan & chat** leads the tabs, Overview
 second, and the page opens on it; a Run's record opened outside a Task opens on **Flow** where the host
 supplies one. The page has six tabs, in order: **Overview**; **Plan & chat**, the plan with a
-button that opens the Task's chat; **Flow**; **Review & test**, the review, the checks not yet proved and the diff, with a
-switch between them where the Run has both; **Evidence**, with **Artefacts** and **Log** folded
+button that opens the Task's chat; **Flow**; **Review & test**, the workspace that says whether the Task is ready to ship (below), with a
+switch between the review and the diff where the Run has both; **Evidence**, with **Artefacts** and **Log** folded
 under it; and **Agents**, the live pane. A tab with nothing to show is left out: a queued Task
 has only Overview and Plan & chat, an ended Task with no live agent has no Agents, and a Run with no checks, files, artefacts
 or log has no Evidence. A tab
@@ -2819,7 +2880,12 @@ the **Diff** tab, select a line or a range of lines on either side, unified or s
 side, or press the gutter's button beside a line, and the comment opens under those lines;
 once added it stays drawn there, where you can edit or remove it too. Each
 comment is a draft that Desktop keeps for that Run while it runs, through tab switches and
-closing the record, and sends to no host until you send it. The Diff tab's viewed ticks are
+closing the record, and sends to no host until you send it. A draft is one of three kinds,
+chosen in the box: **Comment** says what should change; **Suggest replacement** gives the
+text that should stand instead; **Delete** marks the text for deletion, with a reason if
+you give one. The box stays open until you save it, cancel it, press Escape or leave the
+tab. The list names each draft's kind. Desktop never applies a replacement or a deletion
+itself: they go to the agent like a comment. The Diff tab's viewed ticks are
 kept the same way, until Desktop quits, and no host is told of them.
 
 The merge request tab's **Diff** shows that merge request's own diff at the head its panel
@@ -2839,22 +2905,63 @@ gets them — **The planner** for plan comments, otherwise **The agent at work**
 builder), a role the Run has a live agent in, or one of its live agents, labelled as the
 Agents tab labels them; a Run on a Machine whose Collie predates addressed deliveries
 (board protocol 3, or a saved board) offers only its live agents, with the planner first
-for plan comments and otherwise the newest —
+for plan comments and otherwise its live builder —
 and **Send**. Your explicit recipient choice takes precedence. Plan comments ask for revision
 without answering the Run's next-choice menu. The line it leaves says whether the agent was
 seen to take it, or whether the message is queued durably until the agent is idle.
 Queued acceptance clears the sent drafts: the host keeps their exact words and submits
 them when supported, including while a planner waits at its menu. Every draft goes as one message, word
 for word, each item naming the plan file, or `path:line` with `(as it was)` for removed
-lines and, on a merge request's diff, that merge request and head, quoting what you selected and giving your words;
+lines and, on a merge request's diff, that merge request and head, quoting what you selected and giving your words,
+"Replace it with:" and the replacement, or "Delete this." and your reason. Where the Task has
+more than one merge request, a draft on a merge request's diff says which one, as
+"on !609", in the box, the list and the message; with one, nothing is added;
 one the agent would see as more than 3 lines or 700 characters arrives as a file in the Run,
 under a line saying it is from the human in Desktop. Only the drafts that were sent are
 cleared; if the host refuses, its words are shown and every draft is kept, as is one you
 edited while it was sending. A successful **Try again** clears the original sent drafts
-and keeps any later edits. With no live agent, Send is disabled and the list says "This
-Run has no live agent to tell". Desktop never edits the plan: the
+and keeps any later edits. With no live agent on a Run whose host offers a follow-up it can start
+now — asked once the tray has drafts, and again when the Run's status changes, so a Workflow
+that declares none or work already disposed does not count — the only choice is **A follow-up Run**, and its button is **Send back with N comments…**: it opens
+**Send back to the builder**, a note Desktop drafts and you edit. The note names each Check
+whose newest attempt is not what it should be, gives each draft as one line, and lists the
+Task's acceptance criteria no human has ticked. **Send back** starts one follow-up Run on the
+same branch, its text the note followed by the drafts as one message, as above. The drafts
+are cleared once the follow-up has started; if the host refuses, its words are shown in the
+form and every draft is kept. With no live agent and no follow-up offered, Send is disabled
+and the list says nobody is live on the Run to take them. Desktop never edits the plan: the
 agent does, and the Plan & chat tab shows its rewrite. An agent sends the same kind of message with
 `collie run steer --to`.
+
+**Review & test** puts what says whether the Task is ready to ship beside its diff, from the
+top. The **Gate** says one fact a line, each with where it comes from: the merge request's
+pipeline at its head ("Pipeline passed on !7"), "N of M Checks proved, by Collie", the newest
+review from the Task's Runs (its verdict, findings and open findings, and the Run that wrote
+it), and, where a Stage Run registered a `stage` link, "Staged on <name> · open", which opens
+it, with that Run's state. Then **Acceptance criteria**, the Task's tickets' criteria under "N
+of M checked". Only a human's tick, from the CLI, the board or Desktop, counts and checks its
+box; an agent's tick reads "<agent> says met" with its time, and every tick says who and when.
+Ticking or unticking a box records one `criterion_tick` act as you; a Check never ticks a
+criterion. Then the Checks not proved, as above, the diff and its drafts, and the action bar:
+**Send back…**, and **Stage** and **Release…** where the Run offers them. **Release…** asks
+first, naming every criterion no human ticked and every Check not proved; it is a warning, not
+a gate, and its button still releases. A host
+that sends no criteria or stage link leaves those parts out and draws the rest. Narrower than
+1400 points, the same parts stack in the same order and scroll as one, the gate and criteria above the diff.
+
+The plan is read at a reading width, centred beside its list of files. **Raw**, beside
+**Rendered** above the file, shows the open file's markdown source instead, and stays chosen
+while the Task is open, on any of its Runs; comments are written on the rendered file. Sending
+comments on the plan a Run shows marks the delivery, and the host keeps the plan's files as they
+were sent, on the Run whose plan it is: the Run itself, or the planning Run whose plan another
+Run was started from, while that plan is still the one in that Run's directory; a plan from
+elsewhere is no Run's, and its sends are not recorded. From then on a line at the head of the tab says "Sent 24 Oct, 11:22 by mk
+· 2 files changed", the file list marks each file new, revised or removed since, listing too any
+file beside the spec and tickets that changed (an image among them opens as the image), and a revised file opens with what changed
+above it: each section's heading, then its added lines with `+` and removed lines with `-`, as
+a Task spec's revisions are compared. Where the host compared only the start of a large file,
+the comparison says so. Only the latest send is shown, and with none the tab is unchanged.
+Comments on another Run's plan, sent with a change's, do not mark the delivery.
 
 A comment box names where its words go before you send them. **Private draft** is the
 default and works as above. On a merge request's diff, **Thread** posts the words as a
@@ -3425,6 +3532,38 @@ when you detach or Desktop closes, and asking for it again reattaches to the sam
 when its harness exits it is gone, and the next ask starts a fresh one. While it is live,
 the Task's card carries its terminal, harness, model and the status core reports.
 
+**A Task is planned in its chat before any Run.** Name where with `workspace`
+(`collie task chat <task> --workspace <checkout>`): a checkout's path or its directory name
+under the Projects root, or `projects-root`. A checkout gets a planning checkout, a git
+worktree of it detached at its remote default branch's head, in
+`task-chats/<task>/checkout` in the host's state directory. It is on no branch, so nothing
+in it is the Task's work until a Run builds it. `projects-root` plans at the Projects root.
+Asking again reuses the live chat and the same planning checkout. The chat keeps the plan in
+the Task spec with `task_edit_spec`, one `### NN Title` ticket per piece of work, each
+naming its `**Repo:**` and its acceptance criteria. Nothing removes planning checkouts yet:
+delete `task-chats/<task>/checkout` with `git worktree remove` from its source checkout
+when the Task no longer needs it.
+
+**A build's questions come back to the Task chat.** While a Task's chat is live, every
+agent of a Run in that Task is told, in its prompt, to ask it a question the plan does not
+cover with `collie_do task_chat` and a `text`, and that the answer comes back as a
+Delivery to its Run. Where a workflow names a live planner too (`askRoute`), the Task chat
+comes first and the planner after it; with neither live, the prompt reads as before. An
+agent's question arrives in the Task chat under its sender line, and the chat answers with
+`collie_do deliver` to that Run and agent. Words you send it yourself
+(`collie task chat <task> --text …`) arrive with no sender line. If the chat is not live,
+it is started first. A question an agent asks with its harness's own question tool is still
+a Decision on its Run.
+
+**Hand to Collie builds the spec you read.** The Task's card says what its current spec
+revision still lacks: tickets, acceptance criteria, a ticket's repository, an answer to a
+challenge or an open decision. Once nothing is missing, `collie task start <task>` (or
+asking chat to hand it over) writes that revision as a plan in the Task's folder and starts
+`implement` on it in the Task, where the Task planned unless you name a workspace. A
+revision that moved since you read it is refused, naming the current one. When an agent
+asks for the hand-over, it waits on the Task as a proposal for your yes; nothing starts
+until you give it.
+
 **Chat chooses a workflow by its description**, which `collie_workspaces` lists beside each
 one; an ad-hoc request that is none of the others is `general`, in either chat.
 
@@ -3587,6 +3726,84 @@ Speaking first buys it nothing: a proposal from a turn Collie started goes throu
 the same authority path as one you typed. Who started the turn is not an input to what is
 permitted.
 
+### Project Managers
+
+**A Project's Manager runs in core on the Project's host.** `collie project manager
+<project>`, or an agent's or chat's `manager_open`, finds it by its labels or starts it, and
+the host keeps one per Project. It is a core terminal named `collie-manager-<project>`,
+labelled with its Project, that `hc attach collie-manager-<project>` opens. It runs in the
+Project's own folder, `projects/<project>` in the host's state directory, edits no code, and
+has Collie tools and your agent profile like a Run's agents. Its prompt is
+`prompts/manager.md`: it starts and follows up the Project's work, heals and answers its
+Runs and keeps its commitments on its own; it waits for you on escalations, description
+edits and hand-overs; and it never archives the Project, merges into the default branch,
+releases or stages. What it does through Collie is recorded as an agent of its Project, and
+acts only on that Project's Tasks. Archiving the Project ends its terminal; only you can
+archive one.
+
+It runs on `manager.agent` at `manager.effort`, `claude/opus` at `high` unless you change
+them in Settings under Agents, with `manager.fallbacks` behind it. `collie project manager
+<project> --set agent=…` (or `effort=…`, `fallbacks=…`) overrides them for one Project, and
+`--set default` drops the override; a live Manager moves onto it as a rotation, below. While it is live, the Project
+on the board carries its terminal, harness, model, effort, whether it is overridden, and its
+state: `woken` while the turn a wake started runs, `working`, `waiting` when it is blocked
+on you or idle with a proposal or escalation it raised still unanswered, or `asleep` when it
+is idle. It also carries when it last woke and why, how many News items are held for it, when
+its last turn ended, and whether it is paused.
+
+**The Manager wakes on its Project's News.** The host judges only when something happens: a
+News item about one of the Project's Runs is journaled, the Manager's turn ends, someone tells
+it, or its check-in fires; nothing polls. A Decision or a consequential item is urgent: it
+wakes the Manager at once, or at the end of the turn it is in. A routine or try-it item wakes
+it only while it is warm (idle, its last turn ended under 5 minutes ago, routine set to
+`warm`, and outside quiet hours); otherwise the item is held until the next wake. Each wake
+carries everything held, up to a News batch with the count left out, starts the Manager first
+if no terminal is live, and marks the items read for `manager:<project>` once core confirms
+the turn, uncertain otherwise. Each wake is recorded in the Manager's journal,
+`projects/<project>/manager/journal.jsonl`, which the host's `manager` front-door call
+reads back with what is held and the policy.
+
+The policy is set per Project with `collie project manager <project> --set`:
+`routine=warm|next` (`next` holds routine items for the next wake), `quiet=HH:MM-HH:MM` in
+the host's time zone (`quiet=none` clears it; urgent items still wake it), and
+`check-in=off|30m|2h`. `--pause` stops its wakes and check-in until `--resume`, which wakes it
+with what was held. `collie project tell <project> "<words>"` wakes it now with your words and
+whatever is held; with no words it wakes on what is held.
+
+**A Manager rotates instead of filling up.** A rotation waits for the turn in progress to end,
+ends the terminal and starts a fresh session, whose first message says why and carries the
+Project's handover (what `collie_handover` reports) and everything held. Each rotation is
+journaled with when and its cause, and the Project on the board carries the last one. While
+the Manager is paused a rotation waits for `--resume`, so it never hands over what is held:
+
+- `size`: a turn ended with the context the session's own files show past
+  `compact_at_tokens` (150,000 unless you change it). Claude Code's own auto-compaction is
+  set at twice that, from 100,000 to 1,000,000, so the rotation comes first; a
+  `compact_at_tokens` of 500,000 or more leaves Claude Code free to compact before it.
+- `fallback`: before each wake, the host judges `[override or manager.agent,
+  …manager.fallbacks]` against this Machine's [usage](#usage), as a Run's agent is judged,
+  and moves the Manager onto the first entry with room. While it runs on a fallback the
+  Project carries what it fell back from and why.
+- `usage-returned`: an earlier entry has room again, so it moves back.
+- `setting`: `--set` changed the agent it should run on.
+- `asked`: `collie project manager <project> --rotate`, or `manager_rotate {project}`;
+  at once if the Manager is idle.
+- `started`: no terminal was live, so a wake started one.
+
+**Each Manager's usage** is read from its harness's own session files (Claude Code, Codex, pi
+and OpenCode, with the readers a Run's token ledger uses) each time a turn ends: only the files
+written today and the newest, so a session from before today counts only for the context. The host's
+`manager` front-door call answers with the agent chain, each entry with whether it runs and
+why it has no room, the last 20 rotations, and today's turns, tokens (input, cache and output),
+the current context and News items per wake.
+
+**A check-in** is a Schedule named `check-in-<project>`, kept by the policy and listed on the
+Schedules page. It wakes the Manager with what is held, or asks it to look at its live Tasks,
+and starts no Run. In quiet hours, or while the Manager is paused, it does nothing and says
+so as its last outcome. Turning the check-in off or archiving the Project removes it. A
+Manager answers another Project's Manager with `manager_reply {to, words}`, which puts its
+words in the Flock's News.
+
 ## What a run is for, and whether it got there
 
 Every row carries a second line when it has something to say on it: what the run has to
@@ -3680,7 +3897,9 @@ an older Collie recorded is not read at all; `collie run start` begins the same 
 ## Hand-offs between runs
 
 A Run knows about the long-lived agents of its **lineage** only: itself, the Run it was
-started from or whose plan it builds, and so on up. An `implement` given a plan's
+started from or whose plan it builds, and so on up. Before any of them, a Run in a Task is
+pointed at its Task's live Task chat (see
+[Talking to Collie about a Herd](#talking-to-collie-about-a-herd)). An `implement` given a plan's
 `runs/<id>/plan`, however it was started, asks that plan's planner;
 another Run's planner or implementer, however recently it was started from the same place,
 is never the one asked or handed work.
@@ -5176,7 +5395,8 @@ the Control Plane's header names each Subscription's busiest window, Desktop's U
 it across the Flock, one entry per account ([Collie Desktop](#collie-desktop)), and chat runs the command
 when you ask how much is left. `collie usage` also names, for each unfinished Run's agent,
 where a Fallback would move its work, as each card does
-([`fallbacks`](#settings)).
+([`fallbacks`](#settings)). A Project's Manager is judged the same way before each wake, along
+`manager.agent` and `manager.fallbacks` ([Project Managers](#project-managers)).
 
 The numbers come from where the harnesses' own `/usage` and `/status` get them:
 

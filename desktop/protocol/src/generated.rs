@@ -116,6 +116,8 @@ pub struct Project {
     pub origin: Option<Origin>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub described_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub manager: Option<ProjectManager>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -138,6 +140,88 @@ pub struct Origin {
     pub by: String,
     pub auto: bool,
     pub moved: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProjectManager {
+    pub terminal: String,
+    pub harness: String,
+    pub model: String,
+    pub effort: String,
+    pub state: ManagerState,
+    pub overridden: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub woke: Option<ManagerWoke>,
+    pub held: f64,
+    #[serde(rename = "lastTurnEnded", default, skip_serializing_if = "Option::is_none")]
+    pub last_turn_ended: Option<String>,
+    pub paused: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fallback: Option<ManagerFallback>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rotated: Option<ManagerRotated>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum ManagerState {
+    #[serde(rename = "asleep")]
+    Asleep,
+    #[serde(rename = "woken")]
+    Woken,
+    #[serde(rename = "working")]
+    Working,
+    #[serde(rename = "waiting")]
+    Waiting,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ManagerWoke {
+    pub at: String,
+    pub by: ManagerWokenBy,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum ManagerWokenBy {
+    #[serde(rename = "news")]
+    News,
+    #[serde(rename = "turn")]
+    Turn,
+    #[serde(rename = "tell")]
+    Tell,
+    #[serde(rename = "check-in")]
+    CheckIn,
+    #[serde(rename = "resume")]
+    Resume,
+    #[serde(rename = "rotate")]
+    Rotate,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ManagerFallback {
+    pub from: String,
+    pub why: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ManagerRotated {
+    pub at: String,
+    pub cause: ManagerRotation,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum ManagerRotation {
+    #[serde(rename = "started")]
+    Started,
+    #[serde(rename = "size")]
+    Size,
+    #[serde(rename = "fallback")]
+    Fallback,
+    #[serde(rename = "usage-returned")]
+    UsageReturned,
+    #[serde(rename = "setting")]
+    Setting,
+    #[serde(rename = "asked")]
+    Asked,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -250,7 +334,11 @@ pub struct Task {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub needs: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<Target>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chat: Option<Chat>,
+    #[serde(rename = "handOver", default, skip_serializing_if = "Option::is_none")]
+    pub hand_over: Option<HandOver>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -851,11 +939,27 @@ pub enum Phase {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Target {
+    pub branch: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shared: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Chat {
     pub terminal: String,
     pub harness: String,
     pub model: String,
     pub status: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HandOver {
+    pub revision: f64,
+    pub tickets: f64,
+    pub criteria: f64,
+    pub missing: Vec<String>,
+    pub started: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -3027,6 +3131,8 @@ pub struct Capabilities {
     pub project_backlog: Option<bool>,
     #[serde(rename = "projectDescription", default, skip_serializing_if = "Option::is_none")]
     pub project_description: Option<bool>,
+    #[serde(rename = "sharedBranches", default, skip_serializing_if = "Option::is_none")]
+    pub shared_branches: Option<bool>,
     #[serde(rename = "projectArtefacts", default, skip_serializing_if = "Option::is_none")]
     pub project_artefacts: Option<bool>,
     #[serde(rename = "finishedIssues", default, skip_serializing_if = "Option::is_none")]
@@ -3127,6 +3233,7 @@ pub enum ActPayloadAction {
     ProjectRestore(ProjectRestore),
     ProjectSetRepository(ProjectSetRepository),
     ProjectLinkLinear(ProjectLinkLinear),
+    ProjectSharedBranch(ProjectSharedBranch),
     ProjectDescribe(ProjectDescribe),
     ProjectArtefactRemove(ProjectArtefactRemove),
     ProjectArtefactRestore(ProjectArtefactRestore),
@@ -3306,6 +3413,8 @@ pub struct Deliver {
     pub text: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shown: Option<Revision>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -3521,6 +3630,22 @@ pub struct ProjectLinkLinear {
 pub enum ProjectLinkLinearTag {
     #[serde(rename = "ProjectLinkLinear")]
     ProjectLinkLinear,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProjectSharedBranch {
+    #[serde(rename = "_tag")]
+    pub tag: ProjectSharedBranchTag,
+    pub project: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum ProjectSharedBranchTag {
+    #[serde(rename = "ProjectSharedBranch")]
+    ProjectSharedBranch,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -4714,6 +4839,105 @@ pub struct BacklogUnreadable {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SharedBranches {
+    pub project: String,
+    pub branches: Vec<SharedBranchRead>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SharedBranchRead {
+    pub name: String,
+    pub branch: String,
+    pub created_at: String,
+    pub by: String,
+    pub target: String,
+    pub behind: Option<Behind>,
+    pub trial: SharedBranchTrial,
+    pub tasks: Vec<SharedBranchTask>,
+    pub r#final: Option<SharedBranchFinal>,
+    pub ready: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Behind {
+    pub count: i64,
+    pub commits: Vec<Commit>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Commit {
+    pub sha: String,
+    pub subject: String,
+    pub at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum SharedBranchTrial {
+    Clean(Clean),
+    Conflicts(Conflicts),
+    Unavailable(SharedBranchTrialUnavailable),
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Clean {
+    pub state: CleanState,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum CleanState {
+    #[serde(rename = "clean")]
+    Clean,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Conflicts {
+    pub state: ConflictsState,
+    pub files: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum ConflictsState {
+    #[serde(rename = "conflicts")]
+    Conflicts,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SharedBranchTrialUnavailable {
+    pub state: SharedBranchTrialUnavailableState,
+    pub why: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum SharedBranchTrialUnavailableState {
+    #[serde(rename = "unavailable")]
+    Unavailable,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SharedBranchTask {
+    pub task: String,
+    pub mr: Option<String>,
+    pub state: SharedBranchTaskState,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum SharedBranchTaskState {
+    #[serde(rename = "merged")]
+    Merged,
+    #[serde(rename = "open")]
+    Open,
+    #[serde(rename = "none")]
+    None,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SharedBranchFinal {
+    pub task: String,
+    pub mr: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CleanupSuccess {
     pub installation: String,
     pub report: CleanupSuccessReport,
@@ -5797,6 +6021,8 @@ pub struct FinishedTask {
     pub mr: Option<String>,
     #[serde(rename = "archivedBy", default, skip_serializing_if = "Option::is_none")]
     pub archived_by: Option<ArchivedBy>,
+    #[serde(rename = "mergedInto", default, skip_serializing_if = "Option::is_none")]
+    pub merged_into: Option<Target>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

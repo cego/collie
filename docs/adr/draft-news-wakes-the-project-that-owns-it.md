@@ -1,7 +1,8 @@
 # News wakes the Project that owns it
 
-**Status: accepted, to be built.** The ownership part of the design's A6. The
-host-run Project Manager and its wake policy are left to a later ADR. Builds on
+**Status: accepted, to be built.** The design's A6: ownership (D1–D5) and the wake part
+(D6–D11), which wakes the host-run Project Manager of
+[ADR-draft-a-project-manager-is-a-long-lived-agent-of-its-project](draft-a-project-manager-is-a-long-lived-agent-of-its-project.md). Builds on
 [ADR-0011](0011-the-conversation-is-a-native-harness.md) (News, its receipts per
 conversation and the Flock chat speaking first) and
 [ADR-draft-a-projects-board-and-chat-share-a-scope](draft-a-projects-board-and-chat-share-a-scope.md)
@@ -55,12 +56,62 @@ for the Flock chat and every Project chat alike. Desktop's existing `proactive` 
 and the header bell govern both: one switch quiets them all.
 
 **D5. What is left for the Project Manager.** The host's derivation in D1 is what the
-host-run Project Manager will build its wake policy on: urgent, routine batching, digests
-and quiet hours, and waking a Manager without Desktop. Until then, the host wakes no Project Manager, so
-while Desktop is closed no Project chat hears its Project's News. The listeners of D3 are
+host-run Project Manager builds its wake policy on (D6–D11). On a host that serves no
+Manager, the host wakes nobody, so while Desktop is closed no Project chat hears its
+Project's News. Where the host serves a listening Manager, D3's Project chat is not kept
+for that Project: the Manager hears its items instead, and a paused Manager's items go to
+the Flock chat. The listeners of D3 are
 unchanged by this: a Herd's Native chat still hears its whole Herd, and in a running
 Desktop an archived or unknown Project's items still go to the Flock chat. A Manager's escalations stay Proposals under Needs you. Escalation as News is
 also left to a later decision.
+
+**D6. Each Project has a wake policy, on its Project record.** It is set through
+`manager_set`, as every actor sets it:
+
+- `routine`: `warm` (the default) or `next`;
+- `quiet`: a `{from, to}` window in the host's time zone, or none (the default);
+- `checkIn`: `off` (the default), `30m` or `2h`.
+
+**D7. A Manager judges News by D4's one predicate.** A `decision` or `consequential` item
+is urgent, a Run ending included; a `routine` or `try-it` item is routine. Warm means the
+Manager's last turn ended less than 5 minutes ago, D4's one value. The judgement is made
+only when the host learns something: it journals a News item, core reports the Manager's
+turn ended ([ADR-draft-the-host-works-only-when-asked-or-told](draft-the-host-works-only-when-asked-or-told.md)
+D13), an actor uses `manager_tell`, or the check-in fires. Nothing is polled (D1 and D14
+there).
+
+- An urgent item wakes the Manager now, or when its current turn ends.
+- A routine item wakes it now only when the policy is `warm`, it is outside quiet hours,
+  the Manager is idle and warm.
+- Otherwise the item is **held**. A held item has no receipt for the Manager's
+  conversation yet.
+
+**D8. Every wake carries everything held.** A wake is one Delivery into the Manager's pane
+holding every held item, bounded as a News batch is, with the count it left out, so
+several events cost one turn. Its conversation is `manager:<project>`, with receipts of its
+own (D2). Its items are recorded `read` for it when the Dispatcher confirms the turn
+started, or `uncertain` as any News send is. The Manager's journal on the host records
+each wake: when, what woke it, the items it carried and the Delivery. `manager_tell`
+delivers an actor's words the same way, with everything held; with no words it is a wake.
+
+**D9. Pause stops its wakes.** A paused Manager is delivered nothing and its check-in does
+not fire. Its Project reads to Desktop as having no listening Manager, so its News goes to
+the Flock chat until it is resumed.
+
+**D10. The check-in is a Schedule whose occurrence wakes the Manager.** `manager_set` keeps
+one [Schedule](0052-a-schedule-is-a-saved-start-its-host-fires.md) on the Project's host
+for each Project with a check-in. Its occurrence starts no Run: it wakes that Manager with
+what is held, or with a short look at its live Tasks when nothing is. It does nothing in
+quiet hours. It is listed with the other Schedules, and its saved start keeps a Workflow
+name so an older Desktop still decodes it. Turning the check-in off, or archiving the
+Project, removes it.
+
+**D11. An item reaches the host that keeps its Project.** A Task's Runs may run on another
+Machine than the one that keeps its Project. When a host journals an item whose Project is
+kept on another Machine, it offers the item to that Machine's host over the paired link
+([ADR-0057](0057-a-machine-reaches-another-over-a-paired-link.md)), as an owed report or
+notice is offered. That host adds it to its Manager's own inbox and judges it as a local
+item. An item on the Project's own host is found by D1 as it reads now.
 
 ## Rejected
 
@@ -72,3 +123,7 @@ also left to a later decision.
   cannot act on, and the human would read each item twice.
 - **Routine News always waking a conversation.** A cold prompt cache makes a routine
   update cost a full re-read of the conversation.
+- **A check-in inside the Manager's own session.** It would stop with the session and fire
+  in quiet hours; a Schedule is listed, paused and kept by the host.
+- **A hook in the harness that pulls News each turn.** Only some harnesses have one; News
+  riding the wake's Delivery lets any harness in the chain be the Manager.

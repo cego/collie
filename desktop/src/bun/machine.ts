@@ -1521,6 +1521,7 @@ const collieAction = (
     | Extract<DesktopAction, { _tag: "ProjectRestore" }>
     | Extract<DesktopAction, { _tag: "ProjectSetRepository" }>
     | Extract<DesktopAction, { _tag: "ProjectLinkLinear" }>
+    | Extract<DesktopAction, { _tag: "ProjectSharedBranch" }>
     | Extract<DesktopAction, { _tag: "ProjectDescribe" }>
     | Extract<DesktopAction, { _tag: "ProjectArtefactRemove" }>
     | Extract<DesktopAction, { _tag: "ProjectArtefactRestore" }>
@@ -1562,6 +1563,10 @@ const collieAction = (
         };
       case "ProjectLinkLinear":
         return { kind: "project_link_linear", project: action.project, linear: action.linear };
+      case "ProjectSharedBranch": {
+        const { _tag, ...fields } = action;
+        return { kind: "project_shared_branch", ...fields };
+      }
       case "ProjectDescribe": {
         const describe: Mutable<Extract<Action, { kind: "project_describe" }>> = {
           kind: "project_describe",
@@ -1649,6 +1654,11 @@ const aboutOf = (action: DesktopAction) => {
       return { about: action.project, what: `the repository of ${action.project}` };
     case "ProjectLinkLinear":
       return { about: action.project, what: `the Linear link of ${action.project}` };
+    case "ProjectSharedBranch":
+      return {
+        about: action.project,
+        what: `the shared branch ${action.name} of ${action.project}`,
+      };
     case "ProjectArtefactRemove":
       return { about: action.project, what: `removing ${action.id} from ${action.project}` };
     case "ProjectArtefactRestore":
@@ -1843,6 +1853,9 @@ export const act = (
         if (action.step !== undefined) {
           deliver.step = action.step;
         }
+        if (action.plan !== undefined) {
+          deliver.plan = action.plan;
+        }
         return door
           .act({
             actions: [deliver],
@@ -1890,6 +1903,7 @@ export const act = (
       case "ProjectRestore":
       case "ProjectSetRepository":
       case "ProjectLinkLinear":
+      case "ProjectSharedBranch":
       case "ProjectDescribe":
       case "ProjectArtefactRemove":
       case "ProjectArtefactRestore":
@@ -2062,6 +2076,8 @@ export const projectRepositoriesOn = (door: Reached) =>
   over(door, door.desktop.projectRepositories());
 export const projectBacklogOn = (door: Reached, project: string, after: string | undefined) =>
   over(door, door.desktop.projectBacklog(after === undefined ? { project } : { project, after }));
+export const sharedBranchesOn = (door: Reached, project: string) =>
+  over(door, door.desktop.sharedBranches({ project }));
 export const capabilitiesOn = (door: Reached) =>
   door.desktop.capabilities().pipe(
     Effect.catchCause((cause) => {
