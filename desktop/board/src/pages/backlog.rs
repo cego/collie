@@ -135,10 +135,6 @@ impl App {
                             state.unticked.clear();
                             state.shown = false;
                         }
-                        let stale = page.suggestion.as_ref().and_then(|s| s.stale.as_ref());
-                        state
-                            .unticked
-                            .extend(stale.into_iter().flatten().map(|&index| index as usize));
                         state.read = Some(page);
                         state.failed = None;
                         state.more_failed = None;
@@ -223,12 +219,9 @@ impl App {
         let Some(suggestion) = self.finished_suggestion() else {
             return;
         };
-        let skip: Vec<i64> = self
-            .pages
-            .backlog
-            .unticked
-            .iter()
-            .map(|&index| index as i64)
+        let skip: Vec<i64> = left_out(&suggestion, &self.pages.backlog.unticked)
+            .into_iter()
+            .map(|index| index as i64)
             .collect();
         if skip.len() >= suggestion.issues.len() {
             return;
@@ -601,6 +594,16 @@ fn said_bound(groups: &[(&str, Vec<&str>)]) -> String {
         .join("; ")
 }
 
+/// The issues the human unticked, and those no longer finished, which cannot be ticked.
+fn left_out(suggestion: &BacklogSuggestion, unticked: &BTreeSet<usize>) -> BTreeSet<usize> {
+    let stale = suggestion
+        .stale
+        .iter()
+        .flatten()
+        .map(|&index| index as usize);
+    unticked.iter().copied().chain(stale).collect()
+}
+
 /// The suggestion's issues with the state each moves to; an older host names only one.
 fn destinations(suggestion: &BacklogSuggestion) -> impl Iterator<Item = (usize, &str, &str)> {
     suggestion.issues.iter().enumerate().map(|(index, r#ref)| {
@@ -618,7 +621,7 @@ fn done_issue(
     read: &ProjectBacklogSuccess,
     (index, r#ref): (usize, &str),
     ticked: bool,
-    archived: bool,
+    locked: bool,
 ) -> El {
     let item = read.items.iter().find(|item| item.r#ref == r#ref);
     let title = item.map_or(String::new(), |item| item.title.clone());
@@ -636,7 +639,7 @@ fn done_issue(
         .child(
             Checkbox::new(ticked)
                 .label(r#ref.to_string())
-                .disabled(archived)
+                .disabled(locked)
                 .on_toggle(move |app: &mut App| app.tick_finished(index))
                 .build(k)
                 .key(format!("done-tick-{ref}")),
@@ -666,7 +669,9 @@ fn done_row(
     state: &Backlog,
     archived: bool,
 ) -> El {
-    let n = suggestion.issues.len() - suggestion.stale.as_ref().map_or(0, Vec::len);
+    let stale: BTreeSet<usize> = left_out(suggestion, &BTreeSet::new());
+    let left = left_out(suggestion, &state.unticked);
+    let n = suggestion.issues.len() - stale.len();
     let put_off = suggestion.put_off == Some(true);
     if put_off && !state.shown {
         let said = format!(
@@ -687,7 +692,11 @@ fn done_row(
                     .key("done-show"),
             );
     }
-    let groups = bound(destinations(suggestion).map(|(_, r#ref, to)| (r#ref, to)));
+    let groups = bound(
+        destinations(suggestion)
+            .filter(|(index, _, _)| !stale.contains(index))
+            .map(|(_, r#ref, to)| (r#ref, to)),
+    );
     let title = match groups.as_slice() {
         [(to, _)] if n == 1 => format!("1 issue looks finished. Move it to {to} in Linear?"),
         [(to, _)] => format!("{n} issues look finished. Move them to {to} in Linear?"),
@@ -711,8 +720,8 @@ fn done_row(
         ),
     ];
     part.extend(suggestion.issues.iter().enumerate().map(|(index, r#ref)| {
-        let ticked = !state.unticked.contains(&index);
-        done_issue(k, read, (index, r#ref), ticked, archived)
+        let locked = archived || stale.contains(&index);
+        done_issue(k, read, (index, r#ref), !left.contains(&index), locked)
     }));
     let waiting: Vec<&str> = read
         .items
@@ -733,10 +742,9 @@ fn done_row(
         part.push(muted(k, said.clone()).key("done-waiting").label(said));
     }
     if !archived {
-        let left = state.unticked.len();
         let moving = bound(
             destinations(suggestion)
-                .filter(|(index, _, _)| !state.unticked.contains(index))
+                .filter(|(index, _, _)| !left.contains(index))
                 .map(|(_, r#ref, to)| (r#ref, to)),
         );
         let move_said = match moving.as_slice() {
@@ -752,11 +760,11 @@ fn done_row(
             ),
         };
         let busy = state.answering > 0;
-        let left_said = (left > 0).then(|| {
-            let said = if left == 1 {
+        let left_said = (!left.is_empty()).then(|| {
+            let said = if left.len() == 1 {
                 "1 left as it is".to_string()
             } else {
-                format!("{left} left as they are")
+                format!("{} left as they are", left.len())
             };
             muted(k, said.clone()).key("done-left").label(said)
         });

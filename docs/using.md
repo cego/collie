@@ -1445,8 +1445,9 @@ once the forge's production environment carries its merged commit. A repository 
 production environment counts a release tag that contains the merge instead: GitHub's latest
 published release, or on GitLab any tag on the commit. A production environment that does not
 carry the merge always waits, whatever the tags say. With neither an environment nor a tag the
-issue is left unjudged ("No production environment and no release tag"). A forge that cannot
-be read leaves it unjudged with the forge's reason, and an issue whose Task another Machine
+issue waits ("No production environment and no release tag"). A forge that cannot be read
+leaves it unjudged with the forge's reason, unless what was read already says it waits (an open
+merge request, or a Run of its Task going), and an issue whose Task another Machine
 holds is not judged here ("Its Task is on <Machine>"). Nothing is moved in Linear by reading.
 
 When a read of the backlog's first page finds finished issues, the host suggests moving them:
@@ -1471,8 +1472,10 @@ issue of a put-off suggestion that is no longer finished (its Task has a Run goi
 merge request stopped counting) is marked `stale` in it, and Desktop leaves it unticked; the
 suggestion and your Not now are kept, and the issue's return is not counted as another issue
 finished. Before any yes moves anything, the host reads the backlog again and refuses it,
-moving nothing, if an issue it would move is no longer finished or the backlog cannot be read.
-Once you have said yes, a repeated yes or Not now is refused as already confirmed. Moving needs the Machine's Linear key to have
+moving nothing, if an issue it would move is no longer finished, has left the Project, or
+cannot be read; an issue not on the backlog's first page is read from Linear by its id. Once
+you have said yes, a repeated yes or Not now is refused as already confirmed, before anything
+is read again. Moving needs the Machine's Linear key to have
 write access; a key without it fails the move with Linear's message and "give this Machine's
 Linear key write access".
 

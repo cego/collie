@@ -9,7 +9,7 @@ import type { PluginEnv } from "./env";
 import { forgeOf } from "./forge/forge";
 import { forgeHttpLayer } from "./forge/http";
 import { LinearIndex } from "./linear-index";
-import { linearBacklog, linearCredentials, linearIssueState } from "./linear";
+import { linearBacklog, linearCredentials, linearIssueState, resolveLinearIssue } from "./linear";
 import type { LinearIssue } from "./linear";
 import { forgeOfProject, projectFromRemote, shell } from "./mr";
 import { readProject } from "./project";
@@ -207,10 +207,6 @@ const judgedMr = Effect.fn("Backlog.judgedMr")(function* (
 
 const verdictOf = (judged: ReadonlyArray<Judged>, going: boolean) => {
   const verdict = (said: Finished["verdict"], why: string) => ({ verdict: said, why });
-  const unread = Arr.findFirst(judged, (one) => one.unread !== undefined);
-  if (Option.isSome(unread)) {
-    return verdict("unjudged", unread.value.unread ?? "");
-  }
   if (judged.length === 0) {
     return verdict("waits", "No merge request yet");
   }
@@ -221,10 +217,14 @@ const verdictOf = (judged: ReadonlyArray<Judged>, going: boolean) => {
     return verdict("waits", "Merged, waits for production");
   }
   if (Arr.some(judged, (one) => one.untagged === true)) {
-    return verdict("unjudged", "No production environment and no release tag");
+    return verdict("waits", "No production environment and no release tag");
   }
   if (going) {
     return verdict("waits", "A Run is still going");
+  }
+  const unread = Arr.findFirst(judged, (one) => one.unread !== undefined);
+  if (Option.isSome(unread)) {
+    return verdict("unjudged", unread.value.unread ?? "");
   }
   const tags = Arr.flatMap(judged, (one) => (one.mr.tag === undefined ? [] : [one.mr.tag]));
   return verdict(
@@ -679,16 +679,53 @@ export const notCurrent = Effect.fn("Backlog.notCurrent")(function* (
   if (read.unreadable !== undefined) {
     return `the backlog could not be read to check the issues are still finished: ${read.unreadable.reason}; nothing was moved`;
   }
-  const gone = Arr.flatMap(moving, (action) => {
-    const finished = Option.getOrUndefined(
-      Arr.findFirst(read.items, (item) => item.ref === action.identifier),
-    )?.finished;
-    return finished === undefined ||
-      finished.verdict === "finished" ||
-      finished.verdict === "unjudged"
-      ? []
-      : [`${action.identifier} is no longer finished: ${finished.why}`];
+  const project = yield* readProject(first.project);
+  const link = project?.linear;
+  const judgedOf = Effect.fn("Backlog.notCurrent.judged")(function* (
+    action: (typeof moving)[number],
+  ) {
+    const listed = Arr.findFirst(read.items, (item) => item.ref === action.identifier);
+    if (Option.isSome(listed)) {
+      return listed.value.finished;
+    }
+    if (link === undefined || taskRuns === undefined) {
+      return undefined;
+    }
+    const issue = yield* linearCredentials(env).pipe(
+      Effect.flatMap((creds) => resolveLinearIssue(creds, action.issue)),
+    );
+    if (issue.project?.id !== link.id) {
+      return "left" as const;
+    }
+    const [item] = yield* judged(
+      env,
+      yield* linked(link.workspace, [
+        {
+          key: issue.id,
+          label: `${issue.identifier} ${issue.title}`,
+          ref: issue.identifier,
+          title: issue.title,
+          state: "",
+          url: issue.url,
+        },
+      ]),
+      taskRuns,
+    );
+    return item?.finished;
   });
+  const checked = yield* Effect.forEach(moving, (action) =>
+    Effect.map(judgedOf(action), (finished) => ({ action, finished })),
+  ).pipe(Effect.result);
+  if (Result.isFailure(checked)) {
+    return `the issues could not be read to check they are still finished: ${checked.failure.message}; nothing was moved`;
+  }
+  const gone = Arr.flatMap(checked.success, ({ action, finished }) =>
+    finished === "left"
+      ? [`${action.identifier} is no longer in the Project`]
+      : finished === undefined || finished.verdict === "finished" || finished.verdict === "unjudged"
+        ? []
+        : [`${action.identifier} is no longer finished: ${finished.why}`],
+  );
   return gone.length === 0 ? undefined : `${Arr.join(gone, "; ")}; nothing was moved`;
 });
 

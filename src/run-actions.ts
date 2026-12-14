@@ -2891,9 +2891,10 @@ const carryOutHeld = Effect.fn("runActions.carryOut")(function* (
       detail: `no proposal "${proposalId}"`,
     });
   }
+  const lines = yield* readProposals(file);
   const proposal = Option.getOrUndefined(
     Arr.findFirst(
-      yield* readProposals(file),
+      lines,
       (line): line is ProposalRecord => line.kind === "proposal" && line.id === proposalId,
     ),
   );
@@ -2920,7 +2921,8 @@ const carryOutHeld = Effect.fn("runActions.carryOut")(function* (
       });
     }
   }
-  if (proposal !== undefined && isFinishedSuggestion(proposal)) {
+  const confirmed = Arr.some(lines, (line) => line.kind === "confirmed" && line.id === proposalId);
+  if (proposal !== undefined && isFinishedSuggestion(proposal) && !confirmed) {
     const stale = yield* notCurrent(env, proposal, skip, taskRuns);
     if (stale !== undefined) {
       return yield* new ProposalRefused({ refused: "not_current", detail: stale });

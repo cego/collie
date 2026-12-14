@@ -758,9 +758,9 @@ A Linear item whose Task was taken in also carries `finished`: `mrs`, each merge
 the Task that is not closed unmerged with its `id`, `url` and `state` (`open`, `merged`,
 `in-prod`, or `tagged` with its `tag`); `going`, whether a Run of the Task is still going;
 `verdict`, `finished`, `waits` or `unjudged`; and `why`, the first of "Its Task is on
-<Machine>", "<Forge> could not be read: <reason>", "No merge request yet", "Merge request still
-open", "Merged, waits for production", "No production environment and no release tag" and "A Run
-is still going" that holds, or for a finished one "In production" or "Released in <tag>". The
+<Machine>", "No merge request yet", "Merge request still open", "Merged, waits for production",
+"No production environment and no release tag", "A Run is still going" and "<Forge> could not
+be read: <reason>" that holds, or for a finished one "In production" or "Released in <tag>". The
 text output prints each row's verdict and `why` under it (see
 [A Project's backlog](using.md#a-projects-backlog) for when an issue counts as finished).
 The answer's `suggestion` is the pending Proposal to move the finished issues, and `moved` is

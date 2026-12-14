@@ -514,7 +514,7 @@ for (const [forge, repository, url, id] of [
   ["github", PAYMENTS_REPO, PULL, "github.com/cego/payments#7"],
   ["gitlab", LAB_REPO, LAB_MR, "gitlab.example.com/cego/payments!7"],
 ] as const) {
-  test(`a ${forge} repository with no production environment is finished by a release tag that contains the merge, and unjudged without one`, () => {
+  test(`a ${forge} repository with no production environment is finished by a release tag that contains the merge, and waits without one`, () => {
     const model = (over: Partial<ForgeModel>) => {
       const returned: ForgeModel = {
         ...forgeModel(forge, repository),
@@ -536,11 +536,25 @@ for (const [forge, repository, url, id] of [
           why: "Released in v1.4.0",
         });
 
+        const suggestion = (yield* backlogOf(door, payments)).suggestion;
         yield* faked.set(model({ releases: [{ tag: "v1.3.0", sha: "01dbe11" }] }));
+        const refused = yield* (yield* operatorOf(host))
+          .confirm({
+            proposal: suggestion?.id ?? "",
+            hash: suggestion?.hash ?? "",
+            request: "yes-1",
+          })
+          .pipe(Effect.flip);
+        expect(refused).toMatchObject({
+          refused: "not_current",
+          detail: expect.stringContaining(
+            "PAY-1 is no longer finished: No production environment and no release tag",
+          ),
+        });
         expect(rowOf(yield* backlogOf(door, payments), "PAY-1")?.finished).toEqual({
           mrs: [{ id, url, state: "merged" }],
           going: false,
-          verdict: "unjudged",
+          verdict: "waits",
           why: "No production environment and no release tag",
         });
       }),
@@ -1233,6 +1247,57 @@ test("a yes to a suggestion no longer current is refused before Linear is writte
       expect(Arr.map(moves(), (one) => one.variables.id)).toEqual([issueId(1)]);
     }),
   ));
+test("a yes is refused for an issue that left the Project, though Linear never moved it", () =>
+  hosting(bothMerged(), "github", (host) =>
+    Effect.gen(function* () {
+      const { proposal, hash } = yield* finishedIssues(host, true);
+      const at = Option.getOrThrow(
+        Arr.findFirstIndex(linear.issues, (one) => one.id === issueId(2)),
+      );
+      linear.issues[at] = { ...linear.issues[at]!, project: linear.projects[1]!.id };
+      const refused = yield* (yield* operatorOf(host))
+        .confirm({ proposal, hash, request: "move-1" })
+        .pipe(Effect.flip);
+      expect(refused).toMatchObject({
+        refused: "not_current",
+        detail: expect.stringContaining("PAY-2 is no longer in the Project"),
+      });
+      expect(moves()).toHaveLength(0);
+    }),
+  ));
+
+test("a yes is refused for an issue whose Task has a Run going again, even while the forge cannot be read", () =>
+  hosting(bothMerged(), "github", (host, faked) =>
+    Effect.gen(function* () {
+      const { second, proposal, hash } = yield* finishedIssues(host, true);
+      yield* worked(host, second, "asks-on-mr", PULL_8);
+      yield* faked.set({ ...bothMerged(), deploysDown: true });
+      const refused = yield* (yield* operatorOf(host))
+        .confirm({ proposal, hash, request: "move-1" })
+        .pipe(Effect.flip);
+      expect(refused).toMatchObject({
+        refused: "not_current",
+        detail: expect.stringContaining("PAY-2 is no longer finished: A Run is still going"),
+      });
+      expect(moves()).toHaveLength(0);
+    }),
+  ));
+
+test("a second yes after a move is answered as already confirmed, even when Linear cannot be read", () =>
+  hosting(mergedPull({ environments: production(MERGED) }), "github", (host) =>
+    Effect.gen(function* () {
+      const { proposal, hash } = yield* finishedIssues(host, false);
+      const operator = yield* operatorOf(host);
+      yield* operator.confirm({ proposal, hash, request: "move-1" });
+      linear.faults.push("rate");
+      const again = yield* operator
+        .confirm({ proposal, hash, request: "move-2" })
+        .pipe(Effect.flip);
+      expect(again).toMatchObject({ detail: `"${proposal}" is already confirmed` });
+      expect(moves()).toHaveLength(1);
+    }),
+  ));
+
 test("leaving an action out of a guidance proposal is refused as invalid input and nothing of it is carried out", () =>
   hosting(mergedPull(), "github", (host) =>
     Effect.gen(function* () {

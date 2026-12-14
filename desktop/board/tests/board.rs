@@ -6921,6 +6921,13 @@ fn a_put_off_suggestions_stale_issue_is_not_counted_ticked_or_moved() {
     press(&mut runtime, "done-show");
     assert!(ticked(&runtime, "PAY-1"));
     assert!(!ticked(&runtime, "PAY-2"), "no longer finished");
+    press(&mut runtime, "done-tick-PAY-2");
+    assert!(!ticked(&runtime, "PAY-2"), "a stale issue cannot be ticked");
+    assert_eq!(
+        named(&runtime, "done-title"),
+        "2 issues look finished. Move them to Done in Linear?"
+    );
+    assert_eq!(named(&runtime, "done-move"), "Move 2 to Done");
     press(&mut runtime, "done-move");
     assert_eq!(
         acts(&harness).last().unwrap()["action"],
