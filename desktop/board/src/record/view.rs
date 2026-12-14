@@ -783,11 +783,16 @@ fn gate_summary(record: &Record, k: &Kit) -> Option<El> {
             let said = format!("Staged on {}", link.title);
             let state = format!("{} Run {}: {}", capital(&run.workflow), run.run, run.state);
             let place = match link.url.clone() {
-                Some(url) => Button::new(format!("{said} · open"))
-                    .variant(ButtonVariant::Ghost)
-                    .on_press(move |app: &mut App| app.open_link_in_record(url.clone()))
-                    .build(k)
-                    .key("gate-stage-open"),
+                Some(url) => text(format!("{said} · open"))
+                    .key("gate-stage-open")
+                    .role("button")
+                    .focusable(true)
+                    .focus_ring(2.0, 0.0, k.c.border_focus)
+                    .radius(4.0)
+                    .hover(k.c.hover)
+                    .font(k.ty.ui)
+                    .color(k.c.text_base)
+                    .on_press(move |app: &mut App| app.open_link_in_record(url.clone())),
                 None => line("gate-stage-at", said.clone()),
             };
             row()
