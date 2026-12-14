@@ -3289,3 +3289,70 @@ test("a Project chat's turn carries the description whole when it is new to the 
       expect(third).toContain("Refunds settle by bank transfer.");
     }).pipe(Effect.provide(platformLayer)),
   ));
+
+test("collie_ask_managers tells a Project's host Manager the question with manager_tell, and consults in Desktop for a Project whose host serves none", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const asked: Array<Asked> = [];
+      const vm = machine("vm-mk", [], asked);
+      const project = (id: string, name: string) => ({
+        installation: "i-vm-mk",
+        id,
+        name,
+        archived: false,
+        starred: false,
+        tasks: 0,
+        needs: 0,
+      });
+      const payments = {
+        ...project("payments", "Payments"),
+        manager: {
+          terminal: "collie-manager-payments",
+          harness: "claude",
+          model: "opus",
+          effort: "high",
+          state: "asleep" as const,
+          overridden: false,
+          held: 0,
+          paused: false,
+        },
+      };
+      const consulted: Array<string> = [];
+      const flock: FlockChat = {
+        ...flockOf(asked),
+        machines: () => [
+          {
+            ...vm,
+            installation: "i-vm-mk",
+            board: { ...vm.board, projects: [payments, project("ledger", "Ledger")] },
+          },
+        ],
+        consult: (scope) =>
+          Effect.sync(() => {
+            consulted.push(scope.id);
+            return { session: "s-1", answer: "The books close Friday." };
+          }),
+      };
+      const said = yield* callFlockTool(flock, "collie_ask_managers", {
+        projects: ["vm-mk:payments", "vm-mk:ledger"],
+        question: "Where do refunds stand?",
+      }).pipe(Effect.provide(platformLayer));
+      const told = Arr.filter(asked, ({ op }) => op === "act");
+      expect(told).toHaveLength(1);
+      expect(told[0]).toMatchObject({
+        machine: "vm-mk",
+        payload: {
+          actions: [
+            {
+              kind: "manager_tell",
+              project: "payments",
+              words: expect.stringMatching(/Where do refunds stand\?[\s\S]*manager_reply/),
+            },
+          ],
+        },
+      });
+      expect(consulted).toEqual(["ledger"]);
+      expect(said).toContain("## vm-mk:payments\nasked; its answer will arrive here as News");
+      expect(said).toContain("The books close Friday.");
+    }),
+  ));

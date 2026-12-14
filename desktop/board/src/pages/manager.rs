@@ -11,6 +11,7 @@ use crate::calls::Failure;
 use crate::record::view::{Framed, pane_frame, segment, segments};
 use crate::shell::Page;
 use crate::shell::panes::{Held, Side};
+use crate::status::{Status, glyph};
 use collie_desktop_protocol::generated::{
     CheckIn, ManagerRotation, ManagerState, ManagerSuccess, ManagerWokenBy, ProjectManager,
     Routine, Significance, Subscription, TerminalPayload, Wake,
@@ -44,6 +45,10 @@ pub struct Manager {
     /// The agent and fallbacks the drafts started from, so Override sends only what changed.
     seed: (String, String),
     pub menu: bool,
+    /// The rail's "Ask or tell the Project Manager…" draft.
+    pub ask: TextEdit,
+    /// The handover the rail shows, for the Project it was read for.
+    pub rail_handover: Option<(Scope, Result<String, String>)>,
     /// Projects whose host refused the `manager` call: they draw no Project Manager tab.
     pub refused: HashSet<Scope>,
 }
@@ -206,6 +211,134 @@ impl App {
                 shown.machine.name.clone()
             });
         Some((project.installation.clone(), machine))
+    }
+
+    pub(crate) fn scoped_manager_served(&self) -> bool {
+        self.nav
+            .scope
+            .as_ref()
+            .is_some_and(|scope| self.manager_face(scope).is_some())
+    }
+
+    /// The board's chat follows its Project's Manager: the Flock's while one is served.
+    pub fn manager_came_or_went(&mut self) {
+        if self
+            .chat
+            .scope
+            .as_ref()
+            .is_none_or(|scope| scope.kind.is_none())
+        {
+            self.chat_to_board();
+        }
+        self.read_rail();
+    }
+
+    /// Reads the handover of the scoped Project's Manager for its rail.
+    pub(crate) fn read_rail(&mut self) {
+        let Some(scope) = self.nav.scope.clone() else {
+            return;
+        };
+        if self.manager_face(&scope).is_none() {
+            return;
+        }
+        let Some(core) = &self.core else { return };
+        let payload = json!({ "installation": scope.installation, "project": scope.id });
+        core.request(
+            "projectHandover",
+            payload,
+            move |app: &mut App, read: Result<String, CallError>| {
+                app.pages.manager.rail_handover = Some((scope, read.map_err(|why| why.0)));
+            },
+        );
+    }
+
+    /// Sends the rail's draft to the scoped Project's Manager.
+    pub fn ask_manager(&mut self) {
+        let words = self.pages.manager.ask.text.trim().to_string();
+        let Some(scope) = self.nav.scope.clone() else {
+            return;
+        };
+        if words.is_empty() {
+            return;
+        }
+        self.pages.manager.ask = TextEdit::default();
+        self.tell_manager(&scope, words);
+    }
+
+    pub(crate) fn tell_manager(&mut self, scope: &Scope, words: String) {
+        let action = json!({ "_tag": "ManagerTell", "project": scope.id, "words": words });
+        self.act(&scope.installation, action, None);
+    }
+
+    /// The selected cards' references for their Projects' Managers: pasted with no Enter into
+    /// the Manager's pane when they are all one Project's, told to each Manager otherwise.
+    pub fn send_to_manager(&mut self) {
+        let mut by: Vec<(Scope, Vec<String>)> = Vec::new();
+        for key in self.board.filing.clone() {
+            let Some(placed) = self.placed_by(&key) else {
+                continue;
+            };
+            let Some(Some(project)) = &placed.task.project_id else {
+                continue;
+            };
+            let scope = Scope {
+                installation: placed.installation.to_string(),
+                id: project.id.clone(),
+            };
+            if self.manager_face(&scope).is_none() {
+                continue;
+            }
+            let reference = format!("{}:{}", placed.machine, placed.task.id);
+            match by.iter_mut().find(|(seen, _)| *seen == scope) {
+                Some((_, references)) => references.push(reference),
+                None => by.push((scope, vec![reference])),
+            }
+        }
+        self.clear_filing();
+        if let [(scope, references)] = by.as_slice() {
+            self.paste_to_manager(&scope.clone(), format!("{} ", references.join(" ")));
+            return;
+        }
+        for (scope, references) in by {
+            self.tell_manager(&scope, references.join(" "));
+        }
+    }
+
+    /// Opens the Project's Manager tab and pastes `text` once its pane draws; told to it where
+    /// no pane can be drawn.
+    pub(crate) fn paste_to_manager(&mut self, scope: &Scope, text: String) {
+        let Some(terminal) = self.manager_face(scope).map(|face| face.terminal.clone()) else {
+            return;
+        };
+        if self.go_to.is_none() {
+            self.tell_manager(scope, text.trim_end().to_string());
+            return;
+        }
+        if self.nav.scope.as_ref() != Some(scope) {
+            self.enter_scope(Some(scope.clone()));
+        }
+        self.open_page(Page::Manager);
+        self.sending = Some(crate::shell::send::Sending {
+            installation: scope.installation.clone(),
+            terminal,
+            text,
+        });
+    }
+
+    /// Whether any selected card's Project has a Manager to send it to.
+    pub fn selection_has_manager(&self) -> bool {
+        self.board.filing.iter().any(|key| {
+            self.placed_by(key).is_some_and(|placed| {
+                let Some(Some(project)) = &placed.task.project_id else {
+                    return false;
+                };
+                self.manager_face(&Scope {
+                    installation: placed.installation.to_string(),
+                    id: project.id.clone(),
+                })
+                .is_some()
+            })
+        })
     }
 
     fn manager_act(&mut self, mut action: Value) {
@@ -874,4 +1007,96 @@ pub fn view(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
                         .child(side),
                 ),
         )
+}
+
+fn manager_status(state: &ManagerState) -> Status {
+    match state {
+        ManagerState::Asleep => Status::Idle,
+        ManagerState::Woken | ManagerState::Working => Status::Running,
+        ManagerState::Waiting => Status::Ask,
+    }
+}
+
+pub fn manager_said(face: &ProjectManager) -> String {
+    format!("Project Manager: {}", state_said(&face.state))
+}
+
+/// A Manager's state as one glyph, named for a screen reader.
+pub fn manager_glyph(k: &Kit, face: &ProjectManager, size: f32) -> El {
+    glyph(manager_status(&face.state), size, k).label(manager_said(face))
+}
+
+/// The Manager beside its Project's board; `narrow` folds it to one strip above the board.
+pub fn rail(app: &App, k: &Kit, scope: &Scope, face: &ProjectManager, narrow: bool) -> El {
+    let needs = app
+        .project_of(scope)
+        .map_or(0.0, |(_, project)| project.needs);
+    let head = row()
+        .w_full()
+        .gap(8.0)
+        .center_y()
+        .child(manager_glyph(k, face, 16.0))
+        .child(
+            text("Project Manager")
+                .role("heading")
+                .font(k.ty.body_medium)
+                .color(k.c.text_strong)
+                .grow(1.0)
+                .shrink(),
+        )
+        .child(button(k, "manager-rail-open", "Open", |app| {
+            app.open_page(Page::Manager)
+        }));
+    let woke = muted(k, woke_said(app, face, app.board.now())).key("manager-rail-woke");
+    let waits = (needs > 0.0).then(|| {
+        row().child(button(
+            k,
+            "manager-rail-waits",
+            &format!("{needs} waiting on you"),
+            |app| app.open_page(Page::Manager),
+        ))
+    });
+    let rail = panel(k, "manager-rail", "Project Manager")
+        .padding(12.0)
+        .child(head)
+        .child(woke)
+        .children(waits);
+    if narrow {
+        return rail;
+    }
+    let handover = match &app.pages.manager.rail_handover {
+        Some((read, Ok(said))) if read == scope => {
+            let short: Vec<&str> = said
+                .lines()
+                .filter(|line| !line.trim().is_empty())
+                .take(4)
+                .collect();
+            Some(super::common::code(k, short.join("\n")).key("manager-rail-handover"))
+        }
+        _ => None,
+    };
+    let ask = row()
+        .w_full()
+        .gap(6.0)
+        .center_y()
+        .child(
+            TextInput::new(&app.pages.manager.ask)
+                .label("Ask or tell the Project Manager")
+                .placeholder("Ask or tell the Project Manager…")
+                .on_edit(|app: &mut App| &mut app.pages.manager.ask)
+                .on_submit(|app: &mut App, _| app.ask_manager())
+                .build(k)
+                .key("manager-ask")
+                .grow(1.0),
+        )
+        .child(
+            Button::new("Send")
+                .variant(ButtonVariant::Contrast)
+                .control_size(ControlSize::Small)
+                .disabled(app.pages.manager.ask.text.trim().is_empty())
+                .on_press(App::ask_manager)
+                .build(k)
+                .key("manager-ask-send"),
+        );
+    rail.w(320.0).children(handover).child(ask)
 }

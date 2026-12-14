@@ -139,7 +139,9 @@ export interface FlockChat {
   ) => Effect.Effect<{ readonly machine: string; readonly run: string }, ActionFailed>;
   readonly helle?: Effect.Effect<HelleCredentials | null, string>;
   // WARNING: absent is no Project known, so every Project's News is the Flock's.
-  readonly projects?: () => ReadonlyArray<Pick<ProjectView, "installation" | "id" | "archived">>;
+  readonly projects?: () => ReadonlyArray<
+    Pick<ProjectView, "installation" | "id" | "archived" | "manager">
+  >;
   // WARNING: absent where Desktop keeps no Project chats, as in a test or the CLI.
   readonly consult?: (scope: ChatScope, question: string) => Effect.Effect<Consulted>;
   readonly chatHarness: () => {
@@ -266,11 +268,11 @@ const HelleTool = Tool.make("collie_helle", {
 
 const AskManagersTool = Tool.make("collie_ask_managers", {
   description:
-    "Asks each named Project's Manager one question, in that Project's own chat, all at once, " +
-    "and returns each Manager's answer under its Project. Only the answers come back: a " +
-    "Manager's earlier conversation, drafts and tool output stay in its chat. A Manager " +
-    "answers and acts on nothing. Name each Project as <machine>:<project>. Only the Flock " +
-    "chat asks Managers.",
+    "Asks each named Project's Manager one question, all at once. A Manager its Project's host " +
+    "runs is told the question and answers later, as News in this chat. Any other is asked in " +
+    "that Project's own chat, and its answer comes back under its Project: only the answer, " +
+    "while its earlier conversation, drafts and tool output stay in its chat, and it acts on " +
+    "nothing. Name each Project as <machine>:<project>. Only the Flock chat asks Managers.",
   parameters: Schema.Struct({
     projects: Schema.Array(Schema.String),
     question: Schema.String,
@@ -718,9 +720,6 @@ const askManagers = Effect.fn("FlockTools.askManagers")(function* (
   if (flock.scope !== undefined) {
     return "Only the Flock chat asks Managers; this chat is a Project's or a Task's. Nothing was asked.";
   }
-  if (flock.consult === undefined) {
-    return "This chat has no Project chats to ask. Nothing was asked.";
-  }
   const { consult } = flock;
   const question = Str.trim(input.question);
   const named = Arr.dedupe(input.projects);
@@ -736,6 +735,25 @@ const askManagers = Effect.fn("FlockTools.askManagers")(function* (
       }
       const { machine, project } = owner.success;
       const link = `${machine.name}:${project}`;
+      const manager =
+        machine.board._tag === "Live"
+          ? Arr.findFirst(machine.board.projects ?? [], ({ id }) => id === project).pipe(
+              Option.flatMapNullishOr((found) => found.manager),
+            )
+          : Option.none();
+      if (Option.isSome(manager) && !manager.value.paused) {
+        return tellManager(machine, project, question).pipe(
+          Effect.map((said) => `## ${link}\n${said}`),
+          Effect.catch((error) =>
+            Effect.succeed(`## ${link}\nIts Manager was not asked: ${reasonOf(error)}`),
+          ),
+        );
+      }
+      if (consult === undefined) {
+        return Effect.succeed(
+          `## ${link}\nThis chat has no Project chats to ask, and its host runs no Manager for it.`,
+        );
+      }
       return machine.installation === undefined
         ? Effect.succeed(`## ${link}\n${machine.name} is not connected; its Manager was not asked.`)
         : consult({ installation: machine.installation, id: project }, question).pipe(
@@ -752,11 +770,27 @@ const askManagers = Effect.fn("FlockTools.askManagers")(function* (
   );
   return Arr.join(
     [
-      `Asked ${named.length} Project Manager${named.length === 1 ? "" : "s"}. Each answer is that Manager's own reply; its conversation stays in its Project chat.`,
+      `Asked ${named.length} Project Manager${named.length === 1 ? "" : "s"}. A Manager its host runs answers later, as News in this chat; any other answer is that Manager's own reply, and its conversation stays in its Project chat.`,
       ...answers,
     ],
     "\n\n",
   );
+});
+
+const tellManager = Effect.fn("FlockTools.tellManager")(function* (
+  machine: ChatMachine,
+  project: string,
+  question: string,
+) {
+  const { door } = yield* reach(machine);
+  const words = `The Flock chat asks: ${question}\nAnswer it with collie_do's manager_reply, to "the Flock chat"; your answer reaches the Flock chat as News.`;
+  const [result] = yield* door.act({
+    actions: [{ kind: "manager_tell", project, words }],
+    request: yield* newRequest,
+  });
+  return result === undefined || result.state === "applied"
+    ? "asked; its answer will arrive here as News"
+    : `Its Manager was not asked: ${result.note}`;
 });
 
 // WARNING: a Project's records and its Linear key are on the Machine that keeps it, so it is asked there.
@@ -1189,8 +1223,23 @@ const whyInFlock = (flock: FlockChat, { project }: NewsItem) => {
     ? "its Project is not reachable from here"
     : known.value.archived
       ? "its Project is archived"
-      : undefined;
+      : known.value.manager?.paused === true
+        ? "its Project's Manager is paused"
+        : undefined;
 };
+
+// WARNING: a listening host Manager hears its Project's News on its host, so no chat here does.
+const managerListens = (flock: FlockChat, { project }: NewsItem) =>
+  project !== undefined &&
+  Arr.some(
+    flock.projects?.() ?? [],
+    ({ installation, id, archived, manager }) =>
+      installation === project.installation &&
+      id === project.id &&
+      !archived &&
+      manager !== undefined &&
+      !manager.paused,
+  );
 
 const heardHere = (flock: FlockChat, board: LiveBoard, item: NewsItem) => {
   const why = whyInFlock(flock, item);
@@ -1198,6 +1247,7 @@ const heardHere = (flock: FlockChat, board: LiveBoard, item: NewsItem) => {
     flock.scope === undefined
       ? why !== undefined
       : why === undefined &&
+        !managerListens(flock, item) &&
         item.project?.installation === flock.scope.installation &&
         item.project.id === flock.scope.id;
   if (!here) {

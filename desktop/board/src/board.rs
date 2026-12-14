@@ -441,8 +441,12 @@ impl App {
         self.pages.machines.heard(&item);
         let was_live = self.record_live();
         let manager = self.shown_manager();
+        let served = self.scoped_manager_served();
         model::apply_item(&mut self.machines, &mut self.board.flock, item);
         self.manager_heard(manager);
+        if served != self.scoped_manager_served() {
+            self.manager_came_or_went();
+        }
         if !was_live && self.record_live() {
             self.route_returned();
         }

@@ -2,7 +2,7 @@
 //! Task chat as one paste with a trailing space and no Enter.
 
 use crate::App;
-use crate::board::model::card_key;
+use crate::board::model::{Scope, card_key};
 use crate::shell::panes::Side;
 use rune::{El, col};
 use rune_kit::{Button, ButtonVariant, Dialog as Modal, Kit};
@@ -16,6 +16,8 @@ pub enum To {
         installation: String,
         task: String,
     },
+    /// The Project Manager of the reference's Project, whose tab is opened first.
+    Manager(Scope),
 }
 
 /// A reference waiting for the Task chat it was sent to to open.
@@ -107,7 +109,37 @@ impl App {
                 ));
             }
         }
+        if let Some((scope, name)) = self
+            .send_to
+            .as_deref()
+            .and_then(|r| self.project_of_reference(r))
+            && let Some(face) = self.manager_face(&scope)
+        {
+            let machine = self.machine_name(&scope.installation);
+            targets.push((
+                To::Manager(scope.clone()),
+                format!(
+                    "Project Manager of {name} on {machine}, {}",
+                    crate::pages::manager::manager_said(face)
+                ),
+            ));
+        }
         targets
+    }
+
+    /// The Project of the card a reference names, and its name.
+    fn project_of_reference(&self, reference: &str) -> Option<(Scope, String)> {
+        let placed = self
+            .placed()
+            .into_iter()
+            .find(|p| format!("{}:{}", p.machine, p.task.id) == reference)?;
+        let project = placed.task.project_id.clone()??;
+        let scope = Scope {
+            installation: placed.installation.to_string(),
+            id: project.id,
+        };
+        let name = self.project_of(&scope)?.1.name.clone();
+        Some((scope, name))
     }
 
     /// Types the reference into the chosen terminal and shows it.
@@ -144,6 +176,7 @@ impl App {
                 });
                 self.chat_about_task();
             }
+            To::Manager(scope) => self.paste_to_manager(&scope, text),
         }
     }
 }
@@ -163,6 +196,9 @@ pub fn dialog(app: &App, k: &Kit, layer: &mut Vec<El>) {
             let key = match &to {
                 To::Pane(side) => format!("send-to-pane-{side:?}"),
                 To::Chat { installation, task } => format!("send-to-chat-{installation}-{task}"),
+                To::Manager(scope) => {
+                    format!("send-to-manager-{}-{}", scope.installation, scope.id)
+                }
             };
             Button::new(label)
                 .variant(ButtonVariant::Ghost)

@@ -169,7 +169,15 @@ impl App {
     /// What the `opened`th terminal's stream said; a terminal since replaced hears nothing.
     pub fn pane_heard(&mut self, opened: u64, heard: Heard) {
         let mut sending = self.sending.take();
-        let installation = self.record.open.as_ref().map(|r| r.installation.clone());
+        let installation = if self.manager.as_ref().is_some_and(|held| held.id == opened) {
+            self.pages
+                .manager
+                .project
+                .as_ref()
+                .map(|p| p.installation.clone())
+        } else {
+            self.record.open.as_ref().map(|r| r.installation.clone())
+        };
         let Some(held) = self.held_mut(opened) else {
             self.sending = sending;
             return;

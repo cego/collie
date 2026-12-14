@@ -305,7 +305,7 @@ impl App {
         );
     }
 
-    fn machine_name(&self, installation: &str) -> String {
+    pub(crate) fn machine_name(&self, installation: &str) -> String {
         self.machines
             .iter()
             .find(|shown| shown.machine.installation == installation)

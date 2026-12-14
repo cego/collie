@@ -1063,6 +1063,7 @@ const SCENES: &[Scene] = &[
     ("project-backlog-unreadable", project_backlog_unreadable),
     ("project-manager", project_manager),
     ("project-manager-fallback", project_manager_fallback),
+    ("project-rail", project_rail),
     ("settings-board", settings_board),
     ("receipt", receipt),
     ("new-project", new_project),
@@ -1469,6 +1470,26 @@ fn project_manager(app: &mut App) {
         manager_read(wakes, agent, held),
         collie_desktop_board::pages::manager::Tab::News,
     );
+}
+
+/// Collie's board with its Manager's rail beside it, waiting on the human.
+fn project_rail(app: &mut App) {
+    project(app);
+    app.board.clock = collie_desktop_board::pages::clock::epoch_ms("2026-12-09T12:00:00.000Z");
+    app.machines[0].projects[0].manager = Some(
+        serde_json::from_value(json!({"terminal": "collie-manager-collie", "harness": "claude",
+            "model": "opus", "effort": "high", "state": "waiting", "overridden": false,
+            "held": 1.0, "paused": false, "woke": {"at": "2026-12-09T11:56:00.000Z", "by": "news"}}))
+        .unwrap(),
+    );
+    let harness = Harness::<App>::new();
+    app.core = Some(harness.core.clone());
+    app.manager_came_or_went();
+    harness.fake.answer(
+        "projectHandover",
+        Ok(json!("2 open commitment(s).\n- review ticket 01 once its reviewer answers\n- tell mk when Ledger merges")),
+    );
+    harness.settle(app);
 }
 
 /// Collie's Manager moved to Codex when Claude's usage ran out, its chain saying so too.

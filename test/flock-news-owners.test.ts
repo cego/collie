@@ -27,7 +27,19 @@ type Item = (typeof NewsBatch.Type)["items"][number];
 const PAYMENTS = { installation: "inst-a", id: "project-1" };
 const ARCHIVED = { installation: "inst-a", id: "project-old" };
 const ELSEWHERE = { installation: "inst-b", id: "project-gone" };
+const LEDGER = { installation: "inst-a", id: "project-2" };
 const REFUNDS: ChatScope = { installation: "inst-a", id: "t-1", kind: "task" };
+
+const managerFace = (paused: boolean) => ({
+  terminal: "collie-manager-project-1",
+  harness: "claude",
+  model: "opus",
+  effort: "high",
+  state: "asleep" as const,
+  overridden: false,
+  held: 0,
+  paused,
+});
 
 const item: (
   key: string,
@@ -132,10 +144,12 @@ const flockOf = <A, E>(
     readonly vm: Array<Item>;
     readonly pc: Array<Item>;
     readonly proactive?: boolean;
+    readonly manager?: "listening" | "paused";
   },
   body: (chats: {
     readonly flock: FlockConversation;
     readonly payments: FlockConversation;
+    readonly ledger: FlockConversation;
     readonly refunds: FlockConversation;
     readonly opened: Array<string>;
     readonly offered: Array<Offered>;
@@ -156,6 +170,13 @@ const flockOf = <A, E>(
         machine("vm-mk", "inst-a", opts.vm, [
           task({ id: "t-1", run: "r-1", runs: ["r-1"], name: "Fix refunds", projectId: PAYMENTS }),
           task({ id: "t-2", run: "r-2", runs: ["r-0", "r-2"], name: "Retire the old ledger" }),
+          task({
+            id: "t-3",
+            run: "r-3",
+            runs: ["r-3"],
+            name: "Close the books",
+            projectId: LEDGER,
+          }),
         ]),
         machine("mk-pc", "inst-b", opts.pc, [
           task({ id: "t-9", run: "r-9", runs: ["r-9"], name: "Tune CI" }),
@@ -168,7 +189,14 @@ const flockOf = <A, E>(
         conversation: "flock@mk-pc",
         machines: () => machines,
         projects: () => [
-          { ...PAYMENTS, archived: false },
+          {
+            ...PAYMENTS,
+            archived: false,
+            ...(opts.manager !== undefined && {
+              manager: managerFace(opts.manager === "paused"),
+            }),
+          },
+          { ...LEDGER, archived: false },
           { ...ARCHIVED, archived: true },
         ],
         proactive: () => settings.proactive !== false,
@@ -195,7 +223,12 @@ const flockOf = <A, E>(
         scope: REFUNDS,
         focus: () => Effect.undefined,
       });
-      return yield* body({ flock, payments, refunds, opened, offered });
+      const ledger = yield* openFlockChat({
+        ...options,
+        scope: LEDGER,
+        projectName: () => "Ledger",
+      });
+      return yield* body({ flock, payments, ledger, refunds, opened, offered });
     }).pipe(Effect.scoped, Effect.provide([platformLayer, TestClock.layer()])),
   );
 
@@ -341,5 +374,48 @@ test("a Project's chat opened to listen starts no harness until its first turn, 
         yield* Stream.runDrain(payments.send("what happened?", null, false));
         expect(opened).toEqual([IN_PAYMENTS]);
         expect(offered.at(-1)!.noticed).toContain("r-1:ended happened.");
+      }),
+  ));
+
+const IN_LEDGER = "flock@mk-pc/inst-a:project-2";
+
+test("a Project whose host serves a listening Manager gets no Project chat turn and no Flock turn for its News, while a Project with none keeps its own", () =>
+  flockOf(
+    {
+      vm: [item("r-1:asking", "decision", PAYMENTS), item("r-3:asking", "decision", LEDGER)],
+      pc: [],
+      manager: "listening",
+    },
+    ({ flock, payments, opened, offered }) =>
+      Effect.gen(function* () {
+        yield* TestClock.adjust("3 seconds");
+        yield* eventually(() => desktopTurns(offered, IN_LEDGER).length === 1);
+        yield* TestClock.adjust("2 minutes");
+        yield* settled;
+        expect(desktopTurns(offered, IN_LEDGER)[0]!.text).toContain("r-3:asking happened.");
+        expect(desktopTurns(offered, IN_PAYMENTS)).toEqual([]);
+        expect(desktopTurns(offered, FLOCK)).toEqual([]);
+        expect(opened).toEqual([IN_LEDGER]);
+
+        yield* Stream.runDrain(payments.send("anything?", null, false));
+        yield* Stream.runDrain(flock.send("anything?", null, false));
+        expect(offered.at(-2)!.noticed).toBeUndefined();
+        expect(offered.at(-1)!.noticed ?? "").not.toContain("r-1:asking");
+      }),
+  ));
+
+test("a paused Manager's Project sends its News to the Flock's chat, saying why, and not to its Project chat", () =>
+  flockOf(
+    { vm: [item("r-1:asking", "decision", PAYMENTS)], pc: [], manager: "paused" },
+    ({ opened, offered }) =>
+      Effect.gen(function* () {
+        yield* TestClock.adjust("3 seconds");
+        yield* eventually(() => desktopTurns(offered, FLOCK).length === 1);
+        yield* settled;
+        expect(desktopTurns(offered, FLOCK)[0]!.text).toContain(
+          'vm-mk:r-1: [Project inst-a:project-1] r-1:asking happened. (Task "Fix refunds"; its Project\'s Manager is paused)',
+        );
+        expect(desktopTurns(offered, IN_PAYMENTS)).toEqual([]);
+        expect(opened).toEqual([FLOCK]);
       }),
   ));
