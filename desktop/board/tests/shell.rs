@@ -1599,3 +1599,57 @@ fn a_popped_pane_and_one_drawn_in_the_record_are_each_focused_where_they_are() {
     assert_eq!(runtime.state.pane(Side::Shown).map(|h| h.id), Some(chat));
     assert!(harness.fake.asked_of("taskChat").is_empty());
 }
+
+#[test]
+fn a_long_project_name_gives_way_so_the_place_stays_beside_it_in_a_narrow_window() {
+    let crumbs = |project: &str| -> Vec<[f32; 4]> {
+        let harness = Harness::<App>::new();
+        let mut app = live_app(&harness, &[]);
+        let mut board = board_of(vec![task_card(
+            "t1",
+            "Handle duplicate refunds",
+            in_payments(),
+        )]);
+        board["message"]["projects"][0]["name"] = json!(project);
+        app.apply(serde_json::from_value(board).unwrap());
+        let mut runtime = Runtime::new(
+            app,
+            view,
+            (960.0, 720.0),
+            Env {
+                system_dark: true,
+                scale: 1.0,
+            },
+        );
+        runtime.on_key = Some(collie_desktop_board::shell::on_key);
+        runtime.frame(0.0);
+        let rect = |runtime: &Runtime<App>, key: &str| {
+            element(runtime, key)
+                .unwrap_or_else(|| panic!("no {key}"))
+                .rect
+        };
+        tap(&mut runtime, "card-t1-name", 100.0);
+        let on_task = [
+            rect(&runtime, "trailing"),
+            rect(&runtime, "crumb-board"),
+            rect(&runtime, "crumb-task"),
+        ];
+        tap(&mut runtime, "crumb-project", 600.0);
+        tap(&mut runtime, "project-tab-about", 1200.0);
+        let mut all = on_task.to_vec();
+        all.extend([rect(&runtime, "trailing"), rect(&runtime, "crumb-here")]);
+        all
+    };
+    let short = crumbs("Payments");
+    let long = crumbs("CustomerAccountsAndPaymentsReconciliationPlatform");
+    let right = |r: [f32; 4]| r[0] + r[2];
+    for (controls, place) in [(long[0], long[2]), (long[3], long[4])] {
+        assert!(
+            right(place) <= controls[0],
+            "the place {place:?} ends before the toolbar's controls {controls:?}"
+        );
+    }
+    assert!(long[2][2] >= 80.0, "the Task keeps room: {:?}", long[2]);
+    assert_eq!(long[1][2], short[1][2], "Board is not cut");
+    assert_eq!(long[4][2], short[4][2], "About is not cut");
+}

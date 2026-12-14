@@ -481,6 +481,9 @@ pub fn breadcrumb(app: &App, k: &Kit) -> El {
         .min_w(0.0)
         .shrink();
     for (i, (said, key, up)) in crumbs.into_iter().enumerate() {
+        let gives_way = key == "crumb-task"
+            || matches!(up, Some(Up::Project(_)))
+            || (key == "crumb-project" && up.is_none());
         if i > 0 {
             trail = trail.child(
                 text("›")
@@ -508,8 +511,8 @@ pub fn breadcrumb(app: &App, k: &Kit) -> El {
                 }),
             None => crumb,
         };
-        // Only the place itself gives way; the crumbs above it stay readable.
-        let crumb = if i == last {
+        // Only names give way: Board, Archived and a page's title stay readable.
+        let crumb = if gives_way {
             crumb.truncate().min_w(0.0)
         } else {
             crumb
