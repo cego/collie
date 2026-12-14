@@ -105,7 +105,7 @@ struct Selection {
 impl Selection {
     fn current(&self, app: &App) -> bool {
         let shown = match self.shelf {
-            Shelf::Record => app.record_tab() == "artefacts",
+            Shelf::Record => app.artefacts_shown(),
             Shelf::About => app.nav.page == crate::shell::Page::About,
         };
         shown
@@ -294,7 +294,7 @@ impl App {
                             if let Some((id, _)) = next {
                                 app.select_artefact(&id);
                             }
-                        } else if app.record_tab() == "artefacts"
+                        } else if app.artefacts_shown()
                             && app
                                 .record
                                 .open
@@ -755,7 +755,7 @@ pub fn frame_drawn(runtime: &rune::Runtime<App>) {
         let Some((_, collection)) = app.artefacts_on(shelf) else {
             continue;
         };
-        if shelf == Shelf::Record && app.record_tab() != "artefacts" {
+        if shelf == Shelf::Record && !app.artefacts_shown() {
             continue;
         }
         let Some(([x, y, w, h], opacity)) = runtime.presented(key) else {

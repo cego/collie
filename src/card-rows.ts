@@ -84,6 +84,7 @@ export interface CardRowsApi {
     drew?: number,
     turns?: number,
   ) => Effect.Effect<void>;
+  readonly viewOf: (task: string) => Effect.Effect<TaskView | undefined>;
   // WARNING: the `moved` the last pass read before its facts; archiving with it loses to any steer or admission since that pass.
   readonly drawn: Effect.Effect<{ readonly moved: number; readonly turns: number } | null>;
   // WARNING: an agent's status is drawn, never written, so only this tells an archive the card it checked is stale.
@@ -127,6 +128,15 @@ export const cardRowsLayer = Layer.effect(CardRows)(
         }),
       ),
       agentTurns: Effect.sync(() => turned),
+      viewOf: (task) =>
+        sql<{
+          readonly view: string | null;
+        }>`SELECT view FROM collie_cards WHERE task = ${task}`.pipe(
+          Effect.map(([row]) =>
+            row?.view == null ? undefined : Option.getOrUndefined(decodeView(row.view)),
+          ),
+          Effect.orDie,
+        ),
       all: sql<Stored>`SELECT task, view, digest, due, at FROM collie_cards`.pipe(
         Effect.map(
           Arr.flatMap((row) => {

@@ -7,8 +7,10 @@ import { HostRefused } from "./board-model";
 import type { PlanFileChange, PlanSent } from "./board-model";
 import type { Steered } from "./delivery-queue";
 import { reason } from "./naming";
+import { PLAN_DIR } from "./run-detail";
 import { RunRecords } from "./run-records";
 import type { RunFacts } from "./runs";
+import { planRunOf, workSourceOf } from "./strategies";
 import { sectionChanges } from "./task-spec";
 import { nowIso } from "./time";
 
@@ -51,6 +53,23 @@ const sentOf = (run: RunFacts) =>
   RunRecords.use((records) => records.fact(run.id, PLAN_SENT)).pipe(
     Effect.map((kept) => (kept === null ? Option.none() : Schema.decodeOption(Sent)(kept))),
   );
+
+export const planOwnerOf = Effect.fn("PlanSent.owner")(function* <R>(
+  run: RunFacts,
+  find: (id: string) => Effect.Effect<RunFacts | null, never, R>,
+) {
+  const path = yield* Path.Path;
+  const own = path.join(run.dir, PLAN_DIR);
+  if (yield* (yield* FileSystem.FileSystem).exists(own).pipe(Effect.orElseSucceed(() => false))) {
+    return run;
+  }
+  const work = workSourceOf(run.settled)?.value ?? "";
+  const id = planRunOf(work);
+  const source = id === null || id === run.id ? null : yield* find(id);
+  return source !== null && path.resolve(source.dir, PLAN_DIR) === path.resolve(work)
+    ? source
+    : run;
+});
 
 export const planSent = <E, R>(
   run: RunFacts,

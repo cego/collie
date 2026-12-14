@@ -27,7 +27,7 @@ import {
   HeldConversation,
 } from "./chat-view";
 import { Drawn } from "./scale";
-import { FlockSettings } from "./flock-settings";
+import { FlockSetting, FlockSettings } from "./flock-settings";
 import { CleanupListing } from "./machine-cleanup";
 import { MachineSchedules } from "./schedules";
 import { SavedStart } from "../../../src/schedule-model";
@@ -54,7 +54,10 @@ import {
   RunFile,
   RunRevision,
   Startable,
+  ProjectRepository,
+  ProjectBacklog,
   sortBoard,
+  TaskChatOpened,
   TaskView,
 } from "../../../src/board-model";
 import type { ProjectSuggestion, ProjectView } from "../../../src/board-model";
@@ -308,6 +311,7 @@ export const DesktopAction = Schema.Union([
     to: Schema.optionalKey(Schema.String),
     text: Schema.String,
     shown: Schema.optionalKey(RunRevision),
+    plan: Schema.optionalKey(Schema.Boolean),
   }),
   Schema.TaggedStruct("WithdrawNote", { runId: Schema.String, note: Schema.String }),
   Schema.TaggedStruct("FollowUp", { runId: Schema.String, text: Schema.String }),
@@ -318,11 +322,26 @@ export const DesktopAction = Schema.Union([
     head: Schema.optionalKey(Schema.String),
   }),
   // WARNING: a Project is named on the Machine the action reaches, which owns it.
-  Schema.TaggedStruct("ProjectCreate", { name: Schema.String }),
+  Schema.TaggedStruct("ProjectCreate", {
+    name: Schema.String,
+    suggestion: Schema.optionalKey(Schema.String),
+    repository: Schema.optionalKey(Schema.String),
+    linear: Schema.optionalKey(Schema.NullOr(Schema.String)),
+    description: Schema.optionalKey(Schema.String),
+    source: Schema.optionalKey(Schema.String),
+  }),
+  Schema.TaggedStruct("ProjectSuggestionDismiss", { key: Schema.String }),
+  Schema.TaggedStruct("LinearIntake", { issue: Schema.String, project: Schema.String }),
+  Schema.TaggedStruct("IssueIntake", { issue: Schema.String, project: Schema.String }),
   Schema.TaggedStruct("ProjectStar", { project: Schema.String }),
   Schema.TaggedStruct("ProjectUnstar", { project: Schema.String }),
   Schema.TaggedStruct("ProjectArchive", { project: Schema.String }),
   Schema.TaggedStruct("ProjectRestore", { project: Schema.String }),
+  Schema.TaggedStruct("ProjectSetRepository", {
+    project: Schema.String,
+    repository: Schema.NullOr(Schema.String),
+  }),
+  Schema.TaggedStruct("ProjectLinkLinear", { project: Schema.String, linear: Schema.String }),
   Schema.TaggedStruct("ProjectDescribe", {
     project: Schema.String,
     text: Schema.String,
@@ -372,6 +391,26 @@ export const MachineGuidance = Schema.Struct({
   unreachable: Schema.Boolean,
 });
 export type MachineGuidance = typeof MachineGuidance.Type;
+
+export const FellBack = Schema.Struct({
+  run: Schema.String,
+  agent: Schema.String,
+  on: Schema.String,
+  from: Schema.String,
+});
+
+export const LiveAgents = Schema.Struct({
+  installation: Schema.String,
+  run: Schema.String,
+  agents: Schema.Array(Schema.String),
+});
+
+export const MachineFallbacks = Schema.Struct({
+  profile: Schema.String,
+  name: Schema.String,
+  fallbacks: Schema.Array(FellBack),
+  problem: Schema.NullOr(Schema.String),
+});
 
 export class ActionFailed extends Schema.TaggedError<
   ActionFailed,
@@ -438,6 +477,7 @@ export const DesktopSettings = Schema.Struct({
   recordTiming: Schema.optionalKey(Schema.Boolean),
   setupNotNow: Schema.optionalKey(Schema.String),
   setupNever: Schema.optionalKey(Schema.Boolean),
+  projectsShown: Schema.optionalKey(Schema.Array(Schema.String)),
 });
 export type DesktopSettings = typeof DesktopSettings.Type;
 
@@ -452,6 +492,7 @@ export const DesktopSettingsChange = Schema.Struct({
   recordTiming: Schema.optionalKey(Schema.Boolean),
   setupNotNow: Schema.optionalKey(Schema.String),
   setupNever: Schema.optionalKey(Schema.Boolean),
+  projectsShown: Schema.optionalKey(Schema.Array(Schema.String)),
 });
 export type DesktopSettingsChange = typeof DesktopSettingsChange.Type;
 
@@ -471,6 +512,13 @@ export const KeptRecord = Schema.Struct({
   bytes: Schema.Finite,
 });
 export type KeptRecord = typeof KeptRecord.Type;
+
+// WARNING: a host older than task_chat refuses it as an unknown kind, and Desktop then draws the Task chat itself.
+export const TaskChatAnswer = Schema.Union([
+  Schema.TaggedStruct("Opened", { chat: TaskChatOpened }),
+  Schema.TaggedStruct("NotOffered", {}),
+]);
+export type TaskChatAnswer = typeof TaskChatAnswer.Type;
 
 export const DesktopRpcs = RpcGroup.make(
   Rpc.make("flock", { success: FlockItem, stream: true }),
@@ -494,6 +542,11 @@ export const DesktopRpcs = RpcGroup.make(
     success: Schema.NullOr(CardDetail),
     error: ActionFailed,
   }),
+  Rpc.make("taskChat", {
+    payload: { installation: Schema.String, task: Schema.String },
+    success: TaskChatAnswer,
+    error: ActionFailed,
+  }),
   Rpc.make("goToPane", {
     payload: { installation: Schema.String, runId: Schema.String },
     success: WentToPane,
@@ -502,8 +555,10 @@ export const DesktopRpcs = RpcGroup.make(
   Rpc.make("terminal", {
     payload: {
       installation: Schema.String,
-      runId: Schema.String,
+      pane: Schema.String,
+      runId: Schema.optionalKey(Schema.String),
       agent: Schema.optionalKey(Schema.String),
+      terminal: Schema.optionalKey(Schema.String),
       cols: Schema.Int,
       rows: Schema.Int,
     },
@@ -512,7 +567,10 @@ export const DesktopRpcs = RpcGroup.make(
     stream: true,
   }),
   // WARNING: never recorded anywhere.
-  Rpc.make("terminalSend", { payload: { command: TerminalCommand }, error: ActionFailed }),
+  Rpc.make("terminalSend", {
+    payload: { pane: Schema.String, command: TerminalCommand },
+    error: ActionFailed,
+  }),
   Rpc.make("openLink", { payload: { url: Schema.String } }),
   Rpc.make("definitions", {
     payload: { installation: Schema.String },
@@ -548,6 +606,16 @@ export const DesktopRpcs = RpcGroup.make(
   }),
   Rpc.make("setFlockSettings", {
     payload: { changes: Schema.Array(Schema.Struct({ key: Schema.String, value: Schema.String })) },
+    success: Schema.String,
+    error: ActionFailed,
+  }),
+  Rpc.make("removeFlockSetting", {
+    payload: { key: Schema.String },
+    success: FlockSetting,
+    error: ActionFailed,
+  }),
+  Rpc.make("restoreFlockSetting", {
+    payload: { key: Schema.String, setting: FlockSetting },
     success: Schema.String,
     error: ActionFailed,
   }),
@@ -606,6 +674,10 @@ export const DesktopRpcs = RpcGroup.make(
     error: ActionFailed,
   }),
   Rpc.make("usage", { success: Schema.Array(MachineUsage) }),
+  Rpc.make("fallbacks", {
+    payload: { live: Schema.Array(LiveAgents) },
+    success: Schema.Array(MachineFallbacks),
+  }),
   Rpc.make("catalogues", { success: Schema.Array(MachineCatalogue) }),
   Rpc.make("connectionReadings", { success: Schema.Array(MachineConnections) }),
   Rpc.make("reuseConnection", {
@@ -641,8 +713,26 @@ export const DesktopRpcs = RpcGroup.make(
     error: ActionFailed,
   }),
   Rpc.make("projectDescriptionSources", {
-    payload: { installation: Schema.String, project: Schema.String },
+    payload: {
+      installation: Schema.String,
+      project: Schema.optionalKey(Schema.String),
+      repository: Schema.optionalKey(Schema.String),
+    },
     success: DescriptionSources,
+    error: ActionFailed,
+  }),
+  Rpc.make("projectRepositories", {
+    payload: { installation: Schema.String },
+    success: Schema.Array(ProjectRepository),
+    error: ActionFailed,
+  }),
+  Rpc.make("projectBacklog", {
+    payload: {
+      installation: Schema.String,
+      project: Schema.String,
+      after: Schema.optional(Schema.String),
+    },
+    success: ProjectBacklog,
     error: ActionFailed,
   }),
   Rpc.make("cleanup", {

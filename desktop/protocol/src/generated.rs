@@ -104,6 +104,8 @@ pub struct Project {
     #[serde(rename = "archivedAt", default, skip_serializing_if = "Option::is_none")]
     pub archived_at: Option<f64>,
     pub needs: f64,
+    #[serde(rename = "guidanceWaiting", default, skip_serializing_if = "Option::is_none")]
+    pub guidance_waiting: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub linear: Option<ProjectLinear>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -247,6 +249,8 @@ pub struct Task {
     pub phase: Option<Phase>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub needs: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chat: Option<Chat>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -847,6 +851,14 @@ pub enum Phase {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Chat {
+    pub terminal: String,
+    pub harness: String,
+    pub model: String,
+    pub status: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Upsert {
     #[serde(rename = "_tag")]
     pub tag: UpsertTag,
@@ -1297,10 +1309,13 @@ pub enum ActionFailedTag {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TerminalPayload {
     pub installation: String,
-    #[serde(rename = "runId")]
-    pub run_id: String,
+    pub pane: String,
+    #[serde(rename = "runId", default, skip_serializing_if = "Option::is_none")]
+    pub run_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub terminal: Option<String>,
     pub cols: i64,
     pub rows: i64,
 }
@@ -1381,6 +1396,7 @@ pub enum NoPaneTag {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TerminalSendPayload {
+    pub pane: String,
     pub command: Command,
 }
 
@@ -3101,10 +3117,15 @@ pub enum ActPayloadAction {
     FollowUp(FollowUp),
     Invoke(Invoke),
     ProjectCreate(ProjectCreate),
+    ProjectSuggestionDismiss(ProjectSuggestionDismiss),
+    LinearIntake(LinearIntake),
+    IssueIntake(IssueIntake),
     ProjectStar(ProjectStar),
     ProjectUnstar(ProjectUnstar),
     ProjectArchive(ProjectArchive),
     ProjectRestore(ProjectRestore),
+    ProjectSetRepository(ProjectSetRepository),
+    ProjectLinkLinear(ProjectLinkLinear),
     ProjectDescribe(ProjectDescribe),
     ProjectArtefactRemove(ProjectArtefactRemove),
     ProjectArtefactRestore(ProjectArtefactRestore),
@@ -3282,6 +3303,8 @@ pub struct Deliver {
     pub text: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shown: Option<Revision>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -3347,12 +3370,63 @@ pub struct ProjectCreate {
     #[serde(rename = "_tag")]
     pub tag: ProjectCreateTag,
     pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub suggestion: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repository: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none", with = "crate::double_option")]
+    pub linear: Option<Option<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum ProjectCreateTag {
     #[serde(rename = "ProjectCreate")]
     ProjectCreate,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProjectSuggestionDismiss {
+    #[serde(rename = "_tag")]
+    pub tag: ProjectSuggestionDismissTag,
+    pub key: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum ProjectSuggestionDismissTag {
+    #[serde(rename = "ProjectSuggestionDismiss")]
+    ProjectSuggestionDismiss,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LinearIntake {
+    #[serde(rename = "_tag")]
+    pub tag: LinearIntakeTag,
+    pub issue: String,
+    pub project: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum LinearIntakeTag {
+    #[serde(rename = "LinearIntake")]
+    LinearIntake,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct IssueIntake {
+    #[serde(rename = "_tag")]
+    pub tag: IssueIntakeTag,
+    pub issue: String,
+    pub project: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum IssueIntakeTag {
+    #[serde(rename = "IssueIntake")]
+    IssueIntake,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -3405,6 +3479,34 @@ pub struct ProjectRestore {
 pub enum ProjectRestoreTag {
     #[serde(rename = "ProjectRestore")]
     ProjectRestore,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProjectSetRepository {
+    #[serde(rename = "_tag")]
+    pub tag: ProjectSetRepositoryTag,
+    pub project: String,
+    pub repository: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum ProjectSetRepositoryTag {
+    #[serde(rename = "ProjectSetRepository")]
+    ProjectSetRepository,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProjectLinkLinear {
+    #[serde(rename = "_tag")]
+    pub tag: ProjectLinkLinearTag,
+    pub project: String,
+    pub linear: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum ProjectLinkLinearTag {
+    #[serde(rename = "ProjectLinkLinear")]
+    ProjectLinkLinear,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -3635,6 +3737,40 @@ pub struct CardDetailSuccessCheck {
     pub log: Option<String>,
     #[serde(rename = "lastLines")]
     pub last_lines: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum TaskChatSuccess {
+    Opened(TaskChatSuccessOpened),
+    NotOffered(NotOffered),
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TaskChatSuccessOpened {
+    #[serde(rename = "_tag")]
+    pub tag: OpenedTag,
+    pub chat: TaskChatSuccessOpenedChat,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TaskChatSuccessOpenedChat {
+    pub terminal: String,
+    pub harness: String,
+    pub model: String,
+    pub attach: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct NotOffered {
+    #[serde(rename = "_tag")]
+    pub tag: NotOfferedTag,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum NotOfferedTag {
+    #[serde(rename = "NotOffered")]
+    NotOffered,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -3942,6 +4078,17 @@ pub struct SetFlockSettingsPayload {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RemoveFlockSettingPayload {
+    pub key: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RestoreFlockSettingPayload {
+    pub key: String,
+    pub setting: Setting,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CredentialsSuccess {
     pub gitlab: Option<Gitlab>,
     pub helle: bool,
@@ -3964,11 +4111,6 @@ pub struct SaveGitlabPayload {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SaveGitlabHostPayload {
     pub host: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct CheckLinearPayload {
-    pub key: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -4063,6 +4205,34 @@ pub enum Source {
     ClaudeStatusLine,
     #[serde(rename = "codex-app-server")]
     CodexAppServer,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FallbacksPayload {
+    pub live: Vec<LiveItem>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LiveItem {
+    pub installation: String,
+    pub run: String,
+    pub agents: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FallbacksSuccessItem {
+    pub profile: String,
+    pub name: String,
+    pub fallbacks: Vec<Fallback>,
+    pub problem: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Fallback {
+    pub run: String,
+    pub agent: String,
+    pub on: String,
+    pub from: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -4351,6 +4521,176 @@ pub enum GuidanceItemState {
     Accepted,
     #[serde(rename = "rejected")]
     Rejected,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProjectDescriptionSourcesPayload {
+    pub installation: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repository: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProjectRepositoriesSuccessItem {
+    pub path: String,
+    pub repository: String,
+    pub forge: Forge,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<ProjectRepositoriesSuccessItemProject>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProjectRepositoriesSuccessItemProject {
+    pub id: String,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProjectBacklogPayload {
+    pub installation: String,
+    pub project: String,
+    #[serde(default, skip_serializing_if = "Option::is_none", with = "crate::double_option")]
+    pub after: Option<Option<String>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProjectBacklogSuccess {
+    pub source: Option<ProjectBacklogSuccessSource>,
+    pub items: Vec<BacklogItem>,
+    pub next: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unreadable: Option<BacklogUnreadable>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub suggestion: Option<ProjectBacklogSuccessSuggestion>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub moved: Option<Moved>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum ProjectBacklogSuccessSource {
+    Linear(ProjectBacklogSuccessSourceLinear),
+    Issues(Issues),
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProjectBacklogSuccessSourceLinear {
+    pub kind: ProjectBacklogSuccessSourceLinearKind,
+    pub name: String,
+    pub url: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum ProjectBacklogSuccessSourceLinearKind {
+    #[serde(rename = "linear")]
+    Linear,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Issues {
+    pub kind: IssuesKind,
+    pub repository: String,
+    pub forge: Forge,
+    pub url: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum IssuesKind {
+    #[serde(rename = "issues")]
+    Issues,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BacklogItem {
+    pub r#ref: String,
+    pub title: String,
+    pub state: String,
+    pub url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assignee: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task: Option<BacklogTask>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finished: Option<Finished>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BacklogTask {
+    pub installation: String,
+    pub id: String,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Finished {
+    pub mrs: Vec<FinishedMr>,
+    pub going: bool,
+    pub verdict: Verdict,
+    pub why: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FinishedMr {
+    pub id: String,
+    pub url: String,
+    pub state: FinishedMrState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tag: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum FinishedMrState {
+    #[serde(rename = "open")]
+    Open,
+    #[serde(rename = "merged")]
+    Merged,
+    #[serde(rename = "in-prod")]
+    InProd,
+    #[serde(rename = "tagged")]
+    Tagged,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum Verdict {
+    #[serde(rename = "finished")]
+    Finished,
+    #[serde(rename = "waits")]
+    Waits,
+    #[serde(rename = "unjudged")]
+    Unjudged,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BacklogUnreadable {
+    pub reason: String,
+    pub fix: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProjectBacklogSuccessSuggestion {
+    pub id: String,
+    pub hash: String,
+    pub state: String,
+    pub issues: Vec<String>,
+    #[serde(rename = "putOff", default, skip_serializing_if = "Option::is_none")]
+    pub put_off: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Moved {
+    pub at: String,
+    pub state: String,
+    pub issues: Vec<Issue>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Issue {
+    pub id: String,
+    pub r#ref: String,
+    #[serde(rename = "canMoveBack")]
+    pub can_move_back: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -4892,6 +5232,8 @@ pub struct SettingsSuccess {
     pub setup_not_now: Option<String>,
     #[serde(rename = "setupNever", default, skip_serializing_if = "Option::is_none")]
     pub setup_never: Option<bool>,
+    #[serde(rename = "projectsShown", default, skip_serializing_if = "Option::is_none")]
+    pub projects_shown: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -5026,6 +5368,8 @@ pub struct SetSettingsPayload {
     pub setup_not_now: Option<String>,
     #[serde(rename = "setupNever", default, skip_serializing_if = "Option::is_none")]
     pub setup_never: Option<bool>,
+    #[serde(rename = "projectsShown", default, skip_serializing_if = "Option::is_none")]
+    pub projects_shown: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

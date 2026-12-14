@@ -8,7 +8,7 @@ mod support;
 use collie_desktop_board::board::model::Scope;
 use collie_desktop_board::calls::Post;
 use collie_desktop_board::calls::testing::Harness;
-use collie_desktop_board::shell::panes::{self, Heard};
+use collie_desktop_board::shell::panes::{self, Heard, Side};
 use collie_desktop_board::{App, view};
 use collie_desktop_protocol::client::RpcError;
 use collie_desktop_protocol::generated::{
@@ -20,7 +20,7 @@ use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
 use support::clock::FrameAt;
 use support::pane::{Queued, Released, Typed, pane_core_released, typed_after, until};
-use support::{said, tap};
+use support::{path_of, said, settle, tap};
 
 const RUN: &str = "run-1.implement";
 /// The working agent's own Run, one under the card's.
@@ -127,6 +127,44 @@ fn go_to_pane(runtime: &mut Runtime<App>) {
 }
 
 #[test]
+fn the_task_chat_frames_menu_copies_the_attach_command_the_host_answered() {
+    let harness = Harness::new();
+    let (app, asked) = app(&harness, "working");
+    let mut runtime = runtime(app, true);
+    runtime.update(|app, _| {
+        app.open_placed("i-vm".into(), RUN.into(), "vm-mk".into(), "t1".into());
+        app.chat_about_task();
+    });
+    let attach = "hc attach vm-mk/t1-chat";
+    harness.fake.answer(
+        "taskChat",
+        Ok(
+            json!({"_tag": "Opened", "chat": {"terminal": "t1-chat", "harness": "claude",
+            "model": "opus", "attach": attach}}),
+        ),
+    );
+    settle(&harness, &mut runtime);
+    assert_eq!(
+        asked
+            .lock()
+            .unwrap()
+            .last()
+            .and_then(|p| p.terminal.clone()),
+        Some("t1-chat".to_string())
+    );
+    let clipboard = rune::clipboard::memory();
+    clipboard.set_text("what was copied before");
+    runtime.use_clipboard(&clipboard);
+    let mut at = 1.0;
+    tap(&mut runtime, "pane-shown/pane-menu", &mut at);
+    support::tap_label(&mut runtime, "Copy attach command", &mut at);
+    assert_eq!(
+        clipboard.text().as_deref().map(String::as_str),
+        Some(attach)
+    );
+}
+
+#[test]
 fn the_agent_at_work_is_asked_for_under_its_own_run_not_the_cards() {
     let harness = Harness::new();
     let (app, asked) = app(&harness, "working");
@@ -135,8 +173,8 @@ fn the_agent_at_work_is_asked_for_under_its_own_run_not_the_cards() {
     let asked = asked.lock().unwrap().clone();
     assert_eq!(asked.len(), 1, "{asked:?}");
     assert_eq!(
-        (asked[0].run_id.as_str(), asked[0].agent.as_deref()),
-        (CHILD, Some("run-1-imp-build-r1"))
+        (asked[0].run_id.as_deref(), asked[0].agent.as_deref()),
+        (Some(CHILD), Some("run-1-imp-build-r1"))
     );
 }
 
@@ -209,7 +247,10 @@ fn a_pane_that_ended_says_it_disconnected_dims_what_it_drew_and_connects_again()
     go_to_pane(&mut runtime);
     hear(&mut runtime, opened(), 0.2);
     hear(&mut runtime, frame(b"$ "), 0.3);
-    assert!(said(&runtime, "Pane: Connected"));
+    assert!(
+        !keys(&runtime).iter().any(|k| k == "terminal-link"),
+        "a live pane says more than its agent's status"
+    );
     hear(
         &mut runtime,
         event(json!({"_tag": "Ended", "reason": "the connection to vm-mk dropped"})),
@@ -310,7 +351,7 @@ fn selecting_another_project_gives_the_pane_back_and_keeps_its_late_frames_out()
     });
     runtime.frame(0.4);
     assert_eq!(
-        runtime.state.record.terminal_agent.as_deref(),
+        runtime.state.terminal.as_ref().unwrap().agent.as_deref(),
         Some("run-1-imp-build-r1"),
         "a frame of the pane left reached the one shown"
     );
@@ -376,8 +417,8 @@ fn losing_the_machine_names_the_pane_and_reattaches_the_same_agent_when_it_retur
         "the returned route did not reattach the pane"
     );
     assert_eq!(
-        (asked[1].run_id.as_str(), asked[1].agent.as_deref()),
-        (CHILD, Some("run-1-imp-build-r1"))
+        (asked[1].run_id.as_deref(), asked[1].agent.as_deref()),
+        (Some(CHILD), Some("run-1-imp-build-r1"))
     );
     assert!(!said(&runtime, "Out of reach"));
     runtime.update(move |app, _| {
@@ -387,7 +428,7 @@ fn losing_the_machine_names_the_pane_and_reattaches_the_same_agent_when_it_retur
         app.pane_heard(left, Heard::Event(late));
     });
     assert_eq!(
-        runtime.state.record.terminal_agent.as_deref(),
+        runtime.state.terminal.as_ref().unwrap().agent.as_deref(),
         Some("run-1-imp-build-r1"),
         "a late frame of the lost pane reached the reattached one"
     );
@@ -667,6 +708,29 @@ fn a_space_typed_after_clicking_go_to_pane_reaches_the_pane_and_presses_nothing(
     assert_eq!(typed_after(&typed, 4), ["a", " ", "b", "z"]);
 }
 
+#[test]
+fn ctrl_k_typed_after_go_to_pane_reaches_the_pane_and_opens_no_switcher() {
+    let harness = Harness::new();
+    let (mut runtime, queued, typed, _) = live_board(&harness);
+    let mut at = 10.0;
+    tap(&mut runtime, "card-t1-primary", &mut at);
+    until(&mut runtime, &queued, pane_live);
+    runtime.key(rune::KeyEvent {
+        key: rune::Key::Command('k'),
+        mods: rune::Mods {
+            ctrl: true,
+            cmd: true,
+            ..rune::Mods::default()
+        },
+    });
+    runtime.frame_at(at);
+    assert!(
+        runtime.state.nav.switcher.is_none(),
+        "Ctrl K opened the switcher"
+    );
+    assert_eq!(typed_after(&typed, 1), ["\u{b}"]);
+}
+
 /// Regression cover only: the menu hands focus back to its trigger, which leaves with the board,
 /// so this passed before the fix too.
 #[test]
@@ -678,9 +742,9 @@ fn a_space_typed_after_go_to_pane_from_a_cards_menu_reaches_the_pane() {
     let tree = runtime.accessibility_json();
     let item = nodes(&tree)
         .into_iter()
-        .find(|n| n["role"] == "menu-item" && n["name"] == "Go to pane")
+        .find(|n| n["role"] == "menu-item" && n["name"] == "Go to its terminals")
         .and_then(|n| n["key"].as_str().map(String::from))
-        .unwrap_or_else(|| panic!("no Go to pane in the menu: {tree:#}"));
+        .unwrap_or_else(|| panic!("no Go to its terminals in the menu: {tree:#}"));
     tap(&mut runtime, &item, &mut at);
     until(&mut runtime, &queued, pane_live);
     space_reaches_the_pane(&mut runtime, &typed, &asked, &mut at);
@@ -733,9 +797,10 @@ fn at_320_points_the_pane_names_its_agent_and_place_and_back_returns_to_the_butt
     runtime.state.nav.chat.set_open(false);
     runtime.frame_at(at);
     tap(&mut runtime, "card-t1-name", &mut at);
+    tap(&mut runtime, "fold-agents", &mut at);
     tap(&mut runtime, "overview-agent-run-1-imp-build-r1", &mut at);
     until(&mut runtime, &queued, pane_live);
-    let wide = element(&runtime, "terminal-where")
+    let wide = element(&runtime, "pane-machine")
         .expect("where the pane is")
         .rect[2];
     tap(&mut runtime, "back", &mut at);
@@ -745,6 +810,7 @@ fn at_320_points_the_pane_names_its_agent_and_place_and_back_returns_to_the_butt
         Some("overview-agent-run-1-imp-build-r1")
     );
 
+    runtime.state.nav.rail = Some(false);
     runtime.set_viewport((592.0, 860.0), 1.0);
     runtime.frame_at(at);
     at += 100.0;
@@ -791,7 +857,7 @@ fn at_320_points_the_pane_names_its_agent_and_place_and_back_returns_to_the_butt
         Some("terminal-grid"),
         "F6 leaves the pane"
     );
-    focus_by(&mut runtime, rune::Key::Tab, true, "back", &mut at);
+    focus_by(&mut runtime, rune::Key::Tab, false, "back", &mut at);
     press_key(&mut runtime, rune::Key::Text(" ".into()), &mut at);
     assert_eq!(runtime.state.record_tab(), "overview");
     assert_eq!(
@@ -823,12 +889,449 @@ fn back_from_a_pane_a_cards_go_to_pane_opened_focuses_the_control_that_opened_it
     let tree = runtime.accessibility_json();
     let item = nodes(&tree)
         .into_iter()
-        .find(|n| n["role"] == "menu-item" && n["name"] == "Go to pane")
+        .find(|n| n["role"] == "menu-item" && n["name"] == "Go to its terminals")
         .and_then(|n| n["key"].as_str().map(String::from))
-        .unwrap_or_else(|| panic!("no Go to pane in the menu: {tree:#}"));
+        .unwrap_or_else(|| panic!("no Go to its terminals in the menu: {tree:#}"));
     tap(&mut runtime, &item, &mut at);
     until(&mut runtime, &queued, pane_live);
     tap(&mut runtime, "back", &mut at);
     assert!(runtime.state.record.open.is_none(), "Back left the record");
     assert_eq!(focused(&runtime).as_deref(), Some("card-t1-menu"));
+}
+
+/// The Run's record, naming the harness and model each agent was launched on: the builder's
+/// model named, the planner's the harness's own.
+/// The record of `run`, whose agents were launched as `agents` say.
+fn launched(run: &str, agents: Value) -> Value {
+    json!({"detail": {
+        "id": run, "dir": "/runs/r1", "title": "Front door", "status": "running",
+        "revision": {"epoch": "e1", "seq": 7.0},
+        "inputs": [], "steps": [], "handoffs": [], "outputs": [],
+        "review": {"_tag": "None", "reason": "no review"},
+        "attention": {"category": "none", "reason": "", "explanation": "", "actions": []},
+        "outcome": {"gaps": [], "metrics": {"verifications": {"pass": 0, "fail": 0, "unstable": 0, "byCollie": 0},
+            "slices": {"done": 0, "total": 0}, "rework": 0, "halts": [], "obstacles": []}},
+        "finishedAt": 0, "findings": [], "verifications": [], "steering": [], "evidence": [],
+        "tail": {"_tag": "Text", "text": "", "truncated": false}, "logStart": 1,
+        "agents": agents,
+    }, "asOf": null, "bytes": 100})
+}
+
+/// The record's Terminal tab split, both panes asked for and drawn.
+fn split(harness: &Harness<App>) -> (Runtime<App>, Asked) {
+    let (app, asked) = app(harness, "working");
+    let mut runtime = runtime(app, true);
+    go_to_pane(&mut runtime);
+    // Each pane's header reads its agent's own Run, which the card's record does not cover.
+    let card = launched(RUN, json!([]));
+    harness
+        .fake
+        .push("runDetail", Ok(launched(CHILD, json!([]))));
+    harness.fake.push("runDetail", Ok(card.clone()));
+    settle(harness, &mut runtime);
+    harness.fake.push(
+        "runDetail",
+        Ok(launched(
+            CHILD,
+            json!([{"operation": "build", "agent": "run-1-imp-build-r1", "harness": "claude",
+                "model": "opus-5.5"}]),
+        )),
+    );
+    harness.fake.push("runDetail", Ok(card.clone()));
+    settle(harness, &mut runtime);
+    runtime.update(|app, _| app.toggle_split());
+    harness.fake.push(
+        "runDetail",
+        Ok(launched(
+            "run-1",
+            json!([{"operation": "plan", "agent": "run-1-grill-r1", "harness": "codex",
+                "model": null}]),
+        )),
+    );
+    harness.fake.push("runDetail", Ok(card));
+    settle(harness, &mut runtime);
+    runtime.update(|app, _| {
+        for side in [Side::Shown, Side::Beside] {
+            let agent = app.pane(side).and_then(|held| held.agent.clone());
+            let held = app.pane_mut(side).unwrap();
+            held.shown(event(json!({"_tag": "Opened", "at": {"session": null,
+                "workspace": "Front door", "tab": "build", "pane": "wTJ:p1", "agent": agent}})));
+            held.shown(frame(b"$ "));
+        }
+    });
+    runtime.frame(0.5);
+    (runtime, asked)
+}
+
+/// The names of what the accessibility tree has under the pane keyed \`pane\`.
+fn header_of(runtime: &Runtime<App>, pane: &str) -> Vec<String> {
+    let tree = runtime.accessibility_json();
+    let frame = nodes(&tree)
+        .into_iter()
+        .find(|n| n["key"] == pane)
+        .unwrap_or_else(|| panic!("no {pane} in {tree:#}"));
+    std::iter::once(frame)
+        .chain(nodes(frame))
+        .filter_map(|n| n["name"].as_str().map(String::from))
+        .collect()
+}
+
+#[test]
+fn each_panes_header_names_its_agent_status_harness_model_and_machine() {
+    let harness = Harness::new();
+    let (runtime, _) = split(&harness);
+    let builder = header_of(&runtime, "pane-shown");
+    for name in [
+        "implementer terminal",
+        "Status: Working",
+        "Harness and model: claude · opus-5.5",
+        "Machine: vm-mk",
+    ] {
+        assert!(
+            builder.iter().any(|n| n == name),
+            "{name} not in {builder:?}"
+        );
+    }
+    let planner = header_of(&runtime, "pane-beside");
+    for name in [
+        "planner terminal",
+        "Status: Idle",
+        "Harness and model: codex · default",
+        "Machine: vm-mk",
+    ] {
+        assert!(
+            planner.iter().any(|n| n == name),
+            "{name} not in {planner:?}"
+        );
+    }
+}
+
+/// What `pane` draws keyed `key`.
+fn in_pane(runtime: &Runtime<App>, pane: &str, key: &str) -> Option<rune::ElementInfo> {
+    let path = format!("{}/", path_of(runtime, pane).expect("the pane"));
+    runtime
+        .elements()
+        .into_iter()
+        .find(|e| !e.exiting && e.path.starts_with(&path) && e.key.as_deref() == Some(key))
+}
+
+#[test]
+fn a_split_sits_side_by_side_at_1720_and_each_header_keeps_one_line_at_1180() {
+    let harness = Harness::new();
+    let (mut runtime, _) = split(&harness);
+    runtime.state.nav.chat.set_open(true);
+    runtime.set_viewport((1720.0, 960.0), 1.0);
+    runtime.frame(1.0);
+    runtime.frame(1.1);
+    let shown = element(&runtime, "pane-shown").unwrap().rect;
+    let beside = element(&runtime, "pane-beside").unwrap().rect;
+    assert!(
+        beside[0] >= shown[0] + shown[2] && (beside[1] - shown[1]).abs() < 0.5,
+        "the split is not side by side: {shown:?} {beside:?}"
+    );
+    runtime.set_viewport((1180.0, 960.0), 1.0);
+    runtime.frame(1.2);
+    runtime.frame(1.3);
+    for pane in ["pane-shown", "pane-beside"] {
+        assert!(
+            in_pane(&runtime, pane, "terminal-place").is_none(),
+            "{pane}'s header took a second line"
+        );
+        let machine = in_pane(&runtime, pane, "pane-machine").expect("its Machine");
+        assert_eq!(machine.text.as_deref(), Some("vm-mk › Front door › build"));
+    }
+    runtime.update(|app, _| app.toggle_split());
+    runtime.frame(1.4);
+    let strip = element(&runtime, "agent-run-1-imp-build-r1").unwrap().rect;
+    let status = in_pane(&runtime, "pane-shown", "pane-status").unwrap().rect;
+    assert!(
+        strip[1] + strip[3] <= status[1] || strip[0] + strip[2] <= status[0],
+        "the strip overlaps the header's status: {strip:?} {status:?}"
+    );
+}
+
+#[test]
+fn each_headers_agent_harness_and_model_are_drawn_whole_at_1720_and_1180() {
+    let harness = Harness::new();
+    let (mut runtime, _) = split(&harness);
+    runtime.state.nav.chat.set_open(false);
+    runtime.set_viewport((3000.0, 960.0), 1.0);
+    runtime.frame(1.0);
+    runtime.frame(1.1);
+    let whole = |runtime: &Runtime<App>, pane: &str| {
+        in_pane(runtime, pane, "pane-harness")
+            .expect("its harness and model")
+            .rect[2]
+    };
+    let title = |runtime: &Runtime<App>, pane: &str| {
+        in_pane(runtime, pane, "pane-title")
+            .expect("its agent")
+            .rect[2]
+    };
+    let wide = ["pane-shown", "pane-beside"].map(|pane| whole(&runtime, pane));
+    let named = ["pane-shown", "pane-beside"].map(|pane| title(&runtime, pane));
+    runtime.state.nav.chat.set_open(true);
+    let mut at = 1.2;
+    for width in [1720.0, 1180.0] {
+        runtime.set_viewport((width, 960.0), 1.0);
+        runtime.frame(at);
+        runtime.frame(at + 0.1);
+        at += 0.2;
+        for ((pane, wide), named) in ["pane-shown", "pane-beside"]
+            .into_iter()
+            .zip(wide)
+            .zip(named)
+        {
+            let drawn = whole(&runtime, pane);
+            assert!(
+                drawn >= wide - 0.5,
+                "{pane}'s harness and model is cut to {drawn} of {wide} at {width}"
+            );
+            let drawn = title(&runtime, pane);
+            assert!(
+                drawn >= named - 0.5,
+                "{pane}'s agent is cut to {drawn} of {named} at {width}"
+            );
+        }
+    }
+}
+
+/// How many times the record of `run` was asked for.
+fn detail_reads(harness: &Harness<App>, run: &str) -> usize {
+    harness
+        .fake
+        .asked_of("runDetail")
+        .iter()
+        .filter(|payload| payload["runId"] == run)
+        .count()
+}
+
+/// The model the open record last heard its builder was launched on.
+fn builder_model(runtime: &Runtime<App>) -> Option<String> {
+    let record = runtime.state.record.open.as_ref().unwrap();
+    record.launches[CHILD]
+        .iter()
+        .find(|a| a.agent == "run-1-imp-build-r1")
+        .and_then(|a| a.model.clone())
+}
+
+fn relaunched(model: &str) -> Value {
+    launched(
+        CHILD,
+        json!([{"operation": "build", "agent": "run-1-imp-build-r1", "harness": "claude",
+            "model": model}]),
+    )
+}
+
+#[test]
+fn a_panes_run_whose_record_ended_is_read_again_when_the_pane_reconnects() {
+    let harness = Harness::new();
+    let (mut runtime, _) = split(&harness);
+    harness.fake.end("runDetail");
+    settle(&harness, &mut runtime);
+    let before = detail_reads(&harness, CHILD);
+    runtime.update(|app, _| app.reconnect_side(Side::Shown));
+    assert_eq!(
+        detail_reads(&harness, CHILD),
+        before + 1,
+        "its Run was not read again"
+    );
+    harness.fake.push("runDetail", Ok(relaunched("opus-5.6")));
+    settle(&harness, &mut runtime);
+    assert_eq!(builder_model(&runtime).as_deref(), Some("opus-5.6"));
+}
+
+#[test]
+fn a_panes_run_read_that_hears_a_bad_record_is_stopped_and_read_again() {
+    let harness = Harness::new();
+    let (mut runtime, _) = split(&harness);
+    harness.fake.push("runDetail", Ok(json!("not a record")));
+    settle(&harness, &mut runtime);
+    runtime.update(|app, _| app.show_tab("overview"));
+    settle(&harness, &mut runtime);
+    harness.fake.push("runDetail", Ok(relaunched("opus-5.6")));
+    settle(&harness, &mut runtime);
+    assert_eq!(
+        builder_model(&runtime).as_deref(),
+        Some("opus-5.5"),
+        "the read that heard a bad record was still running with no pane drawn"
+    );
+    let before = detail_reads(&harness, CHILD);
+    runtime.update(|app, _| app.show_tab("terminal"));
+    assert_eq!(
+        detail_reads(&harness, CHILD),
+        before + 1,
+        "its Run was not read again"
+    );
+}
+
+#[test]
+fn a_record_queued_behind_a_bad_one_on_a_panes_run_read_is_not_heard() {
+    let harness = Harness::new();
+    let (mut runtime, _) = split(&harness);
+    harness.fake.push("runDetail", Ok(json!("not a record")));
+    harness.fake.push("runDetail", Ok(relaunched("opus-5.6")));
+    settle(&harness, &mut runtime);
+    assert_eq!(
+        builder_model(&runtime).as_deref(),
+        Some("opus-5.5"),
+        "a record the stopped read had queued was heard"
+    );
+}
+
+#[test]
+fn at_720_points_with_the_chat_open_each_pane_keeps_its_split_and_actions_in_its_frame() {
+    let harness = Harness::new();
+    let (mut runtime, _) = split(&harness);
+    runtime.state.nav.chat.set_open(true);
+    runtime.set_viewport((720.0, 480.0), 1.0);
+    runtime.frame(1.0);
+    runtime.frame(1.1);
+    for pane in ["pane-shown", "pane-beside"] {
+        let frame = element(&runtime, pane).unwrap().rect;
+        for key in ["pane-split", "pane-menu"] {
+            let drawn = in_pane(&runtime, pane, key)
+                .unwrap_or_else(|| panic!("{pane} has no {key}"))
+                .rect;
+            assert!(
+                drawn[0] >= frame[0] && drawn[0] + drawn[2] <= frame[0] + frame[2],
+                "{pane}'s {key} at {drawn:?} is outside its frame {frame:?}"
+            );
+        }
+        assert!(
+            header_of(&runtime, pane)
+                .iter()
+                .any(|n| n.starts_with("Harness and model: ")),
+            "{pane} lost its harness and model"
+        );
+    }
+}
+
+#[test]
+fn at_720_points_with_the_chat_open_each_frame_draws_its_status_word_and_machine_whole_and_its_harness_readable()
+ {
+    let harness = Harness::new();
+    let (mut runtime, _) = split(&harness);
+    runtime.state.nav.chat.set_open(true);
+    let widths = |runtime: &Runtime<App>, pane: &str| {
+        ["pane-status-said", "pane-harness", "pane-machine"].map(|key| {
+            in_pane(runtime, pane, key)
+                .unwrap_or_else(|| panic!("{pane} has no {key}"))
+                .rect[2]
+        })
+    };
+    for side in [Side::Shown, Side::Beside] {
+        runtime.state.pane_mut(side).unwrap().at = None;
+    }
+    runtime.set_viewport((1720.0, 900.0), 1.0);
+    runtime.frame(1.0);
+    let whole = ["pane-shown", "pane-beside"].map(|pane| widths(&runtime, pane));
+    runtime.set_viewport((720.0, 480.0), 1.0);
+    runtime.frame(1.1);
+    runtime.frame(1.2);
+    for (pane, [status, runs, machine]) in ["pane-shown", "pane-beside"].into_iter().zip(whole) {
+        let frame = element(&runtime, pane).unwrap().rect;
+        for (key, said, least) in [
+            ("pane-status-said", ["Working", "Idle"], status),
+            (
+                "pane-harness",
+                ["claude · opus-5.5", "codex · default"],
+                runs.min(40.0),
+            ),
+            ("pane-machine", ["vm-mk", "vm-mk"], machine),
+        ] {
+            let fact =
+                in_pane(&runtime, pane, key).unwrap_or_else(|| panic!("{pane} has no {key}"));
+            assert!(
+                said.contains(&fact.text.as_deref().unwrap_or("")),
+                "{pane}'s {key} says {:?}",
+                fact.text
+            );
+            let [x, _, w, _] = fact.rect;
+            assert!(
+                w >= least - 0.01,
+                "{pane}'s {key} is drawn {w} wide, under {least}"
+            );
+            assert!(
+                x >= frame[0] && x + w <= frame[0] + frame[2],
+                "{pane}'s {key} at {:?} is outside its frame {frame:?}",
+                fact.rect
+            );
+        }
+    }
+}
+
+#[test]
+fn at_720_points_with_the_chat_open_each_headers_status_glyph_is_drawn_whole() {
+    let harness = Harness::new();
+    let (mut runtime, _) = split(&harness);
+    runtime.state.nav.chat.set_open(true);
+    runtime.set_viewport((720.0, 480.0), 1.0);
+    runtime.frame(1.0);
+    runtime.frame(1.1);
+    for pane in ["pane-shown", "pane-beside"] {
+        let status = in_pane(&runtime, pane, "pane-status")
+            .expect("its status")
+            .rect[2];
+        assert!(
+            status >= 12.0 - 0.01,
+            "{pane}'s status glyph is cut to {status}"
+        );
+    }
+}
+
+#[test]
+fn a_panes_run_is_read_only_while_one_of_its_panes_is_drawn() {
+    let harness = Harness::new();
+    let (mut runtime, _) = split(&harness);
+    runtime.update(|app, _| app.show_tab("overview"));
+    settle(&harness, &mut runtime);
+    harness.fake.push("runDetail", Ok(relaunched("opus-5.6")));
+    settle(&harness, &mut runtime);
+    assert_eq!(
+        builder_model(&runtime).as_deref(),
+        Some("opus-5.5"),
+        "its Run was still read with no pane drawn"
+    );
+    let before = detail_reads(&harness, CHILD);
+    runtime.update(|app, _| app.show_tab("terminal"));
+    assert_eq!(
+        detail_reads(&harness, CHILD),
+        before + 1,
+        "its Run was not read again"
+    );
+    harness.fake.push("runDetail", Ok(relaunched("opus-5.6")));
+    settle(&harness, &mut runtime);
+    assert_eq!(builder_model(&runtime).as_deref(), Some("opus-5.6"));
+}
+
+#[test]
+fn one_of_two_panes_ends_on_its_own_and_reconnect_attaches_it_again() {
+    let harness = Harness::new();
+    let (mut runtime, asked) = split(&harness);
+    let beside = runtime.state.pane(Side::Beside).unwrap().id;
+    runtime.update(move |app, _| {
+        let ended = event(json!({"_tag": "Ended", "reason": "the agent exited"}));
+        app.pane_heard(beside, Heard::Event(ended));
+    });
+    runtime.frame(1.0);
+    assert!(path_of(&runtime, "pane-beside/terminal-ended").is_some());
+    assert!(said(
+        &runtime,
+        "The pane of run-1-grill-r1 disconnected: the agent exited"
+    ));
+    assert!(path_of(&runtime, "pane-shown/terminal-ended").is_none());
+    assert!(
+        path_of(&runtime, "pane-shown/terminal-cursor").is_some(),
+        "the other pane stopped drawing"
+    );
+    assert_eq!(runtime.state.pane(Side::Shown).unwrap().link(), Link::Live);
+    let before = asked.lock().unwrap().len();
+    let mut at = 2.0;
+    tap(&mut runtime, "pane-beside/terminal-reconnect", &mut at);
+    let asked = asked.lock().unwrap().clone();
+    assert_eq!(asked.len(), before + 1, "Reconnect asked for no pane");
+    assert_eq!(asked[before].agent.as_deref(), Some("run-1-grill-r1"));
+    assert_ne!(runtime.state.pane(Side::Beside).unwrap().id, beside);
+    assert_eq!(runtime.state.pane(Side::Shown).unwrap().link(), Link::Live);
 }

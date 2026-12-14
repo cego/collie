@@ -21,8 +21,22 @@ once per check. Collie runs them when the run ends and shows what they said.
 
 {{measure}}
 
-Then write your Output: a `summary` of what you did or found, and `blocked` only where
-something stopped you from finishing.
+Then write your Output: a `summary` of what you did or found. Where a decision, approval
+or action only a person can give stands between you and finishing, put it in `blocked`,
+with the options you see: the Run asks them and can send you back. Where the work went
+wrong and no decision would let you finish, put that in `failed`.
+
+## resume
+
+You stopped on this, waiting on a person:
+
+{{blocker}}
+
+They chose to resume. Whatever they told you in this session since you stopped is their
+decision: act on it and carry on with the task above, here.
+
+Then write your Output again, as before: a `summary`, `blocked` for a decision, approval or
+action only a person can give, or `failed` where the work went wrong.
 
 ## projects-root
 
