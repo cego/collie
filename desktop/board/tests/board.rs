@@ -7189,6 +7189,33 @@ fn a_toast_told_while_new_project_is_open_lies_under_its_scrim() {
 }
 
 #[test]
+fn a_receipt_drawn_behind_a_dialog_keeps_its_undo_for_a_full_time_after_it_closes() {
+    let harness = Harness::new();
+    let mut runtime = runtime_of(&harness, vec![created_by_collie()]);
+    open_new_project(&harness, &mut runtime);
+    local_settings(&harness, &mut runtime, json!({}));
+    assert_eq!(runtime.state.board.notices[0].title, RECEIPT[0]);
+    assert!(!runtime.state.expire_toasts(1_000.0));
+    assert!(
+        !runtime.state.expire_toasts(30_000.0),
+        "kept while the dialog covers it"
+    );
+    runtime.key(KeyEvent {
+        key: Key::Escape,
+        mods: Mods::default(),
+    });
+    runtime.frame(1.0);
+    assert!(runtime.state.board.dialog.is_none());
+    assert!(
+        !runtime.state.expire_toasts(31_000.0),
+        "its time starts when the dialog closes"
+    );
+    assert!(!runtime.state.expire_toasts(35_999.0));
+    press_named(&mut runtime, "button", "Undo");
+    assert_eq!(acts(&harness).len(), 2, "Undo still files and archives");
+}
+
+#[test]
 fn another_creates_answer_leaves_new_project_open_and_is_told_as_its_own() {
     let harness = Harness::new();
     let mut runtime = runtime_of(&harness, new_project_board(true));
