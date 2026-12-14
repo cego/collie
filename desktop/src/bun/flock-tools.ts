@@ -139,7 +139,11 @@ export interface FlockChat {
   ) => Effect.Effect<{ readonly machine: string; readonly run: string }, ActionFailed>;
   readonly helle?: Effect.Effect<HelleCredentials | null, string>;
   // WARNING: absent is no Project known, so every Project's News is the Flock's.
-  readonly projects?: () => ReadonlyArray<Pick<ProjectView, "installation" | "id" | "archived">>;
+  readonly projects?: () => ReadonlyArray<
+    Pick<ProjectView, "installation" | "id" | "archived"> & {
+      readonly manager?: Pick<NonNullable<ProjectView["manager"]>, "outOfUsage"> | undefined;
+    }
+  >;
   // WARNING: absent where Desktop keeps no Project chats, as in a test or the CLI.
   readonly consult?: (scope: ChatScope, question: string) => Effect.Effect<Consulted>;
   readonly chatHarness: () => {
@@ -1185,11 +1189,18 @@ const whyInFlock = (flock: FlockChat, { project }: NewsItem) => {
     flock.projects?.() ?? [],
     ({ installation, id }) => installation === project.installation && id === project.id,
   );
-  return Option.isNone(known)
-    ? "its Project is not reachable from here"
-    : known.value.archived
-      ? "its Project is archived"
-      : undefined;
+  if (Option.isNone(known)) {
+    return "its Project is not reachable from here";
+  }
+  if (known.value.archived) {
+    return "its Project is archived";
+  }
+  const tired = known.value.manager?.outOfUsage;
+  return tired === undefined
+    ? undefined
+    : tired.until === undefined
+      ? "its Manager is out of usage"
+      : `its Manager is out of usage until ${tired.until}`;
 };
 
 const heardHere = (flock: FlockChat, board: LiveBoard, item: NewsItem) => {

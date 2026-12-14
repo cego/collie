@@ -27,6 +27,7 @@ type Item = (typeof NewsBatch.Type)["items"][number];
 const PAYMENTS = { installation: "inst-a", id: "project-1" };
 const ARCHIVED = { installation: "inst-a", id: "project-old" };
 const ELSEWHERE = { installation: "inst-b", id: "project-gone" };
+const TIRED = { installation: "inst-a", id: "project-tired" };
 const REFUNDS: ChatScope = { installation: "inst-a", id: "t-1", kind: "task" };
 
 const item: (
@@ -170,6 +171,7 @@ const flockOf = <A, E>(
         projects: () => [
           { ...PAYMENTS, archived: false },
           { ...ARCHIVED, archived: true },
+          { ...TIRED, archived: false, manager: { outOfUsage: { until: "2026-12-10T18:00:00Z" } } },
         ],
         proactive: () => settings.proactive !== false,
         machineRule: () => undefined,
@@ -244,6 +246,17 @@ test("News no Project owns, an archived Project's and an unreachable Project's r
         );
         expect(desktopTurns(offered, IN_PAYMENTS)).toEqual([]);
       }),
+  ));
+
+test("News of a Project whose Manager is out of usage reaches the Flock's chat while it is, saying until when", () =>
+  flockOf({ vm: [item("r-2:asking", "decision", TIRED)], pc: [] }, ({ offered }) =>
+    Effect.gen(function* () {
+      yield* TestClock.adjust("3 seconds");
+      yield* eventually(() => desktopTurns(offered, FLOCK).length === 1);
+      expect(desktopTurns(offered, FLOCK)[0]!.text).toContain(
+        "its Manager is out of usage until 2026-12-10T18:00:00Z",
+      );
+    }),
   ));
 
 test("a Project's chat is told each item's Machine and Task, and not why it came there", () =>

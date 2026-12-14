@@ -179,6 +179,56 @@ test("an exhausted first choice moves the Manager onto its first fallback before
     [],
   ));
 
+test("with past_usage at ask an exhausted first choice keeps the Manager where it is, out of usage and starting no fallback, and at own it moves to its fallback", () =>
+  proves(
+    "collie-manager-past-usage-",
+    (world, core) =>
+      Effect.gen(function* () {
+        yield* connect(world.state, { hostEnv: hostEnvOf(world, core) });
+        const project =
+          (yield* act(world, { kind: "project_create", name: "Payments" }, "p-1"))?.project ?? "";
+        const terminal = `collie-manager-${project}`;
+        core.reportedOnly([terminal]);
+        yield* act(
+          world,
+          {
+            kind: "manager_set",
+            project,
+            agent: "claude/opus",
+            fallbacks: ["codex"],
+            grants: { past_usage: "ask" },
+          },
+          "s-1",
+        );
+        yield* act(world, { kind: "manager_open", project }, "open-1");
+        yield* core.report(terminal, "idle");
+        const projectWhen = yield* projectsDrawn(world);
+
+        yield* claudeUsed(world, 100);
+        yield* act(world, { kind: "manager_tell", project, words: "First." }, "tell-1");
+        const tired = yield* projectWhen((one) => one?.manager?.outOfUsage !== undefined, project);
+        expect(tired?.manager?.fallback).toBeUndefined();
+        expect(yield* launches(core, terminal)).toHaveLength(1);
+        expect(yield* sendsTo(core, terminal)).toEqual([]);
+        const door = yield* frontDoor(socketOf(world.state));
+        expect((yield* door.manager({ project })).rotations).toEqual([]);
+
+        yield* door.declare({ frontDoor: "desktop" });
+        const widened = yield* door.act({
+          actions: [{ kind: "manager_set", project, grants: { past_usage: "own" } }],
+          request: "s-2",
+        });
+        expect(widened[0]?.state).toBe("applied");
+        const [onFallback] = yield* rotations(world, project, 1);
+        expect(onFallback).toMatchObject({ cause: "fallback", harness: "codex" });
+        yield* projectWhen(
+          (one) => one?.manager?.fallback !== undefined && one.manager.outOfUsage === undefined,
+          project,
+        );
+      }),
+    [],
+  ));
+
 test("changing the override rotates the Manager onto the new agent, as a setting", () =>
   proves(
     "collie-manager-setting-",
