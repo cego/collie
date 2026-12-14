@@ -150,10 +150,10 @@ pub fn view_in(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
         }))
         .child(body);
     let scroll = smooth::<App>(scroll, "board-scroll");
-    dialogs::dialog(app, k, layer);
     if !board.notices.is_empty() {
         layer.push(notices(app, k));
     }
+    dialogs::dialog(app, k, layer);
     col()
         .key("board")
         .grow(1.0)
@@ -380,10 +380,10 @@ fn grid(cards: Vec<El>, columns: usize) -> El {
 
 /// The board's dialogs and what came of its actions, over a page that draws its cards.
 pub fn overlays(app: &App, k: &Kit, layer: &mut Vec<El>) {
-    dialogs::dialog(app, k, layer);
     if !app.board.notices.is_empty() {
         layer.push(notices(app, k));
     }
+    dialogs::dialog(app, k, layer);
 }
 
 /// The board, its overlays drawn over it alone.

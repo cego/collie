@@ -7020,6 +7020,30 @@ fn new_project_sends_one_request_again_after_a_lost_answer_and_a_new_one_after_a
 }
 
 #[test]
+fn a_toast_told_while_new_project_is_open_lies_under_its_scrim() {
+    let harness = Harness::new();
+    let mut runtime = runtime_of(&harness, new_project_board(true));
+    runtime.state.act(
+        "inst-pc",
+        json!({"_tag": "ProjectCreate", "suggestion": CONTENT}),
+        None,
+    );
+    open_new_project(&harness, &mut runtime);
+    assert!(harness.fake.refuse("act", "Not suggested now."));
+    settle(&harness, &mut runtime);
+    settle_layout(&mut runtime);
+    let id = runtime.state.board.notices.last().expect("a toast").id;
+    let toast = support::path_of(&runtime, &format!("notice-{id}")).expect("the toast is drawn");
+    let (x, y) = runtime.find(&toast).expect("the toast is placed");
+    let top = runtime.element_at(x, y).expect("something is drawn there");
+    let top = top.path();
+    assert!(
+        !top.starts_with(&toast),
+        "the toast at {toast} is drawn over New Project's scrim"
+    );
+}
+
+#[test]
 fn another_creates_answer_leaves_new_project_open_and_is_told_as_its_own() {
     let harness = Harness::new();
     let mut runtime = runtime_of(&harness, new_project_board(true));
