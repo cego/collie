@@ -182,9 +182,7 @@ impl App {
         state.read = None;
         state.failed = None;
         state.repository = None;
-        if !matches!(state.asked, Some(Asked::New(_))) {
-            state.asked = None;
-        }
+        state.asked = None;
         if now.is_some() {
             self.read_shared();
         }
@@ -267,7 +265,10 @@ impl App {
                         if mine.is_some() {
                             state.asked = None;
                         }
-                        if state.project.as_ref() == Some(&project) {
+                        if state.project.as_ref() == Some(&project)
+                            && state.capable == Some(true)
+                            && app.shared_repository().is_some()
+                        {
                             app.read_shared();
                         }
                     }

@@ -7481,6 +7481,58 @@ fn the_tab_reads_again_for_a_repository_given_or_changed_and_starts_on_the_new_o
 }
 
 #[test]
+fn a_repository_change_closes_a_new_shared_branch_draft() {
+    let harness = Harness::new();
+    let mut runtime = shared_of(&harness, vec![shared_payments(true)], Vec::new(), true);
+    answer_shared(&harness, &mut runtime, json!([]));
+    press(&mut runtime, "shared-new");
+    type_key(&mut runtime, "shared-new-name", "Checkout v2");
+    runtime
+        .state
+        .apply(serde_json::from_value(payments_now(Some("github.com/cego/checkout"))).unwrap());
+    redraw(&mut runtime);
+    assert!(
+        node(&runtime, "shared-new-create").is_none(),
+        "the draft was for the old repository"
+    );
+    assert!(
+        acts(&harness)
+            .iter()
+            .all(|act| act["action"]["_tag"] != "ProjectSharedBranch")
+    );
+}
+
+#[test]
+fn a_create_answered_before_a_reopened_tabs_capabilities_leaves_it_following_the_repository() {
+    let harness = Harness::new();
+    let mut runtime = shared_of(&harness, vec![shared_payments(true)], Vec::new(), true);
+    answer_shared(&harness, &mut runtime, json!([checkout_v2(Value::Null)]));
+    press(&mut runtime, "shared-new");
+    type_key(&mut runtime, "shared-new-name", "Refunds");
+    press(&mut runtime, "shared-new-create");
+    press(&mut runtime, "project-tab-board");
+    press(&mut runtime, "project-tab-shared");
+    assert!(
+        harness
+            .fake
+            .answer("act", Ok(json!("Shared branch Refunds is feature/refunds")))
+    );
+    settle(&harness, &mut runtime);
+    assert!(harness.fake.answer(
+        "capabilities",
+        Ok(json!({"files": true, "artefacts": true, "faces": true, "sharedBranches": true}))
+    ));
+    settle(&harness, &mut runtime);
+    answer_shared(&harness, &mut runtime, json!([checkout_v2(Value::Null)]));
+    runtime
+        .state
+        .apply(serde_json::from_value(payments_now(None)).unwrap());
+    redraw(&mut runtime);
+    assert!(node(&runtime, "shared-no-repository").is_some());
+    assert!(node(&runtime, "shared-0-merge").is_none());
+}
+
+#[test]
 fn a_late_answer_to_an_earlier_create_leaves_a_newer_draft_alone() {
     for answer in [
         Ok(json!("Shared branch Checkout v2 is feature/checkout-v2")),
