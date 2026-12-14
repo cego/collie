@@ -1325,7 +1325,7 @@ you choose, or **No repository** to clear it; **Link Linear…**, which takes a 
 URL; the Linear project itself when one is linked; and **Archive**, which puts the Project away
 with no question asked: its notice says its open Tasks stay on the board and keep running, and
 its **Undo** restores it. The tabs are **Board**, the Project's Tasks and its chat; **About**,
-below; **Backlog**, below; and **Guidance**, this Project's guidance alone, proposals first, the
+below; **Backlog**, below; **Shared branches**, below; and **Guidance**, this Project's guidance alone, proposals first, the
 tab counting those waiting for your answer. An archived Project's page is still read in full, but
 offers only **Restore**: no star, repository, Linear link, description, new guidance or New Task
 until it is back,
@@ -1430,6 +1430,17 @@ branch, worked out when you ask: how many commits behind it is, with the newest 
 whether merging the default branch in would be clean or which files would conflict. It fetches
 and tries the merge without touching any checkout, so your work in the repository is never
 moved; a git older than 2.38 cannot try it and says so.
+
+Desktop's **Shared branches** tab on the Project's page reads the same when it opens. Each
+shared branch shows the Tasks merging into it, each linked with its state and merge request,
+and how many are merged in; how far behind the default branch it is, with those commits and
+what a trial merge found, and **Merge master in…**, which says it makes a merge commit and
+never rebases or force-pushes before it starts `shared-branch` on the branch; and the final
+merge request's checklist, with **Open the final merge request…**, which names what is not
+ready yet and starts `shared-branch` with `final`, or **Open its Task** once it is open.
+**New shared branch** asks only for the name; **Change…** shows the branch it makes,
+`feature/<name>`, to change it. A Project with no repository is told to set one, and a Machine
+whose host is too old to read shared branches says it needs an upgrade.
 
 A Task's work goes to a shared branch when one of its Runs was started with `onto` naming it,
 or when the forge reads its merge request as targeting it; the `onto` decides first, so a

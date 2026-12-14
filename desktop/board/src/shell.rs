@@ -43,6 +43,8 @@ pub enum Page {
     Suggested,
     /// A Project's backlog, a tab of its page.
     Backlog,
+    /// A Project's shared branches, a tab of its page.
+    SharedBranches,
 }
 
 impl Page {
@@ -74,6 +76,7 @@ impl Page {
             Page::Settings => "Settings",
             Page::About => "About",
             Page::Backlog => "Backlog",
+            Page::SharedBranches => "Shared branches",
         }
     }
 
@@ -92,6 +95,7 @@ impl Page {
             Page::Settings => "nav-settings",
             Page::About => "nav-about",
             Page::Backlog => "nav-backlog",
+            Page::SharedBranches => "nav-shared",
         }
     }
 
@@ -108,7 +112,7 @@ impl Page {
             Page::Archived => &icons::ARCHIVE,
             Page::Settings => &icons::SETTINGS,
             Page::About => &icons::INFO,
-            Page::Backlog => &icons::INFO,
+            Page::Backlog | Page::SharedBranches => &icons::INFO,
         }
     }
 }
@@ -299,7 +303,7 @@ impl App {
                 Some((_, project)) => format!("{} {}", project.name, self.nav.page.title()),
                 None => self.nav.page.title().to_string(),
             },
-            (Page::About | Page::Backlog, Some((_, project))) => {
+            (Page::About | Page::Backlog | Page::SharedBranches, Some((_, project))) => {
                 format!("{} {}", project.name, self.nav.page.title())
             }
             (page, _) => page.title().to_string(),
@@ -321,6 +325,7 @@ impl App {
         match page {
             Page::Board | Page::Unsorted | Page::Suggested => {}
             Page::Backlog => pages::backlog::Backlog::opened(self),
+            Page::SharedBranches => pages::shared_branches::SharedBranches::opened(self),
             Page::Workflows => pages::workflows::Workflows::opened(self),
             Page::Machines => pages::machines::Machines::opened(self),
             Page::Schedules => pages::schedules::Schedules::opened(self),
@@ -802,6 +807,7 @@ fn page_of(app: &App, k: &Kit, layer: &mut Vec<El>, cx: &Cx<App>) -> El {
         Page::About => pages::about::view(app, k, layer),
         Page::Suggested => pages::suggested::view(app, k, layer),
         Page::Backlog => pages::backlog::view(app, k, layer),
+        Page::SharedBranches => pages::shared_branches::view(app, k, layer),
     }
 }
 
