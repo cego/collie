@@ -438,6 +438,17 @@ function unanswered(lines: ReadonlyArray<ProposalLine>, nowMs: number) {
   return records;
 }
 
+const answersTo = (lines: ReadonlyArray<ProposalLine>, id: string) =>
+  Arr.filter(
+    lines,
+    (line): line is Schema.Schema.Type<typeof SettledSchema> =>
+      (line.kind === "confirmed" || line.kind === "declined") && line.id === id,
+  );
+
+// WARNING: a human's later yes outranks their Not now on the same Proposal.
+export const effectiveAnswer = (answers: ReadonlyArray<Schema.Schema.Type<typeof SettledSchema>>) =>
+  Option.getOrUndefined(Arr.findFirst(answers, (line) => line.kind === "confirmed")) ?? answers[0];
+
 // WARNING: pure: the caller writes under the lock, so the check and the write are one act.
 export function judgeConfirmation(
   lines: ReadonlyArray<ProposalLine>,
@@ -462,13 +473,20 @@ export function judgeConfirmation(
     return returned;
   }
 
-  const settled = Option.getOrUndefined(
-    Arr.findFirst(
-      lines,
-      (line) => (line.kind === "confirmed" || line.kind === "declined") && line.id === id,
-    ),
+  const answers = answersTo(lines, id);
+  const settled = effectiveAnswer(answers);
+  const latestSuggestion = Arr.findLast(
+    lines,
+    (line): line is ProposalRecord => line.kind === "proposal" && isFinishedSuggestion(line),
   );
-  if (settled) {
+  // WARNING: only the human's Not now on the Project's latest suggestion is undone by a later yes.
+  const putOff =
+    answers.length === 1 &&
+    settled?.kind === "declined" &&
+    doorIn(settled.by) !== "host" &&
+    Option.isSome(latestSuggestion) &&
+    latestSuggestion.value.id === id;
+  if (settled && !putOff) {
     const returned: Confirmed | { readonly refused: ConfirmRefusal; readonly detail: string } = {
       refused: "not_pending",
       detail: `"${id}" is already ${settled.kind}`,
@@ -601,12 +619,7 @@ export const decline = Effect.fn("Proposals.decline")(function* (
         return settledAs("not_found", `no proposal "${id}"`, id);
       }
       // WARNING: a second answer would leave the journal saying both confirmed and declined.
-      const settled = Option.getOrUndefined(
-        Arr.findFirst(
-          lines,
-          (line) => (line.kind === "confirmed" || line.kind === "declined") && line.id === id,
-        ),
-      );
+      const settled = effectiveAnswer(answersTo(lines, id));
       if (settled) {
         return settledAs("not_pending", `"${id}" is already ${settled.kind}`, id);
       }

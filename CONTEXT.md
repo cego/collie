@@ -292,11 +292,12 @@ _Avoid_: "Hand to Collie" as a term; it is Desktop's label for `task_start`.
 **Project chat** — The **Flock chat** focused on one **Project**, with its own history and
 each turn starting with that Project's **Tasks**. It is not an overseer: it keeps this
 computer's write, edit and shell tools and each Machine's `collie_write` and `collie_edit`.
-It stands in for the **Project Manager** only where the Project's host serves none, or
-the Manager is paused; for a Project whose host runs a listening Manager, Desktop keeps no
-Project chat. Where it stands in, it hears its Project's **News** and speaks first about
-it, even when nobody has opened it since Desktop started: Desktop keeps one for every such
-unarchived Project, and its harness starts on its first turn. Opening that Project brings
+It stands in for the **Project Manager** only where the Project's host serves none: there it
+hears its Project's **News** and speaks first about it, even when nobody has opened it since
+Desktop started, since Desktop keeps one for every such unarchived Project and its harness
+starts on its first turn. While a Manager is paused, its Project's News goes to the **Flock
+chat**, and its Project chat is opened only when the Flock chat asks that Manager a question.
+For a Project whose host runs a listening Manager, Desktop keeps no Project chat. Opening that Project brings
 its conversation back beside its board.
 
 **Project Manager** — The long-lived agent of one unarchived **Project**: a harness's own
@@ -336,15 +337,17 @@ _Avoid_: compaction, for a Manager.
 
 **Manager grants** — What a **Project Manager** may do without asking, set by the human per
 **Project** on its record: `start` (start work), `follow_up`, `heal`, `answer` (Run
-questions) and `past_usage` (fall back past its usage limit), each `own` ("On its own",
+questions), `past_usage` (fall back past its usage limit) and `merge_shared` (give the
+**Go** of a merge into a **Shared branch** of its Project), each `own` ("On its own",
 the default) or `ask` ("Ask me"). The host refuses a Manager's act whose grant is `ask`
-and tells it to raise an **Escalation** with the act as an option; acts outside the five are
-not gated. Locked to the human, and opened by no grant: answering a Go (a question marked
+and tells it to raise an **Escalation** with the act as an option; acts outside the six are
+not gated. `merge_shared` is judged by the host at each Go rather than when the Manager acts,
+since starting a Release Run that waits harms nothing. Locked to the human, and opened by no grant: answering a Go (a question marked
 `shipping`) or picking an option marked so, such as `Release` or `Stage` at "What
 next?", so merging into the default branch, releasing and staging; picking an option
 declared the human's say, such as Release's `Release without a Helle claim` or `Post for
 approval`, or answering any question a Stage Run asks; starting a Release or a Stage, whose
-start can ship without a further Go; and archiving a Project. Anyone may narrow a grant to `ask`; only the
+start can ship without a further Go (a Merge, a Release that merges alone, is not one: its start is under `start`); and archiving a Project. Anyone may narrow a grant to `ask`; only the
 human widens one to `own`, since a Manager that could would authorise itself. A human, or
 chat carrying their words, is never bound by them. Not a Run's **Authority**, which is what
 Collie may do to one Run without a new request ([ADR-draft-a-project-managers-authority-is-granted-per-project](docs/adr/draft-a-project-managers-authority-is-granted-per-project.md)).
@@ -1087,7 +1090,11 @@ The second holds for what it sends. Before a merge, that is the head on stage, s
 rule applies. After one, it is one tag and the production jobs that tag names. Who answered
 is recorded, never a reason to refuse, except to a **Project Manager**: its **Manager
 grants** never let it answer a Go, pick an option that gives one, or start a Release or a
-Stage. A Workflow can declare the Go's action and head
+Stage. The one exception is a merge alone into a **Shared branch** of its Project: for a Run
+the Manager started, its `merge_shared` grant set to "On its own" is the Go, judged by the
+host at each Go against every merge request's target as the forge reads it then, never the
+default branch, so the **Final merge request**'s Go stays the human's
+([ADR-draft-a-merge-request-is-released-on-a-humans-go](docs/adr/draft-a-merge-request-is-released-on-a-humans-go.md) D10). A Workflow can declare the Go's action and head
 or tag on `ask`; the host shows it in **Ready to ship** only while its gates hold.
 Merge and Stage from a Release Run use **Ready to release**; Deploy uses the host's
 recorded stage proof for that head or tag. Staging an open merge request without merging it is
@@ -1153,7 +1160,11 @@ resource within its namespace, or by its URL; what a caller says of it is
 
 **Final merge request** — The one merge request from a **Shared branch** onto the default branch. It is opened by a `final` Run of the `shared-branch` Workflow and belongs to the shared branch's Task, the only place Release and Stage are offered for that branch's work. To be built ([ADR-draft-tasks-merge-into-a-shared-branch](docs/adr/draft-tasks-merge-into-a-shared-branch.md)).
 
-**Merged in** — A Task whose merge request merged into a **Shared branch**. It is **Landed** as any merged one already is; to be built, its status names the branch: "Merged into `<branch>`".
+**Merged in** — A Task whose merge request merged into a **Shared branch**. It is **Landed** as any merged one already is; to be built, its status names the branch: "Merged into `<branch>`". One the **Project Manager** merged under its grant also carries its receipt (who, when, the merge sha) and **Revert the merge**; once reverted, it reads "Reverted on `<branch>`".
+
+**Eligible approver** — One the forge allows to approve a merge request under its rules for the target branch: a code owner, or an approval rule's eligible approver. Read from the forge, never inferred, and unknown where the forge does not say, in which case the Task says the forge does not say who may approve. Whether the human is one is a read of its own: a Task waiting on an approval is in **Needs you** only where the forge says the human may give it, and stays where it is when the forge says no or does not say, whether or not the others are known.
+
+**Revert the merge** — A merge request on the target branch that reverts a merged merge request's merge commit, opened by a `revert-merge` Run in the same Task: the **Undo** of a **Project Manager**'s merge. It never pushes to the branch, merges or force-pushes; a rebase merge of several commits has no single commit to revert and is refused.
 
 **Acceptance criterion** — One checkbox under a ticket's Acceptance criteria heading: something the implement Run can show before its merge request. The builder's Output answers each with how it is met (a test, a file), `not met: <reason>`, or `after merge: <reason>` where only CI, a merge or a deploy can show it. One unanswered or not met goes back to the builder before any reviewer sees the work, and the criteria are read again before each hand-back, so an amended ticket is judged as it reads now. The reviewer is shown every answer, and raises as blocking an `after merge` the Run could have shown. An outcome the planner already knows only a merge or a deploy can show is listed under the ticket's `## After merge` heading instead, and is not a criterion. Both reach the merge request under **Not settled by the run** (ADR-draft-a-criterion-is-what-the-run-can-show-before-its-merge-request). Anyone may **tick** a criterion to record that they checked it by hand: a Task record naming who and when, which holds while the criterion reads the same. Only a human's tick counts as checked; an agent's reads as that agent saying it is met. A tick is not proof: Release warns about criteria no human ticked and never refuses for them (that ADR's D5).
 

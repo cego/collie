@@ -32,7 +32,8 @@ import {
   resolveLinearTeam,
 } from "./linear";
 import { LinearIndex } from "./linear-index";
-import { issueKey, parseIssue, readIssues } from "./backlog";
+import { issueKey, notCurrent, parseIssue, readIssues } from "./backlog";
+import type { TaskRuns } from "./backlog";
 import type { LinearAdmission, LinearProgress } from "./linear-index";
 import { leaksIn, refusal } from "./public-text";
 import { latest, readDispositions } from "./disposition";
@@ -3060,7 +3061,9 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
     Effect.gen(function* () {
       const link = (yield* readProject(action.project))?.linear;
       if (link === undefined) {
-        return failed(`Project ${action.project} is linked to no Linear project any more`);
+        return failed(
+          `${action.identifier}: Project ${action.project} is linked to no Linear project any more`,
+        );
       }
       const creds = yield* linearCredentials(env);
       const now = yield* linearIssueState(creds, link, action.issue);
@@ -3080,7 +3083,7 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
       };
     }).pipe(
       Effect.catchTag("LinearError", (cause) =>
-        Effect.succeed(failed(`${cause.message}. Fix: ${cause.fix}`)),
+        Effect.succeed(failed(`${action.identifier}: ${cause.message}. Fix: ${cause.fix}`)),
       ),
     ),
   );
@@ -3633,9 +3636,10 @@ export const carryOut = (
   ownRequest = false,
   edited?: string,
   skip: ReadonlyArray<number> = [],
+  taskRuns?: TaskRuns,
 ) =>
   Effect.flatMap(describedIn(proposalId), (project) => {
-    const carried = carryOutHeld(env, proposalId, hash, actor, ownRequest, edited, skip);
+    const carried = carryOutHeld(env, proposalId, hash, actor, ownRequest, edited, skip, taskRuns);
     return project === null ? carried : withProjectLock(project, carried);
   });
 
@@ -3647,6 +3651,7 @@ const carryOutHeld = Effect.fn("runActions.carryOut")(function* (
   ownRequest = false,
   edited?: string,
   skip: ReadonlyArray<number> = [],
+  taskRuns?: TaskRuns,
 ) {
   // WARNING: without registration every action is refused as executor_missing, which would misstate this build.
   yield* registerRunExecutors();
@@ -3657,9 +3662,10 @@ const carryOutHeld = Effect.fn("runActions.carryOut")(function* (
       detail: `no proposal "${proposalId}"`,
     });
   }
+  const lines = yield* readProposals(file);
   const proposal = Option.getOrUndefined(
     Arr.findFirst(
-      yield* readProposals(file),
+      lines,
       (line): line is ProposalRecord => line.kind === "proposal" && line.id === proposalId,
     ),
   );
@@ -3684,6 +3690,13 @@ const carryOutHeld = Effect.fn("runActions.carryOut")(function* (
             ? `"${proposalId}" has ${actions.length} actions, so ${Arr.join(Arr.map(outside, String), ", ")} names none; nothing was carried out`
             : `only a suggestion to move finished Linear issues leaves actions out, since its moves do not depend on each other; nothing of "${proposalId}" was carried out`,
       });
+    }
+  }
+  const confirmed = Arr.some(lines, (line) => line.kind === "confirmed" && line.id === proposalId);
+  if (proposal !== undefined && isFinishedSuggestion(proposal) && !confirmed) {
+    const stale = yield* notCurrent(env, proposal, skip, taskRuns);
+    if (stale !== undefined) {
+      return yield* new ProposalRefused({ refused: "not_current", detail: stale });
     }
   }
   const asked = proposal?.actions.length === 1 ? proposal.actions[0] : undefined;

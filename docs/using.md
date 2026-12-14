@@ -1530,6 +1530,84 @@ Connections; a Project with neither a Linear project nor a repository offers **R
 **Link Linear…**; and an archived Project's backlog offers no New Task. A Machine whose Collie host is
 too old to read backlogs says "Upgrade this Machine's Collie host to see its backlog".
 
+Each Linear issue whose Task this Machine holds also says whether its work is finished, and
+why not. It is finished when the Task has at least one merge request that is not closed
+unmerged, every such merge request is in production, and none of the Task's Runs is going.
+Production is asked of the forge each time the backlog is read, never on a clock: a merge
+request already recorded in production counts as it is, and a merged one is in production
+once the forge's production environment carries its merged commit. A repository with no
+production environment counts a release tag that contains the merge instead: GitHub's latest
+published release, or on GitLab any tag on the commit. A production environment that does not
+carry the merge always waits, whatever the tags say. With neither an environment nor a tag the
+issue is unjudged ("No production environment and no release tag"). A forge that cannot be read
+leaves it unjudged with the forge's reason, and an issue whose Task another Machine
+holds is not judged here ("Its Task is on <Machine>"). Nothing is moved in Linear by reading.
+
+When a read of the backlog's first page finds finished issues, the host suggests moving them:
+one Proposal for the Project, one `linear_complete` per issue, to the issue's team's completed
+state of lowest position, read from Linear and never assumed to be "Done". The backlog answer
+carries it as `suggestion`: its id, hash, the state's name, the issues and `states`, the state
+each issue moves to, which differs by issue when the Project's issues are in teams whose
+completed states differ. Only a human's yes
+moves them, and it never expires: Desktop, `collie confirm <id> --hash <hash>` at a terminal,
+or chat carrying your words. An agent's yes is refused, since it waits for the operator. On the
+yes each issue is read again: one Linear already completed or canceled, or that someone moved
+out of the state it was suggested from, is skipped and named; the rest are moved and read back.
+When the finished set changes, the host records a new suggestion and declines the old one
+itself; an issue the forge could not be read for this time does not change it, unless what was read
+says it waits. You may leave issues out of the yes (`--skip` on
+`collie confirm`, an unticked issue in Desktop): those stay as they are, and are suggested
+again only when another issue is finished. After a yes, an issue whose move failed, or that
+was skipped because it had moved, is suggested again on the next read. Declining it yourself
+is Not now: the backlog answers it with `putOff`, and nothing is suggested again until another
+issue is finished. Your later yes to the suggestion you put off still moves it, while it is the
+Project's latest; once another issue is finished it is replaced, and the yes is refused. An
+issue of a put-off suggestion that is no longer finished (its Task has a Run going again, or a
+merge request stopped counting, even while its forge cannot be read) is marked `stale` in it, and Desktop leaves it unticked; the
+suggestion and your Not now are kept, and the issue's return is not counted as another issue
+finished. A suggestion kept because the forge could not be read for one of its issues marks
+another that is known to wait `stale` the same way. A suggestion names each issue by its
+identifier in Linear now, so one that moved team shows its new one, while the Proposal, its hash
+and its indices stay as they were. Before any yes moves anything, the host reads the issues it would move from Linear again, in one
+read, and refuses the yes, moving nothing, if one has left the Project, cannot be read, or has a
+fact that says it waits: no merge request, one still open, one waiting for production, neither a
+production environment nor a release tag, or a Run of its Task going. A forge that cannot be read
+does not refuse it by itself, though the backlog shows that issue unjudged with the forge's reason. Once
+you have said yes, a repeated yes or Not now is refused as already confirmed, before anything
+is read again. Moving needs the Machine's Linear key to have
+write access; a key without it fails the move with Linear's message and "give this Machine's
+Linear key write access".
+
+A move can be undone. The backlog answer's `moved` names the issues of the newest yes, each with
+the state it was moved to, and
+Undo (`linear_move_back` with the issue, from Desktop, `collie act` at a terminal, or chat
+carrying your words) moves each back to the state it was suggested from. It is refused, and
+Linear is not written, when the issue is no longer in the state Collie set, since someone has
+changed it since, and the refusal names the state it is in now. An issue is moved back once:
+after that `moved` says it can no longer be, and Collie does not suggest it again, since you have
+said it is not done; you move it in Linear yourself when it is. Like the yes, only a human may undo: an agent's
+`linear_move_back` is refused with the reason.
+
+On Desktop's **Backlog** tab the suggestion is the Done row above the table: "3 issues look
+finished. Move them to Done in Linear?", naming the team's state, with each issue ticked, its
+title and its evidence ("Merge request merged", "In production" or "Released in <tag>", "No Run
+going"), and a line naming the merged issues still waiting for production. A suggestion kept
+while the forge cannot be read shows that issue's reason in place of the production evidence.
+Issues bound for different states are named with theirs: "Move PAY-1 to Done; OPS-2 to Shipped
+in Linear?", with **Move 1 to Done, 1 to Shipped**. Untick an issue to
+leave it as it is: the row counts what is left out ("1 left as it is") and **Move 2 to Done**
+moves only the ticked ones, and is disabled with none ticked. **Not now** declines it; the row
+then reads "3 issues look finished. You said not now." with **Show the suggestion**, which draws
+the issues again with their ticks and **Move**, sending nothing; that Move says yes to the
+suggestion you put off. A move Linear did not carry out, or an issue skipped
+because it had moved, is shown with its reason; an issue you left out is not. For a day after a
+move the tab shows a receipt, "Moved 2 issues to Done in Linear 3 hours ago: PAY-1, PAY-2", with
+**Undo**, which moves back each issue that still can be and names those that no longer can; each
+issue Linear refuses to move back is shown with its own reason, named by the issue. An archived Project shows the
+row and the receipt but offers no Move, Not now or Undo. Each judged row of the table
+says its why, such as "Merged, waits for production", where New Task would be, beside its Task
+link. A Machine whose Collie host does not judge finished issues draws none of this.
+
 `collie task intake-issue --issue '#12' --project <id>`, or `issue_intake` in chat, takes a
 repository's issue in as a Task of the Project, as `linear_intake` does for Linear. The same
 issue again opens its Task on this Machine unless `--distinct`; unlike Linear, Machines do not
@@ -1600,6 +1678,72 @@ that opens the artefact, and once the artefact is removed it is drawn as its wor
 "(no longer attached)". The Project Manager may attach one too, and its row says so; only you
 remove one. An archived Project's list is read-only. A host that does not keep
 a Project's artefacts shows no list.
+
+### A Project's Project Manager tab
+
+While a Project's host serves its Manager's face (see [Project Managers](#project-managers)),
+the Project's page has a **Project Manager** tab. A host that serves no face, or refuses the
+`manager` call, draws no tab, and the page stays as it was. When the face goes while the tab
+is open, the page goes back to the Project's board and the terminal is let go. Opening the tab sends
+`manager_open` and draws the Manager's core terminal, framed "Project Manager" with its
+status, harness · model · effort and Machine, as Go to pane draws a Run's agent.
+
+Above the terminal a strip says its state (Asleep, Woken, Working or Waiting on you), what
+woke it and how long ago, or "Paused" while it is paused. A News wake names the newest urgent
+item it carried (the newest item when none was urgent), that item's Task and how many more it
+carried, such as "a pending Choice on Refunds and 1 more", where the `manager` call names
+them; a message, check-in, resume or rotation is named as that even when it carried News, a
+turn wake that carried only a rotation held through the turn (Rotate now or a size rotation) is
+named as that rotation, here and in News & wakes, and News left uncarried is not counted. In
+News & wakes, any other wake that rotated keeps its cause with the rotation beside it, such as
+"by its resume, rotated (asked)". The strip also says today's turns, its cache ("warm, cools in N min" for 5 minutes
+after its last turn ended, then cold) and its context. **Wake now** sends `manager_tell`, and
+**Pause** and **Resume** send `manager_set`; what the host says of an action, a refusal
+included, shows on the tab. While the Manager runs on a fallback, a notice says what it moved
+to and why, such as "Moved to Codex · gpt-6.2-sol: Claude usage ran out". The tab reads the
+`manager` call again after each of its actions and each change to the face, and a failed
+read is shown there and read again rather than hiding the tab. A rotation attaches the new
+terminal, even under the same name. Files pasted or dropped on its
+terminal are placed on the Project's Machine.
+
+Beside the terminal, three tabs:
+
+- **Handover**: what the Manager owes and waits on, as `collie_handover` reports it.
+- **News & wakes**: each recent wake with what it carried, what is held for the next one, the
+  wake policy as the host applies it (urgent News waits for a working Manager's turn to end,
+  routine News goes only while its cache is warm, or always waits under "Routine at the next
+  wake", and a paused Manager takes no wakes), quiet hours, and the routine and check-in choices, each saved with
+  `manager_set`.
+- **Agent**: the agent chain from the `manager` call, marked "Your default" or "Overridden
+  for this Project". An override of harness/model, fallbacks or effort, and **Back to
+  default**, go through `manager_set`. The override's fields start from the Project's own chain,
+  each following a re-read until it is edited, and Override sends only what was changed;
+  emptied fallbacks give the Project none. Usage, with the running agent's subscription window
+  as its Project's Machine last read it (Claude for Claude Code or an `anthropic/` model on pi
+  or OpenCode, ChatGPT for Codex or an `openai-codex/` model on them, none otherwise), the
+  rotations and **Rotate now** (`manager_rotate`) are below.
+
+On the Project's **Board** tab the Manager's rail stands where the Project chat would: its
+state, what woke it, **N waiting on you** while Tasks need you (it opens the tab), the start of
+its handover, **Open**, and **Ask or tell the Project Manager…**, which sends your words with
+`manager_tell`. The words stay in the box until the host takes them, unless you edited them after
+sending. **Send** waits for the host's answer before it sends again, and so does a **Try
+again** of a failed ask. While the Manager is paused, **Send** sends nothing. Waiting Tasks are counted across the Flock, wherever they run. The chat beside the board is then the Flock chat's, since the Project has no
+chat of its own. In a window narrower than 1440 points the rail folds to a strip above the
+board with only its state, what woke it and what waits on you. The sidebar draws the
+Manager's state glyph on its Project's row (Asleep, Woken, Working or Waiting on you, named
+"Project Manager: <state>"); a Project with no Manager has none.
+
+**Send to Project Manager**, on the bar that counts selected cards, sends their references to
+their Projects' Managers. Cards all of one Project's open its **Project Manager** tab and are
+typed into the Manager's terminal as one paste with a trailing space and no Enter, as
+**Send to…** types; cards of several Projects go to each Manager with `manager_tell`, and so do
+references whose Manager terminal cannot be drawn, or is left for another page before it
+draws. A card on one Machine goes to its Project's
+Manager on the Machine that keeps the Project.
+
+Settings › Agents lists `manager.agent`, `manager.effort` and `manager.fallbacks` under
+"Who does the work", beside the steps' own agent and fallbacks; an edit sets the Flock's value.
 
 ### A Project's Linear project
 
@@ -2056,7 +2200,9 @@ Step panes, and every pop-out window), then each live Task chat that is not draw
 status. Choosing a pane types into it and focuses it, bringing a pop-out window forward;
 choosing a Task chat opens its Task's record on it, as **Chat about this Task** does, and types
 once its terminal draws. Leaving that record or its Terminal tab before then types nothing, nor
-does a host that does not open the chat. Dragging a card onto a pane is not offered yet.
+does a host that does not open the chat. While the Task's Project has a Project Manager, the list
+ends with it; choosing it opens the Project's **Project Manager** tab and types once its terminal
+draws. Dragging a card onto a pane is not offered yet.
 
 The quick switcher (**Ctrl K**) lists terminals too, under **Terminals**: each board Task's
 Task chat, live ones first with their status and the rest as "Not started", then the panes
@@ -2988,9 +3134,15 @@ with the Machine's name. A Machine whose Collie is too old to answer is named wi
 Collie on <machine>", and the others still answer.
 
 The Flock chat can ask Project Managers a question with `collie_ask_managers`, naming each
-Project as `<machine>:<project>`. The question is a turn in that Project's own chat, so the
+Project as `<machine>:<project>`. A Manager its Project's host runs is told the question
+with `manager_tell` and asked to answer with `manager_reply`; the tool says "asked; its answer
+will arrive here as News" at once, and the answer comes to the Flock chat as News. A
+`manager_tell` whose reply was lost is said as not confirmed, with its request id, rather than
+as not asked, since the Manager may have it already. For a
+Project whose host runs no Manager, or whose Manager is paused, the question is a turn in that
+Project's own chat, so the
 question and the Manager's work stay in the Manager's conversation. All the Managers are asked
-at once. A Manager that is busy answers when its turn ends. The Flock chat waits up to 10
+at once. A Manager that is busy answers when its turn ends. A Project chat that closes mid-question, because its host's Manager has started listening, is said as not answered; one that fails, such as when it cannot save its session, says why. Either way the other Managers' answers still come back. The Flock chat waits up to 10
 minutes for each one. A Manager that has not answered by then is listed as not answered yet,
 with its conversation, and keeps working: its reply appears in its Project chat. The Flock chat
 hears only the Manager's final reply, listed under its Project and conversation. The tools the Manager used,
@@ -3302,9 +3454,15 @@ table or a diagram scrolls, within itself. The record's markdown wraps the same 
 Each conversation hears its own News. A Project's chat hears its Project's items; the Flock
 chat hears every other item, and says why it came there: no Project owns it, its Project is
 archived, or its Project is not reachable from here (no board Desktop holds lists it). A
-Task's chat hears none. Each item names its Machine, Run and Task. Desktop keeps a chat for
-every unarchived Project from the start, and its harness starts only with its first turn, so
-a Project's chat nobody has opened still hears and speaks first. News reaches a chat from
+Project whose host runs its [Project Manager](#project-managers) has no chat in Desktop: its
+Manager hears its News on the host, and no Desktop chat does: a chat Desktop opened for it
+before its Manager listened is closed once it does. While that Manager is paused,
+its Project's News comes to the Flock chat instead, saying "its Project's Manager is paused". A
+Task's chat hears none. Each item names its Machine, Run and Task. Desktop keeps a chat from
+the start for every unarchived Project whose host runs no Manager, and its harness starts
+only with its first turn, so a Project's chat nobody has opened still hears and speaks first.
+A Project whose Manager is paused gets a chat only when the Flock chat asks that Manager a
+question. News reaches a chat from
 every Herd on every Machine as one batch: what matters most first —
 decisions, then consequential outcomes, then what is worth trying, then the routine — and
 by time within each, a screen's worth, saying per Machine what it left out ("and 7 older
