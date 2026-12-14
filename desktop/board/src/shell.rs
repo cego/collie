@@ -591,6 +591,7 @@ impl Entry {
         let lead = match self.badge.filter(|_| !self.dashed) {
             Some(badge) => col().items_center().child(lead).child(
                 text(badge)
+                    .key(format!("{}-badge", self.key))
                     .font(k.ty.small_medium.lh(12.0))
                     .color(k.c.text_muted),
             ),
