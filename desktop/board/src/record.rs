@@ -307,8 +307,12 @@ impl Record {
         self.kept.as_ref()?.detail.as_ref()
     }
 
+    /// A queued Task's record, which has no Run, keeps its drafts as its Task's.
     pub fn key(&self) -> (String, String) {
-        (self.installation.clone(), self.run.clone())
+        match (self.run.is_empty(), &self.task) {
+            (true, Some(task)) => (self.installation.clone(), format!("task:{task}")),
+            _ => (self.installation.clone(), self.run.clone()),
+        }
     }
 }
 
@@ -328,6 +332,8 @@ pub struct Records {
     pub posts: HashMap<(String, String), Vec<diff::Posting>>,
     pub notice: Option<Notice>,
     pub sending: bool,
+    /// The Tasks whose drafts the Task chat is still to take, by installation and Task.
+    pub chat_sending: std::collections::HashSet<(String, String)>,
     /// The records of the Task opened before this one, which Back returns to, newest last.
     pub trail: Vec<Trail>,
     /// The cols and rows the last terminal was laid out at, which the next one opens at.

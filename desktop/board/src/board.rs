@@ -272,8 +272,6 @@ pub struct Board {
     pub dialog: Option<Dialog>,
     /// Machines whose host answered that it takes no `task_start`, by installation.
     pub no_task_start: HashSet<String>,
-    /// Machines whose host answered that its `task_chat` takes no `text`, by installation.
-    pub no_task_chat_text: HashSet<String>,
     /// The card whose actions menu is open, by key.
     pub menu: Option<String>,
     /// The cards picked to be filed, by key, in the order they were picked.

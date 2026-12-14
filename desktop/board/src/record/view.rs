@@ -5,6 +5,7 @@ use super::agents::{agent_tabs, capital, mr_words, ran_on, read_mr_ref};
 use super::evidence::{check_groups, plan_progress, proved, sort_evidence};
 use super::review::{
     Anchor, Change, Draft, Kind, Recorded, add_draft, edit_draft, kept, plan_anchor, remove_draft,
+    spec_anchor,
 };
 use super::runs::{RunLine, later_runs, run_lines, take_over};
 use super::tabs::{self, KeyAction, KeyFacts, Landing, SummarySection, Tab, Target};
@@ -290,6 +291,7 @@ pub fn anchor_said(anchor: &Anchor, many_mrs: bool) -> String {
             run: Some(run),
             ..
         } => format!("On {file}, in the plan of Run {run}"),
+        Anchor::Spec { file, .. } => format!("On {file}, in the Task spec"),
         Anchor::Diff {
             path,
             first,
@@ -1429,7 +1431,7 @@ fn iso_of(ms: f64) -> String {
 }
 
 fn notice(app: &App, k: &Kit) -> Option<El> {
-    if app.record.sending {
+    if app.record.sending || app.sending_to_task_chat() {
         return Some(
             text("Sending…")
                 .key("record-notice")
@@ -3501,6 +3503,7 @@ pub(super) fn reader(app: &App, record: &Record, read: Read<'_>, k: &Kit) -> El 
         Read::Spec(spec) => (None, Some(spec)),
     };
     let sent = plan.and_then(|plan| plan.sent.as_ref());
+    let comments = spec.is_some() && app.task_chat_takes_drafts();
     let tickets = spec.map(ticket_files).unwrap_or_default();
     let file = match spec {
         Some(_) => record
@@ -3645,11 +3648,29 @@ pub(super) fn reader(app: &App, record: &Record, read: Read<'_>, k: &Kit) -> El 
             .selectable(true)
             .wrap()
             .w_full(),
-        Some(Ok(source)) if spec.is_some() => Markdown::new(source)
+        Some(Ok(source)) if spec.is_some() && !comments => Markdown::new(source)
             .selectable(true)
             .build(k)
             .w_full()
             .key("plan-text"),
+        Some(Ok(source)) if spec.is_some() => {
+            let at = file.clone();
+            Markdown::new(source)
+                .selectable(true)
+                .build(k)
+                .w_full()
+                .key("plan-text")
+                .on_selection_change(move |app: &mut App, change, _| {
+                    if change.dragging() {
+                        return;
+                    }
+                    let selected = change
+                        .selection()
+                        .map(|s| s.text().to_string())
+                        .unwrap_or_default();
+                    app.choose_plan_span(spec_anchor(&at, &selected));
+                })
+        }
         Some(Ok(source)) => {
             let at = file.clone();
             Markdown::new(source)
@@ -3699,8 +3720,8 @@ pub(super) fn reader(app: &App, record: &Record, read: Read<'_>, k: &Kit) -> El 
                 .on_pick(|app: &mut App, at, _| app.show_plan_raw(at == 1))
                 .build(k)
                 .key("plan-shown"),
-        )
-        .children(spec.and_then(|_| super::plan::approve(app, record, k)));
+        );
+    let approve = spec.and_then(|spec| super::plan::approve(app, record, spec.revision, k));
     let back = spec.map(|_| {
         row().child(
             Button::new("Back to the plan")
@@ -3714,7 +3735,11 @@ pub(super) fn reader(app: &App, record: &Record, read: Read<'_>, k: &Kit) -> El 
     let composer = record
         .anchor
         .as_ref()
-        .filter(|_| plan.is_some() && record.editing.is_none() && !record.raw)
+        .filter(|anchor| match anchor {
+            Anchor::Spec { .. } => comments,
+            _ => plan.is_some(),
+        })
+        .filter(|_| record.editing.is_none() && !record.raw)
         .map(|anchor| plan_composer(record, anchor, k));
     let content = col()
         .gap(8.0)
@@ -3735,6 +3760,7 @@ pub(super) fn reader(app: &App, record: &Record, read: Read<'_>, k: &Kit) -> El 
         }))
         .children(back)
         .child(bar)
+        .children(approve)
         .children(composer)
         .child(scrolled("plan-scroll", reading));
     let both = row()
@@ -3750,7 +3776,7 @@ pub(super) fn reader(app: &App, record: &Record, read: Read<'_>, k: &Kit) -> El 
                 .child(scrolled("plan-files-scroll", files)),
         )
         .child(content);
-    if spec.is_some() {
+    if spec.is_some() && !comments {
         return both;
     }
     with_drafts(app, record, both, k)
@@ -3797,7 +3823,7 @@ pub(super) fn kind_picker(kind: Kind, k: &Kit) -> El {
 /// and Cancel. Enter saves it and Escape closes it.
 fn plan_composer(record: &Record, anchor: &Anchor, k: &Kit) -> El {
     let quote = match anchor {
-        Anchor::Plan { quote, .. } => quote.trim().to_string(),
+        Anchor::Plan { quote, .. } | Anchor::Spec { quote, .. } => quote.trim().to_string(),
         Anchor::Diff { .. } => String::new(),
     };
     let ready = kept(record.kind, &record.comment.text).is_some();
@@ -3909,7 +3935,7 @@ fn review_panel(app: &App, record: &Record, drafts: &[Draft], k: &Kit) -> El {
                     .as_ref()
                     .is_some_and(|tab| tab.source.as_ref() == of.as_ref())
         }
-        Anchor::Plan { .. } => false,
+        Anchor::Plan { .. } | Anchor::Spec { .. } => false,
     };
     let many_mrs = app.many_mrs();
     let rows = drafts.iter().map(|draft| {
@@ -4028,7 +4054,7 @@ fn review_panel(app: &App, record: &Record, drafts: &[Draft], k: &Kit) -> El {
         format!("Send {comments}")
     })
     .variant(ButtonVariant::Submit)
-    .disabled(app.record.sending || picked.is_none())
+    .disabled(app.record.sending || app.sending_to_task_chat() || picked.is_none())
     .on_press(App::send_review)
     .build(k)
     .key("send-review");

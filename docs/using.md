@@ -2037,11 +2037,15 @@ spec with no readiness. A Task whose Run has a plan shows that plan, as below, u
 when the Task also keeps one. The whole panel scrolls as one, so every question, ticket, **Read
 and review** (beside the revision) and the readiness under the Run's plan can be reached however
 long the spec is. In either reader the list of files scrolls on its own, so the last ticket of a
-long plan opens like the first. While the Task is in Planning, the spec reader's bar holds
-**Approve: Hand to Collie…**, which opens the same Hand to Collie form, and the Task's header
-hides its own Hand to Collie while the reader is open; until the host says the plan is ready,
-the bar says what is still missing in the host's words instead. Outside Planning the bar has no
-Approve.
+long plan opens like the first. While the Task is in Planning, the spec reader holds
+**Approve: Hand to Collie…** under its bar, which opens the same Hand to Collie form, and the
+Task's header hides its own Hand to Collie while the reader is open. Until the host says the
+plan is ready, it says what is still missing in the host's words instead, wrapped to the
+reader's width; while the host's ready revision is newer than the one shown, it names that
+revision and waits for it to be read. There, on a Machine whose Collie takes comments for the
+Task chat, selecting text in the spec or a ticket opens the comment box, before any Run exists;
+those drafts are the Task's own, and go as plan comments do below. Outside Planning the reader
+has no Approve and takes no comments.
 
 **Hand to Collie** in Desktop starts the Run from a ready plan with one click. It is on the
 panel under the readiness, as the Planning card's button and in the Task's header, and only
@@ -2886,8 +2890,10 @@ Agents tab labels them; a Run on a Machine whose Collie predates addressed deliv
 for plan comments and otherwise its live builder —
 and **Send**. While the Task is in Planning, **The Task chat** is listed first and chosen: Send
 gives it every draft as one message (`task_chat` with `text`), the same message a builder
-would get, and starts the chat if none is live. A Machine whose Collie takes no text for the
-Task chat says so when you send, keeps the drafts, and lists the other recipients only. Your explicit recipient choice takes precedence. Plan comments ask for revision
+would get, and starts the chat if none is live. Only a Machine whose board says its Collie
+takes that text (`taskChatText`) lists the Task chat; an older one lists the other recipients
+only. While the Task chat is taking them, that Task's Send waits, and what it answered is said
+on that Task's record only. Your explicit recipient choice takes precedence. Plan comments ask for revision
 without answering the Run's next-choice menu. The line it leaves says whether the agent was
 seen to take it, or whether the message is queued durably until the agent is idle.
 Queued acceptance clears the sent drafts: the host keeps their exact words and submits

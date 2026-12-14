@@ -1381,6 +1381,7 @@ export const BoardSnapshot = Schema.TaggedStruct("Snapshot", {
   protocol: Schema.Int,
   files: Schema.optionalKey(Schema.Boolean),
   artefacts: Schema.optionalKey(Schema.Boolean),
+  taskChatText: Schema.optionalKey(Schema.Boolean),
   herds: Schema.Array(Herd),
   projects: Schema.optionalKey(Schema.Array(ProjectView)),
   suggestions: Schema.optionalKey(Schema.Array(ProjectSuggestion)),

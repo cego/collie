@@ -71,6 +71,8 @@ pub struct Snapshot {
     pub files: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub artefacts: Option<bool>,
+    #[serde(rename = "taskChatText", default, skip_serializing_if = "Option::is_none")]
+    pub task_chat_text: Option<bool>,
     pub herds: Vec<Herd>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub projects: Option<Vec<Project>>,

@@ -177,29 +177,41 @@ fn hand_over_button(app: &App, record: &Record, task: &Task, label: &str) -> Opt
     )
 }
 
-/// The Task spec reader's Approve while its Task is planning, or what the host says is missing.
-pub(super) fn approve(app: &App, record: &Record, k: &Kit) -> Option<El> {
+/// The Task spec reader's Approve while its Task is planning, or why it waits: the host's
+/// missing, or a newer revision than the one `shown`.
+pub(super) fn approve(app: &App, record: &Record, shown: f64, k: &Kit) -> Option<El> {
     let task = app.task_of_record()?;
     let hand_over = task.hand_over.as_ref()?;
     (column_of(task) == Column::Planning && hand_over.started.is_none()).then_some(())?;
-    if hand_over.missing.is_empty() {
-        let approve = hand_over_button(app, record, task, "Approve: Hand to Collie…")?;
-        return Some(
+    let waits = |key: &str, said: String| {
+        text(said.clone())
+            .key(key)
+            .label(said)
+            .font(k.ty.small)
+            .color(k.c.text_muted)
+            .wrap()
+            .w_full()
+    };
+    if hand_over.revision != shown {
+        return Some(waits(
+            "plan-approve-stale",
+            format!(
+                "The spec moved to revision {} since revision {shown} was read.",
+                hand_over.revision
+            ),
+        ));
+    }
+    if !hand_over.missing.is_empty() {
+        return Some(waits("plan-approve-missing", hand_over.missing.join("; ")));
+    }
+    let approve = hand_over_button(app, record, task, "Approve: Hand to Collie…")?;
+    Some(
+        row().w_full().child(
             approve
                 .control_size(ControlSize::Small)
                 .build(k)
                 .key("plan-approve"),
-        );
-    }
-    let missing = hand_over.missing.join("; ");
-    Some(
-        text(missing.clone())
-            .key("plan-approve-missing")
-            .label(missing)
-            .font(k.ty.small)
-            .color(k.c.text_muted)
-            .truncate()
-            .shrink(),
+        ),
     )
 }
 

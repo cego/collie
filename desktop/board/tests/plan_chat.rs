@@ -4,7 +4,7 @@
 use collie_desktop_board::App;
 use collie_desktop_board::calls::CallError;
 use collie_desktop_board::calls::testing::Harness;
-use collie_desktop_board::record::review::plan_anchor;
+use collie_desktop_board::record::review::{plan_anchor, spec_anchor};
 use collie_desktop_board::view;
 use rune::edit::TextEdit;
 use rune::{Env, Key, KeyEvent, Mods, Runtime};
@@ -36,8 +36,22 @@ fn pc() -> Value {
 fn snapshot(task: Value) -> Value {
     json!({"machine": pc(), "message": {
         "_tag": "Snapshot", "installation": "inst-pc", "build": "0.118.0", "protocol": 7,
-        "files": true, "herds": [{"id": "h1"}], "tasks": [task], "seq": 1, "projects": [],
+        "files": true, "taskChatText": true, "herds": [{"id": "h1"}], "tasks": [task], "seq": 1,
+        "projects": [],
     }})
+}
+
+/// A Machine whose Collie does not say its `task_chat` takes text.
+fn older_host(harness: &Harness<App>, runtime: &mut Runtime<App>) {
+    let mut older = snapshot(Value::Null);
+    let tasks = json!(runtime.state.machines[0].cards.clone());
+    older["message"]["tasks"] = tasks;
+    older["message"]
+        .as_object_mut()
+        .unwrap()
+        .remove("taskChatText");
+    older["message"]["seq"] = json!(9);
+    heard(harness, runtime, older);
 }
 
 fn upsert(seq: i64, task: Value) -> Value {
@@ -1397,8 +1411,7 @@ fn a_required_input_below_a_long_form_is_named_in_the_window_when_start_is_press
 const APPROVE: &str = "Approve: Hand to Collie…";
 
 #[test]
-fn approve_in_the_readers_bar_of_a_planning_task_opens_the_same_hand_over_and_the_header_holds_none()
- {
+fn approve_in_the_reader_of_a_planning_task_opens_the_same_hand_over_and_the_header_holds_none() {
     let harness = Harness::new();
     let mut runtime = opened(&harness, ready_to_hand_over(json!({})), three_tickets());
     assert_eq!(name(&runtime, "record-primary"), "Hand to Collie");
@@ -1407,7 +1420,7 @@ fn approve_in_the_readers_bar_of_a_planning_task_opens_the_same_hand_over_and_th
         node(&runtime, "record-primary").is_none(),
         "the header's Hand to Collie is hidden while the reader is open"
     );
-    assert_eq!(name(&runtime, "plan-bar/plan-approve"), APPROVE);
+    assert_eq!(name(&runtime, "plan-approve"), APPROVE);
     press(&mut runtime, "plan-approve");
     workflows_read(&harness, &mut runtime);
     assert_eq!(name(&runtime, "hand-summary"), SUMMARY);
@@ -1420,7 +1433,7 @@ fn approve_in_the_readers_bar_of_a_planning_task_opens_the_same_hand_over_and_th
         upsert(2, ready_to_hand_over(json!({"missing": [missing]}))),
     );
     assert!(node(&runtime, "plan-approve").is_none());
-    assert_eq!(name(&runtime, "plan-bar/plan-approve-missing"), missing);
+    assert_eq!(name(&runtime, "plan-approve-missing"), missing);
 }
 
 #[test]
@@ -1449,6 +1462,10 @@ fn has_state(node: &Value, state: &str) -> bool {
 
 /// A Planning Task whose Run r1 has a plan and a live planner, with two plan drafts written.
 fn two_plan_drafts(harness: &Harness<App>) -> Runtime<App> {
+    two_plan_drafts_on(harness, true)
+}
+
+fn two_plan_drafts_on(harness: &Harness<App>, takes_text: bool) -> Runtime<App> {
     let planner = json!([{"name": "planner-1", "role": "planner", "status": "working",
         "now": null, "run": "r1"}]);
     let mut runtime = runtime_of(
@@ -1464,6 +1481,9 @@ fn two_plan_drafts(harness: &Harness<App>) -> Runtime<App> {
         .fake
         .answer("taskContext", Ok(context(three_tickets())));
     settle(harness, &mut runtime);
+    if !takes_text {
+        older_host(harness, &mut runtime);
+    }
     for (quote, words) in [
         ("Refunds", "Say which refunds"),
         ("Refunds", "Name the retry"),
@@ -1517,7 +1537,27 @@ fn plan_drafts_on_a_planning_task_go_to_the_task_chat_first_as_one_task_chat_wit
 }
 
 #[test]
-fn a_host_that_refuses_the_task_chats_text_leaves_it_off_the_recipient_list() {
+fn a_host_that_does_not_say_its_task_chat_takes_text_never_lists_it_and_the_drafts_go_to_an_agent()
+{
+    let harness = Harness::new();
+    let mut runtime = two_plan_drafts_on(&harness, false);
+    assert!(
+        node(&runtime, "send-review").is_some(),
+        "the drafts are listed"
+    );
+    assert!(
+        !keys_starting(&runtime, "deliver-to").contains(&"deliver-to-task-chat".to_string()),
+        "{:?}",
+        keys_starting(&runtime, "deliver-to")
+    );
+    assert!(said_in(&runtime, "review-goes").contains("planner"));
+    press(&mut runtime, "send-review");
+    assert!(harness.fake.asked_of("taskChat").is_empty());
+    assert_eq!(acts(&harness, "Deliver").len(), 1);
+}
+
+#[test]
+fn a_task_chat_that_answers_not_offered_keeps_the_drafts() {
     let harness = Harness::new();
     let mut runtime = two_plan_drafts(&harness);
     press(&mut runtime, "send-review");
@@ -1532,11 +1572,182 @@ fn a_host_that_refuses_the_task_chats_text_leaves_it_off_the_recipient_list() {
         node(&runtime, "send-review").is_some(),
         "the drafts are kept"
     );
-    assert!(
-        !keys_starting(&runtime, "deliver-to").contains(&"deliver-to-task-chat".to_string()),
-        "{:?}",
-        keys_starting(&runtime, "deliver-to")
+    assert!(said_in(&runtime, "record-notice").contains("cannot send comments to the Task chat"));
+}
+
+#[test]
+fn a_late_task_chat_answer_is_said_on_its_own_task_and_holds_no_other_tasks_send() {
+    let harness = Harness::new();
+    let mut runtime = two_plan_drafts(&harness);
+    let other = planning(json!({"id": "t-two", "name": "Another plan"}));
+    heard(&harness, &mut runtime, upsert(2, other));
+    press(&mut runtime, "send-review");
+    runtime.update(|app, _| app.open_card("inst-pc:t-two"));
+    settle(&harness, &mut runtime);
+    assert_eq!(
+        runtime.state.record.open.as_ref().unwrap().task.as_deref(),
+        Some("t-two")
     );
-    assert!(!said_in(&runtime, "deliver-to").contains("Task chat"));
-    assert!(said_in(&runtime, "review-goes").contains("planner"));
+    assert!(
+        node(&runtime, "record-notice").is_none_or(|n| n["name"] != "Sending…"),
+        "the other Task is not sending"
+    );
+    harness.fake.answer(
+        "taskChat",
+        Ok(json!({"_tag": "Opened", "chat": {"terminal": "t-plan-chat",
+            "harness": "claude", "model": "opus", "attach": "hc attach t-plan-chat"}})),
+    );
+    settle(&harness, &mut runtime);
+    assert!(
+        node(&runtime, "record-notice").is_none()
+            || !said_in(&runtime, "record-notice").contains("Task chat"),
+        "the answer is not said on the other Task"
+    );
+    runtime.update(|app, _| app.open_card("inst-pc:t-plan"));
+    settle(&harness, &mut runtime);
+    assert!(
+        node(&runtime, "send-review").is_none(),
+        "the sent drafts are cleared"
+    );
+}
+
+/// A queued Planning Task, no Run yet, its spec open in the reader.
+fn reading_the_spec(harness: &Harness<App>, task: Value, size: (f32, f32)) -> Runtime<App> {
+    let mut runtime = runtime_sized(harness, task, size);
+    press(&mut runtime, "card-t-plan-name");
+    harness
+        .fake
+        .answer("taskContext", Ok(context(three_tickets())));
+    settle(harness, &mut runtime);
+    press(&mut runtime, "plan-read");
+    runtime
+}
+
+fn comment_on_spec(
+    runtime: &mut Runtime<App>,
+    file: &'static str,
+    quote: &'static str,
+    words: &str,
+) {
+    runtime.update(move |app, _| app.choose_plan_span(spec_anchor(file, quote)));
+    runtime.invalidate();
+    runtime.frame(1.0);
+    assert!(
+        node(runtime, "plan-composer").is_some(),
+        "selecting in the spec opens the comment box"
+    );
+    let words = words.to_string();
+    runtime.update(move |app, _| {
+        app.record.open.as_mut().unwrap().comment = TextEdit::new(words);
+    });
+    runtime.invalidate();
+    runtime.frame(1.0);
+    press(runtime, "add-plan-comment");
+}
+
+#[test]
+fn the_spec_reader_of_a_queued_planning_task_takes_comments_and_sends_them_to_the_task_chat() {
+    let harness = Harness::new();
+    let mut runtime = reading_the_spec(&harness, ready_to_hand_over(json!({})), (1720.0, 1600.0));
+    comment_on_spec(
+        &mut runtime,
+        "SPEC.md",
+        "Retry refunds",
+        "Say which refunds",
+    );
+    comment_on_spec(&mut runtime, "SPEC.md", "retried once", "Name the retry");
+    assert!(
+        said_in(&runtime, "deliver-to").contains("The Task chat"),
+        "the Task chat is the one recipient"
+    );
+    assert!(said_in(&runtime, "review-goes").contains("to the Task chat"));
+
+    let other = planning(json!({"id": "t-two", "name": "Another plan"}));
+    heard(&harness, &mut runtime, upsert(2, other));
+    runtime.update(|app, _| app.open_card("inst-pc:t-two"));
+    settle(&harness, &mut runtime);
+    assert!(
+        node(&runtime, "send-review").is_none(),
+        "another queued Task keeps no drafts of this one"
+    );
+    runtime.update(|app, _| app.open_card("inst-pc:t-plan"));
+    while harness
+        .fake
+        .answer("taskContext", Ok(context(three_tickets())))
+    {}
+    settle(&harness, &mut runtime);
+    press(&mut runtime, "plan-read");
+
+    press(&mut runtime, "send-review");
+    let sent = harness.fake.asked_of("taskChat");
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    let text = sent[0]["text"].as_str().unwrap_or_default();
+    assert!(
+        text.contains("Say which refunds")
+            && text.contains("Name the retry")
+            && text.contains("Task spec"),
+        "{text}"
+    );
+    assert!(acts(&harness, "Deliver").is_empty());
+}
+
+#[test]
+fn approve_and_why_it_waits_fit_the_reader_at_1180_with_the_chat_open() {
+    let chat = json!({"terminal": "t-plan-chat", "harness": "claude", "model": "opus",
+        "status": "idle"});
+    let harness = Harness::new();
+    let runtime = reading_the_spec(
+        &harness,
+        ready_to_hand_over(json!({}))
+            .as_object()
+            .cloned()
+            .map(|mut t| {
+                t.insert("chat".into(), chat.clone());
+                Value::Object(t)
+            })
+            .unwrap(),
+        (1180.0, 800.0),
+    );
+    let [x, _, w, _] = rect(&runtime, "plan-approve");
+    assert!(x >= 0.0 && x + w <= 1180.0, "Approve spans {x}..{}", x + w);
+
+    let missing = [
+        "Ticket 02 has no acceptance criteria.",
+        "Ticket 03 names no repository the Task's Project has.",
+        "The spec has no objective a reader could check.",
+    ];
+    let mut waiting = ready_to_hand_over(json!({"missing": missing}));
+    waiting["chat"] = chat;
+    let harness = Harness::new();
+    let runtime = reading_the_spec(&harness, waiting, (1180.0, 800.0));
+    let [x, _, w, h] = rect(&runtime, "plan-approve-missing");
+    assert!(
+        x >= 0.0 && x + w <= 1180.0,
+        "the reason spans {x}..{}",
+        x + w
+    );
+    assert!(
+        h >= 30.0,
+        "the reasons wrap rather than cut off: {h} points high"
+    );
+}
+
+#[test]
+fn approve_waits_while_the_spec_shown_is_older_than_the_one_ready_to_hand_over() {
+    let harness = Harness::new();
+    let mut runtime = reading_the_spec(&harness, ready_to_hand_over(json!({})), (1720.0, 1600.0));
+    assert!(node(&runtime, "plan-approve").is_some());
+    let mut moved = ready_to_hand_over(json!({"revision": 4.0}));
+    moved["contextSeq"] = json!(2.0);
+    heard(&harness, &mut runtime, upsert(2, moved));
+    assert!(
+        node(&runtime, "plan-approve").is_none(),
+        "revision 4 is not the one shown"
+    );
+    assert!(said_in(&runtime, "plan-approve-stale").contains("revision 4"));
+    let mut four = three_tickets();
+    four["revision"] = json!(4.0);
+    harness.fake.answer("taskContext", Ok(context(four)));
+    settle(&harness, &mut runtime);
+    assert!(node(&runtime, "plan-approve").is_some());
 }

@@ -2915,6 +2915,7 @@ export const frontDoorHandlers = (
           protocol: PROTOCOL,
           files: true,
           artefacts: true,
+          taskChatText: true,
           herds: Arr.flatMap(sessions, ({ herd }) => (herd === null ? [] : [{ id: herd }])),
         })),
         Effect.provideContext(bun),
