@@ -791,8 +791,9 @@ rounds old, and says when its last ask failed.
 **Unseen** — A **Finished** Task's leading Run that ended by itself with something to
 report and that nobody has opened or acknowledged yet. The Run's host records **seen** once
 for the whole Flock. Opening the Run's record or acknowledging it records it, and reading
-the Run does not. An unseen card stays Finished but is drawn outside the collapsed list
-until it is seen (ADR-draft-a-finished-run-is-seen-once-for-the-flock).
+the Run does not. An unseen card stays Finished but is drawn ahead of the seen ones, marked
+unseen, until it is seen; Desktop folds a run of repeats into one unseen line
+(ADR-draft-a-finished-run-is-seen-once-for-the-flock).
 
 **Held** — A Task whose Runs are under a **Hold**, drawn as a `⏸` line under its sentence
 and lifted by a human.

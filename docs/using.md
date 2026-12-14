@@ -659,9 +659,10 @@ host serves: **Planning**, **Building**, **Review & test** and **Done**. Each co
 counts its Tasks and, in amber, how many need you; inside it, Tasks that need you come
 first, then the newest. A card that needs you wears an amber **Needs you** chip, and the
 sidebar counts those per Project. Done is a quiet list, a line per Task with its Project's dot,
-how it ended and when: unseen Tasks first under **Unseen**, each on its own line, then the rest
-under their days, newest first, where a run of one name from one Project folds into a line with
-its count. **Archived Tasks** is at its foot. A Task from a
+how it ended and when, under day headings, newest first: unseen Tasks' days come first, headed
+**Unseen · Today** and so on, then the rest. A run of one name from one Project folds into a line
+with its count, which opens to show them; an unseen fold says so and opening it acknowledges
+nothing. **Archived Tasks** is at its foot. A Task from a
 host that serves no phase is drawn in Building with no chip, its question still on its
 card. The headline says `N need you · moving · plans ready to hand over · quiet`, leaving
 out a clause that counts nothing. **Needs you only** dims every other card and leaves the

@@ -626,31 +626,35 @@ fn empty_said(column: Column) -> &'static str {
     }
 }
 
-/// Done as a quiet list: unseen Tasks first, each on its own row, then the rest under their days,
-/// newest first, a run of the same name and Project folded into one row.
+/// Done as a quiet list under day headings, newest first, unseen Tasks' days ahead of the rest; a
+/// run of the same name and Project folds into one row.
 fn done_list(app: &App, k: &Kit, done: &[&Placed<'_>], ids: &HashMap<String, String>) -> El {
     let now = app.board.now();
     let fixed = app.board.utc_offset.map(i64::from);
     let offset = move |ms: f64| fixed.unwrap_or_else(|| crate::record::when::local_offset(ms));
     let ended = |p: &Placed<'_>| p.task.ended.unwrap_or(p.task.at);
+    let unseen = |p: &Placed<'_>| p.task.unseen == Some(true);
     let mut done = done.to_vec();
-    done.sort_by(|a, b| ended(b).total_cmp(&ended(a)));
-    let (unseen, seen): (Vec<_>, Vec<_>) =
-        done.into_iter().partition(|p| p.task.unseen == Some(true));
-    let mut days: Vec<(String, Vec<&Placed<'_>>)> = Vec::new();
-    if !unseen.is_empty() {
-        days.push(("Unseen".into(), unseen));
-    }
-    let dated = days.len();
-    for p in seen {
+    done.sort_by(|a, b| {
+        unseen(b)
+            .cmp(&unseen(a))
+            .then(ended(b).total_cmp(&ended(a)))
+    });
+    let mut days: Vec<(String, bool, Vec<&Placed<'_>>)> = Vec::new();
+    for p in done {
         let day = crate::record::when::day_at(ended(p), now, offset);
-        match days.get_mut(dated..).and_then(|days| days.last_mut()) {
-            Some((last, rows)) if *last == day => rows.push(p),
-            _ => days.push((day, vec![p])),
+        let day = if unseen(p) {
+            format!("Unseen · {day}")
+        } else {
+            day
+        };
+        match days.last_mut() {
+            Some((last, _, rows)) if *last == day => rows.push(p),
+            _ => days.push((day, unseen(p), vec![p])),
         }
     }
     let mut list = col().key("done-list").gap(2.0).w_full();
-    for (at, (day, rows)) in days.into_iter().enumerate() {
+    for (at, (day, unseen, rows)) in days.into_iter().enumerate() {
         list = list.child(
             text(day.clone())
                 .key(format!("done-day-{at}"))
@@ -661,18 +665,11 @@ fn done_list(app: &App, k: &Kit, done: &[&Placed<'_>], ids: &HashMap<String, Str
                 .pt(if at == 0 { 0.0 } else { 8.0 })
                 .pl(8.0),
         );
-        if at < dated {
-            list = list.children(
-                rows.iter()
-                    .map(|p| done_row(app, k, p, ids, now, &offset, true)),
-            );
-            continue;
-        }
         for same in rows
             .chunk_by(|a, b| a.task.name == b.task.name && a.task.project_id == b.task.project_id)
         {
             if let [one] = same {
-                list = list.child(done_row(app, k, one, ids, now, &offset, false));
+                list = list.child(done_row(app, k, one, ids, now, &offset));
                 continue;
             }
             let fold = format!(
@@ -682,7 +679,11 @@ fn done_list(app: &App, k: &Kit, done: &[&Placed<'_>], ids: &HashMap<String, Str
             let open = app.board.done_open.contains(&fold);
             let (name, when) = (&same[0].task.name, ended_said(same[0], now, &offset));
             let project = project_of(app, same[0].task);
-            let mut said = vec![format!("{name}, {} times, the last {when}", same.len())];
+            let seen = if unseen { ", unseen" } else { "" };
+            let mut said = vec![format!(
+                "{name}, {} times{seen}, the last {when}",
+                same.len()
+            )];
             if app.nav.scope.is_none()
                 && let Some(project) = &project
             {
@@ -695,7 +696,7 @@ fn done_list(app: &App, k: &Kit, done: &[&Placed<'_>], ids: &HashMap<String, Str
                 .gap(8.0)
                 .center_y()
                 .children(project.map(|name| project_dot(k, &fold, name)))
-                .child(done_title(k, name, false))
+                .child(done_title(k, name, unseen))
                 .child(
                     text(format!("×{}", same.len()))
                         .font(k.ty.small_medium)
@@ -744,7 +745,7 @@ fn done_list(app: &App, k: &Kit, done: &[&Placed<'_>], ids: &HashMap<String, Str
             if open {
                 list = list.children(
                     same.iter()
-                        .map(|p| done_row(app, k, p, ids, now, &offset, false).pl(16.0)),
+                        .map(|p| done_row(app, k, p, ids, now, &offset).pl(16.0)),
                 );
             }
         }
@@ -832,7 +833,6 @@ fn project_dot(k: &Kit, key: &str, name: String) -> El {
         .help(name)
 }
 
-/// A Done row; `dated` says its day beside its time, where no day heading does.
 fn done_row(
     app: &App,
     k: &Kit,
@@ -840,7 +840,6 @@ fn done_row(
     ids: &HashMap<String, String>,
     now: f64,
     offset: &dyn Fn(f64) -> i64,
-    dated: bool,
 ) -> El {
     let task = p.task;
     let project = project_of(app, task);
@@ -854,11 +853,7 @@ fn done_row(
     let watched = &ids[&p.key];
     let key = format!("done-{}", watched.trim_start_matches("card-"));
     let at = task.ended.unwrap_or(task.at);
-    let time = if dated {
-        crate::record::when::when_at(&iso_of(at), now, offset)
-    } else {
-        crate::record::when::time_at(at, offset(at))
-    };
+    let time = crate::record::when::time_at(at, offset(at));
     let line = row()
         .grow(1.0)
         .min_w(0.0)

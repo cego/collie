@@ -266,7 +266,7 @@ fn done_lists_an_unseen_task_first_and_counts_every_finished_one() {
     assert_eq!(rows, ["done-t-unseen", "done-t-seen"]);
     assert_eq!(
         keyed_in(&runtime, "done-list", "done-day-")[0]["name"],
-        "Unseen"
+        "Unseen · Yesterday"
     );
     let (done, _) = runtime.presented("done").expect("the Done column");
     let (fold, _) = runtime
@@ -450,6 +450,66 @@ fn an_unseen_task_is_never_folded_behind_a_same_named_one() {
         fold["name"].as_str().unwrap().contains("2 times"),
         "{}",
         fold["name"]
+    );
+}
+
+#[test]
+fn unseen_repeats_fold_under_their_days_and_still_say_they_are_unseen() {
+    let harness = Harness::new();
+    let ended = |id: &str, name: &str, ago: f64, unseen: bool| {
+        phased(
+            id,
+            name,
+            "done",
+            "done",
+            json!({"landed": true, "unseen": unseen, "ended": NOW - ago * 60_000.0}),
+        )
+    };
+    let mut runtime = runtime_of(
+        &harness,
+        vec![snapshot(
+            &pc(),
+            vec![
+                ended("t-1", "PM tick", 60.0, true),
+                ended("t-2", "PM tick", 70.0, true),
+                ended("t-3", "PM tick", 80.0, true),
+                ended("t-4", "PM tick", 24.0 * 60.0 + 10.0, true),
+                ended("t-5", "Read", 30.0, false),
+            ],
+        )],
+    );
+    let rows = |runtime: &Runtime<App>| -> Vec<String> {
+        keyed_in(runtime, "done-list", "done-")
+            .iter()
+            .filter_map(|n| n["key"].as_str().map(String::from))
+            .filter(|k| !k.starts_with("done-day-") && k != "done-list")
+            .collect()
+    };
+    assert_eq!(rows(&runtime), ["done-fold-t-1", "done-t-4", "done-t-5"]);
+    let days: Vec<Value> = keyed_in(&runtime, "done-list", "done-day-")
+        .iter()
+        .map(|n| n["name"].clone())
+        .collect();
+    assert_eq!(days, ["Unseen · Today", "Unseen · Yesterday", "Today"]);
+    let name = node(&runtime, "done-fold-t-1").unwrap()["name"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(
+        name.contains("3 times") && name.contains("unseen"),
+        "{name}"
+    );
+    press(&mut runtime, "done-fold-t-1");
+    assert_eq!(
+        rows(&runtime),
+        [
+            "done-fold-t-1",
+            "done-t-1",
+            "done-t-2",
+            "done-t-3",
+            "done-t-4",
+            "done-t-5"
+        ]
     );
 }
 
