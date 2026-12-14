@@ -914,7 +914,11 @@ fn a_stale_revision_is_said_in_the_hosts_words_and_the_form_stays_to_reload_it()
     assert!(
         name(&runtime, "hand-summary").contains("from spec revision 4: 4 tickets, 12 criteria.")
     );
-    assert!(node(&runtime, "hand-why").is_none());
+    assert_eq!(
+        name(&runtime, "hand-why"),
+        format!("Revision 3 was refused: {words}")
+    );
+    assert!(!start_is_off(&runtime), "revision 4 is ready and unsent");
     assert_eq!(starts(&harness).len(), 1);
 }
 
@@ -1134,10 +1138,41 @@ fn a_refusal_of_the_sent_revision_does_not_stop_a_newer_one_reloaded_while_it_wa
             .answer("taskStart", Err(CallError(words.into())))
     );
     settle(&harness, &mut runtime);
+    assert_eq!(
+        said_in(&runtime, "hand-why"),
+        format!("Revision 3 was refused: {words}")
+    );
     assert!(!start_is_off(&runtime), "revision 4 is ready and unsent");
     press(&mut runtime, "hand-start");
     assert_eq!(starts(&harness).len(), 2);
     assert_eq!(starts(&harness)[1]["revision"], 4);
+}
+
+#[test]
+fn a_run_started_for_a_revision_two_reloads_ago_is_named_and_the_newest_stays_startable() {
+    let harness = Harness::new();
+    let mut runtime = handing(&harness);
+    press(&mut runtime, "hand-start");
+    for (seq, revision) in [(2, 4.0), (3, 5.0)] {
+        let fresh = ready_to_hand_over(json!({"revision": revision}));
+        heard(&harness, &mut runtime, upsert(seq, fresh));
+        press(&mut runtime, "hand-reload");
+    }
+    assert!(
+        harness
+            .fake
+            .answer("taskStart", Ok(json!({"_tag": "Started", "run": "run-11"})))
+    );
+    settle(&harness, &mut runtime);
+    assert_eq!(
+        said_in(&runtime, "hand-why"),
+        "Revision 3 was handed to Collie as run-11"
+    );
+    assert!(name(&runtime, "hand-summary").contains("from spec revision 5:"));
+    assert!(!start_is_off(&runtime), "revision 5 is ready and unsent");
+    press(&mut runtime, "hand-start");
+    assert_eq!(starts(&harness).len(), 2);
+    assert_eq!(starts(&harness)[1]["revision"], 5);
 }
 
 #[test]

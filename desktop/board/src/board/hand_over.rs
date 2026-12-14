@@ -31,8 +31,18 @@ pub struct HandOverForm {
     inputs: Vec<offer_form::OfferEntry>,
     changing: bool,
     why: Option<String>,
-    refused: Option<f64>,
-    sending: bool,
+    attempt: Option<Attempt>,
+}
+
+/// The last start sent, kept apart from the form so a Reload never rebinds its answer.
+struct Attempt {
+    revision: f64,
+    answer: Option<Answer>,
+}
+
+enum Answer {
+    Refused { words: String, stale: bool },
+    Started(String),
 }
 
 /// Ready: nothing missing and no Run started from it yet.
@@ -86,9 +96,34 @@ fn still_ready(form: &HandOverForm, live: Option<&HandOver>) -> bool {
     live.is_some_and(|h| h.revision == form.revision && h.missing.is_empty() && h.started.is_none())
 }
 
+fn sending(form: &HandOverForm) -> bool {
+    form.attempt.as_ref().is_some_and(|a| a.answer.is_none())
+}
+
+fn refused_as_stale(form: &HandOverForm) -> bool {
+    form.attempt.as_ref().is_some_and(|a| {
+        a.revision == form.revision && matches!(a.answer, Some(Answer::Refused { stale: true, .. }))
+    })
+}
+
+fn attempted(form: &HandOverForm) -> Option<String> {
+    let attempt = form.attempt.as_ref()?;
+    let here = attempt.revision == form.revision;
+    Some(match attempt.answer.as_ref()? {
+        Answer::Refused { words, .. } if here => words.clone(),
+        Answer::Refused { words, .. } => {
+            format!("Revision {} was refused: {words}", attempt.revision)
+        }
+        Answer::Started(run) => format!(
+            "Revision {} was handed to Collie as {run}",
+            attempt.revision
+        ),
+    })
+}
+
 fn can_start(form: &HandOverForm, live: Option<&HandOver>) -> bool {
-    !form.sending
-        && form.refused.is_none()
+    !sending(form)
+        && !refused_as_stale(form)
         && still_ready(form, live)
         && form.workspace.text.trim() == form.asked
         && chosen_workflow(form).is_some()
@@ -164,8 +199,7 @@ impl App {
             inputs: Vec::new(),
             changing: false,
             why: None,
-            refused: None,
-            sending: false,
+            attempt: None,
         };
         self.board.dialog = Some(Dialog::HandOver(Box::new(opened)));
         self.read_hand_over_workflows();
@@ -290,19 +324,14 @@ impl App {
         let Some(form) = open_form(self) else {
             return;
         };
-        if form.refused != Some(hand_over.revision) {
-            form.refused = None;
-        }
         form.revision = hand_over.revision;
         form.tickets = hand_over.tickets;
         form.criteria = hand_over.criteria;
-        if form.refused.is_none() {
-            form.why = None;
-        }
+        form.why = None;
     }
 
     fn close_hand_over(&mut self) {
-        if open_form(self).is_some_and(|form| !form.sending) {
+        if open_form(self).is_some_and(|form| !sending(form)) {
             self.board.dialog = None;
         }
     }
@@ -354,28 +383,39 @@ impl App {
             &form.asked
         });
         let sent = form.revision;
-        form.sending = true;
+        form.attempt = Some(Attempt {
+            revision: sent,
+            answer: None,
+        });
         form.why = None;
         core.request(
             "taskStart",
             payload,
             move |app: &mut App, answer: Result<TaskStartSuccess, CallError>| match answer {
-                Ok(TaskStartSuccess::Started(_)) => app.board.dialog = None,
+                Ok(TaskStartSuccess::Started(started)) => match open_form(app) {
+                    Some(form) if form.revision != sent => {
+                        form.attempt = Some(Attempt {
+                            revision: sent,
+                            answer: Some(Answer::Started(started.run)),
+                        });
+                    }
+                    _ => app.board.dialog = None,
+                },
                 Ok(TaskStartSuccess::NotOffered(_)) => {
                     app.board.no_task_start.insert(installation);
                     app.board.dialog = None;
                 }
                 Err(refused) => {
                     if let Some(form) = open_form(app) {
-                        form.sending = false;
-                        if form.revision != sent {
-                            return;
-                        }
                         // WARNING: `handOverReady` in src/run-actions.ts words a stale revision so.
-                        if refused.0.contains("'s spec is at revision") {
-                            form.refused = Some(sent);
-                        }
-                        form.why = Some(refused.0);
+                        let stale = refused.0.contains("'s spec is at revision");
+                        form.attempt = Some(Attempt {
+                            revision: sent,
+                            answer: Some(Answer::Refused {
+                                words: refused.0,
+                                stale,
+                            }),
+                        });
                     }
                 }
             },
@@ -426,9 +466,14 @@ fn blocked(form: &HandOverForm, live: Option<&HandOver>) -> Option<String> {
         }
         _ => {}
     }
-    if form.why.is_some() {
-        return form.why.clone();
-    }
+    let said: Vec<String> = [form.why.clone(), attempted(form), on_the_board(form, live)]
+        .into_iter()
+        .flatten()
+        .collect();
+    (!said.is_empty()).then(|| said.join("\n"))
+}
+
+fn on_the_board(form: &HandOverForm, live: Option<&HandOver>) -> Option<String> {
     let live = live?;
     if live.started.is_some() {
         None
@@ -550,7 +595,7 @@ pub fn view(
             .shrink(),
     );
     let moved = live.is_some_and(|h| h.started.is_none() && !still_ready(form, Some(h)));
-    if form.refused.is_some() || moved {
+    if refused_as_stale(form) || moved {
         buttons = buttons.child(
             Button::new("Reload the summary")
                 .variant(ButtonVariant::Outline)

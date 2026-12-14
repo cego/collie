@@ -1996,7 +1996,9 @@ that build from a work source), its inputs at their defaults and the workspace, 
 as the checkout the Task chat planned in; emptied, it is the Projects root. A workspace you
 type is read with Enter, and Start waits until its Workflows are read. A refusal stays in the
 form in the host's words; a revision that moved since offers **Reload the summary**, which
-starts again only a newer revision that is ready. A Run started from the revision while the
+starts again only a newer revision that is ready. An answer that comes back after a Reload is
+named as that older revision's ("Revision 3 was refused: …", or the Run it started) and leaves
+the newer one startable. A Run started from the revision while the
 form is open, from anywhere, is named there and turns Start off. A host that takes no `task_start`
 shows no Hand to Collie.
 
