@@ -398,7 +398,8 @@ fn an_archived_task_opens_on_its_overview_and_back_returns_to_the_page() {
     assert_eq!(runtime.state.record_tab(), "overview");
     harness.fake.push("runDetail", Ok(settled("r-build")));
     settle(&harness, &mut runtime);
-    press(&mut runtime, "tab-diff");
+    press(&mut runtime, "tab-review");
+    press(&mut runtime, "review-diff");
     assert_eq!(
         harness.fake.asked_of("runFile").last().unwrap(),
         &json!({"installation": "inst-pc", "runId": "r-build", "ref": "diff:refunds.ts",
@@ -659,6 +660,9 @@ fn card_t1() -> Value {
 
 fn acting_keys(runtime: &mut Runtime<App>, tab: &str, found: &mut Vec<String>) {
     runtime.state.show_tab(tab);
+    if !runtime.state.fold_open("activity") {
+        runtime.state.toggle_fold("activity");
+    }
     runtime.invalidate();
     runtime.frame(1.0);
     found.extend(keys(runtime, "").into_iter().filter(|key| {
@@ -733,7 +737,7 @@ fn acting(harness: &Harness<App>, runtime: &mut Runtime<App>) -> Vec<String> {
 }
 
 fn with_a_plan_draft(runtime: &mut Runtime<App>) {
-    use collie_desktop_board::record::review::{Anchor, Draft};
+    use collie_desktop_board::record::review::{Anchor, Draft, Kind};
     runtime.state.record.drafts.insert(
         ("inst-pc".to_string(), "r-build".to_string()),
         vec![Draft {
@@ -743,6 +747,7 @@ fn with_a_plan_draft(runtime: &mut Runtime<App>) {
                 quote: "duplicate refunds".into(),
                 run: None,
             },
+            kind: Kind::Comment,
             text: "Say which refund wins".into(),
         }],
     );

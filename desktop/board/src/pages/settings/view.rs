@@ -695,6 +695,22 @@ fn inline_control(
             )
         }
         "fallbacks" | "release.approval_channel" | "slack.notification_channel" => None,
+        "projects.create_suggested" => {
+            let r = row.clone();
+            Some(
+                SegmentedControl::new(
+                    &["ask me", "create them"],
+                    Some(usize::from(row.effective() == "true")),
+                )
+                .label(row.label.clone())
+                .fit()
+                .on_pick(move |app: &mut App, at: usize, _: &mut Tx| {
+                    super::set(app, &r, if at == 1 { "true" } else { "false" })
+                })
+                .build(k)
+                .key(id),
+            )
+        }
         _ => match row.kind {
             Kind::Boolean => {
                 let on = row.effective() == "true";

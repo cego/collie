@@ -129,6 +129,8 @@ pub struct CardQuestion {
     pub receipts: Vec<Receipt>,
     /// The first unanswered question, whose options the card answers in one click.
     pub asking: Option<Question>,
+    /// The options answer every open question, so the form opens from the menu.
+    pub in_menu: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -167,6 +169,7 @@ pub fn card_question(task: &Task, installation: &str, state: &Answering) -> Opti
             label: None,
             receipts,
             asking: None,
+            in_menu: false,
         });
     };
     let text = unanswered
@@ -185,6 +188,7 @@ pub fn card_question(task: &Task, installation: &str, state: &Answering) -> Opti
         label,
         receipts,
         asking: unanswered.first().map(|q| (**q).clone()),
+        in_menu: unanswered.len() == 1 && !unanswered[0].options.is_empty(),
     })
 }
 
