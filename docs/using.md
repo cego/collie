@@ -1288,7 +1288,7 @@ restart empties it. **Choose what notifies** opens Settings at **Notifications**
 
 ### Projects, Following and the archive
 
-The sidebar has **Board**, then the **Projects** one Machine made and **Archived**, then **Flock** (Machines,
+The sidebar has **Board** and **Unsorted**, then the **Projects** one Machine made and **Archived**, then **Flock** (Machines,
 Schedules, Usage) and **Playbook** (Workflows, Guidance, Proposals, Artefacts); Settings stays at the
 foot however long the list runs. In a window narrower than 1300 points the sidebar folds to
 a rail of icons that keeps each entry's name and count; the toolbar's sidebar button unfolds
@@ -1298,27 +1298,63 @@ Tasks, and the sidebar keeps that Project's place, its Following and its chat as
 them; **Board** is one press away and comes back to the whole Flock, and choosing the
 Project again returns to what you had there. Choosing a Project or **Board** closes the record
 that was open and gives its terminal back; its Run carries on.
-A Project's toolbar carries the controls for that Project, beside the Following switch:
-**New Project** names one on this computer, **Star** moves it to the top of the list without
-changing what is filed into it, and **Archive** puts it away, with no question asked; its
-notice says its open Tasks stay on the board and keep running, and its **Undo** restores it. An archived Project is listed
+**New Project**, in the toolbar beside the Following switch and on **Unsorted**, creates one on
+this computer in one step. When this computer suggests a Project (below), it opens on the first
+suggestion as one sentence and **Create Project**: "Create Content for the repo spilnu/content, its
+backlog its issues. 1 unsorted Task moves in. Its description starts from README.md." Create
+makes that Project from the suggestion, moves its Tasks in, starts its description from its
+repository's `README.md`, and opens the new Project's page. **Change, or make a different
+Project…** opens the fields behind the sentence, and the sentence follows them: **Name**;
+**Repository**, picked from the checkouts under this computer's Projects root, or **Choose later**;
+**Linear project**, a pasted URL; and **Description**, optional, filled from the chosen repository's
+`README.md` and marked "from README.md" while it is that text. Choosing another repository reads
+its `README.md` into Description and names the Project after it, keeping a name or description
+you typed; it is then a Project of its own, and the suggestion's Tasks stay on Unsorted. Clearing a
+suggestion's Linear project creates the Project with none, its backlog its repository's issues.
+A description you edit is saved as yours, with no README source. With nothing suggested, the fields are open, with
+a line saying there is nothing to suggest. If the host refuses, such as for a Linear project it
+cannot find, the dialog stays open with its reason.
+
+Each Project has a page, and its sidebar row opens it on its **Board** tab. Its header names
+the Project and says what it is tied to: its repository and forge, where its backlog comes from
+(its Linear project, its repository's issues, or nothing) and the Machine that keeps it. **Star**,
+beside the name, moves it to the top of the list without changing what is filed into it. The
+header's menu offers **Repository…**, which lists the checkouts under that Machine's Projects
+root with a GitHub or GitLab origin, says which another Project already names, and sets the one
+you choose, or **No repository** to clear it; **Link Linear…**, which takes a Linear project's
+URL; the Linear project itself when one is linked; and **Archive**, which puts the Project away
+with no question asked: its notice says its open Tasks stay on the board and keep running, and
+its **Undo** restores it. The tabs are **Board**, the Project's Tasks and its chat; **About**,
+below; **Backlog**, below; and **Guidance**, this Project's guidance alone, proposals first, the
+tab counting those waiting for your answer. An archived Project's page is still read in full, but
+offers only **Restore**: no star, repository, Linear link, description, new guidance or New Task
+until it is back,
+and a Repository… or Link Linear… dialog left open closes when the Project is archived. An archived Project is listed
 apart, under **Archive**, until **Restore** brings it back — the same Project, with the same
 Tasks and Runs. Archiving is not deleting: its Runs keep going, and anything waiting on you
 stays in **Needs you** on the global board, so putting the Project away never hides a
 question. Each Project's row carries the number of its Tasks that need you, counted once per
 Task however many Runs or questions it has.
-**Select for filing** in a card's menu picks that Task, even on a Machine that is away, and the
-board says how many are picked. **File into…** files them with the Machine that owns each Task —
+**Unsorted** lists, as cards, the Tasks of every Machine that belong to no Project, and its row
+counts them. With none, it says every Task is filed and that new Tasks started outside a
+Project land there, and offers **New Project**. A Task moves to a Project three ways:
+**Move to Project…** in its card's menu; **Select for filing** on several cards, then **Move to
+Project…** on the bar that counts them, which moves them together in one filing; or dragging its card onto a
+Project in the sidebar, or onto **Unsorted** to take it out of its Project. Only those rows
+take a card; an archived Project takes none until it is restored. The dialog lists the
+Projects and **Unsorted**, and names a Machine only beside a Project whose name more than one
+Machine uses.
+**Select for filing** picks a Task even on a Machine that is away. The move files the picked Tasks with the Machine that owns each Task —
 one send per Machine, so a Machine that cannot be reached is tried again with its own entries
 alone once its board is live, and a send that landed is never repeated. Every entry names the
 Project you chose by the Machine that owns it, so a Task on another Machine is filed into that
 same Project, never into one that merely shares its name; when that Machine cannot be reached
 nothing changes and the same filing can be tried again, offered as **Try again** rather than
-a refusal, and the entries that did land are not moved again. **No Project** takes the picked Tasks
+a refusal, and the entries that did land are not moved again. **Unsorted** takes the picked Tasks
 out of the Project they are in. Filing a Task into another Project moves it there with its Runs and its
 questions, and the board it left no longer shows it. Two operators moving the same Task at once
 cannot undo each other: the move names the membership it saw, and the one that is stale is
-refused with the membership that won.
+refused, its notice naming the Project, or Unsorted, the Task was moved to first.
 
 ### Suggested Projects
 
@@ -1337,6 +1373,16 @@ is not suggested. Tasks with no repository under the root
 that were taken in from Linear suggest their issues' Linear project, when no Project links it.
 The list is worked out again when the Machine is told something, such as a Run placing a
 checkout, never on a timer.
+
+On Desktop each suggestion is a dashed row marked **suggested** under the Projects, and a
+callout above the cards on **Unsorted**, saying where it comes from and how many Tasks would
+move into it. Its row opens its page: where it comes from (the repository and its forge, found
+under the Projects root on which Machine, and its Linear project), what creating it gives (its
+own board, a place for its backlog and guidance), and **Would move in** with those Tasks'
+cards. **Create and move** makes the Project and opens its page; a Task moved elsewhere
+meanwhile is named in the notice and stays where it was moved. **Not now** dismisses the
+suggestion and leaves its Tasks on Unsorted, where they wait for a Move. A Machine whose
+Collie host is too old to suggest shows none.
 
 Accepting a suggestion makes the Project and moves its Tasks in at once; a Task you moved
 elsewhere in the meantime stays where you put it, and the answer says so. Dismissing one stops
@@ -1358,6 +1404,15 @@ Project still names the repository, so the suggestion comes back for you to acce
 but Collie leaves it alone. The same holds once a Project made from a suggestion is given
 another repository. The setting is shared by every paired Machine; the latest change wins.
 
+On Desktop the setting is a two-choice control, **ask me** or **create them**. When a Machine
+brings a Project Collie created, Desktop says so once in a toast: "Project "Content" created.
+Suggested from its repo, and your setting says to create these. 2 Tasks moved in." with
+**Undo**. At most three are up at once; the rest follow as those go. Desktop keeps which ones
+it has drawn in its own settings file, so a restart does not say one again. Undo moves back to Unsorted only the Tasks Collie moved in that are still in the
+Project, then archives it; a Task moved since stays where it is. The Project's page says
+"Created by Collie from" its repository; one made from a suggestion by you or an agent names
+who made it instead.
+
 ### A Project's backlog
 
 A Project's backlog is read from what it is linked to, with no setting of its own: its Linear
@@ -1367,6 +1422,20 @@ GitLab, else nothing, with what to link. Desktop's Backlog tab, `collie project 
 takes nothing in. Linear is read with the Machine's own key (below), and a repository with the
 Machine's `gh` or `glab` sign-in; a missing key or a forge that refuses says why and what to do.
 
+Desktop's **Backlog** tab is read from the Project's Machine when it opens. Its title names the
+source, such as "Linear · Payments v2" or "GitHub issues · github.com/cego/payments", with
+**Refresh**, which reads it again, and **Link a Linear project** while the backlog comes from the
+repository's issues. The table lists each open issue's **Issue**, **Title**, **State** and
+**Task**: the Task it was taken in as on this Machine, which opens on a press, or "None yet" with
+**New Task**, which takes the issue in as a Task of the Project (`linear_intake` for Linear,
+`issue_intake` for an issue) and then shows the Task the host made. Scrolling to the end of a
+long Linear backlog reads its next page; one that fails says why, with **Try again**. A
+Refresh that fails says why and keeps the last read on screen as stale. A backlog that cannot be
+read says why and the fix, a Linear one with **Sign in to Linear**, which opens Settings'
+Connections; a Project with neither a Linear project nor a repository offers **Repository…** and
+**Link Linear…**; and an archived Project's backlog offers no New Task. A Machine whose Collie host is
+too old to read backlogs says "Upgrade this Machine's Collie host to see its backlog".
+
 `collie task intake-issue --issue '#12' --project <id>`, or `issue_intake` in chat, takes a
 repository's issue in as a Task of the Project, as `linear_intake` does for Linear. The same
 issue again opens its Task on this Machine unless `--distinct`; unlike Linear, Machines do not
@@ -1374,7 +1443,7 @@ agree among themselves on a forge issue's Task.
 
 ### A Project's About page
 
-**About** in a Project's toolbar opens what the Project is, in your words: its
+**About**, a tab of a Project's page, is what the Project is, in your words: its
 [description](cli.md#projects), drawn as the Flock chat draws markdown, with who last changed
 it and when. The Project Manager and every Run started in the Project read it, and the page
 says so. A description of more than 22 blocks — a heading, a paragraph and each item of a list
@@ -2554,8 +2623,8 @@ banner. A card's record is its Task's page, which opens on **Overview** unless t
 tab or a jump chose one, or the Task is in Planning: then **Plan & chat** leads the tabs, Overview
 second, and the page opens on it; a Run's record opened outside a Task opens on **Flow** where the host
 supplies one. The page has six tabs, in order: **Overview**; **Plan & chat**, the Task chat beside
-the plan panel; **Flow**; **Review & test**, the review, the checks not yet proved and the diff, with a
-switch between them where the Run has both; **Evidence**, with **Artefacts** and **Log** folded
+the plan panel; **Flow**; **Review & test**, the workspace that says whether the Task is ready to ship (below), with a
+switch between the review and the diff where the Run has both; **Evidence**, with **Artefacts** and **Log** folded
 under it; and **Agents**, the live pane. A tab with nothing to show is left out: a queued Task
 has only Overview and Plan & chat, an ended Task with no live agent has no Agents, and a Run with no checks, files, artefacts
 or log has no Evidence. A tab
@@ -2702,7 +2771,12 @@ the **Diff** tab, select a line or a range of lines on either side, unified or s
 side, or press the gutter's button beside a line, and the comment opens under those lines;
 once added it stays drawn there, where you can edit or remove it too. Each
 comment is a draft that Desktop keeps for that Run while it runs, through tab switches and
-closing the record, and sends to no host until you send it. The Diff tab's viewed ticks are
+closing the record, and sends to no host until you send it. A draft is one of three kinds,
+chosen in the box: **Comment** says what should change; **Suggest replacement** gives the
+text that should stand instead; **Delete** marks the text for deletion, with a reason if
+you give one. The box stays open until you save it, cancel it, press Escape or leave the
+tab. The list names each draft's kind. Desktop never applies a replacement or a deletion
+itself: they go to the agent like a comment. The Diff tab's viewed ticks are
 kept the same way, until Desktop quits, and no host is told of them.
 
 The merge request tab's **Diff** shows that merge request's own diff at the head its panel
@@ -2722,22 +2796,63 @@ gets them — **The planner** for plan comments, otherwise **The agent at work**
 builder), a role the Run has a live agent in, or one of its live agents, labelled as the
 Agents tab labels them; a Run on a Machine whose Collie predates addressed deliveries
 (board protocol 3, or a saved board) offers only its live agents, with the planner first
-for plan comments and otherwise the newest —
+for plan comments and otherwise its live builder —
 and **Send**. Your explicit recipient choice takes precedence. Plan comments ask for revision
 without answering the Run's next-choice menu. The line it leaves says whether the agent was
 seen to take it, or whether the message is queued durably until the agent is idle.
 Queued acceptance clears the sent drafts: the host keeps their exact words and submits
 them when supported, including while a planner waits at its menu. Every draft goes as one message, word
 for word, each item naming the plan file, or `path:line` with `(as it was)` for removed
-lines and, on a merge request's diff, that merge request and head, quoting what you selected and giving your words;
+lines and, on a merge request's diff, that merge request and head, quoting what you selected and giving your words,
+"Replace it with:" and the replacement, or "Delete this." and your reason. Where the Task has
+more than one merge request, a draft on a merge request's diff says which one, as
+"on !609", in the box, the list and the message; with one, nothing is added;
 one the agent would see as more than 3 lines or 700 characters arrives as a file in the Run,
 under a line saying it is from the human in Desktop. Only the drafts that were sent are
 cleared; if the host refuses, its words are shown and every draft is kept, as is one you
 edited while it was sending. A successful **Try again** clears the original sent drafts
-and keeps any later edits. With no live agent, Send is disabled and the list says "This
-Run has no live agent to tell". Desktop never edits the plan: the
+and keeps any later edits. With no live agent on a Run whose host offers a follow-up it can start
+now — asked once the tray has drafts, and again when the Run's status changes, so a Workflow
+that declares none or work already disposed does not count — the only choice is **A follow-up Run**, and its button is **Send back with N comments…**: it opens
+**Send back to the builder**, a note Desktop drafts and you edit. The note names each Check
+whose newest attempt is not what it should be, gives each draft as one line, and lists the
+Task's acceptance criteria no human has ticked. **Send back** starts one follow-up Run on the
+same branch, its text the note followed by the drafts as one message, as above. The drafts
+are cleared once the follow-up has started; if the host refuses, its words are shown in the
+form and every draft is kept. With no live agent and no follow-up offered, Send is disabled
+and the list says nobody is live on the Run to take them. Desktop never edits the plan: the
 agent does, and the Plan & chat tab shows its rewrite. An agent sends the same kind of message with
 `collie run steer --to`.
+
+**Review & test** puts what says whether the Task is ready to ship beside its diff, from the
+top. The **Gate** says one fact a line, each with where it comes from: the merge request's
+pipeline at its head ("Pipeline passed on !7"), "N of M Checks proved, by Collie", the newest
+review from the Task's Runs (its verdict, findings and open findings, and the Run that wrote
+it), and, where a Stage Run registered a `stage` link, "Staged on <name> · open", which opens
+it, with that Run's state. Then **Acceptance criteria**, the Task's tickets' criteria under "N
+of M checked". Only a human's tick, from the CLI, the board or Desktop, counts and checks its
+box; an agent's tick reads "<agent> says met" with its time, and every tick says who and when.
+Ticking or unticking a box records one `criterion_tick` act as you; a Check never ticks a
+criterion. Then the Checks not proved, as above, the diff and its drafts, and the action bar:
+**Send back…**, and **Stage** and **Release…** where the Run offers them. **Release…** asks
+first, naming every criterion no human ticked and every Check not proved; it is a warning, not
+a gate, and its button still releases. A host
+that sends no criteria or stage link leaves those parts out and draws the rest. Narrower than
+1400 points, the same parts stack in the same order and scroll as one, the gate and criteria above the diff.
+
+The plan is read at a reading width, centred beside its list of files. **Raw**, beside
+**Rendered** above the file, shows the open file's markdown source instead, and stays chosen
+while the Task is open, on any of its Runs; comments are written on the rendered file. Sending
+comments on the plan a Run shows marks the delivery, and the host keeps the plan's files as they
+were sent, on the Run whose plan it is: the Run itself, or the planning Run whose plan another
+Run was started from, while that plan is still the one in that Run's directory; a plan from
+elsewhere is no Run's, and its sends are not recorded. From then on a line at the head of the tab says "Sent 24 Oct, 11:22 by mk
+· 2 files changed", the file list marks each file new, revised or removed since, listing too any
+file beside the spec and tickets that changed (an image among them opens as the image), and a revised file opens with what changed
+above it: each section's heading, then its added lines with `+` and removed lines with `-`, as
+a Task spec's revisions are compared. Where the host compared only the start of a large file,
+the comparison says so. Only the latest send is shown, and with none the tab is unchanged.
+Comments on another Run's plan, sent with a change's, do not mark the delivery.
 
 A comment box names where its words go before you send them. **Private draft** is the
 default and works as above. On a merge request's diff, **Thread** posts the words as a

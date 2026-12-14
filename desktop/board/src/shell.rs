@@ -13,10 +13,11 @@ pub use usage::{UsageEntry, usage_due, usage_entries};
 use crate::board::model::{
     Ordered, ProjectRow, Scope, needs_by_project, needs_you, project_rows, scoped, sort_board,
 };
+use crate::board::{MovedCard, Target};
 use crate::calls::CallError;
 use crate::{App, board_pane, chat_pane_in, icons, pages};
 use collie_desktop_chat::chat::{Background, Listed};
-use collie_desktop_protocol::generated::{About, Scope as ChatScope, State, Task};
+use collie_desktop_protocol::generated::{About, Scope as ChatScope, State, Suggestion, Task};
 use collie_desktop_terminal::view::Keyed;
 use rune::{Cx, El, Icon, Tx, col, el, row, text};
 use rune_kit::shell::{PaneState, Sidebar, SidebarHeader, SidebarRow, SplitView, Toolbar};
@@ -27,6 +28,7 @@ use serde_json::{Value, json};
 pub enum Page {
     #[default]
     Board,
+    Unsorted,
     Workflows,
     Machines,
     Schedules,
@@ -37,11 +39,16 @@ pub enum Page {
     Settings,
     /// A Project's own page, opened from its board's toolbar.
     About,
+    /// A suggested Project's page, opened from its sidebar row.
+    Suggested,
+    /// A Project's backlog, a tab of its page.
+    Backlog,
 }
 
 impl Page {
-    pub const ALL: [Page; 9] = [
+    pub const ALL: [Page; 10] = [
         Page::Board,
+        Page::Unsorted,
         Page::Workflows,
         Page::Machines,
         Page::Schedules,
@@ -55,6 +62,8 @@ impl Page {
     pub fn title(self) -> &'static str {
         match self {
             Page::Board => "Board",
+            Page::Unsorted => "Unsorted",
+            Page::Suggested => "Suggested Project",
             Page::Workflows => "Workflows",
             Page::Machines => "Machines",
             Page::Schedules => "Schedules",
@@ -64,12 +73,15 @@ impl Page {
             Page::Archived => "Archived",
             Page::Settings => "Settings",
             Page::About => "About",
+            Page::Backlog => "Backlog",
         }
     }
 
     pub fn key(self) -> &'static str {
         match self {
             Page::Board => "nav-board",
+            Page::Unsorted => "nav-unsorted",
+            Page::Suggested => "nav-suggested",
             Page::Workflows => "nav-workflows",
             Page::Machines => "nav-machines",
             Page::Schedules => "nav-schedules",
@@ -79,12 +91,14 @@ impl Page {
             Page::Archived => "nav-archived",
             Page::Settings => "nav-settings",
             Page::About => "nav-about",
+            Page::Backlog => "nav-backlog",
         }
     }
 
     fn icon(self) -> &'static Icon {
         match self {
             Page::Board => &icons::BOARD,
+            Page::Unsorted | Page::Suggested => &icons::FOLDER,
             Page::Workflows => &icons::WORKFLOWS,
             Page::Machines => &icons::MACHINES,
             Page::Schedules => &icons::SCHEDULES,
@@ -94,6 +108,7 @@ impl Page {
             Page::Archived => &icons::ARCHIVE,
             Page::Settings => &icons::SETTINGS,
             Page::About => &icons::INFO,
+            Page::Backlog => &icons::INFO,
         }
     }
 }
@@ -143,6 +158,8 @@ pub struct Nav {
     pub chat_window: Option<Box<dyn Fn()>>,
     /// The page Back returns to from a record opened there.
     pub returns_to: Option<Page>,
+    /// The suggestion the Suggested page shows: its installation and key.
+    pub suggested: Option<(String, String)>,
     pub switcher: Option<titlebar::Switcher>,
     /// The status button's popover is open.
     pub status_open: bool,
@@ -171,6 +188,7 @@ impl Default for Nav {
             usage_asked_of: Vec::new(),
             chat_window: None,
             returns_to: None,
+            suggested: None,
             switcher: None,
             status_open: false,
             bell: titlebar::Bell::default(),
@@ -212,6 +230,18 @@ impl App {
     /// Scopes the board and its chat to `scope`, keeping what the one left had and restoring
     /// what the one entered had: its Following, its chat's openness, and where its board was scrolled.
     pub fn open_scope(&mut self, scope: Option<Scope>, tx: &mut Tx) {
+        self.enter_scope(scope);
+        let scroll = self
+            .nav
+            .scroll
+            .borrow()
+            .get(&self.view_key())
+            .copied()
+            .unwrap_or(0.0);
+        tx.scroll_to_y("board-scroll", scroll);
+    }
+    /// Opens a scope's board as `open_scope` does, leaving its scroll where it is.
+    pub(crate) fn enter_scope(&mut self, scope: Option<Scope>) {
         // WARNING: an open record and its pane belong to the scope left; its Run carries on.
         self.back();
         let leaving = self.view_key();
@@ -223,14 +253,6 @@ impl App {
         self.nav.returns_to = None;
         self.nav.chat.set_open(self.view_of().chat_open);
         self.chat_to_board();
-        let scroll = self
-            .nav
-            .scroll
-            .borrow()
-            .get(&self.view_key())
-            .copied()
-            .unwrap_or(0.0);
-        tx.scroll_to_y("board-scroll", scroll);
     }
     /// Shows the board's own chat: its Project's, or the Flock's.
     pub(crate) fn chat_to_board(&mut self) {
@@ -277,7 +299,7 @@ impl App {
                 Some((_, project)) => format!("{} {}", project.name, self.nav.page.title()),
                 None => self.nav.page.title().to_string(),
             },
-            (Page::About, Some((_, project))) => {
+            (Page::About | Page::Backlog, Some((_, project))) => {
                 format!("{} {}", project.name, self.nav.page.title())
             }
             (page, _) => page.title().to_string(),
@@ -297,7 +319,8 @@ impl App {
         self.nav.returns_to = None;
         self.nav.page = page;
         match page {
-            Page::Board => {}
+            Page::Board | Page::Unsorted | Page::Suggested => {}
+            Page::Backlog => pages::backlog::Backlog::opened(self),
             Page::Workflows => pages::workflows::Workflows::opened(self),
             Page::Machines => pages::machines::Machines::opened(self),
             Page::Schedules => pages::schedules::Schedules::opened(self),
@@ -451,25 +474,52 @@ struct Entry {
     badge: Option<String>,
     selected: bool,
     select: Select,
+    takes: Option<Option<Target>>,
+    /// Drawn with a dashed swatch: a Project only suggested.
+    dashed: bool,
+}
+
+fn dashed_swatch(size: f32, ink: rune::Color) -> El {
+    el().a11y_hidden()
+        .size(size, size)
+        .radius(3.0)
+        .border(1.5, ink)
+        .border_dash(2.0, 2.0)
+}
+
+/// A row that takes a dragged card, where it has a place for one.
+fn taking(takes: Option<Option<Target>>, row: El) -> El {
+    let Some(target) = takes else {
+        return row;
+    };
+    row.on_payload_drop_as(move |app: &mut App, card: &MovedCard, _, _| {
+        app.drop_card(&card.0, target.clone())
+    })
 }
 
 impl Entry {
     fn full(self, k: &Kit) -> El {
+        let takes = self.takes.clone();
         let select = self.select;
         let mut row = SidebarRow::new(self.name).selected(self.selected);
         row = match self.icon {
             Some(icon) => row.icon(icon),
             None => row.depth(1),
         };
+        if self.dashed {
+            row = row.avatar(dashed_swatch(12.0, k.c.text_faint));
+        }
         if let Some(detail) = self.detail {
             row = row.detail(detail);
         }
         if let Some(badge) = self.badge {
             row = row.badge(badge);
         }
-        row.on_select(move |app: &mut App, tx: &mut Tx| select(app, tx))
+        let row = row
+            .on_select(move |app: &mut App, tx: &mut Tx| select(app, tx))
             .build(k)
-            .key(self.key)
+            .key(self.key);
+        taking(takes, row)
     }
 
     fn rail(self, k: &Kit) -> El {
@@ -484,6 +534,7 @@ impl Entry {
         };
         let lead = match self.icon {
             Some(icon) => rune::icon(icon, 16.0).color(ink),
+            None if self.dashed => dashed_swatch(16.0, ink),
             None => el()
                 .size(18.0, 18.0)
                 .radius(4.0)
@@ -502,6 +553,7 @@ impl Entry {
                 ),
         };
         let select = self.select;
+        let takes = self.takes;
         let mut rail = row()
             .key(self.key)
             .role("listitem")
@@ -520,7 +572,7 @@ impl Entry {
         if self.selected {
             rail = rail.fill(k.c.pressed);
         }
-        if let Some(badge) = self.badge {
+        if let Some(badge) = self.badge.filter(|_| !self.dashed) {
             rail = rail.child(
                 row()
                     .a11y_hidden()
@@ -534,7 +586,7 @@ impl Entry {
                     .child(text(badge).font(k.ty.small_medium).color(k.c.text_muted)),
             );
         }
-        rail
+        taking(takes, rail)
     }
 }
 
@@ -555,9 +607,33 @@ fn project_entry(
             .flatten(),
         badge: (needs > 0).then(|| needs.to_string()),
         selected: app.nav.scope.as_ref() == Some(&scope),
+        takes: (!row.project.archived).then(|| {
+            Some(Target {
+                installation: row.installation.to_string(),
+                id: row.project.id.clone(),
+                name: row.project.name.clone(),
+            })
+        }),
         select: std::rc::Rc::new(move |app: &mut App, tx: &mut Tx| {
             app.open_scope(Some(scope.clone()), tx)
         }),
+        dashed: false,
+    }
+}
+fn suggested_entry(app: &App, installation: &str, suggestion: &Suggestion) -> Entry {
+    let open = (installation.to_string(), suggestion.key.clone());
+    Entry {
+        key: format!("suggested-{installation}-{}", suggestion.key),
+        name: suggestion.name.clone(),
+        icon: None,
+        detail: None,
+        badge: Some("suggested".into()),
+        selected: app.nav.page == Page::Suggested && app.nav.suggested.as_ref() == Some(&open),
+        takes: None,
+        select: std::rc::Rc::new(move |app: &mut App, tx: &mut Tx| {
+            app.open_suggestion(open.clone(), tx)
+        }),
+        dashed: true,
     }
 }
 fn machine_of<'a>(app: &'a App, installation: &str) -> Option<&'a str> {
@@ -566,11 +642,9 @@ fn machine_of<'a>(app: &'a App, installation: &str) -> Option<&'a str> {
         .find(|shown| shown.machine.installation == installation)
         .map(|shown| shown.machine.name.as_str())
 }
-/// What the board's toolbar offers of the scope it is in: a new Project everywhere, and the
-/// Project's own star and archive where one is selected.
+/// What the board's toolbar offers of the scope it is in; a Project's own actions are on its page.
 fn project_controls(app: &App, k: &Kit) -> Vec<El> {
-    let mut controls = Vec::new();
-    controls.push(
+    vec![
         Button::new("New Project")
             .icon(&icons::PLUS)
             .variant(ButtonVariant::Ghost)
@@ -580,88 +654,13 @@ fn project_controls(app: &App, k: &Kit) -> Vec<El> {
             .on_press(|app: &mut App| app.new_project())
             .build(k)
             .key("new-project"),
-    );
-    let Some((installation, project)) = app.scoped_project() else {
-        return controls;
-    };
-    let (installation, project) = (installation.to_string(), project.id.clone());
-    let owner = installation.clone();
-    let starred = app
-        .scoped_project()
-        .is_some_and(|(_, project)| project.starred);
-    let archived = app
-        .scoped_project()
-        .is_some_and(|(_, project)| project.archived);
-    controls.push(
-        Button::new(if starred { "Unstar" } else { "Star" })
-            .icon(&icons::STAR)
-            .variant(ButtonVariant::Ghost)
-            .control_size(ControlSize::Small)
-            .expanded(starred)
-            .help("Move this Project to the top of the Projects list")
-            .on_press({
-                let project = project.clone();
-                move |app: &mut App| {
-                    app.change_project(
-                        owner.clone(),
-                        project.clone(),
-                        if starred { "unstar" } else { "star" },
-                    )
-                }
-            })
-            .build(k)
-            .key("star-project"),
-    );
-    controls.push(
-        Button::new(if archived { "Restore" } else { "Archive" })
-            .icon(&icons::ARCHIVE)
-            .variant(ButtonVariant::Ghost)
-            .control_size(ControlSize::Small)
-            .help("Put this Project away; its work stays on the global Board")
-            .on_press({
-                let installation = installation.clone();
-                let project = project.clone();
-                move |app: &mut App| {
-                    app.change_project(
-                        installation.clone(),
-                        project.clone(),
-                        if archived { "restore" } else { "archive" },
-                    )
-                }
-            })
-            .build(k)
-            .key("archive-project"),
-    );
-    controls.push(
-        Button::new("About")
-            .icon(&icons::INFO)
-            .variant(ButtonVariant::Ghost)
-            .control_size(ControlSize::Small)
-            .help("What this Project is, in your words; its Manager and Runs read it")
-            .on_press(|app: &mut App| app.open_page(Page::About))
-            .build(k)
-            .key("project-about"),
-    );
-    if let Some(linear) = app
-        .scoped_project()
-        .and_then(|(_, project)| project.linear.clone())
-    {
-        controls.push(
-            Button::new(format!("{} in Linear", linear.name))
-                .variant(ButtonVariant::Ghost)
-                .control_size(ControlSize::Small)
-                .help("Open the Linear project this Project is linked to")
-                .on_press(move |app: &mut App| app.open_link(linear.url.clone()))
-                .build(k)
-                .key("project-linear"),
-        );
-    }
-    controls
+    ]
 }
 fn nav_entry(app: &App, page: Page) -> Entry {
     // The Board row counts the Tasks that need the human.
     let needs = match page {
         Page::Board => app.placed().iter().filter(|p| needs_you(p.task)).count(),
+        Page::Unsorted => app.unsorted_count(),
         _ => 0,
     };
     Entry {
@@ -671,6 +670,8 @@ fn nav_entry(app: &App, page: Page) -> Entry {
         detail: None,
         badge: (needs > 0).then(|| needs.to_string()),
         selected: app.nav.page == page,
+        takes: (page == Page::Unsorted).then_some(None),
+        dashed: false,
         select: std::rc::Rc::new(move |app: &mut App, tx: &mut Tx| {
             // WARNING: the Board is the whole Flock, so choosing it leaves whatever Project was open.
             if page == Page::Board {
@@ -704,7 +705,8 @@ fn sidebar(app: &App, k: &Kit, side: &Kit, rail: bool, layer: &mut Vec<El>) -> E
         .label("Pages")
         .row_gap(1.0)
         .header(signature(app, k, rail))
-        .child(draw(nav_entry(app, Page::Board)));
+        .child(draw(nav_entry(app, Page::Board)))
+        .child(draw(nav_entry(app, Page::Unsorted)));
     // WARNING: the rows are the list's own children, so the arrows reach them: only the heading
     // is grouped, which is what keeps two headings from sharing a sibling key.
     let (live, archived) = project_rows(&app.machines);
@@ -712,6 +714,9 @@ fn sidebar(app: &App, k: &Kit, side: &Kit, rail: bool, layer: &mut Vec<El>) -> E
     sidebar = sidebar.child(group("projects", "Projects"));
     for row in &live {
         sidebar = sidebar.child(draw(project_entry(app, row, &needs)));
+    }
+    for (installation, suggestion) in crate::board::model::suggestions(&app.machines) {
+        sidebar = sidebar.child(draw(suggested_entry(app, installation, suggestion)));
     }
     if !archived.is_empty() {
         sidebar = sidebar.child(group("projects-archive", "Archive"));
@@ -775,11 +780,19 @@ fn signature(app: &App, k: &Kit, rail: bool) -> El {
 }
 
 fn page_pane(app: &App, k: &Kit, layer: &mut Vec<El>, cx: &Cx<App>) -> El {
-    if app.nav.page != Page::Board {
+    let page = page_of(app, k, layer, cx);
+    if app.nav.page != Page::Board && pages::project::shown(app).is_some() {
+        crate::board::dialog(app, k, layer);
+    } else if app.nav.page != Page::Board {
         crate::board::new_task::form(app, k, layer);
     }
+    pages::project::view(app, k, layer, page)
+}
+
+fn page_of(app: &App, k: &Kit, layer: &mut Vec<El>, cx: &Cx<App>) -> El {
     match app.nav.page {
         Page::Board => board_pane(app, k, layer),
+        Page::Unsorted => crate::board::view::unsorted(app, k, layer),
         Page::Workflows => pages::workflows::view(app, k, layer, cx.window_size().0),
         Page::Machines => pages::machines::view(app, k, layer),
         Page::Schedules => pages::schedules::view(app, k, layer),
@@ -789,6 +802,8 @@ fn page_pane(app: &App, k: &Kit, layer: &mut Vec<El>, cx: &Cx<App>) -> El {
         Page::Archived => pages::archived::view(app, k, layer),
         Page::Settings => pages::settings::view(app, k, layer),
         Page::About => pages::about::view(app, k, layer),
+        Page::Suggested => pages::suggested::view(app, k, layer),
+        Page::Backlog => pages::backlog::view(app, k, layer),
     }
 }
 

@@ -9,9 +9,11 @@ pub mod clicks;
 mod details;
 mod dialogs;
 pub mod model;
+mod new_project;
 pub(crate) mod new_task;
 pub mod offer_form;
 pub mod questionnaire;
+mod receipts;
 pub mod view;
 
 use collie_desktop_protocol::generated::{About, CheckoutsSuccessItem, LostState};
@@ -55,10 +57,12 @@ pub struct Trouble {
 pub struct Notice {
     pub id: u64,
     pub title: String,
+    pub detail: Option<String>,
     pub ok: bool,
     again: Option<Again>,
     /// What Undo sends: the inverse of the action it said went well.
-    undo: Option<Again>,
+    undo: Vec<Again>,
+    receipt: bool,
     pub shown: crate::toasts::Shown,
 }
 
@@ -75,6 +79,7 @@ struct Again {
     /// The action that undoes this one, offered once it has gone well.
     undo: Option<Value>,
 }
+pub struct MovedCard(pub String);
 /// What a pick is to be filed into: the Project's identity on the Machine that owns it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Target {
@@ -157,7 +162,15 @@ pub enum Dialog {
         read: u64,
         read_for: Option<collie_desktop_protocol::generated::Check>,
     },
-    NewProject {
+    NewProject(Box<new_project::NewProject>),
+    Repository {
+        installation: String,
+        project: String,
+        read: Option<Result<Vec<collie_desktop_protocol::generated::CheckoutsSuccessItem>, String>>,
+    },
+    LinkLinear {
+        installation: String,
+        project: String,
         edit: TextEdit,
     },
     /// New Task: its goal, and where its Task chat plans once "Change…" names a checkout.
@@ -173,7 +186,10 @@ pub enum Dialog {
         why: Option<String>,
         sending: bool,
     },
-    FileTasks,
+    /// Moves the picked cards, or only the card whose menu opened it.
+    FileTasks {
+        only: Option<String>,
+    },
     /// A queued Task's own view: the instruction as it was given, and what its first Run is
     /// started with. A queued Task has no Run to open a record on.
     Queued {
@@ -257,6 +273,10 @@ pub struct Board {
     /// The cards picked to be filed, by key, in the order they were picked.
     pub filing: Vec<String>,
     pub notices: Vec<Notice>,
+    /// The Projects Collie created whose receipt this Desktop has said, as its settings keep them.
+    receipts_shown: Option<HashSet<String>>,
+    receipts_waiting: std::collections::VecDeque<String>,
+    receipts_read: Option<Stop>,
     /// `kssh login` is running from a Machine's callout.
     pub logging_in: bool,
     /// Why the last `kssh login` failed.
@@ -449,6 +469,7 @@ impl App {
         self.settle_dialog();
         self.settle_check();
         self.about_heard();
+        self.say_receipts();
         // A record closes when its card leaves the Flock, except a Task's whose Machine is still
         // listed: an archived Task's host still holds its records.
         if let (Some(_), Some(key)) = (&self.open_run, self.board.opened.clone())
@@ -695,6 +716,10 @@ impl App {
                 }
                 self.board.opened = Some(key);
                 self.open_placed(installation, run, machine, task);
+                if self.nav.page == crate::shell::Page::Unsorted {
+                    self.nav.page = crate::shell::Page::Board;
+                    self.nav.returns_to = Some(crate::shell::Page::Unsorted);
+                }
             }
         }
     }
@@ -926,6 +951,40 @@ impl App {
         json!({ "_tag": "TaskFile", "filings": filings })
     }
 
+    /// A refused filing in names: each Task another move reached first says where it went.
+    fn filing_lost(&self, installation: &str, said: &str) -> String {
+        let named = |task: &str, project: &str| {
+            let task = self
+                .placed_at_installation(installation, task)
+                .unwrap_or_else(|| task.to_string());
+            let project = if project == "no Project" {
+                "Unsorted".to_string()
+            } else {
+                self.machines
+                    .iter()
+                    .flat_map(|shown| &shown.projects)
+                    .find(|one| one.id == project)
+                    .map_or_else(|| project.to_string(), |one| one.name.clone())
+            };
+            format!("“{task}” was moved to {project} first, so it stays there.")
+        };
+        said.split("; ")
+            .map(|part| {
+                part.split_once(": stale, in ")
+                    .and_then(|(task, rest)| {
+                        rest.rsplit_once(" at membership ")
+                            .map(|(project, _)| named(task, project))
+                    })
+                    .unwrap_or_else(|| part.to_string())
+            })
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+    fn placed_at_installation(&self, installation: &str, task: &str) -> Option<String> {
+        self.placed_by(&model::card_key(installation, task))
+            .map(|card| card.task.name.clone())
+    }
+
     pub(crate) fn offset(&self) -> i32 {
         self.board.utc_offset.unwrap_or_else(local_offset)
     }
@@ -964,8 +1023,15 @@ impl App {
             Ok(said) => {
                 self.tried(&again.tried, &again.request, Some(Ok(())));
                 let tag = again.action["_tag"].as_str().unwrap_or_default();
+                if tag == "ProjectCreate" {
+                    self.new_project_answered(&again.request, Ok(&said));
+                }
                 let said = if tag == "ProjectArchive" {
                     format!("{said} Its open Tasks stay on the board and keep running.")
+                } else if tag == "ProjectCreate" && again.action.get("suggestion").is_some() {
+                    self.created_from_suggestion(&again.installation, &again.action, &said)
+                } else if again.plan.is_some() {
+                    self.filing_lost(&again.installation, &said)
                 } else {
                     said
                 };
@@ -980,7 +1046,7 @@ impl App {
                     undo: None,
                 });
                 if let Some(notice) = self.board.notices.iter_mut().find(|n| n.id == id) {
-                    notice.undo = undo;
+                    notice.undo = undo.into_iter().collect();
                 }
                 let archived = Some(crate::shell::Page::Archived);
                 if (Some(self.nav.page) == archived || self.nav.returns_to == archived)
@@ -991,8 +1057,18 @@ impl App {
             }
             Err(failed) => {
                 self.tried(&again.tried, &again.request, Some(Err(failed.clone())));
+                if again.action["_tag"] == "ProjectCreate"
+                    && self.new_project_answered(&again.request, Err(&failed))
+                {
+                    return;
+                }
+                let said = if again.plan.is_some() {
+                    self.filing_lost(&again.installation, &failed.said)
+                } else {
+                    failed.said.clone()
+                };
                 let again = (!failed.refused).then_some(again);
-                self.notify(failed.said, false, again);
+                self.notify(said, false, again);
             }
         }
     }
@@ -1036,20 +1112,40 @@ impl App {
 
     fn notify(&mut self, title: String, ok: bool, again: Option<Again>) -> u64 {
         // What went well is said once; the next news takes its place.
-        self.board.notices.retain(|n| !n.ok);
+        self.board.notices.retain(|n| !n.ok || n.receipt);
+        self.push_notice(title, None, ok, again, Vec::new(), false)
+    }
+
+    fn push_notice(
+        &mut self,
+        title: String,
+        detail: Option<String>,
+        ok: bool,
+        again: Option<Again>,
+        undo: Vec<Again>,
+        receipt: bool,
+    ) -> u64 {
         let id = self.board.notices.iter().map(|n| n.id).max().unwrap_or(0) + 1;
         self.board.notices.push(Notice {
             id,
             title,
+            detail,
             ok,
             again,
-            undo: None,
+            undo,
+            receipt,
             shown: Default::default(),
         });
         // WARNING: a notice with something to try again is kept until it is tried or dismissed.
-        let mut excess = self.board.notices.len().saturating_sub(3);
+        let mut excess = self
+            .board
+            .notices
+            .iter()
+            .filter(|n| !n.receipt)
+            .count()
+            .saturating_sub(3);
         self.board.notices.retain(|n| {
-            if excess > 0 && n.again.is_none() {
+            if excess > 0 && n.again.is_none() && !n.receipt {
                 excess -= 1;
                 false
             } else {
@@ -1061,6 +1157,7 @@ impl App {
 
     pub fn dismiss(&mut self, id: u64) {
         self.board.notices.retain(|n| n.id != id);
+        self.draw_receipts();
     }
 
     pub fn try_again(&mut self, id: u64) {
@@ -1077,9 +1174,10 @@ impl App {
         let Some(at) = self.board.notices.iter().position(|n| n.id == id) else {
             return;
         };
-        if let Some(undo) = self.board.notices.remove(at).undo {
+        for undo in self.board.notices.remove(at).undo {
             self.send(undo);
         }
+        self.draw_receipts();
     }
 
     /// Opens a queued Task's own view, and reads the Workflows its Machine can start.
@@ -1676,31 +1774,6 @@ impl App {
     }
 
     /// Sends a Steer's or a Follow-up's words, once there are some.
-    /// Asks for a name for a new Project on this computer.
-    pub fn new_project(&mut self) {
-        self.board.dialog = Some(Dialog::NewProject {
-            edit: focused_edit(),
-        });
-    }
-    pub fn create_project(&mut self) {
-        let Some(Dialog::NewProject { edit }) = &self.board.dialog else {
-            return;
-        };
-        let name = edit.text.trim().to_string();
-        let Some(installation) = self.local_installation().map(str::to_string) else {
-            self.warn("No Machine of this Flock is this computer".into());
-            return;
-        };
-        if name.is_empty() {
-            return;
-        }
-        self.board.dialog = None;
-        self.act(
-            &installation,
-            json!({"_tag": "ProjectCreate", "name": name}),
-            None,
-        );
-    }
     /// Stars or unstars a Project, or archives and restores it, on the Machine that owns it.
     pub fn change_project(&mut self, installation: String, project: String, change: &str) {
         let action = |tag: &str| json!({"_tag": tag, "project": project});
@@ -1760,7 +1833,34 @@ impl App {
         if self.picking() == 0 {
             return;
         }
-        self.board.dialog = Some(Dialog::FileTasks);
+        self.board.dialog = Some(Dialog::FileTasks { only: None });
+    }
+    /// Opens Move to Project for the one card `key`, whatever else is picked.
+    pub fn move_card(&mut self, key: &str) {
+        self.board.menu = None;
+        if self.placed_by(key).is_some() {
+            self.board.dialog = Some(Dialog::FileTasks {
+                only: Some(key.into()),
+            });
+        }
+    }
+    /// A card dropped on a sidebar row: filed there, unless it is there already.
+    pub fn drop_card(&mut self, key: &str, target: Option<Target>) {
+        let Some(card) = self.placed_by(key) else {
+            return;
+        };
+        let now = card.task.project_id.clone().flatten();
+        let same = match (&now, &target) {
+            (None, None) => true,
+            (Some(now), Some(to)) => now.installation == to.installation && now.id == to.id,
+            _ => false,
+        };
+        if !same {
+            self.file_cards(&[key.to_string()], target);
+        }
+    }
+    pub fn unsorted_count(&self) -> usize {
+        model::unsorted(&self.machines).len()
     }
     /// The Projects a pick may be filed into: the live ones starred first, as the sidebar lists
     /// them, and no archived one, which has to be restored before it takes work.
@@ -1778,9 +1878,21 @@ impl App {
     /// Files each picked card with the Machine that owns it, one action each, so that a Machine
     /// which cannot take it now is tried again on its own.
     pub fn file_into(&mut self, target: Option<Target>) {
+        let keys = match &self.board.dialog {
+            Some(Dialog::FileTasks { only: Some(key) }) => vec![key.clone()],
+            _ => {
+                let keys = self.board.filing.clone();
+                self.board.filing.clear();
+                keys
+            }
+        };
+        self.board.dialog = None;
+        self.file_cards(&keys, target);
+    }
+    fn file_cards(&mut self, keys: &[String], target: Option<Target>) {
         let mut groups: Vec<(String, Vec<Pick>)> = Vec::new();
-        for card in model::scoped(&self.machines, self.nav.scope.as_ref(), self.following()) {
-            if !self.picked_for_filing(&card.key) {
+        for card in model::placed(&self.machines) {
+            if !keys.contains(&card.key) {
                 continue;
             }
             let installation = card.installation.to_string();
@@ -1793,8 +1905,6 @@ impl App {
                 None => groups.push((installation, vec![pick])),
             }
         }
-        self.board.filing.clear();
-        self.board.dialog = None;
         for (installation, picks) in groups {
             let plan = FilePlan {
                 picks,
@@ -1907,6 +2017,10 @@ impl App {
     /// A dialog whose card has left the board closes, and a proposal's follows its card: a new
     /// one is read from the start, and one decided elsewhere is no longer asked.
     fn settle_dialog(&mut self) {
+        if self.dialog_project_archived() {
+            self.board.dialog = None;
+            return;
+        }
         let card = match &self.board.dialog {
             Some(
                 Dialog::Words { card, .. }

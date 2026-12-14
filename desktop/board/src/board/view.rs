@@ -25,6 +25,7 @@ const LANE_MIN: f32 = 248.0;
 const DONE_MIN: f32 = 204.0;
 const DIMMED: f32 = 0.38;
 const GAP: f32 = 12.0;
+const CARD_MIN: f32 = 300.0;
 const PAD: f32 = 24.0;
 
 /// The board with its overlays in the window's own layer.
@@ -235,14 +236,14 @@ fn filing_bar(app: &App, k: &Kit) -> El {
         .center_y()
         .gap(8.0)
         .role("status")
-        .label(format!("{count} selected to file"))
+        .label(format!("{count} selected"))
         .child(
-            text(format!("{count} selected to file"))
+            text(format!("{count} selected"))
                 .font(k.ty.small_medium)
                 .color(k.c.text_muted),
         )
         .child(
-            Button::new("File into…")
+            Button::new("Move to Project…")
                 .variant(ButtonVariant::Contrast)
                 .control_size(ControlSize::Small)
                 .on_press(App::file_tasks)
@@ -257,6 +258,134 @@ fn filing_bar(app: &App, k: &Kit) -> El {
                 .build(k)
                 .key("clear-filing"),
         )
+}
+
+/// The Tasks in no Project, as cards, and what to do when there are none.
+pub fn unsorted(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
+    let placed = model::unsorted(&app.machines);
+    let head = row()
+        .w_full()
+        .gap(12.0)
+        .items_start()
+        .child(
+            col()
+                .grow(1.0)
+                .shrink()
+                .gap(4.0)
+                .child(
+                    text("Unsorted")
+                        .role("heading")
+                        .font(k.ty.body_medium)
+                        .color(k.c.text_strong),
+                )
+                .child(
+                    text(
+                        "Tasks that belong to no Project yet. Move one with Move to Project…, or \
+                         drag its card onto a Project in the sidebar.",
+                    )
+                    .key("unsorted-note")
+                    .font(k.ty.small)
+                    .color(k.c.text_muted)
+                    .wrap()
+                    .w_full(),
+                ),
+        )
+        .child(
+            Button::new("New Project")
+                .icon(&icons::PLUS)
+                .control_size(ControlSize::Small)
+                .disabled(app.local_installation().is_none())
+                .on_press(App::new_project)
+                .build(k)
+                .key("unsorted-new-project"),
+        );
+    let body = if placed.is_empty() {
+        let said =
+            "Every Task belongs to a Project. New Tasks started outside a Project land here.";
+        col()
+            .key("unsorted-empty")
+            .role("group")
+            .label("Everything is filed")
+            .w_full()
+            .gap(4.0)
+            .py(32.0)
+            .center()
+            .child(
+                text("Everything is filed")
+                    .font(k.ty.ui_medium)
+                    .color(k.c.text_strong),
+            )
+            .child(
+                text(said)
+                    .label(said)
+                    .font(k.ty.small)
+                    .color(k.c.text_muted),
+            )
+    } else {
+        card_grid(app, k, &placed, layer)
+    };
+    overlays(app, k, layer);
+    crate::pages::common::page(
+        "unsorted-page",
+        "Unsorted",
+        vec![
+            head,
+            col()
+                .w_full()
+                .gap(10.0)
+                .children(crate::pages::suggested::callouts(app, k))
+                .children((app.picking() > 0).then(|| filing_bar(app, k)))
+                .child(body),
+        ],
+    )
+}
+
+/// `placed` as cards in as many columns as the page's width fits.
+pub fn card_grid(app: &App, k: &Kit, placed: &[Placed<'_>], layer: &mut Vec<El>) -> El {
+    let ids = card_ids(placed);
+    let columns = if app.board.width > 0.0 {
+        (((app.board.width + GAP) / (CARD_MIN + GAP)).floor() as usize).max(1)
+    } else {
+        3
+    };
+    grid(
+        placed
+            .iter()
+            .map(|p| card(app, k, p, &ids[&p.key], layer))
+            .collect(),
+        columns,
+    )
+    .on_layout(|app: &mut App, rect: [f32; 4]| {
+        if (app.board.width - rect[2]).abs() > 0.5 {
+            app.board.width = rect[2];
+        }
+    })
+}
+
+fn grid(cards: Vec<El>, columns: usize) -> El {
+    let mut rows = col().gap(GAP).w_full();
+    let mut cards = cards.into_iter().peekable();
+    let mut at = 0;
+    while cards.peek().is_some() {
+        let line: Vec<El> = cards.by_ref().take(columns).collect();
+        rows = rows.child(
+            el().key(format!("row-{at}"))
+                .w_full()
+                .equal_columns(columns)
+                .gap(GAP)
+                .children(line),
+        );
+        at += 1;
+    }
+    rows
+}
+
+/// The board's dialogs and what came of its actions, over a page that draws its cards.
+pub fn overlays(app: &App, k: &Kit, layer: &mut Vec<El>) {
+    dialogs::dialog(app, k, layer);
+    if !app.board.notices.is_empty() {
+        layer.push(notices(app, k));
+    }
 }
 
 /// The board, its overlays drawn over it alone.
@@ -836,7 +965,13 @@ fn dot(k: &Kit, state: &GlyphState) -> El {
 }
 
 /// A small soft pill: a card's state, or Unseen.
-fn pill(k: &Kit, key: &str, said: &str, tone: Option<&StateColors>, lead: Option<El>) -> El {
+pub(super) fn pill(
+    k: &Kit,
+    key: &str,
+    said: &str,
+    tone: Option<&StateColors>,
+    lead: Option<El>,
+) -> El {
     let (fill, ink) = match tone {
         Some(tone) => (tone.bg, tone.fg),
         None => (k.c.layer_02, k.c.text_muted),
@@ -1093,6 +1228,12 @@ pub(crate) fn card_menu(
                     "Select for filing"
                 })
                 .on_select(move |app: &mut App| app.select_for_filing(&pick)),
+            );
+            let moved = key.clone();
+            items.insert(
+                1,
+                MenuItem::new("Move to Project…")
+                    .on_select(move |app: &mut App| app.move_card(&moved)),
             );
             let send = key.clone();
             items.insert(
@@ -1545,9 +1686,11 @@ fn card(app: &App, k: &Kit, p: &Placed<'_>, id: &str, layer: &mut Vec<El>) -> El
             .child(footer),
     );
 
-    let (press, double, enter) = (key.clone(), key.clone(), key.clone());
+    let (press, double, enter, carried) = (key.clone(), key.clone(), key.clone(), key.clone());
     let card = card
         .key(id.to_string())
+        .draggable(move |_: &App| Some(rune::DragPayload::new(super::MovedCard(carried.clone()))))
+        .drag_preview_label(task.name.clone())
         .on_press(move |app: &mut App| {
             if !app
                 .placed_by(&press)
@@ -1607,6 +1750,9 @@ pub(crate) fn notices(app: &App, k: &Kit) -> El {
         let id = notice.id;
         let mut toast = Toast::new(format!("notice-{id}"), notice.title.clone())
             .on_close(move |app: &mut App| app.dismiss(id));
+        if let Some(detail) = &notice.detail {
+            toast = toast.description(detail.clone());
+        }
         if !notice.ok {
             toast = toast.lead(icon(&icons::WARNING, 16.0).color(k.c.danger.icon));
         }
@@ -1615,7 +1761,7 @@ pub(crate) fn notices(app: &App, k: &Kit) -> El {
                 app.try_again(id)
             });
         }
-        if notice.undo.is_some() {
+        if !notice.undo.is_empty() {
             toast = toast.action(k, "Undo", true, move |app: &mut App, _| app.undo(id));
         }
         region = region.toast(

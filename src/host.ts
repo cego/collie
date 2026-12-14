@@ -333,6 +333,7 @@ import {
   actorName,
   answeredBy,
   guidanceListing,
+  guidanceWaiting,
   projectAbout,
   journalOf,
   LineSchema as ProposalLineSchema,
@@ -384,7 +385,7 @@ import { epochMs, nowIso } from "./time";
 import { appendLog } from "./oversight";
 import { decodeVerifying, VERIFYING, verifyingOf } from "./verify";
 import { reason } from "./naming";
-import { planSent } from "./plan-sent";
+import { planOwnerOf, planSent } from "./plan-sent";
 import { editString, globFiles, grepFiles, readPart, writeWhole } from "./host-files";
 import { receive, uploadsDir } from "./uploads";
 import { ownInventory, readOwnWords, SESSION_STORES } from "./own-words";
@@ -1609,18 +1610,27 @@ const handlers = (
                       step,
                     });
                     return plan === true
-                      ? Effect.flatMap(registry.view(runId), (view) =>
-                          view === null
-                            ? steered
-                            : planSent(
-                                factsOfView(dir, view),
-                                {
-                                  name: whoActed(actorOf(actor, request)),
-                                  origin: actor.origin,
-                                },
-                                steered,
+                      ? Effect.gen(function* () {
+                          const view = yield* registry.view(runId);
+                          if (view === null) {
+                            return yield* steered;
+                          }
+                          const owner = yield* planOwnerOf(factsOfView(dir, view), (id) =>
+                            registry
+                              .view(id)
+                              .pipe(
+                                Effect.map((one) => (one === null ? null : factsOfView(dir, one))),
                               ),
-                        )
+                          );
+                          return yield* planSent(
+                            owner,
+                            {
+                              name: whoActed(actorOf(actor, request)),
+                              origin: actor.origin,
+                            },
+                            steered,
+                          );
+                        })
                       : steered;
                   }),
                   Effect.map(saying(removed)),
@@ -1912,6 +1922,7 @@ const hostBoard = (dir: string) =>
         const projects = yield* listProjects;
         return projectViews({
           installation,
+          guidanceWaiting: yield* guidanceWaiting,
           projects: Arr.map(projects, (one) => ({
             id: one.id,
             name: one.name,

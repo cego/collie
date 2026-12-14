@@ -746,3 +746,59 @@ fn a_reply_to_an_edited_proposal_keeps_a_reopened_draft_of_that_proposal() {
     );
     assert!(path_of(&runtime, "guidance-edit-dialog").is_some());
 }
+
+/// mk-pc and vm, vm owning Payments and Ledger.
+fn with_projects(harness: &Harness<App>) -> App {
+    let mut app = flock_app(harness);
+    let vm = app
+        .machines
+        .iter_mut()
+        .find(|shown| shown.machine.installation == "i-vm")
+        .expect("vm");
+    for (id, name, waiting) in [("pay", "Payments", 1.0), ("led", "Ledger", 1.0)] {
+        vm.projects.push(
+            serde_json::from_value(json!({ "installation": "i-vm", "id": id, "name": name,
+                "starred": false, "archived": false, "tasks": 0.0, "needs": 0.0,
+                "guidanceWaiting": waiting }))
+            .unwrap(),
+        );
+    }
+    app
+}
+
+#[test]
+fn a_projects_guidance_tab_lists_its_own_proposals_first_and_counts_those_waiting() {
+    let harness = Harness::<App>::new();
+    let mut runtime = runtime(with_projects(&harness));
+    let mut at = 100.0;
+    tap(&mut runtime, "project-i-vm-pay", &mut at);
+    settle(&harness, &mut runtime);
+    assert!(
+        harness.fake.asked_of("guidance").is_empty(),
+        "the count comes with the Project, so opening it reads no guidance"
+    );
+    runtime.frame_at(at);
+    let tab = runtime
+        .elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some("project-tab-guidance"))
+        .expect("the Guidance tab");
+    assert_eq!(tab.label.as_deref(), Some("Guidance, 1 proposal waiting"));
+    tap(&mut runtime, "project-tab-guidance", &mut at);
+    harness.fake.answer("guidance", Ok(listed()));
+    settle(&harness, &mut runtime);
+    runtime.frame_at(at);
+    assert_eq!(runtime.state.nav.page, Page::Guidance);
+    let y = |key: &str| {
+        let path = path_of(&runtime, key).unwrap_or_else(|| panic!("no {key}"));
+        runtime.find(&path).unwrap().1
+    };
+    assert!(
+        y("proposal-p-1") < y("guidance/guidance-p-2"),
+        "the waiting proposal comes before the approved guidance"
+    );
+    assert!(
+        path_of(&runtime, "proposal-p-4").is_none(),
+        "Ledger's proposal is not Payments'"
+    );
+}
