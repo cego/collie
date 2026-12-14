@@ -1346,6 +1346,31 @@ fn a_reviews_finding_opens_the_reader_at_its_recorded_head_on_the_old_side_and_b
 }
 
 #[test]
+fn the_overviews_rows_say_from_their_left() {
+    let harness = Harness::new();
+    let (task, _) = refunds();
+    let mut runtime = runtime_of(&harness, vec![snapshot(vec![task])]);
+    let mut read = detail("r-review");
+    read["detail"]["verifications"] = json!([{"id": "v1", "name": "test", "result": "fail",
+        "expect": "pass", "exit": 1, "at": "2026-11-11T11:00:00Z", "by": "collie"}]);
+    press(&mut runtime, "card-t1-name");
+    harness.fake.push("runDetail", Ok(read));
+    harness.fake.answer("taskContext", Ok(context(json!([]))));
+    harness.fake.answer("taskRuns", Ok(refunds_runs()));
+    harness.fake.answer("taskChanges", Ok(refunds_changes()));
+    settle(&harness, &mut runtime);
+    for row in [
+        "overview-checks",
+        "review-r-retention-review-claude",
+        "review-r-plan-review-review",
+        "review-r-retention-review-claude-finding-0",
+        "evidence-r-review-a-review",
+    ] {
+        support::says_from_its_left(&runtime, row);
+    }
+}
+
+#[test]
 fn changes_that_could_not_be_read_are_retried_alone() {
     let harness = Harness::new();
     let (task, _) = refunds();

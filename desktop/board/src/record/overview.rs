@@ -955,9 +955,7 @@ fn checks_line(record: &Record, k: &Kit) -> Option<El> {
         said = format!("{said}; not proved: {}", open.join(", "));
     }
     Some(
-        Button::new(said)
-            .variant(ButtonVariant::Ghost)
-            .control_size(ControlSize::Small)
+        listed(said)
             .help("Open Evidence")
             .on_press(|app: &mut App| app.show_tab("evidence"))
             .build(k)
@@ -1543,9 +1541,7 @@ fn review_row(app: &App, read: &TaskChangesSuccess, one: &TaskReview, k: &Kit) -
         machine_of(app, &one.installation)
     );
     let (installation, run, from) = (one.installation.clone(), one.run.clone(), key.clone());
-    Button::new(said)
-        .variant(ButtonVariant::Ghost)
-        .control_size(ControlSize::Small)
+    listed(said)
         .on_press(move |app: &mut App| {
             app.open_from_overview(installation.clone(), run.clone(), "review", from.clone())
         })
@@ -1571,9 +1567,7 @@ fn located(one: &TaskReview, k: &Kit) -> Vec<El> {
             let (installation, run, from) =
                 (one.installation.clone(), one.run.clone(), key.clone());
             Some(
-                Button::new(said)
-                    .variant(ButtonVariant::Ghost)
-                    .control_size(ControlSize::Small)
+                listed(said)
                     .on_press(move |app: &mut App| {
                         app.open_overview_finding(
                             installation.clone(),
@@ -1674,19 +1668,7 @@ fn evidence_row(app: &App, one: &TaskRun, item: &Artefact, k: &Kit) -> El {
         item.revision,
         key.clone(),
     );
-    let shown = said.clone();
-    Button::new(said)
-        .variant(ButtonVariant::Ghost)
-        .control_size(ControlSize::Small)
-        .label_with(move |font, ink| {
-            text(shown.clone())
-                .font(font)
-                .color(ink)
-                .truncate()
-                .help_when_truncated(shown)
-                .min_w(0.0)
-                .shrink()
-        })
+    listed(said)
         .on_press(move |app: &mut App| {
             app.open_evidence(
                 installation.clone(),
@@ -1698,6 +1680,23 @@ fn evidence_row(app: &App, one: &TaskRun, item: &Artefact, k: &Kit) -> El {
         })
         .build(k)
         .key(key)
+}
+
+/// A row of a list in the Overview, its words from the row's left and cut to one line.
+fn listed(said: String) -> Button {
+    let shown = said.clone();
+    Button::new(said)
+        .variant(ButtonVariant::Ghost)
+        .control_size(ControlSize::Small)
+        .label_with(move |font, ink| {
+            text(shown.clone())
+                .font(font)
+                .color(ink)
+                .truncate()
+                .help_when_truncated(shown)
+                .grow(1.0)
+                .min_w(0.0)
+        })
 }
 
 /// The earlier pages kept in front of a newest read, unless entries between them are missing.
