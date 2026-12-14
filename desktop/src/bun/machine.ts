@@ -1514,6 +1514,7 @@ const collieAction = (
     | Extract<DesktopAction, { _tag: "ProjectSuggestionDismiss" }>
     | Extract<DesktopAction, { _tag: "LinearIntake" }>
     | Extract<DesktopAction, { _tag: "IssueIntake" }>
+    | Extract<DesktopAction, { _tag: "LinearMoveBack" }>
     | Extract<DesktopAction, { _tag: "ProjectStar" }>
     | Extract<DesktopAction, { _tag: "ProjectUnstar" }>
     | Extract<DesktopAction, { _tag: "ProjectArchive" }>
@@ -1543,6 +1544,8 @@ const collieAction = (
         return { kind: "linear_intake", issue: action.issue, project: action.project };
       case "IssueIntake":
         return { kind: "issue_intake", issue: action.issue, project: action.project };
+      case "LinearMoveBack":
+        return { kind: "linear_move_back", issue: action.issue };
       case "ProjectStar":
         return { kind: "project_star", project: action.project };
       case "ProjectUnstar":
@@ -1630,6 +1633,8 @@ const aboutOf = (action: DesktopAction) => {
         about: action.issue,
         what: `taking ${action.issue} in as a Task of ${action.project}`,
       };
+    case "LinearMoveBack":
+      return { about: action.issue, what: `moving ${action.issue} back` };
     case "ProjectStar":
     case "ProjectUnstar":
     case "ProjectArchive":
@@ -1734,14 +1739,20 @@ export const act = (
                 : Effect.fail(new HostRefused({ reason: done.detail })),
             ),
           );
-      case "Confirm":
-        return door
-          .confirm(
-            action.text === undefined
-              ? { proposal: action.proposal, hash: action.hash, request }
-              : { proposal: action.proposal, hash: action.hash, request, text: action.text },
-          )
-          .pipe(Effect.as("Confirmed"));
+      case "Confirm": {
+        const confirm: Mutable<Parameters<Door["confirm"]>[0]> = {
+          proposal: action.proposal,
+          hash: action.hash,
+          request,
+        };
+        if (action.text !== undefined) {
+          confirm.text = action.text;
+        }
+        if (action.skip !== undefined) {
+          confirm.skip = action.skip;
+        }
+        return door.confirm(confirm).pipe(Effect.as("Confirmed"));
+      }
       case "Decline":
         return door
           .decline({ proposal: action.proposal, hash: action.hash, request })
@@ -1855,6 +1866,7 @@ export const act = (
       case "ProjectSuggestionDismiss":
       case "LinearIntake":
       case "IssueIntake":
+      case "LinearMoveBack":
       case "ProjectStar":
       case "ProjectUnstar":
       case "ProjectArchive":

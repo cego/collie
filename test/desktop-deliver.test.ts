@@ -16,11 +16,14 @@ import type { ActionResult } from "../src/board-model";
 
 const machine = { profile: "vm", name: "vm-mk" };
 
-type Called = Extract<RpcGroup.Rpcs<typeof FrontDoorRpcs>, { readonly _tag: "act" | "invoke" }>;
+type Called = Extract<
+  RpcGroup.Rpcs<typeof FrontDoorRpcs>,
+  { readonly _tag: "act" | "invoke" | "confirm" }
+>;
 const Calls = RpcGroup.make(
   ...Arr.filter(
     [...FrontDoorRpcs.requests.values()],
-    (rpc): rpc is Called => rpc._tag === "act" || rpc._tag === "invoke",
+    (rpc): rpc is Called => rpc._tag === "act" || rpc._tag === "invoke" || rpc._tag === "confirm",
   ),
 );
 
@@ -28,9 +31,10 @@ const sent = (action: DesktopAction, result: ActionResult, request = "send-1") =
   Effect.gen(function* () {
     const decoded: Array<unknown> = [];
     const invoked: Array<unknown> = [];
+    const confirmed: Array<unknown> = [];
     const said = yield* Effect.gen(function* () {
       const desktop = yield* RpcTest.makeClient(Calls);
-      // WARNING: Desktop's `act` and `invoke` are the only calls these actions make.
+      // WARNING: Desktop's `act`, `invoke` and `confirm` are the only calls these actions make.
       return yield* act({ machine, desktop: desktop as never }, request, action);
     }).pipe(
       Effect.scoped,
@@ -49,10 +53,15 @@ const sent = (action: DesktopAction, result: ActionResult, request = "send-1") =
               invoked.push(payload);
               return { runId: "r-2", registration: "g", execution: "e", fresh: true };
             }),
+          confirm: (payload) =>
+            Effect.sync(() => {
+              confirmed.push(payload);
+              return { proposal: payload.proposal, results: [] };
+            }),
         }),
       ),
     );
-    return { said, decoded, invoked };
+    return { said, decoded, invoked, confirmed };
   });
 
 const applied = { kind: "deliver", state: "applied", note: "plan-2" };
@@ -339,6 +348,25 @@ test("New Task on a backlog row reaches the host as the intake of its issue into
       expect(issue.decoded).toEqual([
         { kind: "issue_intake", issue: "#12", project: "project-pay" },
       ]);
+    }),
+  ));
+
+test("Move on the Done row confirms with the unticked issues left out, and Undo moves an issue back", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const move = yield* sent(
+        { _tag: "Confirm", proposal: "p-1", hash: "h-1", skip: [1] },
+        { kind: "confirm", state: "applied", note: "" },
+      );
+      expect(move.confirmed).toEqual([
+        { proposal: "p-1", hash: "h-1", request: "send-1", skip: [1] },
+      ]);
+      const back = yield* sent(
+        { _tag: "LinearMoveBack", issue: "PAY-12" },
+        { kind: "linear_move_back", state: "applied", note: "PAY-12 is back in In Review" },
+      );
+      expect(back.decoded).toEqual([{ kind: "linear_move_back", issue: "PAY-12" }]);
+      expect(back.said).toBe("PAY-12 is back in In Review");
     }),
   ));
 

@@ -1476,6 +1476,20 @@ after that `moved` says it can no longer be, and Collie does not suggest it agai
 said it is not done; you move it in Linear yourself when it is. Like the yes, only a human may undo: an agent's
 `linear_move_back` is refused with the reason.
 
+On Desktop's **Backlog** tab the suggestion is the Done row above the table: "3 issues look
+finished. Move them to Done in Linear?", naming the team's state, with each issue ticked, its
+title and its evidence ("Merge request merged", "In production" or "Released in <tag>", "No Run
+going"), and a line naming the merged issues still waiting for production. Untick an issue to
+leave it as it is: the row counts what is left out ("1 left as it is") and **Move 2 to Done**
+moves only the ticked ones, and is disabled with none ticked. **Not now** declines it; the row
+then reads "3 issues look finished. You said not now." with **Show the suggestion**, which draws
+the issues again, without Move, since a declined suggestion cannot be confirmed: Collie suggests
+them again once another issue is finished. For a day after a move the tab shows a receipt,
+"Moved 2 issues to Done in Linear 3 hours ago: PAY-1, PAY-2", with **Undo**, which moves back
+each issue that still can be and names those that no longer can. Each judged row of the table
+says its why, such as "Merged, waits for production", where New Task would be, beside its Task
+link. A Machine whose Collie host does not judge finished issues draws none of this.
+
 `collie task intake-issue --issue '#12' --project <id>`, or `issue_intake` in chat, takes a
 repository's issue in as a Task of the Project, as `linear_intake` does for Linear. The same
 issue again opens its Task on this Machine unless `--distinct`; unlike Linear, Machines do not

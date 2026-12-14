@@ -3120,6 +3120,7 @@ pub enum ActPayloadAction {
     ProjectSuggestionDismiss(ProjectSuggestionDismiss),
     LinearIntake(LinearIntake),
     IssueIntake(IssueIntake),
+    LinearMoveBack(LinearMoveBack),
     ProjectStar(ProjectStar),
     ProjectUnstar(ProjectUnstar),
     ProjectArchive(ProjectArchive),
@@ -3207,6 +3208,8 @@ pub struct Confirm {
     pub hash: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skip: Option<Vec<i64>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -3425,6 +3428,19 @@ pub struct IssueIntake {
 pub enum IssueIntakeTag {
     #[serde(rename = "IssueIntake")]
     IssueIntake,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LinearMoveBack {
+    #[serde(rename = "_tag")]
+    pub tag: LinearMoveBackTag,
+    pub issue: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum LinearMoveBackTag {
+    #[serde(rename = "LinearMoveBack")]
+    LinearMoveBack,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
