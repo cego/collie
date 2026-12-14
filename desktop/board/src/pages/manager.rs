@@ -45,9 +45,7 @@ pub struct Manager {
     /// The agent and fallbacks the drafts started from, so Override sends only what changed.
     seed: (String, String),
     pub menu: bool,
-    /// The rail's "Ask or tell the Project Manager…" draft.
     pub ask: TextEdit,
-    /// The rail's last ask and the draft's edit it sent, and whether the host has yet to answer it.
     asked: Option<(String, u64)>,
     pub asking: bool,
     edits: u64,
@@ -77,7 +75,6 @@ impl Manager {
         }
     }
 
-    /// Shows `project`'s Manager, dropping what was read or drafted for another.
     fn follow(&mut self, project: Option<Scope>) {
         if self.project != project {
             self.agent = TextEdit::default();
@@ -255,7 +252,6 @@ impl App {
         self.read_rail();
     }
 
-    /// Reads the scoped Project's Manager for its rail, as its tab reads it.
     pub(crate) fn read_rail(&mut self) {
         let Some(scope) = self.nav.scope.clone() else {
             return;
@@ -298,7 +294,6 @@ impl App {
         }
     }
 
-    /// A Try again of the rail's own ask holds Send until the host answers it.
     pub(crate) fn manager_retold(&mut self, request: &str) {
         let rail = &mut self.pages.manager;
         if rail
@@ -382,7 +377,6 @@ impl App {
         });
     }
 
-    /// Whether any selected card's Project has a Manager to send it to.
     pub fn selection_has_manager(&self) -> bool {
         !self.picked_for_managers().is_empty()
     }
@@ -1120,7 +1114,6 @@ pub fn manager_glyph(k: &Kit, face: &ProjectManager, size: f32) -> El {
     glyph(manager_status(&face.state), size, k).label(manager_said(face))
 }
 
-/// The Manager beside its Project's board; `narrow` folds it to one strip above the board.
 pub fn rail(app: &App, k: &Kit, scope: &Scope, face: &ProjectManager, narrow: bool) -> El {
     let needs = crate::board::model::needs_of(&app.machines, scope);
     let head = row()

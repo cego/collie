@@ -992,7 +992,7 @@ const main = Effect.gen(function* () {
   );
   const drafts = yield* openDrafts(own);
   const projectChanged = yield* PubSub.unbounded<string>();
-  // WARNING: a Project's or Task's chat opens on its first use and lives until its host's Manager listens.
+  // WARNING: a Project's or Task's chat opens on its first use; only a Project's is closed, once its host's Manager listens.
   const projectChats = yield* heldChats(scope, (asked, held) =>
     openFlockChat({
       ...chatOptions,

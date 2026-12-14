@@ -497,7 +497,6 @@ struct Entry {
     takes: Option<Option<Target>>,
     /// Drawn with a dashed swatch: a Project only suggested.
     dashed: bool,
-    /// The key of its Manager's glyph, and the Manager's face, where its host serves one.
     manager: Option<(String, collie_desktop_protocol::generated::ProjectManager)>,
 }
 
@@ -830,7 +829,6 @@ fn page_pane(app: &App, k: &Kit, layer: &mut Vec<El>, cx: &Cx<App>) -> El {
     pages::project::view(app, k, layer, page)
 }
 
-/// Below this window width the Manager's rail folds to a strip above the board.
 const MANAGER_FOLDS: f32 = 1440.0;
 
 fn beside_rail(app: &App, k: &Kit, layer: &mut Vec<El>, width: f32) -> El {

@@ -6,6 +6,7 @@ import {
   Deferred,
   Duration,
   Effect,
+  Cause,
   Exit,
   Fiber,
   FileSystem,
@@ -760,9 +761,10 @@ export const openFlockChat = Effect.fn("FlockChat.open")(function* (opts: {
           onNone: () => ({ session: id, unanswered: true as const }),
           onSome: Exit.match({
             onSuccess: (answered) => answered,
-            onFailure: () => ({
-              refused:
-                "its chat closed before it answered, since its host's Manager now listens; ask again to reach that Manager",
+            onFailure: (cause) => ({
+              refused: Cause.hasInterruptsOnly(cause)
+                ? "its chat closed before it answered, since its host's Manager now listens; ask again to reach that Manager"
+                : `its chat failed before it answered: ${Str.split(Cause.pretty(cause), "\n")[0]}`,
             }),
           }),
         });

@@ -1472,7 +1472,6 @@ fn project_manager(app: &mut App) {
     );
 }
 
-/// Collie's board with its Manager's rail beside it, waiting on the human.
 fn project_rail(app: &mut App) {
     project(app);
     app.board.clock = collie_desktop_board::pages::clock::epoch_ms("2026-12-09T12:00:00.000Z");

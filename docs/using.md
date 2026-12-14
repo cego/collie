@@ -2963,7 +2963,7 @@ as not asked, since the Manager may have it already. For a
 Project whose host runs no Manager, or whose Manager is paused, the question is a turn in that
 Project's own chat, so the
 question and the Manager's work stay in the Manager's conversation. All the Managers are asked
-at once. A Manager that is busy answers when its turn ends. A Project chat that closes mid-question, because its host's Manager has started listening, is said as not answered, and the other Managers' answers still come back. The Flock chat waits up to 10
+at once. A Manager that is busy answers when its turn ends. A Project chat that closes mid-question, because its host's Manager has started listening, is said as not answered; one that fails, such as when it cannot save its session, says why. Either way the other Managers' answers still come back. The Flock chat waits up to 10
 minutes for each one. A Manager that has not answered by then is listed as not answered yet,
 with its conversation, and keeps working: its reply appears in its Project chat. The Flock chat
 hears only the Manager's final reply, listed under its Project and conversation. The tools the Manager used,
@@ -3279,9 +3279,11 @@ Project whose host runs its [Project Manager](#project-managers) has no chat in 
 Manager hears its News on the host, and no Desktop chat does: a chat Desktop opened for it
 before its Manager listened is closed once it does. While that Manager is paused,
 its Project's News comes to the Flock chat instead, saying "its Project's Manager is paused". A
-Task's chat hears none. Each item names its Machine, Run and Task. Desktop keeps a chat for
-every unarchived Project from the start, and its harness starts only with its first turn, so
-a Project's chat nobody has opened still hears and speaks first. News reaches a chat from
+Task's chat hears none. Each item names its Machine, Run and Task. Desktop keeps a chat from
+the start for every unarchived Project whose host runs no Manager, and its harness starts
+only with its first turn, so a Project's chat nobody has opened still hears and speaks first.
+A Project whose Manager is paused gets a chat only when the Flock chat asks that Manager a
+question. News reaches a chat from
 every Herd on every Machine as one batch: what matters most first —
 decisions, then consequential outcomes, then what is worth trying, then the routine — and
 by time within each, a screen's worth, saying per Machine what it left out ("and 7 older

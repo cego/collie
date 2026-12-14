@@ -127,7 +127,6 @@ impl App {
         targets
     }
 
-    /// The Project of the card a reference names, and its name.
     fn project_of_reference(&self, reference: &str) -> Option<(Scope, String)> {
         let placed = self
             .placed()
