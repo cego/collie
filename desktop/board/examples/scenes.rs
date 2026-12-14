@@ -1156,6 +1156,8 @@ const SCENES: &[Scene] = &[
     ("move-to-project", move_to_project),
     ("project", project),
     ("project-about", project_about),
+    ("project-long-about", project_long_about),
+    ("project-long-task", project_long_task),
     ("project-guidance", project_guidance),
     ("project-backlog", project_backlog),
     ("project-backlog-linear", project_backlog_linear),
@@ -1329,6 +1331,27 @@ fn project_about(app: &mut App) {
                 "revision": 3, "at": "2026-12-08T10:40:00.000Z", "by": "mk"},
             "proposals": []})),
     );
+    harness.settle(app);
+}
+
+const LONG_PROJECT: &str = "CustomerAccountsAndPaymentsReconciliationPlatform";
+
+/// `project-about` for a Project whose name outgrows a 960-wide title bar.
+fn project_long_about(app: &mut App) {
+    project_about(app);
+    app.machines[0].projects.last_mut().unwrap().name = LONG_PROJECT.into();
+}
+
+/// A Task's record in that Project.
+fn project_long_task(app: &mut App) {
+    project(app);
+    app.machines[0].projects.last_mut().unwrap().name = LONG_PROJECT.into();
+    let harness = Harness::<App>::new();
+    app.core = Some(harness.core.clone());
+    let installation = app.machines[0].machine.installation.clone();
+    app.open_record(installation, "r1".into(), "Local".into(), None);
+    let flows: Value = serde_json::from_str(FLOWS).unwrap();
+    harness.fake.push("runDetail", Ok(detail(&flows["before"])));
     harness.settle(app);
 }
 
