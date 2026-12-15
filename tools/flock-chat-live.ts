@@ -1,6 +1,7 @@
 #!/usr/bin/env bun
 
 import * as Arr from "effect/Array";
+import * as Rec from "effect/Record";
 import * as Str from "effect/String";
 import {
   Cause,
@@ -10,6 +11,7 @@ import {
   Effect,
   FileSystem,
   Option,
+  Result,
   Schema,
   Stream,
 } from "effect";
@@ -20,6 +22,7 @@ import { claudeCode } from "../desktop/src/bun/claude";
 import { claudeDriver } from "../desktop/src/bun/claude-driver";
 import { codexDriver } from "../desktop/src/bun/codex-driver";
 import { chatDoor } from "../desktop/src/bun/flock-tools";
+import { fingerprint } from "../desktop/src/bun/given";
 import { machineBoard } from "../desktop/src/bun/machine";
 import { piDriver } from "../desktop/src/bun/pi-driver";
 import { readUserMcpServers } from "../desktop/src/bun/session";
@@ -212,7 +215,132 @@ export const claudeTurnLogin = Effect.fn("FlockLive.claudeTurnLogin")(function* 
   return { ...claudeConfig(home), CLAUDE_CODE_OAUTH_TOKEN: login.accessToken };
 });
 
-const turnLogin = Effect.fn("FlockLive.turnLogin")(function* (harness: string, home: string) {
+const decodeStore = Schema.decodeUnknownOption(
+  Schema.Struct({
+    cli_auth_credentials_store: Schema.optionalKey(
+      Schema.Literals(["file", "keyring", "auto", "ephemeral"]),
+    ),
+  }),
+);
+
+const codexSource = Effect.fn("FlockLive.codexSource")(function* (dir: string, path: string) {
+  const fs = yield* FileSystem.FileSystem;
+  const config = `${dir}/config.toml`;
+  const text = (yield* fs.exists(config)) ? yield* fs.readFileString(config) : "";
+  const settings = Result.getSuccess(Result.try(() => Bun.TOML.parse(text))).pipe(
+    Option.flatMap(decodeStore),
+  );
+  if (Option.isNone(settings)) {
+    return yield* Effect.fail("Could not read Codex login storage settings");
+  }
+  const store = settings.value.cli_auth_credentials_store ?? "file";
+  if (store === "ephemeral") {
+    return null;
+  }
+  const file = `${dir}/auth.json`;
+  if (store !== "file") {
+    const mac = process.platform === "darwin";
+    const tool = mac ? "security" : "secret-tool";
+    const command = Bun.which(tool, { PATH: path });
+    if (command === null) {
+      if (store === "keyring" || !(yield* fs.exists(file))) {
+        return yield* Effect.fail(`Codex keyring needs ${tool}`);
+      }
+    } else {
+      const account = `cli|${fingerprint(yield* fs.realPath(dir))}`;
+      const read = yield* exec(
+        mac
+          ? [command, "find-generic-password", "-s", "Codex Auth", "-a", account, "-w"]
+          : [command, "lookup", "service", "Codex Auth", "username", account],
+      ).pipe(Effect.timeout("10 seconds"));
+      if (read.exitCode === 0 && Str.trim(read.stdout)) {
+        return Str.trim(read.stdout);
+      }
+      if (store === "keyring") {
+        if (mac ? read.exitCode === 44 : read.exitCode === 1 && !Str.trim(read.stderr)) {
+          return null;
+        }
+        return yield* Effect.fail("Could not read the Codex keyring");
+      }
+    }
+  }
+  return (yield* fs.exists(file)) ? yield* fs.readFileString(file) : null;
+});
+
+const decodeCodex = Schema.decodeUnknownOption(
+  Schema.fromJsonString(
+    Schema.Struct({
+      OPENAI_API_KEY: Schema.optionalKey(Schema.NullOr(Schema.NonEmptyString)),
+      personal_access_token: Schema.optionalKey(Schema.NonEmptyString),
+      tokens: Schema.optionalKey(
+        Schema.NullOr(
+          Schema.Struct({
+            access_token: Schema.NonEmptyString,
+            id_token: Schema.NonEmptyString,
+            account_id: Schema.optionalKey(Schema.NullOr(Schema.String)),
+          }),
+        ),
+      ),
+      last_refresh: Schema.optionalKey(Schema.String),
+    }),
+  ),
+);
+
+const codexLogin = (text: string) => {
+  const login = Option.getOrNull(decodeCodex(text));
+  if (login?.personal_access_token) {
+    return { personal_access_token: login.personal_access_token };
+  }
+  if (login?.OPENAI_API_KEY) {
+    return { OPENAI_API_KEY: login.OPENAI_API_KEY };
+  }
+  if (!login?.tokens || !login.last_refresh) {
+    return "no Codex login";
+  }
+  return {
+    auth_mode: "chatgptAuthTokens",
+    tokens: { ...login.tokens, refresh_token: "" },
+    last_refresh: login.last_refresh,
+  };
+};
+
+const PiCredential = Schema.Union([
+  Schema.Struct({
+    type: Schema.Literal("oauth"),
+    access: Schema.NonEmptyString,
+    expires: Schema.Finite,
+    accountId: Schema.optionalKey(Schema.String),
+  }),
+  Schema.Struct({
+    type: Schema.Literal("api_key"),
+    key: Schema.optionalKey(Schema.String),
+    env: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
+  }),
+]);
+const decodePi = Schema.decodeUnknownOption(
+  Schema.fromJsonString(Schema.Record(Schema.String, PiCredential)),
+);
+
+const piLogin = (text: string, now: number) => {
+  const credentials = Option.getOrNull(decodePi(text));
+  if (!credentials) {
+    return "no Pi login";
+  }
+  const usable = Rec.filterMap(credentials, (credential) => {
+    if (credential.type === "oauth" && credential.expires <= now + 5 * 60_000) {
+      return Result.failVoid;
+    }
+    return Result.succeed(
+      credential.type === "oauth" ? { ...credential, refresh: "" } : credential,
+    );
+  });
+  return Rec.isEmptyRecord(usable) ? "no Pi login usable without refresh" : usable;
+};
+
+export const turnLogin = Effect.fn("FlockLive.turnLogin")(function* (
+  harness: string,
+  home: string,
+) {
   const env = yield* currentEnv;
   if (harness === "claude") {
     return yield* claudeTurnLogin(yield* claudeLoginSource(env), home);
@@ -220,12 +348,26 @@ const turnLogin = Effect.fn("FlockLive.turnLogin")(function* (harness: string, h
   const fs = yield* FileSystem.FileSystem;
   const dir = harness === "codex" ? ".codex" : ".pi/agent";
   const config = harness === "codex" ? env.raw.CODEX_HOME : env.raw.PI_CODING_AGENT_DIR;
-  const source = `${config ?? `${env.home}/${dir}`}/auth.json`;
-  if (!(yield* fs.exists(source))) {
-    return "no file login";
+  const source = config ?? `${env.home}/${dir}`;
+  const file = `${source}/auth.json`;
+  const text =
+    harness === "codex"
+      ? yield* codexSource(source, env.raw.PATH ?? "")
+      : (yield* fs.exists(file))
+        ? yield* fs.readFileString(file)
+        : null;
+  if (text === null) {
+    return `no ${harnessName(harness)} login`;
+  }
+  const login =
+    harness === "codex" ? codexLogin(text) : piLogin(text, yield* Clock.currentTimeMillis);
+  if (isString(login)) {
+    return login;
   }
   yield* fs.makeDirectory(`${home}/${dir}`, { recursive: true });
-  yield* fs.copyFile(source, `${home}/${dir}/auth.json`);
+  yield* fs.writeFileString(`${home}/${dir}/auth.json`, stringifyJson(login), {
+    mode: 0o600,
+  });
   return {};
 });
 
