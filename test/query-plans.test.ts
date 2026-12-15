@@ -775,11 +775,33 @@ test("a Manager log page reads by act time through its index, claims are read in
           ["done", "done", "done"],
         );
         expect((yield* log.markers).get("p")).toMatchObject({ count: 6 });
+        const lost = { ...asks[0]!, request: "lost" };
+        const pending = yield* claimActs(actor, [lost]);
+        yield* sql`CREATE TRIGGER ignore_claim BEFORE UPDATE ON collie_manager_claims BEGIN SELECT RAISE(IGNORE); END`;
+        const refused = yield* issued(Effect.exit(recorded(lost)));
+        expect(refused.value._tag).toBe("Failure");
+        expect(refused.statements).toBe(2);
+        yield* pending!.release;
+        yield* sql`DROP TRIGGER ignore_claim`;
+        expect((yield* log.markers).get("p")?.count).toBe(6);
+        const recovered = yield* issued(claimActs(actor, [lost]));
+        expect(recovered.value?.claimed.get("lost")?.state).toBe("done");
+        expect(recovered.statements).toBe(3);
         assertIndexed(
           "ManagerLog.record",
           yield* explain(
             sql,
-            `UPDATE collie_manager_claims SET result = ? WHERE project = ? AND request = ? AND asker = ? AND result IS ?`,
+            `UPDATE collie_manager_claims SET result = ? WHERE project = ? AND request = ? AND asker = ? AND result IS ? RETURNING 1`,
+            ["{}", "p", "m-1:0", "manager:inst-1/p", null],
+          ),
+        );
+        assertIndexed(
+          "ManagerLog.pending",
+          yield* explain(
+            sql,
+            `INSERT OR REPLACE INTO collie_manager_claims (project, request, asker, act, holder, result)
+             SELECT project, request, asker, act, holder, ? FROM collie_manager_claims
+             WHERE project = ? AND request = ? AND asker = ? AND result IS ? RETURNING 1`,
             ["{}", "p", "m-1:0", "manager:inst-1/p", null],
           ),
         );

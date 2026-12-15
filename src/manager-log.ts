@@ -140,6 +140,9 @@ export const managerLogLayer = Layer.effect(ManagerLog)(
     const writes = yield* Semaphore.make(1);
     // WARNING: an act claimed by an earlier process was cut off with it, so its request is free.
     const holder = yield* (yield* SecureRandom.SecureRandom).uuidV4();
+    const active = new Map<string, string | null>();
+    const claimKey = (project: string, asker: string, request: string) =>
+      stringifyJson([project, asker, request]);
     // WARNING: read once per host, then kept by the writes, so a board build and a new entry read no log.
     let known: {
       readonly markers: Map<string, ManagerLogMarker>;
@@ -235,6 +238,7 @@ export const managerLogLayer = Layer.effect(ManagerLog)(
       row:
         | { readonly act: string; readonly result: string | null; readonly holder: string }
         | undefined,
+      running: boolean,
     ) => {
       if (row === undefined || (row.result === null && row.holder !== holder)) {
         return undefined;
@@ -249,9 +253,8 @@ export const managerLogLayer = Layer.effect(ManagerLog)(
         const reused: Claimed = { state: "reused", kind: act?.kind ?? "another act" };
         return reused;
       }
-      if (saved === undefined) {
-        const running: Claimed = { state: "running" };
-        return running;
+      if (saved === undefined || (running && saved.state !== "applied")) {
+        return { state: "running" as const };
       }
       const { pending, ...result } = saved;
       return { state: "done" as const, result, pending };
@@ -304,12 +307,22 @@ export const managerLogLayer = Layer.effect(ManagerLog)(
       asker: string,
       result: string,
       prior: string | null,
+      recovery = false,
     ) =>
-      sql`
-        UPDATE collie_manager_claims SET result = ${result}
-        WHERE project = ${project} AND request = ${request} AND asker = ${asker}
-          AND result IS ${prior}
-      `;
+      Effect.gen(function* () {
+        const match = sql`WHERE project = ${project} AND request = ${request} AND asker = ${asker}
+          AND result IS ${prior}`;
+        const saved = yield* recovery
+          ? sql`
+              INSERT OR REPLACE INTO collie_manager_claims (project, request, asker, act, holder, result)
+              SELECT project, request, asker, act, holder, ${result} FROM collie_manager_claims
+              ${match} RETURNING 1
+            `
+          : sql`UPDATE collie_manager_claims SET result = ${result} ${match} RETURNING 1`;
+        if (saved.length !== 1) {
+          return yield* Effect.die(new Error(`No Manager claim was settled for ${request}`));
+        }
+      });
     const settle = (
       project: string,
       request: string,
@@ -334,16 +347,24 @@ export const managerLogLayer = Layer.effect(ManagerLog)(
       record: (project, request, asker, result, entry) =>
         writes
           .withPermits(1)(
-            settle(project, request, asker, result, entry, null).pipe(
-              Effect.onError(() => {
-                known = null;
-                const pending =
-                  entry === null ? result : { ...result, pending: { ...entry, id: "" } };
-                return saveResult(project, request, asker, encodeResult(pending), null).pipe(
-                  Effect.orDie,
-                );
-              }),
-            ),
+            Effect.gen(function* () {
+              const prior = active.get(claimKey(project, asker, request)) ?? null;
+              yield* settle(project, request, asker, result, entry, prior).pipe(
+                Effect.onError(() => {
+                  known = null;
+                  const pending =
+                    entry === null ? result : { ...result, pending: { ...entry, id: "" } };
+                  return saveResult(
+                    project,
+                    request,
+                    asker,
+                    encodeResult(pending),
+                    prior,
+                    true,
+                  ).pipe(Effect.orDie);
+                }),
+              );
+            }),
           )
           .pipe(Effect.orDie),
       claim: (project, asker, asks) =>
@@ -365,9 +386,12 @@ export const managerLogLayer = Layer.effect(ManagerLog)(
                   const had = new Map(Arr.map(rows, (row) => [row.request, row] as const));
                   const answers = new Map<string, Claimed>();
                   const taken: Array<{ readonly request: string; readonly act: string }> = [];
+                  const reserved = new Map<string, string | null>();
                   for (const ask of asks) {
                     const row = had.get(ask.request);
-                    const claimed = claimedOf(ask, row);
+                    const key = claimKey(project, asker, ask.request);
+                    const claimed = claimedOf(ask, row, active.has(key));
+                    let prior = row?.result ?? null;
                     if (claimed?.state === "done" && claimed.pending !== undefined) {
                       yield* settle(
                         project,
@@ -375,8 +399,9 @@ export const managerLogLayer = Layer.effect(ManagerLog)(
                         asker,
                         claimed.result,
                         claimed.pending,
-                        row?.result ?? null,
+                        prior,
                       );
+                      prior = encodeResult(claimed.result);
                     }
                     if (
                       claimed !== undefined &&
@@ -386,16 +411,32 @@ export const managerLogLayer = Layer.effect(ManagerLog)(
                       continue;
                     }
                     answers.set(ask.request, { state: "fresh" });
-                    taken.push({ request: ask.request, act: encodeAct(ask.act) });
+                    reserved.set(key, prior);
+                    if (claimed === undefined) {
+                      taken.push({ request: ask.request, act: encodeAct(ask.act) });
+                    }
                   }
                   if (taken.length > 0) {
-                    yield* sql`
-                      INSERT INTO collie_manager_claims (project, request, asker, act, holder)
-                      SELECT ${project}, value ->> 'request', ${asker}, value ->> 'act', ${holder}
-                      FROM json_each(${stringifyJson(taken)}) WHERE true
-                      ON CONFLICT (project, request, asker) DO UPDATE
-                        SET act = excluded.act, result = NULL, holder = excluded.holder
-                    `;
+                    yield* sql.withTransaction(
+                      Effect.gen(function* () {
+                        const inserted = yield* sql`
+                          INSERT INTO collie_manager_claims (project, request, asker, act, holder)
+                          SELECT ${project}, value ->> 'request', ${asker}, value ->> 'act', ${holder}
+                          FROM json_each(${stringifyJson(taken)}) WHERE true
+                          ON CONFLICT (project, request, asker) DO UPDATE
+                            SET act = excluded.act, holder = excluded.holder WHERE result IS NULL
+                          RETURNING 1
+                        `;
+                        if (inserted.length !== taken.length) {
+                          return yield* Effect.die(
+                            new Error("Could not claim every Manager request"),
+                          );
+                        }
+                      }),
+                    );
+                  }
+                  for (const [key, prior] of reserved) {
+                    active.set(key, prior);
                   }
                   return answers;
                 }),
@@ -404,11 +445,20 @@ export const managerLogLayer = Layer.effect(ManagerLog)(
       release: (project, asker, requests) =>
         requests.length === 0
           ? Effect.void
-          : sql`
-              DELETE FROM collie_manager_claims
-              WHERE project = ${project} AND asker = ${asker} AND result IS NULL
-                AND request IN ${sql.in(requests)}
-            `.pipe(Effect.asVoid, Effect.orDie),
+          : writes
+              .withPermits(1)(
+                Effect.gen(function* () {
+                  for (const request of requests) {
+                    active.delete(claimKey(project, asker, request));
+                  }
+                  yield* sql`
+                    DELETE FROM collie_manager_claims
+                    WHERE project = ${project} AND asker = ${asker} AND result IS NULL
+                      AND request IN ${sql.in(requests)}
+                  `;
+                }),
+              )
+              .pipe(Effect.orDie),
       page: (project, before, limit) =>
         Effect.gen(function* () {
           const from = before === undefined ? null : seqOf(before);
