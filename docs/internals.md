@@ -1280,8 +1280,9 @@ allows, and `null` where the forge cannot say. Both forges are read over HTTP wi
 CLI's login. GitLab reads the project's default branch and every page of its protected
 branches, matching their wildcards; GitHub reads the default branch, the rules active for
 the name (`rules/branches/<name>`), and the classic protection rules' patterns through
-GraphQL. A Claude agent's launch reads it for the branch its Run created,
-and only `false` gives the agent the history allowance
+GraphQL. A Claude agent's launch reads it for the branch its Run's Task created, and only
+`false` gives the agent the history allowance, whose one way to push rewritten history is
+`collie run publish --force-with-lease`; that publish reads it again before pushing
 ([What a Claude agent's auto mode is told](using.md#what-a-claude-agents-auto-mode-is-told)).
 
 Three operations carry a merge request through its review and merge. Collie decides on
@@ -1297,7 +1298,7 @@ what the review read says, never on an agent's Output
   forges which are **external** (a person's, not by Collie's login) and **answered** (a
   later comment by Collie's login in its thread, any comment by Collie's login linking it,
   or a resolved thread). **Approved** means the forge's rules are met without Collie's
-  own approval: GitLab counts each approval rule again without Collie's login (the
+  own approval, except on a GitHub branch requiring code owners' review (below): GitLab counts each approval rule again without Collie's login (the
   approvals read is one rule where the tier has no approval state). Where GitLab returns
   approval rules, the reported approvers are the distinct usernames recorded on those
   same rules, excluding Collie's login. This binds a release go to the approvals used for
@@ -1306,8 +1307,34 @@ what the review read says, never on an agent's Output
   supplies the names. See GitLab's [approval details](https://docs.gitlab.com/api/merge_request_approvals/#retrieve-approval-details-for-a-merge-request).
   GitHub's `APPROVED`
   stands where Collie's login has no approving review, else only where others reach the
-  base branch's required count, from its protection and rulesets. A count that cannot be
-  read, or code owners' review, is not approved, and the read says why.
+  base branch's required count, from its protection and rulesets. Where the branch
+  requires code owners' review, `reviewDecision` decides: `APPROVED` is approved,
+  `REVIEW_REQUIRED` is not. There Collie's own approval counts when its login is a code
+  owner, so a merge request only Collie's login approved can read approved: no
+  independent approval is required beyond what GitHub requires. A count that cannot be
+  read is not approved, and the read says why.
+  An unapproved read also carries the **approval wait**: the target branch, each rule
+  still wanting approvals with its name, kind (`code_owner`, `rule` or `branch`),
+  required and given counts (Collie's login not counted), and `who` may give them, and
+  `mine`, whether the logged-in user may. GitLab's `mine` is the approvals endpoint's
+  `user_can_approve`; its rules and `who` (eligible users, then groups) come from
+  `approval_state`, and where that is refused (below Premium) the one rule is the merge
+  request's own count with `who` null; `mine` still comes from `user_can_approve`.
+  GitHub reads two rules apart: a `code_owner` rule while code owners' review requests
+  are outstanding, listing the users and teams requested (`who` null where any requested
+  reviewer cannot be read; where the requests themselves cannot be read no owner is
+  assumed outstanding, and on a branch requiring code owners' review `mine` is null),
+  and a `branch` rule while the other approvals are short of the base
+  branch's required count, with `who` null. Where the branch's protection cannot be
+  read, the wait keeps the branch and invents no count: only an outstanding code-owner
+  rule, or none. GitHub's `mine` is false for the pull request's author and for a login
+  whose approval already stands, since a second review by it adds nothing; true for a
+  requested code-owner user, or, with no code owner outstanding, where the count is short
+  and the login has write access; and null where only a team or an unreadable reviewer is
+  requested, where the rules cannot be read, or where GitHub does not say the login's
+  permission, since a team's members are not read. Null is **unknown**: it never puts
+  the Task in Needs you. A Task with several Runs waiting on approvals shows the one that
+  is the logged-in user's, else the first; a review that parks drops its approval wait.
 - **`reply(ref, comment, body)`** posts `body` as it is: in the comment's thread where it
   has one (a GitLab discussion, a GitHub review comment's replies), else as a new comment.
   It never resolves a thread.

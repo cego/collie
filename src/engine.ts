@@ -179,6 +179,7 @@ import { blockedLine, conflictsWithTarget, reviewWaitOf, standingOf } from "./re
 import type { ReviewStanding } from "./review-wait";
 import { NOTHING_TO_LAND } from "./standing";
 import { AwaitingJson, AwaitingSchema, THE_AUTHOR, overdueLine } from "./awaiting";
+import type { Awaiting } from "./awaiting";
 import { Woke, collieRunOf } from "./mr-watch-model";
 import { readingOf } from "./mr-watch";
 import {
@@ -323,8 +324,8 @@ import type {
   StoreApi,
 } from "./store";
 import { HostRefused, RequestedBy, RunReport } from "./board-model";
-import { recordPush } from "./pushes";
-import type { Disposition } from "./board-model";
+import { lastPushOf, recordPush } from "./pushes";
+import type { Disposition, TaskApproval } from "./board-model";
 import {
   TASK_INPUT,
   branchFor,
@@ -354,7 +355,7 @@ import {
 import { slackMessageRef } from "./slack";
 import { ConnectionId } from "./connection-model";
 import type { ConnectionReading } from "./connection-model";
-import { StartedSchema } from "./automode";
+import { StartedSchema, withoutCredentials } from "./automode";
 import type { RunAuthority, Started } from "./automode";
 import { WorktreeRecordSchema } from "./run";
 import type { WorktreeRecord } from "./run";
@@ -451,6 +452,9 @@ export class ToolchainError extends Data.TaggedError("ToolchainError")<{
 }> {}
 
 // WARNING: an external module's `effect` must resolve here, or it is a second copy whose service keys differ.
+const decodeAwaiting = Schema.decodeUnknownEffect(AwaitingJson);
+const encodeAwaiting = Schema.encodeEffect(AwaitingJson);
+
 const NAMESPACES = [
   ["effect", EffectRoot],
   ["effect/workflow", WorkflowModules],
@@ -603,11 +607,12 @@ export const SDK_DECLARATIONS = `declare module "collie" {
     };
     /** What a Claude agent's auto mode is told this Run authorises: the branch it made, and who started it. */
     readonly authority: {
-      readonly created: {
+      readonly created: ReadonlyArray<{
         readonly branch: string;
         readonly checkout: string;
+        readonly repository: string;
         readonly origin: string;
-      } | null;
+      }>;
       readonly roaming: boolean;
       readonly started: { readonly door: "board" | "desktop" | "cli-tty" | "chat"; readonly words: string } | null;
     };
@@ -1178,7 +1183,7 @@ export const SDK_DECLARATIONS = `declare module "collie" {
       readonly onto?: string | undefined;
       readonly branch?: string | undefined;
     }) => Effect.Effect<MrReady>;
-    readonly publish: (options: { readonly runId: string; readonly title: string; readonly file: string; readonly onto?: string | undefined; readonly pushOnly?: boolean | undefined; readonly skipCi?: boolean | undefined; readonly replaceDescription?: boolean | undefined; readonly head?: string | undefined; readonly branch?: string | undefined }) => Effect.Effect<{ readonly url: string }, WorkflowError>;
+    readonly publish: (options: { readonly runId: string; readonly title: string; readonly file: string; readonly onto?: string | undefined; readonly pushOnly?: boolean | undefined; readonly skipCi?: boolean | undefined; readonly replaceDescription?: boolean | undefined; readonly forceWithLease?: boolean | undefined; readonly head?: string | undefined; readonly branch?: string | undefined }) => Effect.Effect<{ readonly url: string }, WorkflowError>;
     /**
      * The checkout's branch's open merge request where it merges itself once green, else null.
      * Fails, saying why, where the forge cannot be read: not knowing is not a no.
@@ -1477,6 +1482,10 @@ export const SDK_DECLARATIONS = `declare module "collie" {
       readonly mr: string;
       readonly checkout?: boolean;
     }) => Effect.Effect<MergeRequestRead>;
+    /** The default branch of the merge request's repository, as its forge reads it now. Take it inside an Activity. */
+    readonly readDefaultBranch: (options: { readonly cwd: string; readonly mr: string }) => Effect.Effect<string, WorkflowError>;
+    /** Retargets the merge request onto \`onto\` through its forge. Take it inside an Activity. */
+    readonly retargetMergeRequest: (options: { readonly cwd: string; readonly mr: string; readonly onto: string }) => Effect.Effect<Posted>;
     /** Whether stage is shown back on what production carries, and off \`off\`, in \`environments\` where named. Take it inside an Activity. */
     readonly readRollback: (options: {
       readonly runId: string;
@@ -5295,14 +5304,17 @@ export const hostLayer: (options: {
       const waitOn = (
         runId: string,
         wait:
-          | { readonly on: string; readonly who: string | null }
+          | {
+              readonly on: string;
+              readonly who: string | null;
+              readonly approval?: TaskApproval;
+            }
           | { readonly repair: string; readonly cause: ParkCause }
           | null,
       ) =>
         Effect.gen(function* () {
-          const before = yield* Schema.decodeUnknownEffect(AwaitingJson)(
-            yield* runRecords.control(AWAITING, runId),
-          ).pipe(Effect.option);
+          const stored = yield* runRecords.control(AWAITING, runId);
+          const before = yield* decodeAwaiting(stored).pipe(Effect.option);
           const parked = (yield* runRecords.control(PARKED, runId)) !== null;
           if (wait === null) {
             if (Option.isSome(before)) {
@@ -5316,24 +5328,26 @@ export const hostLayer: (options: {
             return;
           }
           if ("repair" in wait) {
+            if (Option.isSome(before) && before.value.approval !== undefined) {
+              const { approval: _stale, ...waited } = before.value;
+              yield* runRecords.setControl(
+                AWAITING,
+                runId,
+                yield* encodeAwaiting(waited).pipe(Effect.orDie),
+              );
+            }
             return yield* host.parked(runId, wait.repair, wait.cause);
           }
-          const awaiting = {
+          const awaiting: Awaiting = {
             on: wait.on,
             who: wait.who,
             since: Option.isSome(before) ? before.value.since : yield* nowIso,
+            ...(wait.approval !== undefined && { approval: wait.approval }),
           };
           const overdue = overdueLine(awaiting, yield* Clock.currentTimeMillis);
-          if (
-            Option.isNone(before) ||
-            before.value.on !== awaiting.on ||
-            before.value.who !== awaiting.who
-          ) {
-            yield* runRecords.setControl(
-              AWAITING,
-              runId,
-              yield* Schema.encodeEffect(AwaitingJson)(awaiting).pipe(Effect.orDie),
-            );
+          const written = yield* encodeAwaiting(awaiting).pipe(Effect.orDie);
+          if (Option.isNone(before) || written !== stored) {
+            yield* runRecords.setControl(AWAITING, runId, written);
             if (overdue === null && !parked) {
               yield* store.announce;
             }
@@ -5739,6 +5753,7 @@ export const hostLayer: (options: {
                           task: row.task,
                           placed: placedOf(row, options),
                           started: Option.getOrUndefined(decodePlacing(row.placing ?? ""))?.started,
+                          project: row.project,
                         })),
                       ),
                 ),
@@ -5748,15 +5763,27 @@ export const hostLayer: (options: {
                     ? Effect.void
                     : fs.makeDirectory(handoffsDir(runDir(dir, runId)), { recursive: true }),
                 ),
-                Effect.map((admitted) => ({
-                  cwd: admitted?.placed.cwd ?? dir,
-                  branch: admitted?.placed.branch ?? null,
-                  dir: runDir(dir, runId),
-                  options: admitted?.options ?? {},
-                  task: admitted?.task ?? null,
-                  workspace: admitted?.placed.workspace ?? null,
-                  authority: authorityOf(admitted?.placed.worktree ?? null, admitted?.started),
-                })),
+                Effect.flatMap((admitted) =>
+                  Effect.map(
+                    admitted === null
+                      ? Effect.succeed(authorityOf(null, undefined, dir))
+                      : taskAuthority(
+                          store,
+                          authorityOf(admitted.placed.worktree, admitted.started, admitted.project),
+                          admitted.task,
+                          admitted.placed.branch,
+                        ),
+                    (authority) => ({
+                      cwd: admitted?.placed.cwd ?? dir,
+                      branch: admitted?.placed.branch ?? null,
+                      dir: runDir(dir, runId),
+                      options: admitted?.options ?? {},
+                      task: admitted?.task ?? null,
+                      workspace: admitted?.placed.workspace ?? null,
+                      authority,
+                    }),
+                  ),
+                ),
                 Effect.orElseSucceed(() => ({
                   cwd: dir,
                   branch: null,
@@ -5764,7 +5791,7 @@ export const hostLayer: (options: {
                   options: {},
                   task: null,
                   workspace: null,
-                  authority: authorityOf(null, undefined),
+                  authority: authorityOf(null, undefined, dir),
                 })),
               ),
               Effect.zip(lineageOf(runId), featuresOf(runId)),
@@ -6413,10 +6440,54 @@ export const hostLayer: (options: {
               if (!asked.pushOnly && !ready.existing && !Str.trim(title)) {
                 return yield* fail("a new merge request needs --title");
               }
+              const lease = asked.forceWithLease
+                ? yield* Effect.gen(function* () {
+                    const rows =
+                      place.task === null
+                        ? yield* store.ofRuns([asked.runId])
+                        : yield* store.inTask(place.task);
+                    const remote = yield* runShell("git", ["remote", "get-url", "origin"], cwd);
+                    const origin =
+                      remote.code === 0 ? withoutCredentials(Str.trim(remote.stdout)) : null;
+                    const created = Arr.some(
+                      createdIn(rows, branch),
+                      (made) => made.origin === origin,
+                    );
+                    if (!created) {
+                      return yield* fail(
+                        `no Run of this Task created ${branch} on origin, so --force-with-lease cannot publish it`,
+                      );
+                    }
+                    const protects = yield* here.forge.protects(
+                      here.project,
+                      branch,
+                      cwd,
+                      runShell,
+                    );
+                    if (protects !== false) {
+                      return yield* fail(
+                        protects
+                          ? `${branch} is protected on the forge, so --force-with-lease cannot publish it`
+                          : `whether the forge protects ${branch} could not be read, so --force-with-lease cannot publish it`,
+                      );
+                    }
+                    const expected = yield* lastPushOf(
+                      Arr.map(rows, (row) => row.run),
+                      branch,
+                    ).pipe(Effect.provideService(RunRecords, runRecords));
+                    if (expected === null) {
+                      return yield* fail(
+                        `no Run of this Task has published ${branch}, so --force-with-lease has no head to lease`,
+                      );
+                    }
+                    return expected;
+                  })
+                : null;
               const pushed = yield* runShell(
                 "git",
                 [
                   "push",
+                  ...(lease === null ? [] : [`--force-with-lease=refs/heads/${branch}:${lease}`]),
                   "origin",
                   `${head}^{commit}:refs/heads/${branch}`,
                   ...(asked.skipCi && here.forge.name === "gitlab" ? ["-o", "ci.skip"] : []),
@@ -6424,7 +6495,12 @@ export const hostLayer: (options: {
                 cwd,
               );
               if (pushed.code !== 0) {
-                return yield* fail(whatItSaid(pushed));
+                const said = whatItSaid(pushed);
+                return yield* fail(
+                  lease === null && Str.includes("non-fast-forward")(said)
+                    ? `${said}\n--force-with-lease publishes a rebased head of a branch this Run's Task created`
+                    : said,
+                );
               }
               yield* Context.get(bun, Branches).want({
                 cwd,
@@ -6755,7 +6831,7 @@ export const hostLayer: (options: {
             );
             const polled = Effect.gen(function* () {
               for (;;) {
-                const { mr, read, standing } = yield* reviewRead(asked);
+                const { mr, ref, read, standing } = yield* reviewRead(asked);
                 const wait = reviewWaitOf(mr, read);
                 if (standing._tag === "Conflicting" || standing._tag === "FailedCi") {
                   return standing;
@@ -6777,7 +6853,13 @@ export const hostLayer: (options: {
                 yield* waitOn(
                   asked.runId,
                   wait._tag === "Awaiting"
-                    ? wait
+                    ? {
+                        ...wait,
+                        ...(read.ok &&
+                          read.approval !== undefined && {
+                            approval: { mr, forge: forgeOfRef(ref), ...read.approval },
+                          }),
+                      }
                     : { repair: blockedLine(mr, wait.why), cause: wait.cause },
                 );
                 yield* forgeAgainAfter(options.reviewPoll ?? "5 minutes");
@@ -7179,6 +7261,26 @@ export const hostLayer: (options: {
                   read._tag === "Read" && id !== null ? yield* planWaveOf(id) : undefined;
                 return wave === undefined ? read : { ...read, wave };
               });
+        },
+        readDefaultBranch: (asked) =>
+          Effect.gen(function* () {
+            const ref = readMrRef(asked.mr);
+            const read =
+              ref === null
+                ? ({ ok: false, reason: `${asked.mr} is not a merge request` } as const)
+                : yield* under(forgeOf(ref).defaultBranch(ref, asked.cwd));
+            if (!read.ok) {
+              return yield* new WorkflowError({
+                reason: `${ref?.project ?? asked.mr}'s default branch could not be read: ${read.reason}`,
+              });
+            }
+            return read.value;
+          }),
+        retargetMergeRequest: (asked) => {
+          const ref = readMrRef(asked.mr);
+          return ref === null
+            ? Effect.succeed({ ok: false, message: `${asked.mr} is not a merge request` })
+            : under(forgeOf(ref).retarget(ref, asked.onto, asked.cwd));
         },
         readProduction: (asked) =>
           Effect.gen(function* () {
@@ -8259,14 +8361,46 @@ export const owesReport = (row: RunRow) => {
 const authorityOf: (
   worktree: WorktreeRecord | null,
   started: Started | undefined,
-) => RunAuthority = (worktree, started) => ({
+  repository: string,
+) => RunAuthority = (worktree, started, repository) => ({
   created:
     worktree?.created_branch === true && worktree.created_on !== null
-      ? { branch: worktree.branch, checkout: worktree.path, origin: worktree.created_on }
-      : null,
+      ? [
+          {
+            branch: worktree.branch,
+            checkout: worktree.path,
+            repository,
+            origin: worktree.created_on,
+          },
+        ]
+      : [],
   roaming: worktree !== null && worktree.branch === "",
   started: started ?? null,
 });
+
+const createdIn = (rows: ReadonlyArray<RunRow>, branch: string) =>
+  Arr.filter(
+    Arr.flatMap(
+      rows,
+      (row) =>
+        authorityOf(
+          Option.getOrUndefined(decodePlaced(row.checkout ?? ""))?.worktree ?? null,
+          undefined,
+          row.project,
+        ).created,
+    ),
+    (made) => made.branch === branch,
+  );
+
+const taskAuthority = (
+  store: StoreApi,
+  own: RunAuthority,
+  task: string | null,
+  branch: string | null,
+) =>
+  own.created.length > 0 || own.roaming || task === null || branch === null
+    ? Effect.succeed(own)
+    : Effect.map(store.inTask(task), (runs) => ({ ...own, created: createdIn(runs, branch) }));
 
 const unplaced = (row: RunRow) => row.checkout === null && row.placing !== null;
 
@@ -10545,9 +10679,7 @@ const makeRegistry: (
       parked,
       park: parked === null ? null : parkWithRecovery(info!, recovery),
       recovery: Arr.map(recovery.slice(-20), recoveryLine),
-      awaiting: yield* Schema.decodeUnknownEffect(AwaitingJson)(control(AWAITING)).pipe(
-        Effect.orElseSucceed(() => null),
-      ),
+      awaiting: yield* decodeAwaiting(control(AWAITING)).pipe(Effect.orElseSucceed(() => null)),
       usage: yield* Schema.decodeUnknownEffect(UsageWaitJson)(control(USAGE)).pipe(
         Effect.orElseSucceed(() => null),
       ),

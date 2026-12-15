@@ -1583,9 +1583,10 @@ const runPublish = Command.make(
     pushOnly: Flag.Boolean("push-only").pipe(Flag.withDefault(false)),
     skipCi: Flag.Boolean("skip-ci").pipe(Flag.withDefault(false)),
     replaceDescription: Flag.Boolean("replace-description").pipe(Flag.withDefault(false)),
+    forceWithLease: Flag.Boolean("force-with-lease").pipe(Flag.withDefault(false)),
     requestId: requestIdFlag,
   },
-  ({ runId, title, file, onto, pushOnly, skipCi, replaceDescription, requestId }) =>
+  ({ runId, title, file, onto, pushOnly, skipCi, replaceDescription, forceWithLease, requestId }) =>
     Effect.gen(function* () {
       const global = yield* root;
       yield* attempt(
@@ -1624,7 +1625,11 @@ const runPublish = Command.make(
             {
               operation: "run-publish",
               run: runId,
-              args: replaceDescription ? { ...asked, replaceDescription } : asked,
+              args: {
+                ...asked,
+                ...(replaceDescription && { replaceDescription }),
+                ...(forceWithLease && { forceWithLease }),
+              },
             },
             Option.some(id),
             (request) =>
@@ -1637,6 +1642,7 @@ const runPublish = Command.make(
                 pushOnly,
                 skipCi,
                 replaceDescription,
+                forceWithLease,
                 head: pin.head,
                 branch: pin.branch,
                 request,
