@@ -2178,7 +2178,10 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
           if (action.agent !== undefined) {
             asked = { ...asked, agent: action.agent };
           }
-          if (action.effort !== undefined) {
+          if (action.effort === null) {
+            const { effort: _, ...left } = asked;
+            asked = left;
+          } else if (action.effort !== undefined) {
             asked = { ...asked, effort: action.effort };
           }
           if (action.fallbacks !== undefined) {

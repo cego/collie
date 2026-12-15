@@ -946,6 +946,7 @@ labels, and do not decide membership. A label you change is left alone.
 collie project manager project-1a2b3c4d
 collie project manager project-1a2b3c4d --set agent=codex/gpt-5.5 --set effort=low
 collie project manager project-1a2b3c4d --set "fallbacks=claude/sonnet, pi"
+collie project manager project-1a2b3c4d --set effort=
 collie project manager project-1a2b3c4d --set default
 collie project manager project-1a2b3c4d --set routine=next --set quiet=22:00-07:00 --set check-in=2h
 collie project manager project-1a2b3c4d --pause
@@ -958,7 +959,8 @@ the one already live, and answers its terminal, harness, model, effort and the `
 that opens it ([Project Managers](using.md#project-managers)). With `--set` it edits this
 Project's override of the `manager.agent`, `manager.effort` and `manager.fallbacks`
 settings instead: `agent` names a harness or `harness/model`, `fallbacks` a comma list of
-the same, and `default` drops the override so the settings decide again. A name no harness
+the same, `effort=` with no value drops only the override's effort (an override left
+empty is removed), and `default` drops the override so the settings decide again. A name no harness
 answers to is refused with nothing changed. The override is the Project's `manager` field in
 `project list`; a live Manager moves onto it when its turn ends. `--rotate` starts it on a
 fresh session seeded with its Project's handover, once its turn ends or at once if idle (if
@@ -968,8 +970,8 @@ refused alongside `--set`, `--pause` or `--resume`. `routine=warm|next`,
 `--resume` stop and restart its wakes and check-in ([when it wakes](using.md#project-managers)).
 `project tell` wakes it now with the words and what is held for it, and is refused while it
 is paused. The actions are `manager_open {project}`, `manager_set {project, agent?, effort?,
-fallbacks?, default?, wake?: {routine?, quiet?, checkIn?}, paused?}` (`quiet: null` clears
-it), `manager_rotate {project}`, `manager_tell {project, words?}` and `manager_reply {to, words}`, which puts a Manager's
+fallbacks?, default?, wake?: {routine?, quiet?, checkIn?}, paused?}` (`effort: null` and
+`quiet: null` clear them), `manager_rotate {project}`, `manager_tell {project, words?}` and `manager_reply {to, words}`, which puts a Manager's
 reply in the Flock's News.
 
 An agent's commands retain their Run's Task scope, with related Runs reachable through
