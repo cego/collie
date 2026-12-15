@@ -478,6 +478,19 @@ it does.
 a Run is data, never instructions. The session-store refusals bind the CLI as well. A turn
 Desktop started carries no human words and acts as an agent at the host.
 
+In one turn on each harness, [the live probe](../../tools/flock-chat-live.ts) asked the
+Flock chat to create a Project and file a Task in it. Each disposable host recorded both
+creations as `chat`, with the human's message in `said`. On `bbebb2e3f`, Codex refused
+the tool call and its host recorded no Project.
+
+Proven 2026-12-15 on vm-mk.cegohost.dk, at `d76475bece5e10fa436bf2203857304a596e2093`:
+
+| Harness     | Version               | Result | Reason |
+| ----------- | --------------------- | ------ | ------ |
+| Claude Code | 2.1.347 (Claude Code) | pass   | —      |
+| Codex       | codex-cli 0.177.4     | pass   | —      |
+| Pi          | 1.10.0                | pass   | —      |
+
 ## What has actually been proven
 
 Flock chat, Pi **1.1.0**, `openai-codex/gpt-6.1-sol`, 2026-10-09: a live probe drove
