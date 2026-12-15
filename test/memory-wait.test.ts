@@ -342,20 +342,38 @@ const forSlot = (
     untilStopped,
   });
 
-const fourCores = Effect.gen(function* () {
-  const fs = yield* FileSystem.FileSystem;
-  yield* fs.makeDirectory(`${rig.procDir}/self`);
-  yield* fs.writeFileString(`${rig.procDir}/self/status`, "Cpus_allowed_list: 0-3\n");
-  yield* writeConfigValue(rig.userDir, "check_concurrency", 1);
-  return (one: number) => fs.writeFileString(`${rig.procDir}/loadavg`, `${one} 8 9\n`);
-});
+const loadOn = (cores: number) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    yield* fs.makeDirectory(`${rig.procDir}/self`);
+    yield* fs.writeFileString(`${rig.procDir}/self/status`, `Cpus_allowed_list: 0-${cores - 1}\n`);
+    yield* writeConfigValue(rig.userDir, "check_concurrency", 1);
+    return (one: number) => fs.writeFileString(`${rig.procDir}/loadavg`, `${one} 8 9\n`);
+  });
+
+test("a Check waits at and above a decimal CPU threshold", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const load = yield* loadOn(25);
+      yield* writeConfigValue(rig.userDir, "cpu_hold", 1.1);
+      const admission = Effect.scoped(
+        Effect.flatMap(Effect.scope, (scope) => forSlot(scope, null, undefined, Effect.void)),
+      );
+      yield* load(27.49);
+      expect(yield* admission).toBe("free");
+      yield* load(27.5);
+      expect(yield* admission).toBe("stopped");
+      yield* load(27.51);
+      expect(yield* admission).toBe("stopped");
+    }),
+  ));
 
 for (const end of ["load drops", "cpu_hold is off", "the Run stops"]) {
   test(`a CPU wait leaves the slot free until ${end}`, () =>
     runEffect(
       onTestClock(
         Effect.gen(function* () {
-          const load = yield* fourCores;
+          const load = yield* loadOn(4);
           yield* load(5);
           yield* writeConfigValue(rig.userDir, "cpu_hold", 1.25);
           const stop = yield* Deferred.make<void>();
@@ -401,7 +419,7 @@ for (const end of ["load drops", "cpu_hold is off", "the Run stops"]) {
 test("a Check that gets to the front of the queue under load reports its new wait", () =>
   runEffect(
     Effect.gen(function* () {
-      const load = yield* fourCores;
+      const load = yield* loadOn(4);
       yield* load(9);
       const scope = yield* Scope.make();
       yield* writeConfigValue(rig.userDir, "cpu_hold", "off");

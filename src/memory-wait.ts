@@ -96,7 +96,7 @@ const takeSlot = (env: PluginEnv, stateDir: string, asked: AskedSlot) =>
         sentence: `waiting for a Check slot on ${machineName()}: ${running} running`,
       };
     }
-    if (cpuHold !== "off" && load >= cpuHold * cores) {
+    if (cpuHold !== "off" && load / cores >= cpuHold) {
       return {
         on: "CPU",
         sentence: `waiting for CPU on ${machineName()}: load ${Number(load.toFixed(2))} on ${cores} cores`,
