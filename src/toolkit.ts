@@ -517,8 +517,8 @@ export const CollieTools = Toolkit.make(
       "collie_propose and one `guidance` action, the rationale as the interpretation. A " +
       "request carrying the human's words — their own, or a chat's turn on them — accepts, " +
       "edits or rejects a waiting proposal itself, with collie_do `confirm` (their wording " +
-      "as `text`) or `decline` by the id and hash collie_receipts lists; an agent without " +
-      "them leaves that to the human. With no `project`, every Project's, archived ones included.",
+      "as `text`) or `decline`. Use the proposal id and hash shown here. Only a request " +
+      "carrying the human's words can confirm. Omit `project` for every Project, including archived ones.",
     parameters: Schema.Struct({
       project: Schema.optionalKey(
         Schema.String.annotate({ description: "The Project's id; omit for every Project" }),
@@ -535,7 +535,8 @@ export const CollieTools = Toolkit.make(
       "A request carrying the human's words — their own, or a chat's turn on them — writes " +
       "it with collie_do and one `project_describe` action holding the whole new text and " +
       "the revision it read as `base`, and answers a waiting proposal with `confirm` or " +
-      "`decline`. An agent without them proposes a change with collie_propose and one " +
+      "`decline` using the proposal id and hash shown here. An agent without the human's " +
+      "words proposes a change with collie_propose and one " +
       "`project_description` action holding the whole new text and the revision it read as " +
       "`base`, its reason as the interpretation, for the human to accept, edit or decline.",
     parameters: Schema.Struct({
@@ -663,10 +664,11 @@ export const CollieTools = Toolkit.make(
       "at `projects-root`; `text` sends it your words under your sender line, as a question from your build), `task_start` to hand a ready spec revision to Collie (a Workflow whose " +
       "work source it fills with that revision's plan; handed over at once on the human's " +
       "words, and waiting for a human's yes on the Task when an agent asks without them), " +
-      "and its decisions — " +
-      "`confirm` a waiting proposal by its id and the hash `collie_receipts` lists beside " +
-      "it, `decline` one by the same two, `disposition` to record what became of a finished Run's " +
-      "work, and `seen` to acknowledge a finished Run's report for every board. " +
+      "`disposition` to record what became of a finished Run's work, and `seen` to acknowledge " +
+      "a finished Run's report for every board. To `confirm` or `decline`, use the proposal id " +
+      "and hash from `collie_guidance` for guidance, `collie_project` for descriptions or " +
+      "`collie_receipts` for a Run. In Desktop chat with several Machines, set `proposal` " +
+      "to `<machine>:<proposal id>` using the Machine that listed it. " +
       "`take_offer` takes one of a Run's offers by the id `collie_run` lists, with " +
       "what its own arguments take as `inputs`: when the human asks for what a Run offers " +
       '("release it", "stage it", "fix the findings"), take the matching offer rather than ' +
