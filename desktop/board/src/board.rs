@@ -143,6 +143,7 @@ pub enum Dialog {
         card: String,
         installation: String,
         run: String,
+        heads: Vec<(String, String)>,
         as_of: Option<f64>,
         /// The offer a button named already, by its key.
         chosen: Option<String>,
@@ -1205,13 +1206,15 @@ impl App {
         self.draw_receipts();
     }
 
-    /// Opens a queued Task's own view, and reads the Workflows its Machine can start.
-    pub fn open_queued(&mut self, key: &str) {
+    pub fn start_in_task(&mut self, key: &str) {
         let Some(card) = self.placed_by(key) else {
             return;
         };
         let installation = card.installation.to_string();
-        let instruction = card.task.sentence.clone();
+        let (instruction, preset) = match &card.task.release_set {
+            Some(set) => (set.mrs.join(" "), Some(set.workflow.clone())),
+            None => (card.task.sentence.clone(), None),
+        };
         let mut checkout = TextEdit::new(PROJECTS_ROOT_OPTION);
         checkout.focused = false;
         self.board.dialog = Some(Dialog::Queued {
@@ -1225,7 +1228,7 @@ impl App {
             why: None,
             opened: 0,
             read_for: None,
-            preset: None,
+            preset,
         });
         self.read_workflows();
     }
@@ -1516,6 +1519,7 @@ impl App {
                 self.open_offers(key, installation, run, as_of, Some(offer.id.clone()))
             }
             CardAction::Offers => self.open_offers(key, installation, run, as_of, None),
+            CardAction::ReleaseSet => self.start_in_task(key),
             CardAction::Resume => {
                 self.act(&installation, json!({"_tag": "Resume", "runId": run}), None);
             }
@@ -1702,10 +1706,18 @@ impl App {
             return;
         };
         let payload = json!({"installation": installation, "runId": run});
+        let heads = self
+            .placed_by(card)
+            .into_iter()
+            .flat_map(|one| one.task.mrs.iter().flatten())
+            .filter(|mr| mr.ready)
+            .filter_map(|mr| Some((mr.run.clone(), mr.head.clone()?)))
+            .collect();
         self.board.dialog = Some(Dialog::Offers {
             card: card.into(),
             installation,
             run,
+            heads,
             as_of,
             chosen,
             offers: None,
@@ -1729,11 +1741,9 @@ impl App {
         let Some(Dialog::Offers { offers, chosen, .. }) = &mut self.board.dialog else {
             return;
         };
-        let named = chosen.as_ref().and_then(|chosen| {
-            read.iter()
-                .find(|o| &offer_key(o) == chosen || &o.id == chosen)
-                .cloned()
-        });
+        let named = chosen
+            .as_ref()
+            .and_then(|chosen| read.iter().find(|o| &offer_key(o) == chosen).cloned());
         *offers = Some(read);
         if let Some(named) = named {
             self.pick_offer(named);
@@ -1778,6 +1788,7 @@ impl App {
         let Some(Dialog::Offers {
             installation,
             run,
+            heads,
             picked: Some(offer),
             fields,
             ..
@@ -1788,12 +1799,18 @@ impl App {
         let Some(input) = offer_form::read_form(offer.arguments.as_ref(), fields) else {
             return;
         };
-        let action = json!({
+        let owner = offer.run.as_ref().unwrap_or(run);
+        let mut action = json!({
             "_tag": "Invoke",
-            "runId": offer.run.clone().unwrap_or_else(|| run.clone()),
+            "runId": owner,
             "offer": offer.id,
             "input": input,
         });
+        if offer.ships.is_some()
+            && let Some((_, head)) = heads.iter().find(|(run, _)| run == owner)
+        {
+            action["head"] = json!(head);
+        }
         let installation = installation.clone();
         self.board.dialog = None;
         self.act(&installation, action, None);

@@ -703,12 +703,12 @@ merge request that is not **Working**; Building is the rest. Not a section: the 
 are what Collie wants of you, the phase is where the work is
 ([ADR-draft-the-board-is-the-loop](docs/adr/draft-the-board-is-the-loop.md)).
 
-**Needs you** — A Task in the host's Needs you section: a **Decision** open or **Stalled**, except
-a shipping Go whose gates hold, which is **Ready to ship**: the human has to act before its work goes on. On Desktop it is a mark
-on the card, a count on its Phase's column and a filter, never a place; in `collie board` it
-is still the first section.
+**Needs you** — The host marks a Task in either the Needs you or **Ready to ship**
+section when the human has a next action. Desktop shows the mark on the card and
+counts the Task once in its Phase and Project. The filter keeps both kinds in view.
+`collie board` lists the two sections separately.
 
-**Decision** — What a Task is waiting on a human for, and one of the two things that put
+**Decision** — What a Task is waiting on a human for, and one of the things that put
 it in **Needs you**: a **question** a Run asked, or a **Proposal** Collie made (an
 **Escalation** among them, which waits on a queued Task too). A question
 is the Workflow's, asked with `ask`, or one a Run's agent asked with its harness's own
@@ -735,11 +735,9 @@ every messaged agent's work ends, if nobody answered it and the Workflow still w
 question is closed instead, and the agent asks again if it still needs to
 (ADR-draft-a-humans-message-supersedes-a-runs-open-question).
 
-**Stalled** — The other way into **Needs you**, and the one with nothing on the card to
-answer: an agent is waiting for a human in its own pane — at a dialog of its harness's
-that Collie could not put on the Run, which core reports as a `blocked` agent — or a Run parked because its agent's pane would
-not take a prompt. Either way the work has stopped, so the card says which pane to go to
-rather than what the step was doing.
+**Stalled** — A Task that **needs you** in a pane. Core reports a `blocked` agent at a
+harness dialog Collie cannot put on the Run, or a Run parks because its agent's pane
+would not take a prompt. The card names the pane to open.
 
 **Park cause** — Why a Run parked, from one closed list: what the host may do about it.
 A cause either asks the Run's own agent something, or rechecks the fact it parked on, or
@@ -813,7 +811,8 @@ has not been mentioned. A Run that ended with nothing to file — no branch, no 
 request, no plan, no question — has **Landed** and is not waiting on anyone.
 
 **Ready to ship** — The board's second section, below Needs you and above Waiting on you,
-Working and Finished. Only the human's shipping go remains. The card names **Merge**,
+Working and Finished. Only the human's shipping Go remains, so the Task **needs you**.
+The card names **Merge**,
 **Stage** or **Deploy**. Merge invokes the existing Release offer or answers a declared Go.
 A declared Go enters only while its action's gates hold at its head or tag; a failed gate
 keeps it in Needs you. The host derives this once for Desktop, the CLI and chat.

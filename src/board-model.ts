@@ -573,6 +573,9 @@ export const TaskView = Schema.Struct({
   ready: Schema.optionalKey(Schema.Boolean),
   shipping: Schema.optionalKey(Schema.NullOr(ShippingAction)),
   shippingMr: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  releaseSet: Schema.optionalKey(
+    Schema.Struct({ workflow: Schema.String, mrs: Schema.Array(Schema.String) }),
+  ),
   readiness: Schema.optionalKey(ReadyToRelease),
   check: Schema.optionalKey(Schema.NullOr(RunningCheck)),
   reopened: Schema.optionalKey(Schema.NullOr(Reopened)),
@@ -3267,6 +3270,7 @@ export type CardAction =
   | { readonly kind: "attach" }
   | { readonly kind: "open-mr"; readonly mr: MrRef; readonly named?: string }
   | { readonly kind: "offer"; readonly offer: BoardOffer }
+  | { readonly kind: "release-set"; readonly workflow: string; readonly mrs: ReadonlyArray<string> }
   | { readonly kind: "check-output" }
   | { readonly kind: "offers" }
   | { readonly kind: "resume" }
@@ -3344,6 +3348,9 @@ export function cardActions(view: TaskView) {
   } else if (mr !== null) {
     actions.push({ kind: "open-mr", mr });
   }
+  if (view.releaseSet !== undefined) {
+    actions.push({ kind: "release-set", ...view.releaseSet });
+  }
   for (const offer of view.offers ?? (view.offer === null ? [] : [view.offer])) {
     actions.push({ kind: "offer", offer });
   }
@@ -3382,6 +3389,10 @@ export function primaryAction(view: TaskView) {
   }
   if (view.landed) {
     const returned: CardAction | null = null;
+    return returned;
+  }
+  if (view.releaseSet !== undefined) {
+    const returned: CardAction = { kind: "release-set", ...view.releaseSet };
     return returned;
   }
   if (view.shipping === "merge" && view.offer !== null) {
@@ -3526,11 +3537,16 @@ export function phaseOf(
   return phase;
 }
 
+const needsYou = (view: TaskView) => {
+  const section = sectionOf(view);
+  return section === "needs-you" || section === "ready-to-ship";
+};
+
 export const phased = (view: TaskView, outcome: string) => {
   const returned: TaskView = {
     ...view,
     phase: phaseOf(view, outcome),
-    ...(sectionOf(view) === "needs-you" && { needs: true }),
+    ...(needsYou(view) && { needs: true }),
   };
   return returned;
 };
@@ -3570,7 +3586,7 @@ export function projectViews(options: {
     }
     const counted = tally.get(view.projectId.id) ?? { tasks: 0, needs: 0 };
     counted.tasks += 1;
-    counted.needs += sectionOf(view) === "needs-you" ? 1 : 0;
+    counted.needs += needsYou(view) ? 1 : 0;
     tally.set(view.projectId.id, counted);
   }
   return Arr.map(options.projects, (project) => {
@@ -3676,7 +3692,7 @@ export function sectionsOf(views: ReadonlyArray<TaskView>, query: string) {
 
 // WARNING: counted over every Task, so a decision the search hides is still counted.
 export function headerSentence(views: ReadonlyArray<TaskView>, now?: number) {
-  const needs = Arr.filter(views, (view) => sectionOf(view) === "needs-you").length;
+  const needs = Arr.filter(views, needsYou).length;
   const working = Arr.filter(views, (view) => sectionOf(view) === "working");
   const quiet = Arr.filter(working, (view) => view.state === "quiet").length;
   const opening =

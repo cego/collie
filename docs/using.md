@@ -668,10 +668,10 @@ the board as the sidebar does. On a narrow board the headline wraps and the filt
 below it. A window too narrow for the four columns scrolls them sideways, with **Back** and
 **More columns**.
 
-Every card reads the same way, top to bottom. A chip says how it stands: `Needs you · Parked`,
-`· Question`, `· Proposal`, `· Stalled` (an agent blocked in its pane) or `· Blocked` in
-amber, otherwise its state in grey (`Ready to ship` for work waiting to be released); beside
-it the Project's name, then the menu. Then the title, at most two lines. Then the question it
+Every card reads the same way, top to bottom. The amber chip says `Needs you · Parked`,
+`· Question`, `· Proposal`, `· Stalled` (an agent blocked in its pane), `· Blocked` or
+`· Ready to ship`. Other cards show their state in grey. The Project's name and menu
+sit beside the chip. Then the title, at most two lines. Then the question it
 shows with its options as buttons, the recommended one starred with its reason under them,
 and one press answers that question; with several open, **Answer N questions…** opens the
 form for the rest, and with one, **Answer…** in the menu opens it to hold or steer; a question
@@ -719,16 +719,24 @@ challenges and their resolutions, with the Run starts and amendments, in order a
 their authors, paged as it grows.
 
 **Ready to ship** holds work whose next shipping action has every gate satisfied at its
-current head, on forge answers read within two merge-watch rounds. A ready merge
-request's button is the offer that ships it, under its own title and invoked on the Run
-that owns it, chosen by what the offer declares: one that releases before one that only
-merges, so a finished implement Run reads **Release** — merge, tag and deploy — and
-**Merge**, which merges and stops, is in its menu. Either one says what it will do and
-asks before it starts, and its Run still asks its own Go. Otherwise the card names
-**Stage** or **Deploy**. A declared Go uses the existing answer buttons. The host checks
+current head, on forge answers read within two merge-watch rounds. These Tasks also
+carry the **Needs you** mark. Each counts once, even with several ready merge requests.
+The card stays in Review & test and the **Needs you only** filter keeps it visible.
+
+On a finished implement Run, **Release** merges, tags and deploys. **Merge** in the
+menu merges and stops. A merge into a Shared branch offers **Merge** alone.
+Taking either offer gives your first Go for the proved head. If the head moves or an
+approval is withdrawn, that Go no longer holds. When several requests are ready for
+the same Release workflow, **Release set…** lists them in the start form. Review the
+list before starting. Each child asks for its own Go. You can also take a single
+request's offer from the menu.
+
+The handoff mark clears while the Release Run works. An open Go for **Merge**,
+**Stage** or **Deploy** needs you again and uses the existing answer buttons. The host checks
 Merge and Stage from an MR against Ready to release, and Deploy against its recorded
 stage proof for that head or tag. A stale answer, moved head or failed gate takes it out;
-a Go that no longer holds appears in Needs you and says why. A Stage Run asks no Go.
+a Go that no longer holds appears in Needs you and says why. Merging or closing the
+request removes its handoff. A Stage Run asks no Go.
 Entering Ready to ship raises no notification. Cards here show the most recent change first.
 
 **Needs you** is one card per Task that has stopped for you: an open decision you answer
@@ -751,7 +759,8 @@ core reports working, or whose check Collie is running, is never silent. Nor is 
 teammate's approval, review threads resolved, its turn in a Helle claim's queue, production
 carrying a deploy: it stays under Working and says what it waits for and on whom
 (`Waiting for CI and a teammate's approval on group/app!345.`), with no notification and
-nothing in News. Once such a wait outlasts its patience — 2 hours where nobody acts, 2 days
+nothing in News. An approval wait needs you only when the forge says you can approve.
+Once such a wait outlasts its patience — 2 hours where nobody acts, 2 days
 where a person does — it parks, and the card goes to Needs you. A parked card carries one
 more line naming its [**Park cause**](../CONTEXT.md) and what that cause lets Collie do —
 `Parked: ci-job-absent · Collie rechecks`,

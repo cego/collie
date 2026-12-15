@@ -2394,9 +2394,26 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
           Effect.map(offersFor(one.run), (offers) => ({
             run: one.run,
             named: one.short,
+            ready: one.ready ? one.url : null,
             offers,
           })),
         );
+        const releases =
+          several && shipping === "merge" && go === undefined
+            ? Arr.flatMap(ownedOffers, (one) => {
+                const release = Option.getOrUndefined(
+                  Arr.findFirst(one.offers, (o) => o.ships === "release" && o.unavailable === null),
+                );
+                return one.ready !== null && release !== undefined
+                  ? [{ workflow: release.workflow, mr: one.ready }]
+                  : [];
+              })
+            : [];
+        const releaseSet =
+          releases.length > 1 &&
+          Arr.every(releases, (one) => one.workflow === releases[0]!.workflow)
+            ? { workflow: releases[0]!.workflow, mrs: Arr.map(releases, (one) => one.mr) }
+            : undefined;
         const offers = Arr.flatMap(ownedOffers, (one) =>
           Arr.map(one.offers, (offer) => {
             const listed = {
@@ -2651,6 +2668,7 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
           ready: readiness.ready,
           shipping,
           shippingMr,
+          ...(releaseSet !== undefined && { releaseSet }),
           readiness,
           check,
           reopened,

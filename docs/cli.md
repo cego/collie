@@ -1304,8 +1304,9 @@ Task.
 
 Beside `tasks`, the snapshot carries `projects[]`: each Project of the Machine serving it,
 with its `installation`, `id`, `name`, `starred` and `archived` flags, how many Tasks are
-filed into it (`tasks`), and how many of those need you (`needs`, one per Task however many
-questions it carries). A `Projects` message follows a Snapshot when only the Projects
+filed into it (`tasks`), and how many of those need you (`needs`). Tasks in Needs you
+and Ready to ship count once each, however many questions or ready merge requests they
+carry. A `Projects` message follows a Snapshot when only the Projects
 change, so an empty new Project reaches a reader without a Task changing.
 Herd-wide, and never narrowed by which workspace you typed it in: one board per Herd
 ([ADR-0009](adr/0009-the-collie-tab-is-the-herds.md)). A Run belonging to no Task is a

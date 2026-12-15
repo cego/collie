@@ -681,13 +681,25 @@ fn invoking_an_offer_accepts_both_numbers_and_free_text_for_the_same_argument() 
 }
 
 #[test]
-fn a_confirmed_offer_waits_for_its_named_button_before_invoking() {
+fn a_confirmed_shipping_offer_waits_for_its_named_button_and_keeps_the_proved_head() {
     let harness = Harness::new();
     let mut state = app(
         &harness,
         vec![snapshot(
             &pc(),
-            vec![task("t1", "Shipped", "done", json!({}))],
+            vec![task(
+                "t1",
+                "Shipped",
+                "done",
+                json!({
+                    "shipping": "merge", "needs": true, "phase": "review",
+                    "mrs": [{
+                        "id": "github.com/cego/shop#1", "mr": "https://github.com/cego/shop/pull/1",
+                        "label": "cego/shop#1", "short": "shop#1", "run": "r-t1", "state": "open",
+                        "head": "abcdef1", "ready": true, "waitsOn": []
+                    }]
+                }),
+            )],
         )],
     );
     state.do_action(
@@ -714,7 +726,7 @@ fn a_confirmed_offer_waits_for_its_named_button_before_invoking() {
     press(&mut runtime, "invoke");
     assert_eq!(
         acts(&harness)[0]["action"],
-        json!({"_tag": "Invoke", "runId": "r-t1", "offer": "merge", "input": {}})
+        json!({"_tag": "Invoke", "runId": "r-t1", "offer": "merge", "input": {}, "head": "abcdef1"})
     );
 }
 
@@ -810,6 +822,8 @@ fn a_finished_cards_menu_disables_refused_offers_and_invokes_each_owning_run() {
         harness.fake.answer(
             "offers",
             Ok(json!([
+                {"id": id, "title": "Another change", "workflow": id, "arguments": null,
+                    "kind": "follow-up", "primary": false, "unavailable": null, "run": "r-other"},
                 {"id": id, "title": title, "workflow": id, "arguments": null,
                     "kind": "follow-up", "primary": false, "unavailable": null}
             ])),
@@ -2687,6 +2701,38 @@ fn startables(workflows: Vec<(&str, &str, Vec<&str>)>) -> Value {
 }
 
 #[test]
+fn a_ready_set_starts_the_offered_workflow_in_its_task_with_both_requests() {
+    let harness = Harness::new();
+    harness.fake.will_answer(
+        "workflows",
+        Ok(startables(vec![("ship", "Release", vec!["mr"])])),
+    );
+    let members = [
+        "https://github.com/cego/shop/pull/1",
+        "https://github.com/cego/shop/pull/2",
+    ];
+    let card = task(
+        "pair",
+        "Ship changes",
+        "done",
+        json!({"phase": "review", "needs": true, "shipping": "merge",
+            "releaseSet": {"workflow": "ship", "mrs": members}}),
+    );
+    let mut runtime = runtime_of(&harness, vec![snapshot(&pc(), vec![card])]);
+    settle(&harness, &mut runtime);
+    press(&mut runtime, "card-pair-menu");
+    choose(&mut runtime, "Release set…");
+    settle(&harness, &mut runtime);
+    assert!(acts(&harness).is_empty());
+    press(&mut runtime, "queued-start");
+    assert_eq!(
+        acts(&harness)[0]["action"],
+        json!({"_tag": "Start", "task": "pair", "workflow": "ship",
+            "input": {"workspace": "projects-root", "mr": members.join(" ")}})
+    );
+}
+
+#[test]
 fn a_queued_task_starts_its_first_run_on_the_inputs_its_workflow_asks_for() {
     let harness = Harness::new();
     harness.fake.will_answer(
@@ -3973,6 +4019,7 @@ fn menu_place(action: &CardAction) -> Option<(String, Option<&'static str>)> {
         CardAction::Attach => ("Attach files…".into(), guide),
         CardAction::CheckOutput => ("Check output…".into(), guide),
         CardAction::Offer(offer) => (offer.title.clone(), offers),
+        CardAction::ReleaseSet => ("Release set…".into(), offers),
         CardAction::Offers => ("What it offers…".into(), offers),
         CardAction::FollowUp => ("Follow-up run".into(), offers),
         CardAction::Resume => ("Resume run".into(), run),

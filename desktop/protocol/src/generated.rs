@@ -297,6 +297,8 @@ pub struct Task {
     pub shipping: Option<Option<Action>>,
     #[serde(rename = "shippingMr", default, skip_serializing_if = "Option::is_none", with = "crate::double_option")]
     pub shipping_mr: Option<Option<String>>,
+    #[serde(rename = "releaseSet", default, skip_serializing_if = "Option::is_none")]
+    pub release_set: Option<ReleaseSet>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub readiness: Option<Readiness>,
     #[serde(default, skip_serializing_if = "Option::is_none", with = "crate::double_option")]
@@ -777,6 +779,12 @@ pub enum Settled {
     Abandoned,
     #[serde(rename = "superseded")]
     Superseded,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ReleaseSet {
+    pub workflow: String,
+    pub mrs: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

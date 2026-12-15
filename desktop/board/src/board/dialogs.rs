@@ -338,6 +338,7 @@ pub fn dialog(app: &App, k: &Kit, layer: &mut Vec<El>) {
         Dialog::Queued {
             card,
             instruction,
+            preset,
             workflows,
             chosen,
             checkout,
@@ -460,6 +461,7 @@ pub fn dialog(app: &App, k: &Kit, layer: &mut Vec<El>) {
                 ),
             );
             let (title, body) = match card {
+                Some(card) if preset.is_some() => ("Release set", returns_to(app, card, body)),
                 Some(card) => ("Queued Task", returns_to(app, card, body)),
                 None => ("Start a Run", body),
             };

@@ -4024,9 +4024,11 @@ test("the header names what is ready to release before what else waits on you", 
     task({ id: "a3" }),
   ];
   expect(headerSentence(views).text).toBe(
-    "Nothing needs you. 1 ready to ship, 2 waiting on you. 3 working.",
+    "One task is waiting on you. 1 ready to ship, 2 waiting on you. 3 working.",
   );
-  expect(headerSentence([views[0]!]).text).toBe("Nothing needs you. 1 ready to ship. 0 working.");
+  expect(headerSentence([views[0]!]).text).toBe(
+    "One task is waiting on you. 1 ready to ship. 0 working.",
+  );
 });
 
 const checkout = Effect.fn("board.checkout")(function* (branch: string) {
@@ -4659,7 +4661,9 @@ test("work ready to release is never folded away, however long it has waited", (
   expect(Arr.map(recent, (view) => view.id)).toEqual([]);
   expect(Arr.map(sectionsOf(views, "").ready, (view) => view.id)).toEqual(["ready"]);
   expect(Arr.map(older, (view) => view.id)).toEqual(["stale"]);
-  expect(headerSentence(views, now).text).toBe("Nothing needs you. 1 ready to ship. 0 working.");
+  expect(headerSentence(views, now).text).toBe(
+    "One task is waiting on you. 1 ready to ship. 0 working.",
+  );
 });
 
 test("only a steer herdr took, dated after the Run ended, reopens it", () =>

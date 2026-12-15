@@ -1,6 +1,8 @@
 # Ready to ship is a section of its own
 
-Amended by [ADR-draft-the-board-is-the-loop](draft-the-board-is-the-loop.md): D1's sections remain the host's and `collie board`'s; Desktop draws Phase columns, with Ready to ship as a card's state in Review & test.
+Under [ADR-draft-the-board-is-the-loop](draft-the-board-is-the-loop.md) D3, Desktop
+shows Ready to ship in Review & test with the Needs you mark. The host and
+`collie board` keep the sections separate.
 
 Builds on [ADR-0025](0025-a-card-is-facts-and-an-offer-is-a-declaration.md) (an offer is a
 declaration), [ADR-0029](0029-one-host-acts-for-a-run-and-a-workflows-name-decides-nothing.md)
@@ -29,9 +31,11 @@ Finished.
 **D2. The card names its action: Merge, Stage or Deploy.** Each action keeps its own gates,
 and staging gets no merge gates.
 
-- Merge: a Task in Waiting on you whose owed merge request is Ready to release. The card's
-  action is the existing `Release` offer. The Release Run it starts still asks its own Go,
-  so who may do what is unchanged.
+- Merge: a finished Task owes a merge request that is Ready to release. The card offers
+  Release, or Merge alone for a Shared branch. A human taking the offer gives the first
+  Go for the proved head under [ADR-draft-a-humans-release-is-the-go-for-its-head](draft-a-humans-release-is-the-go-for-its-head.md).
+  A moved head or withdrawn approval cannot use that Go. With several ready requests
+  the human can start a release set, whose children each ask for their own Go.
 - Merge, Stage or Deploy: a Run asking a Go whose question declares the action it ships.
   Collie reads the declaration, never the workflow's or question's name.
 - A Stage Run asks for no Go, so it is never Ready to ship.
@@ -44,8 +48,9 @@ takes the card out of Ready to ship. A Go that no longer holds is a blocker in N
 and names what failed.
 
 **D4. One reading at the host.** The section and its action are part of the TaskView the
-host builds. The CLI, the text board, Desktop and chat read that TaskView, and none of them
-decides readiness again. A card entering Ready to ship raises no notification of its own.
+host builds. Ready to ship carries the Needs you mark and counts once per Task, including
+an open shipping Go. A working Release Run clears the handoff mark. The CLI, the text
+board, Desktop and chat read that TaskView. Entering Ready to ship raises no notification.
 
 ## Rejected
 
@@ -53,5 +58,5 @@ decides readiness again. A card entering Ready to ship raises no notification of
   among blockers.
 - **One gate list for every action.** Staging an open merge request needs no approval
   (ADR-draft-an-open-merge-request-is-staged-by-a-run-of-its-own).
-- **Pre-answering the Release Run's Go from the card.** The Go is asked on the Run once
-  the work is ready, and it holds for one head.
+- **A blanket Go from the card.** A human's offer covers only the first Go at one
+  head. Starting a set grants no Go across the set, and production still asks.
