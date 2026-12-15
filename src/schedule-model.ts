@@ -18,6 +18,7 @@ export type SavedStart = typeof SavedStart.Type;
 
 export const OccurrenceOutcome = Schema.Union([
   Schema.Struct({ kind: Schema.Literal("started"), run: Schema.String }),
+  Schema.Struct({ kind: Schema.Literal("woke"), terminal: Schema.String }),
   Schema.Struct({ kind: Schema.Literal("waiting-for-herdr") }),
   Schema.Struct({ kind: Schema.Literal("refused"), reason: Schema.String }),
 ]);

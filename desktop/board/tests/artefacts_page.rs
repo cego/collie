@@ -1778,3 +1778,237 @@ fn any_role_can_be_typed_when_it_is_not_offered() {
         Some(&json!({"role": "design-notes"}))
     );
 }
+
+fn payments_vm(app: &mut App) {
+    app.apply(
+        serde_json::from_value(json!({
+            "machine": { "installation": "i-vm", "profile": "p-vm", "name": "vm" },
+            "message": { "_tag": "Snapshot", "installation": "i-vm", "build": "0.35.0",
+                "protocol": 5, "herds": [], "tasks": [], "seq": 1,
+                "projects": [{ "installation": "i-vm", "id": "pay", "name": "Payments",
+                    "starred": false, "archived": false, "tasks": 0.0, "needs": 0.0 }] }
+        }))
+        .unwrap(),
+    );
+}
+
+fn brief_of_payments() -> Value {
+    let mut brief = item("i-vm", "", "p1", "brief.md", "text/markdown", b"# Brief\n");
+    brief.as_object_mut().unwrap().remove("run");
+    brief["owner"] = json!("pay");
+    brief
+}
+
+/// The page opened on a Flock whose vm keeps Project artefacts or not, as its host says, and
+/// whose pc does not.
+fn opened_on_vm(harness: &Harness<App>, keeps: bool) -> Runtime<App> {
+    let mut app = flock_app(harness);
+    payments_vm(&mut app);
+    app.open_page(Page::Artefacts);
+    let mut runtime = runtime(app);
+    assert_eq!(
+        harness.fake.asked_of("capabilities"),
+        [
+            json!({ "installation": "i-pc" }),
+            json!({ "installation": "i-vm" })
+        ]
+    );
+    for keeps in [false, keeps] {
+        harness.fake.answer(
+            "capabilities",
+            Ok(json!({ "files": true, "artefacts": true, "faces": true, "projectArtefacts": keeps })),
+        );
+    }
+    settle(harness, &mut runtime);
+    runtime
+}
+
+#[test]
+fn reopened_after_its_only_capable_machine_is_removed_the_search_asks_for_no_project() {
+    let harness = Harness::<App>::new();
+    let mut runtime = opened_on_vm(&harness, true);
+    runtime.state.open_page(Page::Board);
+    runtime.state.apply(
+        serde_json::from_value(
+            json!({"_tag": "Removed", "machine": {"profile": "p-vm", "name": "vm"}}),
+        )
+        .unwrap(),
+    );
+    runtime.state.open_page(Page::Artefacts);
+    harness.fake.answer(
+        "capabilities",
+        Ok(json!({ "files": true, "artefacts": true, "faces": true, "projectArtefacts": false })),
+    );
+    settle(&harness, &mut runtime);
+    runtime.frame_at(100.0);
+    assert_eq!(
+        harness.fake.asked_of("artefactSearch").last(),
+        Some(&json!({}))
+    );
+    assert!(runtime.find("artefacts-project").is_none());
+}
+
+fn remove_vm(runtime: &mut Runtime<App>) {
+    runtime.state.apply(
+        serde_json::from_value(
+            json!({"_tag": "Removed", "machine": {"profile": "p-vm", "name": "vm"}}),
+        )
+        .unwrap(),
+    );
+}
+
+/// The page on a capable vm, showing its Project's brief with more to load.
+fn showing_payments(harness: &Harness<App>) -> Runtime<App> {
+    let mut runtime = opened_on_vm(harness, true);
+    harness
+        .fake
+        .answer("artefactSearch", Ok(page(vec![], Value::Null, vec![])));
+    harness.fake.answer(
+        "artefactSearch",
+        Ok(page(
+            vec![found("vm", brief_of_payments())],
+            json!("c1"),
+            vec![searched("i-vm", "vm", 1, 1)],
+        )),
+    );
+    settle(harness, &mut runtime);
+    runtime
+}
+
+#[test]
+fn a_failed_search_without_the_capable_machine_offers_no_load_more_of_the_earlier_project_search() {
+    let harness = Harness::<App>::new();
+    let mut runtime = showing_payments(&harness);
+    runtime.state.open_page(Page::Board);
+    remove_vm(&mut runtime);
+    runtime.state.open_page(Page::Artefacts);
+    harness
+        .fake
+        .answer("artefactSearch", Err(CallError("offline".into())));
+    settle(&harness, &mut runtime);
+    runtime.frame_at(100.0);
+    assert_eq!(
+        harness.fake.asked_of("artefactSearch").last(),
+        Some(&json!({}))
+    );
+    assert!(runtime.find("artefacts-more").is_none());
+}
+
+#[test]
+fn a_capable_reply_from_a_machine_removed_since_it_was_asked_enables_no_project_search() {
+    let harness = Harness::<App>::new();
+    let mut app = flock_app(&harness);
+    payments_vm(&mut app);
+    app.open_page(Page::Artefacts);
+    let mut runtime = runtime(app);
+    remove_vm(&mut runtime);
+    for keeps in [false, true] {
+        harness.fake.answer(
+            "capabilities",
+            Ok(json!({ "files": true, "artefacts": true, "faces": true, "projectArtefacts": keeps })),
+        );
+    }
+    settle(&harness, &mut runtime);
+    runtime.frame_at(100.0);
+    assert_eq!(harness.fake.asked_of("artefactSearch"), [json!({})]);
+    assert!(runtime.find("artefacts-project").is_none());
+}
+
+#[test]
+fn reopened_while_its_machine_is_offline_the_project_search_keeps_its_rows_as_stale() {
+    let harness = Harness::<App>::new();
+    let mut runtime = showing_payments(&harness);
+    runtime.state.open_page(Page::Board);
+    runtime.state.open_page(Page::Artefacts);
+    harness.fake.answer(
+        "artefactSearch",
+        Ok(page(
+            vec![],
+            Value::Null,
+            vec![away(json!("i-vm"), "vm", "offline")],
+        )),
+    );
+    settle(&harness, &mut runtime);
+    assert_eq!(
+        rows(&runtime),
+        [("i-vm".to_string(), "p1".to_string(), true)]
+    );
+}
+
+#[test]
+fn without_project_artefacts_the_search_names_no_project_and_asks_for_none() {
+    let harness = Harness::<App>::new();
+    let mut runtime = opened_on_vm(&harness, false);
+    runtime.frame_at(100.0);
+    assert_eq!(harness.fake.asked_of("artefactSearch"), [json!({})]);
+    assert!(runtime.find("artefacts-project").is_none());
+}
+
+#[test]
+fn a_projects_artefact_is_said_as_its_projects_found_by_its_filter_and_opened_on_its_about() {
+    let harness = Harness::<App>::new();
+    let mut runtime = opened_on_vm(&harness, true);
+    assert_eq!(
+        harness.fake.asked_of("artefactSearch"),
+        [json!({}), json!({ "projects": true })]
+    );
+    harness
+        .fake
+        .answer("artefactSearch", Ok(page(vec![], Value::Null, vec![])));
+    harness.fake.answer(
+        "artefactSearch",
+        Ok(page(
+            vec![found("vm", brief_of_payments())],
+            Value::Null,
+            vec![searched("i-vm", "vm", 1, 1)],
+        )),
+    );
+    settle(&harness, &mut runtime);
+    runtime.frame_at(100.0);
+    assert!(said(&runtime, "Project Payments"));
+
+    runtime.state.pages.artefacts.project = TextEdit::new("Payments");
+    let mut at = 200.0;
+    tap(&mut runtime, "artefacts-search", &mut at);
+    assert_eq!(
+        harness.fake.asked_of("artefactSearch")[2],
+        json!({ "project": "i-vm:pay", "projects": true })
+    );
+    harness.fake.answer(
+        "artefactSearch",
+        Ok(page(
+            vec![found("vm", brief_of_payments())],
+            Value::Null,
+            vec![searched("i-vm", "vm", 1, 1)],
+        )),
+    );
+    settle(&harness, &mut runtime);
+
+    tap(&mut runtime, "found-i-vm-pay-p1/open", &mut at);
+    assert_eq!(runtime.state.nav.page, Page::About);
+    assert_eq!(
+        runtime
+            .state
+            .nav
+            .scope
+            .as_ref()
+            .map(|s| (s.installation.as_str(), s.id.as_str())),
+        Some(("i-vm", "pay"))
+    );
+    harness.fake.answer(
+        "capabilities",
+        Ok(json!({ "files": true, "artefacts": true, "faces": true,
+            "projectDescription": true, "projectArtefacts": true })),
+    );
+    settle(&harness, &mut runtime);
+    harness
+        .fake
+        .answer("artefacts", Ok(json!({ "items": [brief_of_payments()] })));
+    settle(&harness, &mut runtime);
+    let read = harness.fake.asked_of("artefactRead");
+    assert_eq!(
+        (&read[0]["project"], &read[0]["id"]),
+        (&json!("pay"), &json!("p1")),
+        "the artefact opens on its Project's About"
+    );
+}

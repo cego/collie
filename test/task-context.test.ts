@@ -1,5 +1,6 @@
 import * as Arr from "effect/Array";
 import * as Option from "effect/Option";
+import * as Str from "effect/String";
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { Effect, FileSystem } from "effect";
 import {
@@ -21,6 +22,7 @@ import { newQueuedTask, readTask, writeTask } from "../src/task";
 import { newProject, readProject, writeProject } from "../src/project";
 import { TaskWrites } from "../src/store-writes";
 import { recordsAt } from "./support/records";
+import { Artefacts, projectOwner } from "../src/artefacts";
 import { runEffect } from "./support/effect";
 import { FIRST_SPEC, SECOND_RATIONALE, SECOND_SPEC } from "./task-context.fixture";
 
@@ -334,7 +336,11 @@ test("a Task's hand-over names its goal, its decisions, its unanswered questions
 test("a Run in a described Project is briefed with the human's text as it stood, or told where to read it", () =>
   runEffect(
     Effect.gen(function* () {
-      const here = { installation: "i-mk-pc", machines: new Map([["i-vm-mk", "vm-mk"]]) };
+      const here = {
+        installation: "i-mk-pc",
+        machines: new Map([["i-vm-mk", "vm-mk"]]),
+        stateDir,
+      };
       const project = yield* writeProject(yield* newProject({ name: "Payments" }));
       yield* writeProject({
         ...project,
@@ -377,6 +383,73 @@ test("a Run in a described Project is briefed with the human's text as it stood,
       expect(elsewhere).toContain("vm-mk");
       expect(elsewhere).toContain(`collie_project {"project": "vm-mk:${project.id}"}`);
       expect(elsewhere).not.toContain("Refunds settle");
+    }).pipe(Effect.provide(recordsAt(stateDir))),
+  ));
+
+test("a Run in a Project is given its artefacts to read, or told where they are kept", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const catalogue = yield* Artefacts;
+      const here = {
+        installation: "i-mk-pc",
+        machines: new Map([["i-vm-mk", "vm-mk"]]),
+        stateDir,
+      };
+      const project = yield* writeProject(yield* newProject({ name: "Payments" }));
+      const owner = projectOwner(stateDir, project.id);
+      const actor = { origin: "desktop", requestId: "r" } as const;
+      const design = yield* catalogue.register(
+        owner,
+        "i-mk-pc",
+        { url: "https://claude.ai/artifact/design", title: "The design" },
+        "a-1",
+        actor,
+      );
+      const source = `${stateDir}/brief.md`;
+      yield* fs.writeFileString(source, "Refunds settle once.");
+      const brief = yield* catalogue.register(owner, "i-mk-pc", { path: source }, "a-2", actor);
+      const stale = yield* catalogue.register(
+        owner,
+        "i-mk-pc",
+        { url: "https://example.com/stale", title: "Stale notes" },
+        "a-3",
+        actor,
+      );
+      yield* catalogue.mark(project.id, stale.item.id, {
+        at: "2026-09-01T00:00:00.000Z",
+        by: "human",
+      });
+      const inProject = (installation: string) =>
+        Effect.gen(function* () {
+          const made = yield* newQueuedTask({ instruction: "Refund duplicates", cwd: "/project" });
+          yield* writeTask({ ...made, project: { installation, id: project.id } });
+          return made.id;
+        });
+
+      const briefing = (yield* pinRun({ task: yield* inProject("i-mk-pc"), run: "r1", here }))
+        .briefing;
+      const line = (title: string) =>
+        Option.getOrThrow(Arr.findFirst(Str.split(briefing, "\n"), Str.includes(title)));
+      expect(line("The design")).toContain("link");
+      expect(line("The design")).toContain("revision 1");
+      expect(line("The design")).toContain("https://claude.ai/artifact/design");
+      const file = line("brief.md");
+      expect(file).toContain(
+        `collie_artefacts {"project": "${project.id}", "id": "${brief.item.id}", "revision": 1}`,
+      );
+      const retained = Option.getOrThrow(
+        Arr.findFirst(Str.split(file, " "), Str.startsWith(stateDir)),
+      );
+      expect(yield* fs.readFileString(retained)).toBe("Refunds settle once.");
+      expect(briefing).not.toContain("Stale notes");
+      expect(design.item.revision).toBe(1);
+
+      const elsewhere = (yield* pinRun({ task: yield* inProject("i-vm-mk"), run: "r2", here }))
+        .briefing;
+      expect(Str.split(elsewhere, "collie_project")).toHaveLength(2);
+      expect(elsewhere).toContain(`collie_project {"project": "vm-mk:${project.id}"}`);
+      expect(elsewhere).not.toContain("The design");
     }).pipe(Effect.provide(recordsAt(stateDir))),
   ));
 

@@ -43,6 +43,7 @@ import {
   FrontDoorRpcs,
   IdentityRpc,
   HostRefused,
+  choiceSaid,
   leftSaid,
 } from "../../../src/board-model";
 import type {
@@ -51,6 +52,7 @@ import type {
   BoardSnapshot,
   ProposalRefused,
   RequestConflict,
+  RunAgent,
   RunDetail,
   RunRevision,
   StaleAct,
@@ -60,7 +62,8 @@ import type * as RpcClientError from "effect/rpc/RpcClientError";
 import { HerdrMachine, PeerView as PeerSchema } from "../../../src/peers-model";
 import type { PeerView } from "../../../src/peers-model";
 import { MUX_BOUND, muxArgv, remoteCollie, riderArgv } from "../../../src/ssh-argv";
-import { ActionFailed } from "../shared/flock";
+import { ActionFailed, QUEUE_KIND, queueRefusal, queueUnsupported } from "../shared/flock";
+import type { TaskChatAnswer, TaskStartAnswer } from "../shared/flock";
 import type {
   Credential,
   DesktopAction,
@@ -538,7 +541,7 @@ const Connected = Schema.fromJsonString(
   ]),
 );
 
-const machineConnect = Effect.fn("Desktop.machineConnect")(function* (
+export const machineConnect = Effect.fn("Desktop.machineConnect")(function* (
   collie: ReadonlyArray<string>,
   machine: HerdrMachine,
   waitingOnSso: WaitingOnSso,
@@ -1508,23 +1511,46 @@ const filedSaid = (filed: ActionResult["filed"]) =>
 const collieAction = (
   action:
     | Extract<DesktopAction, { _tag: "ProjectCreate" }>
+    | Extract<DesktopAction, { _tag: "ProjectSuggestionDismiss" }>
+    | Extract<DesktopAction, { _tag: "LinearIntake" }>
+    | Extract<DesktopAction, { _tag: "IssueIntake" }>
+    | Extract<DesktopAction, { _tag: "LinearMoveBack" }>
     | Extract<DesktopAction, { _tag: "ProjectStar" }>
     | Extract<DesktopAction, { _tag: "ProjectUnstar" }>
     | Extract<DesktopAction, { _tag: "ProjectArchive" }>
     | Extract<DesktopAction, { _tag: "ProjectRestore" }>
+    | Extract<DesktopAction, { _tag: "ProjectSetRepository" }>
+    | Extract<DesktopAction, { _tag: "ProjectLinkLinear" }>
+    | Extract<DesktopAction, { _tag: "ProjectSharedBranch" }>
     | Extract<DesktopAction, { _tag: "ProjectDescribe" }>
+    | Extract<DesktopAction, { _tag: "ProjectArtefactRemove" }>
+    | Extract<DesktopAction, { _tag: "ProjectArtefactRestore" }>
     | Extract<DesktopAction, { _tag: "TaskFile" }>
     | Extract<DesktopAction, { _tag: "Start" }>
     | Extract<DesktopAction, { _tag: "TaskFollow" }>
     | Extract<DesktopAction, { _tag: "CriterionTick" }>
     | Extract<DesktopAction, { _tag: "TaskUnfollow" }>
     | Extract<DesktopAction, { _tag: "TaskArchive" }>
-    | Extract<DesktopAction, { _tag: "TaskRestore" }>,
+    | Extract<DesktopAction, { _tag: "TaskRestore" }>
+    | Extract<DesktopAction, { _tag: "ManagerOpen" }>
+    | Extract<DesktopAction, { _tag: "ManagerTell" }>
+    | Extract<DesktopAction, { _tag: "ManagerSet" }>
+    | Extract<DesktopAction, { _tag: "ManagerRotate" }>,
 ) => {
   const returned: Action = (() => {
     switch (action._tag) {
-      case "ProjectCreate":
-        return { kind: "project_create", name: action.name };
+      case "ProjectCreate": {
+        const { _tag, ...fields } = action;
+        return { kind: "project_create", ...fields };
+      }
+      case "ProjectSuggestionDismiss":
+        return { kind: "project_suggestion_dismiss", key: action.key };
+      case "LinearIntake":
+        return { kind: "linear_intake", issue: action.issue, project: action.project };
+      case "IssueIntake":
+        return { kind: "issue_intake", issue: action.issue, project: action.project };
+      case "LinearMoveBack":
+        return { kind: "linear_move_back", issue: action.issue };
       case "ProjectStar":
         return { kind: "project_star", project: action.project };
       case "ProjectUnstar":
@@ -1533,6 +1559,18 @@ const collieAction = (
         return { kind: "project_archive", project: action.project };
       case "ProjectRestore":
         return { kind: "project_restore", project: action.project };
+      case "ProjectSetRepository":
+        return {
+          kind: "project_set_repository",
+          project: action.project,
+          repository: action.repository,
+        };
+      case "ProjectLinkLinear":
+        return { kind: "project_link_linear", project: action.project, linear: action.linear };
+      case "ProjectSharedBranch": {
+        const { _tag, ...fields } = action;
+        return { kind: "project_shared_branch", ...fields };
+      }
       case "ProjectDescribe": {
         const describe: Mutable<Extract<Action, { kind: "project_describe" }>> = {
           kind: "project_describe",
@@ -1545,6 +1583,10 @@ const collieAction = (
         }
         return describe;
       }
+      case "ProjectArtefactRemove":
+        return { kind: "project_artefact_remove", project: action.project, id: action.id };
+      case "ProjectArtefactRestore":
+        return { kind: "project_artefact_restore", project: action.project, id: action.id };
       case "TaskFile":
         return { kind: "task_file", filings: action.filings };
       case "Start":
@@ -1567,6 +1609,20 @@ const collieAction = (
         return { kind: "task_archive", task: action.task };
       case "TaskRestore":
         return { kind: "task_restore", task: action.task };
+      case "ManagerOpen":
+        return { kind: "manager_open", project: action.project };
+      case "ManagerTell":
+        return action.words === undefined
+          ? { kind: "manager_tell", project: action.project }
+          : { kind: "manager_tell", project: action.project, words: action.words };
+      case "ManagerSet": {
+        const { _tag, default: back, ...fields } = action;
+        return back === true
+          ? { kind: "manager_set", ...fields, default: true }
+          : { kind: "manager_set", ...fields };
+      }
+      case "ManagerRotate":
+        return { kind: "manager_rotate", project: action.project };
     }
   })();
   return returned;
@@ -1592,6 +1648,16 @@ const aboutOf = (action: DesktopAction) => {
       };
     case "ProjectCreate":
       return { about: action.name, what: `a Project called ${action.name}` };
+    case "ProjectSuggestionDismiss":
+      return { about: action.key, what: `dismissing the suggestion ${action.key}` };
+    case "LinearIntake":
+    case "IssueIntake":
+      return {
+        about: action.issue,
+        what: `taking ${action.issue} in as a Task of ${action.project}`,
+      };
+    case "LinearMoveBack":
+      return { about: action.issue, what: `moving ${action.issue} back` };
     case "ProjectStar":
     case "ProjectUnstar":
     case "ProjectArchive":
@@ -1602,6 +1668,19 @@ const aboutOf = (action: DesktopAction) => {
       };
     case "ProjectDescribe":
       return { about: action.project, what: `the description of ${action.project}` };
+    case "ProjectSetRepository":
+      return { about: action.project, what: `the repository of ${action.project}` };
+    case "ProjectLinkLinear":
+      return { about: action.project, what: `the Linear link of ${action.project}` };
+    case "ProjectSharedBranch":
+      return {
+        about: action.project,
+        what: `the shared branch ${action.name} of ${action.project}`,
+      };
+    case "ProjectArtefactRemove":
+      return { about: action.project, what: `removing ${action.id} from ${action.project}` };
+    case "ProjectArtefactRestore":
+      return { about: action.project, what: `restoring ${action.id} to ${action.project}` };
     case "TaskFile":
       return {
         about: Arr.join(
@@ -1623,6 +1702,14 @@ const aboutOf = (action: DesktopAction) => {
       return { about: action.task, what: `a post to ${action.task}` };
     case "CriterionTick":
       return { about: action.task, what: `a criterion tick on ${action.task}` };
+    case "ManagerOpen":
+      return { about: action.project, what: `opening the Manager of ${action.project}` };
+    case "ManagerTell":
+      return { about: action.project, what: `waking the Manager of ${action.project}` };
+    case "ManagerSet":
+      return { about: action.project, what: `the Manager settings of ${action.project}` };
+    case "ManagerRotate":
+      return { about: action.project, what: `rotating the Manager of ${action.project}` };
     default:
       return {
         about: action.runId,
@@ -1688,14 +1775,37 @@ export const act = (
                 : Effect.fail(new HostRefused({ reason: done.detail })),
             ),
           );
-      case "Confirm":
-        return door
-          .confirm(
-            action.text === undefined
-              ? { proposal: action.proposal, hash: action.hash, request }
-              : { proposal: action.proposal, hash: action.hash, request, text: action.text },
-          )
-          .pipe(Effect.as("Confirmed"));
+      case "Confirm": {
+        const confirm: Mutable<Parameters<Door["confirm"]>[0]> = {
+          proposal: action.proposal,
+          hash: action.hash,
+          request,
+        };
+        if (action.text !== undefined) {
+          confirm.text = action.text;
+        }
+        if (action.skip !== undefined) {
+          confirm.skip = action.skip;
+        }
+        const left = new Set(action.skip);
+        return door.confirm(confirm).pipe(
+          Effect.flatMap(({ results }) => {
+            const notDone = Arr.filter(
+              results,
+              (one) => one.state !== "applied" && !(one.state === "skipped" && left.has(one.index)),
+            );
+            return notDone.length === 0
+              ? Effect.succeed("Confirmed")
+              : Effect.fail<Unsteered>({
+                  _tag: "Unsteered",
+                  message: Arr.join(
+                    Arr.map(notDone, (one) => one.note),
+                    "; ",
+                  ),
+                });
+          }),
+        );
+      }
       case "Decline":
         return door
           .decline({ proposal: action.proposal, hash: action.hash, request })
@@ -1769,6 +1879,9 @@ export const act = (
         if (action.step !== undefined) {
           deliver.step = action.step;
         }
+        if (action.plan !== undefined) {
+          deliver.plan = action.plan;
+        }
         return door
           .act({
             actions: [deliver],
@@ -1806,16 +1919,29 @@ export const act = (
           );
       case "Start":
       case "ProjectCreate":
+      case "ProjectSuggestionDismiss":
+      case "LinearIntake":
+      case "IssueIntake":
+      case "LinearMoveBack":
       case "ProjectStar":
       case "ProjectUnstar":
       case "ProjectArchive":
       case "ProjectRestore":
+      case "ProjectSetRepository":
+      case "ProjectLinkLinear":
+      case "ProjectSharedBranch":
       case "ProjectDescribe":
+      case "ProjectArtefactRemove":
+      case "ProjectArtefactRestore":
       case "TaskFollow":
       case "TaskUnfollow":
       case "CriterionTick":
       case "TaskArchive":
       case "TaskRestore":
+      case "ManagerOpen":
+      case "ManagerTell":
+      case "ManagerSet":
+      case "ManagerRotate":
         return door.act({ actions: [collieAction(action)], request }).pipe(
           Effect.flatMap(([done]) =>
             done?.state === "applied"
@@ -1913,6 +2039,141 @@ export const doorTo: <D>(
     : Effect.succeed(door);
 };
 
+const UNKNOWN_TASK_CHAT = 'has kind "task_chat"';
+const REFUSED_TASK_CHAT = '(kind "task_chat")';
+
+// WARNING: a host older than a field refuses it, so Desktop answers not offered and the board asks again without it.
+const taskChatRefused = (reason: string) =>
+  Str.includes(UNKNOWN_TASK_CHAT)(reason) ||
+  (Str.includes(REFUSED_TASK_CHAT)(reason) &&
+    (Str.includes("workspace")(reason) || Str.includes('"text"')(reason)));
+
+export const taskChatOver =
+  <D extends Reached>(doors: ReadonlyMap<string, D>, uuid: Effect.Effect<string>) =>
+  ({
+    installation,
+    ...asked
+  }: {
+    readonly installation: string;
+    readonly task: string;
+    readonly workspace?: string;
+    readonly text?: string;
+  }) =>
+    Effect.gen(function* () {
+      const door = yield* doorTo(doors, installation);
+      return yield* taskChatOn(door, yield* uuid, asked);
+    });
+
+export const taskChatOn = (
+  door: Reached,
+  request: string,
+  asked: { readonly task: string; readonly workspace?: string; readonly text?: string },
+) =>
+  over(
+    door,
+    door.desktop.act({ actions: [{ kind: "task_chat", ...asked }], request }),
+    request,
+  ).pipe(
+    Effect.flatMap(([done]) => {
+      if (done?.state === "applied" && done.chat !== undefined) {
+        const opened: TaskChatAnswer = { _tag: "Opened", chat: done.chat };
+        return Effect.succeed(opened);
+      }
+      return Effect.fail(
+        new ActionFailed({ request, reason: done?.note || "the host said nothing about it" }),
+      );
+    }),
+    Effect.catchIf(
+      (failed) => failed.refused === true && taskChatRefused(failed.reason),
+      () => {
+        const offered: TaskChatAnswer = { _tag: "NotOffered" };
+        return Effect.succeed(offered);
+      },
+    ),
+  );
+
+export const taskStartOver =
+  <D extends Reached>(doors: ReadonlyMap<string, D>, uuid: Effect.Effect<string>) =>
+  ({
+    installation,
+    ...asked
+  }: {
+    readonly installation: string;
+    readonly task: string;
+    readonly revision: number;
+    readonly workflow?: string;
+    readonly inputs?: Readonly<Record<string, string>>;
+    readonly workspace?: string;
+  }) =>
+    Effect.gen(function* () {
+      const door = yield* doorTo(doors, installation);
+      const request = yield* uuid;
+      return yield* over(
+        door,
+        door.desktop.act({ actions: [{ kind: "task_start", ...asked }], request }),
+        request,
+      ).pipe(
+        Effect.flatMap(([done]) => {
+          if (done?.state === "applied" && done.run !== undefined) {
+            const started: TaskStartAnswer = { _tag: "Started", run: done.run };
+            return Effect.succeed(started);
+          }
+          return Effect.fail(
+            new ActionFailed({ request, reason: done?.note || "the host said nothing about it" }),
+          );
+        }),
+        Effect.catchIf(
+          (failed) =>
+            failed.refused === true && Str.includes('has kind "task_start"')(failed.reason),
+          () => {
+            const offered: TaskStartAnswer = { _tag: "NotOffered" };
+            return Effect.succeed(offered);
+          },
+        ),
+      );
+    });
+
+export const createTaskOver =
+  <D extends Reached>(doors: ReadonlyMap<string, D>, uuid: Effect.Effect<string>) =>
+  ({
+    installation,
+    instruction,
+    project,
+  }: {
+    readonly installation: string;
+    readonly instruction: string;
+    readonly project?: string;
+  }) =>
+    Effect.gen(function* () {
+      const door = yield* doorTo(doors, installation);
+      const request = yield* uuid;
+      const [done] = yield* over(
+        door,
+        door.desktop.act({
+          actions: [
+            project === undefined
+              ? { kind: QUEUE_KIND, instruction }
+              : { kind: QUEUE_KIND, instruction, project },
+          ],
+          request,
+        }),
+        request,
+      ).pipe(
+        Effect.mapError((failed) =>
+          failed.refused === true && queueRefusal(failed.reason)
+            ? new ActionFailed({ request, reason: queueUnsupported(door.machine.name) })
+            : failed,
+        ),
+      );
+      if (done?.state === "applied" && done.task !== undefined) {
+        return { task: done.task };
+      }
+      return yield* new ActionFailed({
+        request,
+        reason: done?.note || "the host said nothing about it",
+      });
+    });
+
 export const focusOn = (door: Reached, request: string, runId: string, agent?: string) =>
   over(
     door,
@@ -1940,10 +2201,24 @@ export const taskRunsOn = (door: Reached, task: string, before: string | undefin
 export const taskChangesOn = (door: Reached, task: string) =>
   over(door, door.desktop.taskChanges({ task }));
 
+export const checkoutsOn = (door: Reached) => over(door, door.desktop.projectRepositories());
+
 export const projectAboutOn = (door: Reached, project: string) =>
   over(door, door.desktop.projectAbout({ project }));
-export const projectSourcesOn = (door: Reached, project: string) =>
-  over(door, door.desktop.projectDescriptionSources({ project }));
+export const projectSourcesOn = (
+  door: Reached,
+  about: { readonly project?: string; readonly repository?: string },
+) => over(door, door.desktop.projectDescriptionSources(about));
+export const managerOn = (door: Reached, project: string) =>
+  over(door, door.desktop.manager({ project }));
+export const projectHandoverOn = (door: Reached, project: string) =>
+  over(door, door.desktop.read({ tool: "collie_handover", input: { project } }));
+export const projectRepositoriesOn = (door: Reached) =>
+  over(door, door.desktop.projectRepositories());
+export const projectBacklogOn = (door: Reached, project: string, after: string | undefined) =>
+  over(door, door.desktop.projectBacklog(after === undefined ? { project } : { project, after }));
+export const sharedBranchesOn = (door: Reached, project: string) =>
+  over(door, door.desktop.sharedBranches({ project }));
 export const capabilitiesOn = (door: Reached) =>
   door.desktop.capabilities().pipe(
     Effect.catchCause((cause) => {
@@ -2136,9 +2411,19 @@ export const changeThreadsOn = (door: Reached, runId: string, mr: string) =>
 export const changeThreadWriteOn = (door: Reached, runId: string, mr: string, write: ThreadWrite) =>
   over(door, door.desktop.changeThreadWrite({ runId, mr, write }));
 
-export const artefactsOn = (door: Reached, supported: boolean, runId: string, refresh?: boolean) =>
+interface ArtefactOwned {
+  readonly runId?: string;
+  readonly project?: string;
+}
+
+export const artefactsOn = (
+  door: Reached,
+  supported: boolean,
+  owner: ArtefactOwned,
+  refresh?: boolean,
+) =>
   supported
-    ? over(door, door.desktop.artefacts({ runId, refresh }))
+    ? over(door, door.desktop.artefacts({ ...owner, refresh }))
     : Effect.fail(
         new ActionFailed({
           reason:
@@ -2210,7 +2495,7 @@ export const runOwnerOn = (
 ) => runOwner(searchSources(doors, known), named).pipe(Effect.mapError(failedAction));
 export const artefactReadOn = (
   door: Reached,
-  runId: string,
+  owner: ArtefactOwned,
   id: string,
   revision: number,
   offset: number,
@@ -2220,12 +2505,12 @@ export const artefactReadOn = (
     withArtefacts(
       door.desktop.capabilities(),
       door.desktop.board(),
-      door.desktop.artefactRead({ runId, id, revision, offset }),
+      door.desktop.artefactRead({ ...owner, id, revision, offset }),
     ),
   );
 export const artefactRegisterOn = (
   door: Reached,
-  asked: RegisterArtefact & { readonly runId: string; readonly request: string },
+  asked: RegisterArtefact & ArtefactOwned & { readonly request: string },
 ) =>
   over(
     door,
@@ -2236,9 +2521,14 @@ export const artefactRegisterOn = (
     ),
     asked.request,
   );
-export const artefactImportOn = (door: Reached, runId: string, path: string, request: string) =>
+export const artefactImportOn = (
+  door: Reached,
+  owner: ArtefactOwned,
+  path: string,
+  request: string,
+) =>
   door.machine.profile === "local"
-    ? artefactRegisterOn(door, { runId, request, path })
+    ? artefactRegisterOn(door, { ...owner, request, path })
     : over(
         door,
         withArtefacts(
@@ -2246,7 +2536,7 @@ export const artefactImportOn = (door: Reached, runId: string, path: string, req
           door.desktop.board(),
           uploadArtefact(door.desktop, path).pipe(
             Effect.flatMap((uploaded) =>
-              door.desktop.artefactRegister({ runId, request, path: uploaded, snapshot: true }),
+              door.desktop.artefactRegister({ ...owner, request, path: uploaded, snapshot: true }),
             ),
           ),
         ),
@@ -2254,7 +2544,7 @@ export const artefactImportOn = (door: Reached, runId: string, path: string, req
       );
 export const artefactSeenOn = (
   door: Reached,
-  runId: string,
+  owner: ArtefactOwned,
   id: string,
   revision: number | null,
   request: string,
@@ -2264,15 +2554,18 @@ export const artefactSeenOn = (
     withArtefacts(
       door.desktop.capabilities(),
       door.desktop.board(),
-      door.desktop.artefactSeen({ runId, id, revision, request }),
+      door.desktop.artefactSeen({ ...owner, id, revision, request }),
     ),
     request,
   );
 
-export const usageOn = ({ profile, name }: KnownMachine, door: Pick<Door, "usage">) =>
-  door.usage().pipe(
-    Effect.map((readings) => ({ profile, name, readings, problem: null })),
-    Effect.mapError(refusal()),
+const answeredOr = <A, Answered, Unanswered>(
+  ask: Effect.Effect<A, ActionFailed>,
+  answered: (value: A) => Answered,
+  unanswered: (problem: string) => Unanswered,
+) =>
+  ask.pipe(
+    Effect.map(answered),
     Effect.timeoutOrElse({
       duration: "15 seconds",
       orElse: () => Effect.fail(new ActionFailed({ reason: "its host did not answer in time" })),
@@ -2289,7 +2582,71 @@ export const usageOn = ({ profile, name }: KnownMachine, door: Pick<Door, "usage
             pipe_(String(defect.success), Str.startsWith("Unknown request tag"))
           ? UPGRADE_SAID
           : Str.split(Cause.pretty(cause), "\n")[0];
-      return Effect.succeed({ profile, name, readings: [], problem });
+      return Effect.succeed(unanswered(problem ?? ""));
+    }),
+  );
+
+export const usageOn = ({ profile, name }: KnownMachine, door: Pick<Door, "usage">) =>
+  answeredOr(
+    door.usage().pipe(Effect.mapError(refusal())),
+    (readings) => ({ profile, name, readings, problem: null }),
+    (problem) => ({ profile, name, readings: [], problem }),
+  );
+
+export const fellBackOf = (
+  run: string,
+  launches: ReadonlyArray<RunAgent>,
+  live: ReadonlyArray<string>,
+) => {
+  const latest = new Map<string, RunAgent>();
+  for (const one of launches) {
+    if (live.includes(one.agent)) {
+      latest.set(one.agent, one);
+    }
+  }
+  return Arr.flatMap([...latest.values()], (one) =>
+    one.from === null
+      ? []
+      : [{ run, agent: one.agent, on: choiceSaid(one), from: choiceSaid(one.from) }],
+  );
+};
+
+export const launchesOn = (door: Pick<Door, "runDetail">) => (run: string) =>
+  door.runDetail({ runId: run, tail: false, pages: 1, refreshMr: false, parts: true }).pipe(
+    Stream.runHead,
+    Effect.map((read) =>
+      Option.isSome(read) && read.value !== null && !("_tag" in read.value)
+        ? (read.value.agents ?? [])
+        : [],
+    ),
+    Effect.mapError(refusal()),
+  );
+
+export const fallbacksOn = (
+  { profile, name }: KnownMachine,
+  launches: (run: string) => Effect.Effect<ReadonlyArray<RunAgent>, ActionFailed>,
+  live: ReadonlyArray<{ readonly run: string; readonly agents: ReadonlyArray<string> }>,
+) =>
+  Effect.forEach(
+    live,
+    ({ run, agents }) =>
+      answeredOr(
+        launches(run),
+        (read) => ({ fallbacks: fellBackOf(run, read, agents), problem: null }),
+        (problem) => ({ fallbacks: [], problem: `${run}: ${problem}` }),
+      ),
+    { concurrency: 4 },
+  ).pipe(
+    Effect.map((reads) => {
+      const problems = Arr.filterMap(reads, (one) =>
+        one.problem === null ? Result.failVoid : Result.succeed(one.problem),
+      );
+      return {
+        profile,
+        name,
+        fallbacks: Arr.flatMap(reads, (one) => one.fallbacks),
+        problem: problems.length === 0 ? null : Arr.join(problems, "; "),
+      };
     }),
   );
 

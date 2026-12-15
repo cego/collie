@@ -3,7 +3,21 @@ import * as Option from "effect/Option";
 import { expect, test } from "bun:test";
 import { Deferred, Effect, Exit, Fiber, Layer, Schema, Stream, flow, Result } from "effect";
 import * as RpcClient from "effect/rpc/RpcClient";
-import { foldFinished, headerSentence, primaryAction, sectionsOf } from "../src/board-model";
+import * as RpcGroup from "effect/rpc/RpcGroup";
+import type * as RpcClientError from "effect/rpc/RpcClientError";
+import type * as RpcMessage from "effect/rpc/RpcMessage";
+import * as RpcServer from "effect/rpc/RpcServer";
+import {
+  foldFinished,
+  FrontDoorRpcs,
+  headerSentence,
+  HostRefused,
+  primaryAction,
+  sectionsOf,
+} from "../src/board-model";
+import type { ActionResult } from "../src/board-model";
+import { createTaskOver, DoorMap, taskChatOver, taskStartOver } from "../desktop/src/bun/machine";
+import type { Reached } from "../desktop/src/bun/machine";
 import { afterGesture, seenBy, seenOnOpening } from "../desktop/src/shared/board-clicks";
 import type { BoardState } from "../desktop/src/shared/board-clicks";
 import { clientProtocol, heldUntilListened, servedOver } from "../desktop/src/shared/channel";
@@ -100,12 +114,19 @@ const notAsked = {
   finishedTasks: () => Effect.die("not asked"),
   say: () => Stream.die("not asked"),
   goToPane: () => Effect.die("not asked"),
+  taskChat: () => Effect.die("not asked"),
+  createTask: () => Effect.die("not asked"),
+  taskStart: () => Effect.die("not asked"),
+  checkouts: () => Effect.die("not asked"),
+  manager: () => Effect.die("not asked"),
+  projectHandover: () => Effect.die("not asked"),
   openLink: () => Effect.die("not asked"),
   updates: () => Stream.die("not asked"),
   restart: () => Effect.die("not asked"),
   checkForUpdates: () => Effect.die("not asked"),
   onboard: () => Effect.die("not asked"),
   addMachine: () => Effect.die("not asked"),
+  sshHosts: () => Effect.die("not asked"),
   removeMachine: () => Effect.die("not asked"),
   syncNow: () => Effect.die("not asked"),
   credentials: () => Stream.die("not asked"),
@@ -116,6 +137,8 @@ const notAsked = {
   flockSettings: () => Stream.die("not asked"),
   setFlockSetting: () => Effect.die("not asked"),
   setFlockSettings: () => Effect.die("not asked"),
+  removeFlockSetting: () => Effect.die("not asked"),
+  restoreFlockSetting: () => Effect.die("not asked"),
   saveGitlab: () => Effect.die("not asked"),
   saveGitlabHost: () => Effect.die("not asked"),
   saveHelle: () => Effect.die("not asked"),
@@ -141,6 +164,7 @@ const notAsked = {
   artefactRegister: () => Effect.die("not asked"),
   artefactImport: () => Effect.die("not asked"),
   usage: () => Effect.die("not asked"),
+  fallbacks: () => Effect.die("not asked"),
   catalogues: () => Effect.die("not asked"),
   connectionReadings: () => Effect.die("not asked"),
   reuseConnection: () => Effect.die("not asked"),
@@ -152,6 +176,9 @@ const notAsked = {
   capabilities: () => Effect.die("not asked"),
   projectAbout: () => Effect.die("not asked"),
   projectDescriptionSources: () => Effect.die("not asked"),
+  projectRepositories: () => Effect.die("not asked"),
+  projectBacklog: () => Effect.die("not asked"),
+  sharedBranches: () => Effect.die("not asked"),
   cleanup: () => Effect.die("not asked"),
   sweep: () => Effect.die("not asked"),
   changeSchedule: () => Effect.die("not asked"),
@@ -1156,3 +1183,242 @@ test("a card of two merge requests has a line and an Open for each, and one from
   ]);
   expect(cardMrs(task())).toEqual([]);
 });
+
+type FrontDoor = RpcGroup.Rpcs<typeof FrontDoorRpcs>;
+
+const HostAct = RpcGroup.make(
+  // WARNING: the group's own `act`, which its map types as any of its Rpcs.
+  FrontDoorRpcs.requests.get("act") as Extract<FrontDoor, { readonly _tag: "act" }>,
+);
+
+const TASK_CHAT = {
+  terminal: "t1-chat",
+  harness: "claude",
+  model: "opus",
+  attach: "hc attach t1-chat",
+};
+
+type DesktopClient = RpcClient.RpcClient<
+  RpcGroup.Rpcs<typeof DesktopRpcs>,
+  RpcClientError.RpcClientError
+>;
+
+const hostAsked = <A, E>(
+  answer: Effect.Effect<ReadonlyArray<ActionResult>, HostRefused>,
+  ask: (client: DesktopClient) => Effect.Effect<A, E>,
+) =>
+  Effect.gen(function* () {
+    const asked: Array<unknown> = [];
+    let toClient: (response: RpcMessage.FromServer<FrontDoor>) => Effect.Effect<void> = () =>
+      Effect.void;
+    const host = yield* RpcServer.makeNoSerialization(HostAct, {
+      onFromServer: (response) => toClient(response),
+    }).pipe(
+      Effect.provide(
+        HostAct.toLayer({ act: (payload) => Effect.suspend(() => (asked.push(payload), answer)) }),
+      ),
+    );
+    const door = yield* RpcClient.makeNoSerialization(FrontDoorRpcs, {
+      supportsAck: true,
+      onFromClient: ({ message }) => host.write(0, message),
+    });
+    toClient = door.write;
+    const doors = new DoorMap<Reached>();
+    doors.set("i-vm", { machine: { profile: "vm", name: "vm-mk" }, desktop: door.client });
+    const { view, main } = channels();
+    yield* Layer.build(
+      servedOver(DesktopRpcs, main).pipe(
+        Layer.provide(
+          DesktopRpcs.toLayer({
+            ...notAsked,
+            taskChat: taskChatOver(doors, Effect.succeed("rq-1")),
+            createTask: createTaskOver(doors, Effect.succeed("rq-1")),
+            taskStart: taskStartOver(doors, Effect.succeed("rq-1")),
+          }),
+        ),
+      ),
+    );
+    const said = yield* Effect.gen(function* () {
+      const client = yield* RpcClient.make(DesktopRpcs);
+      return yield* ask(client).pipe(Effect.result);
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(Layer.effect(RpcClient.Protocol, clientProtocol(view))),
+      Effect.timeout("2 seconds"),
+    );
+    return { said, asked };
+  }).pipe(Effect.scoped);
+
+const taskChatAsked = (
+  answer: Effect.Effect<ReadonlyArray<ActionResult>, HostRefused>,
+  more: { readonly workspace?: string; readonly text?: string } = {},
+) => hostAsked(answer, (client) => client.taskChat({ installation: "i-vm", task: "t1", ...more }));
+
+const createTaskAsked = (answer: Effect.Effect<ReadonlyArray<ActionResult>, HostRefused>) =>
+  hostAsked(answer, (client) =>
+    client.createTask({ installation: "i-vm", instruction: "Plan the refunds rework" }),
+  );
+
+const taskStartAsked = (answer: Effect.Effect<ReadonlyArray<ActionResult>, HostRefused>) =>
+  hostAsked(answer, (client) =>
+    client.taskStart({ installation: "i-vm", task: "t1", revision: 3, workflow: "implement" }),
+  );
+
+test("Desktop's taskStart call hands the revision over and names the Run it started", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const { said, asked } = yield* taskStartAsked(
+        Effect.succeed([
+          {
+            kind: "task_start",
+            state: "applied",
+            note: "started run-9 from spec revision 3",
+            task: "t1",
+            run: "run-9",
+          },
+        ]),
+      );
+      expect(said).toEqual(Result.succeed({ _tag: "Started", run: "run-9" }));
+      expect(asked).toEqual([
+        {
+          actions: [{ kind: "task_start", task: "t1", revision: 3, workflow: "implement" }],
+          request: "rq-1",
+        },
+      ]);
+    }),
+  ));
+
+test("Desktop's taskStart call answers not offered when the host takes no task_start", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const reason =
+        'invalid_input: actions[0] has kind "task_start", which is not a kind Collie takes';
+      const { said } = yield* taskStartAsked(Effect.fail(new HostRefused({ reason })));
+      expect(said).toEqual(Result.succeed({ _tag: "NotOffered" }));
+    }),
+  ));
+
+test("Desktop's taskStart call says a stale revision in the host's words", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const note = "Task t1's spec is at revision 4, not 3: read revision 4 and hand that over";
+      const { said } = yield* taskStartAsked(
+        Effect.succeed([{ kind: "task_start", state: "failed", note, task: "t1" }]),
+      );
+      expect(Result.isFailure(said) && said.failure.reason).toBe(note);
+    }),
+  ));
+
+test("Desktop's createTask call queues the goal and names the Task it made", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const { said, asked } = yield* createTaskAsked(
+        Effect.succeed([{ kind: "create_task", state: "applied", note: "t-new", task: "t-new" }]),
+      );
+      expect(said).toEqual(Result.succeed({ task: "t-new" }));
+      expect(asked).toEqual([
+        {
+          actions: [{ kind: "create_task", instruction: "Plan the refunds rework" }],
+          request: "rq-1",
+        },
+      ]);
+    }),
+  ));
+
+test("Desktop's createTask call says a host older than queued Tasks is too old to queue one", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const reason =
+        'invalid_input: actions[0] has kind "create_task", which is not a kind Collie takes';
+      const { said } = yield* createTaskAsked(Effect.fail(new HostRefused({ reason })));
+      expect(Result.isFailure(said) && said.failure.reason).toBe(
+        "vm-mk's Collie is older than this Desktop: it cannot queue a Task. Update Collie on vm-mk, then ask again.",
+      );
+    }),
+  ));
+
+test("Desktop's taskChat call gives the terminal its host's task_chat named", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const { said, asked } = yield* taskChatAsked(
+        Effect.succeed([{ kind: "task_chat", state: "applied", note: "", chat: TASK_CHAT }]),
+      );
+      expect(said).toEqual(Result.succeed({ _tag: "Opened", chat: TASK_CHAT }));
+      expect(asked).toEqual([{ actions: [{ kind: "task_chat", task: "t1" }], request: "rq-1" }]);
+    }),
+  ));
+
+test("Desktop's taskChat call answers not offered when the host takes no task_chat", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const reason =
+        'invalid_input: actions[0] has kind "task_chat", which is not a kind Collie takes';
+      const { said } = yield* taskChatAsked(Effect.fail(new HostRefused({ reason })));
+      expect(said).toEqual(Result.succeed({ _tag: "NotOffered" }));
+    }),
+  ));
+
+test("Desktop's taskChat call carries the workspace a New Task names and gives the terminal", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const { said, asked } = yield* taskChatAsked(
+        Effect.succeed([{ kind: "task_chat", state: "applied", note: "", chat: TASK_CHAT }]),
+        { workspace: "projects-root" },
+      );
+      expect(said).toEqual(Result.succeed({ _tag: "Opened", chat: TASK_CHAT }));
+      expect(asked).toEqual([
+        {
+          actions: [{ kind: "task_chat", task: "t1", workspace: "projects-root" }],
+          request: "rq-1",
+        },
+      ]);
+    }),
+  ));
+
+test("Desktop's taskChat call answers not offered when the host refuses the workspace", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const reason =
+        'invalid_input: actions[0] (kind "task_chat"): Expected no excess property at ["workspace"]';
+      const { said } = yield* taskChatAsked(Effect.fail(new HostRefused({ reason })), {
+        workspace: "collie",
+      });
+      expect(said).toEqual(Result.succeed({ _tag: "NotOffered" }));
+    }),
+  ));
+
+test("Desktop's taskChat call carries plan comments as the text for the Task chat", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const text = "2 review comments from the human in Desktop.";
+      const { said, asked } = yield* taskChatAsked(
+        Effect.succeed([{ kind: "task_chat", state: "applied", note: "", chat: TASK_CHAT }]),
+        { text },
+      );
+      expect(said).toEqual(Result.succeed({ _tag: "Opened", chat: TASK_CHAT }));
+      expect(asked).toEqual([
+        { actions: [{ kind: "task_chat", task: "t1", text }], request: "rq-1" },
+      ]);
+    }),
+  ));
+
+test("Desktop's taskChat call answers not offered when the host refuses the text", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const reason =
+        'invalid_input: actions[0] (kind "task_chat"): Expected no excess property at ["text"]';
+      const { said } = yield* taskChatAsked(Effect.fail(new HostRefused({ reason })), {
+        text: "Revise ticket 02.",
+      });
+      expect(said).toEqual(Result.succeed({ _tag: "NotOffered" }));
+    }),
+  ));
+
+test("Desktop's taskChat call says any other refusal as the host's error", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const reason = 'invalid_input: No Task "t9" here; `collie task list` names them.';
+      const { said } = yield* taskChatAsked(Effect.fail(new HostRefused({ reason })));
+      expect(Result.isFailure(said) && said.failure.reason).toBe(reason);
+    }),
+  ));

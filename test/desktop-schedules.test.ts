@@ -20,6 +20,7 @@ import {
   machineSchedules,
   SCHEDULES_UPGRADE_SAID,
   scheduleAsk,
+  scheduleChangeOf,
 } from "../desktop/src/shared/schedules";
 import type { MachineSchedules } from "../desktop/src/shared/schedules";
 import { DesktopRpcs } from "../desktop/src/shared/flock";
@@ -115,6 +116,33 @@ test("a row's pause, resume and remove ask its Machine's host for that change; m
   expect(scheduleAsk("i-vm", "daily", "move")).toEqual({
     kind: "move",
     from: "i-vm",
+    name: "daily",
+  });
+});
+
+test("a New Schedule's add carries its cron, time zone and start to the host's change", () => {
+  const payload = DesktopRpcs.requests.get("changeSchedule")!.payloadSchema;
+  const start = { workflow: "self-improve", inputs: {}, workspace: "/src/collie", verify: [] };
+  const asked = {
+    installation: "i-vm",
+    change: "add",
+    name: "self-improve-2",
+    cron: "0 9 * * 1-5",
+    tz: "Europe/Copenhagen",
+    start,
+  } as const;
+  expect(flow(Schema.decodeResult(payload), Result.getOrThrow)(asked)).toEqual(asked);
+  expect(scheduleChangeOf(asked)).toEqual({
+    change: "add",
+    name: "self-improve-2",
+    cron: "0 9 * * 1-5",
+    tz: "Europe/Copenhagen",
+    paused: false,
+    start,
+  });
+  expect(scheduleChangeOf({ change: "add", name: "bare", cron: "0 9 * * *" })).toBeUndefined();
+  expect(scheduleChangeOf({ change: "pause", name: "daily" })).toEqual({
+    change: "pause",
     name: "daily",
   });
 });

@@ -35,7 +35,12 @@ import type { RecordTopic } from "./store-writes";
 import { SLOTS_PER_MS } from "./artefact-model";
 import { HOLD, STOP } from "./controls";
 import { asJsonText, canonical } from "./canonical";
-import { PUSHES_MIGRATION, RUN_RECORDS_MIGRATION } from "./run-records";
+import {
+  PROJECTIONS_MIGRATION,
+  projectPushesAndDispositions,
+  PUSHES_MIGRATION,
+  RUN_RECORDS_MIGRATION,
+} from "./run-records";
 import { ARCHIVE, archiveMigration, reviveCards, reviveCardsOf, touchCardsOf } from "./archive";
 import { importMrStates } from "./merge-requests";
 import { mrId, mrsNamedIn, RequestConflict, RunReport } from "./board-model";
@@ -283,6 +288,7 @@ export interface StoreApi {
     also: ReadonlyArray<string>,
   ) => Effect.Effect<ReadonlyArray<RunRow>>;
   readonly inTask: (task: string) => Effect.Effect<ReadonlyArray<RunRow>>;
+  readonly inTasks: (tasks: ReadonlyArray<string>) => Effect.Effect<ReadonlyArray<RunRow>>;
   readonly children: (parent: string) => Effect.Effect<ReadonlyArray<RunRow>>;
   readonly descendants: (run: string) => Effect.Effect<ReadonlyArray<RunRow>>;
   readonly ofRuns: (runs: ReadonlyArray<string>) => Effect.Effect<ReadonlyArray<RunRow>>;
@@ -864,6 +870,41 @@ export const migrations = (imports: {
         yield* sql.unsafe(`ALTER TABLE collie_archive ADD COLUMN ${column} TEXT`);
       }
     }
+  }),
+  "59_archive_merged_into": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const columns = yield* sql<{ readonly name: string }>`PRAGMA table_info(collie_archive)`;
+    for (const column of ["merged_into", "merged_into_shared"]) {
+      if (!Arr.some(columns, (one) => one.name === column)) {
+        yield* sql.unsafe(`ALTER TABLE collie_archive ADD COLUMN ${column} TEXT`);
+      }
+    }
+  }),
+  // WARNING: the tombstone filter looks a removed artefact up by its primary key, so it needs no index of its own.
+  "56_artefact_removed_at": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const artCols = yield* sql<{ readonly name: string }>`PRAGMA table_info(collie_artefacts)`;
+    const hasArtCol = (name: string) => Arr.some(artCols, (col) => col.name === name);
+    if (!hasArtCol("removed_at")) {
+      yield* sql`ALTER TABLE collie_artefacts ADD COLUMN removed_at TEXT`;
+    }
+    yield* sql`
+      UPDATE collie_artefacts SET removed_at = json_extract(data, '$.removed.at')
+      WHERE json_valid(data)
+    `;
+  }),
+  "60_proposal_manager": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const cols = yield* sql<{ readonly name: string }>`PRAGMA table_xinfo(collie_proposals)`;
+    if (!Arr.some(cols, (col) => col.name === "manager")) {
+      yield* sql`
+        ALTER TABLE collie_proposals ADD COLUMN manager TEXT AS (json_extract(line, '$.manager'))
+      `;
+    }
+    yield* sql`
+      CREATE INDEX IF NOT EXISTS collie_proposals_manager ON collie_proposals (manager)
+      WHERE manager IS NOT NULL
+    `;
   }),
   // WARNING: a rollback keeps these rows for the next upgrade, which runs this again over them.
   "32_task_context": Effect.gen(function* () {
@@ -1719,6 +1760,47 @@ export const migrations = (imports: {
     `;
   }),
   [PUSHES_MIGRATION]: Effect.void,
+  [PROJECTIONS_MIGRATION]: projectPushesAndDispositions,
+  "58_guidance_waiting": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`
+      CREATE TABLE IF NOT EXISTS collie_guidance_waiting (
+        proposal TEXT PRIMARY KEY,
+        project TEXT NOT NULL
+      )
+    `;
+    yield* sql`CREATE INDEX IF NOT EXISTS collie_guidance_waiting_project ON collie_guidance_waiting (project)`;
+    yield* sql`
+      CREATE TRIGGER IF NOT EXISTS collie_guidance_proposed AFTER INSERT ON collie_proposals
+      WHEN NEW.kind = 'proposal'
+        AND json_array_length(NEW.line, '$.actions') = 1
+        AND json_extract(NEW.line, '$.actions[0].kind') = 'guidance'
+      BEGIN
+        INSERT OR IGNORE INTO collie_guidance_waiting (proposal, project)
+        VALUES (NEW.proposal, json_extract(NEW.line, '$.actions[0].project'));
+      END
+    `;
+    yield* sql`
+      CREATE TRIGGER IF NOT EXISTS collie_guidance_answered AFTER INSERT ON collie_proposals
+      WHEN NEW.kind IN ('confirmed', 'declined')
+      BEGIN
+        DELETE FROM collie_guidance_waiting WHERE proposal = NEW.proposal;
+      END
+    `;
+    // oxlint-disable-next-line collie/no-json-extract-in-where -- One-time migration 58 backfill.
+    yield* sql`
+      INSERT OR IGNORE INTO collie_guidance_waiting (proposal, project)
+      SELECT asked.proposal, json_extract(asked.line, '$.actions[0].project')
+      FROM collie_proposals asked
+      WHERE asked.kind = 'proposal'
+        AND json_array_length(asked.line, '$.actions') = 1
+        AND json_extract(asked.line, '$.actions[0].kind') = 'guidance'
+        AND NOT EXISTS (
+          SELECT 1 FROM collie_proposals answer
+          WHERE answer.proposal = asked.proposal AND answer.kind IN ('confirmed', 'declined')
+        )
+    `;
+  }),
 });
 
 export const migrate = (stateDir: string | undefined) =>
@@ -2483,6 +2565,13 @@ function makeStore(stateDir: string | undefined) {
                 yield* sql`DELETE FROM collie_run_card_latest WHERE run = ${run}`.pipe(
                   Effect.orDie,
                 );
+                yield* sql`DELETE FROM collie_run_mr_pushes WHERE run = ${run}`.pipe(Effect.orDie);
+                yield* sql`DELETE FROM collie_run_push_latest WHERE run = ${run}`.pipe(
+                  Effect.orDie,
+                );
+                yield* sql`DELETE FROM collie_run_disposition_latest WHERE run = ${run}`.pipe(
+                  Effect.orDie,
+                );
                 yield* sql`DELETE FROM collie_run_recovery_state WHERE run = ${run}`.pipe(
                   Effect.orDie,
                 );
@@ -2558,6 +2647,12 @@ function makeStore(stateDir: string | undefined) {
         selected(
           sql`SELECT ${columns} FROM collie_runs WHERE task = ${task} ORDER BY admitted, run`,
         ),
+      inTasks: (tasks) =>
+        tasks.length === 0
+          ? Effect.succeed([])
+          : selected(
+              sql`SELECT ${columns} FROM collie_runs WHERE task IN ${sql.in(tasks)} ORDER BY admitted, run`,
+            ),
       children: (parent) =>
         selected(
           sql`SELECT ${columns} FROM collie_runs WHERE parent = ${parent} ORDER BY admitted, run`,

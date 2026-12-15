@@ -2,7 +2,7 @@
 import { Cause, Data, Effect, Option, Schema } from "effect";
 import * as Arr from "effect/Array";
 import * as Str from "effect/String";
-import { Artefact, ArtefactKey } from "./artefact-model";
+import { Artefact, ArtefactKey, ownerOf } from "./artefact-model";
 import type { ArtefactMatches, ArtefactSearch } from "./artefact-model";
 import { HostRefused } from "./board-model";
 
@@ -37,6 +37,8 @@ export interface SearchSource<R> {
 export const FlockSearch = Schema.Struct({
   query: Schema.optional(Schema.String),
   run: Schema.optional(Schema.String),
+  project: Schema.optional(Schema.String),
+  projects: Schema.optional(Schema.Boolean),
   kind: Schema.optional(Schema.String),
   role: Schema.optional(Schema.String),
   unseen: Schema.optional(Schema.Boolean),
@@ -202,7 +204,8 @@ export const searchFlock = Effect.fn("ArtefactSearch.flock")(function* <R>(
   const cursor = { ...(yield* readCursor(asked.cursor)) };
   const limit = Math.min(Math.max(asked.limit ?? 50, 1), 200);
   const { machines, doors } = yield* reachAll(sources);
-  const { qualified, run, doors: searched } = named(doors, asked.run);
+  const { qualified, run, doors: byRun } = named(doors, asked.run);
+  const { run: project, doors: searched } = named(byRun, asked.project);
   const query = Str.trim(asked.query ?? "");
   const pages = yield* Effect.forEach(
     searched,
@@ -212,6 +215,8 @@ export const searchFlock = Effect.fn("ArtefactSearch.flock")(function* <R>(
         .search({
           query: query === "" ? undefined : query,
           run,
+          project,
+          projects: asked.projects === true ? true : undefined,
           kind: asked.kind,
           role: asked.role,
           unseen: asked.unseen === true ? true : undefined,
@@ -286,7 +291,7 @@ export const searchFlock = Effect.fn("ArtefactSearch.flock")(function* <R>(
     } else if (last !== undefined) {
       cursor[installation] = {
         detectedAt: last.item.detectedAt,
-        run: last.item.run,
+        run: ownerOf(last.item),
         id: last.item.id,
       };
     }

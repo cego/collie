@@ -98,6 +98,9 @@ const FakeRule = Schema.Struct({
   name: Schema.String,
   required: Schema.Finite,
   approvers: Schema.Array(Schema.String),
+  codeOwner: Schema.optionalKey(Schema.Boolean),
+  eligible: Schema.optionalKey(Schema.Array(Schema.String)),
+  groups: Schema.optionalKey(Schema.Array(Schema.String)),
 });
 
 export const FakeMr = Schema.Struct({
@@ -142,6 +145,17 @@ export const FakeMr = Schema.Struct({
   required: Schema.optionalKey(Schema.Finite),
   rules: Schema.optionalKey(Schema.Array(FakeRule)),
   changesRequested: Schema.optionalKey(Schema.Boolean),
+  canApprove: Schema.optionalKey(Schema.Boolean),
+  requested: Schema.optionalKey(
+    Schema.Array(
+      Schema.Struct({
+        login: Schema.optionalKey(Schema.String),
+        team: Schema.optionalKey(Schema.String),
+        hidden: Schema.optionalKey(Schema.Boolean),
+        codeOwner: Schema.optionalKey(Schema.Boolean),
+      }),
+    ),
+  ),
   queued: Schema.optionalKey(Schema.String),
   dequeuedFor: Schema.optionalKey(Schema.String),
 });
@@ -310,6 +324,8 @@ export const ForgeModel = Schema.Struct({
       codeOwners: Schema.optionalKey(Schema.Boolean),
     }),
   ),
+  permission: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  requestsHidden: Schema.optionalKey(Schema.Boolean),
   mergeQueues: Schema.optionalKey(Schema.Array(Schema.String)),
   enqueued: Schema.optionalKey(
     Schema.Array(Schema.Struct({ key: Schema.String, head: Schema.String })),
@@ -334,6 +350,10 @@ export const ForgeModel = Schema.Struct({
         at: Schema.String,
       }),
     ),
+  ),
+  // WARNING: oldest first, so GitHub's latest release is the last one.
+  releases: Schema.optionalKey(
+    Schema.Array(Schema.Struct({ tag: Schema.String, sha: Schema.String })),
   ),
   tags: Schema.optionalKey(
     Schema.Array(
@@ -1105,6 +1125,17 @@ function glab(model: ForgeModel, args: ReadonlyArray<string>, under: Under) {
           : json({ default_branch: model.defaultBranch ?? "main" });
       return returned;
     }
+    const tagRefs = /\/repository\/commits\/([^/?]+)\/refs\?type=tag/.exec(route);
+    if (tagRefs) {
+      const returned: Answer = json(
+        Arr.flatMap(model.releases ?? [], (release) =>
+          releaseCarries(model, release.sha, tagRefs[1]!)
+            ? [{ type: "tag", name: release.tag }]
+            : [],
+        ),
+      );
+      return returned;
+    }
     if (/^projects\/[^/]+\/protected_branches/.test(route)) {
       const returned: Answer =
         model.protectionDown === true
@@ -1425,6 +1456,9 @@ function glab(model: ForgeModel, args: ReadonlyArray<string>, under: Under) {
   return returned;
 }
 
+const releaseCarries = (model: ForgeModel, released: string, merged: string) =>
+  released === merged || (model.ancestry?.[released] ?? []).includes(merged);
+
 function pipelineStart(
   model: ForgeModel,
   mr: FakeMr,
@@ -1540,8 +1574,11 @@ function glabOnMr(model: ForgeModel, mr: FakeMr, rest: string, args: ReadonlyArr
         : json({
             rules: Arr.map(rulesOf(mr), (rule) => ({
               name: rule.name,
+              rule_type: rule.codeOwner === true ? "code_owner" : "regular",
               approvals_required: rule.required,
               approved_by: Arr.map(rule.approvers, (username) => ({ username })),
+              eligible_approvers: Arr.map(rule.eligible ?? [], (username) => ({ username })),
+              groups: Arr.map(rule.groups ?? [], (full_path) => ({ full_path })),
             })),
           });
     return returned;
@@ -1558,6 +1595,7 @@ function glabOnMr(model: ForgeModel, mr: FakeMr, rest: string, args: ReadonlyArr
       approvals_required: required,
       approvals_left: Math.max(0, required - approvers.length),
       approved_by: Arr.map(approvers, (username) => ({ user: { username } })),
+      ...(mr.canApprove !== undefined && { user_can_approve: mr.canApprove }),
     });
     return returned;
   }
@@ -1837,6 +1875,32 @@ function ghGraphql(model: ForgeModel, args: ReadonlyArray<string>) {
     });
     return returned;
   }
+  if (pipe(query, Str.includes("reviewRequests"))) {
+    const returned: Answer | undefined = json({
+      data: {
+        repository: {
+          viewerPermission: model.permission === undefined ? "WRITE" : model.permission,
+          pullRequest:
+            asked === undefined || model.requestsHidden === true
+              ? null
+              : {
+                  reviewRequests: {
+                    nodes: Arr.map(asked.requested ?? [], (one) => {
+                      const requestedReviewer: Schema.Json =
+                        one.hidden === true
+                          ? null
+                          : one.team === undefined
+                            ? { __typename: "User", login: one.login ?? "" }
+                            : { __typename: "Team", combinedSlug: one.team };
+                      return { asCodeOwner: one.codeOwner === true, requestedReviewer };
+                    }),
+                  },
+                },
+        },
+      },
+    });
+    return returned;
+  }
   if (pipe(query, Str.includes("reviewThreads"))) {
     const pull = Option.getOrUndefined(
       Arr.findFirst(
@@ -1945,6 +2009,11 @@ function ghApi(model: ForgeModel, route: string, args: ReadonlyArray<string>) {
   const issue = issueApi("github", model, route, args);
   if (issue !== null) {
     const returned: Answer = issue;
+    return returned;
+  }
+  if (/^repos\/[^/]+\/[^/]+\/releases\/latest$/.test(route)) {
+    const latest = model.releases?.at(-1);
+    const returned: Answer = latest === undefined ? no() : json({ tag_name: latest.tag });
     return returned;
   }
   if (/^repos\/[^/]+\/[^/]+$/.test(route)) {
@@ -2221,7 +2290,10 @@ function ghApi(model: ForgeModel, route: string, args: ReadonlyArray<string>) {
   }
   const compare = /\/compare\/([^.]+)\.\.\.(.+)$/.exec(route);
   if (compare) {
-    const [, merged = "", live = ""] = compare;
+    const [, merged = "", said = ""] = compare;
+    const live =
+      Option.getOrUndefined(Arr.findFirst(model.releases ?? [], (one) => one.tag === said))?.sha ??
+      said;
     if ((model.gone ?? []).includes(merged)) {
       const returned: Answer = no();
       return returned;

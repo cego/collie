@@ -15,7 +15,9 @@ import { storeLayer } from "../src/store";
 import { orderLaunch, recordLaunch } from "../src/launches";
 import type { RunFacts } from "../src/runs";
 import { readTaskChanges, taskChangesOf, taskChangesText } from "../src/task-changes";
-import { PUSHES, recordPush } from "../src/pushes";
+import { latestDispositions, recordDisposition } from "../src/disposition";
+import { PUSHES, pushesOf, recordPush } from "../src/pushes";
+import { projectPushesAndDispositions, RunRecords } from "../src/run-records";
 import { writeTask } from "../src/task";
 import { epochMs } from "../src/time";
 import { runEffect } from "./support/effect";
@@ -479,9 +481,10 @@ const recordsWithSql = recordsLayer.pipe(
   Layer.provide(Reactivity.layer),
 );
 
-// WARNING: counts only the statements that read the push journal or the merge-request index, so other reads may change freely.
+// WARNING: counts only the statements that read pushes or the merge-request index, so other reads may change freely.
 const pushReads = <A, E, R>(read: Effect.Effect<A, E, R>) =>
   Effect.gen(function* () {
+    let journalReads = 0;
     let reads = 0;
     let indexReads = 0;
     const value = yield* read.pipe(
@@ -489,6 +492,9 @@ const pushReads = <A, E, R>(read: Effect.Effect<A, E, R>) =>
         Effect.sync(() => {
           const [text, params] = statement.compile();
           if (Str.includes("collie_run_lines")(text) && params.includes(PUSHES)) {
+            journalReads++;
+          }
+          if (Str.includes("collie_run_push_latest")(text)) {
             reads++;
           }
           if (Str.includes("collie_run_mrs")(text)) {
@@ -498,7 +504,7 @@ const pushReads = <A, E, R>(read: Effect.Effect<A, E, R>) =>
         }),
       ),
     );
-    return { value, reads, indexReads };
+    return { value, journalReads, reads, indexReads };
   });
 
 const threePushers = Effect.gen(function* () {
@@ -527,19 +533,148 @@ const threePushers = Effect.gen(function* () {
   return runs;
 });
 
-test("a Task's changes read every Run's pushes in one statement, and who pushed in one more, however many Runs it has", () =>
+const quietRuns = (count: number) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const dir = yield* fs.makeTempDirectoryScoped({ prefix: "collie-task-push-none-" });
+    return yield* Effect.forEach(Arr.range(1, count), (at) =>
+      Effect.tap(madeRun(dir, { id: `r-q${at}`, task: TASK, workflow: "implement" }), (run) =>
+        Effect.forEach(["1", "2"], (head) =>
+          recordPush(run.dir, {
+            at: "2026-12-09T11:00:00Z",
+            branch: `b-${run.id}`,
+            head: Str.repeat(40)(head),
+            mr: null,
+            url: null,
+            opened: false,
+          }),
+        ),
+      ),
+    );
+  });
+
+test("a Task's changes read every Run's pushes in one statement, and who pushed in one more, however many Runs push or not", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const pushers = yield* threePushers;
+      const counted = (quiet: number) =>
+        Effect.flatMap(quietRuns(quiet), (others) =>
+          pushReads(
+            readTaskChanges({
+              installation: "inst-pc",
+              runs: Effect.succeed([...pushers, ...others]),
+              task: TASK,
+            }),
+          ),
+        );
+      const one = yield* counted(1);
+      const four = yield* counted(4);
+      expect([one.journalReads, one.reads, one.indexReads]).toEqual([0, 1, 1]);
+      expect([four.journalReads, four.reads, four.indexReads]).toEqual([0, 1, 1]);
+      expect(
+        Arr.map(four.value?.changes[0]?.pushers ?? [], (pusher) => [
+          pusher.run,
+          pusher.heads.length,
+        ]),
+      ).toEqual([
+        ["r-a", 1],
+        ["r-b", 1],
+        ["r-c", 1],
+      ]);
+    }).pipe(Effect.provide(recordsWithSql)),
+  ));
+
+test("a Task read twice reads no push journal either time", () =>
   runEffect(
     Effect.gen(function* () {
       const runs = yield* threePushers;
-      const { value, reads, indexReads } = yield* pushReads(
+      const read = pushReads(
         readTaskChanges({ installation: "inst-pc", runs: Effect.succeed(runs), task: TASK }),
       );
-      expect(reads).toBe(1);
-      expect(indexReads).toBe(1);
-      expect(Arr.map(value?.changes[0]?.pushers ?? [], (one) => one.run)).toEqual([
-        "r-a",
-        "r-b",
-        "r-c",
+      const first = yield* read;
+      const second = yield* read;
+      expect([first.journalReads, second.journalReads]).toEqual([0, 0]);
+      expect(second.value?.changes[0]?.pushers).toEqual(first.value?.changes[0]?.pushers);
+    }).pipe(Effect.provide(recordsWithSql)),
+  ));
+
+test("a Run's pushes to no merge request keep one projected row, however many it made", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const dir = yield* fs.makeTempDirectoryScoped({ prefix: "collie-task-push-branch-" });
+      const run = yield* madeRun(dir, { id: "r-branchy", task: TASK, workflow: "implement" });
+      const toMr = {
+        at: "2026-12-09T10:00:00Z",
+        branch: "b-r-branchy",
+        head: Str.repeat(40)("a"),
+        mr: "gitlab.example.com/payments/api!42",
+        url: API,
+        opened: true,
+      };
+      yield* recordPush(run.dir, toMr);
+      yield* Effect.forEach(Arr.range(1, 9), (head) =>
+        recordPush(run.dir, {
+          ...toMr,
+          head: Str.repeat(40)(`${head}`),
+          mr: null,
+          url: null,
+          opened: false,
+        }),
+      );
+      const sql = yield* SqlClient.SqlClient;
+      const tables = yield* sql<{ readonly name: string }>`
+        SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'collie_run_%push%'
+      `;
+      const counts = yield* Effect.forEach(tables, ({ name }) =>
+        sql.unsafe<{ readonly n: number }>(`SELECT count(*) AS n FROM ${name} WHERE run = ?`, [
+          run.id,
+        ]),
+      );
+      expect(Arr.reduce(counts, 0, (sum, [row]) => sum + (row?.n ?? 0))).toBe(2);
+      expect(Arr.map((yield* pushesOf([run.id])).get(run.id) ?? [], (push) => push.head)).toEqual([
+        toMr.head,
+        Str.repeat(40)("9"),
+      ]);
+    }).pipe(Effect.provide(recordsWithSql)),
+  ));
+
+test("a Run whose latest push line does not decode still reads its earlier push, not pushes not recorded", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const dir = yield* fs.makeTempDirectoryScoped({ prefix: "collie-task-push-torn-" });
+      yield* writeTask({
+        id: TASK,
+        workspace: "w1",
+        label: "payments | Handle duplicate refunds",
+        cwd: "/payments",
+        created_at: "2019-11-30T10:00:00Z",
+      });
+      const old = yield* madeRun(dir, {
+        id: "r-old",
+        task: TASK,
+        cwd: "/payments",
+        workflow: "implement",
+        created: "2020-01-01T10:00:00Z",
+        settled: targeting("mr:gitlab.example.com/payments/api!42"),
+      });
+      yield* recordPush(old.dir, {
+        at: "2026-12-09T11:00:00Z",
+        branch: "b-r-old",
+        head: Str.repeat(40)("1"),
+        mr: null,
+        url: null,
+        opened: false,
+      });
+      yield* RunRecords.use((records) => records.append("r-old", PUSHES, ['{"head":7}']));
+      const read = yield* readTaskChanges({
+        installation: "inst-pc",
+        runs: Effect.succeed([old]),
+        task: TASK,
+      });
+      expect(Arr.map(read?.changes[0]?.runs ?? [], (one) => [one.run, one.did])).toEqual([
+        ["r-old", "none"],
       ]);
     }).pipe(Effect.provide(recordsWithSql)),
   ));
@@ -565,5 +700,43 @@ test("a Run is a pusher only where the merge-request index records its push, wha
         task: TASK,
       });
       expect(Arr.map(read?.changes[0]?.pushers ?? [], (one) => one.run)).toEqual(["r-a", "r-c"]);
+    }).pipe(Effect.provide(recordsWithSql)),
+  ));
+
+test("the projection migration rebuilds each Run's pushes and last valid Disposition from its lines", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const dir = yield* fs.makeTempDirectoryScoped({ prefix: "collie-task-backfill-" });
+      const run = yield* madeRun(dir, { id: "r-back", task: TASK, workflow: "implement" });
+      const push = {
+        at: "2026-12-09T11:00:00Z",
+        branch: "b-r-back",
+        head: Str.repeat(40)("1"),
+        mr: "gitlab.example.com/payments/api!42",
+        url: API,
+        opened: true,
+      };
+      yield* recordPush(run.dir, push);
+      yield* recordDisposition(run.dir, {
+        at: "2026-12-09T12:00:00Z",
+        by: "mk",
+        kind: "merged",
+        ref: "none",
+        note: null,
+      });
+      yield* RunRecords.use((records) =>
+        Effect.all([
+          records.append("r-back", PUSHES, ['{"head":7}']),
+          records.append("r-back", "steering/disposition.jsonl", ['{"kind":"withdrawn"}']),
+        ]),
+      );
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`DELETE FROM collie_run_mr_pushes`;
+      yield* sql`DELETE FROM collie_run_push_latest`;
+      yield* sql`DELETE FROM collie_run_disposition_latest`;
+      yield* projectPushesAndDispositions;
+      expect((yield* pushesOf(["r-back"])).get("r-back")).toEqual([push]);
+      expect((yield* latestDispositions(["r-back"])).get("r-back")?.kind).toBe("merged");
     }).pipe(Effect.provide(recordsWithSql)),
   ));

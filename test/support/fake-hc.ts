@@ -40,7 +40,7 @@ export interface FakeHc {
   readonly turnEnds: (name: string) => Effect.Effect<void>;
   readonly stallNextSend: () => void;
   readonly reportedOnly: (names: ReadonlyArray<string>) => void;
-  readonly startBlocked: () => void;
+  readonly startBlocked: (named?: string) => void;
   // WARNING: the program is hung up when the terminal is killed.
   readonly runsAs: (pid: number) => void;
   readonly print: (name: string, text: string) => Effect.Effect<void>;
@@ -180,7 +180,7 @@ export const serveFakeHc = Effect.fn("FakeHc.serve")(function* (
   let seq = 0;
   let stall = false;
   const onlyReported = new Set<string>();
-  let blocked = false;
+  let blocked: string | null = null;
   let runsAs: number | null = null;
   const unstartable = new Set<string>();
   let bare = false;
@@ -477,13 +477,16 @@ export const serveFakeHc = Effect.fn("FakeHc.serve")(function* (
           if (argv[0] === "opencode" && argv.includes("--port")) {
             opencodeServer(terminal, argv);
           }
+          const startsBlocked = blocked !== null && Str.startsWith(blocked)(terminal.name ?? "");
           const prompt = argv[argv.indexOf("--prompt") + 1];
           if (argv.includes("--prompt") && prompt !== undefined) {
             yield* take(terminal, prompt);
           } else {
-            yield* setStatus(terminal, blocked ? "blocked" : "idle");
+            yield* setStatus(terminal, startsBlocked ? "blocked" : "idle");
           }
-          blocked = false;
+          if (startsBlocked) {
+            blocked = null;
+          }
           runsAs = null;
           return { result: view(terminal) };
         }
@@ -870,8 +873,8 @@ export const serveFakeHc = Effect.fn("FakeHc.serve")(function* (
         onlyReported.add(name);
       }
     },
-    startBlocked: () => {
-      blocked = true;
+    startBlocked: (named = "") => {
+      blocked = named;
     },
     runsAs: (pid) => {
       runsAs = pid;

@@ -34,9 +34,9 @@
 
 **Exhausted** — A Subscription with a window that applies to the Model and is used up: fully used, or reported by its source as reached (Codex's `rateLimitReachedType`, or its saying ordinary included usage is not allowed; a spend limit on credits beyond included usage is not used up). Its reset must still be ahead. A Subscription with no reading is never Exhausted. Being Exhausted never refuses or delays work. It only decides which agent does the work.
 
-**Fallback chain** — The human's `fallbacks` setting: an ordered list of `harness` or `harness/model` entries, shared across the Flock. It is tried after whatever the work itself prefers, including a Workflow's own `otherwise`. It is empty by default. The **Flock chat** has a chain of its own, `chatFallbacks` in Desktop's Settings, for this computer only. It is tried after the chat's own harness and model, judged by the same rules.
+**Fallback chain** — The human's `fallbacks` setting: an ordered list of `harness` or `harness/model` entries, shared across the Flock. It is tried after whatever the work itself prefers, including a Workflow's own `otherwise`. It is empty by default. A **Project Manager** has a chain of its own: its agent (the Project's override, or else `manager.agent`), then `manager.fallbacks`, judged by the same rules before each wake; a move along it is a **Rotation**. The **Flock chat** has none.
 
-**Fallback** — Work moved to the next agent with room because its agent's Subscription is Exhausted. If that is known before the agent starts, the recorded choice is simply another agent. Mid-work, Collie stops the agent and, once it is **Quiet**, starts a new one on the same operation, with the same prompt and a **Hand-over**; one that is not Quiet parks the Run on `predecessor-not-quiet` until it is. The new agent also takes the old one's place for later work. A Fallback is recorded with what it fell back from and why. In the **Flock chat** a Fallback keeps the conversation on another model of the same harness. On another harness it starts a new conversation, and Desktop's hand-over says where it came from and where the earlier transcript is.
+**Fallback** — Work moved to the next agent with room because its agent's Subscription is Exhausted. If that is known before the agent starts, the recorded choice is simply another agent. Mid-work, Collie stops the agent and, once it is **Quiet**, starts a new one on the same operation, with the same prompt and a **Hand-over**; one that is not Quiet parks the Run on `predecessor-not-quiet` until it is. The new agent also takes the old one's place for later work. A Fallback is recorded with what it fell back from and why. A **Project Manager**'s Fallback is a **Rotation**.
 
 **Hand-over** — What an agent taking over another's work reads first: one record the host builds, kept in the Run's records under a revision number, with every earlier revision kept too. The host fills in the Run, step and ticket; the outgoing agent and its **Incarnation**; the **Intent**'s goal and constraints; the plan revision, a digest of the plan directory; the branch, base and head, and whose any uncommitted work is; the ticket's criteria, each claimed met where the work's last Output answered it as met, beside the ids of the passing records at the head that answer names, or "claimed, unproved" where it names none; the Checks still owed; open findings by ledger id, and in a fix's hand-over the head they were reviewed at, so `git diff` from it shows what was done since; pending questions with their choice ids; and where the outgoing transcript and the Run's reports are. The outgoing agent adds only what its last Output said: its decisions, the approaches it rejected and its next action, absent where it wrote none, such as a Fallback mid-turn. When it goes out, its head, plan revision and whether there is uncommitted work are checked against the checkout: if any changed it is rebuilt once, and if it still does not match the Run parks on `hand-over-stale` and no agent starts. It goes out once per new agent, in that agent's first delivery, and it never repeats the progress the prompt carries. It is never proof: the gate reads the journal. A quota **Fallback** uses it. It also carries the **Task notes**: the comments and decisions humans posted on the Task after the Run's pin. A **Slice**'s agent gets it trimmed: the ticket, one line per accepted Slice, the Checks, the branch and head, and the Task notes, with no transcript, findings, questions or reports.
 
@@ -209,7 +209,7 @@ _Avoid_: stuck, failed, gave up.
 **Task note** — What a human says about a **Task** while its Run works. It is read by the next agent at its **Hand-over**, never typed into a running agent's pane.
 _Avoid_: steering a pane, injecting a message.
 
-**Task chat** — A conversation about one **Task**, held by a fresh agent opened on demand in the Task's worktree, seeded from its **Task context** and given the same setup as **Project chat**. It is how a human talks about a Task's work: a Run's own agents are never spoken to, and opening "an agent" from a Task opens a Task chat, never a Run's agent resumed.
+**Task chat** — A conversation about one **Task**: Claude Code's own TUI in a core terminal on the Task's Machine, started by the Task's host when asked and found again while it lives, at most one per Task. Opened with a `workspace` (ADR-draft-a-task-is-planned-in-its-own-chat), it plans before any Run: at the Projects root, or in a planning checkout of the named checkout when the Task has no Run checkout on disk, a worktree detached at its default branch's head in the Task's folder. Opened without one, it runs in the Task's worktree, or a folder of its own when none is on disk. It is seeded from its **Task context**, and keeps each message the human sends as a Task note. It is how a human talks about a Task's work: a Run's own agents are never spoken to, and opening "an agent" from a Task opens a Task chat, never a Run's agent resumed. Against a host that cannot start one, Desktop draws the conversation itself. It writes its plan to the **Task spec**. Questions from the Task's build are delivered to it while it lives.
 _Avoid_: takeover, resuming a Run's agent, loop agent.
 
 **Flock chat** — Desktop's conversation about the **Flock**: one live conversation per scope
@@ -236,11 +236,23 @@ Linear project. It may name one repository by its forge identity, as context for
 **Backlog**, **Suggested Projects** and description; it never bounds which Tasks it holds.
 It has a **Backlog** and carries a **Project description**. [ADR-draft-a-projects-board-and-chat-share-a-scope](docs/adr/draft-a-projects-board-and-chat-share-a-scope.md),
 [ADR-draft-a-project-names-its-repository](docs/adr/draft-a-project-names-its-repository.md)
+It keeps its own **Artefacts**, which every **Run** started in it is given by reference in its
+Task briefing. Any Actor attaches one; only a human removes one, and anyone restores it
+([ADR-draft-a-project-keeps-its-own-artefacts](docs/adr/draft-a-project-keeps-its-own-artefacts.md)).
 A Project may name **Shared branches** ([ADR-draft-tasks-merge-into-a-shared-branch](docs/adr/draft-tasks-merge-into-a-shared-branch.md)).
 
 **Backlog** — A **Project**'s open issues: its linked Linear project's, else its repository's
 open forge issues, else none. Each is shown beside the **Task** that took it in, if one did.
 Reading it takes nothing in; taking an issue in makes or opens its Task.
+Each Linear row carries whether its issue is finished, waiting, or not judged, and why
+([ADR-draft-a-finished-issue-is-moved-on-the-humans-confirmation](docs/adr/draft-a-finished-issue-is-moved-on-the-humans-confirmation.md)).
+
+**Finished issue** — A **Project**'s open Linear issue whose **Task**'s merge requests, those
+not closed unmerged and at least one, are all in production (or, where the repository has no
+production environment, in a release tag), with no **Run** of the Task going. Collie proposes
+moving it to its team's completed state, and only a human's yes moves it: the operator, or
+chat carrying their words. A move can be undone while the issue is still in the state Collie
+set. [ADR-draft-a-finished-issue-is-moved-on-the-humans-confirmation](docs/adr/draft-a-finished-issue-is-moved-on-the-humans-confirmation.md)
 
 **Suggested Project** — A derived proposal of a **Project** for a repository under the
 **Projects root** that **Unsorted** Tasks work in and no unarchived Project names, carrying
@@ -269,17 +281,93 @@ the approved wording for agents; the **Project handover** is the Manager's open 
 by the operator and agents working on one **Task**. It can exist before the first **Run**
 and spans later Runs and agents working in parallel.
 
+**Task spec** — A **Task**'s plan, kept by its host as numbered revisions of one markdown text
+and its tickets: written with `task_edit_spec` (by the Task chat while the Task is planned) or
+adopted from a Run's **Plan directory**. Its host says whether it is ready to hand over: tickets,
+each with acceptance criteria and a repository, and no open question on the Task. `task_start`
+starts a Run into the Task from one revision, written out as a plan directory; an agent's
+`task_start` waits for a human's yes (ADR-draft-a-task-is-planned-in-its-own-chat).
+_Avoid_: "Hand to Collie" as a term; it is Desktop's label for `task_start`.
+
 **Project chat** — The **Flock chat** focused on one **Project**, with its own history and
 each turn starting with that Project's **Tasks**. It is not an overseer: it keeps this
 computer's write, edit and shell tools and each Machine's `collie_write` and `collie_edit`.
-It hears its Project's **News** and speaks first about it, even when nobody has opened it
-since Desktop started: Desktop keeps one for every unarchived Project, and its harness
-starts on its first turn. Opening that Project brings its conversation back beside its
-board.
+It stands in for the **Project Manager** only where the Project's host serves none: there it
+hears its Project's **News** and speaks first about it, even when nobody has opened it since
+Desktop started, since Desktop keeps one for every such unarchived Project and its harness
+starts on its first turn. While a Manager is paused, its Project's News goes to the **Flock
+chat**, and its Project chat is opened only when the Flock chat asks that Manager a question.
+For a Project whose host runs a listening Manager, Desktop keeps no Project chat. Opening that Project brings
+its conversation back beside its board.
 
-**Project Manager** — An agent responsible for the long-term health of a **Project** and
-its **Tasks**. Operators and agents can consult it about a Task in the context of that
-Project.
+**Project Manager** — The long-lived agent of one unarchived **Project**: a harness's own
+TUI in a core terminal `collie-manager-<project id>` on the host that keeps the Project, in
+the Project's folder under that host's state directory, reaching Collie through **Collie
+tools**. That host starts it on its first wake or open, wakes it on its Project's **News**
+by its **Wake policy**, and ends it when the Project is archived; nothing keeps it alive in
+between. Its calls are an agent's carrying its Project, so its Project's Tasks bound it. It
+starts work, follows up, heals and answers Run questions on its own; it never archives a
+Project, merges into the default branch, releases or stages, and its description edits and
+hand-overs wait for a human's yes. It acts within its **Manager grants**, which the host
+judges whichever door its act comes through, and writes what it does to its **Manager log**
+([ADR-draft-a-project-managers-authority-is-granted-per-project](docs/adr/draft-a-project-managers-authority-is-granted-per-project.md)). Its agent is `manager.agent`, `manager.effort` and
+`manager.fallbacks`, overridable per Project. Its state is **Asleep**, **Woken** (with
+what woke it), **Working** or **Waiting on you**, derived on the host. It never compacts; it
+has a **Rotation** instead. Operators and agents consult it about a Task in the context of
+that Project. Where its host serves none, the **Project chat** stands in for it
+([ADR-draft-a-project-manager-is-a-long-lived-agent-of-its-project](docs/adr/draft-a-project-manager-is-a-long-lived-agent-of-its-project.md)).
+_Avoid_: the Project chat as the Manager where a host serves one.
+
+**Wake policy** — How a **Project Manager**'s host decides to wake it, kept on the Project
+record: `routine` `warm` (the default) or `next`, optional quiet hours, and a check-in
+`off`, `30m` or `2h`. Urgent **News** (a decision or consequential item, a Run ending
+included) wakes it at once, or when its turn ends; routine News only when `warm`, outside
+quiet hours, while it is idle and its last turn ended under 5 minutes ago. Anything else is
+held, and every wake carries everything held. Decided only when the host learns something,
+never polled. Pause stops its wakes and sends its Project's News to the **Flock chat**
+([ADR-draft-news-wakes-the-project-that-owns-it](docs/adr/draft-news-wakes-the-project-that-owns-it.md)).
+
+**Rotation** — A **Project Manager**'s fresh harness session in place of compaction: at
+its turn's end the host ends its terminal and starts a new one, seeded from the **Project
+handover** and everything held, recorded with its cause — `size` (context past
+`compact_at_tokens`), `fallback`, `usage-returned`, `setting`, `asked` or `started`.
+Never on a clock ([ADR-draft-a-project-manager-is-a-long-lived-agent-of-its-project](docs/adr/draft-a-project-manager-is-a-long-lived-agent-of-its-project.md)).
+Its seed also carries its **Manager grants** and its newest **Manager log** entries.
+_Avoid_: compaction, for a Manager.
+
+**Manager grants** — What a **Project Manager** may do without asking, set by the human per
+**Project** on its record: `start` (start work), `follow_up`, `heal`, `answer` (Run
+questions), `past_usage` (fall back past its usage limit) and `merge_shared` (give the
+**Go** of a merge into a **Shared branch** of its Project), each `own` ("On its own",
+the default) or `ask` ("Ask me"). The host refuses a Manager's act whose grant is `ask`
+and tells it to raise an **Escalation** with the act as an option; acts outside the six are
+not gated. `merge_shared` is judged by the host at each Go rather than when the Manager acts,
+since starting a Release Run that waits harms nothing. Locked to the human, and opened by no grant: answering a Go (a question marked
+`shipping`) or picking an option marked so, such as `Release` or `Stage` at "What
+next?", so merging into the default branch, releasing and staging; picking an option
+declared the human's say, such as Release's `Release without a Helle claim` or `Post for
+approval`, or answering any question a Stage Run asks; starting a Release or a Stage, whose
+start can ship without a further Go (a Merge, a Release that merges alone, is not one: its start is under `start`); and archiving a Project. Anyone may narrow a grant to `ask`; only the
+human widens one to `own`, since a Manager that could would authorise itself. A human, or
+chat carrying their words, is never bound by them. Not a Run's **Authority**, which is what
+Collie may do to one Run without a new request ([ADR-draft-a-project-managers-authority-is-granted-per-project](docs/adr/draft-a-project-managers-authority-is-granted-per-project.md)).
+_Avoid_: "authority", for a Manager's.
+
+**Manager log** — What a **Project Manager** did on the human's behalf, kept on its
+Project's host: each act it carried out, with the grant that allowed it, its reasoning, its
+evidence, its receipt and its **Undo** where one exists, and each **Escalation** it raised
+with its options and the human's answer. Its own record-keeping (Task posts, commitments,
+follows) is not logged, nor is an act the host refused; a `task_decision` is, since it
+records a choice not to act. An entry is the Manager's account of an act already done, not a
+**Decision**, which is what a Task waits on a human for ([ADR-draft-a-project-managers-authority-is-granted-per-project](docs/adr/draft-a-project-managers-authority-is-granted-per-project.md)).
+_Avoid_: "decision log".
+
+**Undo** — Taking back one **Manager log** entry's act by carrying out the inverse the host
+stored with it: stop a Run it started, resume one it stopped, lift or restore a hold, file a
+Task back, remove or re-pause a Schedule, unstar or star. Anyone may ask, once per entry; it
+runs as whoever asked, under every ordinary check, is recorded on the entry and is told to
+the Manager. An act with no inverse, such as an answer or a delivered message, has none. Not
+an **Escalation**'s answer, which chooses an act not yet done and is the human's alone ([ADR-draft-a-project-managers-authority-is-granted-per-project](docs/adr/draft-a-project-managers-authority-is-granted-per-project.md)).
 
 **Project handover** — A Project's current record of what its **Project Manager** owes,
 what it is waiting for and where to follow up. It survives changes of chat session,
@@ -288,7 +376,8 @@ each with its Task, its source, the response still outstanding and when it was l
 A stale one is rechecked at its source, never closed for its age; a closed one is recorded
 on its Task, through the Machine that keeps that Task. What reaches a commitment's Task after
 its last check shows as a follow-up until it is recorded on the commitment, once.
-Each Project chat turn carries the most relevant open ones.
+Each Project chat turn carries the most relevant open ones, and a **Rotation** seeds the
+Manager's new harness session from it.
 
 **Chat harness** — Which native chat Collie opens with, `claude` (the default, on an
 existing installation as much as a new one) or `pi`, from `chat_harness` in `config.json`.
@@ -316,11 +405,18 @@ by none when its Task is in no Project or it has no Run; nothing about the owner
 stored, so a moved Task's News follows it. A **Project chat** hears its Project's items,
 the **Flock chat** every item no listening Project chat can take (no Project, an archived
 one, or one unknown to that Desktop), and a **Task chat** none; a Herd's Native chat still
-hears its whole Herd. While Desktop's "speaks first" setting is on, a decision or
+hears its whole Herd. An **Escalation** is News too: an urgent `escalation` item owned by
+no Project, so the Flock chat hears it and the Manager that raised it does not, superseded
+once it is answered ([ADR-draft-a-project-managers-authority-is-granted-per-project](docs/adr/draft-a-project-managers-authority-is-granted-per-project.md)). While Desktop's "speaks first" setting is on, a decision or
 consequential item starts a turn at once, and a routine or try-it one only while the
 conversation's last turn ended less than 5 minutes ago; otherwise an item goes with the
 conversation's next turn
 ([ADR-draft-news-wakes-the-project-that-owns-it](docs/adr/draft-news-wakes-the-project-that-owns-it.md)).
+Where the Project's host runs a listening **Project Manager**, it hears its Project's items
+instead of a Project chat, on its **Wake policy**: an item it has not been woken with is
+held, and its receipts are the conversation `manager:<project>`'s, settled `read` when
+the Dispatcher confirms the wake's turn started. An item from a Run on another Machine is
+offered to the host that keeps its Project over the paired link.
 
 **Collie tools** — What a chat may reach, over Collie's own shared operations. Most read — `collie_herd`, `collie_run`, `collie_workspaces`,
 `collie_receipts`, `collie_definitions`, `collie_installation`, `collie_report`, `collie_news` — Herd-wide,
@@ -365,13 +461,25 @@ finding, which is an agent's.
 **Proposal** — A durable, hash-bound set of actions. Explicit requests execute through
 this record immediately. Unsolicited background suggestions remain pending.
 
-**Escalation** — A Proposal that names the Task it is about and waits for the operator:
-a hard-to-reverse destructive choice with no recoverable backup, which the Manager or an
-agent proposes with `collie_propose`'s `escalate`. It binds its actions and each named
+**Escalation** — A Proposal that names the Task it is about, or only a **Project**, and
+waits for the operator: a hard-to-reverse destructive choice with no recoverable backup,
+which the Manager or an agent proposes with `collie_propose`'s `escalate`, or a
+**Project Manager**'s question
+about what its **Manager grants** leave to the human. That question carries two to four
+options in a **Choice**'s shape, one the **Recommended solution**, each with the actions
+it would carry out, and may name only the Manager's Project when it is about no single
+Task. The human answers with an option and optional words; its actions are carried out as
+that human, so a picked Release is their Go, and the answer is delivered to the Manager and
+recorded in its **Manager log**. It binds its actions and each named
 Run's tree as it stood, so a yes after the tree moved applies nothing. It never expires,
-puts its Task in **Needs you** once, and only a human's yes confirms it: the operator, or
-chat carrying their words. Its answer is posted on the Task as a decision. A reversible
-choice is never one: it is settled with `task_decision`.
+puts its Task in **Needs you** once (one naming only a Project counts toward its Manager's
+**Waiting on you** instead), and only a human's yes confirms it: the operator, or
+chat carrying their words. Its answer is posted on its Task as a decision, when it names
+one. A reversible choice is never a destructive one: it is settled with `task_decision`.
+A reversible act a Manager's grants leave to the human, such as a hold under `heal: ask`,
+is a guided one, because a `task_decision` cannot authorise it. An agent's `task_start` is recorded
+the same way, bound to the **Task spec** revision it names: an agent never sends a plan to be
+built without a human's yes.
 
 **Guidance** — An instruction the operator approved for a **Project**, in the words they
 approved. It starts as a Proposal with one `guidance` action, made with `collie_propose`:
@@ -803,10 +911,12 @@ workspace or a choice of terminal backend. Every live Incarnation is core's.
 parent, or the Run whose `runs/<id>/plan` an `implement` builds, however it was started. The only Runs whose agents
 a Run's agents are pointed at.
 
-**Hand-off** — What one Run's agent is told about a live agent of a Run in its **Lineage**:
-the implementer's prompt names the pane of the planner of the plan it was started from and
-tells it to ask there rather than stop, and with no planner live in its lineage, to decide
-and record the decision under `assumptions` in its Output. Another Run's agent in the same
+**Hand-off** — What one Run's agent is told about where to ask: its Task's live **Task chat**,
+which belongs to no Run, or a live agent of a Run in its **Lineage**. The implementer's prompt names its Task's **Task chat** while one is live, then the pane of the
+planner of the plan it was started from, and tells it to ask there rather than stop; with
+neither live, it decides and records the decision under `assumptions` in its Output. The
+Task chat is reached with `task_chat` and a `text`, and answers with `collie_do deliver`
+(ADR-draft-a-task-is-planned-in-its-own-chat). Another Run's agent in the same
 role is never named, however recently it was started from the same place. Nothing is typed
 into another Run's pane on its behalf.
 
@@ -978,7 +1088,13 @@ is that Run's first Go for the head it read at its start, while nobody's approva
 The first holds for one head: a head that moves takes it back.
 The second holds for what it sends. Before a merge, that is the head on stage, so the same
 rule applies. After one, it is one tag and the production jobs that tag names. Who answered
-is recorded, never a reason to refuse. A Workflow can declare the Go's action and head
+is recorded, never a reason to refuse, except to a **Project Manager**: its **Manager
+grants** never let it answer a Go, pick an option that gives one, or start a Release or a
+Stage. The one exception is a merge alone into a **Shared branch** of its Project: for a Run
+the Manager started, its `merge_shared` grant set to "On its own" is the Go, judged by the
+host at each Go against every merge request's target as the forge reads it then, never the
+default branch, so the **Final merge request**'s Go stays the human's
+([ADR-draft-a-merge-request-is-released-on-a-humans-go](docs/adr/draft-a-merge-request-is-released-on-a-humans-go.md) D10). A Workflow can declare the Go's action and head
 or tag on `ask`; the host shows it in **Ready to ship** only while its gates hold.
 Merge and Stage from a Release Run use **Ready to release**; Deploy uses the host's
 recorded stage proof for that head or tag. Staging an open merge request without merging it is
@@ -1017,11 +1133,15 @@ What each is for, what it needs, and how they chain: `docs/workflows.md`.
 
 **Checks** — The commands Collie runs itself to prove one Run. Each is an executable and its arguments, bound argument for argument and run in a tree the Run owns, and nobody approves them. They are the ones given with the start (`run start --verify`, or chat's `start` with `verify`), else the project's `.collie/verify.json` as the Run's base has it, the ref a checkout for it is cut from, whatever the checkout it was started in holds (ADR-draft-a-runs-checks-are-read-where-its-checkout-starts), else the checks remembered for the checkout's remote (`~/.collie/user/verify/<host>/<path>.json`, written by `run intent remember` or chat's `remember_verification`), else `~/.collie/user/verify.json`. The first found is taken whole and kept with the Run: in its Intent's `run_verification`, or in the host's record for a workflow module's Run. Where none of those has any, the Run's own agent names them from what the repository says proves its work, before it builds, and Collie records and runs them without asking. Anyone (a human, chat, or the Run's agent) adds or withdraws a check on a live Run with `run intent verification` (chat's `set_verification`). The gate reads them at every pass. Nobody is asked to approve one, and no start is refused for want of one. A Run whose agent still names none after its gate fixes is held unproved, as a failing check is (ADR-0055). An agent may `collie verify` anything but the Run's own Checks, which only the gate runs: given one, `collie verify` answers with its latest record on the tree, or refuses and names the gate, for a human as for an agent (ADR-draft-a-runs-checks-are-run-by-its-gate). A check may be **left to CI**: its entry names, as `ci`, the merge request pipeline job that proves it. Nobody runs it locally, the gate skips it, and once the merge request is open the Run waits for that job on the merge request's head commit; a failed job is a fix round like a failed check (ADR-draft-a-check-left-to-ci-is-proved-by-its-pipeline-job). Formerly the "approved set"; code still calls them `approved`.
 
-**Artefact** — Material a Run's host retains for inspection, addressed by its owning
-installation, Run, and id. Content revisions are immutable; seen names an exact revision.
+**Artefact** — Material a host retains for inspection, owned by a Run or a **Project** and
+addressed by installation, owner, and id. A Run-owned Artefact reads as before: installation,
+Run, and id. Content revisions are immutable; seen names an exact revision.
 An Attachment remains what the Run was given, an Output remains an agent's structured
 answer, and Evidence remains proof. Listing material changes none of those meanings
-([ADR-draft-a-run-retains-its-material-by-revision](docs/adr/draft-a-run-retains-its-material-by-revision.md)).
+([ADR-draft-a-run-retains-its-material-by-revision](docs/adr/draft-a-run-retains-its-material-by-revision.md),
+[ADR-draft-a-project-keeps-its-own-artefacts](docs/adr/draft-a-project-keeps-its-own-artefacts.md)).
+A Project-owned Artefact is a snapshot taken when it is registered; it is given to the
+Project's Runs, never copied into them, and is not one of their Attachments.
 An external Artefact — a link, Claude artefact, or Site — is identified by its provider
 resource within its namespace, or by its URL; what a caller says of it is
 **caller-reported**, and only a verified provider reader makes it **provider-verified**.
@@ -1040,7 +1160,11 @@ resource within its namespace, or by its URL; what a caller says of it is
 
 **Final merge request** — The one merge request from a **Shared branch** onto the default branch. It is opened by a `final` Run of the `shared-branch` Workflow and belongs to the shared branch's Task, the only place Release and Stage are offered for that branch's work. To be built ([ADR-draft-tasks-merge-into-a-shared-branch](docs/adr/draft-tasks-merge-into-a-shared-branch.md)).
 
-**Merged in** — A Task whose merge request merged into a **Shared branch**. It is **Landed** as any merged one already is; to be built, its status names the branch: "Merged into `<branch>`".
+**Merged in** — A Task whose merge request merged into a **Shared branch**. It is **Landed** as any merged one already is; to be built, its status names the branch: "Merged into `<branch>`". One the **Project Manager** merged under its grant also carries its receipt (who, when, the merge sha) and **Revert the merge**; once reverted, it reads "Reverted on `<branch>`".
+
+**Eligible approver** — One the forge allows to approve a merge request under its rules for the target branch: a code owner, or an approval rule's eligible approver. Read from the forge, never inferred, and unknown where the forge does not say, in which case the Task says the forge does not say who may approve. Whether the human is one is a read of its own: a Task waiting on an approval is in **Needs you** only where the forge says the human may give it, and stays where it is when the forge says no or does not say, whether or not the others are known.
+
+**Revert the merge** — A merge request on the target branch that reverts a merged merge request's merge commit, opened by a `revert-merge` Run in the same Task: the **Undo** of a **Project Manager**'s merge. It never pushes to the branch, merges or force-pushes; a rebase merge of several commits has no single commit to revert and is refused.
 
 **Acceptance criterion** — One checkbox under a ticket's Acceptance criteria heading: something the implement Run can show before its merge request. The builder's Output answers each with how it is met (a test, a file), `not met: <reason>`, or `after merge: <reason>` where only CI, a merge or a deploy can show it. One unanswered or not met goes back to the builder before any reviewer sees the work, and the criteria are read again before each hand-back, so an amended ticket is judged as it reads now. The reviewer is shown every answer, and raises as blocking an `after merge` the Run could have shown. An outcome the planner already knows only a merge or a deploy can show is listed under the ticket's `## After merge` heading instead, and is not a criterion. Both reach the merge request under **Not settled by the run** (ADR-draft-a-criterion-is-what-the-run-can-show-before-its-merge-request). Anyone may **tick** a criterion to record that they checked it by hand: a Task record naming who and when, which holds while the criterion reads the same. Only a human's tick counts as checked; an agent's reads as that agent saying it is met. A tick is not proof: Release warns about criteria no human ticked and never refuses for them (that ADR's D5).
 
@@ -1092,7 +1216,7 @@ failed attempts that named each, so a test that keeps flaking can be found.
 
 **Chain** — Starting another Workflow from a Run, with `child`: typed input decoded against the child's schema before it is admitted, a stable invocation name, and the child recorded as this Run's. Replaying the parent reuses the child it already has. A child started as work of its own is a Task of its own, and still this Run's. A fan-out chains several at once, one per Change a plan names; see Change run.
 
-**Plan directory** — The `plan/` folder inside a Run: SPEC.md and the ticket files. It is the hand-off from `plan` to `implement` and never lives in the repository. Every ticket names the repository it changes with a `Repo:` line: a path under the Run's root, `.` for the root itself, never absolute and never containing `..`.
+**Plan directory** — SPEC.md and the ticket files: the hand-off to `implement`, never in the repository. It has one of two owners. A Run's is the `plan/` folder inside the Run that planned it. A Task's is a **Task spec** revision a Run was started from, written out once in the Task's own folder and read in place by every Run started from it, never copied into a Run or rewritten (ADR-draft-a-task-is-planned-in-its-own-chat). Every ticket names the repository it changes with a `Repo:` line: a path under the Run's root, `.` for the root itself, never absolute and never containing `..`.
 
 **Projects root** — The one directory every checkout a human works in lives under: the gitte folder by default, else a configured one. A Run started from the Home is rooted there, because the Home has no checkout of its own and the human names none; a plan's `Repo:` lines are then paths under it.
 
@@ -1177,6 +1301,8 @@ one, started late. An occurrence that falls due while the Run the Schedule last 
 not settled waits for it, so a Schedule has one Run going at a time. Pausing stops it
 without catching up. A Run it starts is any Run, placed as a fresh start, and its record
 says which Schedule started it ([ADR-0052](docs/adr/0052-a-schedule-is-a-saved-start-its-host-fires.md)).
+A **Project Manager**'s check-in is a Schedule whose occurrence wakes that Manager and
+starts no Run, and does nothing in its quiet hours ([ADR-draft-news-wakes-the-project-that-owns-it](docs/adr/draft-news-wakes-the-project-that-owns-it.md)).
 
 **Self-improve Run** — One execution of the shipped `self-improve` Workflow, in a project's checkout: one day of Runs, that project's (`runs=checkout`) or its whole Machine's (`runs=machine`, which alone files Collie's own `defect`s), read with the installed `retro` skill, what they show is wrong filed or commented on that checkout's forge, and up to `improvements` **Improvements** started and waited on ([ADR-0053](docs/adr/0053-collie-files-and-fixes-what-its-own-runs-show.md)).
 

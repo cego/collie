@@ -155,6 +155,76 @@ const rosterWait = Config.Duration("COLLIE_ROSTER_READ_WITHIN").pipe(
   ),
 );
 
+export const TASK_CHAT_LABEL = "task-chat";
+
+export interface TaskChatTerminal {
+  readonly task: string;
+  readonly terminal: string;
+  readonly harness: string;
+  readonly model: string;
+  readonly status: AgentStatus;
+}
+
+const taskChatOf = (terminal: HcTerminal) => {
+  const task = terminal.labels[TASK_CHAT_LABEL];
+  if (terminal.state !== "live" || task === undefined || !terminal.name) {
+    return [];
+  }
+  const returned: ReadonlyArray<TaskChatTerminal> = [
+    {
+      task,
+      terminal: terminal.name,
+      harness: terminal.labels.harness ?? "",
+      model: terminal.labels.model ?? "",
+      status: coreStatus(terminal),
+    },
+  ];
+  return returned;
+};
+
+export const MANAGER_LABEL = "project-manager";
+
+export interface ManagerTerminal {
+  readonly project: string;
+  readonly terminal: string;
+  readonly harness: string;
+  readonly model: string;
+  readonly effort: string;
+  readonly status: AgentStatus;
+}
+
+const managerOf = (terminal: HcTerminal) => {
+  const project = terminal.labels[MANAGER_LABEL];
+  if (terminal.state !== "live" || project === undefined || !terminal.name) {
+    return [];
+  }
+  const returned: ReadonlyArray<ManagerTerminal> = [
+    {
+      project,
+      terminal: terminal.name,
+      harness: terminal.labels.harness ?? "",
+      model: terminal.labels.model ?? "",
+      effort: terminal.labels.effort ?? "",
+      status: coreStatus(terminal),
+    },
+  ];
+  return returned;
+};
+
+const sameManagers = Arr.makeEquivalence<ManagerTerminal>(
+  (before, after) =>
+    before.project === after.project &&
+    before.terminal === after.terminal &&
+    before.status === after.status,
+);
+
+const sameChats = Arr.makeEquivalence<TaskChatTerminal>(
+  (before, after) =>
+    before.task === after.task &&
+    before.terminal === after.terminal &&
+    before.status === after.status,
+);
+
 const isAgentTerminal = (terminal: HcTerminal) =>
   terminal.state === "live" && Boolean(terminal.name) && terminal.labels[RUN_LABEL] !== undefined;
 
@@ -195,6 +265,7 @@ interface Told {
   readonly named: HcTerminal["name"] | undefined;
   readonly moved: { readonly pane: string; readonly agent: HcTerminal | undefined } | undefined;
   readonly agents: ReadonlyMap<string, HcTerminal> | undefined;
+  readonly view: HcSnapshot | undefined;
 }
 
 // WARNING: applyNote and this update the view and agents in place, so a note carries only the agent it moved, and a resync a copy of them all.
@@ -206,7 +277,13 @@ export const toldOf = (view: HcSnapshot, agents: Map<string, HcTerminal>, note: 
         agents.set(pane, terminal);
       }
     }
-    const resync: Told = { note, named: undefined, moved: undefined, agents: new Map(agents) };
+    const resync: Told = {
+      note,
+      named: undefined,
+      moved: undefined,
+      agents: new Map(agents),
+      view,
+    };
     return resync;
   }
   const pane = note.method === "event" ? note.params.terminal : undefined;
@@ -229,6 +306,7 @@ export const toldOf = (view: HcSnapshot, agents: Map<string, HcTerminal>, note: 
     named: seen?.name,
     moved: moves ? { pane, agent } : undefined,
     agents: undefined,
+    view,
   };
   return told;
 };
@@ -353,6 +431,7 @@ const sharedTold = (socket: string) =>
         named: undefined,
         moved: undefined,
         agents: new Map(shared.agents),
+        view: shared.view,
       };
       return Stream.concat(Stream.succeed(resynced), rest);
     }),
@@ -536,6 +615,61 @@ export class Herdr {
   terminalsEnded() {
     const returned: Stream.Stream<void, never, PlatformServices> = this.followed((type) =>
       ["finished", "lost", "removed"].includes(type),
+    );
+    return returned;
+  }
+
+  taskChats() {
+    const returned: Stream.Stream<
+      ReadonlyArray<TaskChatTerminal>,
+      never,
+      PlatformServices
+    > = this.told().pipe(
+      Stream.map(({ view }) =>
+        view === undefined ? [] : Arr.flatMap([...view.terminals.values()], taskChatOf),
+      ),
+      Stream.changesWith(sameChats),
+    );
+    return returned;
+  }
+
+  taskChat(task: string) {
+    const returned: HerdrEffect<TaskChatTerminal | undefined> = this.onCore((socket) =>
+      coreCall(socket, "terminal.list", {}).pipe(
+        Effect.map((listed) =>
+          Arr.findFirst(Arr.flatMap(listed.terminals, taskChatOf), (one) => one.task === task).pipe(
+            Option.getOrUndefined,
+          ),
+        ),
+      ),
+    );
+    return returned;
+  }
+
+  managers() {
+    const returned: Stream.Stream<
+      ReadonlyArray<ManagerTerminal>,
+      never,
+      PlatformServices
+    > = this.told().pipe(
+      Stream.map(({ view }) =>
+        view === undefined ? [] : Arr.flatMap([...view.terminals.values()], managerOf),
+      ),
+      Stream.changesWith(sameManagers),
+    );
+    return returned;
+  }
+
+  manager(project: string) {
+    const returned: HerdrEffect<ManagerTerminal | undefined> = this.onCore((socket) =>
+      coreCall(socket, "terminal.list", {}).pipe(
+        Effect.map((listed) =>
+          Arr.findFirst(
+            Arr.flatMap(listed.terminals, managerOf),
+            (one) => one.project === project,
+          ).pipe(Option.getOrUndefined),
+        ),
+      ),
     );
     return returned;
   }

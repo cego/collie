@@ -6,9 +6,9 @@ import type { Schema } from "effect";
 import type { Mutable } from "effect/Types";
 import type { Artefact } from "./artefact-model";
 import type { Disposition } from "./board-model";
-import { latest, readDispositions, refRuns } from "./disposition";
+import { latestDispositions, refRuns } from "./disposition";
 import { MAX_LIMIT } from "./run-list";
-import { readAhead, RunRecords, runOfDir } from "./run-records";
+import { runOfDir } from "./run-records";
 import { factsOfView, newestFirst } from "./runs";
 import type { RunFacts } from "./runs";
 import { Registry } from "./engine";
@@ -45,8 +45,10 @@ const view = (spec: TaskSpec) => {
       id: ticket.id,
       title: ticket.title,
       blockedBy: ticket.blockedBy,
+      repo: ticket.repo ?? null,
       criteria: ticket.criteria,
       afterMerge: ticket.afterMerge,
+      text: ticket.text,
     })),
     source:
       spec.source === null
@@ -275,23 +277,10 @@ export const readTaskRuns = Effect.fn("TaskRuns.read")(function* <E, R>(input: {
           () => runs.length - 1,
         ) + 1;
   const page = Arr.take(Arr.drop(runs, from), Math.min(Math.max(input.limit ?? 20, 1), 100));
-  const records = yield* RunRecords;
   // WARNING: read for every Run of the Task, so a Run on another page still names its successor.
-  const dispositions = Effect.forEach(
-    runs,
-    (run) =>
-      readDispositions(run.dir).pipe(
-        Effect.orElseSucceed(() => []),
-        Effect.map((lines) => [run.id, latest(lines)] as const),
-      ),
-    { concurrency: 4 },
-  ).pipe(
-    Effect.provideService(
-      RunRecords,
-      readAhead(
-        records,
-        Arr.map(runs, (run) => runOfDir(run.dir)),
-      ),
+  const dispositions = latestDispositions(Arr.map(runs, (run) => runOfDir(run.dir))).pipe(
+    Effect.map((read) =>
+      Arr.map(runs, (run) => [run.id, read.get(runOfDir(run.dir)) ?? null] as const),
     ),
     Effect.flatMap((latests) => {
       const ours = new Set(Arr.map(runs, (run) => run.id));
@@ -407,7 +396,17 @@ export const readFinishedTasks = Effect.fn("FinishedTasks.read")(function* (inpu
           };
           const ended: FinishedTask =
             row.ending === null ? listed : { ...listed, ending: row.ending };
-          const merged: FinishedTask = row.mr === null ? ended : { ...ended, mr: row.mr };
+          const withMr: FinishedTask = row.mr === null ? ended : { ...ended, mr: row.mr };
+          const merged: FinishedTask =
+            row.merged_into === null
+              ? withMr
+              : {
+                  ...withMr,
+                  mergedInto:
+                    row.merged_into_shared === null
+                      ? { branch: row.merged_into }
+                      : { branch: row.merged_into, shared: row.merged_into_shared },
+                };
           return row.archived_by === "age" || row.archived_by === "hand"
             ? { ...merged, archivedBy: row.archived_by }
             : merged;

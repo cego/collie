@@ -11,7 +11,7 @@ use collie_desktop_board::pages::about::{Line, UPGRADE_SAID, described, line_dif
 use collie_desktop_board::pages::clock::{Zone, epoch_ms};
 use collie_desktop_board::shell::Page;
 use collie_desktop_protocol::generated::{Capabilities, FlockItem};
-use rune::{Key, KeyEvent, Mods, Runtime};
+use rune::{Key, KeyEvent, Mods, Runtime, TextEdit};
 use serde_json::{Value, json};
 use support::{flock_app, path_of, runtime, said, settle, tap};
 
@@ -80,7 +80,7 @@ fn opened(harness: &Harness<App>, read: Value) -> (Runtime<App>, f64) {
     runtime.update(|app, tx| app.open_scope(Some(scope("pay")), tx));
     let mut at = 2000.0;
     runtime.frame_at(at);
-    tap(&mut runtime, "project-about", &mut at);
+    tap(&mut runtime, "project-tab-about", &mut at);
     harness.fake.answer("capabilities", Ok(capable()));
     settle(harness, &mut runtime);
     harness.fake.answer("projectAbout", Ok(read));
@@ -140,7 +140,7 @@ fn blocks(items: usize) -> String {
 }
 
 #[test]
-fn the_scoped_boards_toolbar_opens_about_for_that_project() {
+fn the_project_pages_about_tab_opens_about_for_that_project() {
     let harness = Harness::<App>::new();
     let (runtime, _) = opened(&harness, about(json!({})));
     assert_eq!(runtime.state.nav.page, Page::About);
@@ -890,4 +890,329 @@ fn a_description_saved_from_a_source_shows_its_tag_beside_the_author() {
     let harness = Harness::<App>::new();
     let (runtime, _) = opened(&harness, about(json!({})));
     assert!(!shows(&runtime, "about-source"));
+}
+
+fn attached(id: &str, title: &str, by: Value, seen: Value, bytes: &[u8]) -> Value {
+    use sha2::Digest;
+    json!({"installation": "i-vm", "id": id, "owner": "project-pay", "kind": "file",
+        "role": "input", "title": title, "ref": format!("artefact:{id}"), "source": format!("/files/{title}"),
+        "mediaType": "text/markdown", "size": bytes.len(), "revision": 2,
+        "digest": format!("{:x}", sha2::Sha256::digest(bytes)),
+        "created": null, "updated": null, "registeredAt": "2026-12-01T00:00:00Z",
+        "observedAt": "2026-12-08T12:00:00Z", "detectedAt": "2026-12-08T12:00:00Z", "seen": seen,
+        "sourceAvailability": "available", "retainedAvailability": "available", "reason": null,
+        "registeredBy": by})
+}
+
+fn agent(name: &str) -> Value {
+    json!({ "origin": "mcp", "requestId": "q-1", "from": { "agent": name } })
+}
+
+fn human() -> Value {
+    json!({ "origin": "desktop", "requestId": "q-2" })
+}
+
+fn seen(revision: i64) -> Value {
+    json!({ "revision": revision, "at": "2026-12-08T13:00:00Z" })
+}
+
+const BRIEF: &[u8] = b"# Brief\n\nShip refunds.\n";
+
+fn brief() -> Value {
+    attached("a1", "brief.md", agent("planner"), seen(2), BRIEF)
+}
+
+fn page_link() -> Value {
+    let mut link = attached("a2", "Runbook", human(), Value::Null, b"");
+    link["kind"] = json!("link");
+    link["digest"] = json!("");
+    link["url"] = json!("https://wiki.example/runbook");
+    link
+}
+
+/// Payments' About on a host that keeps a Project's artefacts, its list read.
+fn listing(harness: &Harness<App>, read: Value, items: Vec<Value>) -> (Runtime<App>, f64) {
+    let mut app = flock_app(harness);
+    app.board.clock = epoch_ms("2026-12-09T12:00:00.000Z");
+    app.pages.about.zone = Some(Zone::fixed(3600));
+    app.apply(board(vec![project("pay", "Payments")]));
+    let mut runtime = runtime(app);
+    runtime.update(|app, tx| app.open_scope(Some(scope("pay")), tx));
+    let mut at = 2000.0;
+    runtime.frame_at(at);
+    tap(&mut runtime, "project-tab-about", &mut at);
+    let mut listed = capable();
+    listed["projectArtefacts"] = json!(true);
+    harness.fake.answer("capabilities", Ok(listed));
+    settle(harness, &mut runtime);
+    harness.fake.answer("projectAbout", Ok(read));
+    harness
+        .fake
+        .answer("artefacts", Ok(json!({ "items": items })));
+    settle(harness, &mut runtime);
+    runtime.frame_at(at);
+    (runtime, at)
+}
+
+/// Answers the read of a file artefact's retained copy and waits for its preview.
+fn read_copy(harness: &Harness<App>, runtime: &mut Runtime<App>, id: &str, bytes: &[u8]) {
+    use base64::Engine;
+    harness.fake.answer(
+        "artefactRead",
+        Ok(
+            json!({"ref": format!("artefact:{id}:2"), "encoding": "base64", "size": bytes.len(),
+            "content": base64::engine::general_purpose::STANDARD.encode(bytes)}),
+        ),
+    );
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        settle(harness, runtime);
+        if !matches!(
+            runtime.state.pages.about.artefacts.preview,
+            Some(collie_desktop_board::record::artefacts::Preview::Loading)
+        ) {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < until,
+            "the preview did not load"
+        );
+        std::thread::park_timeout(std::time::Duration::from_millis(1));
+    }
+    runtime.frame(1.0);
+}
+
+fn texts_with(runtime: &Runtime<App>, words: &str) -> Vec<String> {
+    runtime
+        .elements()
+        .into_iter()
+        .filter_map(|e| e.text.filter(|t| t.contains(words)))
+        .collect()
+}
+
+#[test]
+fn a_projects_artefacts_say_which_an_agent_attached_and_dot_an_unseen_revision() {
+    let harness = Harness::<App>::new();
+    let (runtime, _) = listing(&harness, about(json!({})), vec![brief(), page_link()]);
+    assert_eq!(
+        harness.fake.asked_of("artefacts"),
+        [json!({ "installation": "i-vm", "project": "pay" })]
+    );
+    let by = texts_with(&runtime, "attached by");
+    assert_eq!(
+        by.len(),
+        1,
+        "only the agent's is said to be attached by it: {by:?}"
+    );
+    assert!(by[0].ends_with("attached by planner"));
+    assert!(shows(&runtime, "about-attached-unseen-a2"));
+    assert!(
+        !shows(&runtime, "about-attached-unseen-a1"),
+        "its revision was seen"
+    );
+}
+
+#[test]
+fn a_project_with_nothing_attached_says_what_to_attach() {
+    let harness = Harness::<App>::new();
+    let (runtime, _) = listing(&harness, about(json!({})), vec![]);
+    assert!(said(
+        &runtime,
+        "Nothing is attached. Attach the links and files that everyone working here should have."
+    ));
+    assert!(said(&runtime, "Only you remove one."));
+}
+
+#[test]
+fn a_host_without_project_artefacts_shows_no_list_and_is_asked_for_none() {
+    let harness = Harness::<App>::new();
+    let (runtime, _) = opened(&harness, about(json!({})));
+    assert!(harness.fake.asked_of("artefacts").is_empty());
+    assert!(!shows(&runtime, "about-artefacts"));
+}
+
+#[test]
+fn a_dropped_file_a_pasted_link_and_attach_each_attach_to_the_project() {
+    use std::path::PathBuf;
+    let harness = Harness::<App>::new();
+    let (mut runtime, mut at) = listing(&harness, about(json!({})), vec![]);
+
+    let list = path_of(&runtime, "about-artefacts").unwrap();
+    let (x, y) = runtime.find(&list).unwrap();
+    runtime.drop_files(vec![PathBuf::from("/home/mk/spec.pdf")], Some((x, y)));
+    runtime.frame(1.0);
+    settle(&harness, &mut runtime);
+    let dropped = harness.fake.asked_of("artefactImport");
+    assert_eq!(dropped.len(), 1);
+    assert_eq!(
+        (
+            &dropped[0]["installation"],
+            &dropped[0]["project"],
+            &dropped[0]["path"]
+        ),
+        (&json!("i-vm"), &json!("pay"), &json!("/home/mk/spec.pdf"))
+    );
+    assert!(dropped[0].get("runId").is_none());
+
+    tap(&mut runtime, "about-attach-link", &mut at);
+    runtime.state.pages.about.link = TextEdit::new("https://wiki.example/runbook");
+    runtime.key(KeyEvent {
+        key: Key::Enter,
+        mods: Mods::default(),
+    });
+    runtime.frame(1.0);
+
+    tap(&mut runtime, "about-attach", &mut at);
+    let form = runtime
+        .state
+        .pages
+        .about
+        .attach
+        .as_mut()
+        .expect("Attach… opens its form");
+    form.at = TextEdit::new("https://docs.example/plan");
+    form.title = TextEdit::new("The plan");
+    tap(&mut runtime, "about-attach-save", &mut at);
+
+    let registered: Vec<Value> = harness
+        .fake
+        .asked_of("artefactRegister")
+        .into_iter()
+        .map(|one| {
+            json!([
+                one["installation"],
+                one["project"],
+                one["url"],
+                one["title"]
+            ])
+        })
+        .collect();
+    assert_eq!(
+        registered,
+        [
+            json!(["i-vm", "pay", "https://wiki.example/runbook", null]),
+            json!(["i-vm", "pay", "https://docs.example/plan", "The plan"]),
+        ]
+    );
+}
+
+#[test]
+fn removing_an_artefact_offers_an_undo_that_restores_it() {
+    let harness = Harness::<App>::new();
+    let (mut runtime, mut at) = listing(&harness, about(json!({})), vec![brief()]);
+    tap(&mut runtime, "about-attached-menu-a1", &mut at);
+    assert!(said(
+        &runtime,
+        "Removing deletes neither the file nor the page."
+    ));
+    tap(&mut runtime, "about-attached-remove", &mut at);
+    assert_eq!(
+        acted(&harness),
+        [json!({ "_tag": "ProjectArtefactRemove", "project": "pay", "id": "a1" })]
+    );
+    harness
+        .fake
+        .answer("act", Ok(json!("Removed brief.md from Payments")));
+    settle(&harness, &mut runtime);
+    harness.fake.answer("artefacts", Ok(json!({ "items": [] })));
+    settle(&harness, &mut runtime);
+    support::tap_label(&mut runtime, "Undo", &mut at);
+    assert_eq!(
+        acted(&harness)[1],
+        json!({ "_tag": "ProjectArtefactRestore", "project": "pay", "id": "a1" })
+    );
+}
+
+#[test]
+fn an_archived_projects_artefacts_are_read_only() {
+    let harness = Harness::<App>::new();
+    let (mut runtime, mut at) =
+        listing(&harness, about(json!({ "archived": true })), vec![brief()]);
+    runtime.update(|app, _| app.pages.about.menu = None);
+    runtime.frame_at(at);
+    assert!(!shows(&runtime, "about-attach-link"));
+    tap(&mut runtime, "about-attached-menu-a1", &mut at);
+    assert!(!shows(&runtime, "about-attached-remove"));
+    assert!(shows(&runtime, "about-attached-copy"));
+}
+
+#[test]
+fn opening_a_file_previews_and_acknowledges_its_revision_and_opening_a_link_hands_it_off() {
+    use collie_desktop_board::record::artefacts::frame_drawn;
+    let harness = Harness::<App>::new();
+    let mut unseen = brief();
+    unseen["seen"] = Value::Null;
+    let (mut runtime, mut at) = listing(&harness, about(json!({})), vec![unseen, page_link()]);
+
+    tap(&mut runtime, "about-attached-open-a1", &mut at);
+    let read = harness.fake.asked_of("artefactRead");
+    assert_eq!(
+        (
+            &read[0]["installation"],
+            &read[0]["project"],
+            &read[0]["id"]
+        ),
+        (&json!("i-vm"), &json!("pay"), &json!("a1"))
+    );
+    read_copy(&harness, &mut runtime, "a1", BRIEF);
+    assert!(said(&runtime, "Ship refunds."));
+    frame_drawn(&runtime);
+    let seen = harness.fake.asked_of("artefactSeen");
+    assert_eq!(seen.len(), 1);
+    assert_eq!(
+        (&seen[0]["project"], &seen[0]["id"], &seen[0]["revision"]),
+        (&json!("pay"), &json!("a1"), &json!(2))
+    );
+
+    tap(&mut runtime, "about-attached-open-a2", &mut at);
+    assert_eq!(
+        harness.fake.asked_of("openLink"),
+        [json!({ "url": "https://wiki.example/runbook" })]
+    );
+    frame_drawn(&runtime);
+    assert_eq!(
+        harness.fake.asked_of("artefactSeen").len(),
+        1,
+        "a link is not inspected"
+    );
+}
+
+#[test]
+fn a_reference_in_the_description_opens_its_artefact_and_one_removed_is_said_gone() {
+    let harness = Harness::<App>::new();
+    let text = "# Payments\n\nRead [the brief](artefact:a1), [old notes](artefact:gone) and [old plan][plan].\n\nSee [note].\n\n[[note]: artefact:gone](artefact:gone)\n\n[plan]: artefact:gone\n";
+    let description =
+        json!({ "text": text, "revision": 3, "at": "2026-12-01T09:30:00.000Z", "by": "mk" });
+    let (mut runtime, _) = listing(
+        &harness,
+        about(json!({ "description": description })),
+        vec![brief()],
+    );
+    assert!(said(&runtime, "old notes (no longer attached)"));
+    assert!(said(&runtime, "old plan (no longer attached)"));
+    assert!(runtime.find("artefact:gone").is_none());
+    let (x, y) = runtime
+        .find("artefact:a1")
+        .expect("the reference is a link");
+    runtime.pointer_move(x, y);
+    runtime.frame(1.0);
+    runtime.pointer_down(x, y);
+    runtime.frame(1.0);
+    runtime.pointer_up(x, y);
+    runtime.frame(1.0);
+    assert_eq!(harness.fake.asked_of("artefactRead")[0]["id"], "a1");
+}
+
+#[test]
+fn copy_a_reference_puts_its_link_on_the_clipboard() {
+    let harness = Harness::<App>::new();
+    let (mut runtime, mut at) = listing(&harness, about(json!({})), vec![brief()]);
+    let clipboard = rune::clipboard::memory();
+    runtime.use_clipboard(&clipboard);
+    tap(&mut runtime, "about-attached-menu-a1", &mut at);
+    tap(&mut runtime, "about-attached-copy", &mut at);
+    assert_eq!(
+        clipboard.text().as_deref().map(String::as_str),
+        Some("[brief.md](artefact:a1)")
+    );
 }

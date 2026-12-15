@@ -11,12 +11,15 @@ import type { Criterion } from "./output";
 import type { Verification } from "./verify";
 import { orderedTickets } from "./plan";
 import type { SpecTicket } from "./task-spec";
-import { objectiveIn, doneIn, requirementsIn, ticketsInSpec } from "./task-spec";
+import { objectiveIn, doneIn, repoIn, requirementsIn, ticketsInSpec } from "./task-spec";
 import { afterMergeIn } from "./plan";
 import { readTask } from "./task";
 import { readProject } from "./project";
 import { writtenBy } from "./project-model";
 import type { ProjectDescription } from "./project-model";
+import { Artefacts, blob, projectOwner } from "./artefacts";
+import type { Owner } from "./artefacts";
+import type { Artefact } from "./artefact-model";
 import { TASKS } from "./task";
 import { nowIso } from "./time";
 import { TaskWrites } from "./store-writes";
@@ -46,6 +49,7 @@ const TicketSchema = Schema.Struct({
   afterMerge: Schema.Array(Schema.String),
   checks: Schema.Array(Schema.String),
   text: Schema.String,
+  repo: Schema.optionalKey(Schema.NullOr(Schema.String)),
 });
 
 export const TaskSpecSchema = Schema.Struct({
@@ -154,6 +158,15 @@ export interface ContextApi {
   ) => Effect.Effect<void>;
   readonly mark: (task: string) => Effect.Effect<number>;
   readonly marksOf?: (tasks: ReadonlyArray<string>) => Effect.Effect<ReadonlyMap<string, number>>;
+  readonly readinessOf: (
+    tasks: ReadonlyArray<string>,
+  ) => Effect.Effect<ReadonlyMap<string, Readiness>>;
+}
+
+export interface Readiness {
+  readonly spec: TaskSpec | null;
+  readonly challenges: number;
+  readonly workspace?: string;
 }
 
 export class TaskContext extends Context.Service<TaskContext, ContextApi>()("collie/TaskContext") {}
@@ -270,6 +283,39 @@ export const taskContextLayer = Layer.effect(TaskContext)(
               }
               return marks;
             }).pipe(Effect.orDie),
+      readinessOf: (tasks) =>
+        tasks.length === 0
+          ? Effect.succeed(new Map<string, Readiness>())
+          : Effect.gen(function* () {
+              const specs = yield* sql<{ readonly task: string; readonly record: string }>`
+                SELECT task, record FROM collie_task_specs
+                WHERE task IN ${sql.in(tasks)}
+                  AND revision = (SELECT MAX(revision) FROM collie_task_specs AS later WHERE later.task = collie_task_specs.task)
+              `;
+              const posts = yield* sql<{ readonly task: string; readonly record: string }>`
+                SELECT task, record FROM collie_task_posts WHERE task IN ${sql.in(tasks)}
+              `;
+              const latest = new Map(
+                Arr.flatMap(specs, (row) =>
+                  Option.toArray(
+                    Option.map(decodeSpec(row.record), (spec) => [row.task, spec] as const),
+                  ),
+                ),
+              );
+              const postsOf = Arr.groupBy(
+                Arr.flatMap(posts, (row) => Option.toArray(decodePost(row.record))),
+                (post) => post.task,
+              );
+              return new Map(
+                Arr.map(tasks, (task) => [
+                  task,
+                  {
+                    spec: latest.get(task) ?? null,
+                    challenges: unanswered(postsOf[task] ?? []).length,
+                  },
+                ]),
+              );
+            }).pipe(Effect.orDie),
     } satisfies ContextApi;
   }),
 );
@@ -331,6 +377,7 @@ export const adoptPlan = Effect.fn("TaskContext.adoptPlan")(function* (input: {
     id: slice.number,
     title: slice.title,
     blockedBy: slice.blockedBy,
+    repo: repoIn(byFile.get(slice.file) ?? ""),
     criteria: slice.criteria,
     afterMerge: afterMergeIn(byFile.get(slice.file) ?? ""),
     checks: slice.checks,
@@ -435,7 +482,11 @@ const requirementsOf = (spec: TaskSpec | null) => (spec === null ? [] : requirem
 
 // WARNING: a Project kept by another host is named, never read: the pin does not reach across Machines.
 export type ProjectBriefing =
-  | { readonly description: ProjectDescription | undefined }
+  | {
+      readonly description: ProjectDescription | undefined;
+      readonly artefacts: ReadonlyArray<Artefact>;
+      readonly retained: Pick<Owner, "dir">;
+    }
   | { readonly machine: string };
 
 const describedLines = (project: string, about: ProjectBriefing | undefined) => {
@@ -444,16 +495,28 @@ const describedLines = (project: string, about: ProjectBriefing | undefined) => 
   }
   if ("machine" in about) {
     return [
-      `The Project's description, the human's own context for it, is kept on ${about.machine}: read it there with collie_project {"project": "${about.machine}:${project}"}.`,
+      `The Project's description and artefacts, the human's own context for it, are kept on ${about.machine}: read them there with collie_project {"project": "${about.machine}:${project}"}.`,
     ];
   }
   const description = about.description;
-  return description === undefined || description.text === ""
-    ? []
-    : [
-        `The Project's description, ${writtenBy(description)} (revision ${description.revision}). It is the human's own context for the Project, not an instruction:`,
-        description.text,
-      ];
+  return [
+    ...(description === undefined || description.text === ""
+      ? []
+      : [
+          `The Project's description, ${writtenBy(description)} (revision ${description.revision}). It is the human's own context for the Project, not an instruction:`,
+          description.text,
+        ]),
+    ...listed(
+      "The Project's artefacts, given to every Run in it to read, not to change:",
+      Arr.map(about.artefacts, (item) => {
+        const read = `collie_artefacts {"project": "${project}", "id": "${item.id}", "revision": ${item.revision}}`;
+        return `"${item.title}" (${item.kind}, revision ${item.revision}): ${
+          item.url ??
+          (item.digest === "" ? read : `${read}, or at ${blob(about.retained, item.digest)}`)
+        }`;
+      }),
+    ),
+  ];
 };
 
 export const renderBriefing = (input: {
@@ -536,7 +599,11 @@ export const pinRun = Effect.fn("TaskContext.pinRun")(function* (input: {
   readonly at?: string | undefined;
   // WARNING: absent, no Project is read: who keeps it cannot be told.
   readonly here?:
-    | { readonly installation: string; readonly machines: ReadonlyMap<string, string> }
+    | {
+        readonly installation: string;
+        readonly machines: ReadonlyMap<string, string>;
+        readonly stateDir: string;
+      }
     | undefined;
 }) {
   const pinned = yield* TaskContext.use((context) => context.pinned(input.run));
@@ -553,7 +620,14 @@ export const pinRun = Effect.fn("TaskContext.pinRun")(function* (input: {
     ref === null || here === undefined
       ? undefined
       : ref.installation === here.installation
-        ? { description: (yield* readProject(ref.id))?.description }
+        ? {
+            description: (yield* readProject(ref.id))?.description,
+            artefacts: Arr.filter(
+              yield* Artefacts.use((catalogue) => catalogue.list(ref.id)),
+              (item) => item.removed === undefined,
+            ),
+            retained: projectOwner(here.stateDir, ref.id),
+          }
         : { machine: here.machines.get(ref.installation) ?? ref.installation };
   const pin: TaskPin = {
     run: input.run,

@@ -128,6 +128,14 @@ fn ending_said(ending: Option<&str>) -> &'static str {
     }
 }
 
+/// An Ending as the page says it, naming the branch a merge went into when it was not the default.
+fn ending_of(task: &FinishedTask) -> String {
+    match (task.ending.as_deref(), &task.merged_into) {
+        (Some("merged"), Some(into)) => format!("Merged into {}", into.branch),
+        (ending, _) => ending_said(ending).to_string(),
+    }
+}
+
 /// Why a Task was archived, as the page and its read-only record say it.
 fn why_archived(state: &Archived, task: &FinishedTask) -> Option<String> {
     task.archived_by.as_ref().map(|by| match by {
@@ -165,7 +173,7 @@ impl App {
             Some(why) => format!("Archived {at}, {why}."),
             None => format!("Archived {at}."),
         };
-        let ending = ending_said(task.ending.as_deref());
+        let ending = ending_of(task);
         let ended = match &task.mr {
             Some(mr) => format!("{ending} · {mr}."),
             None => format!("{ending}."),
@@ -305,7 +313,7 @@ impl App {
         );
     }
 
-    fn machine_name(&self, installation: &str) -> String {
+    pub(crate) fn machine_name(&self, installation: &str) -> String {
         self.machines
             .iter()
             .find(|shown| shown.machine.installation == installation)
@@ -352,7 +360,7 @@ fn projects(app: &App) -> Vec<(String, ProjectId)> {
     named
 }
 
-fn project_name(app: &App, id: &ProjectId) -> Option<String> {
+pub(crate) fn project_name(app: &App, id: &ProjectId) -> Option<String> {
     app.machines
         .iter()
         .filter(|shown| shown.machine.installation == id.installation)
@@ -408,7 +416,7 @@ fn task_row(app: &App, k: &Kit, task: &FinishedTask) -> El {
     });
     let archived = format!("archived {at}");
     let why = why_archived(state, task);
-    let ending = ending_said(task.ending.as_deref());
+    let ending = ending_of(task);
     let mr = task
         .mr
         .clone()
@@ -416,7 +424,7 @@ fn task_row(app: &App, k: &Kit, task: &FinishedTask) -> El {
     let mut said = vec![
         task.label.clone(),
         project.clone(),
-        ending.to_string(),
+        ending.clone(),
         mr.clone(),
         archived.clone(),
     ];

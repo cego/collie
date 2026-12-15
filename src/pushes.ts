@@ -2,29 +2,54 @@ import * as Arr from "effect/Array";
 import * as Str from "effect/String";
 import { Effect, Schema } from "effect";
 import * as SqlClient from "effect/sql/SqlClient";
-import { appendRunJournal, readRunJournal, runJournal } from "./journal";
-import { PUSHES_JOURNAL, PUSHES_MIGRATION_ID } from "./run-records";
+import { appendRunJournal, runJournal } from "./journal";
+import { Push, PUSHES_JOURNAL, PUSHES_MIGRATION_ID } from "./run-records";
 import { epochMs } from "./time";
-
-export const Push = Schema.Struct({
-  at: Schema.String,
-  branch: Schema.String,
-  head: Schema.String,
-  mr: Schema.NullOr(Schema.String),
-  url: Schema.NullOr(Schema.String),
-  opened: Schema.Boolean,
-});
-export type Push = typeof Push.Type;
 
 const PushJson = Schema.fromJsonString(Push);
 
 export const PUSHES = PUSHES_JOURNAL;
 
-// WARNING: appending a line that names a merge request also records it as a `push` row in collie_run_mrs, in one transaction.
+export { Push };
+
+// WARNING: appending a line also records it as the Run's latest push, and in collie_run_mr_pushes and as a `push` row in collie_run_mrs when it names a merge request, in one transaction.
 export const recordPush = (runDir: string, line: Push) =>
   appendRunJournal(runJournal(runDir, PUSHES), PushJson, line);
 
-export const readPushes = (runDir: string) => readRunJournal(runJournal(runDir, PUSHES), PushJson);
+const NO_PUSHES: ReadonlyMap<string, ReadonlyArray<Push>> = new Map();
+
+// WARNING: each Run's pushes to a merge request and its latest push, in one statement that reads no branch-only history.
+export const pushesOf = (runs: ReadonlyArray<string>) =>
+  runs.length === 0
+    ? Effect.succeed(NO_PUSHES)
+    : Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const rows = yield* sql<{
+          readonly run: string;
+          readonly seq: number;
+          readonly at: string;
+          readonly branch: string;
+          readonly head: string;
+          readonly mr: string | null;
+          readonly url: string | null;
+          readonly opened: number;
+        }>`
+          SELECT run, seq, at, branch, head, mr, url, opened FROM collie_run_mr_pushes
+          WHERE run IN ${sql.in(Arr.dedupe(runs))}
+          UNION
+          SELECT run, seq, at, branch, head, mr, url, opened FROM collie_run_push_latest
+          WHERE run IN ${sql.in(Arr.dedupe(runs))}
+          ORDER BY run, seq
+        `;
+        const byRun = new Map<string, Array<Push>>();
+        for (const { run, seq: _seq, opened, ...push } of rows) {
+          const lines = byRun.get(run) ?? [];
+          lines.push({ ...push, opened: opened === 1 });
+          byRun.set(run, lines);
+        }
+        const read: ReadonlyMap<string, ReadonlyArray<Push>> = byRun;
+        return read;
+      }).pipe(Effect.orDie);
 
 const NOBODY: ReadonlyMap<string, ReadonlySet<string>> = new Map();
 

@@ -6,7 +6,19 @@ import * as Str from "effect/String";
 import * as Num from "effect/Number";
 import { pipe } from "effect/Function";
 import type { FileSystem } from "effect";
-import { Cause, Clock, Effect, Exit, Option, Predicate, Result, Schema, Struct } from "effect";
+import {
+  Cause,
+  Clock,
+  Effect,
+  Exit,
+  Option,
+  Predicate,
+  Result,
+  Schema,
+  Scope,
+  Semaphore,
+  Struct,
+} from "effect";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Tool from "effect/ai/Tool";
 import * as Toolkit from "effect/ai/Toolkit";
@@ -52,6 +64,7 @@ import { TURN_COMMITMENTS } from "../../../src/commitments";
 import { FlockArtefacts } from "../../../src/artefact-search";
 import type { FlockSearch } from "../../../src/artefact-search";
 import type { Staged } from "../shared/attachments";
+import { scopeKey } from "../shared/chat-view";
 import type { ChatScope, Consulted } from "../shared/chat-view";
 import { runsAsOffered } from "../shared/chat-choices";
 import type { ChatChoices, Resolved } from "../shared/chat-choices";
@@ -139,7 +152,9 @@ export interface FlockChat {
   ) => Effect.Effect<{ readonly machine: string; readonly run: string }, ActionFailed>;
   readonly helle?: Effect.Effect<HelleCredentials | null, string>;
   // WARNING: absent is no Project known, so every Project's News is the Flock's.
-  readonly projects?: () => ReadonlyArray<Pick<ProjectView, "installation" | "id" | "archived">>;
+  readonly projects?: () => ReadonlyArray<
+    Pick<ProjectView, "installation" | "id" | "archived" | "manager">
+  >;
   // WARNING: absent where Desktop keeps no Project chats, as in a test or the CLI.
   readonly consult?: (scope: ChatScope, question: string) => Effect.Effect<Consulted>;
   readonly chatHarness: () => {
@@ -266,11 +281,11 @@ const HelleTool = Tool.make("collie_helle", {
 
 const AskManagersTool = Tool.make("collie_ask_managers", {
   description:
-    "Asks each named Project's Manager one question, in that Project's own chat, all at once, " +
-    "and returns each Manager's answer under its Project. Only the answers come back: a " +
-    "Manager's earlier conversation, drafts and tool output stay in its chat. A Manager " +
-    "answers and acts on nothing. Name each Project as <machine>:<project>. Only the Flock " +
-    "chat asks Managers.",
+    "Asks each named Project's Manager one question, all at once. A Manager its Project's host " +
+    "runs is told the question and answers later, as News in this chat. Any other is asked in " +
+    "that Project's own chat, and its answer comes back under its Project: only the answer, " +
+    "while its earlier conversation, drafts and tool output stay in its chat, and it acts on " +
+    "nothing. Name each Project as <machine>:<project>. Only the Flock chat asks Managers.",
   parameters: Schema.Struct({
     projects: Schema.Array(Schema.String),
     question: Schema.String,
@@ -718,9 +733,6 @@ const askManagers = Effect.fn("FlockTools.askManagers")(function* (
   if (flock.scope !== undefined) {
     return "Only the Flock chat asks Managers; this chat is a Project's or a Task's. Nothing was asked.";
   }
-  if (flock.consult === undefined) {
-    return "This chat has no Project chats to ask. Nothing was asked.";
-  }
   const { consult } = flock;
   const question = Str.trim(input.question);
   const named = Arr.dedupe(input.projects);
@@ -736,6 +748,22 @@ const askManagers = Effect.fn("FlockTools.askManagers")(function* (
       }
       const { machine, project } = owner.success;
       const link = `${machine.name}:${project}`;
+      const manager =
+        machine.board._tag === "Live"
+          ? Arr.findFirst(machine.board.projects ?? [], ({ id }) => id === project).pipe(
+              Option.flatMapNullishOr((found) => found.manager),
+            )
+          : Option.none();
+      if (Option.isSome(manager) && !manager.value.paused) {
+        return tellManager(flock, machine, project, question).pipe(
+          Effect.map((said) => `## ${link}\n${said}`),
+        );
+      }
+      if (consult === undefined) {
+        return Effect.succeed(
+          `## ${link}\nThis chat has no Project chats to ask, and its host runs no Manager for it.`,
+        );
+      }
       return machine.installation === undefined
         ? Effect.succeed(`## ${link}\n${machine.name} is not connected; its Manager was not asked.`)
         : consult({ installation: machine.installation, id: project }, question).pipe(
@@ -752,11 +780,35 @@ const askManagers = Effect.fn("FlockTools.askManagers")(function* (
   );
   return Arr.join(
     [
-      `Asked ${named.length} Project Manager${named.length === 1 ? "" : "s"}. Each answer is that Manager's own reply; its conversation stays in its Project chat.`,
+      `Asked ${named.length} Project Manager${named.length === 1 ? "" : "s"}. A Manager its host runs answers later, as News in this chat; any other answer is that Manager's own reply, and its conversation stays in its Project chat.`,
       ...answers,
     ],
     "\n\n",
   );
+});
+
+const tellManager = Effect.fn("FlockTools.tellManager")(function* (
+  flock: FlockChat,
+  machine: ChatMachine,
+  project: string,
+  question: string,
+) {
+  const words = `The Flock chat asks: ${question}\nAnswer it with collie_do's manager_reply, to "the Flock chat"; your answer reaches the Flock chat as News.`;
+  const action: JsonObject = { kind: "manager_tell", project, words };
+  const request = yield* newRequest;
+  const done = yield* sentOn(flock, machine, request, "manager_tell", project, action, (reached) =>
+    doOne(reached, "manager_tell", action, request).pipe(
+      Effect.filterOrFail(
+        (done) => done.state !== "failed",
+        (done) => new HostRefused({ reason: done.note }),
+      ),
+    ),
+  ).pipe(Effect.catch((error) => Effect.succeed(endedAs(error))));
+  return done.state === "applied"
+    ? "asked; its answer will arrive here as News"
+    : done.state === "not confirmed"
+      ? `not confirmed — ${done.note} Request: ${request}`
+      : `Its Manager was not asked: ${done.note}`;
 });
 
 // WARNING: a Project's records and its Linear key are on the Machine that keeps it, so it is asked there.
@@ -798,15 +850,20 @@ const guidance = Effect.fn("FlockTools.guidance")(function* (
 
 // WARNING: one per conversation: what it last carried is what its model has already read.
 export interface DescriptionTold {
-  last: number | undefined;
+  last: string | undefined;
 }
 
 const describedFor = (about: ProjectAbout, told: DescriptionTold | undefined) => {
   const description = about.description;
   const revision = description?.revision ?? 0;
-  if (told === undefined || told.last !== revision) {
+  const artefacts = about.artefacts ?? [];
+  const carried = Arr.join(
+    [String(revision), ...Arr.map(artefacts, (item) => `${item.id}@${item.revision}`)],
+    " ",
+  );
+  if (told === undefined || told.last !== carried) {
     if (told !== undefined) {
-      told.last = revision;
+      told.last = carried;
     }
     return describedText(about);
   }
@@ -814,7 +871,7 @@ const describedFor = (about: ProjectAbout, told: DescriptionTold | undefined) =>
     description === undefined
       ? "it has no description"
       : `revision ${revision}, ${writtenBy(description)}`
-  }.`;
+  }, and ${artefacts.length} artefacts.`;
 };
 
 const describedOn = (flock: FlockChat, project: string, told: DescriptionTold | undefined) => {
@@ -1184,8 +1241,84 @@ const whyInFlock = (flock: FlockChat, { project }: NewsItem) => {
     ? "its Project is not reachable from here"
     : known.value.archived
       ? "its Project is archived"
-      : undefined;
+      : known.value.manager?.paused === true
+        ? "its Project's Manager is paused"
+        : undefined;
 };
+
+// WARNING: a Project whose host serves a Manager is talked to there, so Desktop opens no chat of its own for it.
+export const projectChatsHeard = (
+  projects: ReadonlyArray<{
+    readonly installation: string;
+    readonly id: string;
+    readonly archived: boolean;
+    readonly manager?: unknown;
+  }>,
+) =>
+  Arr.filterMap(projects, ({ installation, id, archived, manager }) =>
+    archived || manager !== undefined ? Result.failVoid : Result.succeed({ installation, id }),
+  );
+
+// WARNING: each chat opens in a scope of its own, so one whose host's Manager starts listening is closed with its looks.
+export const heldChats = Effect.fnUntraced(function* <C>(
+  parent: Scope.Scope,
+  open: (asked: ChatScope, scope: Scope.Scope) => Effect.Effect<C>,
+) {
+  const held = new Map<string, { readonly chat: C; readonly closes: Scope.Closeable }>();
+  const opening = yield* Semaphore.make(1);
+  const chatIn: (asked: ChatScope) => Effect.Effect<C> = (asked) =>
+    opening.withPermits(1)(
+      Effect.suspend(() => {
+        const key = scopeKey(asked);
+        const had = held.get(key);
+        if (had !== undefined) {
+          return Effect.succeed(had.chat);
+        }
+        return Effect.gen(function* () {
+          const closes = yield* Scope.fork(parent);
+          const chat = yield* open(asked, closes);
+          held.set(key, { chat, closes });
+          return chat;
+        });
+      }),
+    );
+  const retire = (
+    projects: ReadonlyArray<{
+      readonly installation: string;
+      readonly id: string;
+      readonly manager?: { readonly paused: boolean };
+    }>,
+  ) =>
+    opening.withPermits(1)(
+      Effect.forEach(
+        projects,
+        ({ installation, id, manager }) => {
+          const key = scopeKey({ installation, id });
+          const had = held.get(key);
+          if (manager === undefined || manager.paused || had === undefined) {
+            return Effect.void;
+          }
+          held.delete(key);
+          return Scope.close(had.closes, Exit.void);
+        },
+        { discard: true },
+      ),
+    );
+  return { chatIn, retire };
+});
+
+// WARNING: a listening host Manager hears its Project's News on its host, so no chat here does.
+const managerListens = (flock: FlockChat, { project }: NewsItem) =>
+  project !== undefined &&
+  Arr.some(
+    flock.projects?.() ?? [],
+    ({ installation, id, archived, manager }) =>
+      installation === project.installation &&
+      id === project.id &&
+      !archived &&
+      manager !== undefined &&
+      !manager.paused,
+  );
 
 const heardHere = (flock: FlockChat, board: LiveBoard, item: NewsItem) => {
   const why = whyInFlock(flock, item);
@@ -1193,6 +1326,7 @@ const heardHere = (flock: FlockChat, board: LiveBoard, item: NewsItem) => {
     flock.scope === undefined
       ? why !== undefined
       : why === undefined &&
+        !managerListens(flock, item) &&
         item.project?.installation === flock.scope.installation &&
         item.project.id === flock.scope.id;
   if (!here) {
@@ -1380,7 +1514,9 @@ const placeOne = Effect.fnUntraced(function* (action: JsonObject, known: Boards,
     pipe(kind, Str.startsWith("commitment_")) ||
     kind === "guidance" ||
     kind === "project_describe" ||
-    kind === "project_description"
+    kind === "project_description" ||
+    kind === "project_artefact_remove" ||
+    kind === "project_artefact_restore"
   ) {
     return Result.map(projectOwner(flock, textAt(action, "project") || undefined), (owner) => ({
       machine: owner.machine,

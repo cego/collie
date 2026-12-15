@@ -461,7 +461,7 @@ failure of its own uses the same schedule, `Effect.retry(TRANSIENT)`
 D5).
 
 `agents.askRoute(role, place.lineage)` is what an agent is told about asking for a decision
-its work does not cover: the pane of whoever is live in that role in this Run's lineage —
+its work does not cover: its Task's live Task chat first, with `collie_do task_chat`, then the pane of whoever is live in that role in this Run's lineage —
 the Run itself, then the Runs it was started from or builds a plan of, and so on — and
 otherwise to decide and record it under `assumptions` in its Output. Another Run's agent in
 the same role is never the answer, however recently it was started from the same place. You

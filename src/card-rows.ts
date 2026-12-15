@@ -53,6 +53,7 @@ const endingOf = (view: TaskView) => {
   const ref = view.mr === null ? null : readMrRef(view.mr);
   return {
     ending,
+    mergedInto: ending === "merged" ? (view.target ?? null) : null,
     mr: Option.getOrElse(
       Option.map(
         Arr.findFirst(mrs, (one) => one.mr === view.mr),
@@ -84,6 +85,7 @@ export interface CardRowsApi {
     drew?: number,
     turns?: number,
   ) => Effect.Effect<void>;
+  readonly viewOf: (task: string) => Effect.Effect<TaskView | undefined>;
   // WARNING: the `moved` the last pass read before its facts; archiving with it loses to any steer or admission since that pass.
   readonly drawn: Effect.Effect<{ readonly moved: number; readonly turns: number } | null>;
   // WARNING: an agent's status is drawn, never written, so only this tells an archive the card it checked is stale.
@@ -127,6 +129,15 @@ export const cardRowsLayer = Layer.effect(CardRows)(
         }),
       ),
       agentTurns: Effect.sync(() => turned),
+      viewOf: (task) =>
+        sql<{
+          readonly view: string | null;
+        }>`SELECT view FROM collie_cards WHERE task = ${task}`.pipe(
+          Effect.map(([row]) =>
+            row?.view == null ? undefined : Option.getOrUndefined(decodeView(row.view)),
+          ),
+          Effect.orDie,
+        ),
       all: sql<Stored>`SELECT task, view, digest, due, at FROM collie_cards`.pipe(
         Effect.map(
           Arr.flatMap((row) => {
@@ -186,11 +197,15 @@ export const cardRowsLayer = Layer.effect(CardRows)(
                         endingOf,
                       );
                       yield* sql`
-                      INSERT INTO collie_archive (task, archived_at, ending, mr, archived_by)
+                      INSERT INTO collie_archive (task, archived_at, ending, mr, archived_by,
+                        merged_into, merged_into_shared)
                       VALUES (${one.task}, ${one.at}, ${Option.getOrNull(Option.map(ended, (end) => end.ending))},
-                        ${Option.getOrNull(Option.flatMapNullishOr(ended, (end) => end.mr))}, ${one.by ?? "age"})
+                        ${Option.getOrNull(Option.flatMapNullishOr(ended, (end) => end.mr))}, ${one.by ?? "age"},
+                        ${Option.getOrNull(Option.flatMapNullishOr(ended, (end) => end.mergedInto?.branch))},
+                        ${Option.getOrNull(Option.flatMapNullishOr(ended, (end) => end.mergedInto?.shared))})
                       ON CONFLICT (task) DO UPDATE SET archived_at = excluded.archived_at,
-                        ending = excluded.ending, mr = excluded.mr, archived_by = excluded.archived_by
+                        ending = excluded.ending, mr = excluded.mr, archived_by = excluded.archived_by,
+                        merged_into = excluded.merged_into, merged_into_shared = excluded.merged_into_shared
                       WHERE collie_archive.archived_at IS NULL AND (${one.moved ?? null} IS NULL
                         OR coalesce(collie_archive.moved, 0) <= ${one.moved ?? null})
                     `;
