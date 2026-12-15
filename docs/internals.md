@@ -181,8 +181,8 @@ To see what the host spends its CPU on, ask it: `collie host profile` samples th
 through the runtime's own inspector Profiler for a window, 60 s unless `--for` says otherwise and
 at most 10 minutes, and answers its functions ranked by self time, with the process's and the main
 thread's CPU over the window. It needs no environment variable, no restart and no collector, so it
-still answers when motel has stopped ingesting from a loaded host or a restart has lost the OTLP
-environment; use OTLP for latency and span trees, and the profile for where the CPU goes. One
+still answers when an OTLP collector is unreachable or unconfigured; use OTLP for metrics,
+latency and span trees, and the profile for where the CPU goes. One
 profile runs at a time: a second asked for while one runs is refused with `invalid_state` and the
 first runs on. The sampler waits out the window outside the front door's hold, so background passes
 run while it samples. The host keeps each profile at
@@ -192,26 +192,41 @@ sampling intervals (1 ms each): Bun records no idle samples, so a longer gap is 
 thread spent outside JavaScript and is charged to no function. The profile sees only the main
 thread's JavaScript: the door's thread and native work show only in the process's CPU.
 
-A host makes no spans unless `OTEL_EXPORTER_OTLP_ENDPOINT` is set, since making them was most
-of what an idle host allocated. When it is set, the host sends its spans and logs as OTLP/JSON
-to that base URL, under the service `collie-host`. It sends only spans that took at least
-`COLLIE_TRACE_MIN_MS` (5 ms by default). A busy host makes thousands of sub-millisecond file
-reads a second, and that many spans stalled the exporter within a minute. A span's parent
-always lasts at least as long as the span, so every span sent arrives with its parents. Every `Effect.fn` name becomes a span, for
-example `Board.build`, `Engine.viewOf` and each RPC, so a trace shows where a slow board build
-or a slow answer spends its time, on the live host and without a benchmark.
-[motel](https://github.com/kitlangton/motel) is a local OTLP store that serves this. Run it from
-a clone with `bun install && bun src/motel.ts daemon`, which listens on `127.0.0.1:27686`. Then
-restart the host with the variable set:
+A host makes no spans unless telemetry is configured — either in machine-local
+`~/.collie/user/telemetry.json` (mode `0600`, not Flock-synced, surviving restarts and upgrades)
+or via `OTEL_EXPORTER_OTLP_ENDPOINT`, since making spans was most of what an idle host allocated.
+Setting `OTEL_EXPORTER_OTLP_ENDPOINT=""` explicitly disables export even when `telemetry.json` is
+present (for example in benchmarks). When configured, the host exports OTLP metrics (`/v1/metrics`,
+delta temporality), spans (`/v1/traces`), and `Info`+ logs (`/v1/logs`) as gzip-compressed
+OTLP/HTTP protobuf by default (or `protocol: "json"` / `OTEL_EXPORTER_OTLP_PROTOCOL=http/json`),
+under service `collie-host`, with optional `headers` / `OTEL_EXPORTER_OTLP_HEADERS` for auth.
+Host metrics (`src/host-metrics.ts`) cover process RSS/heap, CPU %, event-loop lag, live Runs,
+tasks, alive agents, active streams, board builds, unary RPCs, stream first-value latency, and
+background passes (`git_sync`, `tend_questions`, `reconcile_artefacts`). It sends only spans that
+took at least `COLLIE_TRACE_MIN_MS` (`traceMinMs`, 5 ms by default). A busy host makes thousands
+of sub-millisecond file reads a second, and that many spans stalled the exporter within a minute.
+A span's parent always lasts at least as long as the span, so every span sent arrives with its
+parents. Every `Effect.fn` name becomes a span, for example `Board.build`, `Engine.viewOf` and
+each RPC, so a trace shows where a slow board build or a slow answer spends its time, on the live
+host and without a benchmark.
 
-```sh
-OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:27686 collie host restart
+Configure a persistent collector (for example Elastic APM) in `~/.collie/user/telemetry.json`
+(mode `0600`):
+
+```json
+{
+  "endpoint": "https://apm-server.example.com",
+  "headers": { "Authorization": "ApiKey <key>" },
+  "protocol": "protobuf",
+  "exportIntervalMs": 15000,
+  "traceMinMs": 5,
+  "logLevel": "Info",
+  "environment": "dev"
+}
 ```
 
-Read the spans with `bun src/motel.ts trace-stats operation count collie-host`, or with
-`search-traces` or the TUI. A host started any other way, such as by a client or by
-`collie upgrade`, starts without the variable and so stops tracing. Spans cost time of their
-own, so compare durations within one trace rather than against an untraced host.
+Then restart the host with `collie host restart`. Spans cost time of their own, so compare
+durations within one trace rather than against an untraced host.
 
 A workflow is a TypeScript module, and the host runs it on Effect's own engine
 ([ADR-0014](adr/0014-native-workflows-run-on-effects-own-engine.md)): a
