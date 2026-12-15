@@ -541,6 +541,26 @@ export const ActionSchema = Schema.Union([
   Schema.Struct({ kind: Schema.Literal("none"), why: Schema.String }),
 ]);
 export type Action = Schema.Schema.Type<typeof ActionSchema>;
+
+export const EscalationOption = Schema.Struct({
+  id: Schema.String,
+  title: Schema.String,
+  detail: Schema.String,
+  recommended: Schema.optionalKey(Schema.Boolean),
+  actions: Schema.optionalKey(Schema.Array(ActionSchema)),
+});
+
+export const Escalate = Schema.Union([
+  Schema.String,
+  Schema.Struct({
+    task: Schema.optionalKey(Schema.String),
+    project: Schema.optionalKey(Schema.String),
+    question: Schema.String,
+    options: Schema.Array(EscalationOption),
+  }),
+]);
+export type Escalate = typeof Escalate.Type;
+export const decodeEscalation = Schema.decodeUnknownOption(Escalate, { onExcessProperty: "error" });
 export type ActionKind = Action["kind"];
 
 const KINDS: ReadonlySet<unknown> = new Set(

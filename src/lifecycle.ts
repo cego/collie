@@ -82,7 +82,7 @@ import type {
   NewsReceipt,
   Metrics,
 } from "./board-model";
-import type { Action } from "./actions";
+import type { Action, Escalate } from "./actions";
 import { HOLD, NEEDS_INPUT, REFUSED_INPUT, runDir, terminalStatus } from "./engine";
 import type { Given, OpenDecision, RunView } from "./engine";
 import type { OfferView, Declaration, StaleAct } from "./board-model";
@@ -1710,6 +1710,8 @@ export const confirmProposed: (
     readonly proposal: string;
     readonly hash: string;
     readonly request: string;
+    readonly option?: string | undefined;
+    readonly words?: string | undefined;
     readonly text?: string | undefined;
     readonly skip?: ReadonlyArray<number> | undefined;
   },
@@ -1721,6 +1723,8 @@ export const confirmProposed: (
         proposal: options.proposal,
         hash: options.hash,
         request: options.request,
+        ...(options.option !== undefined && { option: options.option }),
+        ...(options.words !== undefined && { words: options.words }),
       };
       if (options.text !== undefined) {
         asked = { ...asked, text: options.text };
@@ -1975,7 +1979,7 @@ export const proposeActions: (
     readonly interpretation: string;
     readonly actions: ReadonlyArray<Action>;
     readonly request: string;
-    readonly escalate?: string | undefined;
+    readonly escalate?: Escalate | undefined;
     readonly why?: string | undefined;
     readonly evidence?: ReadonlyArray<string> | undefined;
   },

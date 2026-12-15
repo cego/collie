@@ -341,7 +341,7 @@ import {
   settle as settleNews,
 } from "./news";
 import { evaluationDeps } from "./evaluator";
-import { ActionSchema, refusedAction } from "./actions";
+import { ActionSchema, decodeEscalation, refusedAction } from "./actions";
 import type { Action } from "./actions";
 import { clearOverride, err, request, steer } from "./operations";
 import type { OpResult } from "./operations";
@@ -369,6 +369,7 @@ import {
   Proposals,
   proposalsOf,
   raisedByManagers,
+  speaksForHuman,
   everyProposal,
   read as readProposals,
   RecordSchema,
@@ -376,7 +377,7 @@ import {
   stepResults,
   voiceOf,
 } from "./proposals";
-import type { ProposalLine, ProposalRecord, Asker, Voice } from "./proposals";
+import type { ProposalLine, ProposalRecord, Asker, Voice, Picked } from "./proposals";
 import {
   archiveRefusal,
   projectArchiveRefusal,
@@ -3599,9 +3600,10 @@ export const frontDoorHandlers = (
       type Carrying = ReturnType<typeof carryOut>;
       type Carried = Exit.Exit<Effect.Success<Carrying>, Effect.Error<Carrying>>;
       const carrying = new Map<string, Deferred.Deferred<Carried>>();
-      const carryingKey = (proposal: string, request: string) => stringifyJson([proposal, request]);
-      const carriedBy = (proposal: string, request: string) => {
-        const running = carrying.get(carryingKey(proposal, request));
+      const carryingKey = (proposal: string, request: string, pick: Picked) =>
+        stringifyJson([proposal, request, pick.option ?? null, pick.words ?? null]);
+      const carriedBy = (proposal: string, request: string, pick: Picked) => {
+        const running = carrying.get(carryingKey(proposal, request, pick));
         return running === undefined ? null : Effect.flatten(Deferred.await(running));
       };
       // WARNING: In the host's scope: a caller that stops waiting leaves the control running.
@@ -3949,6 +3951,8 @@ export const frontDoorHandlers = (
         hash: string,
         request: string,
         kind: "confirmed" | "declined",
+        actor: Asker,
+        answer: Picked,
         act: (
           file: string,
           lines: ReadonlyArray<ProposalLine> | null,
@@ -3975,11 +3979,22 @@ export const frontDoorHandlers = (
               detail: `"${proposal}" is ${found?.content_hash}, not ${hash}`,
             });
           }
+          if (found.escalation !== undefined && !speaksForHuman(actor)) {
+            return yield* new ProposalRefused({
+              refused: "operator_only",
+              detail: "Only the human or chat carrying their words can answer an Escalation.",
+            });
+          }
           const prior = answeredBy(lines, request);
           if (prior === undefined) {
             return yield* act(file, null);
           }
-          if (prior.kind !== kind || prior.id !== proposal) {
+          if (
+            prior.kind !== kind ||
+            prior.id !== proposal ||
+            prior.option !== answer.option ||
+            prior.words !== answer.words
+          ) {
             return yield* new RequestConflict({
               request,
               reason: `request "${request}" already ${prior.kind} ${prior.id}`,
@@ -5032,17 +5047,17 @@ export const frontDoorHandlers = (
               editString({ path, oldString, newString, replaceAll }, env.stateDir),
             ),
           ),
-        confirm: ({ proposal, hash, request, text, skip }, { client }) =>
-          answeredOnce(proposal, hash, request, "confirmed", (file, lines) =>
+        confirm: ({ proposal, hash, request, text, skip, ...pick }, { client }) =>
+          answeredOnce(proposal, hash, request, "confirmed", whoOf(client), pick, (file, lines) =>
             lines === null
               ? Effect.uninterruptible(
                   Effect.gen(function* () {
-                    const running = carriedBy(proposal, request);
+                    const running = carriedBy(proposal, request, pick);
                     if (running !== null) {
                       return yield* running;
                     }
                     const done = yield* Deferred.make<Carried>();
-                    carrying.set(carryingKey(proposal, request), done);
+                    carrying.set(carryingKey(proposal, request, pick), done);
                     const exit = yield* Effect.exit(
                       carryOut(
                         askerEnv(client),
@@ -5053,16 +5068,17 @@ export const frontDoorHandlers = (
                         text,
                         skip,
                         taskRuns,
+                        pick,
                       ),
                     );
-                    carrying.delete(carryingKey(proposal, request));
+                    carrying.delete(carryingKey(proposal, request, pick));
                     yield* Deferred.succeed(done, exit);
                     return yield* exit;
                   }),
                 )
               : Effect.suspend(
                   () =>
-                    carriedBy(proposal, request) ??
+                    carriedBy(proposal, request, pick) ??
                     readProposals(file).pipe(
                       Effect.map((now) => ({
                         proposal,
@@ -5090,9 +5106,9 @@ export const frontDoorHandlers = (
             Effect.provideContext(bun),
           ),
         decline: ({ proposal, hash, request }, { client }) =>
-          answeredOnce(proposal, hash, request, "declined", (file, lines) =>
+          answeredOnce(proposal, hash, request, "declined", whoOf(client), {}, (file, lines) =>
             lines === null
-              ? declineEscalation(file, proposal, {
+              ? declineEscalation(env, file, proposal, {
                   ...whoOf(client),
                   requestId: request,
                 }).pipe(
@@ -5118,6 +5134,15 @@ export const frontDoorHandlers = (
             const decoded = Schema.decodeUnknownOption(Schema.Array(ActionSchema))(actions);
             if (Option.isNone(decoded)) {
               return outcomeOf(err("invalid_input", `${refusedAction(actions)}.`));
+            }
+            const waiting = escalate === undefined ? undefined : decodeEscalation(escalate);
+            if (waiting !== undefined && Option.isNone(waiting)) {
+              return outcomeOf(
+                err(
+                  "invalid_input",
+                  "Name a Task or give an Escalation with a question and options with valid actions.",
+                ),
+              );
             }
             if (herd !== null && !isHerdName(herd)) {
               return outcomeOf(err("invalid_input", `"${herd}" is not a Herd.`));
@@ -5145,7 +5170,7 @@ export const frontDoorHandlers = (
                 interpretation,
                 actions: decoded.value,
                 actor,
-                escalate,
+                escalate: waiting?.value,
               }).pipe(
                 Effect.flatMap((result) =>
                   !result.ok && REJECTED.includes(result.error.code)
@@ -5995,9 +6020,11 @@ export const frontDoorHandlers = (
               );
               yield* trimAudit(trail, NEWS_TRAIL).pipe(Effect.orDie);
               const items = yield* Effect.forEach(batch.items, (item) =>
-                Effect.map(newsOwner(item.run), (project) =>
-                  project === null ? item : { ...item, project },
-                ),
+                item.escalation !== undefined
+                  ? Effect.succeed(item)
+                  : Effect.map(newsOwner(item.run), (project) =>
+                      project === null ? item : { ...item, project },
+                    ),
               );
               return { ...batch, items };
             }),

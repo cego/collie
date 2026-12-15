@@ -319,3 +319,19 @@ fn unchecking_the_preselected_recommendation_leaves_nothing_picked() {
     );
     assert_eq!(alone.chat.answers("ask-9", &args), None);
 }
+
+#[test]
+fn an_escalation_is_answerable_between_turns_and_enter_picks_its_recommendation() {
+    let (mut alone, asked, args) = asking(&["Review (Recommended)", "Wait"]);
+    alone.chat.transcript.running = false;
+    assert!(alone.chat.open_question().is_none());
+    alone.chat.transcript.messages = vec![asks("escalation:vm:p-7", &args)];
+    chat::send(&mut alone, false);
+    assert_eq!(tags(&asked), ["answer"]);
+    let asked = asked.lock().unwrap();
+    assert_eq!(asked[0].1["toolCallId"], "escalation:vm:p-7");
+    assert_eq!(
+        asked[0].1["answers"]["How should ticket 03 land?"],
+        "Review (Recommended)"
+    );
+}

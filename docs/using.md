@@ -3976,6 +3976,28 @@ marked with one of them, and the start of Release or Stage, whose definitions na
 their start ships under. An agent, the Manager included, may set a grant to `ask`; only you, or
 chat carrying your words, set one back to `own`. A changed grant is told to a live Manager.
 
+#### Answering an Escalation
+
+When a Manager needs your decision, its question goes to the Flock chat as urgent News.
+A Task question also puts the Task under **Needs you**. A question about the Project
+alone puts the Manager in **Waiting on you** without opening a Task.
+
+The guided question shows what each choice would do. The recommendation comes first and
+is preselected. Click your choice or press Enter with an empty composer to accept the
+selection. You can also tell chat your choice in your own words. Only you or chat carrying
+your words can answer. Collie runs only the chosen actions, once, as you, with the usual
+checks. Choosing a Release offer gives that Release your Go.
+
+The Manager log also shows the proposal id, hash and option ids. At a terminal, run
+`collie confirm <id> --hash <hash> --option <option-id>`, adding `--words "…"` if you
+want to tell the Manager why. A yes from an older client without a choice leaves the
+question open and lists the options. For a destructive Escalation with no options, a
+plain `collie confirm <id> --hash <hash>` still means yes. In either case,
+`collie decline <id> --hash <hash>` settles it without running anything.
+
+The question clears from News when answered. The Manager gets your answer and any words
+you added, its original log entry records them, and a Task gets the answer as a Decision.
+
 #### The Manager log
 
 **Every act a Manager carries out on its own is one entry in its Project's Manager log**, kept

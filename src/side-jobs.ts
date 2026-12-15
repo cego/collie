@@ -111,6 +111,7 @@ const sayWhatHappened = Effect.fn("SideJobs.sayWhatHappened")(function* (
   yield* supersede(
     file,
     (item) =>
+      item.escalation !== undefined ||
       Str.startsWith("recovery-failing:")(item.key) ||
       Str.startsWith(MANAGER_REPLY)(item.key) ||
       held.has(item.key),

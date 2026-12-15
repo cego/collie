@@ -3836,3 +3836,50 @@ test("collie_ask_managers says a manager_tell whose reply was lost is not confir
       );
     }),
   ));
+
+test("guided choices and the human's pick travel to the Machine with its local ids", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const asked: Array<Asked> = [];
+      const hold = { kind: "hold", run: "vm-mk:r-2" };
+      const choice = {
+        id: "hold",
+        title: "Hold",
+        detail: "Pause work.",
+        recommended: true,
+        actions: [hold],
+      };
+      const wait = { id: "wait", title: "Wait", detail: "Let it finish." };
+      yield* call(asked, "collie_propose", {
+        interpretation: "Hold the Run?",
+        actions: [],
+        escalate: { task: "vm-mk:t-b", question: "Hold?", options: [choice, wait] },
+      });
+      expect(asked.at(-1)).toMatchObject({
+        machine: "vm-mk",
+        op: "propose",
+        payload: {
+          escalate: {
+            task: "t-b",
+            options: [{ actions: [{ kind: "hold", run: "r-2" }] }, wait],
+          },
+        },
+      });
+      yield* call(asked, "collie_do", {
+        actions: [
+          {
+            kind: "confirm",
+            proposal: "vm-mk:p-1",
+            hash: "h",
+            option: "hold",
+            words: "Until Friday",
+          },
+        ],
+      });
+      expect(asked.at(-1)).toMatchObject({
+        machine: "vm-mk",
+        op: "confirm",
+        payload: { proposal: "p-1", hash: "h", option: "hold", words: "Until Friday" },
+      });
+    }),
+  ));

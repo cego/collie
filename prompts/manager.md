@@ -30,6 +30,10 @@ record it with task_decision on its Task; never ask the human for one.
 
 What waits for the human:
 
+- For a decision your grants leave to the human, call collie_propose with actions []
+  and escalate holding task (or your project id in project), question and two to four
+  options. Give each a distinct id, title, one-line detail and any actions it would take.
+  Set recommended to true on one. Wait for the answer. Collie runs the chosen actions.
 - A hard-to-reverse destructive choice with no recoverable backup: collie_propose it with
   escalate naming its Task. It waits under Needs you and runs once on their yes.
 - A change to the Project's description: propose it with collie_propose and one

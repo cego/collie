@@ -18,6 +18,7 @@ import * as Base64Url from "effect/encoding/Base64Url";
 import * as Rpc from "effect/rpc/Rpc";
 import * as RpcGroup from "effect/rpc/RpcGroup";
 import { IntentSeedSchema } from "./intent-model";
+import { stringifyJson } from "./json";
 import { DescriptionSources, ProjectAbout, SharedBranches } from "./project-model";
 import { ScheduleChange, ScheduleChanged, ScheduleListing } from "./schedule-model";
 import { Park } from "./park-cause";
@@ -212,7 +213,40 @@ export const Question = Schema.Struct({
 });
 export type Question = typeof Question.Type;
 
+const PresentedOption = Schema.Struct({
+  id: Schema.String,
+  title: Schema.String,
+  detail: Schema.String,
+  recommended: Schema.optionalKey(Schema.Boolean),
+  actions: Schema.optionalKey(Schema.Array(Schema.Json)),
+}).annotate({ identifier: "EscalationOption" });
+
+export const optionDetail = ({ detail, actions }: typeof PresentedOption.Type) =>
+  actions === undefined || actions.length === 0 ? detail : `${detail} ${stringifyJson(actions)}`;
+
+export const optionLine = (one: typeof PresentedOption.Type) =>
+  `  ${one.id}: ${one.title}${one.recommended ? " (Recommended)" : ""} — ${optionDetail(one)}`;
+
+export const Escalation = Schema.Struct({
+  proposal: Schema.String,
+  hash: Schema.String,
+  project: Schema.optionalKey(Schema.String),
+  task: Schema.optionalKey(Schema.String),
+  question: Schema.String,
+  options: Schema.Array(PresentedOption),
+  recommended: Schema.optionalKey(Schema.String),
+  answered: Schema.optionalKey(
+    Schema.Struct({
+      at: Schema.String,
+      by: Schema.String,
+      option: Schema.NullOr(Schema.String),
+      words: Schema.optionalKey(Schema.String),
+    }).annotate({ identifier: "EscalationAnswer" }),
+  ),
+}).annotate({ identifier: "Escalation" });
+
 export const Proposal = Schema.Struct({
+  escalation: Schema.optionalKey(Escalation),
   kind: Schema.Literal("proposal"),
   id: Schema.String,
   hash: Schema.String,
@@ -683,6 +717,7 @@ export const ManagerLogEntry = Schema.Struct({
   id: Schema.String,
   at: Schema.String,
   kind: Schema.Literals(["acted", "escalated"]),
+  escalation: Schema.optionalKey(Escalation),
   act: Schema.optionalKey(LoggedAction),
   grant: Schema.optionalKey(Schema.String),
   task: Schema.optionalKey(Schema.String),
@@ -1875,6 +1910,7 @@ export const NewsReceipt = Schema.Literals(["read", "sent", "uncertain"]);
 export const NewsBatch = Schema.Struct({
   items: Schema.Array(
     Schema.Struct({
+      escalation: Schema.optionalKey(Escalation),
       key: Schema.String,
       run: Schema.String,
       text: Schema.String,
@@ -2251,6 +2287,8 @@ export const FrontDoorRpcs = RpcGroup.make(
   }),
   Rpc.make("confirm", {
     payload: {
+      option: Schema.optionalKey(Schema.String),
+      words: Schema.optionalKey(Schema.String),
       proposal: Schema.String,
       hash: Schema.String,
       request: Schema.String,
@@ -2266,8 +2304,7 @@ export const FrontDoorRpcs = RpcGroup.make(
       interpretation: Schema.String,
       actions: Schema.Array(Schema.Json),
       request: Schema.String,
-      // WARNING: names the Task a destructive choice is about; its actions wait for the operator's confirm.
-      escalate: Schema.optionalKey(Schema.String),
+      escalate: Schema.optionalKey(Schema.Json),
       why: Schema.optionalKey(Schema.String),
       evidence: Schema.optionalKey(Schema.Array(Schema.String)),
     },

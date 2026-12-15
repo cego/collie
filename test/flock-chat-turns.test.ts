@@ -41,7 +41,7 @@ import type { SdkMessage } from "../desktop/src/bun/agui";
 import { callFlockTool } from "../desktop/src/bun/flock-tools";
 import type { ChatDoor } from "../desktop/src/bun/flock-tools";
 import { listing } from "../desktop/src/shared/attachments";
-import { aboutNote, DESKTOP_SAID } from "../desktop/src/shared/chat-view";
+import { aboutNote, DESKTOP_SAID, questionsOf } from "../desktop/src/shared/chat-view";
 import type { ChatMessage } from "../desktop/src/shared/chat-view";
 import type { TaskContextRead, TaskRunsRead } from "../src/task-context-model";
 import { task } from "./support/task";
@@ -124,6 +124,7 @@ const withChat = <A, E>(
     readonly holds?: (text: string) => boolean;
     readonly rule?: string;
     readonly declared?: Array<Declaration>;
+    readonly confirmed?: Array<Parameters<ChatDoor["confirm"]>[0]>;
     readonly failedStarts?: number;
     readonly settings?: { current: DesktopSettings };
     readonly pi?: (context: DriverContext) => ChatDriver;
@@ -184,7 +185,7 @@ const withChat = <A, E>(
         },
         dir,
         conversation: "flock@mk-pc",
-        machines: () => [machine(opts.items, read, opts.declared)],
+        machines: () => [machine(opts.items, read, opts.declared, opts.confirmed)],
         proactive: () => opts.proactive,
         machineRule: () => opts.rule ?? "Everything is on the vm",
         setMachineRule: () => Effect.void,
@@ -1821,5 +1822,64 @@ test("a Task's chat runs in the Task's own checkout on this Machine, and in its 
         `${dir}/task-chats/inst-a/t-2`,
       ]);
     }).pipe(Effect.scoped, Effect.provide(platformLayer)),
+  );
+});
+
+test("ownerless Escalation News offers the Manager's recommendation in the Flock transcript between turns", () => {
+  const declared: Array<Declaration> = [];
+  const confirmed: Array<Parameters<ChatDoor["confirm"]>[0]> = [];
+  return withChat(
+    {
+      declared,
+      confirmed,
+      items: [
+        {
+          ...item("escalation:p-7", "decision"),
+          run: "",
+          escalation: {
+            proposal: "p-7",
+            hash: "bound",
+            project: "payments",
+            task: "refunds",
+            question: "Ship now?",
+            recommended: "review",
+            options: [
+              { id: "review", title: "Review", detail: "Get a second opinion.", recommended: true },
+              {
+                id: "ship",
+                title: "Ship",
+                detail: "Release it.",
+                actions: [{ kind: "take_offer", run: "r7", offer: "release" }],
+              },
+            ],
+          },
+        },
+      ],
+      proactive: true,
+    },
+    answered,
+    ({ conversation, seen }) =>
+      Effect.gen(function* () {
+        yield* TestClock.adjust("3 seconds");
+        const messages = yield* conversation.transcript;
+        const call = messages.at(-1)?.parts.at(-1);
+        expect(call).toMatchObject({ name: "AskUserQuestion", type: "tool-call" });
+        const [asked] = questionsOf(call?.type === "tool-call" ? call.arguments : "");
+        expect(asked?.question).toContain("Ship now?");
+        expect(asked?.options).toMatchObject([
+          { label: "Review (Recommended)", description: "Get a second opinion." },
+          { label: "Ship" },
+        ]);
+        expect(asked?.options[1]?.description).toContain("r7");
+        yield* conversation.answer(call?.type === "tool-call" ? call.id : "", {
+          "Ship now?": "Ship",
+        });
+        expect(confirmed).toMatchObject([{ proposal: "p-7", hash: "bound", option: "ship" }]);
+        expect(declared).toContainEqual(
+          expect.objectContaining({ frontDoor: "chat", said: "Ship" }),
+        );
+        expect(yield* conversation.transcript).toEqual([]);
+        expect(seen.prompts).toEqual([]);
+      }),
   );
 });

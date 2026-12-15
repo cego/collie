@@ -469,7 +469,12 @@ test("a Manager's batch of controls reads its Project's grants once, at the act 
             Bun.serve({
               port: 0,
               fetch: (request) =>
-                request.text().then((sent) => {
+                request.arrayBuffer().then((body) => {
+                  const sent = new TextDecoder().decode(
+                    request.headers.get("content-encoding") === "gzip"
+                      ? Bun.gunzipSync(body)
+                      : body,
+                  );
                   for (const [, name] of Str.matchAll(/"name":\s*"(runActions\.[A-Za-z]+)"/g)(
                     sent,
                   )) {
@@ -484,6 +489,8 @@ test("a Manager's batch of controls reads its Project's grants once, at the act 
         yield* connect(world.state, {
           hostEnv: {
             OTEL_EXPORTER_OTLP_ENDPOINT: `http://127.0.0.1:${collector.port}`,
+            OTEL_EXPORTER_OTLP_PROTOCOL: "http/json",
+            COLLIE_TELEMETRY_INTERVAL_MS: "1000",
             COLLIE_TRACE_MIN_MS: "0",
           },
         });

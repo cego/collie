@@ -21,7 +21,7 @@ import {
 import * as Reactivity from "effect/reactivity/Reactivity";
 import * as SqlClient from "effect/sql/SqlClient";
 import type { Action, ActionKind } from "./actions";
-import { ActionSchema } from "./actions";
+import { ActionSchema, EscalationOption } from "./actions";
 import { nowIso, epochMs } from "./time";
 import { isArchived, listProjects, readProject } from "./project";
 import { Artefacts } from "./artefacts";
@@ -31,6 +31,14 @@ import type { DescriptionProposal, ProjectAbout } from "./project-model";
 export const EXPIRES_AFTER_MS = 30 * 60 * 1000;
 
 const TargetSchema = Schema.Struct({ run: Schema.String });
+
+const EscalationPayload = Schema.Struct({
+  task: Schema.optionalKey(Schema.String),
+  project: Schema.optionalKey(Schema.String),
+  question: Schema.optionalKey(Schema.String),
+  options: Schema.optionalKey(Schema.Array(EscalationOption)),
+  revisions: Schema.Record(Schema.String, Schema.String),
+});
 
 export const RecordSchema = Schema.Struct({
   kind: Schema.Literal("proposal"),
@@ -50,9 +58,8 @@ export const RecordSchema = Schema.Struct({
   // WARNING: an escalation waits for the operator: it never expires and only a human's word confirms it.
   escalation: Schema.optionalKey(
     Schema.Struct({
-      task: Schema.String,
-      // WARNING: each named Run's tree as it stood, so a yes never applies to a tree that moved since.
-      revisions: Schema.Record(Schema.String, Schema.String),
+      ...EscalationPayload.fields,
+      log: Schema.optionalKey(Schema.String),
     }),
   ),
   by: Schema.String,
@@ -61,7 +68,14 @@ export const RecordSchema = Schema.Struct({
   state: Schema.Literal("pending"),
 });
 
+export interface Picked {
+  readonly option?: string | undefined;
+  readonly words?: string | undefined;
+}
+
 const SettledSchema = Schema.Struct({
+  option: Schema.optionalKey(Schema.String),
+  words: Schema.optionalKey(Schema.String),
   kind: Schema.Literals(["confirmed", "declined"]),
   id: Schema.String,
   at: Schema.String,
@@ -94,14 +108,21 @@ const encodeLine = flow(Schema.encodeResult(LineJson), Result.getOrThrow);
 export function contentHash(
   targets: ReadonlyArray<{ readonly run: string }>,
   actions: ReadonlyArray<Action>,
+  escalation?: ProposalRecord["escalation"],
 ) {
-  return Bun.hash(encodeContent({ targets: [...targets], actions: [...actions] })).toString(16);
+  return Bun.hash(
+    encodeContent({ targets, actions, ...(escalation !== undefined && { escalation }) }),
+  ).toString(16);
 }
 
 const encodeContent = flow(
   Schema.encodeResult(
     Schema.fromJsonString(
-      Schema.Struct({ targets: Schema.Array(TargetSchema), actions: Schema.Array(ActionSchema) }),
+      Schema.Struct({
+        targets: Schema.Array(TargetSchema),
+        actions: Schema.Array(ActionSchema),
+        escalation: Schema.optionalKey(EscalationPayload),
+      }),
     ),
   ),
   Result.getOrThrow,
@@ -224,10 +245,11 @@ export const proposalLine = Effect.fn("Proposals.line")(function* (what: Recorde
   const at = DateTime.formatIso(now);
   // WARNING: the clock alone does not tell two identical proposals apart.
   const nonce = yield* Random.nextInt;
+  const hash = contentHash(what.targets, what.actions, what.escalation);
   const line: ProposalRecord = {
     kind: "proposal",
-    id: `p-${Bun.hash(`${at}${nonce}${what.by}${contentHash(what.targets, what.actions)}`).toString(16)}`,
-    content_hash: contentHash(what.targets, what.actions),
+    id: `p-${Bun.hash(`${at}${nonce}${what.by}${hash}`).toString(16)}`,
+    content_hash: hash,
     interpretation: what.interpretation,
     targets: [...what.targets],
     actions: [...what.actions],
@@ -247,6 +269,22 @@ export const proposalLine = Effect.fn("Proposals.line")(function* (what: Recorde
     what.manager === undefined ? escalated : { ...escalated, manager: what.manager };
   return written;
 });
+
+export function escalationOf(line: ProposalRecord) {
+  const { task, project, options = [], question } = line.escalation ?? {};
+  const recommended = Option.getOrUndefined(
+    Arr.findFirst(options, (one) => one.recommended === true),
+  );
+  return {
+    proposal: line.id,
+    hash: line.content_hash,
+    question: question ?? line.interpretation,
+    ...(project !== undefined && { project }),
+    ...(task !== undefined && { task }),
+    options,
+    ...(recommended !== undefined && { recommended: recommended.id }),
+  };
+}
 
 export const record = Effect.fn("Proposals.record")(function* (journal: string, what: Recorded) {
   const written = yield* proposalLine(what);
@@ -321,6 +359,7 @@ export type ConfirmRefusal =
   | "intent_moved"
   | "reconcile_required"
   | "operator_only"
+  | "invalid_input"
   | "not_editable";
 
 export interface Confirmed {
@@ -464,6 +503,7 @@ export function judgeConfirmation(
   nowMs: number,
   currentVersions: ReadonlyMap<string, number>,
   edited?: string,
+  pick: Picked = {},
 ) {
   const found = Option.getOrUndefined(
     Arr.findFirst(
@@ -549,6 +589,22 @@ export function judgeConfirmation(
     };
     return returned;
   }
+  const options = found.escalation?.options;
+  const selected = Option.getOrUndefined(
+    Arr.findFirst(options ?? [], (one) => one.id === pick.option),
+  );
+  if ((options !== undefined || pick.option !== undefined) && selected === undefined) {
+    return {
+      refused: "invalid_input" as const,
+      detail:
+        options === undefined
+          ? "This proposal takes no option."
+          : `Choose an option for ${id}: ${Arr.join(
+              Arr.map(options, (one) => one.id + " (" + one.title + ")"),
+              ", ",
+            )}. Nothing was done.`,
+    };
+  }
   for (const [run, version] of Rec.toEntries(found.intent_versions)) {
     const now = currentVersions.get(run);
     if (now !== undefined && now !== version) {
@@ -561,7 +617,7 @@ export function judgeConfirmation(
   }
   const returned: Confirmed | { readonly refused: ConfirmRefusal; readonly detail: string } = {
     proposal: found,
-    actions: found.actions,
+    actions: selected === undefined ? found.actions : (selected.actions ?? []),
   };
   return returned;
 }
@@ -573,6 +629,7 @@ export const confirm = Effect.fn("Proposals.confirm")(function* (
   actor: Actor,
   currentVersions: ReadonlyMap<string, number>,
   edited?: string,
+  pick: Picked = {},
 ) {
   const at = yield* nowIso;
   return yield* atomically(
@@ -585,12 +642,15 @@ export const confirm = Effect.fn("Proposals.confirm")(function* (
         epochMs(at),
         currentVersions,
         edited,
+        pick,
       );
       if ("refused" in judged) {
         return judged;
       }
       const answer: ProposalLine = {
         kind: "confirmed",
+        ...(pick.option !== undefined && { option: pick.option }),
+        ...(pick.words !== undefined && { words: pick.words }),
         id,
         at,
         by: actorName(actor),
@@ -820,8 +880,12 @@ export function stepResults(lines: ReadonlyArray<ProposalLine>, id: string) {
       last.set(line.index, line);
     }
   }
+  const answer = effectiveAnswer(answersTo(lines, id));
+  const selected = Option.getOrUndefined(
+    Arr.findFirst(proposal?.escalation?.options ?? [], (one) => one.id === answer?.option),
+  );
   const results = [];
-  for (const [index, action] of (proposal?.actions ?? []).entries()) {
+  for (const [index, action] of (selected?.actions ?? proposal?.actions ?? []).entries()) {
     const step = last.get(index);
     const asked = results.at(-1)?.kind === "ask_human";
     if (step === undefined && asked) {

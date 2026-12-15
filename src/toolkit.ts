@@ -6,7 +6,7 @@ import { Context, Effect, Option, Result, Schema, Stream } from "effect";
 import * as AiError from "effect/ai/AiError";
 import * as Tool from "effect/ai/Tool";
 import * as Toolkit from "effect/ai/Toolkit";
-import { ActionSchema } from "./actions";
+import { ActionSchema, Escalate } from "./actions";
 import { DEFAULT_LIMIT, ListState } from "./run-list";
 import { DEFAULT_LINES } from "./text-lines";
 import { RegisterArtefact } from "./artefact-model";
@@ -151,9 +151,9 @@ export const ProposeInput = Schema.Struct({
   why: WhyField,
   evidence: EvidenceField,
   escalate: Schema.optionalKey(
-    Schema.String.annotate({
+    Escalate.annotate({
       description:
-        "The Task a hard-to-reverse destructive choice is about. Its actions are not carried out: they wait under Needs you and run once when the operator confirms them",
+        "A Task id for a destructive yes/no choice, or a Manager's {task or project, question, options}. Give 2–4 options with distinct ids, title, one-line detail and optional actions, exactly one recommended. Leave top-level actions empty for options.",
     }),
   ),
 });
@@ -175,6 +175,8 @@ const SettleSchema = Schema.Union([
   }),
   Schema.Struct({
     kind: Schema.Literal("confirm"),
+    option: Schema.optionalKey(Schema.String),
+    words: Schema.optionalKey(Schema.String),
     proposal: Schema.String,
     hash: Schema.String,
     text: Schema.optionalKey(
@@ -720,8 +722,8 @@ export const CollieTools = Toolkit.make(
       "instead of proposing. `interpretation` is what you understood, in their words. " +
       "With `escalate` naming a Task, nothing is carried out: a destructive choice with no " +
       "recoverable backup waits for the operator's confirm, bound to its actions and each " +
-      "named Run's tree. Escalate only that; settle a reversible choice yourself with " +
-      "`task_decision`.",
+      "named Run's tree. A Manager escalates what needs the human's pick with a question and options. " +
+      "Only the human or chat carrying their words answers with collie_do confirm, option id and optional words.",
     parameters: ProposeInput,
   }),
 );

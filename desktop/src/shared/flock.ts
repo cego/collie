@@ -980,6 +980,7 @@ export const DesktopRpcs = RpcGroup.make(
     error: ActionFailed,
   }),
   Rpc.make("answer", {
+    error: ActionFailed,
     payload: { toolCallId: Schema.String, answers: Answers, scope: Schema.optionalKey(ChatScope) },
   }),
   Rpc.make("transcript", {

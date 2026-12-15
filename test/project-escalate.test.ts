@@ -2,33 +2,35 @@ import * as Arr from "effect/Array";
 import * as Option from "effect/Option";
 import { expect, test } from "bun:test";
 import { Effect, FileSystem, Schema } from "effect";
-import { ProjectView, TaskView, sectionOf } from "../src/board-model";
+import { sectionOf } from "../src/board-model";
+import type { BoardSnapshot } from "../src/board-model";
 import { connect, frontDoor, socketOf } from "../src/host";
 import { escalationsFor } from "../src/proposals";
 import type { ProposalLine } from "../src/proposals";
 import { epochMs } from "../src/time";
 import { stopHost, until } from "./support/host";
-import { collie, proves } from "./support/world";
-import type { World } from "./support/world";
+import { proves } from "./support/world";
 
-const Board = Schema.Struct({ tasks: Schema.Array(TaskView), projects: Schema.Array(ProjectView) });
+type Door = Effect.Success<ReturnType<typeof frontDoor>>;
 const Escalated = Schema.Struct({
   proposal: Schema.Struct({ id: Schema.String, hash: Schema.String }),
 });
-const boardOf = (world: World) =>
-  collie(world, ["board"]).pipe(
-    Effect.flatMap(({ envelope }) =>
-      Schema.decodeUnknownEffect(Board)(envelope.data).pipe(Effect.orDie),
+const boardOf = (door: Door) =>
+  door.boardFresh().pipe(
+    Effect.filterOrElse(
+      (first): first is BoardSnapshot => first._tag === "Snapshot",
+      () => Effect.die(new Error("the host sent no board")),
     ),
   );
-const needsOf = (world: World, project: string) =>
+const needsOf = (door: Door, project: string) =>
   Effect.map(
-    boardOf(world),
+    boardOf(door),
     (board) =>
-      Arr.findFirst(board.projects, (one) => one.id === project).pipe(Option.getOrThrow).needs,
+      Arr.findFirst(board.projects ?? [], (one) => one.id === project).pipe(Option.getOrThrow)
+        .needs,
   );
-const sectionIn = (world: World, task: string) =>
-  Effect.map(boardOf(world), (board) =>
+const sectionIn = (door: Door, task: string) =>
+  Effect.map(boardOf(door), (board) =>
     Option.getOrNull(
       Option.map(
         Arr.findFirst(board.tasks, (one) => one.id === task),
@@ -36,22 +38,6 @@ const sectionIn = (world: World, task: string) =>
       ),
     ),
   );
-const statusOf = (world: World, run: string) =>
-  collie(world, ["run", "show", run]).pipe(
-    Effect.flatMap(({ envelope }) =>
-      Schema.decodeUnknownEffect(
-        Schema.Struct({
-          run: Schema.Struct({
-            task: Schema.String,
-            status: Schema.Struct({ status: Schema.String }),
-          }),
-        }),
-      )(envelope.data),
-    ),
-    Effect.map(({ run }) => ({ task: run.task, status: run.status.status })),
-    Effect.orDie,
-  );
-
 test("a destructive choice waits for the operator's yes, counts its Task once, and applies once for the target it named", () =>
   proves(
     "collie-escalate-",
@@ -69,21 +55,22 @@ test("a destructive choice waits for the operator's yes, counts its Task once, a
           request: "project-1",
         });
         const project = made?.project ?? "";
-        const started = yield* collie(world, [
-          "run",
-          "start",
-          "asks",
-          "--input",
-          "goal=refund twice",
-        ]).pipe(
-          Effect.flatMap(({ envelope }) =>
-            Schema.decodeUnknownEffect(Schema.Struct({ runId: Schema.String }))(envelope.data),
-          ),
-          Effect.orDie,
-        );
-        const run = started.runId;
-        const refunds = (yield* statusOf(world, run)).task;
-        yield* collie(world, ["task", "file", "--task", refunds, "--project", project]);
+        const board = yield* frontDoor(socketOf(world.state));
+        const [created] = yield* operator.act({
+          actions: [{ kind: "create_task", instruction: "Refund twice", project }],
+          request: "refunds",
+        });
+        const refunds = created?.task ?? "";
+        const { runId: run } = yield* operator.start({
+          project: world.project,
+          id: "asks",
+          request: "start-1",
+          task: refunds,
+          input: { goal: "refund twice" },
+        });
+        const status = operator
+          .run({ runId: run })
+          .pipe(Effect.map(Option.fromNullishOr), Effect.map(Option.getOrThrow));
         const [queued] = yield* operator.act({
           actions: [
             {
@@ -96,7 +83,7 @@ test("a destructive choice waits for the operator's yes, counts its Task once, a
         });
         const ledger = queued?.task ?? "";
         yield* until(
-          () => sectionIn(world, refunds),
+          () => sectionIn(board, refunds),
           (card) => card?.section === "needs-you",
         );
 
@@ -111,8 +98,8 @@ test("a destructive choice waits for the operator's yes, counts its Task once, a
           request: "decide-1",
         });
         expect(decided[0]?.state).toBe("applied");
-        expect((yield* sectionIn(world, ledger))?.section).toBe("queued");
-        expect(yield* needsOf(world, project)).toBe(1);
+        expect((yield* sectionIn(board, ledger))?.section).toBe("queued");
+        expect(yield* needsOf(board, project)).toBe(1);
 
         const [opened] = yield* manager.act({
           actions: [
@@ -141,18 +128,18 @@ test("a destructive choice waits for the operator's yes, counts its Task once, a
         expect(asked.ok).toBe(true);
         expect(yield* escalate(ledger, "esc-1", retiring)).toEqual(asked);
         const retire = (yield* Schema.decodeUnknownEffect(Escalated)(asked.data)).proposal;
-        const waiting = yield* sectionIn(world, ledger);
+        const waiting = yield* sectionIn(board, ledger);
         expect(waiting?.section).toBe("needs-you");
         expect(waiting?.decision).toMatchObject({ kind: "proposal", id: retire.id });
 
         const tidy = yield* escalate(refunds, "esc-0", [{ kind: "cleanup" }]);
         const tidied = (yield* Schema.decodeUnknownEffect(Escalated)(tidy.data)).proposal;
-        expect((yield* sectionIn(world, refunds))?.decision).toMatchObject({
+        expect((yield* sectionIn(board, refunds))?.decision).toMatchObject({
           kind: "proposal",
           id: tidied.id,
         });
         yield* operator.decline({ proposal: tidied.id, hash: tidied.hash, request: "no-0" });
-        expect((yield* sectionIn(world, refunds))?.decision).toMatchObject({ kind: "question" });
+        expect((yield* sectionIn(board, refunds))?.decision).toMatchObject({ kind: "question" });
 
         const stopping = (request: string) =>
           escalate(refunds, request, [{ kind: "stop", run }]).pipe(
@@ -160,8 +147,8 @@ test("a destructive choice waits for the operator's yes, counts its Task once, a
             Effect.map((said) => said.proposal),
           );
         const stale = yield* stopping("esc-2");
-        expect(yield* needsOf(world, project)).toBe(2);
-        expect((yield* statusOf(world, run)).status).not.toBe("stopped");
+        expect(yield* needsOf(board, project)).toBe(2);
+        expect((yield* status).status.status).not.toBe("stopped");
 
         const unasked = yield* agent
           .confirm({ proposal: stale.id, hash: stale.hash, request: "agent-yes" })
@@ -180,7 +167,7 @@ test("a destructive choice waits for the operator's yes, counts its Task once, a
         expect(moved.results).toMatchObject([
           { kind: "stop", state: "skipped", note: "revision_moved" },
         ]);
-        expect((yield* statusOf(world, run)).status).not.toBe("stopped");
+        expect((yield* status).status.status).not.toBe("stopped");
 
         const live = yield* stopping("esc-3");
         const crossed = yield* operator
@@ -207,20 +194,21 @@ test("a destructive choice waits for the operator's yes, counts its Task once, a
         expect(answered[1]?.text).toContain("not applied");
         expect(answered[2]?.text).toContain("Approved and applied");
         // WARNING: the Manager hears the answer through its open commitment's new posts, with nothing added for it.
-        const handover = yield* (yield* frontDoor(socketOf(world.state))).read({
+        const fresh = yield* frontDoor(socketOf(world.state));
+        const handover = yield* fresh.read({
           tool: "collie_handover",
           input: { project },
         });
         expect(handover).toContain(`${answered[2]?.id} decision by`);
         expect(handover).toContain("Approved and applied");
         yield* until(
-          () => needsOf(world, project),
+          () => needsOf(fresh, project),
           (needs) => needs === 1,
         );
 
         yield* reconnected.decline({ proposal: retire.id, hash: retire.hash, request: "no-1" });
-        expect(yield* needsOf(world, project)).toBe(0);
-        expect((yield* sectionIn(world, ledger))?.section).toBe("queued");
+        expect(yield* needsOf(fresh, project)).toBe(0);
+        expect((yield* sectionIn(fresh, ledger))?.section).toBe("queued");
         const declined = (yield* reconnected.taskContext({ task: ledger }))?.activity.posts ?? [];
         expect(
           Arr.filter(declined, (one) => one.kind === "decision" && one.about.includes(retire.id)),

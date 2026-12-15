@@ -88,6 +88,14 @@ export const confirm = Command.make(
   {
     proposalId: proposalIdArg,
     hash: hashFlag,
+    option: Flag.String("option").pipe(
+      Flag.withDescription("The option id you choose on a guided Escalation"),
+      Flag.optional,
+    ),
+    words: Flag.String("words").pipe(
+      Flag.withDescription("Your words to the Manager with your answer"),
+      Flag.optional,
+    ),
     text: Flag.String("text").pipe(
       Flag.withDescription(
         "Guidance or a Project description only: accept it in this wording instead of the proposed one",
@@ -102,7 +110,7 @@ export const confirm = Command.make(
     ),
     requestId: requestIdFlag,
   },
-  ({ proposalId, hash, text, skip, requestId }) =>
+  ({ proposalId, hash, text, skip, option, words, requestId }) =>
     mutating(
       {
         operation: "confirm",
@@ -111,6 +119,8 @@ export const confirm = Command.make(
           proposal: proposalId,
           hash: Option.getOrNull(hash),
           text: Option.getOrNull(text),
+          option: Option.getOrNull(option),
+          words: Option.getOrNull(words),
           skip: Option.getOrNull(skip),
         },
       },
@@ -130,6 +140,8 @@ export const confirm = Command.make(
             hash: Option.isSome(hash) ? hash.value : yield* hashOf(env, proposalId),
             request: id,
             text: Option.getOrUndefined(text),
+            option: Option.getOrUndefined(option),
+            words: Option.getOrUndefined(words),
             skip: skipped,
           });
         }),

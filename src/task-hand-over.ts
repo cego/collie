@@ -70,7 +70,7 @@ export const openDecisionsOn = (
 ) => {
   const proposed = new Set([
     ...Arr.filterMap(escalationsFor(proposals, task, now), (line) =>
-      Arr.every(line.actions, (one) => one.kind === "task_start")
+      line.actions.length > 0 && Arr.every(line.actions, (one) => one.kind === "task_start")
         ? Result.failVoid
         : Result.succeed(line.id),
     ),

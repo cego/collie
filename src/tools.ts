@@ -814,6 +814,8 @@ const settle = Effect.fn("Tools.settle")(function* (
           hash: action.hash,
           request,
           text: action.text,
+          option: action.option,
+          words: action.words,
           skip: action.skip,
         })
       : yield* declineProposed(env, {

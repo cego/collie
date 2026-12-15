@@ -11,6 +11,7 @@ import {
   LoggedAction,
   ManagerLogEntry,
   ManagerOpened,
+  optionLine,
   RunRevision,
   Started,
   TaskChatOpened,
@@ -725,6 +726,8 @@ export const entryLines = (project: string, entry: ManagerLogEntry) => {
           `${entry.receipt.state}${entry.receipt.note === "" ? "" : `: ${entry.receipt.note}`} (request ${entry.receipt.request})`,
         ]),
   ];
+  const escalation = entry.escalation;
+  const answer = escalation?.answered;
   const undo =
     entry.undone !== undefined
       ? `Undone by ${entry.undone.by} at ${entry.undone.at}: ${entry.undone.receipt.note}`
@@ -736,7 +739,15 @@ export const entryLines = (project: string, entry: ManagerLogEntry) => {
     `- ${entry.id} · ${Arr.join(facts, " · ")}`,
     ...(asked === "" ? [] : [`  asked: ${asked}`]),
     `  why: ${entry.why ?? NO_REASON}${entry.evidence.length === 0 ? "" : `; evidence: ${Arr.join(entry.evidence, ", ")}`}`,
-    `  ${undo}`,
+    ...(escalation === undefined
+      ? [`  ${undo}`]
+      : [
+          `  ${answer === undefined ? "Open Escalation" : "Answered Escalation"} ${escalation.proposal}: ${escalation.question}`,
+          ...Arr.map(escalation.options, optionLine),
+          answer === undefined
+            ? `  hash: ${escalation.hash}`
+            : `  ${answer.by}: ${answer.option ?? "Declined"}${answer.words === undefined ? "" : ` — ${answer.words}`}`,
+        ]),
   ];
 };
 

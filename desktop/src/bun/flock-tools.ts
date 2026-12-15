@@ -28,6 +28,7 @@ import {
   PROTOCOL,
   VOICE_HEADER,
   newsItemText,
+  optionDetail,
   voiceHeader,
 } from "../../../src/board-model";
 import * as RpcClient from "effect/rpc/RpcClient";
@@ -47,6 +48,7 @@ import { scheduleLines } from "../../../src/schedule-model";
 import { modelsLines } from "../../../src/catalogue-model";
 import { connectionsLines } from "../../../src/connection-model";
 import { DEFAULT_MODEL } from "../../../src/harness-choice";
+import { Escalate } from "../../../src/actions";
 import type { HoldInput, RunInput } from "../../../src/toolkit";
 import {
   answerWith,
@@ -1225,7 +1227,7 @@ export const flockNewsText = (batch: FlockBatch) =>
           [item.task === undefined ? undefined : `Task "${item.task}"`, item.why],
           isString,
         );
-        return `- [${item.significance}] ${machine}:${item.run}: ${newsItemText(item)}${
+        return `- [${item.significance}] ${machine}:${item.escalation?.proposal ?? item.run}: ${newsItemText(item)}${
           notes.length === 0 ? "" : ` (${Arr.join(notes, "; ")})`
         }`;
       }),
@@ -1237,10 +1239,86 @@ export const flockNewsText = (batch: FlockBatch) =>
     "\n",
   );
 
+export const guidedQuestions = (batch: FlockBatch) =>
+  Arr.flatMap(batch.items, ({ machine, item }) => {
+    const escalation = item.escalation;
+    if (escalation === undefined || escalation.options.length === 0) {
+      return [];
+    }
+    const { question, options, project, task, proposal, hash } = escalation;
+    const id = `escalation:${machine}:${proposal}:${hash}`;
+    const labels = Arr.map(options, (one) => ({
+      label: one.recommended ? `${one.title} (Recommended)` : one.title,
+      description: optionDetail(one),
+    }));
+    const args = stringifyJson({
+      questions: [{ question, header: "Escalation", options: labels }],
+    });
+    const message = {
+      id,
+      role: "assistant" as const,
+      parts: [
+        {
+          type: "text" as const,
+          content: `Escalated by ${machine}:${project}${task === undefined ? "" : ` on ${task}`}`,
+        },
+        {
+          type: "tool-call" as const,
+          id,
+          name: "AskUserQuestion",
+          state: "complete" as const,
+          arguments: args,
+        },
+      ],
+    };
+    return [{ message, machine, escalation, labels }];
+  });
+
+export const answerEscalation = Effect.fn("FlockTools.answerEscalation")(function* (
+  flock: FlockChat,
+  asked: ReturnType<typeof guidedQuestions>[number],
+  label: string | undefined,
+) {
+  const { proposal, hash, options } = asked.escalation;
+  const index = Option.getOrElse(
+    Arr.findFirstIndex(asked.labels, (one) => one.label === label),
+    () => -1,
+  );
+  const option = options[index];
+  const machine = Option.getOrUndefined(
+    Arr.findFirst(flock.machines(), (one) => one.name === asked.machine),
+  );
+  if (machine === undefined || option === undefined || label === undefined) {
+    return yield* new HostRefused({
+      reason: "This Escalation needs one of its listed choices on its own Machine.",
+    });
+  }
+  const voice = { ...flock, said: () => label };
+  const action = { proposal, hash, option: option.id };
+  const request = yield* newRequest;
+  const { results } = yield* sentOn(
+    voice,
+    machine,
+    request,
+    "confirm",
+    proposal,
+    action,
+    (reached) => reached.door.confirm({ ...action, request }),
+  ).pipe(inVoice(voice));
+  for (const step of results) {
+    if (step.state !== "applied") {
+      return yield* new HostRefused({
+        reason: `Choice recorded. ${step.kind} ${step.state}: ${step.note}`,
+      });
+    }
+  }
+});
+
 export const worthSpeaking = (batch: FlockBatch, spoken: ReadonlySet<string>, warm = false) => {
   const items = Arr.filter(
     batch.items,
     (placed) =>
+      !placed.item.escalation?.options.length &&
       (warm || RANK[placed.item.significance] >= RANK.consequential) &&
       !spoken.has(newsKey(placed)),
   );
@@ -1347,6 +1425,9 @@ const managerListens = (flock: FlockChat, { project }: NewsItem) =>
   );
 
 const heardHere = (flock: FlockChat, board: LiveBoard, item: NewsItem) => {
+  if (item.escalation !== undefined) {
+    return flock.scope === undefined ? Option.some<HeardItem>(item) : Option.none<HeardItem>();
+  }
   const why = whyInFlock(flock, item);
   const here =
     flock.scope === undefined
@@ -1427,7 +1508,10 @@ export const delivered = Effect.fn("FlockTools.delivered")(function* (
   batch: FlockBatch,
 ) {
   const byMachine = new Map(Arr.map(flock.machines(), (machine) => [machine.name, machine]));
-  const herds = Map.groupBy(batch.items, ({ machine, herd }) => `${machine}\u0000${herd}`);
+  const herds = Map.groupBy(
+    Arr.filter(batch.items, ({ item }) => !item.escalation?.options.length),
+    ({ machine, herd }) => `${machine}\u0000${herd}`,
+  );
   for (const items of herds.values()) {
     // WARNING: `groupBy` makes no empty group.
     const { machine: name, herd } = items[0]!;
@@ -1832,7 +1916,13 @@ const doOne = (
         Effect.map((done) => ({ state: "applied", note: stringifyJson(done) })),
       );
     case "confirm": {
-      const asked = { proposal: text("proposal"), hash: text("hash"), request };
+      const asked = {
+        proposal: text("proposal"),
+        hash: text("hash"),
+        request,
+        ...(isString(action.option) && { option: action.option }),
+        ...(isString(action.words) && { words: action.words }),
+      };
       return door.confirm(isString(action.text) ? { ...asked, text: action.text } : asked).pipe(
         Effect.map(({ results }) => ({
           state: Arr.every(results, (one) => one.state !== "failed") ? "applied" : "failed",
@@ -1907,7 +1997,7 @@ const ProposeLoose = Schema.Struct({
   interpretation: Schema.String,
   actions: Schema.Array(Schema.Record(Schema.String, Schema.Json)),
   request_id: Schema.optionalKey(Schema.String),
-  escalate: Schema.optionalKey(Schema.String),
+  escalate: Schema.optionalKey(Escalate),
   why: Schema.optionalKey(Schema.String),
   evidence: Schema.optionalKey(Schema.Array(Schema.String)),
 });
@@ -1918,23 +2008,34 @@ const propose = Effect.fn("FlockTools.propose")(
       yield* Schema.decodeUnknownEffect(ProposeLoose)(input).pipe(Effect.orDie);
     const known = yield* boards(flock);
     const placed: Array<Localized> = [];
-    for (const action of actions) {
+    const guided = isString(escalate) ? undefined : escalate;
+    const task = isString(escalate) ? escalate : guided?.task;
+    for (const action of [
+      ...actions,
+      ...Arr.flatMap(guided?.options ?? [], (one) => one.actions ?? []),
+    ]) {
       const one = yield* placeOne(action, known, flock);
       if (Result.isFailure(one)) {
         return one.failure;
       }
       placed.push(one.success);
     }
-    const about = escalate === undefined ? null : placeTask(escalate, known);
+    const about = task === undefined ? null : placeTask(task, known);
+    const owner = guided?.project === undefined ? null : projectOwner(flock, guided.project);
+    if (owner !== null && Result.isFailure(owner)) {
+      return owner.failure;
+    }
     if (about !== null && Result.isFailure(about)) {
       return about.failure;
     }
-    const named = [
-      ...new Set([
+    const named = Arr.dedupeWith(
+      [
         ...Arr.flatMap(placed, ({ machine }) => (machine === null ? [] : [machine])),
         ...(about === null ? [] : [about.success.machine]),
-      ]),
-    ];
+        ...(owner === null ? [] : [owner.success.machine]),
+      ],
+      (a: ChatMachine, b: ChatMachine) => a.name === b.name,
+    );
     const [machine, ...others] = named.length === 0 ? flock.machines() : named;
     if (machine === undefined || others.length > 0) {
       return named.length > 1
@@ -1949,20 +2050,33 @@ const propose = Effect.fn("FlockTools.propose")(
     const carrying = yield* Effect.forEach(placed, ({ action }) =>
       withFiles(flock, reached, action),
     );
+    let offset = actions.length;
+    const local =
+      guided === undefined
+        ? about?.success.id
+        : {
+            ...guided,
+            ...(about !== null && { task: about.success.id }),
+            ...(owner !== null && { project: owner.success.project }),
+            options: Arr.map(guided.options, (one) => {
+              if (one.actions === undefined) {
+                return one;
+              }
+              const start = offset;
+              offset += one.actions.length;
+              return { ...one, actions: carrying.slice(start, offset) };
+            }),
+          };
     const done = yield* sentOn(flock, machine, request, "propose", "", input, (reached) =>
-      reached.door.propose(
-        about === null
-          ? { herd: null, interpretation, actions: carrying, request, why, evidence }
-          : {
-              herd: null,
-              interpretation,
-              actions: carrying,
-              request,
-              why,
-              evidence,
-              escalate: about.success.id,
-            },
-      ),
+      reached.door.propose({
+        herd: null,
+        interpretation,
+        actions: carrying.slice(0, actions.length),
+        request,
+        why,
+        evidence,
+        ...(local !== undefined && { escalate: local }),
+      }),
     ).pipe(Effect.result);
     if (Result.isFailure(done)) {
       return `Request: ${request}\ncollie_propose: ${endedAs(done.failure).state} — ${reasonOf(done.failure)}`;

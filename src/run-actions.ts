@@ -157,9 +157,9 @@ import { fallbackProblem } from "./settings";
 import { stringifyJson } from "./json";
 import { machineName, peersOf } from "./peers";
 import { hostDoor, managerInbox, offerLogEntry } from "./manager-forward";
-import { append as appendNews } from "./news";
+import { append as appendNews, newsPath, supersede } from "./news";
 import { connectPeer } from "./host";
-import { clearOverride, collieOwnRefusal, err, workspaceNamed } from "./operations";
+import { clearOverride, collieOwnRefusal, err, revisionOf, workspaceNamed } from "./operations";
 import type { Failure, OpResult } from "./operations";
 import { Herdr, TASK_CHAT_LABEL } from "./herdr";
 import { CLAUDE_CHAT_MODEL, taskChatLaunch } from "./chat";
@@ -211,7 +211,7 @@ import {
   stepStarted,
   voiceOf,
 } from "./proposals";
-import type { Actor, Asker, ProposalRecord } from "./proposals";
+import type { Actor, Asker, ProposalRecord, Picked } from "./proposals";
 import { ActionSchema } from "./actions";
 import type { Action } from "./actions";
 import {
@@ -3735,9 +3735,20 @@ export const carryOut = (
   edited?: string,
   skip: ReadonlyArray<number> = [],
   taskRuns?: TaskRuns,
+  pick: Picked = {},
 ) =>
   Effect.flatMap(describedIn(proposalId), (project) => {
-    const carried = carryOutHeld(env, proposalId, hash, actor, ownRequest, edited, skip, taskRuns);
+    const carried = carryOutHeld(
+      env,
+      proposalId,
+      hash,
+      actor,
+      ownRequest,
+      edited,
+      skip,
+      taskRuns,
+      pick,
+    );
     return project === null ? carried : withProjectLock(project, carried);
   });
 
@@ -3750,6 +3761,7 @@ const carryOutHeld = Effect.fn("runActions.carryOut")(function* (
   edited?: string,
   skip: ReadonlyArray<number> = [],
   taskRuns?: TaskRuns,
+  pick: Picked = {},
 ) {
   // WARNING: without registration every action is refused as executor_missing, which would misstate this build.
   yield* registerRunExecutors();
@@ -3820,6 +3832,28 @@ const carryOutHeld = Effect.fn("runActions.carryOut")(function* (
       });
     }
   }
+  if (
+    !confirmed &&
+    proposal?.escalation?.options !== undefined &&
+    proposal.targets.length > 0 &&
+    Arr.some(proposal.escalation.options, (one) => one.id === pick.option)
+  ) {
+    const ids = Arr.map(proposal.targets, (target) => target.run);
+    const runs = yield* listRuns(env, { _tag: "runs", runs: ids });
+    const revisions = proposal.escalation.revisions;
+    const current = yield* Effect.forEach(runs, (run) =>
+      fingerprint(run.cwd).pipe(
+        Effect.map((tree) => revisions[run.id] === revisionOf(tree)),
+        Effect.orElseSucceed(() => false),
+      ),
+    );
+    if (runs.length !== ids.length || current.includes(false)) {
+      return yield* new ProposalRefused({
+        refused: "revision_moved",
+        detail: "A Run's tree moved since this Escalation. Decline it and ask for fresh options.",
+      });
+    }
+  }
   const judged = yield* confirmProposal(
     file,
     proposalId,
@@ -3827,6 +3861,7 @@ const carryOutHeld = Effect.fn("runActions.carryOut")(function* (
     actor,
     versions,
     edited,
+    pick,
   );
   if ("refused" in judged) {
     return yield* new ProposalRefused({
@@ -3932,9 +3967,12 @@ const carryOutHeld = Effect.fn("runActions.carryOut")(function* (
       }
     }
   }).pipe(Effect.ensuring(claims?.release ?? Effect.void));
-  yield* answeredOnTask(
+  yield* answeredEscalation(
+    env,
+    file,
     judged.proposal,
     actor,
+    pick,
     Arr.every(results, (one) => one.state === "applied")
       ? "Approved and applied"
       : `Approved, not applied (${Arr.join(
@@ -3949,18 +3987,59 @@ const carryOutHeld = Effect.fn("runActions.carryOut")(function* (
   // WARNING: a hung-up client must not cut steps off from their record.
 }, Effect.uninterruptible);
 
-const answeredOnTask = (proposal: ProposalRecord, actor: Actor, said: string) =>
-  proposal.escalation === undefined
-    ? Effect.void
-    : postTo({
-        task: proposal.escalation.task,
-        by: actorName(actor),
-        kind: "decision",
-        text: `${said}: ${proposal.interpretation}`,
-        about: [proposal.id],
-      }).pipe(Effect.ignore);
+const answeredEscalation = Effect.fn("runActions.answeredEscalation")(function* (
+  env: PluginEnv,
+  journal: string,
+  proposal: ProposalRecord,
+  actor: Actor,
+  pick: Picked | null,
+  outcome: string,
+) {
+  const asked = proposal.escalation;
+  if (asked === undefined) {
+    return;
+  }
+  const key = `escalation:${proposal.id}`;
+  yield* supersede(yield* newsPath(env.stateDir, journal), (item) => item.key !== key);
+  const by = actorName(actor);
+  const selected = Option.getOrUndefined(
+    Arr.findFirst(asked.options ?? [], (one) => one.id === pick?.option),
+  );
+  const text = Arr.join(
+    [
+      `${outcome}: ${asked.question ?? proposal.interpretation}`,
+      ...(selected === undefined ? [] : [`${selected.title} (${selected.id})`]),
+      ...(pick?.words === undefined ? [] : [pick.words]),
+    ],
+    " — ",
+  );
+  if (asked.task !== undefined) {
+    yield* postTo({ task: asked.task, by, kind: "decision", text, about: [proposal.id] }).pipe(
+      Effect.ignore,
+    );
+  }
+  if (proposal.manager !== undefined && asked.log !== undefined) {
+    const entry = yield* logEntry(proposal.manager, asked.log);
+    if (entry?.escalation !== undefined) {
+      yield* logReplace(proposal.manager, {
+        ...entry,
+        escalation: {
+          ...entry.escalation,
+          answered: {
+            by,
+            at: yield* nowIso,
+            option: pick === null ? null : (pick.option ?? "yes"),
+            ...(pick?.words !== undefined && { words: pick.words }),
+          },
+        },
+      });
+    }
+    yield* tellManager(env, proposal.manager, key, "", `Escalation ${proposal.id}: ${text}`);
+  }
+});
 
 export const declineEscalation = Effect.fn("runActions.decline")(function* (
+  env: PluginEnv,
   journal: string,
   id: string,
   actor: Actor,
@@ -3973,7 +4052,7 @@ export const declineEscalation = Effect.fn("runActions.decline")(function* (
     ),
   );
   if (done.refused === null && found !== undefined) {
-    yield* answeredOnTask(found, actor, "Declined");
+    yield* answeredEscalation(env, journal, found, actor, null, "Declined");
   }
   return done;
 });
@@ -4978,7 +5057,7 @@ const admissionFor = Effect.fn("runActions.admissionFor")(function* (
   }
   const bound = proposal?.card?.revision ?? proposal?.escalation?.revisions[run.id];
   const here = bound === undefined ? null : yield* fingerprint(run.cwd);
-  const now = here === null ? null : `${here.head_sha}:${here.fingerprint}`;
+  const now = here === null ? null : revisionOf(here);
   return admit(action, {
     run: { id: run.id, status: run.state },
     pendingChoice: run.asking[0]?.name ?? null,

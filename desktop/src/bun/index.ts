@@ -1808,7 +1808,18 @@ const main = Effect.gen(function* () {
         ),
       ),
     answer: ({ toolCallId, answers, scope: asked }) =>
-      withChat((opened) => opened.answer(toolCallId, answers), undefined, asked),
+      withChat(
+        (opened) => Effect.result(opened.answer(toolCallId, answers)),
+        Result.fail("Chat unavailable"),
+        asked,
+      ).pipe(
+        Effect.flatMap(
+          Result.match({
+            onSuccess: () => Effect.void,
+            onFailure: (reason) => Effect.fail(new ActionFailed({ reason })),
+          }),
+        ),
+      ),
     transcript: ({ scope: asked }) => withChat((opened) => opened.transcript, [], asked),
     conversations: ({ scope: asked }) =>
       withChat((opened) => opened.conversations, { current: "", earlier: [] }, asked),

@@ -40,8 +40,15 @@ export const machine: (
   items: ReadonlyArray<Item>,
   read: Array<string>,
   declared?: Array<Declaration>,
-) => ChatMachine = (items, read, declared = []) => {
+  confirmed?: Array<Parameters<ChatDoor["confirm"]>[0]>,
+) => ChatMachine = (items, read, declared = [], confirmed = []) => {
   const door: Partial<ChatDoor> = {
+    confirm: (answer) =>
+      Effect.sync(() => {
+        confirmed.push(answer);
+        read.push(`escalation:${answer.proposal}`);
+        return { proposal: answer.proposal, results: [] };
+      }),
     declare: (payload) => Effect.sync(() => void declared.push(payload)),
     news: ({ as, keys }) =>
       Effect.sync(() => {
@@ -57,7 +64,7 @@ export const machine: (
     projectAbout: ({ project }) =>
       Effect.succeed({ project, name: project, archived: false, proposals: [] }),
   };
-  // WARNING: the chat's turns reach a Machine only through declare, news, a Project's handover and its description.
+  // WARNING: the chat's turns reach only the doors above.
   return {
     name: "vm-mk",
     door: door as ChatDoor,

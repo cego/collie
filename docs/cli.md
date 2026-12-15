@@ -1868,10 +1868,44 @@ is refused as Collie's own namespace, not a checkout
 `upgrade` — through the same `validate`, the same proposals journal and
 the same executors. It executes the request immediately, with no separate confirmation.
 Supply `request_id` and reuse it on retries to return the original receipt rather than
-repeat the action. With `escalate` naming a Task, nothing runs: the actions wait as that
-Task's Needs you, bound to each named Run's tree, until a human confirms or declines them,
-and the answer is posted on the Task. That is for a hard-to-reverse destructive choice; a
-reversible one is settled with `task_decision` and never asks. There is no arbitrary shell-command action for chat to run — but
+repeat the action.
+
+With `escalate`, nothing runs until you answer. For a hard-to-reverse destructive choice,
+an agent gives the Task id as `escalate` and puts the actions at the top level. They wait
+under **Needs you** for your yes (`collie confirm <id> --hash <hash>`) or no
+(`collie decline <id> --hash <hash>`). An agent settles a reversible technical choice with
+`task_decision` itself.
+
+A Manager can instead offer two to four choices. This example asks about one Task.
+
+```sh
+collie tools call collie_propose --input '{
+  "interpretation": "The review is split",
+  "actions": [],
+  "escalate": {
+    "task": "task-abc12345",
+    "question": "Get another review?",
+    "options": [
+      {"id":"review","title":"Review","detail":"Ask the team on the Task.","recommended":true,
+       "actions":[{"kind":"task_post","task":"task-abc12345","text":"Please review this change."}]},
+      {"id":"wait","title":"Wait","detail":"Leave the Task as it is."}
+    ]
+  }
+}'
+```
+
+Give either a `task` in the Manager's Project or its own `project` id. Give each option a
+distinct id, title and one-line detail, and mark exactly one `recommended`. Only the options
+carry actions. The reply and the Manager log show the question, choices, proposal id and
+hash. The hash binds all the options and the revisions of all named Runs.
+
+At a terminal, use `collie confirm <id> --hash <hash> --option review --words "Ask today"`.
+The words are optional. Chat carrying your words can send `confirm` with `proposal`, `hash`,
+`option` and optional `words` through `collie_do`. A yes without an option, including one
+from an older Desktop, returns the choices and leaves the question open. A changed Run
+requires fresh options. Decline as above to settle without choosing any option.
+
+There is no arbitrary shell-command action for chat to run — but
 `set_verification`, carried out in the same call with no yes, names a command Collie
 spawns itself at the gate, outside any agent's permission rules, and it may be `sh -c`
 anything. The merge request lists each check with its command, and that is where the human
