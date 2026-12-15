@@ -98,6 +98,9 @@ const FakeRule = Schema.Struct({
   name: Schema.String,
   required: Schema.Finite,
   approvers: Schema.Array(Schema.String),
+  codeOwner: Schema.optionalKey(Schema.Boolean),
+  eligible: Schema.optionalKey(Schema.Array(Schema.String)),
+  groups: Schema.optionalKey(Schema.Array(Schema.String)),
 });
 
 export const FakeMr = Schema.Struct({
@@ -142,6 +145,17 @@ export const FakeMr = Schema.Struct({
   required: Schema.optionalKey(Schema.Finite),
   rules: Schema.optionalKey(Schema.Array(FakeRule)),
   changesRequested: Schema.optionalKey(Schema.Boolean),
+  canApprove: Schema.optionalKey(Schema.Boolean),
+  requested: Schema.optionalKey(
+    Schema.Array(
+      Schema.Struct({
+        login: Schema.optionalKey(Schema.String),
+        team: Schema.optionalKey(Schema.String),
+        hidden: Schema.optionalKey(Schema.Boolean),
+        codeOwner: Schema.optionalKey(Schema.Boolean),
+      }),
+    ),
+  ),
   queued: Schema.optionalKey(Schema.String),
   dequeuedFor: Schema.optionalKey(Schema.String),
 });
@@ -305,6 +319,8 @@ export const ForgeModel = Schema.Struct({
       codeOwners: Schema.optionalKey(Schema.Boolean),
     }),
   ),
+  permission: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  requestsHidden: Schema.optionalKey(Schema.Boolean),
   mergeQueues: Schema.optionalKey(Schema.Array(Schema.String)),
   enqueued: Schema.optionalKey(
     Schema.Array(Schema.Struct({ key: Schema.String, head: Schema.String })),
@@ -1544,8 +1560,11 @@ function glabOnMr(model: ForgeModel, mr: FakeMr, rest: string, args: ReadonlyArr
         : json({
             rules: Arr.map(rulesOf(mr), (rule) => ({
               name: rule.name,
+              rule_type: rule.codeOwner === true ? "code_owner" : "regular",
               approvals_required: rule.required,
               approved_by: Arr.map(rule.approvers, (username) => ({ username })),
+              eligible_approvers: Arr.map(rule.eligible ?? [], (username) => ({ username })),
+              groups: Arr.map(rule.groups ?? [], (full_path) => ({ full_path })),
             })),
           });
     return returned;
@@ -1562,6 +1581,7 @@ function glabOnMr(model: ForgeModel, mr: FakeMr, rest: string, args: ReadonlyArr
       approvals_required: required,
       approvals_left: Math.max(0, required - approvers.length),
       approved_by: Arr.map(approvers, (username) => ({ user: { username } })),
+      ...(mr.canApprove !== undefined && { user_can_approve: mr.canApprove }),
     });
     return returned;
   }
@@ -1838,6 +1858,32 @@ function ghGraphql(model: ForgeModel, args: ReadonlyArray<string>) {
     }
     const returned: Answer | undefined = json({
       data: { repository: { pullRequest: ghPullNode(model, pull) } },
+    });
+    return returned;
+  }
+  if (pipe(query, Str.includes("reviewRequests"))) {
+    const returned: Answer | undefined = json({
+      data: {
+        repository: {
+          viewerPermission: model.permission === undefined ? "WRITE" : model.permission,
+          pullRequest:
+            asked === undefined || model.requestsHidden === true
+              ? null
+              : {
+                  reviewRequests: {
+                    nodes: Arr.map(asked.requested ?? [], (one) => {
+                      const requestedReviewer: Schema.Json =
+                        one.hidden === true
+                          ? null
+                          : one.team === undefined
+                            ? { __typename: "User", login: one.login ?? "" }
+                            : { __typename: "Team", combinedSlug: one.team };
+                      return { asCodeOwner: one.codeOwner === true, requestedReviewer };
+                    }),
+                  },
+                },
+        },
+      },
     });
     return returned;
   }

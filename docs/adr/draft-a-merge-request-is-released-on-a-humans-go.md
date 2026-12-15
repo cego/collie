@@ -83,7 +83,10 @@ through `review`, and the forge counts that approval like any other, so dropping
 from the list of approvers is not enough. The rules must be met without it. On GitLab,
 each approval rule is counted again without Collie's approval. On GitHub, where Collie's
 approval stands, the other approvals must reach the base branch's required count. Where
-that count cannot be read, the merge request is not approved.
+that count cannot be read, the merge request is not approved. The exception is a GitHub
+branch requiring code owners' review: there the review decision alone decides, so where
+Collie's login is a code owner its own approval can be the one GitHub counts, and no
+independent approval is required beyond GitHub's own rules.
 
 **D5. A go is asked when the work is ready, never at a start.** Collie asks whether to
 start the release once all of these hold:

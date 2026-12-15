@@ -542,5 +542,5 @@ export const forgeHttpLayer = Layer.effect(ForgeHttp)(
   }),
 );
 
-export const forgeHttpTest = (run: Runner, fetch: FetchLike) =>
+export const forgeHttpTest = (run: Runner, fetch?: FetchLike) =>
   Layer.effect(ForgeHttp)(make(run, fetch, null));
