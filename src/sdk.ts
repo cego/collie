@@ -994,6 +994,8 @@ export interface HostApi {
     readonly skipCi?: boolean | undefined;
     /** Replace an open merge request's description with the file instead of posting it as a note. */
     readonly replaceDescription?: boolean | undefined;
+    /** Push with a lease at the head this Run's Task last published, for a rebased branch the Task created and the forge leaves unprotected. */
+    readonly forceWithLease?: boolean | undefined;
     /** The commit or ref to resolve before screening. Defaults to the checkout's HEAD. */
     readonly head?: string | undefined;
     /** The branch `head` was read on; a checkout since moved to another is refused. */

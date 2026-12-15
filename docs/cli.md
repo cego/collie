@@ -37,6 +37,15 @@ It needs neither `--title` nor `--file`, and returns `pushed` in JSON.
 Add `--skip-ci` to skip GitLab CI for a review push; GitHub ignores this flag.
 CI fixes omit `--skip-ci` so their pipeline runs. `--skip-ci` requires `--push-only`.
 
+A rebased branch is published with `--force-with-lease`, with or without `--push-only`.
+It covers only a branch a Run of the same Task created on this origin and the forge reports
+unprotected; a forge that cannot say counts as protected. The host pushes with a lease at
+the newest head a Run of the Task recorded publishing to that branch, not at the checkout's
+`origin/<branch>`, which a fetch moves. A push nobody in the Task made, a protected
+branch, a branch the Task did not create, or one it never published is refused, and origin
+keeps what it had. Without the flag a rebased head is refused as non-fast-forward, and the
+reason names `--force-with-lease`.
+
 ## Global flags
 
 Put these before the subcommand:

@@ -833,7 +833,7 @@ test("a restart beside a Codex turn that has not stopped parks, and starts its s
             Effect.flatMap(Agents, (agents) =>
               agents.resumeLost("r1", {
                 running: Effect.succeed(true),
-                authority: Effect.succeed({ created: null, roaming: false, started: null }),
+                authority: Effect.succeed({ created: [], roaming: false, started: null }),
                 questions: {
                   ask: () => Effect.void,
                   asked: Effect.succeed([]),
