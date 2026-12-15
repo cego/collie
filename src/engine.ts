@@ -747,8 +747,9 @@ export const SDK_DECLARATIONS = `declare module "collie" {
   export type MergeOutcome =
     | { readonly _tag: "Merged"; readonly sha: string }
     | { readonly _tag: "HeadMoved"; readonly head: string }
+    | { readonly _tag: "TargetMoved"; readonly target: string }
     | { readonly _tag: "MergedOutside"; readonly sha: string; readonly by: string; readonly at: string }
-    | { readonly _tag: "Refused"; readonly reason: string }
+    | { readonly _tag: "Refused"; readonly reason: string; readonly integration?: boolean }
     | { readonly _tag: "Transient"; readonly reason: string };
   export const MergeOutcomeSchema: Schema.Codec<MergeOutcome, unknown, never, never>;
 
@@ -787,7 +788,7 @@ export const SDK_DECLARATIONS = `declare module "collie" {
   export type ReviewStanding =
     | { readonly _tag: "Ready"; readonly head: string; readonly approvers: ReadonlyArray<string> }
     | { readonly _tag: "Unanswered"; readonly head: string; readonly comments: ReadonlyArray<OpenComment>; readonly approvers?: ReadonlyArray<string> }
-    | { readonly _tag: "Moved"; readonly head: string }
+    | { readonly _tag: "Moved"; readonly head: string; readonly target?: string }
     | { readonly _tag: "Conflicting"; readonly head: string }
     | { readonly _tag: "FailedCi"; readonly head: string; readonly name: string; readonly url?: string }
     | { readonly _tag: "Merged"; readonly sha: string; readonly by: string; readonly at: string }
@@ -1206,6 +1207,7 @@ export const SDK_DECLARATIONS = `declare module "collie" {
       readonly wait?: boolean;
       readonly settle?: boolean;
     }) => Effect.Effect<CiJob>;
+    readonly claimRepair: (runId: string, mr: string) => Effect.Effect<void, WorkflowError>;
     readonly conflictTarget: (runId:string,cwd:string,mr:string,branch:string)=>Effect.Effect<string|null>;
     /** This Run's CI failure on its merge request's head where its target branch's newest commit shares it, else null. */
     readonly targetFailure: (options: {
@@ -1310,6 +1312,7 @@ export const SDK_DECLARATIONS = `declare module "collie" {
      * its outcome after; fails for a Run that recorded none. Take it inside an Activity.
      */
     readonly merge: (options: {
+      readonly target?: string;
       readonly runId: string;
       readonly cwd: string;
       readonly head: string;
@@ -6265,6 +6268,34 @@ export const hostLayer: (options: {
               );
             }),
           ).pipe(Effect.orDie),
+        claimRepair: (runId, mr) =>
+          changingClaims.withPermit(
+            Effect.gen(function* () {
+              const id = mrId(mr);
+              if (id === null) {
+                return yield* new WorkflowError({
+                  reason: `Cannot identify the repository of ${mr}`,
+                });
+              }
+              const control = `repair:${id}`;
+              const [owner] = yield* runRecords.everyControl(control);
+              if (owner?.run === runId) {
+                return;
+              }
+              if (owner) {
+                if (
+                  (yield* runRecords.fact(owner.run, TERMINAL)) === null &&
+                  !(yield* set(STOP, owner.run))
+                ) {
+                  return yield* new WorkflowError({
+                    reason: `${owner.run} already owns repair of ${mr}`,
+                  });
+                }
+                yield* runRecords.setControl(control, owner.run, null);
+              }
+              yield* runRecords.setControl(control, runId, mr);
+            }),
+          ),
         conflictTarget: (runId, cwd, mr, branch) => under(conflictTarget(runId, cwd, mr, branch)),
         targetFailure: (asked) =>
           under(
@@ -6816,6 +6847,7 @@ export const hostLayer: (options: {
         merge: (asked) =>
           Effect.gen(function* () {
             return yield* land({
+              target: asked.target,
               runDir: runDir(dir, asked.runId),
               mr: yield* mergeRequestOf(asked.runId),
               head: asked.head,

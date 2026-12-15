@@ -828,6 +828,9 @@ const runRelease =
       if (ref === null || mr === null) {
         return yield* fail(`${said || "an empty mr"} is not a merge request this Run can find`);
       }
+      if (!tagOnly) {
+        yield* host.claimRepair(runId, mr);
+      }
       yield* host.mergeRequest(runId, mr);
       const { cwd } = yield* checkingOut(
         Effect.gen(function* () {
@@ -911,7 +914,7 @@ const runRelease =
                 const at = yield* host
                   .review({ runId, cwd, proved: start.head, seen: [] })
                   .pipe(Effect.orElseSucceed(() => null));
-                return givenAt(start.head, at);
+                return givenAt(start.head, at, start.target);
               }),
             });
       const tagMerges: Array<string> = [];
@@ -1569,6 +1572,15 @@ const runRelease =
             if (standing._tag === "Held") {
               return yield* Workflow.suspend(yield* WorkflowInstance);
             }
+            if (untilBlocked && standing._tag === "Ready") {
+              const { target } = yield* branchesNow;
+              if (target !== provedTarget) {
+                return {
+                  _tag: "Waiting",
+                  why: [`${mr} was retargeted to ${target}`],
+                } satisfies ReviewStanding;
+              }
+            }
             return standing;
           });
         const awaited = (at: number, proved: string) =>
@@ -1784,7 +1796,7 @@ const runRelease =
           const head = standing.head;
           const approvers = Arr.join(standing.approvers, ", ") || "nobody the forge names";
           const answer = yield* mergeGo(
-            given !== null && gos === 1 && holdsFor(given, standing)
+            given !== null && gos === 1 && holdsFor(given, standing, ready.target)
               ? Activity.make({
                   name: `go-${gos}.given`,
                   success: Schema.String,
@@ -1798,7 +1810,7 @@ const runRelease =
               : ask({
                   name: `go-${gos}`,
                   shipping: { action: goes[0] === GO.test ? "stage" : "merge", head },
-                  prompt: `${mergeAlone ? GO.merge : GO.release} ${mr} at ${short(head)}, approved by ${approvers}? ${offered} Finish leaves it open.`,
+                  prompt: `${mergeAlone ? GO.merge : GO.release} ${mr} at ${short(head)} into ${ready.target}, approved by ${approvers}? ${offered} Finish leaves it open.`,
                   options: Arr.map([...goes, GO.finish], (id, at) => ({
                     id,
                     recommended: at === 0,
@@ -1843,30 +1855,30 @@ const runRelease =
             continue;
           }
           let production: ProductionGo | null = null;
+          const mrStage = staging({
+            runId,
+            cwd,
+            jobs: testJobs,
+            stage: (name, at) =>
+              agentWork({
+                ...as(name),
+                input: { ...input, head: at, stage_jobs: quoted(testJobs) },
+                clears: RELEASE_CLEARS.stageMergeRequest(url),
+                instructions: steps.stageMergeRequest,
+                output: StagedMergeRequest,
+              }),
+            unstage: (name, at, failure) =>
+              agentWork({
+                ...as(name),
+                input: { ...input, head: at, failure },
+                clears: RELEASE_CLEARS.rollback(url),
+                instructions: steps.unstage,
+                output: RolledBack,
+              }),
+          });
           if (answer === GO.test) {
             stagings += 1;
             const n = stagings;
-            const mrStage = staging({
-              runId,
-              cwd,
-              jobs: testJobs,
-              stage: (name, at) =>
-                agentWork({
-                  ...as(name),
-                  input: { ...input, head: at, stage_jobs: quoted(testJobs) },
-                  clears: RELEASE_CLEARS.stageMergeRequest(url),
-                  instructions: steps.stageMergeRequest,
-                  output: StagedMergeRequest,
-                }),
-              unstage: (name, at, failure) =>
-                agentWork({
-                  ...as(name),
-                  input: { ...input, head: at, failure },
-                  clears: RELEASE_CLEARS.rollback(url),
-                  instructions: steps.unstage,
-                  output: RolledBack,
-                }),
-            });
             const unstage = (failure: string, failing: string) =>
               Effect.gen(function* () {
                 yield* mrStage.off(nth("unstage", n), failure, failing);
@@ -1984,19 +1996,7 @@ const runRelease =
               // WARNING: parks inside, keeping the claim, so a resume merges afresh.
               execute: Effect.gen(function* () {
                 for (let attempt = 1; ; attempt++) {
-                  const current = yield* host.readMergeRequest({ cwd, mr });
-                  if (current._tag === "Unreadable") {
-                    return yield* park(current.why, "forge-unavailable");
-                  }
-                  if (current.target !== provedTarget) {
-                    return Unheld.make({
-                      standing: {
-                        _tag: "Waiting",
-                        why: [`${mr} was retargeted to ${current.target}`],
-                      },
-                    });
-                  }
-                  const outcome = yield* host.merge({ runId, cwd, head });
+                  const outcome = yield* host.merge({ runId, cwd, head, target: provedTarget });
                   if (outcome._tag !== "Transient") {
                     return outcome;
                   }
@@ -2020,31 +2020,51 @@ const runRelease =
             merged = { sha: outcome.sha, slugs, production };
             continue;
           }
-          yield* giveBack;
-          if (outcome._tag === "Unheld") {
-            yield* host.record(
-              runId,
-              `go ${gos} no longer holds for ${short(head)}: ${notReady(outcome.standing)}`,
-            );
-            continue;
-          }
-          if (outcome._tag === "HeadMoved") {
-            yield* host.record(
-              runId,
-              `go ${gos} no longer holds: the head moved to ${short(outcome.head)} before the merge`,
-            );
-            continue;
-          }
           if (outcome._tag === "MergedOutside") {
+            yield* giveBack;
             return yield* fail(
               `${mr} was merged outside this Run by ${outcome.by}, so nothing was tagged`,
             );
+          }
+          const why =
+            outcome._tag === "Unheld"
+              ? notReady(outcome.standing)
+              : outcome._tag === "TargetMoved"
+                ? `${mr} was retargeted to ${outcome.target}`
+                : outcome._tag === "HeadMoved"
+                  ? `the head moved to ${short(outcome.head)} before the merge`
+                  : outcome.reason;
+          if (production !== null) {
+            yield* stageMr(
+              mrStage.off(nth("unstage", stagings), why, `${mr} was not merged: ${why}`),
+              { round: stagings },
+            );
+          }
+          yield* giveBack;
+          if (
+            outcome._tag === "Unheld" ||
+            outcome._tag === "TargetMoved" ||
+            outcome._tag === "HeadMoved"
+          ) {
+            yield* host.record(
+              runId,
+              `go ${gos} no longer holds${outcome._tag === "HeadMoved" ? "" : ` for ${short(head)}`}: ${why}`,
+            );
+            continue;
           }
           const refused = yield* Activity.make({
             name: `merge.${gos}.check`,
             success: ReviewStandingSchema,
             error: WorkflowError,
-            execute: host.review({ runId, cwd, proved: head, seen: [] }),
+            execute: Effect.gen(function* () {
+              const read = yield* host.review({ runId, cwd, proved: head, seen: [] });
+              if (outcome._tag === "Refused" && outcome.integration && read._tag === "Ready") {
+                return yield* park(
+                  `${outcome.reason}. Integrate the current target and renumber any competing migrations on ${mr}`,
+                );
+              }
+              return read;
+            }),
           });
           if (refused._tag !== "Ready") {
             yield* host.record(

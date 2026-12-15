@@ -12,7 +12,10 @@ The confirmed-conflict and failed-CI waits in D5 and their D3/D7 return paths ar
 [ADR-draft-release-repairs-actionable-forge-blockers](draft-release-repairs-actionable-forge-blockers.md).
 
 A retarget invalidates the proof and Go even at an unchanged source head. Release
-checks the target again after claiming. A live Release owns the source repair.
+checks the target again after claiming and before submitting the merge. Collie
+defers retargeting through submission and queue settlement. If the Go lapses
+after staging, Release proves rollback before giving back the Helle claim.
+A live Release owns the source repair.
 For idle finished work the host can start a repair Run to prove a plain push and
 return the Release action, without authority to merge or tag. The four conflict
 rounds apply to each target SHA. Exhaustion parks for a target recheck.
@@ -103,8 +106,8 @@ start the release once all of these hold:
   did the forge's pipeline;
 - the forge says it can merge.
 
-The question names the merge request, its head and who approved it, and it raises the
-Run's needs-you notification. A go holds for that head only. If the head has moved, a new
+The question names the merge request, its head, its target and who approved it, and raises the
+Run's needs-you notification. A go holds for that head and target. If either changes, a new
 comment is unanswered or the approval is gone, the Run goes back to D3 and asks again once
 the merge request is ready. A head somebody else pushed is proved like any other: the Run
 fast-forwards its checkout to it and runs its Checks there before it can be asked about.
@@ -117,8 +120,8 @@ target. It spends no fix round on it and never takes the target into the branch 
 goes on by itself once the forge no longer says so, proving the head it then has. Whoever answers is
 recorded, and who it was is never a reason to refuse ([AGENTS.md](../../AGENTS.md), Invariant 1). `Finish` ends the Run where it
 stands, with the merge request open. A Release Run a human's own **Release** started takes
-that as its go for the head it was given at, and asks only once that head or its approval
-is worse ([ADR-draft-a-humans-release-is-the-go-for-its-head](draft-a-humans-release-is-the-go-for-its-head.md)).
+that as its go for the head and target at the start, and asks again if either changes or an
+approval is withdrawn ([ADR-draft-a-humans-release-is-the-go-for-its-head](draft-a-humans-release-is-the-go-for-its-head.md)).
 
 **D6. The Run decides what kind of repository it is before the go, and claims it after.**
 Before the review wait, its agent reads the repository and decides, with the evidence,

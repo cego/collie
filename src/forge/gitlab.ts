@@ -1397,6 +1397,7 @@ function readReview(ref: MrRef, cwd: string) {
       login,
       state: said.state === "merged" ? "merged" : said.state === "opened" ? "open" : "closed",
       head,
+      target: said.target_branch ?? "",
       merged:
         said.state === "merged"
           ? {

@@ -23,13 +23,13 @@ test("a standing that names nobody, or none at all, gives a go with no approvers
 });
 
 test("the go holds at its head while every approver of it still approves, whoever joined since", () => {
-  const go = { head: "abc", approvers: ["alice"] };
-  expect(holdsFor(go, ready("abc", ["alice"]))).toBe(true);
-  expect(holdsFor(go, ready("abc", ["alice", "bob"]))).toBe(true);
+  const go = { head: "abc", target: "main", approvers: ["alice"] };
+  expect(holdsFor(go, ready("abc", ["alice"]), "main")).toBe(true);
+  expect(holdsFor(go, ready("abc", ["alice", "bob"]), "main")).toBe(true);
 });
 
 test("the go no longer holds once its head moved or an approver of it is gone", () => {
-  const go = { head: "abc", approvers: ["alice"] };
-  expect(holdsFor(go, ready("def", ["alice"]))).toBe(false);
-  expect(holdsFor(go, ready("abc", ["bob"]))).toBe(false);
+  const go = { head: "abc", target: "main", approvers: ["alice"] };
+  expect(holdsFor(go, ready("def", ["alice"]), "main")).toBe(false);
+  expect(holdsFor(go, ready("abc", ["bob"]), "main")).toBe(false);
 });

@@ -37,6 +37,7 @@ export type ReviewRead =
       readonly login: string;
       readonly state: "open" | "merged" | "closed";
       readonly head: string;
+      readonly target?: string;
       readonly merged: { readonly sha: string; readonly by: string; readonly at: string } | null;
       readonly approved: boolean;
       readonly unapproved: string;
@@ -65,7 +66,7 @@ export type MergeAnswer =
       readonly at: string;
     }
   | { readonly _tag: "HeadMoved"; readonly head: string }
-  | { readonly _tag: "Refused"; readonly reason: string }
+  | { readonly _tag: "Refused"; readonly reason: string; readonly integration?: boolean }
   | { readonly _tag: "Transient"; readonly reason: string };
 
 export function judgeComments(

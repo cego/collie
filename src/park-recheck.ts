@@ -33,8 +33,8 @@ const Conflict = Schema.fromJsonString(
 );
 const decodeConflict = Schema.decodeUnknownOption(Conflict);
 const encodeConflict = Schema.encodeEffect(Conflict);
-const lastConflict = (run: string) =>
-  RunRecords.use((records) => records.fact(run, "conflict.json")).pipe(Effect.map(decodeConflict));
+export const conflictFacts = (runs: ReadonlyArray<string>) =>
+  RunRecords.use((records) => records.factsOf(runs, "conflict.json"));
 
 export const conflictTarget = Effect.fn("Park.conflictTarget")(function* (
   run: string,
@@ -194,6 +194,7 @@ export const recheckPark = (
   stateDir: string,
   herdr: Pick<Herdr, "agentList">,
   target?: Effect.Effect<string | null, TargetUnreadable>,
+  conflicts = conflictFacts([view.runId]),
 ) =>
   Effect.gen(function* () {
     switch (view.park?.cause) {
@@ -236,7 +237,7 @@ export const recheckPark = (
           : reply(false, `checkout clean, but origin's ${named} does not carry its head yet`);
       }
       case "target-conflict": {
-        const last = yield* lastConflict(view.runId);
+        const last = decodeConflict((yield* conflicts).get(view.runId));
         if (last._tag === "None") {
           return reply(false, "no conflict target recorded", true);
         }

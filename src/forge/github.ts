@@ -1168,6 +1168,7 @@ function readReview(ref: MrRef, cwd: string) {
       login: me,
       state,
       head,
+      target: base,
       merged:
         state === "merged"
           ? {
@@ -1340,6 +1341,7 @@ const mergeQueued: (
     if (pull !== null && pull.mergeQueueEntry == null) {
       return {
         _tag: "Refused",
+        ...(Str.toLowerCase(mrPath(ref)) === "cego/collie" && { integration: true }),
         reason: tookOut
           ? `${where} was still in the merge queue after 2 hours, so Collie took it out`
           : `GitHub's merge queue removed ${where} without merging it: ${pull.timelineItems?.nodes.at(-1)?.reason ?? "no reason given"}`,

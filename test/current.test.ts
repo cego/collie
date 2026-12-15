@@ -15,7 +15,7 @@ import { connectionSync } from "../src/side-jobs";
 import { runEffect, fastForward } from "./support/effect";
 import { fakeForge, PROJECT, FORGE_HOST } from "./support/forge";
 import { madeRun } from "./support/records";
-import { task } from "./support/task";
+import { task, taskMr } from "./support/task";
 import { GITLAB, MR, mr65, seeded } from "./merges.test-utils";
 
 for (const hand of [true, false]) {
@@ -54,6 +54,17 @@ for (const hand of [true, false]) {
             state: "merged",
           }),
           mr65({ iid: "72", targetBranch: "fork" }),
+          ...(hand
+            ? []
+            : [
+                mr65({
+                  iid: "73",
+                  sourceBranch: "base",
+                  fork: true,
+                  targetBranch: "other",
+                  state: "merged",
+                }),
+              ]),
         ];
         const fake = fakeForge("gitlab", {
           installed: true,
@@ -69,8 +80,25 @@ for (const hand of [true, false]) {
             mr: `https://${one.project}/-/merge_requests/${one.iid}`,
           }),
         );
-        const views = Arr.map(runs, (one) =>
-          task({ id: one.task!, mr: one.mr, run: one.id, runs: [one.id] }),
+        const views = Arr.flatMap(runs, (one) =>
+          hand && one.id === "r66"
+            ? []
+            : [
+                task({
+                  id: one.task!,
+                  mr: one.mr,
+                  run: one.id,
+                  runs: [one.id],
+                  ...(hand &&
+                    one.id === "r70" && {
+                      target: { branch: "shared", shared: "Payment" },
+                      mrs: [
+                        taskMr("mk/collie", 70, { run: "r70" }),
+                        taskMr("mk/collie", 66, { run: "r66" }),
+                      ],
+                    }),
+                }),
+              ],
         );
         if (!hand) {
           expect(
@@ -107,6 +135,84 @@ for (const hand of [true, false]) {
       }),
     ));
 }
+
+test("a separately requested repair yields to a Release already working on that request", () =>
+  runEffect(
+    fastForward(
+      Effect.gen(function* () {
+        const rig = yield* Rig.scoped();
+        const host = watching(rig, undefined, {}, false, "20 millis");
+        yield* rig.startCore();
+        yield* repo(rig);
+        const fs = yield* FileSystem.FileSystem;
+        yield* fs.makeDirectory(`${rig.root}/workflows`);
+        const release = `${rig.root}/workflows/ship.workflow.ts`;
+        yield* fs.writeFileString(
+          release,
+          `import shipped from "${ROOT}workflows/release.workflow.ts";
+export default { ...shipped, connections: {} };
+`,
+        );
+        yield* writeConfigValue(rig.userDir, "gitlab_host", FORGE_HOST.gitlab);
+        const head = yield* git(rig.projectDir, "rev-parse", SHARED);
+        const forge = yield* host.gitlab({
+          installed: true,
+          loggedIn: [FORGE_HOST.gitlab],
+          login: "tester",
+          mrs: [
+            {
+              project: PROJECT.gitlab,
+              iid: "10",
+              state: "open",
+              head,
+              sourceBranch: SHARED,
+              targetBranch: "master",
+              checks: [{ name: "build", state: "passed" }],
+              approvers: ["alice"],
+              required: 1,
+            },
+          ],
+        });
+        yield* rig.queueOutputs([
+          { output: { verdict: "clean", is_package: true, kind_evidence: "publish on tag" } },
+        ]);
+        yield* host.session(
+          forge,
+          Effect.gen(function* () {
+            const registry = yield* Registry;
+            const owner = yield* host.started(
+              release,
+              "ship",
+              { mr: PREVIOUS_MR, ship: "merge" },
+              "task-1",
+            );
+            const working = yield* until(
+              () => registry.view(owner.runId),
+              (one) => !!one?.mr || one?.status.status === "failed",
+              120,
+            );
+            expect(working?.mr, stringifyJson(working)).toBe(PREVIOUS_MR);
+            const other = yield* host.started(
+              `${ROOT}workflows/repair.workflow.ts`,
+              "independent",
+              { mr: `mr:${PROJECT.gitlab}!10` },
+              "task-1",
+            );
+            const result = yield* until(
+              () => registry.status(other.runId),
+              (one) => one.status !== "pending",
+              120,
+            );
+            expect(result).toMatchObject({
+              status: "failed",
+              reason: expect.stringContaining(owner.runId),
+            });
+          }),
+        );
+      }),
+      250,
+    ),
+  ));
 
 test("the host repairs an idle manual Task once, proves its new head and hands it back for Release", () =>
   runEffect(

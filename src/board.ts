@@ -204,6 +204,7 @@ const supersedingOf = Effect.fn("Board.supersedingOf")(function* (
 export type { ForgeChecks } from "./board-model";
 
 export interface ForgeFacts {
+  readonly fork?: boolean;
   readonly checks: ForgeChecks;
   readonly head: string | null;
   readonly draft?: boolean;

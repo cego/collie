@@ -1441,7 +1441,10 @@ On cego/collie the required `test` job runs the same test on the merge group's
 integration commit. Two branches can each pass with the next ID. Once the first
 lands, the second must pass against that target, which means renumbering and
 submitting the new head. The fake queue test feeds the combined loader result
-back through GitHub's queue removal and merge responses. Enforcement on GitHub
+back through GitHub's queue removal and merge responses. The Release scenario
+keeps the feature checks green while the combined loader fails. Release gives
+back the claim and parks with the queue's reason. After a push and resume, it
+proves the new head and asks again before enqueuing it. Enforcement on GitHub
 depends on the ruleset below. Without a queue Collie refuses a direct merge when
 either `src/store.ts` or `src/run-records.ts` changed, or the diff cannot rule that out.
 

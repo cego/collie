@@ -116,6 +116,7 @@ export const FakeMr = Schema.Struct({
   head: Schema.optionalKey(Schema.String),
   diff: Schema.optionalKey(Schema.String),
   interdiff: Schema.optionalKey(Schema.String),
+  changedPath: Schema.optionalKey(Schema.String),
   pipelineAt: Schema.optionalKey(Schema.String),
   checksUrl: Schema.optionalKey(Schema.String),
   mergedSha: Schema.optionalKey(Schema.String),
@@ -2157,7 +2158,8 @@ function ghApi(model: ForgeModel, route: string, args: ReadonlyArray<string>) {
               number: Number(pull.iid),
               body: pull.body ?? null,
               head: { sha: pull.head ?? "", ref: pull.sourceBranch ?? "" },
-              base: { ref: pull.targetBranch ?? "" },
+              base: { ref: pull.targetBranch ?? "", sha: pull.base?.at ?? null },
+              changed_files: 1,
             });
     return returned;
   }
@@ -2305,14 +2307,20 @@ function ghApi(model: ForgeModel, route: string, args: ReadonlyArray<string>) {
           ? "ahead"
           : "behind";
     const pull = Option.getOrUndefined(
-      Arr.findFirst(model.mrs, (one) => one.targetBranch === merged && one.head === live),
+      Arr.findFirst(
+        model.mrs,
+        (one) => (one.targetBranch === merged || one.base?.at === merged) && one.head === live,
+      ),
     );
     const returned: Answer = json({
       status,
       merge_base_commit: pull?.base === undefined ? null : { sha: pull.base.at },
+      total_commits: 1,
+      commits: [{ sha: live }],
       files: [
         {
-          filename: "src/a.ts",
+          filename: pull?.changedPath ?? "src/a.ts",
+          status: "modified",
           patch:
             Option.getOrUndefined(Arr.findFirst(model.mrs, (one) => one.head === live))
               ?.interdiff ?? "",

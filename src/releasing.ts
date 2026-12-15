@@ -6,7 +6,7 @@ import { Effect, Schema, Semaphore } from "effect";
 import type { ProjectRecord } from "./project";
 import { listProjects } from "./project";
 import { sharedNamed } from "./project-model";
-import { waitsOnOf } from "./board-model";
+import { mrWords, waitsOnOf } from "./board-model";
 import type { MrRef } from "./board-model";
 import { forgeOf, forgeOfUrl } from "./forge/forge";
 import type { DeployTier } from "./forge/forge";
@@ -347,6 +347,31 @@ export const readMergeRequest = Effect.fn("Releasing.readMergeRequest")(function
 });
 
 const moving = Semaphore.makeUnsafe(1);
+const merging = new Set<string>();
+const mergeKey = (ref: MrRef) => Str.toLowerCase(mrWords(ref).target);
+
+export const whileMerging =
+  (ref: MrRef) =>
+  <A, E, R>(submit: Effect.Effect<A, E, R>) =>
+    Effect.acquireUseRelease(
+      moving.withPermit(
+        Effect.sync(() => {
+          const key = mergeKey(ref);
+          if (merging.has(key)) {
+            return null;
+          }
+          merging.add(key);
+          return key;
+        }),
+      ),
+      (key) => (key === null ? Effect.succeed(null) : submit),
+      (key) =>
+        Effect.sync(() => {
+          if (key !== null) {
+            merging.delete(key);
+          }
+        }),
+    );
 
 export const retarget = Effect.fn("Releasing.retarget")(function* <R>(opts: {
   readonly ref: MrRef;
@@ -357,6 +382,9 @@ export const retarget = Effect.fn("Releasing.retarget")(function* <R>(opts: {
   readonly onto: string;
 }) {
   const { ref, cwd, run, from, onto } = opts;
+  if (merging.has(mergeKey(ref))) {
+    return { ok: false, message: "a merge is in progress" };
+  }
   const forge = forgeOf(ref);
   const projects = opts.projects ?? (yield* listProjects);
   if (sharedNamed(projects, ref.project, from) || sharedNamed(projects, ref.project, onto)) {

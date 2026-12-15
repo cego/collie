@@ -10,7 +10,7 @@ import type { PluginEnv } from "./env";
 import { configValue, readConfig } from "./config";
 import { appendMetric, readMetrics, recoveriesIn } from "./metrics";
 import type { Metric } from "./metrics";
-import { recheckPark } from "./park-recheck";
+import { conflictFacts, recheckPark } from "./park-recheck";
 import { PARK_CAUSES, healInFlight } from "./park-cause";
 import type { ParkCause } from "./park-cause";
 import type { Herdr } from "./herdr";
@@ -152,6 +152,13 @@ export const recoverParks = <E, R>(opts: {
       const reconnects = yield* opts.reconnects;
       const forge = yield* readForge(opts.env.stateDir);
       const views = yield* opts.views;
+      const conflicts = yield* Effect.cached(
+        conflictFacts(
+          Arr.flatMap(views, (view) =>
+            view.park?.cause === "target-conflict" && canRecover(view) ? [view.runId] : [],
+          ),
+        ),
+      );
       const present = new Set<string>();
       yield* Effect.forEach(
         views,
@@ -179,22 +186,22 @@ export const recoverParks = <E, R>(opts: {
               const key = `${view.runId}:${view.park.id ?? view.created}:${view.park.since ?? ""}`;
               present.add(key);
               const now = yield* Clock.currentTimeMillis;
-              const event = yield* encodeEventJson([
-                reconnects,
-                forge.get(mrId(view.mr ?? "") ?? "") ?? null,
-                opts.panels.get(mrId(view.mr ?? "") ?? "")?.panel ?? null,
-              ]).pipe(Effect.orDie);
+              const id = mrId(view.mr ?? "") ?? "";
+              const { read: _, asked: _asked, ...facts } = forge.get(id) ?? {};
+              const panel = opts.panels.get(id)?.panel;
+              const event = yield* encodeEventJson([reconnects, facts, panel ?? null]).pipe(
+                Effect.orDie,
+              );
               const wait = waits.get(key) ?? {
                 next: epochMs(view.park.since ?? view.created) + base,
                 delay: base,
                 event,
               };
               if (wait.event !== event) {
-                wait.next = now + base;
+                wait.next = Math.min(wait.next, now + base);
                 wait.delay = base;
                 wait.event = event;
               }
-              const panel = opts.panels.get(mrId(view.mr ?? "") ?? "")?.panel;
               const limited =
                 panel?._tag === "Unavailable" && ASKS_FORGE.has(view.park.cause)
                   ? rateLimitedUntil(panel.reason)
@@ -212,6 +219,7 @@ export const recoverParks = <E, R>(opts: {
                 opts.env.stateDir,
                 opts.herdr,
                 opts.targetBranch?.(view.runId, view.cwd),
+                conflicts,
               );
               failed ||= error;
               const line: Metric = {

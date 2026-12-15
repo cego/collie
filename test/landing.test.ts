@@ -6,6 +6,7 @@ import { ConfigProvider, DateTime, Effect, FileSystem, Result, Schema } from "ef
 import { foundationLayer, Registry, registryLayer } from "../src/engine";
 import { agentsLayer } from "../src/agents";
 import { land, readLanding, takeOver, writeLanding } from "../src/landing";
+import { retarget } from "../src/releasing";
 import type { Landing } from "../src/landing";
 import { forgeHttpTest } from "../src/forge/http";
 import { WorkflowError } from "../src/sdk";
@@ -276,6 +277,36 @@ test("github: a merge whose every call answers 502 is transient, from how the re
     Effect.gen(function* () {
       const { merge } = yield* landing("github", {}, { httpFault: { status: 502 } });
       expect((yield* merge())._tag).toBe("Transient");
+    }),
+  ));
+
+test("the watcher cannot move a request while its proved head is in the merge queue", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const { runDir, fake } = yield* landing("github", {}, { mergeQueues: ["main"] });
+      yield* Effect.forkScoped(
+        land({
+          runDir,
+          mr: URL_OF.github,
+          head: HEAD,
+          target: "main",
+          cwd: "/w",
+          run: fake.run,
+        }).pipe(Effect.provide(fake.layer)),
+      );
+      yield* Effect.yieldNow.pipe(
+        Effect.repeat({ until: () => fake.model().mrs[0]?.queued === HEAD }),
+      );
+      const moved = yield* retarget({
+        ref: { project: PROJECT.github, iid: "30" },
+        from: "main",
+        onto: "other",
+        projects: [],
+        cwd: "/w",
+        run: fake.run,
+      }).pipe(Effect.provide(fake.layer));
+      expect(moved.ok).toBe(false);
+      expect(fake.model().retargets ?? []).toEqual([]);
     }),
   ));
 

@@ -1038,6 +1038,8 @@ export interface HostApi {
     readonly runId: string;
     readonly cwd: string;
   }) => Effect.Effect<TargetFailure | null>;
+  /** Reserves repair of this request for the Run before checkout, or names its existing owner. */
+  readonly claimRepair: (runId: string, mr: string) => Effect.Effect<void, WorkflowError>;
   /** Reads the target tip and saves it for a conflict park's recheck. */
   readonly conflictTarget: (
     runId: string,
@@ -1182,6 +1184,8 @@ export interface HostApi {
    * settles an attempt an earlier host left on the forge's word rather than merging again.
    */
   readonly merge: (options: {
+    /** Refuse a changed destination under the same guard as retargeting. */
+    readonly target?: string;
     readonly runId: string;
     readonly cwd: string;
     readonly head: string;

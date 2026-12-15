@@ -498,14 +498,13 @@ export const settleMerges = Effect.fn("Merges.settle")(function* <R>(opts: {
         settles &&
         !abandoned &&
         opts.states.get(id) === "open" &&
-        !view?.target?.shared &&
         !Arr.some(view?.mrs ?? [], (one) => one.id === id && one.settled != null)
       );
     });
     const blockers = new Map<string, string>();
     for (const [id, state] of opts.states) {
-      const source = forge.get(id)?.source;
-      if (source && LANDED_STATES.has(state)) {
+      const { source, fork } = forge.get(id) ?? {};
+      if (source && !fork && LANDED_STATES.has(state)) {
         blockers.set(`${mrIdProject(id)}:${source}`, id);
       }
     }
@@ -936,6 +935,7 @@ const forgeAnswer = Effect.fn("Merges.forgeAnswer")(function* <R>(
 
 const panelFacts: (panel: Extract<MrPanel, { _tag: "Details" }>) => ForgeFacts = (panel) => {
   const facts: ForgeFacts = {
+    ...(panel.fork && { fork: true }),
     checks: panel.checks ?? { state: "unknown" },
     head: (panel.head ?? "") === "" ? null : panel.head!,
     draft: panel.state === "draft",

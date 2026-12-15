@@ -8,6 +8,7 @@ import type { ReviewRead } from "./forge/review";
 import { mrIdIn } from "./mr";
 import type { Runner } from "./mr";
 import { appendLog } from "./oversight";
+import { whileMerging } from "./releasing";
 import { WorkflowError } from "./sdk";
 import { epochMs } from "./time";
 import { RunRecords, runOfDir } from "./run-records";
@@ -26,12 +27,16 @@ export type Landing = typeof LandingSchema.Type;
 export const MergeOutcomeSchema = Schema.Union([
   Schema.TaggedStruct("Merged", { sha: Schema.String }),
   Schema.TaggedStruct("HeadMoved", { head: Schema.String }),
+  Schema.TaggedStruct("TargetMoved", { target: Schema.String }),
   Schema.TaggedStruct("MergedOutside", {
     sha: Schema.String,
     by: Schema.String,
     at: Schema.String,
   }),
-  Schema.TaggedStruct("Refused", { reason: Schema.String }),
+  Schema.TaggedStruct("Refused", {
+    reason: Schema.String,
+    integration: Schema.optionalKey(Schema.Boolean),
+  }),
   // WARNING: a later merge at the same head may clear a Transient failure.
   Schema.TaggedStruct("Transient", { reason: Schema.String }),
 ]);
@@ -132,6 +137,7 @@ const sameMr = <R>(
   });
 
 export const land = Effect.fn("Landing.land")(function* <R>(opts: {
+  readonly target?: string;
   readonly runDir: string;
   readonly mr: string | null;
   readonly head: string;
@@ -164,8 +170,20 @@ export const land = Effect.fn("Landing.land")(function* <R>(opts: {
     }
     yield* withdraw(left, "left unanswered by an earlier host");
   }
-  landingNow.add(opts.runDir);
-  return yield* Effect.gen(function* () {
+  const outcome = yield* Effect.gen(function* () {
+    if (opts.target !== undefined) {
+      const panel = yield* forge.details(ref, opts.cwd, opts.run);
+      if (panel._tag !== "Details" || !panel.targetBranch) {
+        return {
+          _tag: "Transient",
+          reason: panel._tag === "Details" ? "no target branch" : panel.reason,
+        } satisfies MergeOutcome;
+      }
+      if (panel.targetBranch !== opts.target) {
+        return { _tag: "TargetMoved", target: panel.targetBranch } satisfies MergeOutcome;
+      }
+    }
+    landingNow.add(opts.runDir);
     const attempt: Landing = {
       state: "attempt",
       mr,
@@ -216,12 +234,12 @@ export const land = Effect.fn("Landing.land")(function* <R>(opts: {
       }
       case "Refused":
         yield* withdraw(attempt, answer.reason);
-        {
-          const returned: MergeOutcome = { _tag: "Refused", reason: answer.reason };
-          return returned;
-        }
+        return answer;
     }
-  }).pipe(Effect.ensuring(Effect.sync(() => landingNow.delete(opts.runDir))));
+  }).pipe(Effect.ensuring(Effect.sync(() => landingNow.delete(opts.runDir))), whileMerging(ref));
+  return (
+    outcome ?? ({ _tag: "Transient", reason: "a merge is in progress" } satisfies MergeOutcome)
+  );
 });
 
 export const TakeoverSchema = Schema.Union([

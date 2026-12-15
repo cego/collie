@@ -8,35 +8,9 @@ import { fakeForge } from "./support/forge";
 import { runEffect } from "./support/effect";
 import { FORGES } from "../src/forge/forge";
 import { migrations } from "../src/store";
+import { migrationSteps, problem } from "./support/migration-order.fixture";
 
-const host = migrations({
-  ledgers: Effect.void,
-  tasks: Effect.void,
-  registers: Effect.void,
-  proposals: Effect.void,
-  launches: Effect.void,
-  reports: Effect.void,
-  runRecords: Effect.void,
-  mrStates: Effect.void,
-});
-
-const problem = (record: Parameters<typeof Migrator.fromRecord>[0]) =>
-  Effect.map(Migrator.fromRecord(record), (loaded) => {
-    let next = 1;
-    for (const [id] of loaded) {
-      while (id > next && [5, 25, 52, 57].includes(next)) {
-        next++;
-      }
-      if (id < next) {
-        return `duplicate migration ${id}`;
-      }
-      if (id > next) {
-        return `missing migration ${next}`;
-      }
-      next++;
-    }
-    return null;
-  });
+const host = migrations(migrationSteps);
 
 test("an upgrade cannot skip a missing migration or choose between two with the same id", () =>
   runEffect(
@@ -63,7 +37,7 @@ test("Collie's queue tests competing migrations together and cannot fall back to
       const next = Math.max(...Arr.map(yield* Migrator.fromRecord(host), ([id]) => id)) + 1;
       const first = { [`${next}_first`]: Effect.void };
       const second = { [`${next}_second`]: Effect.void };
-      const candidate = (iid: string, head: string, additions: typeof first, queue = true) =>
+      const candidate = (iid: string, head: string, additions: typeof first, path?: string) =>
         Effect.gen(function* () {
           const pull = {
             project,
@@ -71,9 +45,11 @@ test("Collie's queue tests competing migrations together and cannot fall back to
             state: "open",
             targetBranch: "master",
             head,
+            base: { at: Str.repeat("d", 40) },
+            changedPath: path ?? "src/store.ts",
             checks: [{ name: "test", state: "passed" }],
           } as const;
-          fake.set({ ...fake.model(), mrs: [pull], mergeQueues: queue ? ["master"] : [] });
+          fake.set({ ...fake.model(), mrs: [pull], mergeQueues: path ? [] : ["master"] });
           const merging = yield* Effect.forkChild(
             FORGES.github.merge({ project, iid }, head, "/w", fake.run),
           );
@@ -106,7 +82,10 @@ test("Collie's queue tests competing migrations together and cannot fall back to
         _tag: "Refused",
         reason: expect.stringContaining(`duplicate migration ${next}`),
       });
-      expect((yield* candidate("2", Str.repeat("b", 40), second, false))._tag).toBe("Refused");
+      for (const path of ["src/store.ts", "src/run-records.ts"]) {
+        expect((yield* candidate("2", Str.repeat("b", 40), second, path))._tag).toBe("Refused");
+      }
+      expect((yield* candidate("3", Str.repeat("e", 40), {}, "src/a.ts"))._tag).toBe("Merged");
       expect(
         (yield* candidate("2", Str.repeat("c", 40), {
           ...first,

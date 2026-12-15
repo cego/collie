@@ -41,6 +41,8 @@ import * as SqlClient from "effect/sql/SqlClient";
 import { Rig } from "./recorder";
 import { exec } from "./command";
 import { fastForward, runEffect as runShared } from "./effect";
+import { migrationSteps, problem as migrationProblem } from "./migration-order.fixture";
+import * as Migrator from "effect/sql/Migrator";
 import { FakeBin } from "./bin";
 import {
   FORGE_HOST,
@@ -113,7 +115,7 @@ import { VerifySpecSchema } from "../../src/verify-spec";
 import { findingsIn } from "../../src/output";
 import { collect, fingerprint, readVerifications } from "../../src/verify";
 import { inputsFor, offersFrom } from "../../src/offers";
-import { Store } from "../../src/store";
+import { migrations, Store } from "../../src/store";
 import { readStageProof } from "../../src/shipping";
 import type { ShippingGo } from "../../src/shipping";
 import { hostDatabase, recordsAt } from "../../src/records";
@@ -10541,6 +10543,89 @@ const releasable = (name: MrForge, over: Partial<FakeMr> = {}, tagged = true) =>
     return { bin, forge, head, base, merged, reviewed, changed };
   });
 
+scenario("release waits for renumbering after a queue rejects competing migrations", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const project = "github.com/cego/collie";
+      const { bin, forge, head } = yield* releasable("github", { project }, false);
+      yield* exec(["git", "remote", "set-url", "upstream", "git@github.com:cego/collie.git"], {
+        cwd: rig.projectDir,
+      });
+      const ready = yield* forge.model();
+      const pull = ready.mrs[0]!;
+      const migrationRecord = migrations(migrationSteps);
+      const next =
+        Math.max(...Arr.map(yield* Migrator.fromRecord(migrationRecord), ([id]) => id)) + 1;
+      const landed = { ...migrationRecord, [`${next}_first`]: Effect.void };
+      const rejected = yield* migrationProblem({ ...landed, [`${next}_second`]: Effect.void });
+      expect(rejected).toBe(`duplicate migration ${next}`);
+      yield* forge.set({ ...ready, mergeQueues: ["main"] });
+      const runId = "r-queue-migration";
+      yield* rig.queueOutputs([PACKAGED]);
+      const wall = yield* Clock.Clock;
+      const status = yield* fastForward(
+        driven(
+          {
+            entry: shipped("release"),
+            runId,
+            input: { mr: `mr:${project}#30`, ship: "merge" },
+            host: releaseHost(),
+          },
+          (run) =>
+            Effect.gen(function* () {
+              const start = yield* until(
+                () => Effect.all({ status: run.status, asked: run.asked, why: parkedWhy(runId) }),
+                (one) => one.status.status === "failed" || one.why !== "" || one.asked.length > 0,
+              );
+              expect(start.asked[0]?.decision, stringifyJson(start)).toBe("go-1");
+              yield* run.answer("go-1", "Merge");
+              const first = yield* until(
+                () => forge.model(),
+                (model) => model.mrs[0]?.queued === head,
+              );
+              yield* forge.set({ ...first, mrs: [{ ...pull, dequeuedFor: rejected! }] });
+              const stopped = yield* until(
+                () => Effect.all({ status: run.status, why: parkedWhy(runId) }),
+                ({ status, why }) =>
+                  status.status === "failed" || (status.status === "suspended" && why !== ""),
+              );
+              expect(stopped.status.status, stringifyJson(stopped)).toBe("suspended");
+              expect(stopped.why).toContain(rejected!);
+              const moved = yield* pushedBySomebody(head);
+              const fixed = { ...pull, head: moved };
+              yield* forge.set({ ...first, mrs: [fixed] });
+              yield* run.resume;
+              const go = yield* goAsked(run.asked, "go-2");
+              expect(go.prompt).toContain(pipe(moved, Str.slice(0, 8)));
+              yield* run.answer("go-2", "Merge");
+              const second = yield* until(
+                () => forge.model(),
+                (model) => model.mrs[0]?.queued === moved,
+              );
+              expect(
+                yield* migrationProblem({ ...landed, [`${next + 1}_second`]: Effect.void }),
+              ).toBeNull();
+              yield* forge.set({
+                ...second,
+                mrs: [
+                  { ...fixed, state: "merged", mergedBy: "github-merge-queue", mergedSha: moved },
+                ],
+              });
+              return yield* ended(run.status);
+            }).pipe(Effect.provideService(Clock.Clock, wall)),
+        ),
+        250,
+      );
+      const model = yield* forge.model();
+      yield* bin.restore();
+      expect(status.status, outcomeText(status)).toBe("complete");
+      expect(outcomeText(status)).toContain(`merged at ${model.mrs[0]?.head}`);
+      expect(model.enqueued).toHaveLength(2);
+      expect(model.merges ?? []).toEqual([]);
+    }),
+  ),
+);
+
 const mergingAfter: <E>(before: Effect.Effect<void, E, FileSystem.FileSystem>) => HostOverride = <
   E,
 >(
@@ -12329,37 +12414,47 @@ const goGiven: (
       ),
   );
 
-  scenario(
-    "release: a human's Release given while the pipeline ran is asked again once an approver of it is gone",
-    () =>
-      runEffect(
-        Effect.gen(function* () {
-          const { bin, changed } = yield* releasable("gitlab", STILL_RUNNING);
-          claimed.length = 0;
-          const runId = "r-release-go-unapproved";
-          yield* rig.queueOutputs([PACKAGED]);
-          const swapped = changed({ ...PIPELINE_PASSED, approvers: ["bob"] }).pipe(Effect.orDie);
-          const status = yield* driven(
-            {
-              entry: shipped("release"),
-              runId,
-              input: { mr: target },
-              host: Layer.provide(goGiven({ answered: "board" }, swapped), releaseHost()),
-            },
-            (run) =>
-              Effect.gen(function* () {
-                const go = yield* goAsked(run.asked, "go-1");
-                expect(go.prompt).toContain("approved by bob");
-                yield* run.answer("go-1", "Finish");
-                return yield* ended(run.status);
-              }),
-          );
-          yield* bin.restore();
-          expect(outcomeText(status)).toBe(`${mr} was left open`);
-        }),
-      ),
-  );
-
+  for (const retarget of [true, false]) {
+    scenario(
+      `release: a human's Release given while the pipeline ran is asked again once ${retarget ? "the target changes during assessment" : "an approver of it is gone"}`,
+      () =>
+        runEffect(
+          Effect.gen(function* () {
+            const { bin, changed, forge } = yield* releasable("gitlab", STILL_RUNNING);
+            claimed.length = 0;
+            const runId = "r-release-go-unapproved";
+            yield* rig.queueOutputs([PACKAGED]);
+            const swapped = changed({
+              ...PIPELINE_PASSED,
+              ...(retarget ? { targetBranch: "other" } : { approvers: ["bob"] }),
+            }).pipe(Effect.orDie);
+            const status = yield* driven(
+              {
+                entry: shipped("release"),
+                runId,
+                input: { mr: target },
+                host: Layer.provide(goGiven({ answered: "board" }, swapped), releaseHost()),
+              },
+              (run) =>
+                Effect.gen(function* () {
+                  const seen = yield* until(
+                    () =>
+                      Effect.all({ asked: run.asked, status: run.status, model: forge.model() }),
+                    ({ asked, status, model }) =>
+                      asked.length > 0 || status.status === "failed" || !!model.merges?.length,
+                  );
+                  expect(seen.model.merges ?? []).toEqual([]);
+                  expect(seen.asked[0]?.prompt).toContain(retarget ? "other" : "approved by bob");
+                  yield* run.answer("go-1", "Finish");
+                  return yield* ended(run.status);
+                }),
+            );
+            yield* bin.restore();
+            expect(outcomeText(status)).toBe(`${mr} was left open`);
+          }),
+        ),
+    );
+  }
   scenario(
     "release: a human's Release at the head it reviewed merges at that head without asking again",
     () =>
@@ -14033,42 +14128,47 @@ for (const name of ["gitlab", "github"] as const) {
   }
 
   if (name === "gitlab") {
-    scenario("release rechecks a retarget at the same head before merging", () =>
-      runEffect(
-        Effect.gen(function* () {
-          const { bin, forge, changed } = yield* releasable(name, {}, false);
-          const runId = "r-retarget-before-merge";
-          yield* checkedBy(runId, "check");
-          yield* rig.queueOutputs([PACKAGED]);
-          yield* driven(
-            {
-              entry: shipped("release"),
-              runId,
-              input: { mr: target, ship: "merge" },
-              host: releaseHost({}, changed({ targetBranch: "other" })),
-            },
-            (run) =>
-              Effect.gen(function* () {
-                yield* goAsked(run.asked, "go-1");
-                yield* run.answer("go-1", "Merge");
-                const seen = yield* until(
-                  () => Effect.all({ asked: run.asked, status: run.status }),
-                  ({ asked, status }) =>
-                    Arr.some(asked, (one) => one.decision === "go-2") ||
-                    status.status === "complete" ||
-                    status.status === "failed",
-                );
-                expect((yield* forge.model()).merges ?? []).toEqual([]);
-                expect(Arr.some(seen.asked, (one) => one.decision === "go-2")).toBe(true);
-                yield* run.answer("go-2", "Finish");
-                yield* ended(run.status);
-              }),
-          );
-          yield* bin.restore();
-        }),
-      ),
-    );
-
+    for (const late of [false, true]) {
+      scenario(
+        `release rechecks a retarget at the same head ${late ? "at merge submission" : "before merging"}`,
+        () =>
+          runEffect(
+            Effect.gen(function* () {
+              const { bin, forge, changed } = yield* releasable(name, {}, false);
+              const runId = "r-retarget-before-merge";
+              yield* checkedBy(runId, "check");
+              yield* rig.queueOutputs([PACKAGED]);
+              yield* driven(
+                {
+                  entry: shipped("release"),
+                  runId,
+                  input: { mr: target, ship: "merge" },
+                  host: late
+                    ? Layer.provide(mergingAfter(changed({ targetBranch: "other" })), releaseHost())
+                    : releaseHost({}, changed({ targetBranch: "other" })),
+                },
+                (run) =>
+                  Effect.gen(function* () {
+                    yield* goAsked(run.asked, "go-1");
+                    yield* run.answer("go-1", "Merge");
+                    const seen = yield* until(
+                      () => Effect.all({ asked: run.asked, status: run.status }),
+                      ({ asked, status }) =>
+                        Arr.some(asked, (one) => one.decision === "go-2") ||
+                        status.status === "complete" ||
+                        status.status === "failed",
+                    );
+                    expect((yield* forge.model()).merges ?? []).toEqual([]);
+                    expect(Arr.some(seen.asked, (one) => one.decision === "go-2")).toBe(true);
+                    yield* run.answer("go-2", "Finish");
+                    yield* ended(run.status);
+                  }),
+              );
+              yield* bin.restore();
+            }),
+          ),
+      );
+    }
     scenario("release repairs four conflicts per target and rechecks the exhausted target", () =>
       runEffect(
         Effect.gen(function* () {
@@ -17769,6 +17869,74 @@ for (const name of ["gitlab", "github"] as const) {
       ),
   );
 
+  if (name === "gitlab") {
+    for (const late of [true, false]) {
+      scenario(
+        `release retargeted ${late ? "after staging rolls back" : "while claiming skips staging"} before another go`,
+        () =>
+          runEffect(
+            Effect.gen(function* () {
+              const { bin, forge, base, model, changed, staging } = yield* testable();
+              claimed.length = 0;
+              const runId = "r-retarget-stage";
+              const move = changed({ targetBranch: "other" });
+              const rollback = {
+                ...model,
+                mrs: Arr.map(model.mrs, (one) => ({ ...one, targetBranch: "other" })),
+              };
+              yield* rig.queueOutputs([
+                MR_STAGED,
+                staging,
+                { writes: [forge.holding(rollback)], output: UNSTAGED },
+              ]);
+              yield* driven(
+                {
+                  ...options(runId),
+                  host: late
+                    ? Layer.provide(mergingAfter(move), releaseHost())
+                    : releaseHost({}, move),
+                },
+                (run) =>
+                  Effect.gen(function* () {
+                    yield* goAsked(run.asked, "go-1");
+                    yield* run.answer("go-1", "Stage the merge request");
+                    const next = yield* until(
+                      () => run.asked,
+                      (rows) =>
+                        Arr.some(rows, (row) => row.decision !== "go-1" && row.answer === null),
+                    );
+                    expect(next.at(-1)?.decision).toBe(late ? "production" : "go-2");
+                    if (late) {
+                      yield* run.answer("production", "Send to production");
+                      const seen = yield* until(
+                        () =>
+                          Effect.all({
+                            asked: run.asked,
+                            status: run.status,
+                            why: parkedWhy(runId),
+                          }),
+                        ({ asked, status, why }) =>
+                          Arr.some(asked, (one) => one.decision === "go-2") ||
+                          status.status === "failed" ||
+                          why !== "",
+                      );
+                      expect(yield* wasAsked(runId, "unstage"), stringifyJson(seen)).toBe(true);
+                    }
+                    yield* run.answer("go-2", "Finish");
+                    yield* ended(run.status);
+                  }),
+              );
+              const current = yield* forge.model();
+              yield* bin.restore();
+              expect(current.environments).toEqual(deploys(base, base));
+              expect(current.merges ?? []).toEqual([]);
+              expect(yield* wasAsked(runId, "unstage")).toBe(late);
+              expect(claimed).toEqual([`claim ${runId}`, `release ${runId}`]);
+            }),
+          ),
+      );
+    }
+  }
   scenario(
     `release on ${name}: failed CI after the production go rolls stage back and returns its claim before repair and a fresh go`,
     () =>
