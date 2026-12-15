@@ -55,7 +55,7 @@ import {
   logReplace,
   undoLock,
 } from "./manager-log";
-import type { Claimed } from "./manager-log";
+import type { ActResult, ClaimAsk, Claimed, DoorReply } from "./manager-log";
 import type { PluginEnv } from "./env";
 import {
   answerRun,
@@ -3916,8 +3916,10 @@ const carryOutHeld = Effect.fn("runActions.carryOut")(function* (
         break;
       }
       yield* stepStarted(file, proposalId, index);
-      const outcome = yield* carriedHeld(step, held, (nested) => executor(action, nested, env));
-      yield* logManagerAct(env, action, actor, step.requestId, outcome);
+      const { outcome, reply } = yield* carriedHeld(step, held, (nested) =>
+        executor(action, nested, env),
+      );
+      yield* logManagerAct(env, action, actor, step.requestId, outcome, reply);
       yield* settle(index, outcome.state, outcome.note);
       if (action.kind === "manager_set") {
         held.clear();
@@ -4132,7 +4134,12 @@ const ESCALATE = (kind: string) =>
 
 export type GrantsHeld = Map<string, ProjectGrants | string | null>;
 
-const heldBySteps = new Map<string, { readonly held: GrantsHeld; readonly token: string }>();
+interface ActiveStep {
+  readonly held: GrantsHeld;
+  readonly request: string;
+  reply?: DoorReply;
+}
+const heldBySteps = new Map<string, ActiveStep>();
 const decodeLoggedAction = Schema.decodeUnknownOption(ActionSchema);
 
 const undoFailed = (note: string) => {
@@ -4359,15 +4366,9 @@ const tellManager = (env: PluginEnv, project: string, key: string, run: string, 
     yield* wakeManager(env, project, "news");
   }).pipe(Effect.ignore);
 
-const heldFor = (request: string | undefined, token: string | undefined) => {
-  const held = request === undefined ? undefined : heldBySteps.get(request);
-  return held !== undefined && token !== undefined && held.token === token ? held.held : undefined;
-};
-export const byAStep = (request: string, token: string | undefined) =>
-  heldFor(request, token) !== undefined;
-export const grantsHeldFor = (request: string | undefined, token: string | undefined) => {
-  const returned: GrantsHeld = heldFor(request, token) ?? new Map();
-  return returned;
+export const activeStep = (request: string, token: string | undefined) => {
+  const held = token === undefined ? undefined : heldBySteps.get(token);
+  return held?.request === request ? held : undefined;
 };
 // WARNING: only the door the step's executor re-enters with its token is the step's own; another caller reusing its request is not.
 const carriedHeld = <A, E, R>(
@@ -4379,9 +4380,17 @@ const carriedHeld = <A, E, R>(
     Effect.flatMap(SecureRandom.SecureRandom, (random) => random.uuidV4()),
     (token) =>
       Effect.acquireUseRelease(
-        Effect.sync(() => heldBySteps.set(step.requestId, { held, token })),
-        () => carry({ ...step, step: token }),
-        () => Effect.sync(() => heldBySteps.delete(step.requestId)),
+        Effect.sync(() => {
+          const active: ActiveStep = { held, request: step.requestId };
+          heldBySteps.set(token, active);
+          return active;
+        }),
+        (active) =>
+          Effect.map(carry({ ...step, step: token }), (outcome) => ({
+            outcome,
+            reply: active.reply,
+          })),
+        () => Effect.sync(() => heldBySteps.delete(token)),
       ),
   );
 
@@ -4780,14 +4789,16 @@ export const logManagerAct = Effect.fn("runActions.logManagerAct")(function* (
   actor: Actor,
   request: string,
   outcome: ExecutionResult,
+  reply?: DoorReply,
 ) {
   const manager = actor.project;
   if (manager === undefined || speaksForHuman(actor) || !isLogged(action.kind)) {
     return;
   }
   const asker = askerKey(actor);
+  const result: ActResult = reply === undefined ? outcome : { ...outcome, reply };
   if (outcome.state === "skipped") {
-    yield* logRecord(manager.id, request, asker, outcome, null);
+    yield* logRecord(manager.id, request, asker, result, null);
     return;
   }
   const here = (yield* hostInstallation(env.stateDir)) ?? manager.installation;
@@ -4823,16 +4834,16 @@ export const logManagerAct = Effect.fn("runActions.logManagerAct")(function* (
     ...(undo !== undefined && { undo }),
   };
   if (manager.installation === here) {
-    yield* logRecord(manager.id, request, asker, outcome, entry);
+    yield* logRecord(manager.id, request, asker, result, entry);
     return;
   }
   yield* offerLogEntry(env, here, manager, request, entry);
-  yield* logRecord(manager.id, request, asker, outcome, null);
+  yield* logRecord(manager.id, request, asker, result, null);
 });
 
 export const claimActs = Effect.fn("runActions.claimActs")(function* (
   actor: Asker,
-  asks: ReadonlyArray<{ readonly request: string; readonly act: Action }>,
+  asks: ReadonlyArray<ClaimAsk>,
 ) {
   const manager = actor.project;
   if (manager === undefined || speaksForHuman(actor)) {
@@ -4858,7 +4869,7 @@ export const answerClaimed = (claimed: Claimed | undefined, request: string) => 
     return undefined;
   }
   if (claimed.state === "done") {
-    const answered: ExecutionResult = claimed.result;
+    const answered: ExecutionResult = Struct.omit(claimed.result, ["reply"]);
     return answered;
   }
   const refused: ExecutionResult = {
@@ -4921,11 +4932,9 @@ export const carryOutAsked = Effect.fn("runActions.carryOutAsked")(function* (
         results.push({ kind: action.kind, state: "skipped", note: refusal });
         continue;
       }
-      const outcome = finish(
-        results.length,
-        yield* carriedHeld(step, held, (nested) => executor(action, nested, env)),
-      );
-      yield* logManagerAct(env, action, actor, step.requestId, outcome);
+      const carried = yield* carriedHeld(step, held, (nested) => executor(action, nested, env));
+      const outcome = finish(results.length, carried.outcome);
+      yield* logManagerAct(env, action, actor, step.requestId, outcome, carried.reply);
       if (action.kind === "manager_set") {
         held.clear();
       }

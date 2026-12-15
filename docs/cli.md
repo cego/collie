@@ -980,11 +980,13 @@ answers with every grant; `merge_default`, `release` and `stage` are refused, si
 always yours ([what a Manager does on its own](using.md#what-a-manager-does-on-its-own)).
 An agent may set a grant to `ask`; only you, or chat carrying your words, set one to `own`.
 `--log` reads the Project's [Manager log](using.md#the-manager-log), each act its Manager
-carried out on its own with its receipt and undo, newest first, 20 at a time; `--before
-<entry>` reads on, and `--json` answers `{entries, count, next}`. `--undo <entry>` carries
-out the entry's undo as you, under the usual checks, once: a second undo, an entry with no
-undo, a target that has moved on (a Run already stopped, say) and an undo that would change
-nothing are refused with the entry left as it was. `collie act`'s `--why` and repeatable
+carried out on its own with its receipt and undo, newest first, 20 at a time. With `--json`,
+`entries` holds the page and `count` is the total across all pages. When more entries remain,
+`older` gives their count and `next` gives the entry id to pass to `--before <entry>`.
+`--undo <entry>` carries out the entry's undo as you, under the usual checks, once. Collie
+refuses a second undo, an entry with no undo, a target that has moved on (a Run already
+stopped, say) or an undo that would change nothing. The entry stays as it was.
+`collie act`'s `--why` and repeatable
 `--evidence`, and `collie_do`'s and `collie_propose`'s `why` and `evidence`, are kept on a
 Manager's entry; the `why` is also the audit line's `reason`, for a proposal and an act alike.
 `project tell` wakes it now with the words and what is held for it, and is refused while it

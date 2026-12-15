@@ -3922,9 +3922,12 @@ the same request asked again for the same act is answered with everything it ans
 first time (the Run, Task, Tasks filed, revision) and is not carried out again, unless that
 attempt failed; one asked while the first is still being carried out, or already used for
 another act, is refused before it does anything, whether it comes as an act or straight to a
-Run's control. An act is answered as done only once its entry is kept: the claim is settled and
-the entry written together, when the act finishes and dated then, so in a batch each act has its
-own time, and one carried out before a later one in its batch fails still keeps its entry. A
+Run's control. An exact retry returns the saved answer even if the Manager's grant has since
+changed. A new request uses the current grant. The host answers an act as done only after it
+settles the claim and writes the local entry together. If the log rejects the entry, the
+host keeps the outcome and the dated entry on the claim. Retrying the request finishes
+writing that entry, including its original undo, without repeating the act. Each act in a
+batch keeps its own time and entry even if a later act fails. A
 claim an act never used is given back however its batch ends. A request the human, another
 agent or the Manager of another Project already used on a Run is refused, so none takes over
 another's hold or stop; a filing refused this way is answered as `failed` with the reason.

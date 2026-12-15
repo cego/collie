@@ -247,6 +247,8 @@ import { Herdr, isSettled } from "./herdr";
 import type { AgentInfo, ManagerTerminal, TaskChatTerminal } from "./herdr";
 import { managerFace } from "./manager";
 import { managerMemo, managerReport, managersMoved, wakeManager } from "./manager-wake";
+import { canonical } from "./canonical";
+import type { DoorReply } from "./manager-log";
 import { MANAGER_LOG, logMarkers, logPage, logPut } from "./manager-log";
 import { takeForwarded } from "./manager-forward";
 import { taskOffers } from "./offers";
@@ -376,9 +378,8 @@ import {
   answerClaimed,
   claimActs,
   managerAdmission,
-  grantsHeldFor,
+  activeStep,
   applyInverse,
-  byAStep,
   logManagerAct,
   createSuggested,
   declineEscalation,
@@ -1103,6 +1104,7 @@ const DoorAsked = Schema.Struct({
   decision: Schema.optional(Schema.NullOr(Schema.String)),
   value: Schema.optional(Schema.String),
   control: Schema.optional(Schema.Literals(["hold", "stop"])),
+  reason: Schema.optional(Schema.String),
   set: Schema.optional(Schema.Boolean),
   before: Schema.optional(Schema.String),
   text: Schema.optional(Schema.Unknown),
@@ -1126,14 +1128,8 @@ const startInputs = (asked: typeof DoorAsked.Type) => {
   );
 };
 
-interface DoorAnswer {
-  readonly runId?: unknown;
-  readonly changed?: unknown;
-  readonly fresh?: unknown;
-  readonly followed?: unknown;
-}
 const isControlled = Schema.is(Controlled);
-const doorOutcome = (name: string, answered: DoorAnswer) => {
+const doorOutcome = (name: string, answered: DoorReply["answer"]) => {
   const controlled = isControlled(answered) ? answered : undefined;
   const failedNow = controlled !== undefined && (!controlled.applied || controlled.left.length > 0);
   const outcome: ExecutionResult = {
@@ -1144,11 +1140,13 @@ const doorOutcome = (name: string, answered: DoorAnswer) => {
         : controlled.applied
           ? (leftSaid(controlled) ?? "")
           : controlled.detail,
-    ...(name !== "control" && Predicate.isString(answered.runId) && { run: answered.runId }),
+    ...(name !== "control" && "runId" in answered && { run: answered.runId }),
     ...(!failedNow &&
-      (answered.changed === false ||
-        answered.fresh === false ||
-        Predicate.isString(answered.followed)) && { unchanged: true as const }),
+      (controlled?.changed === false ||
+        ("fresh" in answered && !answered.fresh) ||
+        ("followed" in answered && answered.followed !== undefined)) && {
+        unchanged: true as const,
+      }),
   };
   return outcome;
 };
@@ -1176,6 +1174,11 @@ const doorAction = (name: string, asked: typeof DoorAsked.Type) => {
             ? {
                 kind: asked.control === "stop" ? "stop" : asked.set === false ? "release" : "hold",
                 run,
+                ...(asked.control === "hold" &&
+                  asked.set &&
+                  asked.reason !== undefined && {
+                    reason: asked.reason,
+                  }),
                 ...(asked.control !== "stop" &&
                   asked.before !== undefined && { before: asked.before }),
               }
@@ -1218,85 +1221,89 @@ const managerBound =
         Rec.map(handlers, (handler, name) =>
           !DOOR_ACTS.has(name)
             ? handler
-            : (payload: never, options: never) => {
-                const refusal = Effect.gen(function* () {
+            : (payload: never, options: never) =>
+                Effect.gen(function* () {
                   const client = servedAs(declared, options).client;
-                  const asked = decodeDoorAsked(payload);
-                  if (Option.isNone(asked)) {
+                  const actor = {
+                    origin: stampIn(declared, client).origin,
+                    ...voiceIn(declared, client),
+                  };
+                  // WARNING: DOOR_ACTS contains only unary RPCs with these success and error schemas.
+                  const perform = () =>
+                    handler(payload, options) as Effect.Effect<
+                      DoorReply["answer"],
+                      HostRefused | RequestConflict | StaleAct
+                    >;
+                  if (actor.project === undefined) {
+                    return yield* perform();
+                  }
+                  const asked = Option.getOrUndefined(decodeDoorAsked(payload));
+                  const action = asked === undefined ? null : doorAction(name, asked);
+                  if (asked?.request === undefined || action === null) {
                     return yield* new HostRefused({
                       reason: `${name} could not be read for its Project's grants. Nothing was done.`,
                     });
                   }
-                  const action = doorAction(name, asked.value);
-                  if (action === null) {
-                    return;
-                  }
-                  const refused = yield* managerAdmission(
-                    env,
-                    action,
-                    {
-                      origin: stampIn(declared, client).origin,
-                      ...voiceIn(declared, client),
-                    },
-                    grantsHeldFor(asked.value.request, stepIn(declared, client)),
-                    name === "start" ? asked.value.project : undefined,
-                  ).pipe(Effect.provideContext(bun), Effect.orDie);
-                  if (refused !== null) {
-                    return yield* new HostRefused({ reason: refused });
-                  }
-                  const request = asked.value.request;
-                  if (request === undefined || byAStep(request, stepIn(declared, client))) {
-                    return;
-                  }
-                  const claims = yield* claimActs(
-                    { origin: stampIn(declared, client).origin, ...voiceIn(declared, client) },
-                    [{ request, act: action }],
-                  ).pipe(Effect.provideContext(bun));
-                  const again = answerClaimed(claims?.claimed.get(request), request);
-                  if (again?.state === "skipped") {
-                    return yield* new HostRefused({ reason: again.note ?? "" });
-                  }
-                  return { release: claims?.release ?? Effect.void, records: again === undefined };
-                });
-                const answer = handler(payload, options);
-                if (Stream.isStream(answer)) {
-                  return Stream.unwrap(Effect.as(refusal, answer));
-                }
-                const asked = Option.getOrUndefined(decodeDoorAsked(payload));
-                const action = asked === undefined ? null : doorAction(name, asked);
-                const request = asked?.request;
-                const logged = (records: boolean, outcome: ExecutionResult) => {
-                  if (!records || action === null || request === undefined) {
-                    return Effect.void;
-                  }
-                  const client = servedAs(declared, options).client;
-                  return logManagerAct(
-                    env,
-                    action,
-                    {
-                      origin: stampIn(declared, client).origin,
-                      ...voiceIn(declared, client),
-                      requestId: request,
-                    },
-                    request,
-                    outcome,
-                  ).pipe(Effect.provideContext(bun), Effect.orDie);
-                };
-                return Effect.flatMap(refusal, (claimed) =>
-                  // WARNING: a handler that answers no Stream answers an Effect.
-                  (answer as Effect.Effect<DoorAnswer, HostRefused>).pipe(
-                    Effect.tap((answered) =>
-                      logged(claimed?.records ?? false, doorOutcome(name, answered)),
-                    ),
-                    Effect.tapError((cause) =>
-                      logged(claimed?.records ?? false, { state: "failed", note: cause.reason }),
-                    ),
-                    Effect.ensuring(
-                      (claimed?.release ?? Effect.void).pipe(Effect.provideContext(bun)),
-                    ),
-                  ),
-                );
-              },
+                  const request = asked.request;
+                  const step = activeStep(request, stepIn(declared, client));
+                  const key = sha256Hex(canonical([name, payload]));
+                  return yield* Effect.acquireUseRelease(
+                    step === undefined
+                      ? claimActs(actor, [{ request, act: action, key }])
+                      : Effect.succeed(null),
+                    (claims) =>
+                      Effect.gen(function* () {
+                        const claimed = claims?.claimed.get(request);
+                        if (claimed?.state === "done") {
+                          const reply = claimed.result.reply;
+                          if (reply !== undefined) {
+                            return reply.answer;
+                          }
+                          return yield* new HostRefused({
+                            reason: `request ${request} has no saved response for this call`,
+                          });
+                        }
+                        const again = answerClaimed(claimed, request);
+                        if (again !== undefined) {
+                          return yield* new HostRefused({ reason: again.note ?? "" });
+                        }
+                        const refused = yield* managerAdmission(
+                          env,
+                          action,
+                          actor,
+                          step?.held ?? new Map(),
+                          name === "start" ? asked.project : undefined,
+                        ).pipe(Effect.orDie);
+                        if (refused !== null) {
+                          return yield* new HostRefused({ reason: refused });
+                        }
+                        const log = (outcome: ExecutionResult, reply?: DoorReply) =>
+                          logManagerAct(
+                            env,
+                            action,
+                            { ...actor, requestId: request },
+                            request,
+                            outcome,
+                            reply,
+                          ).pipe(Effect.orDie);
+                        const answer = yield* perform().pipe(
+                          Effect.tapError((cause) =>
+                            claims === null
+                              ? Effect.void
+                              : log({ state: "failed", note: cause.reason }),
+                          ),
+                        );
+                        const reply = { key, answer };
+                        if (step !== undefined) {
+                          step.reply = reply;
+                        } else if (claims !== null) {
+                          yield* log(doorOutcome(name, answer), reply);
+                        }
+                        return answer;
+                      }),
+                    (claims) => claims?.release ?? Effect.void,
+                  );
+                }).pipe(Effect.provideContext(bun)),
         ) as H,
     );
 

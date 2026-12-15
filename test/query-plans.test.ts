@@ -775,6 +775,14 @@ test("a Manager log page reads by act time through its index, claims are read in
           ["done", "done", "done"],
         );
         expect((yield* log.markers).get("p")).toMatchObject({ count: 6 });
+        assertIndexed(
+          "ManagerLog.record",
+          yield* explain(
+            sql,
+            `UPDATE collie_manager_claims SET result = ? WHERE project = ? AND request = ? AND asker = ? AND result IS ?`,
+            ["{}", "p", "m-1:0", "manager:inst-1/p", null],
+          ),
+        );
       }).pipe(Effect.provide(layer));
     }).pipe(Effect.scoped),
   ));

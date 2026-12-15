@@ -7,12 +7,16 @@ import * as Reactivity from "effect/reactivity/Reactivity";
 import * as SqlClient from "effect/sql/SqlClient";
 import type { Action } from "./actions";
 import {
+  Answered,
+  Controlled,
   LoggedAction,
   ManagerLogEntry,
   ManagerOpened,
   RunRevision,
+  Started,
   TaskChatOpened,
 } from "./board-model";
+import { Steered } from "./delivery-queue";
 import { stringifyJson } from "./json";
 import { FilingSchema, sameProject } from "./task";
 import type { ManagerLogMarker, ManagerLogPage } from "./board-model";
@@ -23,7 +27,14 @@ const EntryJson = Schema.fromJsonString(ManagerLogEntry);
 const encode = flow(Schema.encodeResult(EntryJson), Result.getOrThrow);
 const decode = Schema.decodeOption(EntryJson);
 
+const DoorReply = Schema.Struct({
+  key: Schema.String,
+  answer: Schema.Union([Answered, Controlled, Started, Steered]),
+});
+export type DoorReply = typeof DoorReply.Type;
+
 export const ActResult = Schema.Struct({
+  reply: Schema.optionalKey(DoorReply),
   state: Schema.Literals(["applied", "failed", "skipped"]),
   note: Schema.optionalKey(Schema.String),
   task: Schema.optionalKey(Schema.String),
@@ -40,9 +51,11 @@ export const ActResult = Schema.Struct({
   grants: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
 });
 export type ActResult = typeof ActResult.Type;
-const ResultJson = Schema.fromJsonString(ActResult);
+const ResultJson = Schema.fromJsonString(
+  Schema.Struct({ ...ActResult.fields, pending: Schema.optionalKey(ManagerLogEntry) }),
+);
 const encodeResult = flow(Schema.encodeResult(ResultJson), Result.getOrThrow);
-const decodeResult = Schema.decodeOption(ResultJson);
+const decodeResult = flow(Schema.decodeResult(ResultJson), Result.getOrThrow);
 const ActJson = Schema.fromJsonString(LoggedAction);
 const encodeAct = flow(Schema.encodeResult(ActJson), Result.getOrThrow);
 const decodeAct = Schema.decodeOption(ActJson);
@@ -74,6 +87,12 @@ const seqOf = (id: string) => {
 
 type Unwritten = Omit<ManagerLogEntry, "id">;
 
+export interface ClaimAsk {
+  readonly request: string;
+  readonly act: Action;
+  readonly key?: string;
+}
+
 export interface ManagerLogApi {
   readonly put: (
     project: string,
@@ -83,7 +102,7 @@ export interface ManagerLogApi {
   readonly claim: (
     project: string,
     asker: string,
-    asks: ReadonlyArray<{ readonly request: string; readonly act: Action }>,
+    asks: ReadonlyArray<ClaimAsk>,
   ) => Effect.Effect<ReadonlyMap<string, Claimed>>;
   // WARNING: settles the claim and adds the entry together, so an act is answered as done only once its entry is kept.
   readonly record: (
@@ -212,7 +231,7 @@ export const managerLogLayer = Layer.effect(ManagerLog)(
         ),
       );
     const claimedOf = (
-      ask: { readonly request: string; readonly act: Action },
+      ask: ClaimAsk,
       row:
         | { readonly act: string; readonly result: string | null; readonly holder: string }
         | undefined,
@@ -221,18 +240,21 @@ export const managerLogLayer = Layer.effect(ManagerLog)(
         return undefined;
       }
       const act = Option.getOrUndefined(decodeAct(row.act));
-      if (!sameAct(act, ask.act)) {
+      const saved = row.result === null ? undefined : decodeResult(row.result);
+      const matches =
+        ask.key !== undefined && saved?.reply !== undefined
+          ? saved.reply.key === ask.key
+          : sameAct(act, ask.act);
+      if (!matches) {
         const reused: Claimed = { state: "reused", kind: act?.kind ?? "another act" };
         return reused;
       }
-      if (row.result === null) {
+      if (saved === undefined) {
         const running: Claimed = { state: "running" };
         return running;
       }
-      const result = Option.getOrUndefined(decodeResult(row.result));
-      const done: Claimed | undefined =
-        result?.state === "applied" ? { state: "done", result } : undefined;
-      return done;
+      const { pending, ...result } = saved;
+      return { state: "done" as const, result, pending };
     };
     const putNow = (project: string, request: string, entry: Unwritten) =>
       Effect.gen(function* () {
@@ -255,7 +277,7 @@ export const managerLogLayer = Layer.effect(ManagerLog)(
         }
         const was = yield* recordOf(project, request);
         if (was === undefined) {
-          return written;
+          return yield* Effect.die(new Error(`No Manager log entry was kept for ${request}`));
         }
         // WARNING: a retry keeps what was first asked; only an attempt that failed before may take a later attempt's outcome.
         if (
@@ -276,6 +298,34 @@ export const managerLogLayer = Layer.effect(ManagerLog)(
         yield* rewrite(project, settled);
         return settled;
       });
+    const saveResult = (
+      project: string,
+      request: string,
+      asker: string,
+      result: string,
+      prior: string | null,
+    ) =>
+      sql`
+        UPDATE collie_manager_claims SET result = ${result}
+        WHERE project = ${project} AND request = ${request} AND asker = ${asker}
+          AND result IS ${prior}
+      `;
+    const settle = (
+      project: string,
+      request: string,
+      asker: string,
+      result: ActResult,
+      entry: Unwritten | null,
+      prior: string | null,
+    ) =>
+      sql.withTransaction(
+        Effect.gen(function* () {
+          yield* saveResult(project, request, asker, encodeResult(result), prior);
+          if (entry !== null) {
+            yield* putNow(project, request, entry);
+          }
+        }),
+      );
     return {
       put: (project, request, entry) =>
         writes
@@ -284,16 +334,14 @@ export const managerLogLayer = Layer.effect(ManagerLog)(
       record: (project, request, asker, result, entry) =>
         writes
           .withPermits(1)(
-            sql.withTransaction(
-              Effect.gen(function* () {
-                yield* sql`
-                  UPDATE collie_manager_claims SET result = ${encodeResult(result)}
-                  WHERE project = ${project} AND request = ${request} AND asker = ${asker}
-                    AND result IS NULL
-                `;
-                if (entry !== null) {
-                  yield* putNow(project, request, entry);
-                }
+            settle(project, request, asker, result, entry, null).pipe(
+              Effect.onError(() => {
+                known = null;
+                const pending =
+                  entry === null ? result : { ...result, pending: { ...entry, id: "" } };
+                return saveResult(project, request, asker, encodeResult(pending), null).pipe(
+                  Effect.orDie,
+                );
               }),
             ),
           )
@@ -318,8 +366,22 @@ export const managerLogLayer = Layer.effect(ManagerLog)(
                   const answers = new Map<string, Claimed>();
                   const taken: Array<{ readonly request: string; readonly act: string }> = [];
                   for (const ask of asks) {
-                    const claimed = claimedOf(ask, had.get(ask.request));
-                    if (claimed !== undefined) {
+                    const row = had.get(ask.request);
+                    const claimed = claimedOf(ask, row);
+                    if (claimed?.state === "done" && claimed.pending !== undefined) {
+                      yield* settle(
+                        project,
+                        ask.request,
+                        asker,
+                        claimed.result,
+                        claimed.pending,
+                        row?.result ?? null,
+                      );
+                    }
+                    if (
+                      claimed !== undefined &&
+                      (claimed.state !== "done" || claimed.result.state === "applied")
+                    ) {
                       answers.set(ask.request, claimed);
                       continue;
                     }
@@ -398,11 +460,8 @@ export const managerLogLayer = Layer.effect(ManagerLog)(
 
 export const logPut = (project: string, request: string, entry: Unwritten) =>
   ManagerLog.use((log) => log.put(project, request, entry));
-export const logClaim = (
-  project: string,
-  asker: string,
-  asks: ReadonlyArray<{ readonly request: string; readonly act: Action }>,
-) => ManagerLog.use((log) => log.claim(project, asker, asks));
+export const logClaim = (project: string, asker: string, asks: ReadonlyArray<ClaimAsk>) =>
+  ManagerLog.use((log) => log.claim(project, asker, asks));
 export const logRecord = (
   project: string,
   request: string,
