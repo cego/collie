@@ -155,6 +155,7 @@ pub struct Nav {
     pub rail: Option<bool>,
     /// The window's width, once laid out.
     pub window: Option<f32>,
+    pub page_width: Option<f32>,
     /// The Flock chat's pane, open beside the board until closed or popped out.
     pub chat: PaneState,
     /// The chat's width as settings hold it, once they have been read.
@@ -191,6 +192,7 @@ impl Default for Nav {
             rail_pane: PaneState::new(RAIL_WIDTH).range(RAIL_WIDTH, RAIL_WIDTH),
             rail: None,
             window: None,
+            page_width: None,
             chat: default_chat(),
             chat_saved: None,
             usage_asked: None,
@@ -411,6 +413,7 @@ impl App {
     /// Keeps the sidebar narrow enough to leave the page `BOARD_LEAST`, from the `page` width
     /// it was laid out at, so the chat opening or the window narrowing both narrow it.
     pub fn fit_sidebar(&mut self, page: f32) {
+        self.nav.page_width = Some(page);
         let max =
             (page + self.nav.sidebar.shown_width() - BOARD_LEAST).clamp(SIDEBAR_MIN, SIDEBAR_MAX);
         if max == self.nav.sidebar.max_width() || self.nav.sidebar.is_resizing() {
