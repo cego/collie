@@ -2,7 +2,7 @@ import { Herdr } from "../src/herdr";
 import * as Str from "effect/String";
 import { pipe as pipe_ } from "effect/Function";
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { ConfigProvider, DateTime, Effect, FileSystem, Result, Schema } from "effect";
+import { ConfigProvider, DateTime, Effect, Fiber, FileSystem, Result, Schema } from "effect";
 import { foundationLayer, Registry, registryLayer } from "../src/engine";
 import { agentsLayer } from "../src/agents";
 import { land, readLanding, takeOver, writeLanding } from "../src/landing";
@@ -10,6 +10,7 @@ import { retarget } from "../src/releasing";
 import type { Landing } from "../src/landing";
 import { forgeHttpTest } from "../src/forge/http";
 import { WorkflowError } from "../src/sdk";
+import { isString } from "../src/schema";
 import { RunRecords } from "../src/run-records";
 import { FakeBin } from "./support/bin";
 import { exec } from "./support/command";
@@ -279,6 +280,48 @@ test("github: a merge whose every call answers 502 is transient, from how the re
       expect((yield* merge())._tag).toBe("Transient");
     }),
   ));
+
+for (const [when, after, queued] of [
+  ["the landing check", "statusCheckRollup", false],
+  ["the landing check", "statusCheckRollup", true],
+  ["queue lookup", "mergeQueue(", false],
+  ["queue lookup", "mergeQueue(", true],
+] as const) {
+  test(`github: a retarget after ${when} prevents ${queued ? "enqueue" : "direct merge"}`, () =>
+    runEffect(
+      Effect.gen(function* () {
+        const queues = { mergeQueues: queued ? ["main", "other"] : [] };
+        const { runDir, fake } = yield* landing("github", {}, queues);
+        const http = forgeHttpTest(fake.run, (input, init) =>
+          fake.fetch(input, init).then((response) => {
+            if (isString(init?.body) && pipe_(init.body, Str.includes(after))) {
+              fake.set(model("github", { targetBranch: "other" }, queues));
+            }
+            return response;
+          }),
+        );
+        const merging = yield* Effect.forkScoped(
+          land({
+            runDir,
+            mr: URL_OF.github,
+            head: HEAD,
+            target: "main",
+            cwd: "/w",
+            run: fake.run,
+          }).pipe(Effect.provide(http)),
+        );
+        yield* Effect.yieldNow.pipe(
+          Effect.repeat({
+            until: () => merging.pollUnsafe() !== undefined || !!fake.model().enqueued,
+          }),
+        );
+        expect(fake.model().enqueued ?? []).toEqual([]);
+        expect(fake.model().merges ?? []).toEqual([]);
+        expect(yield* Fiber.join(merging)).toEqual({ _tag: "TargetMoved", target: "other" });
+        expect((yield* readLanding(runDir))?.state).toBe("withdrawn");
+      }),
+    ));
+}
 
 test("the watcher cannot move a request while its proved head is in the merge queue", () =>
   runEffect(

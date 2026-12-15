@@ -12,7 +12,9 @@ The confirmed-conflict and failed-CI waits in D5 and their D3/D7 return paths ar
 [ADR-draft-release-repairs-actionable-forge-blockers](draft-release-repairs-actionable-forge-blockers.md).
 
 A retarget invalidates the proof and Go even at an unchanged source head. Release
-checks the target again after claiming and before submitting the merge. Collie
+checks the target again after claiming and before submitting the merge. GitHub's
+merge method lookup and the final read before direct merge or enqueue must
+both report the approved branch. Collie
 defers retargeting through submission and queue settlement. If the Go lapses
 after staging, Release proves rollback before giving back the Helle claim.
 A live Release owns the source repair.

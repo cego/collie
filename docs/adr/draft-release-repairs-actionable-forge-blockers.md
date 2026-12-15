@@ -12,7 +12,7 @@ A Release Run already has an agent cleared to repair and plain-push its source b
 
 Release opts into a typed conflict standing and gives it to the existing bounded fixer. The fixer merges the merge request's actual target into its source branch, preserves both branches' work, and plain-pushes the result. It does not assume the target is the default branch.
 
-Before checkout, Release and repair reserve the same repository-qualified request on the host. A competing start names the owning Run and ends before dispatch. The reservation survives a restart, a hold or a park. A later Run can take it once the owner finishes or stops.
+Before checkout, Release and repair reserve the same repository-qualified request on the host. A competing start names the owning Run and ends before dispatch. The reservation survives a restart, a hold or a park. A later Run can take it once the owner finishes. For a stopped owner the host first confirms that its execution has stopped, checks its agents again for [Quiet](0059-a-stopped-agent-is-stopped-where-its-turn-runs.md) and verifies that the same stop still holds.
 
 Before dispatch, Collie confirms source-branch ownership and refuses a detached checkout, another branch, uncommitted changes, or a source head that cannot be safely adopted. It never resets work or force-pushes.
 

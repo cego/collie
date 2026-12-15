@@ -784,7 +784,9 @@ For a finished Task with an open, conflicting request, the host starts one `repa
 Run on the Task for the observed source head. It leaves drafts, forks, requests set
 to merge themselves, Shared branches and busy, held or stopped work alone. A live
 Release handles its own repairs. Both Runs reserve the request before checkout.
-A competing start ends with the owning Run's name. The idle repair ends after proof, leaving Release
+A competing start ends with the owning Run's name. If Stop leaves a fixer running,
+the owner keeps the checkout until the host confirms the Run and its agents
+have stopped. The idle repair ends after proof, leaving Release
 available to the operator. It never merges the request, tags or deploys.
 See [the conflict-repair decision](adr/draft-release-repairs-actionable-forge-blockers.md).
 Collie then waits, at no token cost, reading the review every five minutes until the merge request is

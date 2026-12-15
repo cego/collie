@@ -191,7 +191,7 @@ export const land = Effect.fn("Landing.land")(function* <R>(opts: {
       at: DateTime.formatIso(yield* DateTime.now),
     };
     yield* writeLanding(opts.runDir, attempt);
-    const answer = yield* forge.merge(ref, opts.head, opts.cwd, opts.run);
+    const answer = yield* forge.merge(ref, opts.head, opts.cwd, opts.run, opts.target);
     switch (answer._tag) {
       case "Merged":
         yield* writeLanding(opts.runDir, { ...attempt, state: "landed", sha: answer.merged });
@@ -199,6 +199,9 @@ export const land = Effect.fn("Landing.land")(function* <R>(opts: {
           const returned: MergeOutcome = { _tag: "Merged", sha: answer.merged };
           return returned;
         }
+      case "TargetMoved":
+        yield* withdraw(attempt, `the target moved to ${answer.target}`);
+        return answer;
       case "HeadMoved":
         yield* withdraw(attempt, `the head moved to ${answer.head}`);
         {

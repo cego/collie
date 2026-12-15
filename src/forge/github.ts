@@ -1225,6 +1225,7 @@ const MergeQueue = Schema.Struct({
 const MERGE_QUEUE = `query($owner: String!, $name: String!, $branch: String!) { repository(owner: $owner, name: $name) { mergeQueue(branch: $branch) { id } } }`;
 const MergedPull = Schema.Struct({
   state: Schema.String,
+  baseRefName: optionalText,
   headRefOid: optionalText,
   mergeCommit: Schema.optionalKey(Schema.NullOr(Schema.Struct({ oid: Schema.String }))),
   mergedAt: optionalText,
@@ -1245,7 +1246,7 @@ const MergedPull = Schema.Struct({
 const MergedData = Schema.Struct({
   repository: Schema.NullOr(Schema.Struct({ pullRequest: Schema.NullOr(MergedPull) })),
 });
-const MERGED_PULL = `query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { pullRequest(number: $number) { state headRefOid mergeCommit { oid } mergedAt mergedBy { login } mergeQueueEntry { headCommit { oid } } timelineItems(last: 1, itemTypes: [REMOVED_FROM_MERGE_QUEUE_EVENT]) { nodes { ... on RemovedFromMergeQueueEvent { reason } } } } } }`;
+const MERGED_PULL = `query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { pullRequest(number: $number) { state baseRefName headRefOid mergeCommit { oid } mergedAt mergedBy { login } mergeQueueEntry { headCommit { oid } } timelineItems(last: 1, itemTypes: [REMOVED_FROM_MERGE_QUEUE_EVENT]) { nodes { ... on RemovedFromMergeQueueEvent { reason } } } } } }`;
 const ENQUEUE = `mutation($id: ID!, $head: GitObjectID!) { enqueuePullRequest(input: { pullRequestId: $id, expectedHeadOid: $head }) { clientMutationId } }`;
 const DEQUEUE = `mutation($id: ID!) { dequeuePullRequest(input: { id: $id }) { clientMutationId } }`;
 const Mutated = Schema.Struct({});
@@ -1274,21 +1275,9 @@ const alreadyMerged: (pull: Merged) => MergeAnswer = (pull) => ({
   at: pull.mergedAt ?? "",
 });
 
-// WARNING: a merge still queued after two hours is dequeued, so nothing merges unwatched.
-const mergeQueued: (
-  ref: MrRef,
-  id: string,
-  head: string,
-  cwd: string,
-) => Effect.Effect<MergeAnswer, never, ForgeHttp> = Effect.fnUntraced(function* (
-  ref: MrRef,
-  id: string,
-  head: string,
-  cwd: string,
-) {
-  const where = mrWords(ref).label;
+const readMergedPull = (ref: MrRef, cwd: string) => {
   const [owner, name = ""] = Str.split(mrPath(ref), "/");
-  const read = Effect.map(
+  return Effect.map(
     graphqlAs(MergedData, LOGIN, cwd, MERGED_PULL, {
       owner,
       name,
@@ -1296,6 +1285,37 @@ const mergeQueued: (
     }),
     (said) => (said.ok ? (said.value.repository?.pullRequest ?? null) : null),
   );
+};
+
+const targetChange: (
+  expected: string | undefined,
+  actual: string | null | undefined,
+  where: string,
+) => MergeAnswer | undefined = (expected, actual, where) => {
+  if (expected === undefined || actual === expected) {
+    return undefined;
+  }
+  return actual
+    ? { _tag: "TargetMoved", target: actual }
+    : { _tag: "Transient", reason: `GitHub did not report the target of ${where}` };
+};
+
+// WARNING: a merge still queued after two hours is dequeued, so nothing merges unwatched.
+const mergeQueued: (
+  ref: MrRef,
+  id: string,
+  head: string,
+  cwd: string,
+  expectedTarget?: string,
+) => Effect.Effect<MergeAnswer, never, ForgeHttp> = Effect.fnUntraced(function* (
+  ref: MrRef,
+  id: string,
+  head: string,
+  cwd: string,
+  expectedTarget?: string,
+) {
+  const where = mrWords(ref).label;
+  const read = readMergedPull(ref, cwd);
   const moved: (pull: Merged) => MergeAnswer | undefined = (pull) =>
     (pull.headRefOid ?? "") === head
       ? undefined
@@ -1304,7 +1324,9 @@ const mergeQueued: (
   if (before?.state === "MERGED") {
     return alreadyMerged(before);
   }
-  const movedBefore = before === null ? undefined : moved(before);
+  const movedBefore =
+    targetChange(expectedTarget, before?.baseRefName, where) ??
+    (before === null ? undefined : moved(before));
   if (movedBefore !== undefined) {
     return movedBefore;
   }
@@ -1353,7 +1375,7 @@ const mergeQueued: (
   }
 });
 
-function merge(ref: MrRef, head: string, cwd: string) {
+function merge<R>(ref: MrRef, head: string, cwd: string, _run: Runner<R>, expectedTarget?: string) {
   const returned: Effect.Effect<MergeAnswer, never, ForgeHttp> = Effect.gen(function* () {
     const where = mrWords(ref).label;
     const repo = mrPath(ref);
@@ -1370,6 +1392,10 @@ function merge(ref: MrRef, head: string, cwd: string) {
       return { _tag: "Refused", reason: `gh would not say how ${repo} merges` };
     }
     const target = method.value.repository.pullRequest;
+    const changed = targetChange(expectedTarget, target?.baseRefName, where);
+    if (changed) {
+      return changed;
+    }
     if (target !== null) {
       const queue = yield* graphqlAs(MergeQueue, LOGIN, cwd, MERGE_QUEUE, {
         owner,
@@ -1383,7 +1409,7 @@ function merge(ref: MrRef, head: string, cwd: string) {
         );
       }
       if (queue.value.repository?.mergeQueue != null) {
-        return yield* mergeQueued(ref, target.id, head, cwd);
+        return yield* mergeQueued(ref, target.id, head, cwd, expectedTarget);
       }
     }
     if (Str.toLowerCase(repo) === "cego/collie") {
@@ -1401,16 +1427,18 @@ function merge(ref: MrRef, head: string, cwd: string) {
         };
       }
     }
+    const read = readMergedPull(ref, cwd);
+    if (expectedTarget !== undefined) {
+      const moved = targetChange(expectedTarget, (yield* read)?.baseRefName, where);
+      if (moved) {
+        return moved;
+      }
+    }
     const merging = yield* request(LOGIN, cwd, "PUT", `repos/${repo}/pulls/${ref.iid}/merge`, {
       sha: head,
       merge_method: Str.toLowerCase(method.value.repository.viewerDefaultMergeMethod),
     });
-    const after = yield* graphqlAs(MergedData, LOGIN, cwd, MERGED_PULL, {
-      owner,
-      name,
-      number: Number(ref.iid),
-    });
-    const pull = after.ok ? (after.value.repository?.pullRequest ?? null) : null;
+    const pull = yield* read;
     if (merging.ok) {
       return { _tag: "Merged", merged: pull?.mergeCommit?.oid ?? "" };
     }

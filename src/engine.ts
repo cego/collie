@@ -6283,13 +6283,27 @@ export const hostLayer: (options: {
                 return;
               }
               if (owner) {
-                if (
-                  (yield* runRecords.fact(owner.run, TERMINAL)) === null &&
-                  !(yield* set(STOP, owner.run))
-                ) {
-                  return yield* new WorkflowError({
-                    reason: `${owner.run} already owns repair of ${mr}`,
-                  });
+                const busy = `${owner.run} already owns repair of ${mr}`;
+                const stop = yield* runRecords.control(STOP, owner.run);
+                if (stop !== null) {
+                  const executions = yield* Effect.serviceOption(Executions);
+                  const agents = yield* Effect.serviceOption(Agents);
+                  if (
+                    Option.isNone(executions) ||
+                    Option.isNone(agents) ||
+                    !(yield* executions.value.stopped(owner.run))
+                  ) {
+                    return yield* new WorkflowError({ reason: `${busy} and has not stopped yet` });
+                  }
+                  const { left } = yield* agents.value.halt(owner.run);
+                  if (left.length > 0) {
+                    return yield* new WorkflowError({ reason: `${busy}: ${Arr.join(left, "; ")}` });
+                  }
+                  if ((yield* runRecords.control(STOP, owner.run)) !== stop) {
+                    return yield* new WorkflowError({ reason: busy });
+                  }
+                } else if ((yield* runRecords.fact(owner.run, TERMINAL)) === null) {
+                  return yield* new WorkflowError({ reason: busy });
                 }
                 yield* runRecords.setControl(control, owner.run, null);
               }

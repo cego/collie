@@ -1,7 +1,7 @@
 import * as Arr from "effect/Array";
 import { epochMs } from "../src/time";
 import { stringifyJson } from "../src/json";
-import { Registry } from "../src/engine";
+import { Registry, STOP } from "../src/engine";
 import { Rig } from "./support/recorder";
 import { ROOT, watching, until } from "./support/watching";
 import { repo, git, SHARED, PREVIOUS_MR } from "./support/target-branch.fixture";
@@ -136,14 +136,15 @@ for (const hand of [true, false]) {
     ));
 }
 
-test("a separately requested repair yields to a Release already working on that request", () =>
+test("a repair yields to a live Release until its fixer is confirmed stopped", () =>
   runEffect(
     fastForward(
       Effect.gen(function* () {
         const rig = yield* Rig.scoped();
         const host = watching(rig, undefined, {}, false, "20 millis");
-        yield* rig.startCore();
+        const core = yield* rig.startCore();
         yield* repo(rig);
+        yield* git(rig.projectDir, "worktree", "add", "-q", `${rig.root}/reviewed`, SHARED);
         const fs = yield* FileSystem.FileSystem;
         yield* fs.makeDirectory(`${rig.root}/workflows`);
         const release = `${rig.root}/workflows/ship.workflow.ts`;
@@ -167,14 +168,17 @@ export default { ...shipped, connections: {} };
               head,
               sourceBranch: SHARED,
               targetBranch: "master",
+              mergeable: "conflict",
               checks: [{ name: "build", state: "passed" }],
               approvers: ["alice"],
               required: 1,
             },
           ],
         });
+        const fixing = `${rig.root}/fixing`;
         yield* rig.queueOutputs([
-          { output: { verdict: "clean", is_package: true, kind_evidence: "publish on tag" } },
+          { verdict: "clean", is_package: true, kind_evidence: "publish on tag" },
+          { writes: [{ path: fixing, text: head }], output: null, status: "working" },
         ]);
         yield* host.session(
           forge,
@@ -192,21 +196,40 @@ export default { ...shipped, connections: {} };
               120,
             );
             expect(working?.mr, stringifyJson(working)).toBe(PREVIOUS_MR);
-            const other = yield* host.started(
-              `${ROOT}workflows/repair.workflow.ts`,
-              "independent",
-              { mr: `mr:${PROJECT.gitlab}!10` },
-              "task-1",
-            );
-            const result = yield* until(
-              () => registry.status(other.runId),
-              (one) => one.status !== "pending",
+            const repair = (request: string) =>
+              host.started(
+                `${ROOT}workflows/repair.workflow.ts`,
+                request,
+                { mr: `mr:${PROJECT.gitlab}!10` },
+                "task-1",
+              );
+            const refused = Effect.fnUntraced(function* (request: string) {
+              const other = yield* repair(request);
+              const result = yield* until(
+                () => registry.view(other.runId),
+                (one) => !!one?.mr || one?.status.status === "failed",
+                120,
+              );
+              expect(result?.status, request).toMatchObject({
+                status: "failed",
+                reason: expect.stringContaining(owner.runId),
+              });
+            });
+            yield* refused("independent");
+            yield* until(() => fs.exists(fixing), Boolean, 240);
+            const stop = registry.control({ runId: owner.runId, control: STOP, set: true });
+            core.refuse("terminal.kill", "unavailable", "fixer still running");
+            expect((yield* stop).left).toContainEqual(expect.stringContaining("would not close"));
+            yield* refused("after-failed-stop");
+            core.restore("terminal.kill");
+            expect((yield* stop).left).toEqual([]);
+            const replacement = yield* repair("after-quiet-stop");
+            const claimed = yield* until(
+              () => registry.view(replacement.runId),
+              (one) => !!one?.mr || one?.status.status === "failed",
               120,
             );
-            expect(result).toMatchObject({
-              status: "failed",
-              reason: expect.stringContaining(owner.runId),
-            });
+            expect(claimed?.mr, stringifyJson(claimed)).toBe(PREVIOUS_MR);
           }),
         );
       }),
