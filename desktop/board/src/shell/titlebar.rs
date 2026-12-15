@@ -217,6 +217,17 @@ fn items(app: &App, query: &str) -> Vec<Item> {
         .collect()
 }
 
+pub fn new_task_button(k: &Kit) -> El {
+    Button::new("New Task")
+        .icon(&icons::PLUS)
+        .variant(ButtonVariant::Outline)
+        .control_size(ControlSize::Small)
+        .help("Opens a Task chat to plan it with you")
+        .on_press(App::open_new_task)
+        .build(k)
+        .key("new-task")
+}
+
 /// Each board Task's Task chat, live ones first, then each pane drawn now; a drawn Task chat is
 /// listed once, where it is drawn.
 fn terminals(app: &App) -> Vec<Item> {

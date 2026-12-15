@@ -50,11 +50,11 @@ import {
   Herd,
   OfferView,
   PaneAt,
+  ProjectRepository,
   RunDetail,
   RunFile,
   RunRevision,
   Startable,
-  ProjectRepository,
   ProjectBacklog,
   sortBoard,
   TaskChatOpened,
@@ -549,6 +549,13 @@ export const TaskChatAnswer = Schema.Union([
 ]);
 export type TaskChatAnswer = typeof TaskChatAnswer.Type;
 
+// WARNING: a host older than task_start refuses it as an unknown kind, and Desktop then offers no Hand to Collie.
+export const TaskStartAnswer = Schema.Union([
+  Schema.TaggedStruct("Started", { run: Schema.String }),
+  Schema.TaggedStruct("NotOffered", {}),
+]);
+export type TaskStartAnswer = typeof TaskStartAnswer.Type;
+
 export const DesktopRpcs = RpcGroup.make(
   Rpc.make("flock", { success: FlockItem, stream: true }),
   Rpc.make("act", {
@@ -572,8 +579,34 @@ export const DesktopRpcs = RpcGroup.make(
     error: ActionFailed,
   }),
   Rpc.make("taskChat", {
-    payload: { installation: Schema.String, task: Schema.String },
+    payload: {
+      installation: Schema.String,
+      task: Schema.String,
+      workspace: Schema.optionalKey(Schema.String),
+      text: Schema.optionalKey(Schema.String),
+    },
     success: TaskChatAnswer,
+    error: ActionFailed,
+  }),
+  Rpc.make("taskStart", {
+    payload: {
+      installation: Schema.String,
+      task: Schema.String,
+      revision: Schema.Int,
+      workflow: Schema.optionalKey(Schema.String),
+      inputs: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
+      workspace: Schema.optionalKey(Schema.String),
+    },
+    success: TaskStartAnswer,
+    error: ActionFailed,
+  }),
+  Rpc.make("createTask", {
+    payload: {
+      installation: Schema.String,
+      instruction: Schema.String,
+      project: Schema.optionalKey(Schema.String),
+    },
+    success: Schema.Struct({ task: Schema.String }),
     error: ActionFailed,
   }),
   Rpc.make("goToPane", {
@@ -734,6 +767,11 @@ export const DesktopRpcs = RpcGroup.make(
   Rpc.make("capabilities", {
     payload: { installation: Schema.String },
     success: Capabilities,
+    error: ActionFailed,
+  }),
+  Rpc.make("checkouts", {
+    payload: { installation: Schema.String },
+    success: Schema.Array(ProjectRepository),
     error: ActionFailed,
   }),
   Rpc.make("projectAbout", {

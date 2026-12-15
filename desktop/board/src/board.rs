@@ -8,14 +8,16 @@ pub mod cards;
 pub mod clicks;
 mod details;
 mod dialogs;
+pub(crate) mod hand_over;
 pub mod model;
 mod new_project;
+pub(crate) mod new_task;
 pub mod offer_form;
 pub mod questionnaire;
 mod receipts;
 pub mod view;
 
-use collie_desktop_protocol::generated::{About, LostState};
+use collie_desktop_protocol::generated::{About, CheckoutsSuccessItem, LostState};
 pub use dialogs::dialog;
 pub(crate) use dialogs::form as question_form;
 pub use model::{Flock, Placed, Shown};
@@ -165,15 +167,27 @@ pub enum Dialog {
     Repository {
         installation: String,
         project: String,
-        read: Option<
-            Result<Vec<collie_desktop_protocol::generated::ProjectRepositoriesSuccessItem>, String>,
-        >,
+        read: Option<Result<Vec<collie_desktop_protocol::generated::CheckoutsSuccessItem>, String>>,
     },
     LinkLinear {
         installation: String,
         project: String,
         edit: TextEdit,
     },
+    /// New Task: its goal, and where its Task chat plans once "Change…" names a checkout.
+    NewTask {
+        installation: String,
+        project: Option<String>,
+        goal: TextEdit,
+        changing: bool,
+        /// The Machine's checkouts under its Projects root, once read.
+        checkouts: Option<Result<Vec<CheckoutsSuccessItem>, String>>,
+        /// The chosen checkout's path; none plans at the Projects root.
+        checkout: Option<String>,
+        why: Option<String>,
+        sending: bool,
+    },
+    HandOver(Box<hand_over::HandOverForm>),
     /// Moves the picked cards, or only the card whose menu opened it.
     FileTasks {
         only: Option<String>,
@@ -256,6 +270,8 @@ pub struct Board {
     details_reads: u64,
     details_stop: Option<Stop>,
     pub dialog: Option<Dialog>,
+    /// Machines whose host answered that it takes no `task_start`, by installation.
+    pub no_task_start: HashSet<String>,
     /// The card whose actions menu is open, by key.
     pub menu: Option<String>,
     /// The cards picked to be filed, by key, in the order they were picked.
@@ -1441,6 +1457,7 @@ impl App {
         );
         match action {
             CardAction::OpenTask => self.open_card(key),
+            CardAction::HandToCollie => self.open_hand_over(key),
             // The chat sits beside its Task, so going back brings the board's own.
             CardAction::ChatAboutTask => {
                 self.open_card(key);

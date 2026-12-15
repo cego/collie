@@ -5,6 +5,7 @@ use super::agents::{agent_tabs, capital, mr_words, ran_on, read_mr_ref};
 use super::evidence::{check_groups, plan_progress, proved, sort_evidence};
 use super::review::{
     Anchor, Change, Draft, Kind, Recorded, add_draft, edit_draft, kept, plan_anchor, remove_draft,
+    spec_anchor,
 };
 use super::runs::{RunLine, later_runs, run_lines, take_over};
 use super::tabs::{self, KeyAction, KeyFacts, Landing, SummarySection, Tab, Target};
@@ -16,9 +17,9 @@ use crate::flow::inspector::{self, Part};
 use crate::shell::panes::{Held, Side};
 use crate::{App, flow, icons};
 use collie_desktop_protocol::generated::{
-    Agent, Category, DetailMr, EvidenceItem, Finding, GlyphState, Lane, Node, NodeRun,
+    Agent, Category, DetailMr, EvidenceItem, Finding, GlyphState, Lane, Node, NodeRun, Plan,
     PlanFileChange, PlanSent, Review, Ships, Side as FindingSide, Task, TaskChangesSuccess,
-    Verification, VerificationResult,
+    TaskContextSuccessCurrent, TaskContextSuccessCurrentTicket, Verification, VerificationResult,
 };
 use collie_desktop_terminal::view::{Link, Tab as Pane, rgb_of, terminal};
 use rune::{El, Key, KeyEvent, ScrollSpec, SurfaceFit, Transition, Tx, col, row, text};
@@ -29,7 +30,7 @@ use rune_kit::{
 };
 use std::collections::HashMap;
 
-fn scrolled(key: &str, content: El) -> El {
+pub(super) fn scrolled(key: &str, content: El) -> El {
     let scroller = col()
         .key(key.to_string())
         .grow(1.0)
@@ -290,6 +291,7 @@ pub fn anchor_said(anchor: &Anchor, many_mrs: bool) -> String {
             run: Some(run),
             ..
         } => format!("On {file}, in the plan of Run {run}"),
+        Anchor::Spec { file, .. } => format!("On {file}, in the Task spec"),
         Anchor::Diff {
             path,
             first,
@@ -580,6 +582,13 @@ pub(super) fn fold(
         .children(open.then(body))
 }
 
+/// The Task spec reader is open, where Approve stands in for the header's Hand to Collie.
+fn reads_spec(app: &App, record: &Record) -> bool {
+    app.record_tab() == "plan"
+        && record.spec_file.is_some()
+        && super::overview::read_of(record).is_some_and(|read| read.current.is_some())
+}
+
 fn plan_and_chat(app: &App, record: &Record, k: &Kit) -> El {
     let chat = Button::new("Chat about this Task")
         .variant(ButtonVariant::Outline)
@@ -587,18 +596,70 @@ fn plan_and_chat(app: &App, record: &Record, k: &Kit) -> El {
         .on_press(App::chat_about_task)
         .build(k)
         .key("plan-chat");
-    let plan = if record.detail().is_some_and(|d| d.plan.is_some()) {
-        plan_tab(app, record, k)
-    } else {
-        quiet("No plan has been written for this Task yet.", k).key("plan-none")
+    let current = super::overview::read_of(record).and_then(|read| read.current.as_ref());
+    let reading = current.filter(|_| record.spec_file.is_some());
+    let run_plan = (reading.is_none() && record.detail().is_some_and(|d| d.plan.is_some()))
+        .then(|| plan_tab(app, record, k));
+    let wide = reading.is_some() || run_plan.is_some();
+    let plan = match reading {
+        Some(current) => reader(app, record, Read::Spec(current), k),
+        None => super::plan::panel(app, record, run_plan, k),
     };
-    col()
-        .gap(12.0)
+    if app.step_pane().is_none() {
+        let refused = record.chat_refused.as_ref().map(|(why, _)| {
+            row()
+                .key("plan-chat-refused")
+                .role("alert")
+                .label(why.clone())
+                .gap(8.0)
+                .center_y()
+                .padding(8.0)
+                .w_full()
+                .radius(k.radius.sm)
+                .fill(k.c.layer_02)
+                .child(
+                    text(why.clone())
+                        .font(k.ty.small)
+                        .color(k.c.danger.icon)
+                        .wrap()
+                        .grow(1.0)
+                        .min_w(0.0),
+                )
+                .child(
+                    Button::new("Try again")
+                        .variant(ButtonVariant::Outline)
+                        .on_press(App::retry_planning_chat)
+                        .build(k)
+                        .key("plan-chat-again"),
+                )
+        });
+        return col()
+            .gap(12.0)
+            .grow(1.0)
+            .min_h(0.0)
+            .w_full()
+            .children(refused)
+            .child(row().w_full().child(chat))
+            .child(plan);
+    }
+    row()
+        .gap(16.0)
         .grow(1.0)
         .min_h(0.0)
         .w_full()
-        .child(row().w_full().child(chat))
-        .child(plan)
+        .child(
+            col()
+                .key("plan-chat-pane")
+                .grow(1.0)
+                .min_h(0.0)
+                .w(0.0)
+                .h_full()
+                .child(step_terminal(app, record, k)),
+        )
+        .child(match wide {
+            true => col().grow(1.0).w(0.0).min_h(0.0).h_full().child(plan),
+            false => col().w(360.0).min_h(0.0).h_full().child(plan),
+        })
 }
 
 /// The narrowest record that keeps the diff and its drafts readable beside the rail.
@@ -1004,7 +1065,18 @@ fn task_actions(app: &App, record: &Record, k: &Kit, layer: &mut Vec<El>) -> (Ve
     let task = placed.task;
     let live = placed.as_of.is_none();
     let mut actions = Vec::new();
-    if let Some((action, label)) = cards::primary_action(task)
+    if let Some(handed) = crate::board::hand_over::handed(task) {
+        actions.push(
+            text(handed.clone())
+                .key("record-handed")
+                .label(handed)
+                .font(k.ty.small)
+                .color(k.c.text_muted),
+        );
+    }
+    if let Some((action, label)) = app
+        .primary_of(placed.installation, task)
+        .filter(|action| *action != CardAction::HandToCollie || !reads_spec(app, record))
         .and_then(|a| crate::board::view::label_of(&a, true).map(|l| (a, l)))
     {
         let key = placed.key.clone();
@@ -1359,7 +1431,7 @@ fn iso_of(ms: f64) -> String {
 }
 
 fn notice(app: &App, k: &Kit) -> Option<El> {
-    if app.record.sending {
+    if app.record.sending || app.sending_to_task_chat() {
         return Some(
             text("Sending…")
                 .key("record-notice")
@@ -3069,6 +3141,13 @@ impl App {
         }
     }
 
+    /// Opens the plan reader on a file of the Task spec, or closes it back to the plan panel.
+    pub fn read_spec(&mut self, file: Option<String>) {
+        if let Some(record) = &mut self.record.open {
+            record.spec_file = file;
+        }
+    }
+
     /// Shows the plan's files as their markdown source, or rendered, while the Task is open.
     pub fn show_plan_raw(&mut self, raw: bool) {
         if let Some(record) = &mut self.record.open {
@@ -3375,11 +3454,66 @@ fn plan_changes(change: &PlanFileChange, k: &Kit) -> El {
 const PLAN_W: f32 = 720.0;
 
 fn plan_tab(app: &App, record: &Record, k: &Kit) -> El {
-    let Some(plan) = record.detail().and_then(|d| d.plan.as_ref()) else {
-        return unread(record, "Reading the plan…", k);
+    match record.detail().and_then(|d| d.plan.as_ref()) {
+        Some(plan) => reader(app, record, Read::Run(plan), k),
+        None => unread(record, "Reading the plan…", k),
+    }
+}
+
+pub(super) enum Read<'a> {
+    Run(&'a Plan),
+    Spec(&'a TaskContextSuccessCurrent),
+}
+
+pub(super) fn ticket_files(
+    spec: &TaskContextSuccessCurrent,
+) -> Vec<(String, &TaskContextSuccessCurrentTicket)> {
+    let mut seen = std::collections::HashMap::<&str, usize>::new();
+    spec.tickets
+        .iter()
+        .map(|ticket| {
+            let n = seen.entry(ticket.id.as_str()).or_default();
+            *n += 1;
+            let path = match *n {
+                1 => format!("ticket:{}", ticket.id),
+                n => format!("ticket:{}-{n}", ticket.id),
+            };
+            (path, ticket)
+        })
+        .collect()
+}
+
+/// A ticket as Hand to Collie writes its file; an older host sends no text, so its criteria stand in.
+fn ticket_file(ticket: &TaskContextSuccessCurrentTicket) -> String {
+    let body = match &ticket.text {
+        Some(text) => text.trim().to_string(),
+        None => ticket
+            .criteria
+            .iter()
+            .map(|c| format!("- [ ] {c}"))
+            .collect::<Vec<_>>()
+            .join("\n"),
     };
-    let sent = plan.sent.as_ref();
-    let file = record.plan_file.clone().unwrap_or_else(|| "SPEC.md".into());
+    format!("# {}: {}\n\n{body}\n", ticket.id, ticket.title)
+}
+
+pub(super) fn reader(app: &App, record: &Record, read: Read<'_>, k: &Kit) -> El {
+    let (plan, spec) = match read {
+        Read::Run(plan) => (Some(plan), None),
+        Read::Spec(spec) => (None, Some(spec)),
+    };
+    let sent = plan.and_then(|plan| plan.sent.as_ref());
+    let comments = spec.is_some() && app.task_chat_takes_drafts();
+    let tickets = spec.map(ticket_files).unwrap_or_default();
+    let file = match spec {
+        Some(_) => record
+            .spec_file
+            .clone()
+            .filter(|file| file == "SPEC.md" || tickets.iter().any(|(path, _)| path == file)),
+        None => record.plan_file.clone(),
+    }
+    .unwrap_or_else(|| "SPEC.md".into());
+    let of_spec = spec.is_some();
     let entry = |path: String, title: String, done: Option<bool>| {
         let chosen = path == file;
         let open = path.clone();
@@ -3404,7 +3538,13 @@ fn plan_tab(app: &App, record: &Record, k: &Kit) -> El {
             .py(5.0)
             .radius(k.radius.sm)
             .fill(if chosen { k.c.layer_03 } else { k.c.layer_01 })
-            .on_press(move |app: &mut App| app.show_plan_file(open.clone()))
+            .on_press(move |app: &mut App| {
+                if of_spec {
+                    app.read_spec(Some(open.clone()));
+                } else {
+                    app.show_plan_file(open.clone());
+                }
+            })
             .child(
                 text(mark.trim().to_string())
                     .font(k.ty.small)
@@ -3429,8 +3569,8 @@ fn plan_tab(app: &App, record: &Record, k: &Kit) -> El {
     let listed = |path: &str| {
         path == "SPEC.md"
             || plan
-                .tickets
-                .iter()
+                .into_iter()
+                .flat_map(|plan| &plan.tickets)
                 .any(|t| path == format!("issues/{}", t.file))
     };
     let unlisted: Vec<String> = sent
@@ -3456,7 +3596,7 @@ fn plan_tab(app: &App, record: &Record, k: &Kit) -> El {
         .label("Plan files")
         .gap(2.0)
         .w(240.0)
-        .children(plan_progress(&plan.tickets).map(|p| {
+        .children(plan.and_then(|plan| plan_progress(&plan.tickets)).map(|p| {
             text(p)
                 .key("plan-progress")
                 .font(k.ty.small)
@@ -3464,9 +3604,14 @@ fn plan_tab(app: &App, record: &Record, k: &Kit) -> El {
         }))
         .child(entry("SPEC.md".into(), "Spec".into(), None))
         .children(
-            plan.tickets
-                .iter()
+            plan.into_iter()
+                .flat_map(|plan| &plan.tickets)
                 .map(|t| entry(format!("issues/{}", t.file), t.title.clone(), Some(t.done))),
+        )
+        .children(
+            tickets
+                .iter()
+                .map(|(path, t)| entry(path.clone(), format!("{} {}", t.id, t.title), None)),
         )
         .children(
             unlisted
@@ -3475,10 +3620,18 @@ fn plan_tab(app: &App, record: &Record, k: &Kit) -> El {
         )
         .children(removed);
     let image = match record.items.get(&format!("plan:{file}")) {
-        Some(Item::Image(image)) => Some(image),
+        Some(Item::Image(image)) if plan.is_some() => Some(image),
         _ => None,
     };
-    let shown = match plan_text(record, &file) {
+    let source = match spec {
+        Some(spec) if file == "SPEC.md" => Some(Ok(spec.text.clone())),
+        Some(_) => tickets
+            .iter()
+            .find(|(path, _)| *path == file)
+            .map(|(_, t)| Ok(ticket_file(t))),
+        None => plan_text(record, &file),
+    };
+    let shown = match source {
         None if let Some(image) = image => rune::el()
             .key("plan-image")
             .role("img")
@@ -3495,6 +3648,29 @@ fn plan_tab(app: &App, record: &Record, k: &Kit) -> El {
             .selectable(true)
             .wrap()
             .w_full(),
+        Some(Ok(source)) if spec.is_some() && !comments => Markdown::new(source)
+            .selectable(true)
+            .build(k)
+            .w_full()
+            .key("plan-text"),
+        Some(Ok(source)) if spec.is_some() => {
+            let at = file.clone();
+            Markdown::new(source)
+                .selectable(true)
+                .build(k)
+                .w_full()
+                .key("plan-text")
+                .on_selection_change(move |app: &mut App, change, _| {
+                    if change.dragging() {
+                        return;
+                    }
+                    let selected = change
+                        .selection()
+                        .map(|s| s.text().to_string())
+                        .unwrap_or_default();
+                    app.choose_plan_span(spec_anchor(&at, &selected));
+                })
+        }
         Some(Ok(source)) => {
             let at = file.clone();
             Markdown::new(source)
@@ -3545,9 +3721,26 @@ fn plan_tab(app: &App, record: &Record, k: &Kit) -> El {
                 .build(k)
                 .key("plan-shown"),
         );
+    let (approve, waits) = spec.map_or((None, None), |spec| {
+        super::plan::approve(app, record, spec.revision, k)
+    });
+    let back = spec.map(|_| {
+        row().child(
+            Button::new("Back to the plan")
+                .variant(ButtonVariant::Ghost)
+                .control_size(ControlSize::Small)
+                .on_press(|app: &mut App| app.read_spec(None))
+                .build(k)
+                .key("plan-reader-back"),
+        )
+    });
     let composer = record
         .anchor
         .as_ref()
+        .filter(|anchor| match anchor {
+            Anchor::Spec { .. } => comments,
+            _ => plan.is_some(),
+        })
         .filter(|_| record.editing.is_none() && !record.raw)
         .map(|anchor| plan_composer(record, anchor, k));
     let content = col()
@@ -3567,22 +3760,48 @@ fn plan_tab(app: &App, record: &Record, k: &Kit) -> El {
                 .radius(k.radius.sm)
                 .fill(k.c.layer_02)
         }))
+        .children(back)
         .child(bar)
+        .children(approve)
         .children(composer)
-        .child(scrolled("plan-scroll", reading));
-    with_drafts(
-        app,
-        record,
-        row()
-            .gap(16.0)
-            .grow(1.0)
-            .min_h(0.0)
-            .w_full()
-            .child(files)
-            .child(content),
-        k,
-    )
+        .child(scrolled(
+            "plan-scroll",
+            col().gap(8.0).w_full().children(waits).child(reading),
+        ));
+    let drafts = app.record.drafts_of(record);
+    let beside = record.reader_width >= READER_BESIDE_W;
+    let tray = (!drafts.is_empty() && app.record_archived().is_none())
+        .then(|| review_panel(app, record, &drafts, !beside, k));
+    let (content, tray) = match (tray, beside) {
+        (Some(tray), false) => (content.child(tray.w_full().grow(1.0)), None),
+        (tray, _) => (content, tray.map(|tray| tray.w(300.0))),
+    };
+    row()
+        .gap(16.0)
+        .grow(1.0)
+        .min_h(0.0)
+        .w_full()
+        .child(
+            col()
+                .w(240.0)
+                .min_h(0.0)
+                .h_full()
+                .child(scrolled("plan-files-scroll", files)),
+        )
+        .child(content)
+        .children(tray)
+        .on_layout(|app: &mut App, rect: [f32; 4]| {
+            if let Some(record) = &mut app.record.open
+                && (record.reader_width - rect[2]).abs() > 0.5
+            {
+                record.reader_width = rect[2];
+            }
+        })
 }
+
+/// The plan reader's width from which its drafts sit beside it: its files, a readable file and
+/// the drafts.
+const READER_BESIDE_W: f32 = 1060.0;
 
 /// The kinds a draft can be, in the order the comment box offers them.
 pub(super) const KINDS: [Kind; 3] = [Kind::Comment, Kind::Replace, Kind::Delete];
@@ -3625,7 +3844,7 @@ pub(super) fn kind_picker(kind: Kind, k: &Kit) -> El {
 /// and Cancel. Enter saves it and Escape closes it.
 fn plan_composer(record: &Record, anchor: &Anchor, k: &Kit) -> El {
     let quote = match anchor {
-        Anchor::Plan { quote, .. } => quote.trim().to_string(),
+        Anchor::Plan { quote, .. } | Anchor::Spec { quote, .. } => quote.trim().to_string(),
         Anchor::Diff { .. } => String::new(),
     };
     let ready = kept(record.kind, &record.comment.text).is_some();
@@ -3706,7 +3925,7 @@ fn with_drafts(app: &App, record: &Record, tab: El, k: &Kit) -> El {
         return tab;
     }
     let tab = col().grow(1.0).min_w(0.0).min_h(0.0).child(tab);
-    let panel = review_panel(app, record, &drafts, k);
+    let panel = review_panel(app, record, &drafts, false, k);
     // Too narrow to keep the tab readable beside them, the drafts sit under it.
     if record.width > 0.0 && record.width < BESIDE_W {
         return col()
@@ -3726,8 +3945,9 @@ fn with_drafts(app: &App, record: &Record, tab: El, k: &Kit) -> El {
         .child(panel.w(300.0))
 }
 
-/// The drafts, who they go to, and Send: one message, as ADR-0051 has it.
-fn review_panel(app: &App, record: &Record, drafts: &[Draft], k: &Kit) -> El {
+/// The drafts, who they go to, and Send: one message, as ADR-0051 has it. `whole` scrolls all of
+/// it, where it shares a column's height; otherwise only the drafts scroll.
+fn review_panel(app: &App, record: &Record, drafts: &[Draft], whole: bool, k: &Kit) -> El {
     // A diff's draft is edited under its line while the Diff is shown.
     let inline = |draft: &Draft| match &draft.anchor {
         Anchor::Diff { of, .. } => {
@@ -3737,7 +3957,7 @@ fn review_panel(app: &App, record: &Record, drafts: &[Draft], k: &Kit) -> El {
                     .as_ref()
                     .is_some_and(|tab| tab.source.as_ref() == of.as_ref())
         }
-        Anchor::Plan { .. } => false,
+        Anchor::Plan { .. } | Anchor::Spec { .. } => false,
     };
     let many_mrs = app.many_mrs();
     let rows = drafts.iter().map(|draft| {
@@ -3856,7 +4076,7 @@ fn review_panel(app: &App, record: &Record, drafts: &[Draft], k: &Kit) -> El {
         format!("Send {comments}")
     })
     .variant(ButtonVariant::Submit)
-    .disabled(app.record.sending || picked.is_none())
+    .disabled(app.record.sending || app.sending_to_task_chat() || picked.is_none())
     .on_press(App::send_review)
     .build(k)
     .key("send-review");
@@ -3865,10 +4085,16 @@ fn review_panel(app: &App, record: &Record, drafts: &[Draft], k: &Kit) -> El {
             "A follow-up of Run {} starts on the same branch, with your note and these comments.",
             record.run
         ),
+        Some(p) if p.key == super::agents::TASK_CHAT => {
+            "They go privately, as one message, to the Task chat.".to_string()
+        }
         Some(p) => format!(
             "They go privately, as one message, to {} on Run {}.",
             p.label, record.run
         ),
+        None if record.run.is_empty() => {
+            "Nobody can take them yet: no Run has started, and the Task chat cannot.".to_string()
+        }
         None => format!(
             "Nobody is live on Run {} to take them, and it offers no follow-up Run.",
             record.run
@@ -3886,7 +4112,7 @@ fn review_panel(app: &App, record: &Record, drafts: &[Draft], k: &Kit) -> El {
         .font(k.ty.text_xsmall)
         .color(k.c.text_muted)
         .wrap();
-    col()
+    let panel = col()
         .key("review-comments")
         .role("group")
         .label("Review comments")
@@ -3897,8 +4123,9 @@ fn review_panel(app: &App, record: &Record, drafts: &[Draft], k: &Kit) -> El {
         .fill(k.c.layer_02)
         .border(1.0, k.c.border_base)
         .child(heading("Review comments", k))
-        .child(
-            col()
+        .child(match whole {
+            true => col().gap(6.0).w_full().children(rows),
+            false => col()
                 .gap(6.0)
                 .grow(1.0)
                 .min_h(0.0)
@@ -3906,11 +4133,17 @@ fn review_panel(app: &App, record: &Record, drafts: &[Draft], k: &Kit) -> El {
                     stick_bottom: false,
                 })
                 .children(rows),
-        )
+        })
         .children(match &record.send_back {
             Some(form) => vec![send_back_form(app, form, k)],
             None => vec![to, goes, send],
-        })
+        });
+    match whole {
+        true => panel.scroll(ScrollSpec {
+            stick_bottom: false,
+        }),
+        false => panel,
+    }
 }
 
 /// Send back: the note a follow-up Run starts with, drafted and editable, and the host's no.
@@ -5211,8 +5444,10 @@ fn step_terminal(app: &App, record: &Record, k: &Kit) -> El {
             .child(elsewhere(n, None, k));
     }
     let shown = held.and_then(|held| held.agent.as_deref());
-    let one = agent_tabs(agents, None)
+    let one = app
+        .chat_tab()
         .into_iter()
+        .chain(agent_tabs(agents, None))
         .find(|tab| Some(tab.name.as_str()) == shown)
         .map(|tab| agent_one(&tab, k));
     let link = pane_link(held);
