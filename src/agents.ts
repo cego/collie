@@ -17,7 +17,9 @@ import {
 import type { AtDispatch, CheckoutNow, HandOverGiven, HandOverState } from "./hand-over";
 import { readIntent } from "./intent";
 import { appendRunJournal, readRunJournal, runJournal } from "./journal";
+import * as Rec from "effect/Record";
 import * as Struct from "effect/Struct";
+import { CommandLine } from "effect/process";
 import * as Num from "effect/Number";
 import * as Arr from "effect/Array";
 import * as Str from "effect/String";
@@ -92,6 +94,7 @@ import type { CompactionDeps, CompactionPorts, ControlRecord } from "./compactio
 import {
   COMPACTION_PORTS,
   OPENCODE_USAGE,
+  opencodePassword,
   atLeast,
   installedVersion,
   questionsSince,
@@ -141,6 +144,7 @@ import { currentEnv, selfCommand } from "./env";
 import type { PluginEnv } from "./env";
 import {
   HARNESSES,
+  OPENCODE_PLUGIN_PACKAGE,
   foldPreferences,
   autoCompactWindowFor,
   installedHelp,
@@ -2193,32 +2197,35 @@ const makeAgents: (
   const promptFile = (ask: AgentAsk) => `${dirFor(ask.runId)}/${stemOf(ask)}.prompt.md`;
   const sessionFileOf = (about: { readonly runId: string; readonly operation: string }) =>
     `${dirFor(about.runId)}/${stemOf(about)}.session`;
-  const withReporter = (ask: AgentAsk, settings: JsonObject, resumed: string | null) =>
+  const withOpencodePlugin = (
+    ask: AgentAsk,
+    agent: string,
+    settings: JsonObject,
+    resumed: string | null,
+  ) =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const sessionFile = sessionFileOf(ask);
       // WARNING: an earlier launch of this step may have left a session file that would be read as this launch's.
       yield* fs.remove(sessionFile, { force: true }).pipe(Effect.orDie);
-      const reporter = `${dirFor(ask.runId)}/${stemOf(ask)}.status.js`;
+      const pluginDir = `${dirFor(ask.runId)}/${stemOf(ask)}.opencode-plugin`;
+      const into = `${yield* controlDir(host.env.stateDir, agent)}/${OPENCODE_USAGE}`;
+      yield* write(`${pluginDir}/package.json`, OPENCODE_PLUGIN_PACKAGE);
+      yield* write(`${pluginDir}/index.js`, opencodeUsage(into));
       yield* write(
-        reporter,
+        `${pluginDir}/tui.js`,
         opencodeReporter(
           resumed === null
             ? { sessionFile, tty: "/dev/tty" }
             : { sessionFile, tty: "/dev/tty", session: resumed },
         ),
       );
-      const plugins = isJsonArray(settings.plugin) ? settings.plugin : [];
-      return { ...settings, plugin: [...plugins, `file://${reporter}`] };
-    });
-  // WARNING: Collie's usage plugin goes after every other plugin.
-  const withUsage = (ask: AgentAsk, agent: string, settings: JsonObject) =>
-    Effect.gen(function* () {
-      const plugin = `${dirFor(ask.runId)}/${stemOf(ask)}.usage.js`;
-      const into = `${yield* controlDir(host.env.stateDir, agent)}/${OPENCODE_USAGE}`;
-      yield* write(plugin, opencodeUsage(into));
-      const plugins = isJsonArray(settings.plugin) ? settings.plugin : [];
-      return { ...settings, plugin: [...plugins, `file://${plugin}`] };
+      const prior = isJsonArray(settings.plugins)
+        ? settings.plugins
+        : isJsonArray(settings.plugin)
+          ? settings.plugin
+          : [];
+      return { ...settings, plugins: [...prior, pluginDir] };
     });
   const withSession = (
     launched: Launched,
@@ -2910,12 +2917,15 @@ const makeAgents: (
             host.env.raw.OPENCODE_CONFIG_CONTENT,
           )
         : undefined;
-    const reported =
-      adapter.id === "opencode"
-        ? yield* withReporter(ask, operators ?? {}, session?.resumed === true ? session.id : null)
-        : operators;
     const settings =
-      adapter.id === "opencode" ? yield* withUsage(ask, agent, reported ?? {}) : reported;
+      adapter.id === "opencode"
+        ? yield* withOpencodePlugin(
+            ask,
+            agent,
+            operators ?? {},
+            session?.resumed === true ? session.id : null,
+          )
+        : operators;
     const mcp = adapter.mcp({
       command,
       env: serverEnv,
@@ -2923,12 +2933,28 @@ const makeAgents: (
       extension,
       settings,
       effort: ask.effort,
+      model: ask.model ?? host.model,
     });
     return yield* withControlLock(
       host.env.stateDir,
       agent,
       Effect.gen(function* () {
-        const env = envLines(profile.env ?? {}, host.env.home);
+        const envEntries = (record: Readonly<Record<string, string>>) => Rec.toEntries(record);
+        const extraEnv =
+          adapter.id === "opencode"
+            ? yield* Effect.forEach(
+                [
+                  ...envEntries(serverEnv),
+                  ...envEntries(adapter.env ?? {}),
+                  ...envEntries(mcp.env),
+                ],
+                ([key, value]) =>
+                  Effect.orDie(Effect.fromResult(CommandLine.quote(value))).pipe(
+                    Effect.map((quoted) => `export ${key}=${quoted}`),
+                  ),
+              )
+            : [];
+        const env = [...envLines(profile.env ?? {}, host.env.home), ...extraEnv];
         const controls = yield* installControls(
           compactionDeps(host, ask.runId),
           {
@@ -2999,6 +3025,13 @@ const makeAgents: (
         const named = { [RUN_LABEL]: ask.runId, operation: ask.operation };
         const labels = ask.task === null ? named : { ...named, task: ask.task };
         const opened = session === null ? null : sessionArgs(adapter.id, session);
+        const opencodeAuth: Record<string, string> = {};
+        if (adapter.id === "opencode") {
+          const password = yield* opencodePassword(yield* controlDir(host.env.stateDir, agent));
+          if (password !== null) {
+            opencodeAuth.OPENCODE_SERVER_PASSWORD = password;
+          }
+        }
         const terminal = yield* host.herdr
           .agentLaunch({
             name: agent,
@@ -3015,6 +3048,7 @@ const makeAgents: (
               ...serverEnv,
               ...adapter.env,
               ...mcp.env,
+              ...opencodeAuth,
               ...launchEnv,
               ...threads,
               ...owner,
@@ -4097,12 +4131,16 @@ const makeAgents: (
   const turnBegun = new Set<string>();
   const resuming = Semaphore.makeUnsafe(1);
 
-  const posting: (base: string, session: string) => DeliveringHerdr = (base, session) => ({
+  const posting: (base: string, session: string, password: string | null) => DeliveringHerdr = (
+    base,
+    session,
+    password,
+  ) => ({
     agentList: () => host.herdr.agentList(),
     agentSendKeys: (target, keys) => host.herdr.agentSendKeys(target, keys),
     agentStatus: (target) => host.herdr.agentStatus(target),
     agentPrompt: (_target, text) =>
-      promptAsync(base, session, text).pipe(
+      promptAsync(base, session, text, password).pipe(
         Effect.as("unobserved" as const),
         Effect.mapError((cause) => new HerdrError({ message: cause.message, detail: "" })),
       ),
@@ -4279,7 +4317,8 @@ const makeAgents: (
             ? ((yield* readControl(host.env.stateDir, agent))?.endpoint ?? null)
             : null;
         if (base !== null && had !== null) {
-          delivery = { ...delivery, herdr: posting(base, had) };
+          const password = yield* opencodePassword(yield* controlDir(host.env.stateDir, agent));
+          delivery = { ...delivery, herdr: posting(base, had, password) };
         }
         const sent = yield* deliver(now, told, delivery);
         yield* log(

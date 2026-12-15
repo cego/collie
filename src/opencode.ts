@@ -1,4 +1,4 @@
-// WARNING: OpenCode's servers isolate nothing, so Collie creates the session and hands it over with --session.
+// WARNING: Each OpenCode v2 agent runs its own `opencode serve` with its own OPENCODE_CONFIG_CONTENT and password; Collie creates or resumes the session on it and attaches the TUI with --server and --session.
 import * as Str from "effect/String";
 import { pipe as pipe_ } from "effect/Function";
 import * as Arr from "effect/Array";
@@ -15,39 +15,45 @@ export class OpenCodeError extends Data.TaggedError("OpenCodeError")<{
 const failed = (message: string) => new OpenCodeError({ message });
 
 const READ_MS = 15_000;
-const SUMMARIZE_MS = 5 * 60 * 1000;
+const COMPACT_MS = 5 * 60 * 1000;
 
 const Session = Schema.Struct({
   id: Schema.String,
-  directory: Schema.optionalKey(Schema.String),
+  location: Schema.optionalKey(Schema.Struct({ directory: Schema.String })),
+});
+const SessionEnvelope = Schema.Struct({ data: Session });
+
+const ModelRef = Schema.Struct({
+  id: Schema.String,
+  providerID: Schema.String,
+  variant: Schema.optionalKey(Schema.String),
 });
 
 const Message = Schema.Struct({
-  info: Schema.Struct({
-    id: Schema.String,
-    role: Schema.String,
-    mode: Schema.optionalKey(Schema.NullOr(Schema.String)),
-    finish: Schema.optionalKey(Schema.NullOr(Schema.String)),
-    providerID: Schema.optionalKey(Schema.NullOr(Schema.String)),
-    modelID: Schema.optionalKey(Schema.NullOr(Schema.String)),
-    error: Schema.optionalKey(Schema.Unknown),
-    tokens: Schema.optionalKey(
-      Schema.NullOr(
-        Schema.Struct({
-          total: Schema.optionalKey(Schema.Finite),
-          input: Schema.Finite,
-          output: Schema.Finite,
-          reasoning: Schema.Finite,
-          cache: Schema.Struct({ read: Schema.Finite, write: Schema.Finite }),
-        }),
-      ),
+  id: Schema.String,
+  type: Schema.String,
+  finish: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  status: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  model: Schema.optionalKey(Schema.NullOr(ModelRef)),
+  error: Schema.optionalKey(Schema.Unknown),
+  tokens: Schema.optionalKey(
+    Schema.NullOr(
+      Schema.Struct({
+        total: Schema.optionalKey(Schema.Finite),
+        input: Schema.Finite,
+        output: Schema.Finite,
+        reasoning: Schema.Finite,
+        cache: Schema.Struct({ read: Schema.Finite, write: Schema.Finite }),
+      }),
     ),
-  }),
+  ),
 });
-const Messages = Schema.Array(Message);
+const MessagesEnvelope = Schema.Struct({
+  data: Schema.Array(Message),
+});
 export interface OpenCodeMessage extends Schema.Schema.Type<typeof Message> {}
 
-export const COMPACTION_MODE = "compaction";
+export const COMPACTION_TYPE = "compaction";
 
 const decode = <S extends Schema.Top>(
   what: string,
@@ -58,13 +64,19 @@ const decode = <S extends Schema.Top>(
     Effect.mapError((cause) => failed(`${what}: ${String(cause)}`)),
   );
 
-// WARNING: non-2xx fails with the body: a summarize that answered 503 is a request that did not happen.
+const withAuth = (request: HttpClientRequest.HttpClientRequest, password?: string | null) =>
+  password
+    ? HttpClientRequest.setHeader(request, "authorization", `Basic ${btoa(`opencode:${password}`)}`)
+    : request;
+
+// WARNING: non-2xx fails with the body: a compact that answered 503 is a request that did not happen.
 const send = Effect.fn("OpenCode.send")(function* (
   what: string,
   request: HttpClientRequest.HttpClientRequest,
+  password?: string | null,
   timeoutMs = READ_MS,
 ) {
-  const response = yield* HttpClient.execute(request).pipe(
+  const response = yield* HttpClient.execute(withAuth(request, password)).pipe(
     Effect.timeout(timeoutMs),
     Effect.mapError((cause) =>
       cause._tag === "TimeoutError"
@@ -82,47 +94,62 @@ const send = Effect.fn("OpenCode.send")(function* (
   return yield* response.json.pipe(Effect.mapError((cause) => failed(`${what}: ${reason(cause)}`)));
 }, Effect.provide(FetchHttpClient.layer));
 
-// WARNING: created, not found: no server tells sessions apart by directory or port.
-export const createSession = Effect.fn("OpenCode.createSession")(function* (base: string) {
+export const createSession = Effect.fn("OpenCode.createSession")(function* (
+  base: string,
+  password?: string | null,
+) {
   const created = yield* decode(
-    "POST /session",
-    Session,
+    "POST /api/session",
+    SessionEnvelope,
     yield* send(
-      "POST /session",
-      HttpClientRequest.post(`${base}/session`).pipe(HttpClientRequest.bodyJsonUnsafe({})),
+      "POST /api/session",
+      HttpClientRequest.post(`${base}/api/session`).pipe(HttpClientRequest.bodyJsonUnsafe({})),
+      password,
     ),
   );
-  return created.id;
+  return created.data.id;
 });
 
 export const sessionIsHere = Effect.fn("OpenCode.sessionIsHere")(function* (
   base: string,
   session: string,
   cwd: string,
+  password?: string | null,
 ) {
-  const what = `GET /session/${session}`;
+  const what = `GET /api/session/${session}`;
   const found = yield* decode(
     what,
-    Session,
-    yield* send(what, HttpClientRequest.get(`${base}/session/${session}`)),
+    SessionEnvelope,
+    yield* send(what, HttpClientRequest.get(`${base}/api/session/${session}`), password),
   );
-  if (found.directory !== undefined && found.directory !== cwd) {
-    return yield* failed(`session ${session} is working in ${found.directory}, not ${cwd}`);
+  const directory = found.data.location?.directory;
+  if (directory !== undefined && directory !== cwd) {
+    return yield* failed(`session ${session} is working in ${directory}, not ${cwd}`);
   }
 });
 
-export const messages = Effect.fn("OpenCode.messages")(function* (base: string, session: string) {
-  const what = `GET /session/${session}/message`;
-  return yield* decode(
+// WARNING: newest-first page reversed to chronological order, so one request always sees the latest turns and compactions.
+export const messages = Effect.fn("OpenCode.messages")(function* (
+  base: string,
+  session: string,
+  password?: string | null,
+) {
+  const what = `GET /api/session/${session}/message`;
+  const page = yield* decode(
     what,
-    Messages,
-    yield* send(what, HttpClientRequest.get(`${base}/session/${session}/message`)),
+    MessagesEnvelope,
+    yield* send(
+      what,
+      HttpClientRequest.get(`${base}/api/session/${session}/message?order=desc&limit=100`),
+      password,
+    ),
   );
+  return [...page.data].reverse();
 });
 
 // WARNING: reasoning tokens are left out on purpose, as OpenCode's own overflow predicate leaves them out.
 export function contextTokens(message: OpenCodeMessage) {
-  const tokens = message.info.tokens;
+  const tokens = message.tokens;
   if (!tokens) {
     return null;
   }
@@ -132,13 +159,13 @@ export function contextTokens(message: OpenCodeMessage) {
 // WARNING: null after a compaction, and unfinished messages are skipped: the newest then measures nothing of the rebuilt context.
 export function currentContext(all: ReadonlyArray<OpenCodeMessage>) {
   for (const message of [...all].reverse()) {
-    if (message.info.role !== "assistant") {
-      continue;
-    }
-    if (message.info.mode === COMPACTION_MODE) {
+    if (message.type === COMPACTION_TYPE) {
       return null;
     }
-    if (!message.info.finish) {
+    if (message.type !== "assistant") {
+      continue;
+    }
+    if (!message.finish) {
       continue;
     }
     return contextTokens(message);
@@ -148,9 +175,9 @@ export function currentContext(all: ReadonlyArray<OpenCodeMessage>) {
 
 export function sessionModel(all: ReadonlyArray<OpenCodeMessage>) {
   for (const message of [...all].reverse()) {
-    const { providerID, modelID } = message.info;
-    if (providerID && modelID) {
-      return { providerID, modelID };
+    const model = message.model;
+    if (model && model.providerID && model.id) {
+      return { providerID: model.providerID, modelID: model.id };
     }
   }
   return null;
@@ -161,33 +188,42 @@ export const promptAsync = Effect.fn("OpenCode.promptAsync")(function* (
   base: string,
   session: string,
   text: string,
+  password?: string | null,
 ) {
-  const what = `POST /session/${session}/prompt_async`;
+  const what = `POST /api/session/${session}/prompt`;
   yield* send(
     what,
-    HttpClientRequest.post(`${base}/session/${session}/prompt_async`).pipe(
-      HttpClientRequest.bodyJsonUnsafe({ parts: [{ type: "text", text }] }),
+    HttpClientRequest.post(`${base}/api/session/${session}/prompt`).pipe(
+      HttpClientRequest.bodyJsonUnsafe({ text }),
     ),
+    password,
   );
 });
 
-// WARNING: a 200 is not proof of compaction: the handler returns a bare true, so the outcome is read back off the messages.
+// WARNING: a 200 only enqueues compaction in the inbox; the outcome is read back off the session messages.
 export const summarize = Effect.fn("OpenCode.summarize")(function* (
   base: string,
   session: string,
-  model: { providerID: string; modelID: string },
+  password?: string | null,
 ) {
-  const what = `POST /session/${session}/summarize`;
+  const what = `POST /api/session/${session}/compact`;
   yield* send(
     what,
-    HttpClientRequest.post(`${base}/session/${session}/summarize`).pipe(
-      HttpClientRequest.bodyJsonUnsafe({
-        providerID: model.providerID,
-        modelID: model.modelID,
-      }),
+    HttpClientRequest.post(`${base}/api/session/${session}/compact`).pipe(
+      HttpClientRequest.bodyJsonUnsafe({}),
     ),
-    SUMMARIZE_MS,
+    password,
+    COMPACT_MS,
   );
+});
+
+export const interruptSession = Effect.fn("OpenCode.interruptSession")(function* (
+  base: string,
+  session: string,
+  password?: string | null,
+) {
+  const what = `POST /api/session/${session}/interrupt`;
+  yield* send(what, HttpClientRequest.post(`${base}/api/session/${session}/interrupt`), password);
 });
 
 export type CompactionState =
@@ -198,26 +234,18 @@ export type CompactionState =
 export function compactionAfter(all: ReadonlyArray<OpenCodeMessage>, before: ReadonlySet<string>) {
   const mine = Arr.filter(
     all,
-    (message) => message.info.mode === COMPACTION_MODE && !before.has(message.info.id),
+    (message) => message.type === COMPACTION_TYPE && !before.has(message.id),
   ).at(-1);
   if (!mine) {
     const returned: CompactionState = { kind: "none" };
     return returned;
   }
-  const { id, error, finish } = mine.info;
-  if (error !== undefined && error !== null) {
+  const { id, error, status } = mine;
+  if (status === "failed" || (error !== undefined && error !== null)) {
     const returned: CompactionState = { kind: "failed", id, reason: describe(error) };
     return returned;
   }
-  if (finish === "error") {
-    const returned: CompactionState = {
-      kind: "failed",
-      id,
-      reason: "the compaction finished in error",
-    };
-    return returned;
-  }
-  if (!finish) {
+  if (status !== "completed") {
     const returned: CompactionState = { kind: "none" };
     return returned;
   }
@@ -226,22 +254,30 @@ export function compactionAfter(all: ReadonlyArray<OpenCodeMessage>, before: Rea
 }
 
 const MessageError = Schema.Struct({
+  type: Schema.optionalKey(Schema.String),
+  message: Schema.optionalKey(Schema.String),
   name: Schema.optionalKey(Schema.String),
   data: Schema.optionalKey(Schema.Struct({ message: Schema.optionalKey(Schema.String) })),
 });
 const decodeMessageError = Schema.decodeUnknownOption(MessageError);
 
-function describe(error: OpenCodeMessage["info"]["error"]) {
+function describe(error: OpenCodeMessage["error"]) {
   const named = decodeMessageError(error);
   if (named._tag === "None") {
     return "the compaction reported an error";
   }
-  return named.value.data?.message ?? named.value.name ?? "the compaction reported an error";
+  return (
+    named.value.message ??
+    named.value.data?.message ??
+    named.value.type ??
+    named.value.name ??
+    "the compaction reported an error"
+  );
 }
 
 export function compactionIds(all: ReadonlyArray<OpenCodeMessage>) {
   return Arr.map(
-    Arr.filter(all, (message) => message.info.mode === COMPACTION_MODE),
-    (message) => message.info.id,
+    Arr.filter(all, (message) => message.type === COMPACTION_TYPE),
+    (message) => message.id,
   );
 }

@@ -79,6 +79,7 @@ const Servers = Schema.Record(
   Schema.Struct({
     url: Schema.optionalKey(Schema.String),
     enabled: Schema.optionalKey(Schema.Boolean),
+    disabled: Schema.optionalKey(Schema.Boolean),
   }),
 );
 type Servers = Schema.Schema.Type<typeof Servers>;
@@ -95,7 +96,11 @@ const decodeMcpConfig = flow(Schema.decodeUnknownResult(McpConfig), Result.getOr
 
 const linearAmong = (servers: Servers | undefined) => {
   for (const [name, server] of Rec.toEntries(servers ?? {})) {
-    if (server.enabled !== false && (/linear/i.test(name) || /linear/i.test(server.url ?? ""))) {
+    if (
+      server.enabled !== false &&
+      server.disabled !== true &&
+      (/linear/i.test(name) || /linear/i.test(server.url ?? ""))
+    ) {
       return name;
     }
   }

@@ -1,6 +1,10 @@
 import * as Arr from "effect/Array";
+import { pipe } from "effect/Function";
+import * as Rec from "effect/Record";
 import * as Str from "effect/String";
 import { Effect, FileSystem, Path, Schema, Semaphore } from "effect";
+import * as SecureRandom from "effect/crypto/SecureRandom";
+import { CommandLine } from "effect/process";
 import type { ManagerOpened, ProjectView } from "./board-model";
 import { mcpConfig, piExtension } from "./chat";
 import { configValue, loadDefaults, readConfig } from "./config";
@@ -13,12 +17,15 @@ import {
   HARNESSES,
   installedHelp,
   isPermissionMode,
+  OPENCODE_PLUGIN_PACKAGE,
   opencodeReporter,
   opencodeUsage,
   permissionsAsWritten,
   startArgs,
 } from "./harness";
-import { OPENCODE_USAGE } from "./compactors";
+import { OPENCODE_USAGE, servedEndpoint } from "./compactors";
+import { createSession } from "./opencode";
+import { processOf, startedOf, terminate } from "./processes";
 import { stringifyJson } from "./json";
 import { Herdr, MANAGER_LABEL } from "./herdr";
 import type { ManagerTerminal } from "./herdr";
@@ -45,6 +52,43 @@ import { TOOLS } from "./tools";
 import shipped from "../prompts/manager.md" with { type: "text" };
 
 const OperatorsSettings = Schema.fromJsonString(Schema.JsonObject);
+const ManagerServerJson = Schema.fromJsonString(
+  Schema.Struct({
+    pid: Schema.Finite,
+    command: Schema.String,
+    started: Schema.NullOr(Schema.String),
+    endpoint: Schema.String,
+  }),
+);
+const MANAGER_SERVER_FILE = "server.json";
+const OPENCODE_SERVER = "opencode serve";
+const OPENCODE_SERVER_MATCH = "serve --hostname 127.0.0.1";
+const OPENCODE_LISTENING = /http:\/\/127\.0\.0\.1:(\d+)/;
+const OPENCODE_START_MS = 30_000;
+
+const stopManagerServer = Effect.fn("Manager.stopServer")(function* (own: string) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const file = path.join(own, MANAGER_SERVER_FILE);
+  if (!(yield* fs.exists(file))) {
+    return;
+  }
+  const parsed = yield* fs.readFileString(file).pipe(
+    Effect.flatMap(Schema.decodeUnknownEffect(ManagerServerJson)),
+    Effect.orElseSucceed(() => null),
+  );
+  if (parsed !== null) {
+    const running = yield* processOf(parsed.pid);
+    if (
+      running !== null &&
+      pipe(running.command, Str.includes(parsed.command)) &&
+      (parsed.started === null || running.started === parsed.started)
+    ) {
+      yield* terminate(parsed.pid);
+    }
+  }
+  yield* fs.remove(file, { force: true }).pipe(Effect.ignore);
+});
 const isJsonArray = Schema.is(Schema.Array(Schema.Json));
 const isEntries = Schema.is(Schema.Array(Schema.String));
 
@@ -226,15 +270,23 @@ export const openManager = (
         const settings = yield* Schema.decodeEffect(OperatorsSettings)(
           env.raw.OPENCODE_CONFIG_CONTENT ?? "{}",
         );
-        const reporter = path.join(own, "status.js");
+        const pluginDir = path.join(own, "collie-plugin");
+        yield* fs.makeDirectory(pluginDir, { recursive: true });
+        yield* fs.writeFileString(path.join(pluginDir, "package.json"), OPENCODE_PLUGIN_PACKAGE);
         yield* fs.writeFileString(
-          reporter,
+          path.join(pluginDir, "index.js"),
+          opencodeUsage(path.join(own, OPENCODE_USAGE)),
+        );
+        yield* fs.writeFileString(
+          path.join(pluginDir, "tui.js"),
           opencodeReporter({ sessionFile: path.join(own, "session"), tty: "/dev/tty" }),
         );
-        const usage = path.join(own, "usage.js");
-        yield* fs.writeFileString(usage, opencodeUsage(path.join(own, OPENCODE_USAGE)));
-        const plugins = isJsonArray(settings.plugin) ? settings.plugin : [];
-        reported = { ...settings, plugin: [...plugins, `file://${reporter}`, `file://${usage}`] };
+        const plugins = isJsonArray(settings.plugins)
+          ? settings.plugins
+          : isJsonArray(settings.plugin)
+            ? settings.plugin
+            : [];
+        reported = { ...settings, plugins: [...plugins, pluginDir] };
       }
       const mcp = adapter.mcp({
         command: self,
@@ -243,7 +295,52 @@ export const openManager = (
         extension,
         effort,
         settings: reported,
+        model: model_,
       });
+      const opencodeArgs: Array<string> = [];
+      const opencodeEnv: Record<string, string> = {};
+      if (adapter.id === "opencode") {
+        yield* stopManagerServer(own);
+        const password = yield* (yield* SecureRandom.SecureRandom).uuidV4();
+        const serverLines = yield* Effect.forEach(
+          Rec.toEntries({
+            ...serverEnv,
+            ...adapter.env,
+            ...mcp.env,
+            ...profileEnv,
+            OPENCODE_SERVER_PASSWORD: password,
+          }),
+          ([key, value]) =>
+            Effect.orDie(Effect.fromResult(CommandLine.quote(value))).pipe(
+              Effect.map((quoted) => `export ${key}=${quoted}`),
+            ),
+        );
+        const served = yield* servedEndpoint({
+          cwd,
+          log: path.join(own, "server.log"),
+          command: `${OPENCODE_SERVER} --hostname 127.0.0.1 --port 0`,
+          listening: OPENCODE_LISTENING,
+          startMs: OPENCODE_START_MS,
+          what: OPENCODE_SERVER,
+          env: serverLines,
+        });
+        const base = `http://127.0.0.1:${served.found}`;
+        const session = yield* createSession(base, password).pipe(
+          Effect.onError(() => terminate(served.pid)),
+        );
+        const started = yield* startedOf(served.pid);
+        yield* fs.writeFileString(
+          path.join(own, MANAGER_SERVER_FILE),
+          stringifyJson({
+            pid: served.pid,
+            command: OPENCODE_SERVER_MATCH,
+            started,
+            endpoint: base,
+          }),
+        );
+        opencodeArgs.push("--server", base, "--session", session);
+        opencodeEnv.OPENCODE_SERVER_PASSWORD = password;
+      }
       const written = permissionsAsWritten(raw.permissions);
       const permissions = isPermissionMode(written) ? written : "auto";
       const trust = raw.trust === "never" ? undefined : adapter.trust?.(env.home, env.stateDir);
@@ -274,10 +371,11 @@ export const openManager = (
           adapter.kind,
           ...startArgs(adapter, model_, prompt, effort, permissions, autoCompact),
           ...settingsArgs,
+          ...opencodeArgs,
           ...mcp.args,
         ],
         cwd,
-        env: { ...homeOf, ...serverEnv, ...adapter.env, ...mcp.env, ...profileEnv },
+        env: { ...homeOf, ...serverEnv, ...adapter.env, ...mcp.env, ...opencodeEnv, ...profileEnv },
         labels: { [MANAGER_LABEL]: project.id, harness: adapter.id, model: model_, effort },
       });
       return answer({ terminal, harness: adapter.id, model: model_, effort });
@@ -286,6 +384,9 @@ export const openManager = (
 
 // WARNING: ADR-0059's endAgent is a Run agent's; a Manager has no Run, so its terminal is killed on core.
 export const endManager = Effect.fn("Manager.end")(function* (env: PluginEnv, project: string) {
+  const path = yield* Path.Path;
+  const own = path.join(env.stateDir, "projects", project, "manager");
+  yield* stopManagerServer(own);
   const herdr = new Herdr(env);
   const live = yield* herdr.manager(project);
   if (live !== undefined) {

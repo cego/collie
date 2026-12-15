@@ -356,6 +356,67 @@ const openCodeStore = (file: string, since: number | null) =>
     try: () => {
       const db = new Database(file, { readonly: true });
       try {
+        const hasV2 =
+          db
+            .query("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'session_v2'")
+            .get() !== null &&
+          db
+            .query("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'session_message'")
+            .get() !== null;
+        if (hasV2) {
+          const count = decodeCount(db.query("SELECT count(*) AS n FROM session_v2").get()).n;
+          if (since === null) {
+            return { count, sessions: [] };
+          }
+          const collies = new Set(
+            Arr.map(
+              decodeSessions(
+                db
+                  .query(
+                    `SELECT DISTINCT session_id AS session
+                     FROM session_message
+                     WHERE type = 'user'
+                       AND instr(json_extract(data, '$.text'), ?) > 0`,
+                  )
+                  .all(DELIVERY),
+              ),
+              (row) => row.session,
+            ),
+          );
+          const rows = decodeRows(
+            db
+              .query(
+                `SELECT s.id AS session, s.parent_id AS parent, s.directory AS directory,
+                        m.time_created AS at, m.data AS part
+                 FROM session_message m JOIN session_v2 s ON s.id = m.session_id
+                 WHERE m.type = 'user' AND m.time_created >= ?
+                 ORDER BY m.time_created, m.seq, m.id`,
+              )
+              .all(since),
+          );
+          const sessions = Arr.map(Rec.values(Arr.groupBy(rows, (row) => row.session)), (parts) => {
+            const said: Array<Said> = [];
+            for (const row of parts) {
+              const part = pipe(decodeLine(row.part), Option.getOrUndefined);
+              const raw = stringAt(part, "text");
+              if (raw === undefined) {
+                continue;
+              }
+              const typed = Str.trim(raw);
+              if (typed !== "" && !injected(typed)) {
+                said.push({ at: isoAt(row.at), text: typed });
+              }
+            }
+            const first = parts[0];
+            return {
+              ids: [first.session],
+              cwd: first.directory,
+              said: first.parent === null ? said : [],
+              delivered: collies.has(first.session),
+            };
+          });
+          return { count, sessions };
+        }
         const count = decodeCount(db.query("SELECT count(*) AS n FROM session").get()).n;
         if (since === null) {
           return { count, sessions: [] };

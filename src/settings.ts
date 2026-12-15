@@ -138,7 +138,7 @@ const of = (key: string, kind: SettingKind, fallback: string, explained: Explain
 });
 const D = FALLBACK_DEFAULTS;
 
-const HARNESS_TITLES = {
+export const HARNESS_TITLES = {
   claude: "Claude Code",
   codex: "Codex",
   opencode: "OpenCode",
