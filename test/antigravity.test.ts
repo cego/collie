@@ -183,6 +183,49 @@ describe("ensureAgyConfig and wrapper scripts", () => {
         }),
       ),
     ));
+
+  test("wraps an existing user collie MCP entry with COLLIE_AGY_MCP override and fallback", () =>
+    run(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const dir = yield* fs.makeTempDirectoryScoped({ prefix: "collie-agy-wrap-" });
+          const cfgDir = `${dir}/.gemini/config`;
+          yield* fs.makeDirectory(cfgDir, { recursive: true });
+          yield* fs.writeFileString(
+            `${cfgDir}/mcp_config.json`,
+            stringifyJson(
+              {
+                mcpServers: {
+                  collie: { command: "/home/mk/.local/bin/collie", args: ["mcp"] },
+                  linear: { url: "https://mcp.linear.app/mcp" },
+                },
+              },
+              2,
+            ),
+          );
+
+          yield* ensureAgyConfig(dir);
+          const first = yield* fs.readFileString(`${cfgDir}/mcp_config.json`);
+          const parsed = parseJson(Schema.JsonObject, first);
+          expect(parsed).toMatchObject({
+            mcpServers: {
+              linear: { url: "https://mcp.linear.app/mcp" },
+              collie: {
+                command: "sh",
+                args: [
+                  "-c",
+                  "if [ -n \"$COLLIE_AGY_MCP\" ]; then exec \"$COLLIE_AGY_MCP\"; else exec '/home/mk/.local/bin/collie' 'mcp'; fi",
+                ],
+              },
+            },
+          });
+
+          yield* ensureAgyConfig(dir);
+          expect(yield* fs.readFileString(`${cfgDir}/mcp_config.json`)).toBe(first);
+        }),
+      ),
+    ));
 });
 
 describe("recordAgyEvent", () => {
