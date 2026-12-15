@@ -332,7 +332,7 @@ const forSlot = (
   untilStopped: Effect.Effect<void> = Effect.never,
 ) =>
   waitForMemory({
-    env: rig.pluginEnv(),
+    env: rig.pluginEnv({ COLLIE_CGROUP: rig.root }),
     stateDir: rig.stateDir,
     runId: "r1",
     what: "verify",
@@ -351,22 +351,35 @@ const loadOn = (cores: number) =>
     return (one: number) => fs.writeFileString(`${rig.procDir}/loadavg`, `${one} 8 9\n`);
   });
 
-test("a Check waits at and above a decimal CPU threshold", () =>
-  runEffect(
-    Effect.gen(function* () {
-      const load = yield* loadOn(25);
-      yield* writeConfigValue(rig.userDir, "cpu_hold", 1.1);
-      const admission = Effect.scoped(
-        Effect.flatMap(Effect.scope, (scope) => forSlot(scope, null, undefined, Effect.void)),
-      );
-      yield* load(27.49);
-      expect(yield* admission).toBe("free");
-      yield* load(27.5);
-      expect(yield* admission).toBe("stopped");
-      yield* load(27.51);
-      expect(yield* admission).toBe("stopped");
-    }),
-  ));
+for (const { cores, hold, below, at, above } of [
+  { cores: 25, hold: 1.1, below: 27.49, at: 27.5, above: 27.51 },
+  { cores: 24, hold: 1.1, below: 26.39, at: 26.4, above: 26.41 },
+  { cores: 2.2, hold: undefined, below: 3.29, at: 3.3, above: 3.31 },
+]) {
+  test(`a Check waits at and above a decimal CPU threshold on ${cores} cores`, () =>
+    runEffect(
+      Effect.gen(function* () {
+        const load = yield* loadOn(Math.ceil(cores));
+        if (!Number.isInteger(cores)) {
+          const fs = yield* FileSystem.FileSystem;
+          yield* fs.writeFileString(`${rig.procDir}/self/cgroup`, "0::/\n");
+          yield* fs.writeFileString(`${rig.root}/cpu.max`, "220000 100000\n");
+        }
+        if (hold !== undefined) {
+          yield* writeConfigValue(rig.userDir, "cpu_hold", hold);
+        }
+        const admission = Effect.scoped(
+          Effect.flatMap(Effect.scope, (scope) => forSlot(scope, null, undefined, Effect.void)),
+        );
+        yield* load(below);
+        expect(yield* admission).toBe("free");
+        yield* load(at);
+        expect(yield* admission).toBe("stopped");
+        yield* load(above);
+        expect(yield* admission).toBe("stopped");
+      }),
+    ));
+}
 
 for (const end of ["load drops", "cpu_hold is off", "the Run stops"]) {
   test(`a CPU wait leaves the slot free until ${end}`, () =>

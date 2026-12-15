@@ -2,6 +2,7 @@ import * as Str from "effect/String";
 import { pipe as pipe_ } from "effect/Function";
 import * as Arr from "effect/Array";
 import {
+  BigDecimal,
   Clock,
   Config,
   Deferred,
@@ -96,7 +97,17 @@ const takeSlot = (env: PluginEnv, stateDir: string, asked: AskedSlot) =>
         sentence: `waiting for a Check slot on ${machineName()}: ${running} running`,
       };
     }
-    if (cpuHold !== "off" && load / cores >= cpuHold) {
+    if (
+      cpuHold !== "off" &&
+      Number.isFinite(load) &&
+      BigDecimal.isGreaterThanOrEqualTo(
+        BigDecimal.fromNumberUnsafe(load),
+        BigDecimal.multiply(
+          BigDecimal.fromNumberUnsafe(cpuHold),
+          BigDecimal.fromNumberUnsafe(cores),
+        ),
+      )
+    ) {
       return {
         on: "CPU",
         sentence: `waiting for CPU on ${machineName()}: load ${Number(load.toFixed(2))} on ${cores} cores`,
