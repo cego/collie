@@ -364,8 +364,8 @@ import {
   projectArchiveRefusal,
   carryOut,
   carryOutAsked,
-  loggedBefore,
-  replayed,
+  answerClaimed,
+  claimActs,
   managerAdmission,
   grantsHeldFor,
   applyInverse,
@@ -1242,15 +1242,15 @@ const managerBound =
                   if (request === undefined || byAStep(request)) {
                     return;
                   }
-                  const prior = yield* loggedBefore(
-                    env,
+                  const claims = yield* claimActs(
                     { origin: stampIn(declared, client).origin, ...voiceIn(declared, client) },
-                    [request],
-                  ).pipe(Effect.provideContext(bun), Effect.orDie);
-                  const again = replayed(prior?.get(request), action);
+                    [{ request, act: action }],
+                  ).pipe(Effect.provideContext(bun));
+                  const again = answerClaimed(claims?.claimed.get(request), request);
                   if (again?.state === "skipped") {
                     return yield* new HostRefused({ reason: again.note ?? "" });
                   }
+                  return claims ?? undefined;
                 });
                 const answer = handler(payload, options);
                 if (Stream.isStream(answer)) {
@@ -1276,12 +1276,14 @@ const managerBound =
                     outcome,
                   ).pipe(Effect.provideContext(bun), Effect.orDie);
                 };
-                return Effect.andThen(
-                  refusal,
+                return Effect.flatMap(refusal, (claims) =>
                   // WARNING: a handler that answers no Stream answers an Effect.
                   (answer as Effect.Effect<DoorAnswer, HostRefused>).pipe(
                     Effect.tap((answered) => logged(doorOutcome(name, answered))),
                     Effect.tapError((cause) => logged({ state: "failed", note: cause.reason })),
+                    Effect.ensuring(
+                      (claims?.release ?? Effect.void).pipe(Effect.provideContext(bun)),
+                    ),
                   ),
                 );
               },

@@ -3911,14 +3911,18 @@ posts, commitments and following a Task make no entry; a Task Decision makes one
 the Manager's own undo, which has no undo of its own. An act a Manager carries out on another
 Machine, such as on a Run there, is logged on the Machine that keeps its Project; until that
 Machine takes it, the entry waits on the Machine where it ran and is offered again when the
-link is back, and that host's log says each time it was not taken. Each entry has an id (`log-<n>`), when, the act and what it asked, the grant it
+link is back, and that host's log says each time it was not taken; an entry it cannot read is
+kept beside the others as `.unreadable`, never dropped. Each entry has an id (`log-<n>`), when, the act and what it asked, the grant it
 was taken under, the Task or Run it was about, the Manager's why and evidence (`No reason
 given` when it gave none), and its receipt: the request id, `applied` or `failed`, what
 the host said, the Run it started or followed, the Tasks it filed and the Run's revision the
 Manager was answered with. The why is also the reason on the Run's audit, over any reason
-the act gave. The same request asked again for the same act is answered from its entry and is
-not carried out again, unless that attempt failed; a request already used for another act is
-refused before it does anything.
+the act gave. A Manager's request is claimed on the host that carries it out before it acts, so
+the same request asked again for the same act is answered with everything it answered the
+first time (the Run, Task, Tasks filed, revision) and is not carried out again, unless that
+attempt failed; one asked while the first is still being carried out, or already used for
+another act, is refused before it does anything. A request the human or another agent already
+used on a Run is refused to the Manager, so it never takes over their hold or stop.
 
 An entry whose act applied may carry an undo, which is what Collie carries out to reverse it:
 
@@ -3926,7 +3930,7 @@ An entry whose act applied may carry an undo, which is what Collie carries out t
 - a stop: **Resume it**; a hold: **Lift the hold**; a lifted hold: **Hold it again**, before
   the same Step when it named one;
 - filing Tasks: filing each back, once, into the Project it was in before the Manager's first
-  filing of it;
+  filing of it; a Task filed away and back to where it was has nothing to file back;
 - adding a Schedule: removing it; pausing or resuming one: the other;
 - starring a Project: unstarring it; unstarring one: **Star it again**.
 
@@ -3946,12 +3950,16 @@ says who undid it, when and the receipt, and the Manager is told as consequentia
 paused or busy Manager reads it when it next can. An undo that does not apply leaves the
 entry as it was and says why, as does one whose target has moved on or that would change
 nothing: a Run already stopped or finished, which is refused before anything is closed; a Run
-stopped, resumed, held or released by anyone since the Manager did; a Project unstarred or
+stopped, resumed, held or released by anyone since the Manager did (a control that failed or
+changed nothing does not count); a Project unstarred or
 starred again since; a Schedule paused or resumed again, or removed and added again under the
-same name; or a Task filed again since, in which case none of the Tasks is filed back. Every edit
+same name; or a Task filed again since, or a Project it would go back to that is archived, missing or
+cannot be asked now, in which case none of the Tasks is filed back; they are filed back
+together or not at all. Every edit
 of the log, an undo included, changes the board's `log` marker.
 
-`collie project manager <project> --log` reads the log newest first, 20 entries at a time,
+`collie project manager <project> --log` reads the log newest first by when each act was
+done, so an entry offered late from another Machine takes its place by its time, 20 entries at a time,
 and `--before log-<n>` reads on; `--json` answers `{entries, count, next}`. The host's
 `manager` front-door call answers the same pages, and the Manager reads them at the end of
 `collie_handover`, with `log_before`. The board's Project carries `log`: its newest entry's id,

@@ -13,6 +13,7 @@ import { HeldRecords, TaskWrites, dataVersion } from "./store-writes";
 import type { ProjectRef } from "./project";
 import { ProjectRef as ProjectRefSchema } from "./project";
 import { nowIso } from "./time";
+import { stringifyJson } from "./json";
 
 export const TaskSchema = Schema.Struct({
   id: Schema.String,
@@ -65,6 +66,7 @@ export interface TasksApi {
   readonly listLive: Effect.Effect<ReadonlyArray<TaskRecord>>;
   readonly ofWorkspace: (workspace: string) => Effect.Effect<TaskRecord | null>;
   readonly put: (task: TaskRecord) => Effect.Effect<TaskRecord>;
+  readonly getMany: (ids: ReadonlyArray<string>) => Effect.Effect<ReadonlyArray<TaskRecord>>;
   readonly remove: (id: string) => Effect.Effect<void>;
   readonly unsorted: Effect.Effect<ReadonlyArray<TaskRecord>>;
   readonly unsortedAmong: (ids: ReadonlyArray<string>) => Effect.Effect<ReadonlyArray<TaskRecord>>;
@@ -196,14 +198,15 @@ export const tasksLayer = Layer.effect(Tasks)(
       }
       return tasks;
     });
-    const changed = (id: string) =>
+    const changedAll = (ids: ReadonlyArray<string>) =>
       Effect.andThen(
         Effect.sync(() => {
           localWrites += 1;
-          told?.([id]);
+          told?.(ids);
         }),
         reactivity.invalidate([TASKS]),
       );
+    const changed = (id: string) => changedAll([id]);
     const putTask = (task: TaskRecord) => {
       const status = task.queued_at !== undefined ? "queued" : "active";
       return sql`
@@ -248,6 +251,7 @@ export const tasksLayer = Layer.effect(Tasks)(
           Effect.orDie,
         ),
       put: putTask,
+      getMany: (ids) => (ids.length === 0 ? Effect.succeed([]) : getMany(ids)),
       remove: (id) =>
         sql
           .withTransaction(
@@ -328,45 +332,72 @@ export const tasksLayer = Layer.effect(Tasks)(
         Effect.suspend(() => lockOf(id).withPermitsIfAvailable(1)(effect)),
       fileTogether: (filings) => {
         const ids = Arr.sort(Arr.dedupe(Arr.map(filings, (one) => one.id)), Order.String);
-        const together = Effect.gen(function* () {
-          const found = new Map(Arr.map(yield* getMany(ids), (task) => [task.id, task] as const));
-          const stale = Arr.flatMap(filings, (one) => {
-            const task = found.get(one.id);
-            if (task === undefined) {
-              const missing: Filing = {
-                task: one.id,
-                result: "missing",
-                membership: { project: null, seq: 0 },
-              };
-              return [missing];
-            }
-            const current = membershipOf(task);
-            const moved: Filing = { task: one.id, result: "stale", membership: current };
-            return current.seq === one.expected ? [] : [moved];
-          });
-          if (stale.length > 0) {
-            return { written: false, filed: stale };
-          }
-          const filed: Array<Filing> = [];
-          for (const one of filings) {
-            const task = found.get(one.id);
-            if (task === undefined) {
-              continue;
-            }
-            const current = membershipOf(task);
-            const next = { ...task, project: one.project, membership_seq: current.seq + 1 };
-            found.set(one.id, yield* putTask(next));
-            filed.push({
-              task: one.id,
-              result: "filed",
-              membership: membershipOf(next),
-              was: current.project,
-            });
-          }
-          return { written: true, filed };
-        });
-        return Arr.reduce(ids, together, (inner, id) =>
-          Effect.suspend(() => lockOf(id).withPermits(1)(inner)),
+        const together = sql
+          .withTransaction(
+            Effect.gen(function* () {
+              const found = new Map(
+                Arr.map(yield* getMany(ids), (task) => [task.id, task] as const),
+              );
+              const stale = Arr.flatMap(filings, (one) => {
+                const task = found.get(one.id);
+                if (task === undefined) {
+                  const missing: Filing = {
+                    task: one.id,
+                    result: "missing",
+                    membership: { project: null, seq: 0 },
+                  };
+                  return [missing];
+                }
+                const current = membershipOf(task);
+                const moved: Filing = { task: one.id, result: "stale", membership: current };
+                return current.seq === one.expected ? [] : [moved];
+              });
+              if (stale.length > 0) {
+                return { written: false, filed: stale };
+              }
+              const filed: Array<Filing> = [];
+              for (const one of filings) {
+                const task = found.get(one.id);
+                if (task === undefined) {
+                  continue;
+                }
+                const current = membershipOf(task);
+                const next = { ...task, project: one.project, membership_seq: current.seq + 1 };
+                found.set(one.id, next);
+                filed.push({
+                  task: one.id,
+                  result: "filed",
+                  membership: membershipOf(next),
+                  was: current.project,
+                });
+              }
+              const rows = Arr.map(ids, (id) => {
+                const task = found.get(id);
+                return {
+                  id,
+                  record: task === undefined ? null : encodeTask(recordOf(task)),
+                  installation: task?.project?.installation ?? null,
+                  project: task?.project?.id ?? null,
+                };
+              });
+              yield* sql`
+              UPDATE collie_tasks SET record = moved.record,
+                project_installation = moved.installation, project_id = moved.project
+              FROM (
+                SELECT value ->> 'id' AS id, value ->> 'record' AS record,
+                  value ->> 'installation' AS installation, value ->> 'project' AS project
+                FROM json_each(${stringifyJson(rows)})
+              ) AS moved
+              WHERE collie_tasks.id = moved.id
+            `;
+              return { written: true, filed };
+            }),
+          )
+          .pipe(Effect.orDie);
+        return Arr.reduce(
+          ids,
+          Effect.tap(together, (done) => (done.written ? changedAll(ids) : Effect.void)),
+          (inner, id) => Effect.suspend(() => lockOf(id).withPermits(1)(inner)),
         );
       },
     } satisfies TasksApi;
@@ -374,6 +405,7 @@ export const tasksLayer = Layer.effect(Tasks)(
 );
 
 export const readTask = (id: string) => Tasks.use((tasks) => tasks.get(id));
+export const readTasks = (ids: ReadonlyArray<string>) => Tasks.use((tasks) => tasks.getMany(ids));
 
 export const listTasks = Tasks.use((tasks) => tasks.list);
 

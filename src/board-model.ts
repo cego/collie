@@ -637,7 +637,7 @@ export const ManagerLogReceipt = Schema.Struct({
   revision: Schema.optionalKey(RunRevision),
 }).annotate({ identifier: "ManagerLogReceipt" });
 
-const LoggedAction = Schema.StructWithRest(Schema.Struct({ kind: Schema.String }), [
+export const LoggedAction = Schema.StructWithRest(Schema.Struct({ kind: Schema.String }), [
   Schema.Record(Schema.String, Schema.Json),
 ]);
 

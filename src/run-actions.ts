@@ -40,7 +40,7 @@ import { latest, readDispositions } from "./disposition";
 import { hostname } from "node:os";
 import type { PlatformError } from "effect/PlatformError";
 import { reason } from "./naming";
-import { actorOf, lastAudit, once, whoActed } from "./audit";
+import { actorOf, once, readAudit, whoActed } from "./audit";
 import type { PlatformServices } from "./platform";
 import type { Records } from "./records";
 import { executorFor, registerExecutor, registeredKinds } from "./executors";
@@ -48,13 +48,15 @@ import type { ExecutionResult } from "./executors";
 import {
   inverseOf,
   isLogged,
+  logClaim,
   logEntry,
   logPut,
-  logReceipts,
+  logRelease,
   logReplace,
-  sameAct,
+  logSettle,
   undoLock,
 } from "./manager-log";
+import type { Claimed } from "./manager-log";
 import type { PluginEnv } from "./env";
 import {
   answerRun,
@@ -92,6 +94,7 @@ import {
   listTasks,
   newQueuedTask,
   readTask,
+  readTasks,
   removeTask,
   sameProject,
   unfollowTask,
@@ -100,7 +103,6 @@ import {
 } from "./task";
 import { isString } from "./schema";
 import type { Filing } from "./task";
-import type { ManagerLogEntry } from "./board-model";
 import { FilingSchema, Tasks } from "./task";
 import {
   HAND_OVER_WORKFLOW,
@@ -214,6 +216,7 @@ import type { Actor, Asker, ProposalRecord } from "./proposals";
 import { ActionSchema } from "./actions";
 import type { Action } from "./actions";
 import {
+  Controlled,
   ManagerOpened,
   namedOption,
   ProposalRefused,
@@ -2015,37 +2018,6 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
       };
     }),
   );
-  // WARNING: a destination belongs to the Machine that made it, so its existence is asked there.
-  const projectAt = (env: PluginEnv, ref: ProjectRef) =>
-    Effect.gen(function* () {
-      const here = yield* hostInstallation(env.stateDir);
-      if (ref.installation === here) {
-        const project = yield* readProject(ref.id);
-        return project === null ? null : { installation: here, project };
-      }
-      const peer = Option.getOrUndefined(
-        Arr.findFirst(yield* peersOf(env.stateDir), (one) => one.installation === ref.installation),
-      );
-      if (peer === undefined) {
-        return "unavailable" as const;
-      }
-      return yield* Effect.scoped(
-        connectPeer(env.stateDir, peer.name, {
-          as: "host",
-          client: machineName(),
-          stamp: env.hostStamp,
-        }).pipe(
-          Effect.flatMap((client) => client.projects()),
-          Effect.map((projects) => {
-            const found = Arr.findFirst(projects, (one) => one.id === ref.id);
-            return Option.isNone(found)
-              ? null
-              : { installation: ref.installation, project: found.value };
-          }),
-          Effect.orElseSucceed(() => "unavailable" as const),
-        ),
-      );
-    });
   // WARNING: a request answered once answers the same again, so a retry after a move nobody saw cannot move it back.
   registerExecutor("task_file", (action, by, env) =>
     Effect.gen(function* () {
@@ -3881,13 +3853,12 @@ const carryOutHeld = Effect.fn("runActions.carryOut")(function* (
     });
   });
   const held: GrantsHeld = new Map();
-  const prior = yield* loggedBefore(
-    env,
+  const claims = yield* claimActs(
     actor,
-    Arr.map(
-      judged.actions,
-      (_action, index) => stepOf(actor, ownRequest ? index : `${proposalId}:${index}`).requestId,
-    ),
+    Arr.map(judged.actions, (act, index) => ({
+      request: stepOf(actor, ownRequest ? index : `${proposalId}:${index}`).requestId,
+      act,
+    })),
   );
   for (const [index, proposed] of judged.actions.entries()) {
     if (skip.includes(index)) {
@@ -3923,7 +3894,7 @@ const carryOutHeld = Effect.fn("runActions.carryOut")(function* (
       break;
     }
     const step = stepOf(actor, ownRequest ? index : `${proposalId}:${index}`);
-    const again = replayed(prior?.get(step.requestId), action);
+    const again = answerClaimed(claims?.claimed.get(step.requestId), step.requestId);
     if (again !== undefined) {
       yield* settle(index, again.state, again.note);
       if (again.state === "skipped") {
@@ -3943,14 +3914,7 @@ const carryOutHeld = Effect.fn("runActions.carryOut")(function* (
     }
     yield* stepStarted(file, proposalId, index);
     const outcome = yield* carriedHeld(step.requestId, held, executor(action, step, env));
-    yield* logManagerAct(
-      env,
-      action,
-      actor,
-      step.requestId,
-      outcome,
-      prior === null ? undefined : (prior.get(step.requestId) ?? null),
-    );
+    yield* logManagerAct(env, action, actor, step.requestId, outcome);
     yield* settle(index, outcome.state, outcome.note);
     if (action.kind === "manager_set") {
       held.clear();
@@ -3962,6 +3926,7 @@ const carryOutHeld = Effect.fn("runActions.carryOut")(function* (
       expectedVersions[action.run] = action.base_version + 1;
     }
   }
+  yield* claims?.release ?? Effect.void;
   yield* answeredOnTask(
     judged.proposal,
     actor,
@@ -4172,6 +4137,8 @@ const undoFailed = (note: string) => {
   return returned;
 };
 
+const isControlled = Schema.is(Controlled);
+// WARNING: only a control that applied and changed the Run moved it; a failed or redundant one did not.
 const CONTROLS_OF = (inverse: Action) => {
   const step =
     "before" in inverse && inverse.before !== undefined ? `:before:${inverse.before}` : "";
@@ -4212,7 +4179,17 @@ const staleUndo = Effect.fn("runActions.staleUndo")(function* (
   if (inverse.kind === "stop" && runSettled(run)) {
     return `${run.id} has finished, so there is nothing to stop`;
   }
-  const last = Option.getOrUndefined(yield* lastAudit(run.dir, CONTROLS_OF(inverse)));
+  const ops = CONTROLS_OF(inverse);
+  const last = Option.getOrUndefined(
+    Arr.findLast(
+      yield* readAudit(run.dir),
+      (line) =>
+        ops.includes(line.operation) &&
+        isControlled(line.result) &&
+        line.result.applied &&
+        line.result.changed !== false,
+    ),
+  );
   if (inverse.kind === "stop") {
     return last === undefined
       ? null
@@ -4223,9 +4200,60 @@ const staleUndo = Effect.fn("runActions.staleUndo")(function* (
     : `${run.id} was ${last === undefined ? "changed" : `asked ${last.operation}`} since, so what the Manager did no longer stands`;
 });
 
+// WARNING: a destination belongs to the Machine that made it, so its existence is asked there.
+const projectAt = (env: PluginEnv, ref: ProjectRef) =>
+  Effect.gen(function* () {
+    const here = yield* hostInstallation(env.stateDir);
+    if (ref.installation === here) {
+      const project = yield* readProject(ref.id);
+      return project === null ? null : { installation: here, project };
+    }
+    const peer = Option.getOrUndefined(
+      Arr.findFirst(yield* peersOf(env.stateDir), (one) => one.installation === ref.installation),
+    );
+    if (peer === undefined) {
+      return "unavailable" as const;
+    }
+    return yield* Effect.scoped(
+      connectPeer(env.stateDir, peer.name, {
+        as: "host",
+        client: machineName(),
+        stamp: env.hostStamp,
+      }).pipe(
+        Effect.flatMap((client) => client.projects()),
+        Effect.map((projects) => {
+          const found = Arr.findFirst(projects, (one) => one.id === ref.id);
+          return Option.isNone(found)
+            ? null
+            : { installation: ref.installation, project: found.value };
+        }),
+        Effect.orElseSucceed(() => "unavailable" as const),
+      ),
+    );
+  });
 const fileBack = Effect.fn("runActions.fileBack")(function* (
+  env: PluginEnv,
   inverse: Extract<Action, { readonly kind: "task_file" }>,
 ) {
+  const named: ReadonlyArray<ProjectRef> = Arr.flatMap(inverse.filings, (one) =>
+    one.project === undefined ? [] : [one.project],
+  );
+  const targets = Arr.dedupeWith(named, sameProject);
+  const found = yield* Effect.forEach(targets, (ref) =>
+    Effect.map(projectAt(env, ref), (where) => ({ ref, where })),
+  );
+  const refused = Arr.flatMap(found, ({ ref, where }) =>
+    where === "unavailable"
+      ? [`${ref.id} cannot be asked now`]
+      : where === null
+        ? [`${ref.id} is missing`]
+        : isArchived(where.project)
+          ? [`${ref.id} is archived`]
+          : [],
+  );
+  if (refused.length > 0) {
+    return undoFailed(`${Arr.join(refused, "; ")}, so none of these Tasks was filed back`);
+  }
   const done = yield* Tasks.use((tasks) =>
     tasks.fileTogether(
       Arr.map(inverse.filings, (one) => ({
@@ -4266,7 +4294,7 @@ export const applyInverse = Effect.fn("runActions.applyInverse")(function* (
     return undoFailed(refusal);
   }
   if (inverse.kind === "task_file") {
-    return yield* fileBack(inverse);
+    return yield* fileBack(env, inverse);
   }
   const outcome = yield* executor(inverse, by, env);
   return outcome.state === "applied" && outcome.unchanged === true
@@ -4534,13 +4562,13 @@ const outsideAuthority = Effect.fn("runActions.outsideAuthority")(function* (
     ...("task" in action && isString(action.task) ? [action.task] : []),
     ...(ran === null ? [] : [ran]),
   ];
-  for (const id of named) {
-    const task = yield* readTask(id);
-    if (task !== null && !sameProject(task.project ?? null, manager)) {
-      return `${id} is not in this Project, so its Manager cannot act on it on its own: a Task moved out takes the Manager's authority with it. The operator, or the Manager of the Project it is in now, can. Nothing was done.`;
-    }
-  }
-  return null;
+  const outside = Arr.findFirst(
+    named.length === 0 ? [] : yield* readTasks(Arr.dedupe(named)),
+    (task) => !sameProject(task.project ?? null, manager),
+  );
+  return Option.isNone(outside)
+    ? null
+    : `${outside.value.id} is not in this Project, so its Manager cannot act on it on its own: a Task moved out takes the Manager's authority with it. The operator, or the Manager of the Project it is in now, can. Nothing was done.`;
 });
 
 export const createSuggested = Effect.fn("runActions.createSuggested")(function* (
@@ -4739,15 +4767,13 @@ export const logManagerAct = Effect.fn("runActions.logManagerAct")(function* (
   actor: Actor,
   request: string,
   outcome: ExecutionResult,
-  prior?: ManagerLogEntry | null,
 ) {
   const manager = actor.project;
-  if (
-    manager === undefined ||
-    speaksForHuman(actor) ||
-    outcome.state === "skipped" ||
-    !isLogged(action.kind)
-  ) {
+  if (manager === undefined || speaksForHuman(actor) || !isLogged(action.kind)) {
+    return;
+  }
+  yield* logSettle(manager.id, request, outcome);
+  if (outcome.state === "skipped") {
     return;
   }
   const here = (yield* hostInstallation(env.stateDir)) ?? manager.installation;
@@ -4783,46 +4809,49 @@ export const logManagerAct = Effect.fn("runActions.logManagerAct")(function* (
     ...(undo !== undefined && { undo }),
   };
   if (manager.installation === here) {
-    yield* logPut(manager.id, request, entry, prior);
+    yield* logPut(manager.id, request, entry);
     return;
   }
   yield* offerLogEntry(env, here, manager, request, entry);
 });
 
-// WARNING: read before acting, so a request asked again answers from its entry and one reused for another act is refused.
-export const loggedBefore = Effect.fn("runActions.loggedBefore")(function* (
-  env: PluginEnv,
+export const claimActs = Effect.fn("runActions.claimActs")(function* (
   actor: Asker,
-  requests: ReadonlyArray<string>,
+  asks: ReadonlyArray<{ readonly request: string; readonly act: Action }>,
 ) {
   const manager = actor.project;
   if (manager === undefined || speaksForHuman(actor)) {
     return null;
   }
-  const here = (yield* hostInstallation(env.stateDir)) ?? manager.installation;
-  return manager.installation === here ? yield* logReceipts(manager.id, requests) : null;
+  const logged = Arr.filter(asks, (one) => isLogged(one.act.kind));
+  const claimed = yield* logClaim(manager.id, logged);
+  return {
+    claimed,
+    release: logRelease(
+      manager.id,
+      Arr.flatMap(logged, (one) =>
+        claimed.get(one.request)?.state === "fresh" ? [one.request] : [],
+      ),
+    ),
+  };
 });
 
-export const replayed = (was: ManagerLogEntry | undefined, action: Action) => {
-  if (was === undefined) {
+export const answerClaimed = (claimed: Claimed | undefined, request: string) => {
+  if (claimed === undefined || claimed.state === "fresh") {
     return undefined;
   }
-  if (!sameAct(was.act, action)) {
-    const refused: ExecutionResult = {
-      state: "skipped",
-      note: `request ${was.receipt?.request ?? ""} was already used for ${was.act?.kind ?? was.kind}; ask again with a request of its own`,
-    };
-    return refused;
+  if (claimed.state === "done") {
+    const answered: ExecutionResult = claimed.result;
+    return answered;
   }
-  if (was.receipt === undefined || was.receipt.state === "failed") {
-    return undefined;
-  }
-  const answered: ExecutionResult = {
-    state: was.receipt.state === "skipped" ? "skipped" : "applied",
-    note: was.receipt.note,
-    ...(was.receipt.run !== undefined && { run: was.receipt.run }),
+  const refused: ExecutionResult = {
+    state: "skipped",
+    note:
+      claimed.state === "running"
+        ? `request ${request} is still being carried out; ask again once it has finished`
+        : `request ${request} was already used for ${claimed.kind}; ask again with a request of its own`,
   };
-  return answered;
+  return refused;
 };
 
 // WARNING: carried out without a proposal, because the human already asked for it.
@@ -4853,10 +4882,9 @@ export const carryOutAsked = Effect.fn("runActions.carryOutAsked")(function* (
     readonly outcome: ExecutionResult;
   }> = [];
   const held: GrantsHeld = new Map();
-  const prior = yield* loggedBefore(
-    env,
+  const claims = yield* claimActs(
     actor,
-    Arr.map(actions, (_action, index) => stepOf(actor, index).requestId),
+    Arr.map(actions, (act, index) => ({ request: stepOf(actor, index).requestId, act })),
   );
   for (const [index, action] of actions.entries()) {
     const executor = executorFor(action.kind);
@@ -4869,7 +4897,7 @@ export const carryOutAsked = Effect.fn("runActions.carryOutAsked")(function* (
       continue;
     }
     const step = stepOf(actor, index);
-    const again = replayed(prior?.get(step.requestId), action);
+    const again = answerClaimed(claims?.claimed.get(step.requestId), step.requestId);
     if (again !== undefined) {
       results.push({ kind: action.kind, ...again, note: again.note ?? "" });
       continue;
@@ -4893,16 +4921,10 @@ export const carryOutAsked = Effect.fn("runActions.carryOutAsked")(function* (
   }
   for (const { at, action, request, outcome } of carried) {
     const finished = finish(at, outcome);
-    yield* logManagerAct(
-      env,
-      action,
-      actor,
-      request,
-      finished,
-      prior === null ? undefined : (prior.get(request) ?? null),
-    );
+    yield* logManagerAct(env, action, actor, request, finished);
     results[at] = { kind: action.kind, ...finished, note: finished.note ?? "" };
   }
+  yield* claims?.release ?? Effect.void;
   return results;
 });
 

@@ -1,5 +1,6 @@
 import * as Arr from "effect/Array";
 import * as Order from "effect/Order";
+import * as Str from "effect/String";
 import { Effect, FileSystem, Option, Path, Result, Schema, Semaphore, flow } from "effect";
 import type { PluginEnv } from "./env";
 import { asks } from "./lifecycle";
@@ -109,8 +110,14 @@ const logsOf = Effect.fn("ManagerForward.logsOf")(function* (
   const path = yield* Path.Path;
   const dir = yield* logOutbox(stateDir, installation);
   const names = yield* fs.readDirectory(dir).pipe(Effect.orElseSucceed(() => []));
-  return Arr.map(Arr.sort(names, Order.String), (name) => path.join(dir, name));
+  const owed = Arr.filter(
+    names,
+    (name) => !Str.startsWith(".")(name) && Str.endsWith(".json")(name),
+  );
+  return Arr.map(Arr.sort(owed, Order.String), (name) => path.join(dir, name));
 });
+
+let written = 0;
 
 export const logsOwed = (stateDir: string, installation: string) =>
   Effect.map(logsOf(stateDir, installation), (files) => files.length);
@@ -125,11 +132,17 @@ export const offerLogsOwed = (env: PluginEnv, installation: string, here: string
       );
       const files = yield* logsOf(env.stateDir, installation);
       for (const [at, file] of files.entries()) {
-        const offered = Option.getOrUndefined(
-          decodeOffer(yield* fs.readFileString(file).pipe(Effect.orElseSucceed(() => ""))),
-        );
+        const read = yield* fs.readFileString(file).pipe(Effect.option);
+        if (Option.isNone(read)) {
+          yield* Effect.logWarning(`${file} could not be read; it is kept and offered again later`);
+          return files.length - at;
+        }
+        const offered = Option.getOrUndefined(decodeOffer(read.value));
         if (offered === undefined) {
-          yield* fs.remove(file).pipe(Effect.ignore);
+          yield* fs.rename(file, `${file}.unreadable`).pipe(Effect.ignore);
+          yield* Effect.logWarning(
+            `${file} is not a Manager log entry; it is kept as ${file}.unreadable for recovery`,
+          );
           continue;
         }
         if (peer === undefined) {
@@ -162,10 +175,15 @@ export const offerLogEntry = Effect.fn("ManagerForward.offerLog")(function* (
   const path = yield* Path.Path;
   const dir = yield* logOutbox(env.stateDir, manager.installation);
   yield* fs.makeDirectory(dir, { recursive: true });
+  written += 1;
+  // WARNING: named by when it was acted, and once per write, so the drain offers in that order and never removes a later write.
+  const name = `${encodeURIComponent(entry.at)}-${written}-${encodeURIComponent(`${manager.id}:${request}`)}.json`;
+  const staged = path.join(dir, `.${name}.tmp`);
   yield* fs.writeFileString(
-    path.join(dir, encodeURIComponent(`${manager.id}:${request}`)),
+    staged,
     encodeOffer({ project: manager.id, request, entry: { ...entry, id: "" } }),
   );
+  yield* fs.rename(staged, path.join(dir, name));
   yield* Effect.forkDetach(
     offerLogsOwed(env, manager.installation, here).pipe(
       Effect.catchCause((cause) =>

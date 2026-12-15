@@ -207,6 +207,15 @@ const recorded = Effect.fn("Audit.recorded")(function* <A, I extends Schema.Json
         reason: `request "${line.request}" was already ${prior.operation}, not ${line.operation}`,
       });
     }
+    if (
+      prior.actor.from?.agent !== line.from?.agent ||
+      (prior.actor.origin === "agent") !== (line.origin === "agent")
+    ) {
+      return yield* new RequestConflict({
+        request: line.request,
+        reason: `request "${line.request}" was already used by ${whoActed(prior.actor)}, so it cannot be asked again by another`,
+      });
+    }
     if (prior.asked !== undefined && !sameJson(prior.asked, line.asked ?? null)) {
       return yield* new RequestConflict({
         request: line.request,

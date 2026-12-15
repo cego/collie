@@ -908,6 +908,27 @@ export const migrations = (imports: {
       WHERE manager IS NOT NULL
     `;
   }),
+  "64_manager_claims": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const cols = yield* sql<{ readonly name: string }>`PRAGMA table_xinfo(collie_manager_log)`;
+    if (!Arr.some(cols, (col) => col.name === "at")) {
+      yield* sql`ALTER TABLE collie_manager_log ADD COLUMN at TEXT NOT NULL DEFAULT ''`;
+      yield* sql`UPDATE collie_manager_log SET at = json_extract(record, '$.at')`;
+    }
+    yield* sql`
+      CREATE INDEX IF NOT EXISTS collie_manager_log_at ON collie_manager_log (project, at, seq)
+    `;
+    yield* sql`
+      CREATE TABLE IF NOT EXISTS collie_manager_claims (
+        project TEXT NOT NULL,
+        request TEXT NOT NULL,
+        act TEXT NOT NULL,
+        result TEXT,
+        holder TEXT NOT NULL,
+        PRIMARY KEY (project, request)
+      )
+    `;
+  }),
   "63_manager_log_revised": Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     const cols = yield* sql<{ readonly name: string }>`PRAGMA table_xinfo(collie_manager_log)`;

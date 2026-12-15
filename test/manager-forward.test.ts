@@ -1,84 +1,24 @@
 import * as Arr from "effect/Array";
 import * as Str from "effect/String";
 import { expect, test } from "bun:test";
-import { Effect, FileSystem, Schema } from "effect";
+import { Effect, FileSystem } from "effect";
 import { stopHost, until } from "./support/host";
 import { runEffect } from "./support/effect";
 import { twoMachines } from "./support/peers";
-import type { Side } from "./support/peers";
 import { connect, frontDoor, socketOf } from "../src/host";
 import { act, sendsTo } from "./manager.test-utils";
 import { readAudit } from "../src/audit";
 import { runDir } from "../src/engine";
 import { hostRecords } from "./support/records";
 import type { Action } from "../src/actions";
-
-const Started = Schema.Struct({ runId: Schema.String });
-
-const installationOf = (side: Side) =>
-  Effect.flatMap(FileSystem.FileSystem, (fs) =>
-    fs.readFileString(`${side.world.state}/installation`),
-  ).pipe(Effect.map(Str.trim), Effect.orDie);
-
-const logOf = (side: Side) =>
-  Effect.flatMap(FileSystem.FileSystem, (fs) =>
-    fs.readFileString(`${side.world.state}/host.log`),
-  ).pipe(Effect.orElseSucceed(() => ""));
-
-const managed = (side: Side, name: string) =>
-  Effect.gen(function* () {
-    const project =
-      (yield* act(side.world, { kind: "project_create", name }, `p-${name}`))?.project ?? "";
-    const terminal = `collie-manager-${project}`;
-    side.core.reportedOnly([terminal]);
-    yield* act(side.world, { kind: "manager_open", project }, `open-${name}`);
-    yield* side.core.report(terminal, "idle");
-    return { project, terminal };
-  });
-
-const choiceOn = (side: Side, task: string) =>
-  Effect.gen(function* () {
-    const started = yield* side.cli([
-      "run",
-      "start",
-      "asks",
-      "--task",
-      task,
-      "--input",
-      "goal=refunds",
-    ]);
-    expect(started.envelope.error).toBeUndefined();
-    const { runId } = yield* Schema.decodeUnknownEffect(Started)(started.envelope.data).pipe(
-      Effect.orDie,
-    );
-    return runId;
-  });
-
-const taskIn = (
-  side: Side,
-  project: { readonly installation: string; readonly id: string },
-  n: string,
-) =>
-  Effect.gen(function* () {
-    const task =
-      (yield* act(side.world, { kind: "create_task", instruction: `Refunds ${n}` }, `t-${n}`))
-        ?.task ?? "";
-    const filed = yield* act(
-      side.world,
-      { kind: "task_file", filings: [{ task, project }] },
-      `f-${n}`,
-    );
-    expect(filed?.state).toBe("applied");
-    return task;
-  });
-
-const linked = (first: Side, second: Side) =>
-  Effect.gen(function* () {
-    yield* second.cli(["machine", "list"]);
-    yield* first.lists([second]);
-    expect((yield* first.cli(["--machine", "second", "board"])).envelope.ok).toBe(true);
-    return yield* installationOf(second);
-  });
+import {
+  choiceOn,
+  installationOf,
+  linked,
+  logOf,
+  managed,
+  taskIn,
+} from "./manager-forward.test-utils";
 
 test("an urgent item from a Run on one Machine wakes the Manager of its Project on the other once", () =>
   runEffect(
@@ -296,48 +236,6 @@ test("an act a Manager carries out on another Machine is logged on the Machine t
           expect(Arr.map(lifted, (line) => [line.actor.origin, line.actor.requestId])).toEqual([
             ["cli", "u-1:0"],
           ]);
-        }),
-      ["asks.workflow.ts"],
-    ),
-  ));
-
-test("an act logged while its Project's Machine is away reaches that Machine's log once the link is back", () =>
-  runEffect(
-    twoMachines(
-      "collie-fwd-log-down-",
-      (first, second) =>
-        Effect.gen(function* () {
-          const there = yield* linked(first, second);
-          const here = yield* installationOf(first);
-          const project =
-            (yield* act(second.world, { kind: "project_create", name: "Payments" }, "p-1"))
-              ?.project ?? "";
-          const task = yield* taskIn(first, { installation: there, id: project }, "1");
-          yield* stopHost(second.world.state);
-          const manager = yield* frontDoor(socketOf(first.world.state));
-          yield* manager.declare({
-            frontDoor: "agent",
-            project: { installation: there, id: project },
-          });
-          const decided = yield* manager.act({
-            actions: [{ kind: "task_decision", task, text: "Refunds wait for the API." }],
-            request: "m-1",
-          });
-          expect(decided[0]?.state).toBe("applied");
-          yield* until(
-            () => logOf(first),
-            (log) => Str.includes("second did not take m-1:0")(log),
-          );
-          yield* second.cli(["machine", "list"]);
-          const owner = yield* frontDoor(socketOf(second.world.state));
-          const report = yield* until(
-            () => owner.manager({ project }),
-            (said) => (said.log?.count ?? 0) === 1,
-          );
-          expect(report.log?.entries[0]).toMatchObject({
-            act: { kind: "task_decision", task },
-            ran: here,
-          });
         }),
       ["asks.workflow.ts"],
     ),

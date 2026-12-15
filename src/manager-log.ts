@@ -1,11 +1,20 @@
 import * as Arr from "effect/Array";
+import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Rec from "effect/Record";
 import * as Str from "effect/String";
 import { Context, Effect, Layer, Option, Result, Schema, Semaphore, flow } from "effect";
 import * as Reactivity from "effect/reactivity/Reactivity";
 import * as SqlClient from "effect/sql/SqlClient";
 import type { Action } from "./actions";
-import { ManagerLogEntry } from "./board-model";
+import {
+  LoggedAction,
+  ManagerLogEntry,
+  ManagerOpened,
+  RunRevision,
+  TaskChatOpened,
+} from "./board-model";
+import { stringifyJson } from "./json";
+import { FilingSchema, sameProject } from "./task";
 import type { ManagerLogMarker, ManagerLogPage } from "./board-model";
 import type { ExecutionResult } from "./executors";
 import type { ProjectRef } from "./project";
@@ -13,6 +22,36 @@ import type { ProjectRef } from "./project";
 const EntryJson = Schema.fromJsonString(ManagerLogEntry);
 const encode = flow(Schema.encodeResult(EntryJson), Result.getOrThrow);
 const decode = Schema.decodeOption(EntryJson);
+
+export const ActResult = Schema.Struct({
+  state: Schema.Literals(["applied", "failed", "skipped"]),
+  note: Schema.optionalKey(Schema.String),
+  task: Schema.optionalKey(Schema.String),
+  project: Schema.optionalKey(Schema.String),
+  filed: Schema.optionalKey(Schema.Array(FilingSchema)),
+  outcome: Schema.optionalKey(Schema.String),
+  receipt: Schema.optionalKey(Schema.Struct({ installation: Schema.String, task: Schema.String })),
+  chat: Schema.optionalKey(TaskChatOpened),
+  manager: Schema.optionalKey(ManagerOpened),
+  run: Schema.optionalKey(Schema.String),
+  unchanged: Schema.optionalKey(Schema.Literal(true)),
+  mark: Schema.optionalKey(Schema.String),
+  revision: Schema.optionalKey(RunRevision),
+  grants: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
+});
+export type ActResult = typeof ActResult.Type;
+const ResultJson = Schema.fromJsonString(ActResult);
+const encodeResult = flow(Schema.encodeResult(ResultJson), Result.getOrThrow);
+const decodeResult = Schema.decodeOption(ResultJson);
+const ActJson = Schema.fromJsonString(LoggedAction);
+const encodeAct = flow(Schema.encodeResult(ActJson), Result.getOrThrow);
+const decodeAct = Schema.decodeOption(ActJson);
+
+export type Claimed =
+  | { readonly state: "fresh" }
+  | { readonly state: "reused"; readonly kind: string }
+  | { readonly state: "running" }
+  | { readonly state: "done"; readonly result: ActResult };
 
 export const MANAGER_LOG = "collie/manager-log";
 export const LOG_PAGE = 20;
@@ -40,12 +79,14 @@ export interface ManagerLogApi {
     project: string,
     request: string,
     entry: Unwritten,
-    prior?: ManagerLogEntry | null,
   ) => Effect.Effect<ManagerLogEntry>;
-  readonly receipts: (
+  // WARNING: a request is claimed before its act runs, so a copy waits for nothing and another act under it is refused.
+  readonly claim: (
     project: string,
-    requests: ReadonlyArray<string>,
-  ) => Effect.Effect<ReadonlyMap<string, ManagerLogEntry>>;
+    asks: ReadonlyArray<{ readonly request: string; readonly act: Action }>,
+  ) => Effect.Effect<ReadonlyMap<string, Claimed>>;
+  readonly settle: (project: string, request: string, result: ActResult) => Effect.Effect<void>;
+  readonly release: (project: string, requests: ReadonlyArray<string>) => Effect.Effect<void>;
   readonly page: (
     project: string,
     before: string | undefined,
@@ -67,9 +108,12 @@ export const managerLogLayer = Layer.effect(ManagerLog)(
     const sql = yield* SqlClient.SqlClient;
     const reactivity = yield* Reactivity.Reactivity;
     const writes = yield* Semaphore.make(1);
+    // WARNING: an act claimed by an earlier process was cut off with it, so its request is free.
+    const holder = yield* (yield* SecureRandom.SecureRandom).uuidV4();
     // WARNING: read once per host, then kept by the writes, so a board build and a new entry read no log.
     let known: {
       readonly markers: Map<string, ManagerLogMarker>;
+      readonly newest: Map<string, { readonly at: string; readonly seq: number }>;
       top: number;
       revised: number;
     } | null = null;
@@ -78,11 +122,17 @@ export const managerLogLayer = Layer.effect(ManagerLog)(
         const rows = yield* sql<{
           readonly project: string;
           readonly latest: number;
+          readonly latestAt: string;
+          readonly top: number;
           readonly count: number;
           readonly revised: number;
         }>`
-          SELECT project, max(seq) AS latest, count(*) AS count, max(revised) AS revised
-          FROM collie_manager_log GROUP BY project
+          SELECT project, count(*) AS count, max(revised) AS revised, max(seq) AS top,
+            (SELECT seq FROM collie_manager_log AS n WHERE n.project = l.project
+              ORDER BY at DESC, seq DESC LIMIT 1) AS latest,
+            (SELECT at FROM collie_manager_log AS n WHERE n.project = l.project
+              ORDER BY at DESC, seq DESC LIMIT 1) AS latestAt
+          FROM collie_manager_log AS l GROUP BY project
         `;
         known = {
           markers: new Map(
@@ -95,20 +145,32 @@ export const managerLogLayer = Layer.effect(ManagerLog)(
                 ] as const,
             ),
           ),
-          top: Arr.reduce(rows, 0, (top, row) => Math.max(top, row.latest)),
+          newest: new Map(
+            Arr.map(rows, (row) => [row.project, { at: row.latestAt, seq: row.latest }] as const),
+          ),
+          top: Arr.reduce(rows, 0, (top, row) => Math.max(top, row.top)),
           revised: Arr.reduce(rows, 0, (top, row) => Math.max(top, row.revised)),
         };
       }
       return known;
     });
-    const revise = (project: string, latest?: string) =>
+    const revise = (project: string, added?: { readonly at: string; readonly seq: number }) =>
       Effect.gen(function* () {
         const now = yield* knownNow;
         now.revised += 1;
         const was = now.markers.get(project);
+        const newest = now.newest.get(project);
+        const newer =
+          added !== undefined &&
+          (newest === undefined ||
+            added.at > newest.at ||
+            (added.at === newest.at && added.seq > newest.seq));
+        if (newer) {
+          now.newest.set(project, added);
+        }
         now.markers.set(project, {
-          latest: latest ?? was?.latest ?? "",
-          count: (was?.count ?? 0) + (latest === undefined ? 0 : 1),
+          latest: newer ? idOf(added.seq) : (was?.latest ?? ""),
+          count: (was?.count ?? 0) + (added === undefined ? 0 : 1),
           revision: now.revised,
         });
         return now.revised;
@@ -138,30 +200,52 @@ export const managerLogLayer = Layer.effect(ManagerLog)(
           Option.getOrNull(Option.flatMap(Arr.head(rows), (row) => decode(row.record))),
         ),
       );
+    const claimedOf = (
+      ask: { readonly request: string; readonly act: Action },
+      row:
+        | { readonly act: string; readonly result: string | null; readonly holder: string }
+        | undefined,
+    ) => {
+      if (row === undefined || (row.result === null && row.holder !== holder)) {
+        return undefined;
+      }
+      const act = Option.getOrUndefined(decodeAct(row.act));
+      if (!sameAct(act, ask.act)) {
+        const reused: Claimed = { state: "reused", kind: act?.kind ?? "another act" };
+        return reused;
+      }
+      if (row.result === null) {
+        const running: Claimed = { state: "running" };
+        return running;
+      }
+      const result = Option.getOrUndefined(decodeResult(row.result));
+      const done: Claimed | undefined =
+        result?.state === "applied" ? { state: "done", result } : undefined;
+      return done;
+    };
     return {
-      put: (project, request, entry, prior) =>
+      put: (project, request, entry) =>
         writes
           .withPermits(1)(
             Effect.gen(function* () {
               const now = yield* knownNow;
               const seq = now.top + 1;
               const written: ManagerLogEntry = { ...entry, id: idOf(seq) };
-              const inserted =
-                prior === undefined || prior === null
-                  ? yield* sql<{ readonly seq: number }>`
-                      INSERT INTO collie_manager_log (seq, project, request, record, revised)
-                      VALUES (${seq}, ${project}, ${request}, ${encode(written)}, ${now.revised + 1})
-                      ON CONFLICT (project, request) DO NOTHING
-                      RETURNING seq
-                    `
-                  : [];
+              const inserted = yield* sql<{ readonly seq: number }>`
+                INSERT INTO collie_manager_log (seq, project, request, record, revised, at)
+                VALUES (
+                  ${seq}, ${project}, ${request}, ${encode(written)}, ${now.revised + 1}, ${entry.at}
+                )
+                ON CONFLICT (project, request) DO NOTHING
+                RETURNING seq
+              `;
               if (inserted.length > 0) {
                 now.top = seq;
-                yield* revise(project, written.id);
+                yield* revise(project, { at: entry.at, seq });
                 yield* reactivity.invalidate([MANAGER_LOG]);
                 return written;
               }
-              const was = prior ?? (yield* recordOf(project, request));
+              const was = yield* recordOf(project, request);
               if (was === undefined) {
                 return written;
               }
@@ -186,32 +270,72 @@ export const managerLogLayer = Layer.effect(ManagerLog)(
             }),
           )
           .pipe(Effect.orDie),
-      receipts: (project, requests) =>
-        requests.length === 0
+      claim: (project, asks) =>
+        asks.length === 0
           ? Effect.succeed(new Map())
-          : sql<{ readonly request: string; readonly record: string }>`
-              SELECT request, record FROM collie_manager_log
-              WHERE project = ${project} AND request IN ${sql.in(requests)}
-            `.pipe(
-              Effect.map(
-                (rows) =>
-                  new Map(
-                    Arr.flatMap(rows, (row) =>
-                      Option.toArray(
-                        Option.map(decode(row.record), (entry) => [row.request, entry] as const),
-                      ),
-                    ),
-                  ),
-              ),
-              Effect.orDie,
-            ),
+          : writes
+              .withPermits(1)(
+                Effect.gen(function* () {
+                  const rows = yield* sql<{
+                    readonly request: string;
+                    readonly act: string;
+                    readonly result: string | null;
+                    readonly holder: string;
+                  }>`
+                    SELECT request, act, result, holder FROM collie_manager_claims
+                    WHERE project = ${project} AND request IN ${sql.in(Arr.map(asks, (ask) => ask.request))}
+                  `;
+                  const had = new Map(Arr.map(rows, (row) => [row.request, row] as const));
+                  const answers = new Map<string, Claimed>();
+                  const taken: Array<{ readonly request: string; readonly act: string }> = [];
+                  for (const ask of asks) {
+                    const claimed = claimedOf(ask, had.get(ask.request));
+                    if (claimed !== undefined) {
+                      answers.set(ask.request, claimed);
+                      continue;
+                    }
+                    answers.set(ask.request, { state: "fresh" });
+                    taken.push({ request: ask.request, act: encodeAct(ask.act) });
+                  }
+                  if (taken.length > 0) {
+                    yield* sql`
+                      INSERT INTO collie_manager_claims (project, request, act, holder)
+                      SELECT ${project}, value ->> 'request', value ->> 'act', ${holder}
+                      FROM json_each(${stringifyJson(taken)}) WHERE true
+                      ON CONFLICT (project, request) DO UPDATE
+                        SET act = excluded.act, result = NULL, holder = excluded.holder
+                    `;
+                  }
+                  return answers;
+                }),
+              )
+              .pipe(Effect.orDie),
+      settle: (project, request, result) =>
+        sql`
+          UPDATE collie_manager_claims SET result = ${encodeResult(result)}
+          WHERE project = ${project} AND request = ${request}
+        `.pipe(Effect.asVoid, Effect.orDie),
+      release: (project, requests) =>
+        requests.length === 0
+          ? Effect.void
+          : sql`
+              DELETE FROM collie_manager_claims
+              WHERE project = ${project} AND result IS NULL AND request IN ${sql.in(requests)}
+            `.pipe(Effect.asVoid, Effect.orDie),
       page: (project, before, limit) =>
         Effect.gen(function* () {
           const from = before === undefined ? null : seqOf(before);
+          const [cursor] =
+            from === null
+              ? []
+              : yield* sql<{ readonly at: string }>`
+                  SELECT at FROM collie_manager_log WHERE seq = ${from} AND project = ${project}
+                `;
           const rows = yield* sql<{ readonly seq: number; readonly record: string }>`
             SELECT seq, record FROM collie_manager_log
-            WHERE project = ${project} AND seq < ${from ?? Number.MAX_SAFE_INTEGER}
-            ORDER BY seq DESC LIMIT ${limit + 1}
+            WHERE project = ${project}
+              AND (at, seq) < (${cursor?.at ?? "~"}, ${cursor === undefined ? Number.MAX_SAFE_INTEGER : (from ?? 0)})
+            ORDER BY at DESC, seq DESC LIMIT ${limit + 1}
           `;
           const [counted] = yield* sql<{ readonly count: number }>`
             SELECT count(*) AS count FROM collie_manager_log WHERE project = ${project}
@@ -238,16 +362,18 @@ export const managerLogLayer = Layer.effect(ManagerLog)(
       ),
     } satisfies ManagerLogApi;
   }),
-);
+).pipe(Layer.provide(SecureRandom.layerWebCrypto));
 
-export const logPut = (
+export const logPut = (project: string, request: string, entry: Unwritten) =>
+  ManagerLog.use((log) => log.put(project, request, entry));
+export const logClaim = (
   project: string,
-  request: string,
-  entry: Unwritten,
-  prior?: ManagerLogEntry | null,
-) => ManagerLog.use((log) => log.put(project, request, entry, prior));
-export const logReceipts = (project: string, requests: ReadonlyArray<string>) =>
-  ManagerLog.use((log) => log.receipts(project, requests));
+  asks: ReadonlyArray<{ readonly request: string; readonly act: Action }>,
+) => ManagerLog.use((log) => log.claim(project, asks));
+export const logSettle = (project: string, request: string, result: ActResult) =>
+  ManagerLog.use((log) => log.settle(project, request, result));
+export const logRelease = (project: string, requests: ReadonlyArray<string>) =>
+  ManagerLog.use((log) => log.release(project, requests));
 export const logPage = (project: string, before?: string, limit = LOG_PAGE) =>
   ManagerLog.use((log) => log.page(project, before, Math.max(1, Math.min(limit, 100))));
 export const logEntry = (project: string, id: string) =>
@@ -322,6 +448,9 @@ export const inverseOf = (
           return [];
         }
         const was = first.was === undefined ? manager : first.was;
+        if (sameProject(was, last.membership.project)) {
+          return [];
+        }
         return [
           {
             task,

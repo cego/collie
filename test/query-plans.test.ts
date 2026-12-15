@@ -20,7 +20,8 @@ import { isVersionProbe, issued } from "./support/records";
 import { pushedBy } from "../src/pushes";
 import { ManagerLog, managerLogLayer } from "../src/manager-log";
 import { Tasks, tasksLayer, writeTask } from "../src/task";
-import { logManagerAct } from "../src/run-actions";
+import { projectsLayer, writeProject } from "../src/project";
+import { applyInverse, claimActs, logManagerAct } from "../src/run-actions";
 import { readEnv } from "../src/env";
 
 interface PlanRow {
@@ -695,7 +696,7 @@ test("a backlog read takes the Runs and the branch rows of all its Tasks in one 
     }).pipe(Effect.scoped),
   ));
 
-test("a Manager log page reads newest first by its index, and a warm board reads no log", () =>
+test("a Manager log page reads by act time through its index, claims are read in one statement, and a warm board reads no log", () =>
   runEffect(
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
@@ -712,10 +713,10 @@ test("a Manager log page reads newest first by its index, and a warm board reads
           "ManagerLog.page",
           yield* explain(
             sql,
-            `SELECT seq, record FROM collie_manager_log WHERE project = ? AND seq < ? ORDER BY seq DESC LIMIT ?`,
-            ["p", 10, 21],
+            `SELECT seq, record FROM collie_manager_log WHERE project = ? AND (at, seq) < (?, ?) ORDER BY at DESC, seq DESC LIMIT ?`,
+            ["p", "~", 10, 21],
           ),
-          { requireSubstrings: ["collie_manager_log_newest"] },
+          { requireSubstrings: ["collie_manager_log_at"] },
         );
         assertIndexed(
           "ManagerLog.put",
@@ -725,15 +726,17 @@ test("a Manager log page reads newest first by its index, and a warm board reads
             ["p", "r"],
           ),
         );
-        expect(
+        assertIndexed(
+          "ManagerLog.claim",
           yield* explain(
             sql,
-            `SELECT project, max(seq) AS latest, count(*) AS count, max(revised) AS revised FROM collie_manager_log GROUP BY project`,
+            `SELECT request, act, result, holder FROM collie_manager_claims WHERE project = ? AND request IN (?, ?, ?)`,
+            ["p", "m-1:0", "m-1:1", "m-1:2"],
           ),
-        ).toEqual(["SCAN collie_manager_log USING INDEX collie_manager_log_newest"]);
+        );
         for (const at of [1, 2, 3]) {
           yield* log.put("p", `r-${at}`, {
-            at: "2026-12-14T00:00:00.000Z",
+            at: `2026-12-14T00:00:0${at}.000Z`,
             kind: "acted",
             evidence: [],
           });
@@ -753,49 +756,35 @@ test("a Manager log page reads newest first by its index, and a warm board reads
           project: { installation: "inst-1", id: "p" },
           why: "Waiting on the API.",
         } as const;
+        const asks = Arr.map(["run-1", "run-2", "run-3"], (run, index) => ({
+          request: `m-1:${index}`,
+          act: { kind: "hold", run } as const,
+        }));
+        const claimed = yield* issued(claimActs(actor, asks));
+        expect(claimed.statements).toBe(2);
         const batch = yield* issued(
-          Effect.forEach(["run-1", "run-2", "run-3"], (run, index) =>
-            logManagerAct(env, { kind: "hold", run }, actor, `m-1:${index}`, {
-              state: "applied",
-              note: "held",
-            }),
+          Effect.forEach(asks, ({ request, act }) =>
+            logManagerAct(env, act, actor, request, { state: "applied", note: "held" }),
           ),
         );
-        expect(batch.statements).toBe(3);
-        assertIndexed(
-          "ManagerLog.receipts",
-          yield* explain(
-            sql,
-            `SELECT request, record FROM collie_manager_log WHERE project = ? AND request IN (?, ?, ?)`,
-            ["p", "m-1:0", "m-1:1", "m-1:2"],
-          ),
+        expect(batch.statements).toBe(6);
+        const replayed = yield* issued(claimActs(actor, asks));
+        expect(replayed.statements).toBe(1);
+        expect(Arr.map(asks, ({ request }) => replayed.value?.claimed.get(request)?.state)).toEqual(
+          ["done", "done", "done"],
         );
-        const replayed = yield* issued(
-          Effect.gen(function* () {
-            const known = yield* log.receipts("p", ["m-1:0", "m-1:1", "m-1:2"]);
-            yield* Effect.forEach(["run-1", "run-2", "run-3"], (run, index) =>
-              logManagerAct(
-                env,
-                { kind: "hold", run },
-                actor,
-                `m-1:${index}`,
-                { state: "applied", note: "held" },
-                known.get(`m-1:${index}`) ?? null,
-              ),
-            );
-            return known.size;
-          }),
-        );
-        expect(replayed).toMatchObject({ statements: 1, value: 3 });
         expect((yield* log.markers).get("p")).toMatchObject({ count: 6 });
       }).pipe(Effect.provide(layer));
     }).pipe(Effect.scoped),
   ));
 
-test("Tasks filed back together are read in one statement, and none is written unless every one is where it was left", () =>
+test("Tasks filed back together are read and written in one statement each, and none is written unless all are", () =>
   runEffect(
     Effect.gen(function* () {
-      const layer = tasksLayer.pipe(
+      const fs = yield* FileSystem.FileSystem;
+      const dir = yield* fs.makeTempDirectoryScoped({ prefix: "collie-file-back-" });
+      yield* fs.writeFileString(`${dir}/installation`, "inst-1");
+      const layer = Layer.mergeAll(tasksLayer, projectsLayer).pipe(
         Layer.provideMerge(storeLayer()),
         Layer.provideMerge(Layer.orDie(SqliteClient.layer({ filename: ":memory:" }))),
         Layer.provide(Reactivity.layer),
@@ -826,26 +815,50 @@ test("Tasks filed back together are read in one statement, and none is written u
             membership_seq: 2,
           });
         }
+        yield* writeProject({
+          id: payments.id,
+          name: "Payments",
+          created_at: "2026-12-14T08:00:00Z",
+        });
+        const where = Effect.map(
+          tasks.getMany(ids),
+          Arr.map((task) => task.project?.id),
+        );
         const stale = yield* issued(
           tasks.fileTogether(
             Arr.map(ids, (id, at) => ({ id, project: payments, expected: at === 2 ? 1 : 2 })),
           ),
         );
-        expect(stale.statements).toBe(1);
         expect(stale.value).toMatchObject({
           written: false,
           filed: [{ task: "task-3", result: "stale" }],
         });
-        const filed = yield* issued(
+        yield* sql`
+          CREATE TRIGGER refuse_second BEFORE UPDATE ON collie_tasks WHEN NEW.id = 'task-2'
+          BEGIN SELECT RAISE(ABORT, 'refused'); END
+        `;
+        const refused = yield* Effect.exit(
           tasks.fileTogether(Arr.map(ids, (id) => ({ id, project: payments, expected: 2 }))),
         );
-        expect(filed.statements).toBe(4);
-        expect(filed.value.written).toBe(true);
-        expect(Arr.map(filed.value.filed, (one) => one.result)).toEqual([
-          "filed",
-          "filed",
-          "filed",
-        ]);
+        expect(refused._tag).toBe("Failure");
+        expect(yield* where).toEqual([books.id, books.id, books.id]);
+        yield* sql`DROP TRIGGER refuse_second`;
+        const env = readEnv({ COLLIE_STATE_DIR: dir, COLLIE_CWD: "/project" });
+        const undone = yield* issued(
+          applyInverse(
+            env,
+            {
+              kind: "task_file",
+              filings: Arr.map(ids, (task) => ({ task, project: payments, expected: 2 })),
+            },
+            undefined,
+            { origin: "desktop", requestId: "u-1" },
+          ),
+        );
+        expect(undone.value).toMatchObject({ state: "applied", note: "3 filed back" });
+        expect(stale.statements).toBe(1);
+        expect(undone.statements).toBe(3);
+        expect(yield* where).toEqual([payments.id, payments.id, payments.id]);
       }).pipe(Effect.provide(layer));
-    }),
+    }).pipe(Effect.scoped),
   ));
