@@ -3388,7 +3388,11 @@ for another reason is reported as `<server>: could not connect: <Codex's error>`
 it, since the server is not in Codex's own config; a server Codex's config has is Codex's to report.
 Its threads run with no approval prompts and
 no sandbox, so its shell and file edits reach this computer without asking first, as on the
-other harnesses, and Collie's system prompt goes in as developer instructions. The Flock
+other harnesses, and Collie's system prompt goes in as developer instructions. Under that
+`never` policy Codex refuses any MCP tool not marked read-only, so Desktop pre-approves the
+tools of its own `collie_desktop` server, and only those: the chat can act, and Collie's host
+still decides what each action may do. Another server's tool that needs approval is still
+refused. The Flock
 chat's thread instead runs in Codex's `read-only` sandbox with `features.shell_tool = false`:
 with no shell it still views a local image with Codex's own `view_image`, reads other files
 only on a Machine, through `collie_read`, `collie_glob` and `collie_grep`, and cannot read a
@@ -4460,6 +4464,7 @@ the claims ([`stage`](workflows.md#stage)).
   "quiet_ms": 600000,
   "idle_close_ms": 3600000,
   "memory_hold": 10,
+  "cpu_hold": 1.5,
   "check_concurrency": "auto",
   "board_quiet_ms": 300000,
   "run_model": true,
@@ -4568,6 +4573,10 @@ A message you type into a Claude agent restarts its idle time.
 
 `memory_hold` ("Hold new work below free memory") is the percent of this Machine's total
 memory under which it is [Short of memory](#short-of-memory). 10 by default; 0 means never.
+
+`cpu_hold` ("Hold Checks at high CPU load") sets the one-minute load per effective core
+at which [Checks wait for CPU](#waiting-for-a-check-slot). It takes a positive number
+(default `1.5`) or `off` on this Machine alone.
 
 `check_concurrency` ("Checks at once") is how many Checks this Machine runs at once:
 `auto`, the default, or a whole number of at least 1. It is this Machine's own and is not
@@ -5476,7 +5485,7 @@ of its total. Memory pressure (`full avg10` in `/proc/pressure/memory`, on Linux
 and said, but never holds work by itself
 ([ADR-draft-new-work-waits-while-its-machine-is-short-of-memory](adr/draft-new-work-waits-while-its-machine-is-short-of-memory.md)).
 `memory_hold` is **Hold new work below free memory** under Settings, in Runs: 10 percent by
-default, shared across the Flock like every setting. At 0 a Machine is never short. Each host reads its own Machine: Linux `MemAvailable` and
+default, shared across the Flock. At 0 a Machine is never short. Each host reads its own Machine: Linux `MemAvailable` and
 `MemTotal` from `/proc/meminfo`, and the pressure where the kernel has it; macOS
 `kern.memorystatus_level`, the percent available, and `hw.memsize`, with no pressure. A
 Machine whose memory cannot be read is not short.
@@ -5539,8 +5548,19 @@ A Check over the cap waits after memory and disk are read, as a memory wait does
 reads `Waiting for a Check slot on vm-mk: 8 running.`, as do the record, `collie run show`
 and `collie_run`; the Run's log says what waited and for how long; `collie verify` prints
 the line before it runs the command; and the waiting agent's Output budget does not run. It
-starts when a Check ends, or at the next read 15 seconds on. Only Checks wait: at the cap,
-Runs still start and agents still launch. Nothing waits for load or CPU pressure.
+checks for a free slot when a Check ends or after 15 seconds.
+
+Before taking a free slot, a Check waits for CPU while the one-minute load average is at
+least `cpu_hold` times the Machine's effective cores. With the default of `1.5` on 24 cores,
+load 36 already holds a Check. The card reads `Waiting for CPU on vm-mk: load 62 on 24 cores.`
+The Run's log and `collie verify` give the same reading. The Check leaves the slot free and
+reads the load and setting again every 15 seconds. It starts on the first read below the
+threshold with a slot free. The wait spends no agent's Output budget and never fails the Run.
+
+Use `collie settings set cpu_hold 2` to raise the threshold to 48 on that Machine, or
+`collie settings set cpu_hold off` to disable the CPU wait at the next read. A stop ends
+the wait. Only Checks wait for CPU or a slot. Runs still start, agents still launch and
+rising load never stops a running Check.
 
 Every Run agent and every Check starts with a **Thread budget**: `GOMAXPROCS`,
 `RAYON_NUM_THREADS`, `UV_THREADPOOL_SIZE` and `VITEST_MAX_WORKERS` set to the same number.

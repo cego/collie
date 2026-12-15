@@ -698,6 +698,7 @@ fn woke_said(app: &App, face: &ProjectManager, now: f64, read: Option<&ManagerSu
 fn subscription_of(face: &ProjectManager) -> Option<(Subscription, &'static str)> {
     let provider = face.model.split('/').next().unwrap_or_default();
     match (face.harness.as_str(), provider) {
+        ("antigravity", _) => Some((Subscription::Antigravity, "Antigravity")),
         ("claude", _) | ("pi" | "opencode", "anthropic") => Some((Subscription::Claude, "Claude")),
         ("codex", _) | ("pi" | "opencode", "openai-codex") => {
             Some((Subscription::Chatgpt, "ChatGPT"))

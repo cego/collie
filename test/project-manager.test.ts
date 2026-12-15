@@ -233,26 +233,57 @@ test("a Manager whose agent_profile is not JSON is not started", () =>
   ));
 
 const OpencodeConfig = Schema.fromJsonString(
-  Schema.Struct({ plugin: Schema.Array(Schema.String) }),
+  Schema.Struct({
+    model: Schema.String,
+    plugins: Schema.Array(Schema.String),
+  }),
 );
 
-test("an OpenCode Manager carries Collie's status reporter, since OpenCode reports no state to core itself", () =>
+test("an OpenCode Manager carries Collie's status reporter and attaches to its per-manager server", () =>
   proves(
     "collie-manager-opencode-",
     (world, core) =>
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
-        yield* connect(world.state, { hostEnv: hostEnvOf(world, core) });
+        const bin = `${world.home}/fake-bin`;
+        yield* fs.makeDirectory(bin, { recursive: true });
+        yield* fs.writeFileString(
+          `${bin}/opencode`,
+          `#!${process.execPath}
+const srv = Bun.serve({
+  hostname: "127.0.0.1",
+  port: 0,
+  fetch(req) {
+    const url = new URL(req.url);
+    if (req.method === "POST" && url.pathname === "/api/session") {
+      return Response.json({ data: { id: "ses_mgr", location: { directory: process.cwd() } } });
+    }
+    return new Response("not found", { status: 404 });
+  },
+});
+console.log("server listening on http://127.0.0.1:" + srv.port);
+process.on("SIGTERM", () => { srv.stop(true); process.exit(0); });
+setInterval(() => {}, 60_000);
+`,
+          { mode: 0o755 },
+        );
+        yield* connect(world.state, {
+          hostEnv: { ...hostEnvOf(world, core), PATH: `${bin}:${Bun.env.PATH ?? ""}` },
+        });
         const project = yield* projectNamed(world, "Reported");
-        yield* writeConfigValue(world.config, "manager.agent", "opencode/gpt-5.5");
+        yield* writeConfigValue(world.config, "manager.agent", "opencode/openai/gpt-5.5");
         yield* open(world, project, "open-1");
         const launch = yield* lastLaunch(core, project, 1);
-        const { plugin } = yield* Schema.decodeUnknownEffect(OpencodeConfig)(
+        expect(launch.argv).toContain("--server");
+        expect(launch.argv).toContain("--session");
+        expect(launch.argv).not.toContain("--model");
+        expect(launch.env?.OPENCODE_SERVER_PASSWORD).toBeDefined();
+        const { model, plugins } = yield* Schema.decodeUnknownEffect(OpencodeConfig)(
           launch.env?.OPENCODE_CONFIG_CONTENT,
         );
-        const reporter = Arr.findFirst(plugin, Str.startsWith("file://"));
-        expect(Option.isSome(reporter)).toBe(true);
-        const source = yield* fs.readFileString(Str.slice(7)(Option.getOrElse(reporter, () => "")));
+        expect(model).toBe("openai/gpt-5.5");
+        const pluginDir = plugins.at(-1) ?? "";
+        const source = yield* fs.readFileString(`${pluginDir}/tui.js`);
         expect(source).toContain("]7501;state=");
       }),
     [],

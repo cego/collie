@@ -16,6 +16,7 @@ pub fn pinned_default(harness: &str) -> Option<&'static str> {
 
 pub fn harness_name(harness: &str) -> String {
     match harness {
+        "antigravity" => "Antigravity",
         "codex" => "Codex",
         "opencode" => "OpenCode",
         "claude" => "Claude Code",

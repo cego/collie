@@ -2,7 +2,6 @@ import { launchedAt } from "./support/records";
 import * as Arr from "effect/Array";
 import * as Rec from "effect/Record";
 import * as Str from "effect/String";
-import { pipe } from "effect/Function";
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import {
   Clock,
@@ -103,9 +102,11 @@ const OpenCodeLaunch = Schema.Struct({
     OPENCODE_CONFIG_CONTENT: Schema.fromJsonString(
       Schema.Struct({
         theme: Schema.String,
-        plugin: Schema.Array(Schema.String),
+        plugins: Schema.Array(Schema.String),
         mcp: Schema.Struct({
-          collie: Schema.Struct({ type: Schema.String, enabled: Schema.Boolean }),
+          servers: Schema.Struct({
+            collie: Schema.Struct({ type: Schema.String, disabled: Schema.Boolean }),
+          }),
         }),
       }),
     ),
@@ -113,9 +114,7 @@ const OpenCodeLaunch = Schema.Struct({
 });
 
 interface OpenCodePlugin {
-  readonly CollieStatus: () => Promise<{
-    readonly event: (input: { readonly event: Schema.Json }) => Promise<void>;
-  }>;
+  readonly handleEvent: (event: Schema.Json) => void;
 }
 
 const PiLaunch = Schema.Struct({ argv: Schema.Array(Schema.String) });
@@ -382,23 +381,16 @@ test("an OpenCode agent on core is launched with its reporter and its first prom
       );
       const content = env.OPENCODE_CONFIG_CONTENT;
       expect(content.theme).toBe("night");
-      expect(content.mcp.collie).toEqual({ type: "local", enabled: true });
-      expect(content.plugin).toHaveLength(3);
-      expect(content.plugin[0]).toBe("their-plugin");
-      expect(content.plugin[2]).toEndWith(".usage.js");
+      expect(content.mcp.servers.collie).toEqual({ type: "local", disabled: false });
+      expect(content.plugins).toHaveLength(2);
+      expect(content.plugins[0]).toBe("their-plugin");
+      expect(content.plugins[1]).toEndWith(".opencode-plugin");
       yield* fs.remove(sessionFile);
       const reporter = yield* Effect.promise(() => {
-        const returned: Promise<OpenCodePlugin> = import(
-          pipe(content.plugin[1] ?? "", Str.replace("file://", ""))
-        );
+        const returned: Promise<OpenCodePlugin> = import(`${content.plugins[1]}/tui.js`);
         return returned;
       });
-      const hooks = yield* Effect.promise(() => reporter.CollieStatus());
-      yield* Effect.promise(() =>
-        hooks.event({
-          event: { type: "session.created", properties: { info: { id: "ses_new" } } },
-        }),
-      );
+      reporter.handleEvent({ type: "session.created", data: { sessionID: "ses_new" } });
       expect(yield* fs.readFileString(sessionFile)).toBe("ses_new");
 
       const sends = Arr.filter(onCore, (call) => call.cmd === "terminal.send");

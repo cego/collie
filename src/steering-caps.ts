@@ -39,15 +39,27 @@ export const CAPABILITIES = {
     attribution: { status: "unproven", version_floor: "0.153.4", tested_at: null },
   },
   opencode: {
-    now: { status: "unproven", version_floor: "1.18.9", tested_at: null },
+    now: { status: "proven", version_floor: "2.5.1", tested_at: "2026-12-15" },
     interrupt: {
-      status: "unproven",
-      version_floor: "1.18.9",
-      tested_at: null,
+      status: "proven",
+      version_floor: "2.5.1",
+      tested_at: "2026-12-15",
       interrupt_key: ["Escape"],
     },
-    ack: { status: "unproven", version_floor: "1.18.9", tested_at: null },
-    attribution: { status: "unproven", version_floor: "1.18.9", tested_at: null },
+    ack: { status: "proven", version_floor: "2.5.1", tested_at: "2026-12-15" },
+    attribution: { status: "unproven", version_floor: "2.5.1", tested_at: null },
+  },
+  antigravity: {
+    now: { status: "proven", version_floor: "1.5.31", tested_at: "2026-12-15" },
+    interrupt: {
+      status: "proven",
+      version_floor: "1.5.31",
+      tested_at: "2026-12-15",
+      interrupt_key: ["Escape"],
+    },
+    ack: { status: "proven", version_floor: "1.5.31", tested_at: "2026-12-15" },
+    // WARNING: attribution requires a human typing at the pane; automated probes cannot prove it.
+    attribution: { status: "unproven", version_floor: "1.5.31", tested_at: null },
   },
   pi: {
     now: { status: "unproven", version_floor: "0.85.1", tested_at: null },
