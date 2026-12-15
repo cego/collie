@@ -20,6 +20,7 @@ fn runtime(app: App) -> Runtime<App> {
             scale: 1.0,
         },
     );
+    runtime.on_key = Some(collie_desktop_board::shell::on_key);
     runtime.frame(0.0);
     runtime
 }
@@ -50,6 +51,19 @@ fn each_sidebar_row_opens_its_page_and_the_toolbar_names_it() {
         });
         assert!(named, "nothing but the sidebar row says {}", page.title());
     }
+}
+
+/// Taps `key` without letting what moves land first, as a popover's surface is pressed.
+fn tap_in_place(runtime: &mut Runtime<App>, key: &str, at: f64) {
+    runtime.invalidate();
+    runtime.frame_at(at);
+    let (x, y) = runtime.find(key).unwrap_or_else(|| panic!("no {key}"));
+    runtime.pointer_move(x, y);
+    runtime.frame_at(at + 16.0);
+    runtime.pointer_down(x, y);
+    runtime.frame_at(at + 50.0);
+    runtime.pointer_up(x, y);
+    runtime.frame_at(at + 100.0);
 }
 
 #[test]
@@ -161,12 +175,13 @@ fn the_chats_width_is_taken_from_settings_and_saved_once_a_drag_lets_go() {
 #[test]
 fn the_windows_focus_reaches_an_open_terminal_and_its_scale_is_the_displays() {
     let mut app = App::default();
-    app.terminal = Some(collie_desktop_terminal::view::Tab::new(
-        None,
-        "laptop".into(),
-        80,
-        24,
-    ));
+    app.terminal = Some(collie_desktop_board::shell::panes::Held {
+        run: None,
+        id: 0,
+        agent: None,
+        said: None,
+        tab: collie_desktop_terminal::view::Tab::new(None, "laptop".into(), 80, 24),
+    });
     let mut runtime = Runtime::new(
         app,
         view,
@@ -229,7 +244,7 @@ fn texts(runtime: &Runtime<App>, prefix: &str) -> Vec<String> {
 }
 
 #[test]
-fn the_toolbar_says_each_accounts_busiest_window_and_opens_the_usage_page() {
+fn the_status_button_says_each_accounts_busiest_window_and_links_to_the_usage_page() {
     let harness = Harness::<App>::new();
     let mut app = live_app(&harness, &["mk-pc", "vm-mk"]);
     app.ask_usage_when_due(NOW);
@@ -274,14 +289,12 @@ fn the_toolbar_says_each_accounts_busiest_window_and_opens_the_usage_page() {
         texts(&runtime, "toolbar-usage-"),
         ["Claude 72%", "ChatGPT out"]
     );
-    let usage = runtime
-        .elements()
-        .iter()
-        .find(|e| e.key.as_deref() == Some("usage"))
-        .map(|e| e.label.clone())
-        .expect("the toolbar's Usage");
-    assert_eq!(usage.as_deref(), Some("Usage: Claude 72%, ChatGPT out"));
-    tap(&mut runtime, "usage", 100.0);
+    assert_eq!(
+        label_of(&runtime, "status"),
+        "Flock: 2 of 2 Machines reached. Usage: Claude 72%, ChatGPT out"
+    );
+    tap(&mut runtime, "status", 100.0);
+    tap_in_place(&mut runtime, "status-usage", 600.0);
     assert_eq!(runtime.state.nav.page, Page::Usage);
 }
 
@@ -349,7 +362,9 @@ fn the_board_row_counts_what_needs_you() {
     let mut app = live_app(&harness, &[]);
     let mut needs = snapshot("p-mk-pc", "mk-pc");
     needs["message"]["tasks"] = json!([{
-        "id": "t1", "name": "Ask", "project": "content", "state": "blocked", "steps": [],
+        "id": "t1", "name": "Ask", "project": "content", "state": "blocked",
+        "phase": "building", "needs": true,
+        "steps": [],
         "sentence": "", "age": "5m", "drift": null, "held": null, "heldBy": null,
         "decision": null, "agents": [], "children": [], "mr": null, "branch": null,
         "disposition": null, "landed": false, "ended": null, "mrState": null,
@@ -461,6 +476,361 @@ fn within_bounds(node: &Value, key: &str) -> Option<f64> {
         .find_map(|child| within_bounds(child, key))
 }
 
+fn task_card(id: &str, name: &str, more: Value) -> Value {
+    let mut task = json!({
+        "id": id, "name": name, "project": "content", "state": "active", "steps": [],
+        "sentence": format!("{name} is under way."), "age": "5m", "drift": null, "held": null,
+        "heldBy": null, "decision": null, "agents": [], "children": [], "mr": null,
+        "branch": null, "disposition": null, "landed": false, "ended": null, "mrState": null,
+        "planReady": false, "offer": null, "run": format!("r-{id}"), "runs": [format!("r-{id}")],
+        "at": NOW,
+    });
+    for (key, value) in more.as_object().into_iter().flatten() {
+        task[key] = value.clone();
+    }
+    task
+}
+
+/// mk-pc's board: `tasks` and the Payments Project.
+fn board_of(tasks: Vec<Value>) -> Value {
+    let mut board = snapshot("p-mk-pc", "mk-pc");
+    board["message"]["tasks"] = json!(tasks);
+    board["message"]["projects"] = json!([{"installation": "inst-mk-pc", "id": "project-payments",
+        "name": "Payments", "starred": false, "archived": false, "tasks": 1.0, "needs": 0.0}]);
+    board
+}
+
+fn in_payments() -> Value {
+    json!({"projectId": {"installation": "inst-mk-pc", "id": "project-payments"}})
+}
+
+fn element(runtime: &Runtime<App>, key: &str) -> Option<rune::ElementInfo> {
+    runtime
+        .elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some(key) && !e.exiting)
+}
+
+fn label_of(runtime: &Runtime<App>, key: &str) -> String {
+    element(runtime, key)
+        .and_then(|e| e.label.or(e.text))
+        .unwrap_or_else(|| panic!("no {key}"))
+}
+
+fn press(runtime: &mut Runtime<App>, key: rune::Key, mods: rune::Mods) {
+    runtime.key(rune::KeyEvent { key, mods });
+    runtime.frame(1.0);
+}
+
+fn ctrl_k(runtime: &mut Runtime<App>) {
+    let mods = rune::Mods {
+        ctrl: true,
+        cmd: true,
+        ..rune::Mods::default()
+    };
+    press(runtime, rune::Key::Command('k'), mods);
+}
+
+#[test]
+fn an_open_task_is_named_once_in_the_breadcrumb_and_its_project_crumb_shows_the_project() {
+    let harness = Harness::<App>::new();
+    let mut app = live_app(&harness, &[]);
+    app.apply(
+        serde_json::from_value(board_of(vec![task_card(
+            "t1",
+            "Handle duplicate refunds",
+            in_payments(),
+        )]))
+        .unwrap(),
+    );
+    let mut runtime = runtime(app);
+    assert_eq!(label_of(&runtime, "breadcrumb"), "Board");
+    tap(&mut runtime, "card-t1-name", 100.0);
+    assert_eq!(
+        label_of(&runtime, "breadcrumb"),
+        "Board › Payments › Handle duplicate refunds"
+    );
+    let toolbar = element(&runtime, "toolbar").expect("the title bar");
+    assert_eq!(toolbar.label, None, "the title bar has no title of its own");
+    tap(&mut runtime, "crumb-project", 600.0);
+    assert!(runtime.state.record.open.is_none());
+    assert_eq!(
+        runtime.state.nav.scope.as_ref().map(|s| s.id.as_str()),
+        Some("project-payments")
+    );
+    assert_eq!(label_of(&runtime, "breadcrumb"), "Board › Payments");
+}
+
+#[test]
+fn ctrl_k_finds_a_task_or_a_page_by_part_of_its_name_and_enter_opens_it() {
+    let harness = Harness::<App>::new();
+    let mut app = live_app(&harness, &[]);
+    app.apply(
+        serde_json::from_value(board_of(vec![
+            task_card("t1", "Handle duplicate refunds", in_payments()),
+            task_card("t2", "Rename the ledger", json!({})),
+        ]))
+        .unwrap(),
+    );
+    let mut runtime = runtime(app);
+    ctrl_k(&mut runtime);
+    assert!(
+        element(&runtime, "switcher-input").is_some(),
+        "the switcher is open"
+    );
+    press(
+        &mut runtime,
+        rune::Key::Text("dupl".into()),
+        rune::Mods::default(),
+    );
+    press(&mut runtime, rune::Key::Enter, rune::Mods::default());
+    let open = runtime
+        .state
+        .record
+        .open
+        .as_ref()
+        .expect("a record is open");
+    assert_eq!(open.run, "r-t1");
+    assert!(
+        element(&runtime, "switcher-input").is_none(),
+        "the switcher closed"
+    );
+
+    ctrl_k(&mut runtime);
+    press(
+        &mut runtime,
+        rune::Key::Text("usag".into()),
+        rune::Mods::default(),
+    );
+    press(&mut runtime, rune::Key::Enter, rune::Mods::default());
+    assert_eq!(runtime.state.nav.page, Page::Usage);
+}
+
+fn weekly(used: f64) -> Value {
+    json!({"kind": "weekly", "label": "Weekly", "model": null, "usedPercent": used,
+        "resetsAt": "2026-10-10T08:00:00Z", "reached": false})
+}
+
+#[test]
+fn the_status_button_says_what_is_unreached_and_the_busiest_usage_and_opens_their_detail() {
+    let harness = Harness::<App>::new();
+    let mut app = live_app(&harness, &["mk-pc", "vm-mk"]);
+    let lost = json!({"_tag": "Lost", "machine": {"profile": "p-vm-mk", "name": "vm-mk"},
+        "state": "unreachable", "reason": "ssh: connection refused", "at": 5});
+    app.apply(serde_json::from_value(lost).unwrap());
+    app.pages.usage.machines = serde_json::from_value(json!([usage_of(
+        "mk-pc",
+        vec![reading(
+            "claude",
+            "org:acct",
+            "me@example.com",
+            vec![window(40.0, false), weekly(90.0)],
+            "2026-10-08T07:57:00Z"
+        )]
+    )]))
+    .unwrap();
+    let mut runtime = runtime(app);
+    assert_eq!(texts(&runtime, "toolbar-usage-"), ["Claude 90%"]);
+    assert_eq!(
+        label_of(&runtime, "status"),
+        "Flock: 1 of 2 Machines reached · vm-mk: out of reach. Usage: Claude 90%"
+    );
+    assert_eq!(label_of(&runtime, "status-dot-p-vm-mk"), "vm-mk: Failed");
+    assert_eq!(label_of(&runtime, "status-dot-p-mk-pc"), "mk-pc: Done");
+
+    tap(&mut runtime, "status", 100.0);
+    assert_eq!(
+        label_of(&runtime, "status-machine-p-mk-pc"),
+        "mk-pc: reached"
+    );
+    assert_eq!(
+        label_of(&runtime, "status-machine-p-vm-mk"),
+        "vm-mk: out of reach"
+    );
+    let windows: Vec<String> = runtime
+        .elements()
+        .iter()
+        .filter(|e| e.role == "progressbar" && e.path.contains("status-detail"))
+        .filter_map(|e| e.label.clone())
+        .collect();
+    assert_eq!(windows, ["Session: 40%", "Weekly: 90%"]);
+    assert!(
+        element(&runtime, "status-usage").is_some(),
+        "a link to Usage"
+    );
+    tap_in_place(&mut runtime, "status-machines", 700.0);
+    assert_eq!(runtime.state.nav.page, Page::Machines);
+    assert!(
+        element(&runtime, "status-machines").is_none(),
+        "the popover closed"
+    );
+}
+
+fn sized(app: App, width: f32) -> Runtime<App> {
+    let mut runtime = Runtime::new(
+        app,
+        view,
+        (width, 900.0),
+        Env {
+            system_dark: true,
+            scale: 1.0,
+        },
+    );
+    runtime.on_key = Some(collie_desktop_board::shell::on_key);
+    settled(&mut runtime);
+    runtime
+}
+
+fn settled(runtime: &mut Runtime<App>) {
+    for _ in 0..3 {
+        runtime.settle_all();
+        runtime.frame(0.0);
+    }
+}
+
+/// The sidebar as a screen reader walks it: each group's name with a colon, then each row's
+/// name and, in brackets, the count it says.
+fn sidebar_said(runtime: &Runtime<App>) -> Vec<String> {
+    let tree = runtime.accessibility_json();
+    let mut said = Vec::new();
+    for part in ["sidebar-list", "sidebar-footer"] {
+        let part = keyed(&tree, part).unwrap_or_else(|| panic!("no {part}"));
+        for entry in part["children"].as_array().into_iter().flatten() {
+            let label = entry["name"].as_str().unwrap_or_default();
+            let count = entry["description"].as_str().unwrap_or_default();
+            said.push(match (entry["role"].as_str(), count) {
+                (Some("group"), _) => format!("{label}:"),
+                (_, "") => label.to_string(),
+                _ => format!("{label} ({count})"),
+            });
+        }
+    }
+    said
+}
+
+fn sidebar_width(runtime: &Runtime<App>) -> f64 {
+    within_bounds(&runtime.accessibility_json(), "sidebar-list").expect("the sidebar")
+}
+
+#[test]
+fn the_sidebar_groups_its_pages_under_flock_and_playbook() {
+    let runtime = sized(App::default(), 1600.0);
+    assert_eq!(
+        sidebar_said(&runtime),
+        [
+            "Board",
+            "Unsorted",
+            "Projects:",
+            "Archived",
+            "Flock:",
+            "Machines",
+            "Schedules",
+            "Usage",
+            "Playbook:",
+            "Workflows",
+            "Guidance",
+            "Artefacts",
+            "Settings",
+        ]
+    );
+}
+
+#[test]
+fn below_1300_points_the_sidebar_is_a_rail_that_says_what_it_did_and_the_toggle_unfolds_it() {
+    let mut runtime = sized(support::busy_board(), 1600.0);
+    let rows = |said: Vec<String>| -> Vec<String> {
+        said.into_iter().filter(|s| !s.ends_with(':')).collect()
+    };
+    let full = sidebar_said(&runtime);
+    assert!(full.contains(&"Board (1)".to_string()), "{full:?}");
+    assert!(sidebar_width(&runtime) > 160.0);
+
+    runtime.set_viewport((1200.0, 900.0), 1.0);
+    settled(&mut runtime);
+    assert!(sidebar_width(&runtime) < 60.0, "a rail");
+    assert_eq!(rows(sidebar_said(&runtime)), rows(full.clone()));
+
+    tap(&mut runtime, "sidebar-toggle", 100.0);
+    settled(&mut runtime);
+    assert!(sidebar_width(&runtime) > 160.0, "the full sidebar at 1200");
+    assert_eq!(sidebar_said(&runtime), full);
+}
+
+#[test]
+fn a_page_uses_the_width_of_a_wide_window() {
+    let harness = Harness::<App>::new();
+    let mut runtime = sized(support::flock_app(&harness), 1720.0);
+    runtime.update(|app, _| app.open_page(Page::Machines));
+    settled(&mut runtime);
+    let tree = runtime.accessibility_json();
+    let page = keyed(&tree, "machines-page").expect("the Machines page");
+    let content = within_bounds(page, "page-content").expect("its content");
+    assert!(content > 920.0, "{content}");
+    let prose: Vec<_> = runtime
+        .elements()
+        .into_iter()
+        .filter(|e| {
+            e.path.contains("machines-page")
+                && (e.path.contains("reach") || e.path.contains("in-sync"))
+                && e.text.as_deref().is_some_and(|t| !t.is_empty())
+        })
+        .collect();
+    assert!(!prose.is_empty(), "the page says how its Machines are");
+    for line in prose {
+        assert!(
+            line.rect[2] <= 680.0,
+            "prose keeps a reading measure: {:?} is {} wide",
+            line.text,
+            line.rect[2]
+        );
+    }
+}
+
+#[test]
+fn the_chat_toggle_counts_the_decisions_that_wait() {
+    let harness = Harness::<App>::new();
+    let mut app = live_app(&harness, &[]);
+    let asks = |run: &str| {
+        json!({"state": "blocked", "decision": {"kind": "question", "run": run, "id": "approve",
+            "step": "implement", "topic": "the path", "text": "Ship it?", "agent": null,
+            "options": [{"id": "yes", "title": "Yes", "subtitle": null}]}})
+    };
+    app.apply(
+        serde_json::from_value(board_of(vec![
+            task_card("t1", "Handle duplicate refunds", {
+                let mut more = asks("r-t1");
+                more["projectId"] = in_payments()["projectId"].clone();
+                more
+            }),
+            task_card("t2", "Rename the ledger", asks("r-t2")),
+            task_card("t3", "Tidy the docs", json!({})),
+        ]))
+        .unwrap(),
+    );
+    let mut runtime = runtime(app);
+    assert_eq!(texts(&runtime, "chat-decisions"), ["2"]);
+    assert!(
+        label_of(&runtime, "open-chat").ends_with("2 decisions wait"),
+        "{}",
+        label_of(&runtime, "open-chat")
+    );
+    runtime.update(|app, tx| {
+        app.open_scope(
+            Some(collie_desktop_board::board::model::Scope {
+                installation: "inst-mk-pc".into(),
+                id: "project-payments".into(),
+            }),
+            tx,
+        )
+    });
+    runtime.frame(0.0);
+    assert_eq!(
+        texts(&runtime, "chat-decisions"),
+        ["1"],
+        "a Project's toggle counts its own"
+    );
+}
+
 #[test]
 fn the_chat_dock_starts_closed_unless_settings_say_it_was_left_open() {
     let mut app = App::default();
@@ -510,37 +880,6 @@ fn opening_and_closing_the_dock_is_saved_for_the_next_start() {
         harness.fake.asked_of("setSettings"),
         [json!({ "chatOpen": true }), json!({ "chatOpen": false })]
     );
-}
-
-#[test]
-fn the_closed_chat_toggle_carries_what_waits_on_you_in_the_pages_scope() {
-    let mut runtime = runtime(support::busy_board());
-    let toggle = |runtime: &Runtime<App>| {
-        let elements = runtime.elements();
-        let label = |key: &str| {
-            elements
-                .iter()
-                .find(|e| e.key.as_deref() == Some(key) && !e.exiting)
-                .map(|e| e.label.clone().or(e.text.clone()).unwrap_or_default())
-        };
-        (label("open-chat").unwrap(), label("open-chat-waiting"))
-    };
-    assert_eq!(
-        toggle(&runtime),
-        ("Show the chat: 1 waits on you".into(), Some("1".into()))
-    );
-    runtime.update(|app, tx| {
-        app.open_scope(
-            Some(collie_desktop_board::board::model::Scope {
-                installation: "inst-pc".into(),
-                id: "ledger".into(),
-            }),
-            tx,
-        );
-    });
-    runtime.settle_all();
-    runtime.frame(0.0);
-    assert_eq!(toggle(&runtime), ("Show the chat".into(), None));
 }
 
 fn payments() -> collie_desktop_board::board::model::Scope {
@@ -708,4 +1047,501 @@ fn each_scope_keeps_whether_its_chat_is_open() {
     assert!(open(&mut runtime), "a Project's chat starts open");
     runtime.update(|app, tx| app.open_scope(None, tx));
     assert!(!open(&mut runtime), "the Flock's chat stays closed");
+}
+
+fn unsorted_task(id: &str, name: &str) -> Value {
+    task_card(id, name, json!({"projectId": null}))
+}
+
+#[test]
+fn the_unsorted_row_counts_every_machines_tasks_in_no_project() {
+    let harness = Harness::<App>::new();
+    let mut app = live_app(&harness, &[]);
+    app.apply(
+        serde_json::from_value(board_of(vec![
+            unsorted_task("t-1", "Refunds"),
+            task_card("t-2", "Payouts", in_payments()),
+        ]))
+        .unwrap(),
+    );
+    let mut vm = snapshot("p-vm-mk", "vm-mk");
+    vm["message"]["tasks"] = json!([
+        unsorted_task("t-3", "Ledger"),
+        task_card("t-4", "From an older host", json!({})),
+    ]);
+    app.apply(serde_json::from_value(vm).unwrap());
+    let runtime = sized(app, 1600.0);
+    let said = sidebar_said(&runtime);
+    assert_eq!(said[..2], ["Board", "Unsorted (2)"], "{said:?}");
+}
+
+fn drag_onto(runtime: &mut Runtime<App>, card: &str, row: &str) {
+    settled(runtime);
+    let (x, y) = runtime.find(card).unwrap_or_else(|| panic!("no {card}"));
+    let (to_x, to_y) = runtime.find(row).unwrap_or_else(|| panic!("no {row}"));
+    runtime.pointer_move(x, y);
+    runtime.frame(0.1);
+    runtime.pointer_down(x, y);
+    runtime.frame(0.1);
+    runtime.pointer_move(x + 20.0, y);
+    runtime.frame(0.1);
+    runtime.pointer_move(to_x, to_y);
+    runtime.frame(0.1);
+    runtime.pointer_up(to_x, to_y);
+    runtime.frame(0.1);
+}
+
+#[test]
+fn a_card_dragged_onto_a_project_or_unsorted_is_filed_there_and_nowhere_else() {
+    let harness = Harness::<App>::new();
+    harness.fake.will_answer("act", Ok(json!("1 filed")));
+    harness.fake.will_answer("act", Ok(json!("1 filed")));
+    let mut app = live_app(&harness, &[]);
+    let mut payouts = task_card("t-2", "Payouts", in_payments());
+    payouts["membershipSeq"] = json!(4.0);
+    app.apply(
+        serde_json::from_value(board_of(vec![unsorted_task("t-1", "Refunds"), payouts])).unwrap(),
+    );
+    let mut runtime = sized(app, 1600.0);
+    drag_onto(
+        &mut runtime,
+        "card-t-1",
+        "project-inst-mk-pc-project-payments",
+    );
+    drag_onto(&mut runtime, "card-t-2", "nav-unsorted");
+    // A Task in a Project, so a row that wrongly took it as Unsorted would send a filing.
+    drag_onto(&mut runtime, "card-t-2", "nav-machines");
+    let filings: Vec<Value> = harness
+        .fake
+        .asked_of("act")
+        .into_iter()
+        .map(|asked| asked["action"].clone())
+        .collect();
+    assert_eq!(
+        filings,
+        [
+            json!({"_tag": "TaskFile", "filings": [{"task": "t-1",
+                "project": {"installation": "inst-mk-pc", "id": "project-payments"}}]}),
+            json!({"_tag": "TaskFile", "filings": [{"task": "t-2", "expected": 4.0}]}),
+        ]
+    );
+}
+
+#[test]
+fn choosing_a_project_in_the_sidebar_opens_its_page_on_the_board_tab_and_the_breadcrumb_names_it() {
+    let harness = Harness::<App>::new();
+    let mut app = live_app(&harness, &[]);
+    app.apply(
+        serde_json::from_value(board_of(vec![task_card(
+            "t1",
+            "Handle duplicate refunds",
+            in_payments(),
+        )]))
+        .unwrap(),
+    );
+    let mut runtime = runtime(app);
+    tap(&mut runtime, "project-inst-mk-pc-project-payments", 100.0);
+    assert_eq!(label_of(&runtime, "breadcrumb"), "Board › Payments");
+    assert_eq!(label_of(&runtime, "project-name"), "Payments");
+    let tree = runtime.accessibility_json();
+    let chosen: Vec<(&str, bool)> = [
+        "project-tab-board",
+        "project-tab-about",
+        "project-tab-guidance",
+    ]
+    .into_iter()
+    .map(|key| {
+        let tab = keyed(&tree, key).unwrap_or_else(|| panic!("no {key}"));
+        let selected = tab["states"]
+            .as_array()
+            .is_some_and(|states| states.iter().any(|s| s == "selected"));
+        (key, selected)
+    })
+    .collect();
+    assert_eq!(
+        chosen,
+        [
+            ("project-tab-board", true),
+            ("project-tab-about", false),
+            ("project-tab-guidance", false),
+        ]
+    );
+    assert!(
+        element(&runtime, "card-t1").is_some(),
+        "the Board tab is the Project's board"
+    );
+}
+
+#[test]
+fn a_machines_served_suggestions_are_suggested_rows_under_the_projects_and_an_older_host_adds_none()
+{
+    let harness = Harness::<App>::new();
+    let mut app = live_app(&harness, &[]);
+    let mut pc = board_of(vec![
+        unsorted_task("t-1", "Refunds"),
+        unsorted_task("t-2", "Ledger"),
+    ]);
+    pc["message"]["suggestions"] = json!([
+        {"key": "repo:github.com/cego/content", "name": "Content",
+            "repository": "github.com/cego/content", "forge": "github", "tasks": ["t-1"]},
+        {"key": "linear:lp-1", "name": "Ledger v2", "linear": {"id": "lp-1", "name": "Ledger v2",
+            "url": "https://linear.app/cego/project/ledger-v2"}, "tasks": ["t-2"]},
+    ]);
+    app.apply(serde_json::from_value(pc).unwrap());
+    let mut older = snapshot("p-vm-mk", "vm-mk");
+    older["message"]["tasks"] = json!([unsorted_task("t-3", "Docs")]);
+    app.apply(serde_json::from_value(older).unwrap());
+    let runtime = sized(app, 1600.0);
+    let said = sidebar_said(&runtime);
+    let projects = said
+        .iter()
+        .position(|s| s == "Projects:")
+        .expect("Projects");
+    let archived = said.iter().position(|s| s == "Archived").expect("Archived");
+    let suggested: Vec<&str> = said[projects..archived]
+        .iter()
+        .filter(|s| s.ends_with("(suggested)"))
+        .map(String::as_str)
+        .collect();
+    assert_eq!(
+        suggested,
+        ["Content (suggested)", "Ledger v2 (suggested)"],
+        "{said:?}"
+    );
+    assert_eq!(
+        said.iter().filter(|s| s.ends_with("(suggested)")).count(),
+        2,
+        "vm-mk serves none: {said:?}"
+    );
+}
+
+use collie_desktop_board::shell::panes::{self, Side, Window};
+use collie_desktop_terminal::view::Link;
+use std::sync::{Arc, Mutex};
+use support::pane::{Panes, Queued, pane_core_logged, until};
+
+type Windows = Arc<Mutex<Vec<(usize, Window)>>>;
+
+const LIVE_CHAT: &str =
+    r#"{"terminal": "t1-chat", "harness": "claude", "model": "opus", "status": "blocked"}"#;
+
+/// mk-pc's board, where Handle duplicate refunds has a builder at work and its Task chat live and
+/// Rename the ledger has no Task chat, over a core that keeps what each pane is asked and sent.
+fn terminals_board(harness: &Harness<App>) -> (Runtime<App>, Queued, Panes, Windows) {
+    let mut app = live_app(harness, &[]);
+    let agents = json!({"agents": [{"name": "build", "status": "working", "now": null, "run": "r-t1"}],
+        "chat": serde_json::from_str::<Value>(LIVE_CHAT).unwrap()});
+    app.apply(
+        serde_json::from_value(board_of(vec![
+            task_card("t1", "Handle duplicate refunds", agents),
+            task_card("t2", "Rename the ledger", json!({})),
+        ]))
+        .unwrap(),
+    );
+    let (client, _, _, log) = pane_core_logged();
+    let queued: Queued = Arc::default();
+    let into = queued.clone();
+    app.go_to = Some(panes::opener(
+        client,
+        Arc::new(move |change| into.lock().unwrap().push(change)),
+    ));
+    let windows: Windows = Arc::default();
+    let asked = windows.clone();
+    app.pop_window = Some(Box::new(move |n, window, _: &str| {
+        asked.lock().unwrap().push((n, window))
+    }));
+    (runtime(app), queued, log, windows)
+}
+
+/// The switcher's list as it reads: each group's heading, then its items' names.
+fn switcher_said(runtime: &Runtime<App>) -> Vec<String> {
+    runtime
+        .elements()
+        .into_iter()
+        .filter(|e| !e.exiting)
+        .filter_map(|e| {
+            let key = e.key.as_deref()?;
+            if key.starts_with("switcher-group-") {
+                e.text.clone()
+            } else if key.starts_with("switcher-item-") {
+                e.label.clone()
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+fn type_in(runtime: &mut Runtime<App>, text: &str) {
+    press(runtime, rune::Key::Text(text.into()), rune::Mods::default());
+}
+
+fn chosen(node: &Value, name: &str) -> bool {
+    let checked = node["states"]
+        .as_array()
+        .is_some_and(|states| states.iter().any(|s| s == "selected"));
+    (node["name"] == name && checked)
+        || node["children"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|child| chosen(child, name))
+}
+
+fn choose_item(runtime: &mut Runtime<App>, name: &str) {
+    let mut downs = 0;
+    while !chosen(&runtime.accessibility_json(), name) {
+        downs += 1;
+        assert!(
+            downs < 30,
+            "the arrows never reach {name}: {:?}",
+            switcher_said(runtime)
+        );
+        press(runtime, rune::Key::Down, rune::Mods::default());
+    }
+    press(runtime, rune::Key::Enter, rune::Mods::default());
+}
+
+fn shown_is(app: &App, agent: &str) -> bool {
+    app.pane(Side::Shown)
+        .is_some_and(|held| held.agent.as_deref() == Some(agent) && held.link() == Link::Live)
+}
+
+#[test]
+fn ctrl_k_lists_a_tasks_live_chat_under_terminals_with_its_status_and_enter_draws_it() {
+    let harness = Harness::<App>::new();
+    let (mut runtime, queued, log, _) = terminals_board(&harness);
+    ctrl_k(&mut runtime);
+    type_in(&mut runtime, "dupl");
+    let said = switcher_said(&runtime);
+    let terminals = said
+        .iter()
+        .position(|s| s == "Terminals")
+        .unwrap_or_else(|| panic!("no Terminals group: {said:?}"));
+    assert_eq!(
+        said[terminals + 1],
+        "Handle duplicate refunds · Task chat · Waiting on you"
+    );
+    choose_item(
+        &mut runtime,
+        "Handle duplicate refunds · Task chat · Waiting on you",
+    );
+    until(&mut runtime, &queued, |app| shown_is(app, "t1-chat"));
+    let open = runtime
+        .state
+        .record
+        .open
+        .as_ref()
+        .expect("a record is open");
+    assert_eq!(open.run, "r-t1");
+    assert_eq!(runtime.state.record_tab(), "terminal");
+    assert_eq!(
+        log.lock().unwrap().asked.len(),
+        1,
+        "only the Task chat is attached"
+    );
+    assert!(
+        harness.fake.asked_of("taskChat").is_empty(),
+        "a live Task chat is drawn without asking its host to open it"
+    );
+}
+
+#[test]
+fn ctrl_k_lists_every_tasks_chat_live_ones_first_before_anything_is_typed() {
+    let harness = Harness::<App>::new();
+    let (mut runtime, _, _, _) = terminals_board(&harness);
+    ctrl_k(&mut runtime);
+    let said = switcher_said(&runtime);
+    let terminals = said
+        .iter()
+        .position(|s| s == "Terminals")
+        .unwrap_or_else(|| panic!("no Terminals group: {said:?}"));
+    assert_eq!(
+        said[terminals + 1..],
+        [
+            "Handle duplicate refunds · Task chat · Waiting on you",
+            "Rename the ledger · Task chat · Not started",
+        ]
+    );
+}
+
+#[test]
+fn in_a_small_window_the_switcher_scrolls_its_results_to_the_chosen_task_chat() {
+    let harness = Harness::<App>::new();
+    let mut app = live_app(&harness, &[]);
+    let names = [
+        "Handle duplicate refunds",
+        "Rename the ledger",
+        "Split the invoices",
+        "Retry failed payouts",
+        "Archive old receipts",
+        "Audit the refunds",
+        "Merge customer records",
+        "Close stale disputes",
+    ];
+    app.apply(
+        serde_json::from_value(board_of(
+            names
+                .iter()
+                .enumerate()
+                .map(|(n, name)| task_card(&format!("t{n}"), name, json!({})))
+                .collect(),
+        ))
+        .unwrap(),
+    );
+    let mut runtime = runtime(app);
+    runtime.set_viewport((800.0, 480.0), 1.0);
+    runtime.frame(1.0);
+    ctrl_k(&mut runtime);
+    let last = "Close stale disputes · Task chat · Not started";
+    let mut downs = 0;
+    while !chosen(&runtime.accessibility_json(), last) {
+        downs += 1;
+        assert!(downs < 60, "the arrows never reach {last}");
+        press(&mut runtime, rune::Key::Down, rune::Mods::default());
+    }
+    for at in 2..6 {
+        runtime.frame(at as f64);
+    }
+    assert_in_results(&runtime, |e| e.label.as_deref() == Some(last));
+
+    type_in(&mut runtime, "a");
+    for at in 6..10 {
+        runtime.frame(at as f64);
+    }
+    let first = runtime
+        .elements()
+        .into_iter()
+        .find(|e| !e.exiting && e.key.as_deref() == Some("switcher-item-0"))
+        .and_then(|e| e.label)
+        .expect("a result for “a”");
+    assert!(
+        chosen(&runtime.accessibility_json(), &first),
+        "a new query chooses its first result"
+    );
+    assert_in_results(&runtime, |e| e.key.as_deref() == Some("switcher-item-0"));
+
+    press(&mut runtime, rune::Key::Backspace, rune::Mods::default());
+    for at in 10..14 {
+        runtime.frame(at as f64);
+    }
+    let first = runtime
+        .elements()
+        .into_iter()
+        .find(|e| !e.exiting && e.key.as_deref() == Some("switcher-item-0"))
+        .and_then(|e| e.label)
+        .expect("a result with nothing typed");
+    assert!(
+        chosen(&runtime.accessibility_json(), &first),
+        "undoing an edit chooses the first result, not the one the arrows left"
+    );
+    assert_in_results(&runtime, |e| e.key.as_deref() == Some("switcher-item-0"));
+}
+
+fn assert_in_results(runtime: &Runtime<App>, is: impl Fn(&rune::ElementInfo) -> bool) {
+    let elements = runtime.elements();
+    let live = || elements.iter().filter(|e| !e.exiting);
+    let [_, list_top, _, list_height] = live()
+        .find(|e| e.key.as_deref() == Some("switcher-list"))
+        .expect("the results")
+        .rect;
+    let found = live().find(|e| is(e)).expect("the chosen result");
+    let [_, top, _, height] = found.rect;
+    assert!(
+        top >= list_top && top + height <= list_top + list_height,
+        "{:?} at {top}..{} is outside the results at {list_top}..{}",
+        found.label,
+        top + height,
+        list_top + list_height
+    );
+}
+
+#[test]
+fn choosing_a_task_chat_not_live_takes_task_chat_before_it_is_drawn() {
+    let harness = Harness::<App>::new();
+    let (mut runtime, queued, log, _) = terminals_board(&harness);
+    ctrl_k(&mut runtime);
+    type_in(&mut runtime, "ledger");
+    choose_item(&mut runtime, "Rename the ledger · Task chat · Not started");
+    assert_eq!(
+        harness.fake.asked_of("taskChat"),
+        [json!({"installation": "inst-mk-pc", "task": "t2"})]
+    );
+    assert!(
+        runtime.state.pane(Side::Shown).is_none(),
+        "nothing drawn before it opens"
+    );
+    assert!(log.lock().unwrap().asked.is_empty());
+    harness.fake.answer(
+        "taskChat",
+        Ok(
+            json!({"_tag": "Opened", "chat": {"terminal": "t2-chat", "harness": "claude",
+            "model": "opus", "attach": "hc attach t2-chat"}}),
+        ),
+    );
+    support::settle(&harness, &mut runtime);
+    until(&mut runtime, &queued, |app| shown_is(app, "t2-chat"));
+    assert_eq!(runtime.state.record_tab(), "terminal");
+    assert_eq!(
+        runtime.state.record.open.as_ref().map(|r| r.run.as_str()),
+        Some("r-t2")
+    );
+}
+
+#[test]
+fn a_popped_pane_and_one_drawn_in_the_record_are_each_focused_where_they_are() {
+    let harness = Harness::<App>::new();
+    let (mut runtime, queued, log, windows) = terminals_board(&harness);
+    runtime
+        .state
+        .go_to_pane("inst-mk-pc".into(), "r-t1".into(), "mk-pc".into());
+    until(&mut runtime, &queued, |app| shown_is(app, "build"));
+    runtime.update(|app, _| app.pop_out(Side::Shown));
+    until(&mut runtime, &queued, |app| shown_is(app, "t1-chat"));
+    let attached = log.lock().unwrap().asked.len();
+    windows.lock().unwrap().clear();
+    let chat = runtime.state.pane(Side::Shown).expect("the chat").id;
+
+    tap(&mut runtime, "quick-switcher", 100.0);
+    type_in(&mut runtime, "dupl");
+    let said = switcher_said(&runtime);
+    let at = |name: &str| said.iter().position(|s| s == name);
+    assert!(
+        at("Handle duplicate refunds · build · Working").is_some()
+            && at("Handle duplicate refunds · Task chat · Waiting on you").is_some(),
+        "each drawn pane is listed once: {said:?}"
+    );
+    assert_eq!(
+        said.iter().filter(|s| s.contains("Task chat")).count(),
+        1,
+        "the drawn Task chat is listed once: {said:?}"
+    );
+    choose_item(&mut runtime, "Handle duplicate refunds · build · Working");
+    assert_eq!(
+        *windows.lock().unwrap(),
+        [(0, Window::Focus)],
+        "its window is brought forward"
+    );
+
+    tap(&mut runtime, "quick-switcher", 400.0);
+    type_in(&mut runtime, "dupl");
+    choose_item(
+        &mut runtime,
+        "Handle duplicate refunds · Task chat · Waiting on you",
+    );
+    assert!(runtime.state.nav.switcher.is_none(), "the switcher closed");
+    type_in(&mut runtime, "x");
+    let typed = support::pane::typed_settled(&mut runtime, &log);
+    assert_eq!(
+        typed,
+        [(chat.to_string(), "x".to_string())],
+        "keys reach the record's chat"
+    );
+    assert_eq!(
+        log.lock().unwrap().asked.len(),
+        attached,
+        "nothing is attached twice"
+    );
+    assert_eq!(runtime.state.pane(Side::Shown).map(|h| h.id), Some(chat));
+    assert!(harness.fake.asked_of("taskChat").is_empty());
 }

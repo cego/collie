@@ -158,7 +158,7 @@ impl App {
 
     pub fn attach_dropped(&mut self, files: &[PathBuf]) {
         for file in files {
-            self.attach(Attaching::Here(file.display().to_string()));
+            self.attach_artefact(Attaching::Here(file.display().to_string()));
         }
     }
 
@@ -166,7 +166,7 @@ impl App {
         let link = self.pages.about.link.text.trim().to_string();
         if !link.is_empty() {
             self.pages.about.link = TextEdit::default();
-            self.attach(Attaching::Given(link, None));
+            self.attach_artefact(Attaching::Given(link, None));
         }
     }
 
@@ -180,10 +180,10 @@ impl App {
             return;
         }
         let title = (!title.is_empty()).then(|| title.to_string());
-        self.attach(Attaching::Given(at.to_string(), title));
+        self.attach_artefact(Attaching::Given(at.to_string(), title));
     }
 
-    fn attach(&mut self, attaching: Attaching) {
+    fn attach_artefact(&mut self, attaching: Attaching) {
         if self.about_archived() {
             return;
         }

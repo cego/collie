@@ -78,25 +78,25 @@ fn the_flow_map_rides_a_scroll_without_running_the_view() {
 #[test]
 fn what_the_core_says_while_the_board_scrolls_waits_until_it_rests() {
     let mut rt = board(false);
-    let open = rt.state.board.older_open;
+    let open = rt.state.board.needs_only;
     swipe(&mut rt);
     let now = rt
         .state
-        .take_change(Box::new(|app: &mut App| app.board.older_open ^= true));
+        .take_change(Box::new(|app: &mut App| app.board.needs_only ^= true));
     assert!(!now, "held while the board scrolls");
-    assert_eq!(rt.state.board.older_open, open);
+    assert_eq!(rt.state.board.needs_only, open);
     assert!(
         !rt.state.release_held(),
         "still held a moment after the hand"
     );
     std::thread::sleep(Duration::from_millis(250));
     assert!(rt.state.release_held(), "applied once the board rests");
-    assert_eq!(rt.state.board.older_open, !open);
+    assert_eq!(rt.state.board.needs_only, !open);
     let next = rt
         .state
-        .take_change(Box::new(|app: &mut App| app.board.older_open ^= true));
+        .take_change(Box::new(|app: &mut App| app.board.needs_only ^= true));
     assert!(next, "at rest a change applies at once");
-    assert_eq!(rt.state.board.older_open, open);
+    assert_eq!(rt.state.board.needs_only, open);
 }
 
 fn has(rt: &Runtime<App>, key: &str) -> bool {

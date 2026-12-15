@@ -219,6 +219,36 @@ pub fn settings() -> Vec<Setting> {
                 "When the agent a step would run on has used up its subscription, the step runs on the first of these with usage left: a harness, or harness/model, in order. Empty keeps it waiting for the reset.",
             ),
         ),
+        of(
+            "manager.agent",
+            Text,
+            "claude/opus",
+            words(
+                "Agents",
+                "Project Manager",
+                "The harness, or harness/model, every Project's Manager runs on, unless its Project overrides it.",
+            ),
+        ),
+        of(
+            "manager.effort",
+            Text,
+            "high",
+            words(
+                "Agents",
+                "Project Manager's reasoning effort",
+                "How hard every Project's Manager thinks, unless its Project overrides it.",
+            ),
+        ),
+        of(
+            "manager.fallbacks",
+            List,
+            "",
+            words(
+                "Agents",
+                "Project Manager falls back to",
+                "When a Project Manager's agent has used up its subscription, the first of these with usage left: a harness, or harness/model, in order.",
+            ),
+        ),
         choice(
             "permissions",
             &["auto", "bypass", "harness"],

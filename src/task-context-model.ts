@@ -6,6 +6,7 @@ export const SpecTicketView = Schema.Struct({
   id: Schema.String,
   title: Schema.String,
   blockedBy: Schema.Array(Schema.String),
+  repo: Schema.optionalKey(Schema.NullOr(Schema.String)),
   criteria: Schema.Array(Schema.String),
   afterMerge: Schema.Array(Schema.String),
 });
@@ -18,7 +19,9 @@ export const SpecView = Schema.Struct({
   objective: Schema.String,
   done: Schema.NullOr(Schema.String),
   text: Schema.String,
-  tickets: Schema.Array(SpecTicketView),
+  tickets: Schema.Array(
+    Schema.Struct({ ...SpecTicketView.fields, text: Schema.optionalKey(Schema.String) }),
+  ),
   // WARNING: where it came from, so an adopted revision opens its Run's plan as it stood.
   source: Schema.NullOr(
     Schema.Struct({
@@ -178,6 +181,10 @@ export const FinishedTaskView = Schema.Struct({
   ending: Schema.optionalKey(Schema.String),
   mr: Schema.optionalKey(Schema.String),
   archivedBy: Schema.optionalKey(Schema.Literals(["age", "hand"])),
+  // WARNING: only on a `merged` Ending into a branch other than the default branch; absent from a Task archived before it was recorded.
+  mergedInto: Schema.optionalKey(
+    Schema.Struct({ branch: Schema.String, shared: Schema.optionalKey(Schema.String) }),
+  ),
 }).annotate({ identifier: "FinishedTask" });
 
 // WARNING: newest archived first; `next` is the cursor of the page after this one, null at the last.

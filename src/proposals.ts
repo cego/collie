@@ -56,6 +56,8 @@ export const RecordSchema = Schema.Struct({
     }),
   ),
   by: Schema.String,
+  // WARNING: the Project whose Manager raised it, so its Manager reads as waiting on the operator.
+  manager: Schema.optionalKey(Schema.String),
   state: Schema.Literal("pending"),
 });
 
@@ -111,6 +113,8 @@ export interface ProposalsApi {
   readonly lines: (journal: string) => Effect.Effect<ReadonlyArray<ProposalLine>>;
   readonly ofRun: (run: string) => Effect.Effect<ReadonlyArray<ProposalLine>>;
   readonly all: Effect.Effect<ReadonlyArray<ProposalLine>>;
+  readonly ofManagers: Effect.Effect<ReadonlyArray<ProposalLine>>;
+  readonly guidanceWaiting: Effect.Effect<ReadonlyMap<string, number>>;
   readonly journalOf: (id: string) => Effect.Effect<string | null>;
   readonly append: (journal: string, line: ProposalLine) => Effect.Effect<void>;
   // WARNING: the read and the append are one act, so two confirmations cannot both pass.
@@ -142,6 +146,17 @@ export const proposalsLayer = Layer.effect(Proposals)(
         `.pipe(Effect.map(decoded), Effect.orDie),
       all: sql<{ readonly line: string }>`SELECT line FROM collie_proposals ORDER BY seq`.pipe(
         Effect.map(decoded),
+        Effect.orDie,
+      ),
+      ofManagers: sql<{ readonly line: string }>`
+        SELECT line FROM collie_proposals WHERE proposal IN (
+          SELECT proposal FROM collie_proposals WHERE manager IS NOT NULL
+        )
+      `.pipe(Effect.map(decoded), Effect.orDie),
+      guidanceWaiting: sql<{ readonly project: string; readonly waiting: number }>`
+        SELECT project, count(*) AS waiting FROM collie_guidance_waiting GROUP BY project
+      `.pipe(
+        Effect.map((rows) => new Map(Arr.map(rows, (row) => [row.project, row.waiting] as const))),
         Effect.orDie,
       ),
       journalOf: (id) =>
@@ -179,6 +194,8 @@ export const proposalsOf = (run: string) => Proposals.use((proposals) => proposa
 
 export const everyProposal = Proposals.use((proposals) => proposals.all);
 
+export const guidanceWaiting = Proposals.use((proposals) => proposals.guidanceWaiting);
+
 export const journalOf = (id: string) => Proposals.use((proposals) => proposals.journalOf(id));
 
 export const append = (journal: string, line: ProposalLine) =>
@@ -186,7 +203,7 @@ export const append = (journal: string, line: ProposalLine) =>
 
 export const read = (journal: string) => Proposals.use((proposals) => proposals.lines(journal));
 
-const atomically = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+export const atomically = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
   Proposals.use((proposals) => proposals.atomically(effect));
 
 export interface Recorded {
@@ -198,10 +215,11 @@ export interface Recorded {
   readonly card?: { readonly id: string; readonly revision: string };
   readonly incarnations?: Record<string, string>;
   readonly escalation?: ProposalRecord["escalation"];
+  readonly manager?: string;
   readonly by: string;
 }
 
-export const record = Effect.fn("Proposals.record")(function* (journal: string, what: Recorded) {
+export const proposalLine = Effect.fn("Proposals.line")(function* (what: Recorded) {
   const now = yield* DateTime.now;
   const at = DateTime.formatIso(now);
   // WARNING: the clock alone does not tell two identical proposals apart.
@@ -223,8 +241,15 @@ export const record = Effect.fn("Proposals.record")(function* (journal: string, 
   const bound: ProposalRecord = what.card === undefined ? line : { ...line, card: what.card };
   const addressed: ProposalRecord =
     what.incarnations === undefined ? bound : { ...bound, incarnations: what.incarnations };
-  const written: ProposalRecord =
+  const escalated: ProposalRecord =
     what.escalation === undefined ? addressed : { ...addressed, escalation: what.escalation };
+  const written: ProposalRecord =
+    what.manager === undefined ? escalated : { ...escalated, manager: what.manager };
+  return written;
+});
+
+export const record = Effect.fn("Proposals.record")(function* (journal: string, what: Recorded) {
+  const written = yield* proposalLine(what);
   yield* atomically(append(journal, written));
   return written;
 });
@@ -340,9 +365,51 @@ export const isDescription = (line: ProposalRecord) =>
 
 const takesWording = (line: ProposalRecord) => isGuidance(line) || isDescription(line);
 
+export const LEFT_AS_IT_IS = "left as it is";
+
+type Completed = Extract<Action, { readonly kind: "linear_complete" }>;
+export interface FinishedMove {
+  readonly proposal: string;
+  readonly at: string;
+  readonly action: Completed;
+  back: boolean;
+}
+
+// WARNING: a move back is matched by issue to every applied move before it, so a later move of the issue can be undone again.
+export const finishedMoves = (lines: ReadonlyArray<ProposalLine>) => {
+  const proposals = new Map<string, ProposalRecord>();
+  const confirmedAt = new Map<string, string>();
+  const moves: Array<FinishedMove> = [];
+  for (const line of lines) {
+    if (line.kind === "proposal") {
+      proposals.set(line.id, line);
+    } else if (line.kind === "confirmed") {
+      confirmedAt.set(line.id, line.at);
+    } else if (line.kind === "step" && line.state === "applied") {
+      const action = proposals.get(line.proposal)?.actions[line.index];
+      if (action?.kind === "linear_complete") {
+        moves.push({
+          proposal: line.proposal,
+          at: confirmedAt.get(line.proposal) ?? line.at,
+          action,
+          back: false,
+        });
+      } else if (action?.kind === "linear_move_back") {
+        for (const move of moves) {
+          move.back ||= move.action.issue === action.issue;
+        }
+      }
+    }
+  }
+  return moves;
+};
+
+export const isFinishedSuggestion = (line: ProposalRecord) =>
+  line.actions.length > 0 && Arr.every(line.actions, (action) => action.kind === "linear_complete");
+
 // WARNING: what waits for the operator never expires and only a human's word answers it.
 const waitsForOperator = (line: ProposalRecord) =>
-  line.escalation !== undefined || takesWording(line);
+  line.escalation !== undefined || takesWording(line) || isFinishedSuggestion(line);
 
 const lapsed = (line: ProposalRecord, nowMs: number) =>
   !waitsForOperator(line) && epochMs(line.expires_at) <= nowMs;
@@ -371,6 +438,17 @@ function unanswered(lines: ReadonlyArray<ProposalLine>, nowMs: number) {
   return records;
 }
 
+const answersTo = (lines: ReadonlyArray<ProposalLine>, id: string) =>
+  Arr.filter(
+    lines,
+    (line): line is Schema.Schema.Type<typeof SettledSchema> =>
+      (line.kind === "confirmed" || line.kind === "declined") && line.id === id,
+  );
+
+// WARNING: a human's later yes outranks their Not now on the same Proposal.
+export const effectiveAnswer = (answers: ReadonlyArray<Schema.Schema.Type<typeof SettledSchema>>) =>
+  Option.getOrUndefined(Arr.findFirst(answers, (line) => line.kind === "confirmed")) ?? answers[0];
+
 // WARNING: pure: the caller writes under the lock, so the check and the write are one act.
 export function judgeConfirmation(
   lines: ReadonlyArray<ProposalLine>,
@@ -395,13 +473,20 @@ export function judgeConfirmation(
     return returned;
   }
 
-  const settled = Option.getOrUndefined(
-    Arr.findFirst(
-      lines,
-      (line) => (line.kind === "confirmed" || line.kind === "declined") && line.id === id,
-    ),
+  const answers = answersTo(lines, id);
+  const settled = effectiveAnswer(answers);
+  const latestSuggestion = Arr.findLast(
+    lines,
+    (line): line is ProposalRecord => line.kind === "proposal" && isFinishedSuggestion(line),
   );
-  if (settled) {
+  // WARNING: only the human's Not now on the Project's latest suggestion is undone by a later yes.
+  const putOff =
+    answers.length === 1 &&
+    settled?.kind === "declined" &&
+    doorIn(settled.by) !== "host" &&
+    Option.isSome(latestSuggestion) &&
+    latestSuggestion.value.id === id;
+  if (settled && !putOff) {
     const returned: Confirmed | { readonly refused: ConfirmRefusal; readonly detail: string } = {
       refused: "not_pending",
       detail: `"${id}" is already ${settled.kind}`,
@@ -534,12 +619,7 @@ export const decline = Effect.fn("Proposals.decline")(function* (
         return settledAs("not_found", `no proposal "${id}"`, id);
       }
       // WARNING: a second answer would leave the journal saying both confirmed and declined.
-      const settled = Option.getOrUndefined(
-        Arr.findFirst(
-          lines,
-          (line) => (line.kind === "confirmed" || line.kind === "declined") && line.id === id,
-        ),
-      );
+      const settled = effectiveAnswer(answersTo(lines, id));
       if (settled) {
         return settledAs("not_pending", `"${id}" is already ${settled.kind}`, id);
       }
@@ -549,7 +629,7 @@ export const decline = Effect.fn("Proposals.decline")(function* (
   );
 });
 
-const doorIn = (by: string) =>
+export const doorIn = (by: string) =>
   pipe(
     by,
     Str.slice(
@@ -841,17 +921,27 @@ const NOT_ABOUT_A_RUN: ReadonlySet<ActionKind> = new Set([
   "project_restore",
   "project_link_linear",
   "project_set_repository",
+  "project_shared_branch",
   "project_suggestion_dismiss",
   "project_unlink_linear",
   "linear_intake",
   "issue_intake",
   "linear_publish",
   "linear_progress",
+  "linear_complete",
+  "linear_move_back",
   "task_file",
   "task_follow",
   "task_unfollow",
   "task_archive",
   "task_restore",
+  "task_chat",
+  "manager_open",
+  "manager_set",
+  "manager_tell",
+  "manager_rotate",
+  "manager_reply",
+  "task_start",
   "task_edit_spec",
   "task_adopt_plan",
   "criterion_tick",
@@ -923,6 +1013,14 @@ export function admit(action: Action, ctx: AdmissionContext) {
     return "revision_moved";
   }
   return null;
+}
+
+export function raisedByManagers(lines: ReadonlyArray<ProposalLine>, nowMs: number) {
+  return new Set(
+    Arr.flatMap(unanswered(lines, nowMs), (line) =>
+      line.manager === undefined ? [] : [line.manager],
+    ),
+  );
 }
 
 // WARNING: names no Run, so pendingFor would let these expire unseen.

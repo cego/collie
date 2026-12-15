@@ -43,6 +43,7 @@ const RELEASE = "Release";
 const STAGE = "Stage";
 const CHECK_STAGE = "Check Stage again";
 const FINISH = "Finish";
+const MERGE = "Merge";
 
 const next = step({
   id: "next",
@@ -134,7 +135,7 @@ export default defineWorkflow({
       ships: "release",
       confirm:
         "Release waits until the merge request is approved, green and proved at its head, then asks for your go. On it, it merges, tags the release and deploys the tag to stage where it has one; production waits for a second go.",
-      eligible: (facts) => facts.mrUrl !== null,
+      eligible: (facts) => facts.mrUrl !== null && facts.sharedTarget === undefined,
     },
     {
       id: "merge",
@@ -156,7 +157,7 @@ export default defineWorkflow({
       workflow: "stage",
       when: "succeeded",
       inputs: { mr: "merge-request" },
-      eligible: (facts) => facts.mrUrl !== null,
+      eligible: (facts) => facts.mrUrl !== null && facts.sharedTarget === undefined,
     },
     {
       id: "follow-up",
@@ -312,6 +313,33 @@ const releasing = (delivered: {
         yield* forecast(delivery);
         return mr;
       }
+    }
+    const shared = yield* Activity.make({
+      name: "shared-target",
+      success: Schema.NullOr(Schema.String),
+      execute: Effect.map(host.sharedTarget(mr, delivered.cwd), (one) => one?.branch ?? null),
+    });
+    if (shared !== null) {
+      const chosen = yield* next(
+        ask({
+          name: "next",
+          prompt: `${mr} merges into ${shared}: Release and Stage happen on ${shared}'s final merge request. What next?`,
+          options: [{ id: MERGE, recommended: true }, FINISH],
+        }),
+        { round: 1 },
+      );
+      if (chosen !== MERGE) {
+        return mr;
+      }
+      const children = yield* Children;
+      const child = yield* children.start({
+        invocation: "release",
+        workflow: "release",
+        input: { mr, ship: "merge" },
+      });
+      return `${mr}; ${String(yield* children.result(child))}`;
+    }
+    if (delivered.then === "") {
       let stageFailed = "";
       let failedStage = "";
       const stageRefusal = (name: string) =>

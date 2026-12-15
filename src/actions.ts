@@ -3,7 +3,7 @@ import * as Str from "effect/String";
 import { pipe as pipe_ } from "effect/Function";
 import { Effect, Predicate, Result, Schema, Struct } from "effect";
 import { VerifySpecSchema } from "./verify-spec";
-import { ProjectRef as ProjectRefSchema } from "./project";
+import { ProjectRef as ProjectRefSchema, QuietHours, CHECK_INS } from "./project";
 import { SavedStart } from "./schedule-model";
 import { stringifyJson } from "./json";
 
@@ -116,8 +116,9 @@ export const ActionSchema = Schema.Union([
     ),
     repository: Schema.optionalKey(Repository),
     linear: Schema.optionalKey(
-      Schema.String.annotate({
-        description: "The Linear project's URL, slug id or id, linked in the same operation",
+      Schema.NullOr(Schema.String).annotate({
+        description:
+          "The Linear project's URL, slug id or id, linked in the same operation; null links none, not even a suggestion's",
       }),
     ),
     description: Schema.optionalKey(
@@ -147,6 +148,16 @@ export const ActionSchema = Schema.Union([
       description: "The Project's id, or <machine>:<project> in Flock chat",
     }),
     repository: Schema.NullOr(Repository),
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("project_shared_branch"),
+    project: Schema.String.annotate({ description: "The Project's id" }),
+    name: Schema.String.annotate({ description: "What the shared branch is called" }),
+    branch: Schema.optionalKey(
+      Schema.String.annotate({
+        description: "The branch on origin; feature/<slug of name> when left out",
+      }),
+    ),
   }),
   ...Arr.map(
     ["project_star", "project_unstar", "project_archive", "project_restore"] as const,
@@ -198,6 +209,21 @@ export const ActionSchema = Schema.Union([
     // WARNING: the caller words it for Linear's readers; the Task's own words may hold private context.
     text: Schema.String.annotate({ description: "The public words the linked issue shows" }),
   }),
+  // WARNING: proposed only by the host, and carried out only on a human's yes.
+  Schema.Struct({
+    kind: Schema.Literal("linear_complete"),
+    project: Schema.String,
+    issue: Schema.String,
+    identifier: Schema.String,
+    state: Schema.Struct({ id: Schema.String, name: Schema.String }),
+    from: Schema.Struct({ id: Schema.String, name: Schema.String }),
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("linear_move_back"),
+    issue: Schema.String.annotate({
+      description: "The moved issue's id or identifier, from the Project backlog's moved",
+    }),
+  }),
   Schema.Struct({
     kind: Schema.Literal("task_file"),
     filings: Schema.Array(
@@ -218,12 +244,90 @@ export const ActionSchema = Schema.Union([
   Schema.Struct({ kind: Schema.Literal("task_archive"), task: Schema.String }),
   Schema.Struct({ kind: Schema.Literal("task_restore"), task: Schema.String }),
   Schema.Struct({
+    kind: Schema.Literal("task_chat"),
+    task: Schema.String,
+    workspace: Schema.optionalKey(Schema.String),
+    text: Schema.optionalKey(Schema.String),
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("manager_open"),
+    project: Schema.String.annotate({ description: "The Project's id" }),
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("manager_set"),
+    project: Schema.String.annotate({ description: "The Project's id" }),
+    agent: Schema.optionalKey(
+      Schema.String.annotate({ description: "harness or harness/model, as a fallbacks entry" }),
+    ),
+    effort: Schema.optionalKey(Schema.String),
+    fallbacks: Schema.optionalKey(Schema.Array(Schema.String)),
+    default: Schema.optionalKey(
+      Schema.Literal(true).annotate({
+        description: "Clears this Project's override, back to the manager settings",
+      }),
+    ),
+    wake: Schema.optionalKey(
+      Schema.Struct({
+        routine: Schema.optionalKey(
+          Schema.Literals(["warm", "next"]).annotate({
+            description:
+              "warm: routine News wakes it within five minutes of its last turn; next: routine waits for its next wake",
+          }),
+        ),
+        quiet: Schema.optionalKey(
+          Schema.NullOr(QuietHours).annotate({
+            description:
+              "HH:MM to HH:MM in the host's time zone when only urgent News wakes it; null clears",
+          }),
+        ),
+        checkIn: Schema.optionalKey(Schema.Literals(CHECK_INS)),
+      }),
+    ),
+    paused: Schema.optionalKey(
+      Schema.Boolean.annotate({ description: "true stops its wakes and check-in; false resumes" }),
+    ),
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("manager_tell"),
+    project: Schema.String.annotate({ description: "The Project's id" }),
+    words: Schema.optionalKey(
+      Schema.String.annotate({ description: "Sent with what is held; left out, it wakes it now" }),
+    ),
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("manager_rotate"),
+    project: Schema.String.annotate({ description: "The Project's id" }),
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("manager_reply"),
+    to: Schema.String.annotate({ description: "Who or what this answers" }),
+    words: Schema.String,
+  }),
+  Schema.Struct({
     kind: Schema.Literal("task_edit_spec"),
     task: Schema.String,
     text: Schema.String,
     rationale: Schema.optionalKey(Schema.String),
     // WARNING: the revision the editor saw; an edit that names another is refused with the current one.
     base_revision: Schema.Int,
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("task_start"),
+    task: Schema.String,
+    // WARNING: the spec revision the caller read; a moved spec refuses it, naming the current one.
+    revision: Schema.Int,
+    workflow: Schema.optionalKey(
+      Schema.String.annotate({
+        description: "A Workflow whose launch Input is a work source; implement when left out",
+      }),
+    ),
+    inputs: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
+    workspace: Schema.optionalKey(
+      Schema.String.annotate({
+        description:
+          "Where it is placed; the checkout the Task planned in when left out, else projects-root",
+      }),
+    ),
   }),
   Schema.Struct({
     kind: Schema.Literal("task_adopt_plan"),

@@ -8,10 +8,12 @@ import {
   hostProjectRepositories,
   hostProjectSuggestions,
   hostProjects,
+  hostSharedBranches,
 } from "../lifecycle";
 import { backlogText } from "../backlog";
 import { describedText } from "../project-model";
-import { actAsked } from "../lifecycle";
+import type { SharedBranches } from "../project-model";
+import { actAsked, asks } from "../lifecycle";
 import { mutation } from "../envelope";
 import type { Call, CollieError, Result as CommandResult } from "../envelope";
 import type { PluginEnv } from "../env";
@@ -19,6 +21,7 @@ import { projectFromRemote } from "../mr";
 import type { PlatformServices } from "../platform";
 import { isArchived, isStarred } from "../project";
 import type { ProjectRecord } from "../project";
+import type { Action } from "../actions";
 import { err } from "../operations";
 import { answering, cliDoor, mutating, requestIdFlag } from "./shared";
 import { callTool } from "../tools";
@@ -306,6 +309,95 @@ const repositories = Command.make("repositories", {}, () =>
     "The checkouts under this Machine's Projects root, each with its repository and the Project naming it",
   ),
 );
+const sharedBranch = Command.make(
+  "shared-branch",
+  {
+    project: Argument.String("project").pipe(Argument.withDescription("The Project's id")),
+    name: Argument.String("name").pipe(
+      Argument.withDescription("What the shared branch is called"),
+    ),
+    branch: Flag.String("branch").pipe(
+      Flag.withDescription("The branch on origin; feature/<slug of name> when left out"),
+      Flag.optional,
+    ),
+    requestId: requestIdFlag,
+  },
+  (asked) =>
+    mutating(
+      {
+        operation: "project_shared_branch",
+        run: null,
+        args: { project: asked.project, name: asked.name, branch: Option.getOrNull(asked.branch) },
+      },
+      asked.requestId,
+      (env, id) =>
+        Effect.gen(function* () {
+          const action = {
+            kind: "project_shared_branch" as const,
+            project: asked.project,
+            name: asked.name,
+          };
+          const [done] = yield* actAsked(env, {
+            door: yield* cliDoor(env),
+            actions: [
+              Option.isSome(asked.branch) ? { ...action, branch: asked.branch.value } : action,
+            ],
+            request: id,
+          });
+          if (done === undefined || done.state !== "applied") {
+            return err("operation_failed", done?.note || "The host did not name it.");
+          }
+          return {
+            ok: true as const,
+            data: { project: asked.project, note: done.note },
+            human: done.note,
+          };
+        }),
+    ),
+).pipe(
+  Command.withDescription(
+    "Name a shared branch of a Project: push the default branch's head to it, or adopt it where origin has it",
+  ),
+);
+const sharedBranchesText = (read: SharedBranches) =>
+  Arr.join(
+    Arr.map(read.branches, (one) => {
+      const behind =
+        one.behind === null
+          ? "behind unknown"
+          : `${one.behind.count} behind${Arr.join(
+              Arr.map(
+                one.behind.commits,
+                (commit) => `\n  ${Str.slice(commit.sha, 0, 12)} ${commit.subject}`,
+              ),
+              "",
+            )}`;
+      const trial =
+        one.trial.state === "clean"
+          ? `merges ${one.target} in cleanly`
+          : one.trial.state === "conflicts"
+            ? `conflicts with ${one.target} in ${Arr.join(one.trial.files, ", ")}`
+            : `trial merge unavailable: ${one.trial.why}`;
+      return `${one.name}\t${one.branch} -> ${one.target}\t${trial}\t${behind}`;
+    }),
+    "\n",
+  ) || `Project ${read.project} names no shared branches.`;
+const sharedBranches = Command.make(
+  "shared-branches",
+  { project: Argument.String("project").pipe(Argument.withDescription("The Project's id")) },
+  (asked) =>
+    answering((env) =>
+      Effect.map(hostSharedBranches(env, asked.project), (read) => ({
+        ok: true as const,
+        data: read,
+        human: sharedBranchesText(read),
+      })),
+    ),
+).pipe(
+  Command.withDescription(
+    "A Project's shared branches, each with how far it is behind the default branch and whether merging that in conflicts",
+  ),
+);
 const suggestions = Command.make("suggestions", {}, () =>
   answering((env) =>
     Effect.map(hostProjectSuggestions(env), (listed) => ({
@@ -454,6 +546,167 @@ const backlog = Command.make(
     "A Project's backlog: its Linear project's open issues, else its repository's, with the Task each was taken in as",
   ),
 );
+type ManagerAsked = Omit<Extract<Action, { kind: "manager_set" }>, "kind" | "project">;
+const QUIET = /^([01]\d|2[0-3]):[0-5]\d-([01]\d|2[0-3]):[0-5]\d$/;
+const SET_TAKES =
+  "--set takes agent=<harness or harness/model>, effort=<effort>, fallbacks=<a, b>, default, routine=warm|next, quiet=HH:MM-HH:MM|none or check-in=off|30m|2h.";
+const managerSet = (said: ReadonlyArray<string>) => {
+  let asked: ManagerAsked = {};
+  for (const one of said) {
+    const [key, ...rest] = Str.split(one, "=");
+    const value = Str.trim(Arr.join(rest, "="));
+    if (one === "default") {
+      asked = { ...asked, default: true };
+    } else if (rest.length > 0 && (key === "agent" || key === "effort") && value !== "") {
+      asked = { ...asked, [key]: value };
+    } else if (rest.length > 0 && key === "fallbacks") {
+      asked = {
+        ...asked,
+        fallbacks: Arr.filter(Arr.map(Str.split(value, ","), Str.trim), (entry) => entry !== ""),
+      };
+    } else if (key === "routine" && (value === "warm" || value === "next")) {
+      asked = { ...asked, wake: { ...asked.wake, routine: value } };
+    } else if (key === "check-in" && (value === "off" || value === "30m" || value === "2h")) {
+      asked = { ...asked, wake: { ...asked.wake, checkIn: value } };
+    } else if (key === "quiet" && value === "none") {
+      asked = { ...asked, wake: { ...asked.wake, quiet: null } };
+    } else if (key === "quiet" && QUIET.test(value)) {
+      const [from = "", to = ""] = Str.split(value, "-");
+      asked = { ...asked, wake: { ...asked.wake, quiet: { from, to } } };
+    } else {
+      return null;
+    }
+  }
+  return asked;
+};
+const manager = Command.make(
+  "manager",
+  {
+    project: Argument.String("project").pipe(Argument.withDescription("The Project's id")),
+    set: Flag.String("set").pipe(
+      Flag.withDescription(
+        "agent=<harness or harness/model>, effort=<effort>, fallbacks=<a, b> or default: this Project's override of the manager settings; routine=warm|next, quiet=HH:MM-HH:MM|none, check-in=off|30m|2h: when it wakes. Repeatable",
+      ),
+      Flag.atLeast(0),
+    ),
+    pause: Flag.Boolean("pause").pipe(
+      Flag.withDescription("Stop its wakes and check-in"),
+      Flag.withDefault(false),
+    ),
+    resume: Flag.Boolean("resume").pipe(
+      Flag.withDescription("Wake it again, with what was held while paused"),
+      Flag.withDefault(false),
+    ),
+    rotate: Flag.Boolean("rotate").pipe(
+      Flag.withDescription(
+        "Start it a fresh session seeded from the Project's handover, once its turn ends",
+      ),
+      Flag.withDefault(false),
+    ),
+    requestId: requestIdFlag,
+  },
+  ({ project, set, pause, resume, rotate, requestId }) =>
+    mutating(
+      {
+        operation: rotate
+          ? "manager_rotate"
+          : set.length === 0 && !pause && !resume
+            ? "manager_open"
+            : "manager_set",
+        run: null,
+        args: { project, set: [...set], pause, resume, rotate },
+      },
+      requestId,
+      (env, id) =>
+        Effect.gen(function* () {
+          const asked = managerSet(set);
+          if (asked === null) {
+            return err("invalid_input", SET_TAKES);
+          }
+          if (pause && resume) {
+            return err("invalid_input", "--pause and --resume ask opposite things; give one.");
+          }
+          if (rotate && (set.length > 0 || pause || resume)) {
+            return err(
+              "invalid_input",
+              "--rotate goes alone; give --set, --pause or --resume apart.",
+            );
+          }
+          const paused = pause ? { paused: true } : resume ? { paused: false } : {};
+          const action = rotate
+            ? { kind: "manager_rotate" as const, project }
+            : set.length === 0 && !pause && !resume
+              ? { kind: "manager_open" as const, project }
+              : { kind: "manager_set" as const, project, ...asked, ...paused };
+          const answered = yield* asks(
+            env,
+            (client) => client.act({ actions: [action], request: id }),
+            yield* cliDoor(env),
+          );
+          if (!answered.ok) {
+            return answered;
+          }
+          const [done] = answered.value;
+          if (done === undefined || done.state !== "applied") {
+            return err("operation_failed", done?.note || "The host did not reach the Manager.");
+          }
+          if (done.manager === undefined) {
+            return { ok: true as const, data: { project }, human: done.note };
+          }
+          return {
+            ok: true as const,
+            data: { project, ...done.manager },
+            human: `${done.manager.terminal} (${done.manager.harness} · ${done.manager.model}, ${done.manager.effort} effort); attach with ${done.manager.attach}`,
+          };
+        }),
+    ),
+).pipe(
+  Command.withDescription(
+    "Open a Project's Manager on its host, or find the one already live, and say how to attach; --set edits which agent it runs on and when it wakes, --pause and --resume stop and restart its wakes, --rotate starts it a fresh session",
+  ),
+);
+const tell = Command.make(
+  "tell",
+  {
+    project: Argument.String("project").pipe(Argument.withDescription("The Project's id")),
+    words: Argument.String("words").pipe(
+      Argument.withDescription("What to tell its Manager; it gets what is held with them"),
+      Argument.optional,
+    ),
+    requestId: requestIdFlag,
+  },
+  ({ project, words, requestId }) =>
+    mutating({ operation: "manager_tell", run: null, args: { project } }, requestId, (env, id) =>
+      Effect.gen(function* () {
+        const said = Option.getOrUndefined(words);
+        const answered = yield* asks(
+          env,
+          (client) =>
+            client.act({
+              actions: [
+                said === undefined
+                  ? { kind: "manager_tell" as const, project }
+                  : { kind: "manager_tell" as const, project, words: said },
+              ],
+              request: id,
+            }),
+          yield* cliDoor(env),
+        );
+        if (!answered.ok) {
+          return answered;
+        }
+        const [done] = answered.value;
+        if (done === undefined || done.state !== "applied") {
+          return err("operation_failed", done?.note || "The host did not reach the Manager.");
+        }
+        return { ok: true as const, data: { project }, human: done.note };
+      }),
+    ),
+).pipe(
+  Command.withDescription(
+    "Wake a Project's Manager now with your words and the News it holds; with no words, the News alone",
+  ),
+);
 export const project = Command.make("project").pipe(
   Command.withDescription("The Projects this Machine owns"),
   Command.withSubcommands([
@@ -465,6 +718,8 @@ export const project = Command.make("project").pipe(
     change("restore", "project_restore", "restore", "Restore"),
     repository,
     repositories,
+    sharedBranch,
+    sharedBranches,
     suggestions,
     dismissSuggestion,
     linkLinear,
@@ -475,5 +730,7 @@ export const project = Command.make("project").pipe(
     guidance,
     describe,
     show,
+    manager,
+    tell,
   ]),
 );

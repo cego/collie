@@ -526,6 +526,10 @@ test("the Workflows a start can pick are those of the checkout it names", () =>
         yield* save(`${world.home}/.collie/workflows`, ["asks.workflow.ts"]);
         const atRoot = yield* door.workflows({ project: "projects-root" });
         expect(Arr.map(atRoot, (one) => one.id)).toContain("asks");
+        const asks = Arr.findFirst(atRoot, (one) => one.id === "asks");
+        expect(Arr.map(Option.getOrThrow(asks).inputs, (one) => [one.name, one.strategy])).toEqual([
+          ["goal", "goal"],
+        ]);
         const task = yield* taskOf(door, "Say what the Projects root can start");
         const [started] = yield* door.act({
           actions: [

@@ -39,6 +39,24 @@ const shipping = (world: World, name: string) =>
 
 const isDone = (frame: RunDetail | null) => frame !== null && frame.pending?.length === 0;
 
+const frameWhere = (
+  frames: Queue.Queue<RunDetail | null>,
+  wanted: (frame: RunDetail | null) => boolean,
+  what: string,
+) =>
+  Effect.gen(function* () {
+    let frame = yield* Queue.take(frames);
+    while (!wanted(frame)) {
+      frame = yield* Queue.take(frames);
+    }
+    return frame;
+  }).pipe(
+    Effect.timeoutOrElse({
+      duration: "10 seconds",
+      orElse: () => Effect.die(new Error(`no record frame ${what} within 10 seconds`)),
+    }),
+  );
+
 const recordOf = (world: World, runId: string) =>
   Effect.gen(function* () {
     const door = yield* frontDoor(socketOf(world.state));
@@ -107,23 +125,20 @@ test("an act shown before its Step finished is refused as stale; one shown befor
             Stream.runForEach((frame) => Queue.offer(frames, frame)),
             Effect.forkScoped,
           );
-        let first = yield* Queue.take(frames);
-        while (!isDone(first)) {
-          first = yield* Queue.take(frames);
-        }
-        const shownB = first!.revision!;
+        const shownB = (yield* frameWhere(frames, isDone, "with no pending parts"))!.revision!;
         const handoffs = `${runDir(world.state, working.runId)}/handoffs`;
         yield* fs.makeDirectory(handoffs, { recursive: true }).pipe(Effect.orDie);
         yield* fs.writeFileString(`${handoffs}/note.md`, "a note\n").pipe(Effect.orDie);
         yield* tellHost(world.state, [`${handoffs}/note.md`]);
-        let noted = yield* Queue.take(frames);
-        while ((noted?.handoffFiles ?? []).length === 0) {
-          noted = yield* Queue.take(frames);
-        }
+        const noted = yield* frameWhere(
+          frames,
+          (frame) => (frame?.handoffFiles ?? []).length > 0,
+          "listing the handoff",
+        );
         const [held] = yield* door
           .act({ actions: holdBefore(working.runId, "wrap"), request: "fresh-b", shown: shownB })
           .pipe(Effect.orDie);
-        const next = yield* Queue.take(frames);
+        const next = yield* frameWhere(frames, () => true, "after the hold");
         yield* Fiber.interrupt(following);
 
         expect(stale).toMatchObject({ _tag: "StaleAct", run: finishing.runId, step: "wrap" });

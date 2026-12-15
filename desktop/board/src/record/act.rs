@@ -6,7 +6,7 @@ use crate::App;
 use crate::board::questionnaire::Event;
 use collie_desktop_protocol::generated::Question;
 use collie_desktop_protocol::generated::{
-    ActPayload, ActPayloadAction, Dispose, DisposeTag, Settled,
+    ActPayload, ActPayloadAction, CriterionTick, CriterionTickTag, Dispose, DisposeTag, Settled,
 };
 use std::collections::hash_map::RandomState;
 use std::hash::{BuildHasher, Hasher};
@@ -42,11 +42,15 @@ pub enum After {
     Then(Box<(ActPayloadAction, After)>),
     /// The Task post composer empties, unless its words changed since.
     Posted(String),
+    /// A follow-up Run started: the drafts it carried go and Send back closes.
+    SentBack { sent: Vec<super::review::Draft> },
     /// A Run was marked superseded: the Task's Runs are read again. `took` names the Run a
     /// take-over started and the number of the Run it took over, for a failure to say so.
     Superseded { took: Option<(String, usize)> },
     /// A take-over's offer started: Run `n`, `run`, is marked superseded by the Run it started.
     TookOver { run: String, n: usize },
+    /// A criterion was ticked or unticked: the Task's context is read again.
+    Ticked,
 }
 
 /// `run` marked superseded by `by`.
@@ -136,6 +140,12 @@ impl App {
                         app.after(sent.installation, sent.after, &said);
                     }
                     Err(why) => {
+                        if let (After::SentBack { .. }, Some(form)) = (
+                            &sent.after,
+                            app.record.open.as_mut().and_then(|r| r.send_back.as_mut()),
+                        ) {
+                            form.refused = Some(why.to_string());
+                        }
                         let said = match &sent.after {
                             After::Superseded {
                                 took: Some((started, n)),
@@ -153,6 +163,13 @@ impl App {
                 }
             },
         );
+    }
+
+    fn clear_sent(&mut self, sent: &[super::review::Draft]) {
+        // The Task's other Runs keep some of what was sent.
+        for drafts in self.record.drafts.values_mut() {
+            *drafts = super::review::clear_sent(drafts, sent);
+        }
     }
 
     fn after(&mut self, installation: String, after: After, said: &str) {
@@ -178,10 +195,17 @@ impl App {
                 );
             }
             After::Nothing => {}
-            After::ClearDrafts { sent } => {
-                // The Task's other Runs keep some of what was sent.
-                for drafts in self.record.drafts.values_mut() {
-                    *drafts = super::review::clear_sent(drafts, &sent);
+            After::Ticked => {
+                if let Some(record) = &mut self.record.open {
+                    record.live.asked = None;
+                }
+                self.read_task_context();
+            }
+            After::ClearDrafts { sent } => self.clear_sent(&sent),
+            After::SentBack { sent } => {
+                self.clear_sent(&sent);
+                if let Some(record) = &mut self.record.open {
+                    record.send_back = None;
                 }
             }
             After::Posted(said) => {
@@ -203,8 +227,8 @@ use super::{Form, Item};
 use crate::board::offer_form;
 use crate::flow::actions::{self, Effect};
 use collie_desktop_protocol::generated::{
-    Invoke, InvokeInput, InvokeTag, OffersSuccessItem, OpenLinkPayload, WithdrawNote,
-    WithdrawNoteTag,
+    FollowUp, FollowUpTag, Invoke, InvokeInput, InvokeTag, OffersSuccessItem,
+    OffersSuccessItemKind, OpenLinkPayload, TaskChatSuccess, WithdrawNote, WithdrawNoteTag,
 };
 
 impl App {
@@ -428,11 +452,12 @@ impl App {
         self.act_again(sent);
     }
 
-    /// Asks what the open Run offers that ships its change, for the change's tab to draw.
+    /// Asks what the open Run offers, for a change's tab and Review & test to draw.
     pub(super) fn read_ships(&mut self) {
-        let (Some(core), Some(record)) = (self.core.clone(), &self.record.open) else {
+        let (Some(core), Some(record)) = (self.core.clone(), &mut self.record.open) else {
             return;
         };
+        record.offers_at = record.detail().map(|d| d.status.clone());
         let (installation, run, serial) = (
             record.installation.clone(),
             record.run.clone(),
@@ -448,13 +473,45 @@ impl App {
                 }) else {
                     return;
                 };
-                record.ships = read
-                    .unwrap_or_default()
-                    .into_iter()
-                    .filter(|offer| offer.ships.is_some())
-                    .collect();
+                let read = read.unwrap_or_default();
+                record.follows_up = read.iter().any(|offer| {
+                    offer.kind == OffersSuccessItemKind::FollowUp
+                        && offer.unavailable.is_none()
+                        && offer.run.as_ref().is_none_or(|r| *r == record.run)
+                });
+                record.offers = read;
             },
         );
+    }
+
+    /// Takes one of the open Run's offers, asked afresh and confirmed where it says what it does.
+    pub fn take_offer(&mut self, offer: String) {
+        let Some(record) = &self.record.open else {
+            return;
+        };
+        let (installation, run) = (record.installation.clone(), record.run.clone());
+        self.open_offer(installation, run, offer, None);
+    }
+
+    /// Ticks the Task's criterion `at`, or unticks it where a human's tick says it is met.
+    pub fn tick_criterion(&mut self, at: usize) {
+        let Some(record) = &self.record.open else {
+            return;
+        };
+        let (Some(task), Some(Ok(Some(context)))) = (&record.task, &record.context) else {
+            return;
+        };
+        let Some(criterion) = context.criteria.as_deref().and_then(|all| all.get(at)) else {
+            return;
+        };
+        let tick = ActPayloadAction::CriterionTick(CriterionTick {
+            tag: CriterionTickTag::CriterionTick,
+            task: task.clone(),
+            ticket: criterion.ticket.clone(),
+            criterion: criterion.criterion.clone(),
+            ticked: !super::review::human_ticked(criterion),
+        });
+        self.act_in_record(record.installation.clone(), tick, After::Ticked);
     }
 
     /// Takes an offer that ships the change shown, at the head its tab shows, once confirmed.
@@ -812,16 +869,108 @@ impl App {
         if drafts.is_empty() {
             return;
         }
-        let choice = self.delivery_choice();
+        let Some(choice) = self.delivery_choice() else {
+            return;
+        };
+        if choice.key == super::agents::FOLLOW_UP {
+            self.open_send_back();
+            return;
+        }
+        if choice.key == super::agents::TASK_CHAT {
+            self.send_to_task_chat(drafts);
+            return;
+        }
         let revision = record.detail().and_then(|d| d.revision.clone());
-        let (agent, to) = choice.map_or((None, None), |c| (c.agent, c.to));
-        let text = super::review::compose(&drafts);
-        let write = actions::shown_at(
-            actions::deliver(&record.run, None, agent, to, &text),
-            revision.as_ref(),
-        );
+        let (agent, to) = (choice.agent, choice.to);
+        let text = super::review::compose(&drafts, self.many_mrs());
+        let mut deliver = actions::deliver(&record.run, None, agent, to, &text);
+        if let ActPayloadAction::Deliver(d) = &mut deliver {
+            // The host records this Run's plan as sent, to show what changed since.
+            d.plan = drafts
+                .iter()
+                .any(|d| matches!(d.anchor, super::review::Anchor::Plan { run: None, .. }))
+                .then_some(true);
+        }
+        let write = actions::shown_at(deliver, revision.as_ref());
         let after = After::ClearDrafts { sent: drafts };
         self.act_in_record(record.installation.clone(), write, after);
+    }
+
+    /// Sends the drafts as one `task_chat` text; a host that takes no text drops the Task chat
+    /// from the choices and keeps them.
+    fn send_to_task_chat(&mut self, drafts: Vec<super::review::Draft>) {
+        let (Some(core), Some(record), Some(task)) = (
+            self.core.clone(),
+            self.record.open.as_ref(),
+            self.task_of_record().map(|task| task.id.clone()),
+        ) else {
+            return;
+        };
+        let installation = record.installation.clone();
+        let machine = record.machine.clone();
+        let text = super::review::compose(&drafts, self.many_mrs());
+        let pending = (installation.clone(), task.clone());
+        self.record.chat_sending.insert(pending.clone());
+        core.request(
+            "taskChat",
+            serde_json::json!({"installation": installation, "task": task, "text": text}),
+            move |app: &mut App, answer: Result<TaskChatSuccess, crate::calls::CallError>| {
+                app.record.chat_sending.remove(&pending);
+                let here = app.on_task(&installation, &task);
+                let (said, failed) = match answer {
+                    Ok(TaskChatSuccess::Opened(opened)) => {
+                        app.clear_sent(&drafts);
+                        app.hold_task_chat(installation, task, opened.chat);
+                        ("Sent to the Task chat.".to_string(), false)
+                    }
+                    Ok(TaskChatSuccess::NotOffered(_)) => {
+                        for shown in &mut app.machines {
+                            if shown.machine.installation == installation {
+                                shown.task_chat_text = false;
+                            }
+                        }
+                        (
+                            format!("{machine}'s Collie cannot send comments to the Task chat. Send them to another recipient."),
+                            true,
+                        )
+                    }
+                    Err(why) => (why.to_string(), true),
+                };
+                if here {
+                    app.record.notice = Some(Notice {
+                        said,
+                        failed,
+                        again: None,
+                    });
+                }
+            },
+        );
+    }
+
+    /// Whether the open record's Task chat is still to take its drafts.
+    pub(crate) fn sending_to_task_chat(&self) -> bool {
+        self.record.open.as_ref().is_some_and(|record| {
+            record.task.as_ref().is_some_and(|task| {
+                self.record
+                    .chat_sending
+                    .contains(&(record.installation.clone(), task.clone()))
+            })
+        })
+    }
+
+    /// Whether the open record's Task is planning on a host whose Task chat takes drafts.
+    pub(crate) fn task_chat_takes_drafts(&self) -> bool {
+        let Some(record) = &self.record.open else {
+            return false;
+        };
+        let planning = self.task_of_record().is_some_and(|task| {
+            crate::board::model::column_of(task) == crate::board::model::Column::Planning
+        });
+        planning
+            && self
+                .machines
+                .iter()
+                .any(|m| m.machine.installation == record.installation && m.task_chat_text)
     }
 
     /// The delivery choices for the open record's review comments, and the one picked.
@@ -837,8 +986,97 @@ impl App {
             .task_of_record()
             .map(|t| t.agents.clone())
             .unwrap_or_default();
-        let planner = record.chosen.as_deref() == Some("plan");
-        super::agents::delivery_choices(&launches, &live, None, planner.then_some("planner"))
+        let preferred = match record.chosen.as_deref() {
+            Some("plan") => "planner",
+            _ => "implementer",
+        };
+        let choices = super::agents::delivery_choices(&launches, &live, None, Some(preferred));
+        let choices = match choices.is_empty() && self.offers_follow_up() {
+            true => vec![super::agents::follow_up_choice()],
+            false => choices,
+        };
+        match self.task_chat_takes_drafts() {
+            true => std::iter::once(super::agents::task_chat_choice())
+                .chain(choices)
+                .collect(),
+            false => choices,
+        }
+    }
+
+    /// Whether the open record's Run, reached, has a follow-up its host offers now.
+    fn offers_follow_up(&self) -> bool {
+        self.record.open.as_ref().is_some_and(|r| r.follows_up) && self.record_live()
+    }
+
+    /// Asks the host what the Run offers once it has drafts or Review & test is shown, and again
+    /// when its status moves.
+    pub(super) fn ask_follow_up(&mut self) {
+        let Some(record) = &self.record.open else {
+            return;
+        };
+        let status = record.detail().map(|d| d.status.clone());
+        let workspace = matches!(self.record_tab().as_str(), "review" | "diff");
+        if (!workspace && self.record.drafts_of(record).is_empty()) || record.offers_at == status {
+            return;
+        }
+        self.read_ships();
+    }
+
+    /// Opens Send back on a note drafted from the Checks not proved, the drafts and the
+    /// criteria nobody ticked.
+    pub fn open_send_back(&mut self) {
+        let Some(record) = &self.record.open else {
+            return;
+        };
+        let drafts = self.record.drafts_of(record);
+        let checks = record
+            .detail()
+            .map(|d| super::review::unproved(&d.verifications))
+            .unwrap_or_default();
+        let criteria = match &record.context {
+            Some(Ok(Some(context))) => {
+                super::review::unticked(context.criteria.as_deref().unwrap_or_default())
+            }
+            _ => Vec::new(),
+        };
+        let note = super::review::send_back_note(&checks, &drafts, &criteria, self.many_mrs());
+        if let Some(record) = &mut self.record.open {
+            record.send_back = Some(super::SendBack {
+                note: rune::edit::TextEdit::new(note),
+                refused: None,
+            });
+        }
+    }
+
+    /// Starts a follow-up Run with the note and the composed drafts; they go once it started.
+    pub fn send_back(&mut self) {
+        let Some(record) = &self.record.open else {
+            return;
+        };
+        let Some(form) = &record.send_back else {
+            return;
+        };
+        let drafts = self.record.drafts_of(record).to_vec();
+        let composed =
+            (!drafts.is_empty()).then(|| super::review::compose(&drafts, self.many_mrs()));
+        let text = std::iter::once(form.note.text.trim().to_string())
+            .chain(composed)
+            .filter(|part| !part.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        if text.is_empty() {
+            return;
+        }
+        let (installation, run) = (record.installation.clone(), record.run.clone());
+        if let Some(form) = self.record.open.as_mut().and_then(|r| r.send_back.as_mut()) {
+            form.refused = None;
+        }
+        let write = ActPayloadAction::FollowUp(FollowUp {
+            tag: FollowUpTag::FollowUp,
+            run_id: run,
+            text,
+        });
+        self.act_in_record(installation, write, After::SentBack { sent: drafts });
     }
 
     pub fn delivery_choice(&self) -> Option<super::agents::DeliveryChoice> {

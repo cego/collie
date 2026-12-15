@@ -134,7 +134,7 @@ import { outOfReach, readRunLines } from "../run-read";
 import { DEFAULT_LINES } from "../text-lines";
 import { callTool } from "../tools";
 
-const inputPairs = (pairs: ReadonlyArray<string>) =>
+export const inputPairs = (pairs: ReadonlyArray<string>) =>
   Rec.fromEntries(
     Arr.flatMap(pairs, (pair) => {
       const at = Option.getOrElse(pipe_(pair, Str.indexOf("=")), () => -1);

@@ -92,7 +92,7 @@ test("a live Machine's table row reports sync and keeps unset separate from an u
   });
   const rows = Arr.map(machineRows(flock), (row) => ({ ...row, state: "live" as const }));
   expect(machineOwnRows(rows, flock.own, at)[0]).toMatchObject({
-    projectsRoot: "Not set",
+    projectsRoot: "Not reported",
     chatHarness: "Not set",
     sync: { said: "Behind", tone: "warn" },
   });

@@ -11,7 +11,7 @@ export const KEEP = 200;
 
 export const NATIVE = "native";
 
-const ItemSchema = Schema.Struct({
+export const NewsItem = Schema.Struct({
   key: Schema.String,
   run: Schema.String,
   text: Schema.String,
@@ -19,10 +19,10 @@ const ItemSchema = Schema.Struct({
   // WARNING: items written before significance existed decode as routine.
   significance: Significance.pipe(Schema.withDecodingDefaultKey(Effect.succeed("routine"))),
 });
-export type Item = Schema.Schema.Type<typeof ItemSchema>;
+export type Item = Schema.Schema.Type<typeof NewsItem>;
 
 const LineSchema = Schema.Union([
-  Schema.Struct({ kind: Schema.Literal("item"), ...ItemSchema.fields }),
+  Schema.Struct({ kind: Schema.Literal("item"), ...NewsItem.fields }),
   // WARNING: read is the only receipt that counts; uncertain is kept, not retried, since a repeated ambiguous delivery is the same news twice.
   Schema.Struct({
     kind: NewsReceipt,

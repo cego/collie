@@ -217,7 +217,8 @@ const generator = () => {
     declare(stringifyJson(schema), wanted, within, (name) => {
       const variants = Arr.map(
         schema.enum ?? [],
-        (value) => `    #[serde(rename = ${stringifyJson(value)})]\n    ${pascal(value)},\n`,
+        (value) =>
+          `    #[serde(rename = ${stringifyJson(value)})]\n    ${pipe(pascal(value), Str.replace(/^(?=[0-9])/, "Every"))},\n`,
       );
       return `${DERIVES}\npub enum ${name} {\n${Arr.join(variants, "")}}\n`;
     });

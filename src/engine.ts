@@ -2,6 +2,7 @@ import { syncerClock } from "./costs";
 import type { ForgeHere } from "./mr";
 import { ShippingGo, writeStageProof } from "./shipping";
 import { Artefacts } from "./artefacts";
+import { hostInstallation } from "./project";
 import { NarrativeReport } from "./narrative-model";
 import * as Struct from "effect/Struct";
 import * as Rec from "effect/Record";
@@ -178,6 +179,7 @@ import { blockedLine, conflictsWithTarget, reviewWaitOf, standingOf } from "./re
 import type { ReviewStanding } from "./review-wait";
 import { NOTHING_TO_LAND } from "./standing";
 import { AwaitingJson, AwaitingSchema, THE_AUTHOR, overdueLine } from "./awaiting";
+import type { Awaiting } from "./awaiting";
 import { Woke, collieRunOf } from "./mr-watch-model";
 import { readingOf } from "./mr-watch";
 import {
@@ -243,7 +245,7 @@ import { links } from "./forge/review";
 import { integrateDefault, integratedLine } from "./integrate";
 import type { Integration } from "./integrate";
 import { ontoOf, planRunOf, strategyNamed, workSourceOf } from "./strategies";
-import { chosenTargetOf, forgeTargetOf, mergeRequestIn } from "./target-branch";
+import { chosenTargetOf, forgeTargetOf, mergeRequestIn, unreadableTarget } from "./target-branch";
 import type { TargetUnreadable } from "./target-branch";
 import { Notifier, SOUND, notificationTitle, openedSubject, wanted } from "./notify";
 import type { Sound } from "./notify";
@@ -323,7 +325,7 @@ import type {
 } from "./store";
 import { HostRefused, RequestedBy, RunReport } from "./board-model";
 import { lastPushOf, recordPush } from "./pushes";
-import type { Disposition } from "./board-model";
+import type { Disposition, TaskApproval } from "./board-model";
 import {
   TASK_INPUT,
   branchFor,
@@ -368,7 +370,10 @@ import {
   writeTask,
 } from "./task";
 import { appendEvent, pinRun } from "./task-context";
-import { hostInstallation } from "./project";
+import type { TaskRecord } from "./task";
+import { listProjects } from "./project";
+import { sharingProjectOf } from "./shared-branches";
+import { sharedNamed } from "./project-model";
 import { peersOf } from "./peers";
 import { nowIso, epochMs, isoAt } from "./time";
 import { recordWatchEvent } from "./watch-journal";
@@ -447,6 +452,9 @@ export class ToolchainError extends Data.TaggedError("ToolchainError")<{
 }> {}
 
 // WARNING: an external module's `effect` must resolve here, or it is a second copy whose service keys differ.
+const decodeAwaiting = Schema.decodeUnknownEffect(AwaitingJson);
+const encodeAwaiting = Schema.encodeEffect(AwaitingJson);
+
 const NAMESPACES = [
   ["effect", EffectRoot],
   ["effect/workflow", WorkflowModules],
@@ -1255,6 +1263,11 @@ export const SDK_DECLARATIONS = `declare module "collie" {
     readonly release: (runId: string) => Effect.Effect<ReadonlyArray<string>>;
     /** Records the merge request this Run opened, as a fact its card reads. */
     readonly mergeRequest: (runId: string, url: string) => Effect.Effect<void>;
+    /** The Project's shared branch a merge request merges into, by its forge or a Run carrying it; null where none is shared. */
+    readonly sharedTarget: (
+      mr: string,
+      cwd: string,
+    ) => Effect.Effect<{ readonly branch: string; readonly name: string } | null>;
     /** The merge request this Run recorded, or null where it recorded none. */
     readonly recordedMergeRequest: (runId: string) => Effect.Effect<string | null>;
     /** The child Run this Run started as \`invocation\`, or null where it started none. */
@@ -1986,8 +1999,8 @@ export const SDK_DECLARATIONS = `declare module "collie" {
       names: ReadonlyArray<string>,
     ) => Effect.Effect<ReadonlyMap<string, string>>;
     /**
-     * What an agent is told about asking for a decision its work does not cover: the
-     * pane of whoever is live in that role in this lineage, and otherwise to decide and
+     * What an agent is told about asking for a decision its work does not cover: its
+     * Task's live Task chat, then the pane of whoever is live in that role in this lineage, and otherwise to decide and
      * record it under \`assumptions\` in its Output, which that Output's schema has to have.
      */
     readonly askRoute: (role: string, lineage: ReadonlyArray<string>) => Effect.Effect<string>;
@@ -2251,6 +2264,8 @@ export const SDK_DECLARATIONS = `declare module "collie" {
     readonly diffTarget: string | null;
     /** The shared claims it still holds, by the projects claimed; null where it holds none. */
     readonly claim: string | null;
+    /** The shared branch its merge request merges into, where a Project here names one; Release and Stage wait for that branch's final merge request. */
+    readonly sharedTarget?: string;
   }
 
   export interface ActionProvider {
@@ -4109,6 +4124,12 @@ type MergesInto = (
 >;
 
 const liveMergesInto: MergesInto = (mr, cwd) => forgeTargetOf(mr, cwd, runShell);
+const keptMergesInto: MergesInto = (mr, cwd) =>
+  Effect.gen(function* () {
+    const id = yield* mrIdIn(mr, cwd, runShell);
+    const saved = id === null ? undefined : (yield* readForge("", [id])).get(id)?.target;
+    return saved || (yield* unreadableTarget(mr, "its forge has not been read yet"));
+  });
 
 // WARNING: Oversight reads the saved forge reading, as the Run Diff does, so a checkpoint never asks the forge; only a merge request not read yet is asked live.
 const savedMergesInto: MergesInto = (mr, cwd) =>
@@ -4129,6 +4150,31 @@ const targetBranchOf = (
     return (
       (yield* chosenTarget(store, runId, cwd, mergesInto)) ?? (yield* defaultBase(runShell, cwd))
     );
+  });
+
+// WARNING: a target that cannot be read is no shared branch, so Release and Stage are refused only on what the forge or a Run's onto says.
+const sharedTargetOf = (
+  store: StoreApi,
+  mr: string,
+  cwd: string,
+  carriers: ReadonlyArray<string>,
+  mergesInto: MergesInto,
+) =>
+  Effect.gen(function* () {
+    const repository = mrRefOf(mr)?.project ?? null;
+    const projects = yield* listProjects;
+    const targets = [
+      mergesInto(mr, cwd),
+      ...Arr.map(carriers, (run) => chosenTarget(store, run, cwd, mergesInto)),
+    ];
+    for (const target of targets) {
+      const branch = yield* target.pipe(Effect.orElseSucceed(() => null));
+      const shared = branch === null ? null : sharedNamed(projects, repository, branch);
+      if (shared !== null) {
+        return shared;
+      }
+    }
+    return null;
   });
 
 export const keepTarget = (
@@ -5254,14 +5300,17 @@ export const hostLayer: (options: {
       const waitOn = (
         runId: string,
         wait:
-          | { readonly on: string; readonly who: string | null }
+          | {
+              readonly on: string;
+              readonly who: string | null;
+              readonly approval?: TaskApproval;
+            }
           | { readonly repair: string; readonly cause: ParkCause }
           | null,
       ) =>
         Effect.gen(function* () {
-          const before = yield* Schema.decodeUnknownEffect(AwaitingJson)(
-            yield* runRecords.control(AWAITING, runId),
-          ).pipe(Effect.option);
+          const stored = yield* runRecords.control(AWAITING, runId);
+          const before = yield* decodeAwaiting(stored).pipe(Effect.option);
           const parked = (yield* runRecords.control(PARKED, runId)) !== null;
           if (wait === null) {
             if (Option.isSome(before)) {
@@ -5275,24 +5324,26 @@ export const hostLayer: (options: {
             return;
           }
           if ("repair" in wait) {
+            if (Option.isSome(before) && before.value.approval !== undefined) {
+              const { approval: _stale, ...waited } = before.value;
+              yield* runRecords.setControl(
+                AWAITING,
+                runId,
+                yield* encodeAwaiting(waited).pipe(Effect.orDie),
+              );
+            }
             return yield* host.parked(runId, wait.repair, wait.cause);
           }
-          const awaiting = {
+          const awaiting: Awaiting = {
             on: wait.on,
             who: wait.who,
             since: Option.isSome(before) ? before.value.since : yield* nowIso,
+            ...(wait.approval !== undefined && { approval: wait.approval }),
           };
           const overdue = overdueLine(awaiting, yield* Clock.currentTimeMillis);
-          if (
-            Option.isNone(before) ||
-            before.value.on !== awaiting.on ||
-            before.value.who !== awaiting.who
-          ) {
-            yield* runRecords.setControl(
-              AWAITING,
-              runId,
-              yield* Schema.encodeEffect(AwaitingJson)(awaiting).pipe(Effect.orDie),
-            );
+          const written = yield* encodeAwaiting(awaiting).pipe(Effect.orDie);
+          if (Option.isNone(before) || written !== stored) {
+            yield* runRecords.setControl(AWAITING, runId, written);
             if (overdue === null && !parked) {
               yield* store.announce;
             }
@@ -6776,7 +6827,7 @@ export const hostLayer: (options: {
             );
             const polled = Effect.gen(function* () {
               for (;;) {
-                const { mr, read, standing } = yield* reviewRead(asked);
+                const { mr, ref, read, standing } = yield* reviewRead(asked);
                 const wait = reviewWaitOf(mr, read);
                 if (standing._tag === "Conflicting" || standing._tag === "FailedCi") {
                   return standing;
@@ -6798,7 +6849,13 @@ export const hostLayer: (options: {
                 yield* waitOn(
                   asked.runId,
                   wait._tag === "Awaiting"
-                    ? wait
+                    ? {
+                        ...wait,
+                        ...(read.ok &&
+                          read.approval !== undefined && {
+                            approval: { mr, forge: forgeOfRef(ref), ...read.approval },
+                          }),
+                      }
                     : { repair: blockedLine(mr, wait.why), cause: wait.cause },
                 );
                 yield* forgeAgainAfter(options.reviewPoll ?? "5 minutes");
@@ -7295,6 +7352,20 @@ export const hostLayer: (options: {
             return carries;
           }).pipe(Effect.provideContext(services)),
         recordedMergeRequest: (runId) => mergeRequestOf(runId).pipe(Effect.orDie),
+        sharedTarget: (mr, cwd) =>
+          under(
+            Effect.gen(function* () {
+              const id = mrId(mr);
+              const carriers = id === null ? [] : yield* store.onMergeRequest(id);
+              return yield* sharedTargetOf(
+                store,
+                mr,
+                cwd,
+                Arr.map(carriers, (row) => row.run),
+                liveMergesInto,
+              );
+            }).pipe(Effect.provideService(RunRecords, runRecords)),
+          ).pipe(Effect.orDie),
         startedChild: (runId, invocation) =>
           store
             .run(`${runId}.${invocation}`)
@@ -9746,18 +9817,47 @@ const makeRegistry: (
     if (pointed !== null) {
       yield* store.noteMergeRequest(ask.runId, pointed, "placement");
     }
+    // WARNING: a Task working on a Project's shared branch and filed nowhere is filed in that Project, or the Project's page and progress lose it.
+    const filedIn = (made: TaskRecord) =>
+      Effect.gen(function* () {
+        if (made.project != null) {
+          return made;
+        }
+        const sharing = yield* sharingProjectOf(placing.env, placed.cwd, [
+          placed.branch ?? placed.worktree?.branch ?? "",
+          ontoOf({
+            inputs: Rec.filterMap(ask.input, (value) =>
+              isText(value) ? Result.succeed(value) : Result.failVoid,
+            ),
+            strategies: generation.hints,
+          }) ?? "",
+        ]).pipe(Effect.orElseSucceed(() => null));
+        const installation =
+          sharing === null ? null : yield* hostInstallation(placing.env.stateDir);
+        if (sharing === null || installation === null) {
+          return made;
+        }
+        const filed: TaskRecord = {
+          ...made,
+          project: { installation, id: sharing.id },
+          membership_seq: 1,
+        };
+        return filed;
+      });
     if (ask.taskLabel === undefined) {
       // WARNING: the first Run of a queued Task adopts where it was placed; until then the Task had none.
       const queued =
         ask.task == null ? null : yield* readTask(ask.task).pipe(Effect.orElseSucceed(() => null));
       if (queued !== null && isQueued(queued)) {
         const { queued_at: _, ...placedTask } = queued;
-        yield* writeTask({
-          ...placedTask,
-          workspace: opened?.id ?? ask.workspace ?? null,
-          cwd: placed.cwd,
-          root_pane: opened === null ? null : (placed.worktree?.root_pane_id ?? null),
-        }).pipe(Effect.orElseSucceed(() => queued));
+        yield* writeTask(
+          yield* filedIn({
+            ...placedTask,
+            workspace: opened?.id ?? ask.workspace ?? null,
+            cwd: placed.cwd,
+            root_pane: opened === null ? null : (placed.worktree?.root_pane_id ?? null),
+          }),
+        ).pipe(Effect.orElseSucceed(() => queued));
       }
       return { placed, task: ask.task };
     }
@@ -9783,6 +9883,7 @@ const makeRegistry: (
         rootPane,
         herd: yield* machineHerd(placing.env).pipe(Effect.orElseSucceed(() => null)),
       }).pipe(
+        Effect.flatMap(filedIn),
         Effect.flatMap((made) => writeTask(made)),
         Effect.orDie,
       ));
@@ -10554,9 +10655,7 @@ const makeRegistry: (
       parked,
       park: parked === null ? null : parkWithRecovery(info!, recovery),
       recovery: Arr.map(recovery.slice(-20), recoveryLine),
-      awaiting: yield* Schema.decodeUnknownEffect(AwaitingJson)(control(AWAITING)).pipe(
-        Effect.orElseSucceed(() => null),
-      ),
+      awaiting: yield* decodeAwaiting(control(AWAITING)).pipe(Effect.orElseSucceed(() => null)),
       usage: yield* Schema.decodeUnknownEffect(UsageWaitJson)(control(USAGE)).pipe(
         Effect.orElseSucceed(() => null),
       ),
@@ -11001,6 +11100,8 @@ const makeRegistry: (
         return store.live;
       case "task":
         return store.inTask(asked.task);
+      case "tasks":
+        return store.inTasks(asked.tasks);
       case "children":
         return store.children(asked.parent);
       case "descendants":
@@ -11618,25 +11719,89 @@ const makeRegistry: (
     );
   });
 
-  const unfilled = (offer: Offer, project: string, filled: Readonly<Record<string, Schema.Json>>) =>
-    resolve({ project, id: offer.workflow }).pipe(
-      Effect.map((target) => {
-        const field = fieldWith(target.hints, "work-source");
-        if (field !== undefined) {
-          offer = { ...offer, textField: field };
-        }
-        const rest = Arr.filter(
-          Rec.toEntries(target.fields),
-          ([name]) => !(name in filled) && target.hints[name] !== "internal",
-        );
-        if (rest.length === 0) {
-          return offer;
-        }
-        return {
-          ...offer,
-          arguments: jsonSchemaFor(Schema.Struct(Rec.fromEntries(rest))).document,
-        };
-      }),
+  const ontoChoices = (row: RunRow) =>
+    Effect.gen(function* () {
+      const base = yield* defaultBase(runShell, row.project);
+      const task = row.task === null ? null : yield* readTask(row.task);
+      const project = task?.project?.id;
+      const shared =
+        project === undefined
+          ? []
+          : (Arr.findFirst(yield* listProjects, (one) => one.id === project).pipe(
+              Option.getOrUndefined,
+            )?.shared_branches ?? []);
+      const first =
+        base === null
+          ? { const: "", title: "the default branch" }
+          : { const: base, title: `${base} · the default branch` };
+      const choices = [
+        first,
+        ...Arr.map(shared, (one) => ({ const: one.branch, title: one.name })),
+      ];
+      const checkout = placedOf(row, {}).cwd;
+      const cwd = (yield* fs.exists(checkout).pipe(Effect.orElseSucceed(() => false)))
+        ? checkout
+        : row.project;
+      const carried = yield* chosenTarget(store, row.run, cwd, keptMergesInto).pipe(
+        Effect.provideService(RunRecords, runRecords),
+        Effect.provideService(ForgeHttp, Context.get(hostServices, ForgeHttp)),
+        Effect.orElseSucceed(() => null),
+      );
+      // WARNING: chosen as inheritedTarget would resolve a follow-up naming no target, so the form starts the Run a text follow-up would.
+      const inherited = carried === base ? null : (carried ?? (task?.onto || null));
+      if (inherited === null) {
+        return { choices, chosen: first.const };
+      }
+      return {
+        choices: Arr.some(choices, (one) => one.const === inherited)
+          ? choices
+          : [...choices, { const: inherited, title: inherited }],
+        chosen: inherited,
+      };
+    }).pipe(Effect.provideContext(bun));
+
+  const unfilled = (offer: Offer, row: RunRow, filled: Readonly<Record<string, Schema.Json>>) =>
+    resolve({ project: row.project, id: offer.workflow }).pipe(
+      Effect.flatMap((target) =>
+        Effect.gen(function* () {
+          const field = fieldWith(target.hints, "work-source");
+          if (field !== undefined) {
+            offer = { ...offer, textField: field };
+          }
+          const rest = Arr.filter(
+            Rec.toEntries(target.fields),
+            ([name]) => !(name in filled) && target.hints[name] !== "internal",
+          );
+          if (rest.length === 0) {
+            return offer;
+          }
+          const drawn: unknown = jsonSchemaFor(Schema.Struct(Rec.fromEntries(rest))).document;
+          const onto = Arr.findFirst(rest, ([name]) => target.hints[name] === "target-branch");
+          if (!isJsonObject(drawn)) {
+            return offer;
+          }
+          const properties: unknown = drawn["properties"];
+          if (Option.isNone(onto) || !isJsonObject(properties)) {
+            return { ...offer, arguments: drawn };
+          }
+          const [name] = onto.value;
+          const drawnOnto: unknown = properties[name];
+          const { type: _, ...said } = isJsonObject(drawnOnto) ? drawnOnto : {};
+          const { choices, chosen } = yield* ontoChoices(row);
+          const required: unknown = drawn["required"];
+          return {
+            ...offer,
+            arguments: {
+              ...drawn,
+              required: [...Arr.filter(Arr.isArray(required) ? required : [], isText), name],
+              properties: {
+                ...properties,
+                [name]: { ...said, title: "Merge into", default: chosen, anyOf: choices },
+              },
+            },
+          };
+        }),
+      ),
       Effect.orElseSucceed(() => offer),
     );
 
@@ -11728,6 +11893,21 @@ const makeRegistry: (
       diffTarget: pointedAt(generation, input),
       claim: yield* claimOf(runId),
     };
+    if (facts.mrUrl !== null) {
+      const shared = yield* sharedTargetOf(
+        store,
+        facts.mrUrl,
+        placedOf(row, options).cwd,
+        [runId],
+        request === undefined ? keptMergesInto : liveMergesInto,
+      ).pipe(
+        Effect.provideService(ForgeHttp, Context.get(hostServices, ForgeHttp)),
+        Effect.provideContext(bun),
+      );
+      if (shared !== null) {
+        facts.sharedTarget = shared.branch;
+      }
+    }
     const work = fieldWith(generation.hints, "work-source");
     let unread: string | null = null;
     if (
@@ -12515,7 +12695,7 @@ const makeRegistry: (
               offer.kind === "follow-up"
                 ? unfilled(
                     offer,
-                    row.project,
+                    row,
                     inputsFor(offer, { runId: row.run, runDir: where, facts, input }),
                   )
                 : unbound(offer, row.project),

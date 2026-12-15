@@ -125,6 +125,7 @@ pub fn busy_board() -> App {
             "planReady": false, "offer": null, "run": format!("r-{id}"),
             "runs": [format!("r-{id}")], "at": 1.0,
             "projectId": project.map(|id| json!({"installation": "inst-pc", "id": id})),
+            "phase": "building", "needs": state == "blocked",
         })
     };
     let project = |id: &str, name: &str| {
