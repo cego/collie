@@ -552,6 +552,7 @@ test("collie project manager --set effort= drops only the override's effort, whi
           ["project", "manager", project, "--set", "effort="],
           hostEnv,
         );
+        expect(dropped.exit).toBe(0);
         expect(dropped.envelope.ok).toBe(true);
         const listed = yield* collie(world, ["project", "list"], hostEnv);
         const { projects } = yield* Schema.decodeUnknownEffect(Listed)(listed.envelope.data);

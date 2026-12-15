@@ -228,6 +228,7 @@ test("effort null drops only the override's effort, keeps its agent and fallback
             { id: project, manager: { agent: "codex/gpt-5.5", fallbacks: ["claude/sonnet"] } },
           ],
         });
+        expect(listed.envelope.data).not.toHaveProperty(["projects", 0, "manager", "effort"]);
       }),
     [],
   ));
