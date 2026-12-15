@@ -14,7 +14,9 @@ Release opts into a typed conflict standing and gives it to the existing bounded
 
 Before dispatch, Collie confirms source-branch ownership and refuses a detached checkout, another branch, uncommitted changes, or a source head that cannot be safely adopted. It never resets work or force-pushes.
 
-An unchanged remote head or four unsuccessful conflict repairs parks the Run with the reason. Resume reads the forge again. Completed repairs remain journaled.
+An unchanged remote head parks the Run with the reason. Four unsuccessful repairs against one target SHA park it for recheck. The host reads the target again and resumes when it moves or the conflict clears. Completed repairs remain journaled across reentry, including the target SHA each round used.
+
+A finished Task can owe an open request before anyone starts Release. On a confirmed conflict the host starts a repair Run on that Task, once per request and observed source head, while the branch is idle. It uses the same checkout, fixer and proof steps and ends at the ordinary shipping offers. It never claims, merges the request, tags or deploys. A live Release handles its own repair.
 
 Collie reads the pushed head and proves its Checks before a release decision. A prior go does not authorize the repaired head. Normal approval, comment, claim, merge, tag, and deployment decisions remain in force. Hold and Stop remain effective.
 

@@ -14032,6 +14032,107 @@ for (const name of ["gitlab", "github"] as const) {
     );
   }
 
+  if (name === "gitlab") {
+    scenario("release rechecks a retarget at the same head before merging", () =>
+      runEffect(
+        Effect.gen(function* () {
+          const { bin, forge, changed } = yield* releasable(name, {}, false);
+          const runId = "r-retarget-before-merge";
+          yield* checkedBy(runId, "check");
+          yield* rig.queueOutputs([PACKAGED]);
+          yield* driven(
+            {
+              entry: shipped("release"),
+              runId,
+              input: { mr: target, ship: "merge" },
+              host: releaseHost({}, changed({ targetBranch: "other" })),
+            },
+            (run) =>
+              Effect.gen(function* () {
+                yield* goAsked(run.asked, "go-1");
+                yield* run.answer("go-1", "Merge");
+                const seen = yield* until(
+                  () => Effect.all({ asked: run.asked, status: run.status }),
+                  ({ asked, status }) =>
+                    Arr.some(asked, (one) => one.decision === "go-2") ||
+                    status.status === "complete" ||
+                    status.status === "failed",
+                );
+                expect((yield* forge.model()).merges ?? []).toEqual([]);
+                expect(Arr.some(seen.asked, (one) => one.decision === "go-2")).toBe(true);
+                yield* run.answer("go-2", "Finish");
+                yield* ended(run.status);
+              }),
+          );
+          yield* bin.restore();
+        }),
+      ),
+    );
+
+    scenario("release repairs four conflicts per target and rechecks the exhausted target", () =>
+      runEffect(
+        Effect.gen(function* () {
+          const { bin, forge, reviewed } = yield* releasable(
+            name,
+            { mergeable: "conflict" },
+            false,
+          );
+          const runId = "r-moving-conflict";
+          yield* checkedBy(runId, "check");
+          const model = yield* forge.model();
+          const again = conflictRepair(forge, model, reviewed, "main", true);
+          const moved = { ...again, sh: again.sh + " && git push -q origin HEAD:main" };
+          yield* rig.queueOutputs([
+            PACKAGED,
+            moved,
+            again,
+            again,
+            again,
+            again,
+            conflictRepair(forge, model, reviewed),
+          ]);
+          const wall = yield* Clock.Clock;
+          const status = yield* fastForward(
+            driven(
+              { entry: shipped("release"), runId, input: { mr: target }, host: releaseHost() },
+              (run) =>
+                Effect.gen(function* () {
+                  const stopped = yield* Effect.all({
+                    status: run.status,
+                    why: parkedWhy(runId),
+                  }).pipe(
+                    Effect.repeat({
+                      schedule: Schedule.spaced("100 millis"),
+                      until: ({ status, why }) =>
+                        status.status === "failed" || (status.status === "suspended" && why !== ""),
+                    }),
+                  );
+                  expect(
+                    Arr.filter(yield* prompts(), (one) => pipe(one, Str.includes("/fix-"))),
+                  ).toHaveLength(5);
+                  expect(stopped.why).toContain("after 4 repair rounds");
+                  expect(yield* wasAsked(runId, "fix-6")).toBe(false);
+                  expect(yield* parkedCause(runId)).toBe("target-conflict");
+                  expect((yield* parkRecheck(runId, mr, reviewed)).cleared).toBe(false);
+                  yield* exec(["git", "push", "-q", "origin", "HEAD:main"], { cwd: reviewed });
+                  expect((yield* parkRecheck(runId, mr, reviewed)).cleared).toBe(true);
+                  yield* run.resume;
+                  yield* goAsked(run.asked, "go-1");
+                  expect(yield* wasAsked(runId, "fix-6")).toBe(true);
+                  yield* run.answer("go-1", "Finish");
+                  return yield* ended(run.status);
+                }).pipe(Effect.provideService(Clock.Clock, wall)),
+            ),
+            250,
+          );
+          yield* bin.restore();
+          expect(outcomeText(status)).toContain("left open");
+          expect((yield* forge.model()).merges ?? []).toEqual([]);
+        }),
+      ),
+    );
+  }
+
   for (const advances of [false, true]) {
     scenario(
       `release on ${name}: a target conflict ${advances ? "still present after four pushed repairs" : "whose fixer leaves the remote head unchanged"} stops visibly without release go`,
@@ -19640,10 +19741,9 @@ const improved = (
     Effect.gen(function* () {
       const made = yield* loaded(shipped("self-improve"), runId);
       yield* admit({ runId, workflow: made.workflow.name, input });
+      const payload = { runId, input };
       // oxlint-disable-next-line effecttsgo/any-unknown-in-error-context -- Authored modules expose Schema.Unknown failures; this test records their actual result.
-      return yield* made.workflow
-        .execute({ runId, input })
-        .pipe(Effect.result, Effect.provide(made.layer));
+      return yield* made.workflow.execute(payload).pipe(Effect.result, Effect.provide(made.layer));
     }),
     host,
   );

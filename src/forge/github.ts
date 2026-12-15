@@ -1384,6 +1384,21 @@ function merge(ref: MrRef, head: string, cwd: string) {
         return yield* mergeQueued(ref, target.id, head, cwd);
       }
     }
+    if (Str.toLowerCase(repo) === "cego/collie") {
+      const loaders = new Set(["src/store.ts", "src/run-records.ts"]);
+      const diff = yield* changeDiff(ref, null, cwd);
+      if (
+        diff._tag !== "ChangeDiff" ||
+        diff.head !== head ||
+        diff.omitted !== null ||
+        Arr.some(diff.files, (file) => loaders.has(file.path) || loaders.has(file.oldPath ?? ""))
+      ) {
+        return {
+          _tag: "Refused",
+          reason: `${where} needs the merge queue to prove migration order against the current target`,
+        };
+      }
+    }
     const merging = yield* request(LOGIN, cwd, "PUT", `repos/${repo}/pulls/${ref.iid}/merge`, {
       sha: head,
       merge_method: Str.toLowerCase(method.value.repository.viewerDefaultMergeMethod),

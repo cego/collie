@@ -93,6 +93,7 @@ const RATE_LIMIT_MARGIN_MS = 5000;
 const ASKS_FORGE: ReadonlySet<ParkCause> = new Set([
   "forge-unavailable",
   "target-red",
+  "target-conflict",
   "ci-job-absent",
   "ci-failed",
 ]);

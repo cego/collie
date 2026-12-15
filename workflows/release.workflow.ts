@@ -44,6 +44,7 @@ import * as DurableDeferred from "effect/workflow/DurableDeferred";
 import { connection } from "./connections.ts";
 import * as Workflow from "effect/workflow/Workflow";
 import { WorkflowInstance } from "effect/workflow/WorkflowEngine";
+import { shippingOffers } from "./shipping.ts";
 import { IMPLEMENTER } from "./reviewing.ts";
 import { GivenGo, givenAt, holdsFor } from "./release-go.ts";
 import {
@@ -457,7 +458,12 @@ const releaseEach = (members: ReadonlyArray<SetMember>) =>
       if (now._tag === "Unreadable") {
         return yield* fail(`${member.url} could not be read: ${now.why}, so nothing was released`);
       }
-      branches.push({ id: member.id, source: now.source, target: now.target, wave: now.wave });
+      branches.push({
+        id: member.id,
+        source: now.fork ? "" : now.source,
+        target: now.target,
+        wave: now.wave,
+      });
       byId.set(
         member.id,
         now.checkout === undefined ? member : { ...member, checkout: now.checkout },
@@ -528,7 +534,7 @@ const releaseEach = (members: ReadonlyArray<SetMember>) =>
         const moved = yield* Activity.make({
           name: `${named}.retarget`,
           success: Schema.Struct({ ok: Schema.Boolean, message: text }),
-          execute: host.retargetMergeRequest({ cwd, mr: member.target, onto }),
+          execute: host.retargetMergeRequest({ cwd, mr: member.target, from, onto }),
         });
         if (!moved.ok) {
           return `${moved.message}, and the set tags ${onto}`;
@@ -723,69 +729,30 @@ const notReady = (standing: ReviewStanding) => {
   }
 };
 
-export default defineWorkflow({
-  id: "release",
-  connections: {
-    needs: {
-      helle: { with: "Holds the release while it ships" },
-      gitlab: { with: "Merges, tags and watches the pipeline" },
-    },
-    uses: {
-      slack: {
-        with: "Posts it for approval as you",
-        without: "Asks you to share it yourself",
-      },
-    },
-  },
-  title: "release — merge and tag a merge request on a human's go",
-  description:
-    "Takes one merge request the rest of the way: it waits, at no model cost, until the merge request is approved, answered, green and mergeable at a head the Run's checks proved, asks the human for the go, then claims the repository, merges at that head, tags the release and reads the tag back on origin. An application is staged, from its merge request before the merge or from its tag after it, and goes to production on the human's go. Given several, it releases each by a Release Run of its own, a blocker's before those waiting on it.",
-  input: Schema.Struct({
-    mr: Schema.String.annotate({
-      description:
-        "The merge request or pull request to release, or several, separated by spaces or commas",
-    }),
-    ship: Schema.optionalKey(Schema.Literals(["release", "merge"])).annotate({
-      description:
-        "release (the default) merges, tags and deploys it; merge merges it and stops, with nothing tagged or deployed",
-    }),
-    merge_only: Schema.optionalKey(Schema.Boolean).annotate({
-      description: "A set child ends after its merge, leaving tagging to the set",
-    }),
-    together: Schema.optionalKey(Schema.Array(Schema.String)).annotate({
-      description: "The merged merge requests this repository's tag must carry",
-    }),
-    head: Schema.optionalKey(Schema.String).annotate({
-      description:
-        "The head the human reviewed; nothing is released once the merge request has moved off it",
-    }),
+const ReleaseOptions = Schema.Struct({
+  mr: Schema.String.annotate({
+    description:
+      "The merge request or pull request to release, or several, separated by spaces or commas",
   }),
-  output: Schema.String,
-  agents: { roles: { implementer: IMPLEMENTER } },
-  hints: { mr: "diff-target", merge_only: "internal", together: "internal", head: "internal" },
-  path: [
-    checkingOut,
-    assess,
-    proveHead,
-    reviewWait,
-    mergeGo,
-    claim,
-    merge,
-    stage,
-    productionGo,
-    playProduction,
-  ],
-  followUps: [
-    {
-      id: "release-again",
-      title: "Release again",
-      workflow: "self",
-      when: "failed",
-      inputs: { mr: "started-with", ship: "started-with", together: "started-with" },
-      eligible: startedWithOne,
-    },
-  ],
-  run: ({ input: asked }) =>
+  ship: Schema.optionalKey(Schema.Literals(["release", "merge"])).annotate({
+    description:
+      "release (the default) merges, tags and deploys it; merge merges it and stops, with nothing tagged or deployed",
+  }),
+  merge_only: Schema.optionalKey(Schema.Boolean).annotate({
+    description: "A set child ends after its merge, leaving tagging to the set",
+  }),
+  together: Schema.optionalKey(Schema.Array(Schema.String)).annotate({
+    description: "The merged merge requests this repository's tag must carry",
+  }),
+  head: Schema.optionalKey(Schema.String).annotate({
+    description:
+      "The head the human reviewed; nothing is released once the merge request has moved off it",
+  }),
+});
+
+const runRelease =
+  (repair: boolean) =>
+  ({ input: asked }: { input: typeof ReleaseOptions.Type }) =>
     Effect.gen(function* () {
       const host = yield* Host;
       const runId = (yield* Run).id;
@@ -793,7 +760,7 @@ export default defineWorkflow({
       const park = (reason: string, cause: ParkCause = "release-failed") =>
         Effect.gen(function* () {
           const why =
-            cause === "target-red" || cause === "forge-unavailable"
+            cause === "target-red" || cause === "target-conflict" || cause === "forge-unavailable"
               ? reason
               : `${reason}. Repair it, then resume ${runId}.`;
           yield* host.record(runId, why);
@@ -807,7 +774,7 @@ export default defineWorkflow({
         return yield* fail("A tag Run needs merged merge requests and cannot also be merge-only");
       }
       const set = mrSet(asked.mr);
-      const mergeAlone = asked.ship === "merge";
+      const mergeAlone = repair || asked.ship === "merge";
       if (
         mergeAlone &&
         (tagOnly ||
@@ -833,7 +800,7 @@ export default defineWorkflow({
       if (asked.head !== undefined && (tagOnly || (set !== null && set.mrs.length > 1))) {
         return yield* fail("A head names one merge request's change, so it cannot go with a set");
       }
-      if (!mergeOnly && !tagOnly) {
+      if (repair || (!mergeOnly && !tagOnly)) {
         const shared = yield* Activity.make({
           name: "shared-target",
           success: Schema.NullOr(Schema.String),
@@ -931,8 +898,8 @@ export default defineWorkflow({
           `${mr} is ${now} now, not at ${short(asked.head)} as reviewed, so nothing was released`,
         );
       }
-      const given =
-        tagOnly || start._tag !== "Moved"
+      let given =
+        repair || tagOnly || start._tag !== "Moved"
           ? null
           : yield* Activity.make({
               name: "given-go",
@@ -997,13 +964,15 @@ export default defineWorkflow({
       }
 
       // WARNING: the go's options depend on this, so it comes before the checks and the wait; it reads only.
-      const assessed = yield* assess(
-        agentWork({
-          ...as("assess"),
-          instructions: steps.assess,
-          output: Assessed,
-        }),
-      );
+      const assessed: Partial<typeof Assessed.Type> = repair
+        ? {}
+        : yield* assess(
+            agentWork({
+              ...as("assess"),
+              instructions: steps.assess,
+              output: Assessed,
+            }),
+          );
       const testJobs = assessed.is_package ? [] : (assessed.stage_jobs?.merge_request ?? []);
       const stageJobs = assessed.is_package ? [] : (assessed.stage_jobs?.tag ?? []);
       if (!mergeAlone && !assessed.is_package && testJobs.length === 0 && stageJobs.length === 0) {
@@ -1022,9 +991,11 @@ export default defineWorkflow({
           ? [tag]
           : [stage, productionGo, playProduction];
       yield* forecast(
-        recovering === null && !tagOnly
-          ? [assess, proveHead, reviewWait, mergeGo, claim, merge, ...finishing]
-          : [assess, claim, ...finishing],
+        repair
+          ? [proveHead]
+          : recovering === null && !tagOnly
+            ? [assess, proveHead, reviewWait, mergeGo, claim, merge, ...finishing]
+            : [assess, claim, ...finishing],
       );
       const goes = mergeOnly
         ? [GO.merge]
@@ -1150,28 +1121,27 @@ export default defineWorkflow({
             });
             return yield* settled(`${name}.again`, head, branch);
           });
-        const targetOf = (name: string) =>
-          Activity.make({
-            name,
-            success: Schema.Struct({ source: Schema.String, target: Schema.String }),
-            error: WorkflowError,
-            execute: Effect.gen(function* () {
-              const read = yield* host.readMergeRequest({ cwd, mr });
-              if (read._tag === "Unreadable") {
-                return yield* park(`Cannot read ${mr}'s branches: ${read.why}`);
-              }
-              if (
-                !["open", "opened", "draft"].includes(read.state) ||
-                read.source === "" ||
-                read.target === ""
-              ) {
-                return yield* park(
-                  `Cannot align ${mr}'s checkout: its open source and target branches could not be confirmed`,
-                );
-              }
-              return { source: read.source, target: read.target };
-            }),
-          });
+        const branchesNow = Effect.gen(function* () {
+          const read = yield* host.readMergeRequest({ cwd, mr });
+          if (read._tag === "Unreadable") {
+            return yield* park(`Cannot read ${mr}'s branches: ${read.why}`);
+          }
+          if (
+            !["open", "opened", "draft"].includes(read.state) ||
+            read.source === "" ||
+            read.target === ""
+          ) {
+            return yield* park(
+              `Cannot align ${mr}'s checkout: its open source and target branches could not be confirmed`,
+            );
+          }
+          return { source: read.source, target: read.target, fork: read.fork === true };
+        });
+        const Branches = Schema.Struct({
+          source: Schema.String,
+          target: Schema.String,
+          fork: Schema.Boolean,
+        });
         const checksNow = Effect.map(host.approved(runId), renderApproved);
         const checksAt = (
           name: string,
@@ -1316,15 +1286,22 @@ export default defineWorkflow({
               ? fail(`${mr} was closed, so nothing was released`)
               : Effect.void;
         let conflicts = 0;
+        let provedTarget = "";
+        const spent = new Map<string, number>();
         const unconflicted = () =>
           Effect.gen(function* () {
             const n = conflicts++;
             let previous: string | null = null;
             for (let round = 0; ; round++) {
               const name = `conflict-${n}${round === 0 ? "" : `.repair-${round}`}`;
-              const { at, standing } = yield* Activity.make({
+              const { at, standing, tip, branches } = yield* Activity.make({
                 name,
-                success: Schema.Struct({ at: Schema.String, standing: ReviewStandingSchema }),
+                success: Schema.Struct({
+                  at: Schema.String,
+                  standing: ReviewStandingSchema,
+                  tip: Schema.optionalKey(Schema.String),
+                  branches: Branches,
+                }),
                 error: WorkflowError,
                 execute: Effect.gen(function* () {
                   const at = (yield* host.evidence(runId, cwd)).final.head_sha;
@@ -1351,6 +1328,8 @@ export default defineWorkflow({
                   if (standing._tag === "Held") {
                     return yield* Workflow.suspend(yield* WorkflowInstance);
                   }
+                  yield* gone(standing);
+                  const branches = yield* branchesNow;
                   // WARNING: leave this read unfinished when parking; resume must read the forge again.
                   if (standing._tag === "Conflicting") {
                     if (standing.head === previous) {
@@ -1358,18 +1337,29 @@ export default defineWorkflow({
                         `${mr} still conflicts with its target after fix-${fixes}; its remote head did not advance from ${short(standing.head)}`,
                       );
                     }
-                    if (round >= ROUNDS) {
+                    if (branches.fork) {
+                      return yield* park(`Cannot confirm the target of ${mr} in this repository`);
+                    }
+                    const tip = yield* host.conflictTarget(runId, cwd, mr, branches.target);
+                    if (tip === null) {
                       return yield* park(
-                        `${mr} still conflicts with its target after ${ROUNDS} repair rounds at ${short(standing.head)}`,
+                        `Cannot read origin/${branches.target}`,
+                        "remote-unavailable",
                       );
                     }
+                    if ((spent.get(tip) ?? 0) >= ROUNDS) {
+                      return yield* park(
+                        `${mr} still conflicts with its target after ${ROUNDS} repair rounds at ${short(standing.head)}. Collie rechecks when ${branches.target} moves from ${tip}`,
+                        "target-conflict",
+                      );
+                    }
+                    return { at, standing, branches, tip };
                   }
-                  return { at, standing };
+                  return { at, standing, branches };
                 }),
               });
-              yield* gone(standing);
-              const branches = yield* targetOf(`${name}.target`);
-              if (standing._tag !== "Conflicting") {
+              if (standing._tag !== "Conflicting" || tip === undefined) {
+                provedTarget = branches.target;
                 yield* moveTo(
                   `${name}.fast-forward`,
                   standing._tag === "Moved" ? standing.head : at,
@@ -1379,6 +1369,8 @@ export default defineWorkflow({
               }
               yield* moveTo(`${name}.fast-forward`, standing.head, branches.source);
               previous = standing.head;
+              const attempt = (spent.get(tip) ?? 0) + 1;
+              spent.set(tip, attempt);
               yield* fixRound(
                 [
                   {
@@ -1387,7 +1379,7 @@ export default defineWorkflow({
                     detail: `The forge confirms a target conflict at ${standing.head}. Its source branch is ${branches.source}; its actual target branch is ${branches.target}. Fetch and merge the current target into this source branch, resolve the conflict preserving both branches' work, and commit and plain-push the repair. Confirm the target on the forge before working; do not assume the repository's default branch. Collie must read the pushed head and prove its checks before a new release go.`,
                   },
                 ],
-                round + 1,
+                attempt,
               );
             }
           });
@@ -1588,6 +1580,9 @@ export default defineWorkflow({
           });
 
         let proved = yield* proveHead(proving("checks.0", null));
+        if (repair) {
+          return `${mr} proved at ${proved} and left open for Release`;
+        }
         let waits = 0;
         let rounds = 0;
         let gos = 0;
@@ -1771,6 +1766,17 @@ export default defineWorkflow({
           if (standing._tag !== "Ready") {
             continue;
           }
+          const ready = yield* Activity.make({
+            name: `review.${waits}.target`,
+            success: Branches,
+            error: WorkflowError,
+            execute: branchesNow,
+          });
+          if (ready.target !== provedTarget) {
+            given = null;
+            proved = yield* proveHead(proving(`retarget.${waits}.checks`, null));
+            continue;
+          }
           repairs = 0;
           ciBefore = null;
 
@@ -1778,7 +1784,7 @@ export default defineWorkflow({
           const head = standing.head;
           const approvers = Arr.join(standing.approvers, ", ") || "nobody the forge names";
           const answer = yield* mergeGo(
-            given !== null && holdsFor(given, standing)
+            given !== null && gos === 1 && holdsFor(given, standing)
               ? Activity.make({
                   name: `go-${gos}.given`,
                   success: Schema.String,
@@ -1978,6 +1984,18 @@ export default defineWorkflow({
               // WARNING: parks inside, keeping the claim, so a resume merges afresh.
               execute: Effect.gen(function* () {
                 for (let attempt = 1; ; attempt++) {
+                  const current = yield* host.readMergeRequest({ cwd, mr });
+                  if (current._tag === "Unreadable") {
+                    return yield* park(current.why, "forge-unavailable");
+                  }
+                  if (current.target !== provedTarget) {
+                    return Unheld.make({
+                      standing: {
+                        _tag: "Waiting",
+                        why: [`${mr} was retargeted to ${current.target}`],
+                      },
+                    });
+                  }
                   const outcome = yield* host.merge({ runId, cwd, head });
                   if (outcome._tag !== "Transient") {
                     return outcome;
@@ -2253,5 +2271,67 @@ export default defineWorkflow({
       );
       yield* giveBack;
       return `${released}, released as ${staged.tag}, in production`;
-    }),
+    });
+
+export default defineWorkflow({
+  id: "release",
+  connections: {
+    needs: {
+      helle: { with: "Holds the release while it ships" },
+      gitlab: { with: "Merges, tags and watches the pipeline" },
+    },
+    uses: {
+      slack: {
+        with: "Posts it for approval as you",
+        without: "Asks you to share it yourself",
+      },
+    },
+  },
+  title: "release — merge and tag a merge request on a human's go",
+  description:
+    "Takes one merge request the rest of the way: it waits, at no model cost, until the merge request is approved, answered, green and mergeable at a head the Run's checks proved, asks the human for the go, then claims the repository, merges at that head, tags the release and reads the tag back on origin. An application is staged, from its merge request before the merge or from its tag after it, and goes to production on the human's go. Given several, it releases each by a Release Run of its own, a blocker's before those waiting on it.",
+  input: ReleaseOptions,
+  output: Schema.String,
+  agents: { roles: { implementer: IMPLEMENTER } },
+  hints: { mr: "diff-target", merge_only: "internal", together: "internal", head: "internal" },
+  path: [
+    checkingOut,
+    assess,
+    proveHead,
+    reviewWait,
+    mergeGo,
+    claim,
+    merge,
+    stage,
+    productionGo,
+    playProduction,
+  ],
+  followUps: [
+    {
+      id: "release-again",
+      title: "Release again",
+      workflow: "self",
+      when: "failed",
+      inputs: { mr: "started-with", ship: "started-with", together: "started-with" },
+      eligible: startedWithOne,
+    },
+  ],
+  run: runRelease(false),
+});
+
+export const repair = defineWorkflow({
+  id: "repair",
+  connections: {
+    needs: { gitlab: { with: "Reads the merge request and proves its repaired head" } },
+  },
+  title: "Repair a target conflict",
+  description:
+    "Merge the current target into an open merge request, plain-push the repair and prove its Checks. Leave it open for Release.",
+  input: Schema.Struct({ mr: Schema.String }),
+  hints: { mr: "diff-target" },
+  output: Schema.String,
+  agents: { roles: { implementer: IMPLEMENTER } },
+  path: [checkingOut, proveHead],
+  followUps: shippingOffers,
+  run: runRelease(true),
 });

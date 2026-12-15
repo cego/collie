@@ -440,11 +440,11 @@ has been built; Changes that block nothing start together. Ticket order inside a
 that run's own business, as in a single-repository run. A Change blocked by another in its
 own repository is **stacked** on it: its branch is cut from the blocker's pushed branch, and
 its merge request is opened against that branch, so it shows only its own work. When the
-blocker merges and its branch is deleted, the forge retargets the stacked merge request to
-the default branch where the project allows it; Collie reads that and never retargets it
-itself, except in a release set, which retargets it onto the default branch once the set
-has merged its blocker
-([ADR-draft-a-release-set-tags-once](adr/draft-a-release-set-tags-once.md)). A Change blocked only by other repositories' Changes is cut from the default branch.
+blocker merges, even by hand, the host retargets open requests still stacked on that
+branch to the blocker's target and logs why on their owning Runs. It reads back the
+forge's answer and leaves a target already changed alone. Only a source branch in
+the same repository can be a blocker. Shared branches retain their own merge flow.
+[Release sets](adr/draft-a-release-set-tags-once.md) use the same write. A Change blocked only by other repositories' Changes is cut from the default branch.
 The
 `implement` that fanned out is their parent until the last one ends, so stopping it stops
 them, resuming it goes on with the ones it already has rather than starting them again, and
@@ -775,10 +775,16 @@ existing fixer. The fixer merges the actual target into the source branch, prese
 branches' work, and plain-pushes the repair. It never assumes the target is the default
 branch. Collie first checks source-branch ownership and refuses a detached checkout,
 another branch, uncommitted changes, or a head that cannot be safely adopted. Nothing is
-reset or force-pushed. An unchanged remote head or four unsuccessful conflict repairs
-parks the Run with the reason. Resume reads the forge again without repeating completed
-repairs. A bounded fresh read lets the forge catch up after a push. Hold and Stop still
+reset or force-pushed. An unchanged remote head parks the Run. Four unsuccessful
+repairs at one target SHA cause a `target-conflict` park. Collie rechecks the target
+and resumes when it moves or the conflict clears. Each new target SHA has four rounds.
+A retarget or a pushed repair requires fresh proof and Go. A bounded fresh read lets the forge catch up after a push. Hold and Stop still
 prevent further repair work. Only the repaired remote head is proved with the Run's checks.
+For a finished Task with an open, conflicting request, the host starts one `repair`
+Run on the Task for the observed source head. It leaves drafts, forks, requests set
+to merge themselves, Shared branches and busy, held or stopped work alone. A live
+Release handles its own repairs. The idle repair ends after proof, leaving Release
+available to the operator. It never merges the request, tags or deploys.
 See [the conflict-repair decision](adr/draft-release-repairs-actionable-forge-blockers.md).
 Collie then waits, at no token cost, reading the review every five minutes until the merge request is
 approved, has no unanswered external comment, is green and mergeable at the proved head.

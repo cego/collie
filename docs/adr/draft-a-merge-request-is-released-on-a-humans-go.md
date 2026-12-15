@@ -11,6 +11,12 @@ claim, the stage step and the production wait from `renovate`.
 The confirmed-conflict and failed-CI waits in D5 and their D3/D7 return paths are superseded by
 [ADR-draft-release-repairs-actionable-forge-blockers](draft-release-repairs-actionable-forge-blockers.md).
 
+A retarget invalidates the proof and Go even at an unchanged source head. Release
+checks the target again after claiming. A live Release owns the source repair.
+For idle finished work the host can start a repair Run to prove a plain push and
+return the Release action, without authority to merge or tag. The four conflict
+rounds apply to each target SHA. Exhaustion parks for a target recheck.
+
 An implement Run ends once its merge request is open and its checks left to CI are proved.
 Everything after that is done by hand. Someone answers the reviewers' comments, fixes what
 they found, pushes and chases the approval. Then they claim the project in Helle, deploy to
