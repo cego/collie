@@ -2,7 +2,17 @@
 
 import * as Arr from "effect/Array";
 import * as Str from "effect/String";
-import { Cause, Console, Deferred, Effect, FileSystem, Option, Path, Stream } from "effect";
+import {
+  Cause,
+  Clock,
+  Console,
+  Deferred,
+  Effect,
+  FileSystem,
+  Option,
+  Schema,
+  Stream,
+} from "effect";
 import { openFlockChat } from "../desktop/src/bun/chat";
 import { offerOf, opensOn, readPiConfig } from "../desktop/src/bun/chat-choices";
 import { loopbackTools } from "../desktop/src/bun/chat-endpoint";
@@ -23,8 +33,10 @@ import { stringifyJson } from "../src/json";
 import { platformLayer } from "../src/platform";
 import { listProjects } from "../src/project";
 import { recordsReadLayer } from "../src/records";
-import { isRecord } from "../src/schema";
+import { isRecord, isString } from "../src/schema";
 import { listTasks } from "../src/task";
+import { claudeLoginSource } from "../src/usage";
+import type { ClaudeLoginSource } from "../src/usage";
 import { exec } from "../test/support/command";
 import { openHost, workspace } from "../test/support/host";
 
@@ -173,11 +185,51 @@ interface Row {
   reason: string;
 }
 
-const probe = Effect.fn("FlockLive.probe")(function* (
-  harness: string,
-  source: string,
-  login: string,
+const decodeLogin = Schema.decodeUnknownOption(
+  Schema.fromJsonString(
+    Schema.Struct({
+      claudeAiOauth: Schema.Struct({
+        accessToken: Schema.NonEmptyString,
+        expiresAt: Schema.optionalKey(Schema.NullOr(Schema.Finite)),
+      }),
+    }),
+  ),
+);
+
+const claudeConfig = (home: string) => ({ CLAUDE_CONFIG_DIR: `${home}/claude-config` });
+
+export const claudeTurnLogin = Effect.fn("FlockLive.claudeTurnLogin")(function* (
+  source: ClaudeLoginSource,
+  home: string,
 ) {
+  const login = Option.getOrNull(decodeLogin((yield* source.credentials) ?? ""))?.claudeAiOauth;
+  if (!login) {
+    return "no Claude Code login";
+  }
+  if (login.expiresAt != null && login.expiresAt <= (yield* Clock.currentTimeMillis)) {
+    return "Claude Code login expired";
+  }
+  return { ...claudeConfig(home), CLAUDE_CODE_OAUTH_TOKEN: login.accessToken };
+});
+
+const turnLogin = Effect.fn("FlockLive.turnLogin")(function* (harness: string, home: string) {
+  const env = yield* currentEnv;
+  if (harness === "claude") {
+    return yield* claudeTurnLogin(yield* claudeLoginSource(env), home);
+  }
+  const fs = yield* FileSystem.FileSystem;
+  const dir = harness === "codex" ? ".codex" : ".pi/agent";
+  const config = harness === "codex" ? env.raw.CODEX_HOME : env.raw.PI_CODING_AGENT_DIR;
+  const source = `${config ?? `${env.home}/${dir}`}/auth.json`;
+  if (!(yield* fs.exists(source))) {
+    return "no file login";
+  }
+  yield* fs.makeDirectory(`${home}/${dir}`, { recursive: true });
+  yield* fs.copyFile(source, `${home}/${dir}/auth.json`);
+  return {};
+});
+
+const probe = Effect.fn("FlockLive.probe")(function* (harness: string) {
   const fs = yield* FileSystem.FileSystem;
   const dir = yield* fs.realPath((yield* workspace("flock-live-")).dir);
   const state = `${dir}/state`;
@@ -193,6 +245,7 @@ const probe = Effect.fn("FlockLive.probe")(function* (
     env: {
       HOME: home,
       PATH: path,
+      ...claudeConfig(home),
       COLLIE_STATE_DIR: state,
       COLLIE_USER_DIR: `${dir}/install/user`,
       COLLIE_ROOT: `${dir}/install`,
@@ -208,21 +261,20 @@ const probe = Effect.fn("FlockLive.probe")(function* (
     return yield* Effect.fail("could not read version");
   }
   const version = Str.trim(read.stdout);
-  if (!(yield* fs.exists(source))) {
-    return { version, result: "not-run", reason: "no file login" } as const;
+  const login = yield* turnLogin(harness, home);
+  if (isString(login)) {
+    return { version, result: "not-run", reason: login } as const;
   }
-  const target = `${home}/${login}`;
-  yield* fs.makeDirectory((yield* Path.Path).dirname(target), { recursive: true });
-  yield* fs.copyFile(source, target);
-  const host = yield* openHost(state);
+  const host = yield* openHost(state, { env: claudeConfig(home) });
   yield* Effect.addFinalizer(() => host.stop);
   const name = `Reviews-${Str.split(dir, "-").at(-1)}`;
   const goal = "Review the release notes";
   const said = `Create a Project called ${name} and file a new Task into it: ${goal}.`;
   yield* Console.log(`\n## ${harnessName(harness)} ${version}\n\nHuman: ${said}`);
-  const ran = yield* exec([process.execPath, import.meta.path, harness, said], options).pipe(
-    Effect.timeout("4 minutes"),
-  );
+  const ran = yield* exec([process.execPath, import.meta.path, harness, said], {
+    ...options,
+    env: { ...options.env, ...login },
+  }).pipe(Effect.timeout("4 minutes"));
   yield* Console.log(ran.stdout);
   const missing = yield* check(state, name, goal, said).pipe(
     Effect.provide(recordsReadLayer(state)),
@@ -242,18 +294,9 @@ const probe = Effect.fn("FlockLive.probe")(function* (
 }, Effect.scoped);
 
 const live = Effect.gen(function* () {
-  const { home, raw } = yield* currentEnv;
   const rows: Array<Row & { name: string }> = [];
-  for (const [harness, source, login] of [
-    [
-      "claude",
-      `${raw.CLAUDE_CONFIG_DIR ?? `${home}/.claude`}/.credentials.json`,
-      ".claude/.credentials.json",
-    ],
-    ["codex", `${raw.CODEX_HOME ?? `${home}/.codex`}/auth.json`, ".codex/auth.json"],
-    ["pi", `${raw.PI_CODING_AGENT_DIR ?? `${home}/.pi/agent`}/auth.json`, ".pi/agent/auth.json"],
-  ] as const) {
-    const row = yield* probe(harness, source, login).pipe(
+  for (const harness of ["claude", "codex", "pi"]) {
+    const row = yield* probe(harness).pipe(
       Effect.catchCause((cause) =>
         Effect.succeed<Row>({
           version: "—",
@@ -290,4 +333,6 @@ const main = Effect.gen(function* () {
     yield* live;
   }
 });
-await Effect.runPromise(main.pipe(Effect.scoped, Effect.provide(platformLayer)));
+if (import.meta.main) {
+  await Effect.runPromise(main.pipe(Effect.scoped, Effect.provide(platformLayer)));
+}
