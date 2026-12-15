@@ -5,7 +5,7 @@ import * as Str from "effect/String";
 import { pipe } from "effect/Function";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as HttpClient from "effect/http/HttpClient";
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { platformLayer } from "../src/platform";
 import type { Path, Scope } from "effect";
 import { Effect, Fiber, FileSystem, Schema, Stream, flow, Result } from "effect";
@@ -25,6 +25,9 @@ import type { UserMcpServers } from "../desktop/src/bun/session";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { stringifyJson } from "../src/json";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
+
+// WARNING: Bun resets the preload's timeout between files in a shared test process.
+setDefaultTimeout(30_000);
 
 const FIXTURE = ["bun", `${import.meta.dir}/fixtures/codex-app-server.ts`];
 let answers: Readonly<Record<string, string>> | null = null;
