@@ -6,6 +6,7 @@ import { Effect, FileSystem, Path, Schema, Semaphore } from "effect";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import { CommandLine } from "effect/process";
 import type { ManagerOpened, ProjectView } from "./board-model";
+import { agyHookScript, agyMcpScript, ensureAgyConfig } from "./antigravity";
 import { mcpConfig, piExtension } from "./chat";
 import { configValue, loadDefaults, readConfig } from "./config";
 import type { PluginEnv } from "./env";
@@ -225,8 +226,22 @@ export const openManager = (
         COLLIE_MANAGER: project.id,
       };
       const config = path.join(own, "mcp.json");
-      const extension = path.join(own, "collie.ts");
+      const extension =
+        adapter.id === "antigravity" ? path.join(own, "agy-mcp.sh") : path.join(own, "collie.ts");
       yield* fs.writeFileString(config, mcpConfig(self, serverEnv));
+      const agyEnv: Record<string, string> = {};
+      if (adapter.id === "antigravity") {
+        yield* ensureAgyConfig(env.home).pipe(Effect.ignore);
+        yield* fs.writeFileString(extension, agyMcpScript(self, serverEnv));
+        yield* fs.chmod(extension, 0o700);
+        const hookFile = path.join(own, "agy-hook.sh");
+        yield* fs.writeFileString(
+          hookFile,
+          agyHookScript(self, "", path.join(own, "session"), "/dev/tty"),
+        );
+        yield* fs.chmod(hookFile, 0o700);
+        agyEnv.COLLIE_AGY_HOOK = hookFile;
+      }
       if (adapter.id === "pi") {
         yield* fs.writeFileString(
           extension,
@@ -375,7 +390,15 @@ export const openManager = (
           ...mcp.args,
         ],
         cwd,
-        env: { ...homeOf, ...serverEnv, ...adapter.env, ...mcp.env, ...opencodeEnv, ...profileEnv },
+        env: {
+          ...homeOf,
+          ...serverEnv,
+          ...adapter.env,
+          ...mcp.env,
+          ...opencodeEnv,
+          ...agyEnv,
+          ...profileEnv,
+        },
         labels: { [MANAGER_LABEL]: project.id, harness: adapter.id, model: model_, effort },
       });
       return answer({ terminal, harness: adapter.id, model: model_, effort });

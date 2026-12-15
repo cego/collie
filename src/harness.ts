@@ -9,7 +9,7 @@ import { isJsonObject, isString } from "./schema";
 import type { JsonObject } from "./schema";
 import { autoCompactWindowOf, PERMISSION_MODES } from "./settings";
 import type { AutoCompactWindow } from "./settings";
-import { claudeTrust } from "./trust";
+import { agyTrust, claudeTrust } from "./trust";
 import type { Trust } from "./trust";
 import { DEFAULT_MODEL, HARNESS_MODELS } from "./harness-choice";
 import type { HarnessModels } from "./harness-choice";
@@ -227,7 +227,25 @@ export const HARNESSES: Harnesses = {
     permissionArgs: { bypass: ["--auto"] },
     ...HARNESS_MODELS.opencode!,
   },
+  antigravity: {
+    id: "antigravity",
+    kind: "agy",
+    // WARNING: agy --settings rejects mcpServers; per-agent MCP is env-gated via ~/.gemini/config/mcp_config.json.
+    mcp: ({ extension }) => ({ args: [], env: { COLLIE_AGY_MCP: extension } }),
+    skillCommand: (name) => `/${name}`,
+    modelArgs: (model) => ["--model", model],
+    dirArgs: (dir) => ["--add-dir", dir],
+    effortArgs: (effort) => ["--effort", effort],
+    permissionArgs: {
+      auto: ["--mode", "auto"],
+      bypass: ["--dangerously-skip-permissions"],
+    },
+    trust: agyTrust,
+    ...HARNESS_MODELS.antigravity!,
+  },
 };
+
+export const harnessBinary = (harness: string) => HARNESSES[harness]?.kind ?? harness;
 
 export const OPENCODE_PLUGIN_PACKAGE = stringifyJson({
   name: "collie-opencode-plugin",
@@ -510,6 +528,8 @@ export const sessionArgs = (harness: string, session: StartSession) => {
       return { lead: [], tail: ["--resume", id] };
     case "opencode":
       return { lead: [], tail: ["--session", id] };
+    case "antigravity":
+      return { lead: [], tail: ["--resume", id] };
     default:
       return { lead: [], tail: ["--session-id", id] };
   }

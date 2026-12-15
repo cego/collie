@@ -2,7 +2,14 @@ import * as Arr from "effect/Array";
 import * as Order from "effect/Order";
 import { Schema } from "effect";
 
-export const OwnSource = Schema.Literals(["claude-code", "codex", "pi", "opencode", "collie"]);
+export const OwnSource = Schema.Literals([
+  "claude-code",
+  "codex",
+  "pi",
+  "opencode",
+  "antigravity",
+  "collie",
+]);
 export type OwnSource = typeof OwnSource.Type;
 
 export const OwnStore = Schema.Struct({

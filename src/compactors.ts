@@ -6,6 +6,7 @@ import {
   Cache,
   Cause,
   Clock,
+  Config,
   Context,
   Data,
   Deferred,
@@ -101,6 +102,8 @@ const submitCompaction = Effect.fn("Compactors.submitCompaction")(function* (
   }
   return yield* new Unsubmitted({ message: outcome.detail, cause: outcome });
 });
+import { harnessBinary } from "./harness";
+import { agyCheckpoints, agyContextTokens, agyTranscriptPath } from "./antigravity";
 import { selfCommand } from "./env";
 import { shell } from "./mr";
 import { reason } from "./naming";
@@ -113,6 +116,7 @@ export const VERIFIED_VERSIONS: ReadonlyMap<string, string> = new Map([
   ["codex", "0.162.0"],
   ["opencode", "2.5.1"],
   ["pi", "0.87.1"],
+  ["antigravity", "1.5.31"],
 ]);
 
 const TELEMETRY = "events.jsonl";
@@ -392,7 +396,7 @@ export class HarnessVersionError extends Data.TaggedError("HarnessVersionError")
 const versions = Effect.runSync(
   Cache.makeWith(
     (harness: string) =>
-      shell(harness, ["--version"], process.cwd()).pipe(
+      shell(harnessBinary(harness), ["--version"], process.cwd()).pipe(
         Effect.flatMap(({ code, stdout }) =>
           code === 0
             ? Effect.succeed(
@@ -423,7 +427,7 @@ const versions = Effect.runSync(
 export const installedVersion = Effect.fn("Compactors.installedVersion")(function* (
   harness: string,
 ) {
-  const { code, stdout } = yield* shell(harness, ["--version"], process.cwd()).pipe(
+  const { code, stdout } = yield* shell(harnessBinary(harness), ["--version"], process.cwd()).pipe(
     Effect.orElseSucceed(() => ({
       code: 1,
       stdout: "",
@@ -1129,7 +1133,7 @@ export const ranOutSince = Effect.fn("Compactors.ranOutSince")(function* (
 });
 
 // WARNING: Codex and OpenCode log no stop, so there is nothing to wait for.
-const LOGS_TURNS: ReadonlySet<string> = new Set(["claude", "pi"]);
+const LOGS_TURNS: ReadonlySet<string> = new Set(["claude", "pi", "antigravity"]);
 
 // WARNING: ordered, not timed: the harness stamps its own clock, and a trimmed start reads as not settled.
 export const turnSettled = Effect.fn("Compactors.turnSettled")(function* (
@@ -2007,11 +2011,124 @@ const opencode: CompactionPort = {
     }),
 };
 
+const agyTranscriptFor = Effect.fn("Compactors.agyTranscriptFor")(function* (dir: string) {
+  const events = yield* readEvents(dir).pipe(Effect.orElseSucceed(() => []));
+  const direct = Option.getOrUndefined(
+    Arr.findLast(events, (event) => event.transcript !== undefined),
+  )?.transcript;
+  if (direct !== undefined) {
+    return direct;
+  }
+  const session = Option.getOrUndefined(
+    Arr.findLast(events, (event) => event.kind === "session" && event.session !== null),
+  )?.session;
+  if (session === undefined || session === null) {
+    return null;
+  }
+  const home = yield* Config.String("HOME").pipe(
+    Config.withDefault(""),
+    Effect.orElseSucceed(() => ""),
+  );
+  return home === "" ? null : agyTranscriptPath(home, session);
+});
+
+const agyReadTranscript = Effect.fn("Compactors.agyReadTranscript")(function* (dir: string) {
+  const transcript = yield* agyTranscriptFor(dir);
+  if (transcript === null) {
+    return null;
+  }
+  const fs = yield* FileSystem.FileSystem;
+  return yield* fs.readFileString(transcript).pipe(Effect.orElseSucceed(() => null));
+});
+
+const antigravity: CompactionPort = {
+  gate: gateVersion("antigravity"),
+  install: (ctx) =>
+    Effect.gen(function* () {
+      if (ctx.session !== undefined) {
+        yield* writeEvent(ctx.dir, { session: ctx.session, kind: "session" });
+      }
+      return { args: [] };
+    }),
+  usage: (ctx) =>
+    Effect.gen(function* () {
+      const text = yield* agyReadTranscript(ctx.dir);
+      const fromTranscript = text === null ? null : agyContextTokens(text);
+      return fromTranscript ?? (yield* latestUsage(ctx.dir));
+    }),
+  records: (ctx) =>
+    Effect.gen(function* () {
+      const known = yield* transcriptsIn(ctx.dir);
+      if (known.length > 0) {
+        return Arr.map(known, (path) => ({ path, format: "antigravity" as const, parent: null }));
+      }
+      const fallback = yield* agyTranscriptFor(ctx.dir);
+      if (fallback === null) {
+        return [];
+      }
+      const fs = yield* FileSystem.FileSystem;
+      return (yield* fs.exists(fallback).pipe(Effect.orElseSucceed(() => false)))
+        ? [{ path: fallback, format: "antigravity" as const, parent: null }]
+        : [];
+    }),
+  ready: reported,
+  request: (ctx, requestId) =>
+    Effect.gen(function* () {
+      const events = yield* readEvents(ctx.dir).pipe(Effect.orElseSucceed(() => []));
+      const session =
+        Option.getOrUndefined(Arr.findLast(events, (event) => event.kind === "session"))?.session ??
+        null;
+      const text = yield* agyReadTranscript(ctx.dir);
+      const before = text === null ? [] : agyCheckpoints(text);
+      yield* writeEvent(ctx.dir, {
+        session,
+        kind: "start",
+        request: requestId,
+        items: Arr.map(before, (one) => String(one.step)),
+      });
+      return yield* submitCompaction(ctx, requestId, "/compact");
+    }),
+  poll: (ctx, requestId) =>
+    Effect.gen(function* () {
+      const events = yield* readEvents(ctx.dir);
+      const started = Option.getOrUndefined(
+        Arr.findFirst(events, (event) => event.kind === "start" && event.request === requestId),
+      );
+      if (started === undefined) {
+        return null;
+      }
+      const text = yield* agyReadTranscript(ctx.dir);
+      if (text === null) {
+        return null;
+      }
+      const before = new Set(started.items ?? []);
+      const found = Arr.some(
+        agyCheckpoints(text),
+        (one) => !before.has(String(one.step)) || epochMs(one.at) >= started.at,
+      );
+      return found ? ({ kind: "success" } as const) : null;
+    }),
+  reconcile: (ctx, since) =>
+    Effect.gen(function* () {
+      const text = yield* agyReadTranscript(ctx.dir);
+      if (text === null) {
+        return { kind: "failure", reason: "it never said where its transcript is" } as const;
+      }
+      return Arr.some(agyCheckpoints(text), (one) => epochMs(one.at) >= since)
+        ? ({ kind: "success" } as const)
+        : ({
+            kind: "failure",
+            reason: "its transcript shows no compaction since it was asked for",
+          } as const);
+    }),
+};
+
 export const COMPACTION_PORTS: CompactionPorts = {
   claude,
   codex: codexPort(CODEX_SERVER),
   opencode,
   pi,
+  antigravity,
 };
 
 // WARNING: counted, not timestamped, so a submission already turned into an override is not counted again.
