@@ -419,7 +419,21 @@ The chats' agents start elsewhere, and never wait.
 A Check pass and `collie verify` also pass `checkSlot`, the scope that holds a slot under
 the Check cap (`src/cores.ts`) until the Check ends. Once memory and disk are free, the wait
 counts the running-Checks registry's rows and each slot this host holds whose Check has no
-row yet, and takes a slot in the same step, so Checks admitted together never pass the cap.
+row yet. It tests the CPU threshold and takes a free slot in the same step, so Checks
+admitted together never pass the cap.
+
+Only Checks wait for CPU. At a one-minute load average of at least `cpu_hold` times
+the effective cores from `machineShare`, the slot stays free. When a cgroup limits the
+Machine, the host compares `load × period` with `cpu_hold × quota` in decimal so rounding
+a fractional core count cannot admit a Check at equality. The Machine setting defaults
+to `1.5` and accepts `off` to disable this wait. The host uses `loadavg()[0]` on Linux
+and macOS. Tests supply the first field of `loadavg` under `COLLIE_PROC`. The same
+`memory-wait` control carries `cpu: true` and the reading for the card,
+`Waiting for CPU on vm-mk: load 62 on 24 cores.` The host reads again every 15 seconds,
+including the setting, and reports a change of wait reason in the Run's log and to
+`collie verify`. A stop ends the wait, a dead host's row expires as above and rising
+load never interrupts a running Check or holds an agent launch.
+
 `CurrentCheckSlot` (`src/check-slot.ts`) links a slot to the row its Check writes, so the
 two are counted once. A gate replayed after a handover waits for nothing before
 `CheckProcesses.run`: claiming the Check it was handed, whose row already holds a slot, needs
@@ -430,7 +444,7 @@ has its `running-check` row replaced by a `finished-check` row in `host.db` when
 an ended Check holds no slot and only `running-check` rows are counted, so a further handover
 still hands it on and the next host's replay claims its result instead of running it again.
 A claim removes both rows. A slot's
-release wakes the waiters at once; otherwise they read again each period. The `memory-wait`
+release wakes those waiting for a slot at once. Otherwise they read again each period. The `memory-wait`
 control carries `slot: true` so the lane says it waits for a Check slot. `machineShare` gives
 the cap and the agents' Thread budget, which `launch` in `src/agents.ts` puts in every Run
 agent's environment. Agents are uncapped and can outlive the Checks running at their launch.

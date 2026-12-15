@@ -2456,12 +2456,7 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
                 blocked: waits.blocked !== null,
                 parked: waits.parked,
                 heldBy: waits.held ? (holders.get(run.id) ?? "someone") : null,
-                memory:
-                  waits.memory === null
-                    ? null
-                    : waits.memory.slot === true
-                      ? "check slot"
-                      : "memory",
+                memory: waits.memory,
                 usage: waits.usage,
                 check: running,
                 awaiting: waits.awaiting !== null,

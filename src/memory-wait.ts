@@ -2,6 +2,7 @@ import * as Str from "effect/String";
 import { pipe as pipe_ } from "effect/Function";
 import * as Arr from "effect/Array";
 import {
+  BigDecimal,
   Clock,
   Config,
   Deferred,
@@ -15,12 +16,12 @@ import {
 } from "effect";
 import { slotFreed, slotsHeld, slotsOf } from "./check-slot";
 import type { CheckSlot } from "./check-slot";
-import { machineShare } from "./cores";
+import { loadOne, machineShare } from "./cores";
 import type { PluginEnv } from "./env";
 import { diskSaid, lowOn, readDisk } from "./disk";
 import type { DiskReserve } from "./disk";
 import { launchDir } from "./launches";
-import { machineMemory, PRESSURE_HIGH } from "./memory";
+import { machineMemory, PRESSURE_HIGH, PROC_ENV } from "./memory";
 import type { Memory } from "./memory";
 import { machineName } from "./peers";
 import { RUNNING_CHECK, RunRecords } from "./run-records";
@@ -46,6 +47,7 @@ const MemoryWaitJson = Schema.fromJsonString(
     every: Schema.Finite,
     asker: Schema.NullOr(Schema.String),
     slot: Schema.optionalKey(Schema.Boolean),
+    cpu: Schema.optionalKey(Schema.Boolean),
   }),
 );
 export type MemoryWait = typeof MemoryWaitJson.Type;
@@ -77,9 +79,13 @@ export const memoryWaitOf = (runId: string) =>
 export const holdsBudgetOf = (runId: string, agent: string) =>
   Effect.map(waitsOf(runId), (waits) => Arr.some(waits, (one) => one.asker === agent));
 
+const product = (a: number, b: number) =>
+  BigDecimal.multiply(BigDecimal.fromNumberUnsafe(a), BigDecimal.fromNumberUnsafe(b));
+
 const takeSlot = (env: PluginEnv, stateDir: string, asked: AskedSlot) =>
   Effect.gen(function* () {
-    const { cap } = yield* machineShare(env);
+    const { cap, cores, cpuHold, quota, period } = yield* machineShare(env);
+    const load = cpuHold === "off" ? 0 : yield* loadOne(env.raw[PROC_ENV]);
     const recorded = new Set(
       Arr.map(
         yield* RunRecords.use((records) => records.everyControl(RUNNING_CHECK)),
@@ -89,7 +95,20 @@ const takeSlot = (env: PluginEnv, stateDir: string, asked: AskedSlot) =>
     const own = slotsOf(stateDir);
     const running = slotsHeld(recorded, own.taken);
     if (running >= cap) {
-      return running;
+      return {
+        on: CHECK_SLOT,
+        sentence: `waiting for a Check slot on ${machineName()}: ${running} running`,
+      };
+    }
+    if (
+      cpuHold !== "off" &&
+      Number.isFinite(load) &&
+      BigDecimal.isGreaterThanOrEqualTo(product(load, period), product(cpuHold, quota))
+    ) {
+      return {
+        on: "CPU",
+        sentence: `waiting for CPU on ${machineName()}: load ${Number(load.toFixed(2))} on ${cores} cores`,
+      };
     }
     own.taken.add(asked.slot);
     yield* Scope.addFinalizer(
@@ -141,16 +160,9 @@ export const waitForMemory = (opts: {
           sentence: `short of disk on ${machineName()}, waiting for space: ${diskSaid(low.value)}`,
         } as const;
       }
-      const running =
-        opts.checkSlot === undefined
-          ? null
-          : yield* takeSlot(opts.env, opts.stateDir, opts.checkSlot);
-      return running === null
+      return opts.checkSlot === undefined
         ? null
-        : ({
-            on: CHECK_SLOT,
-            sentence: `waiting for a Check slot on ${machineName()}: ${running} running`,
-          } as const);
+        : yield* takeSlot(opts.env, opts.stateDir, opts.checkSlot);
     });
     // WARNING: taken before each read, so a slot freed while it reads still wakes the wait.
     let freedSlot = slotsOf(opts.stateDir).freed;
@@ -173,8 +185,14 @@ export const waitForMemory = (opts: {
           Effect.ignore({ log: "Warn" }),
         );
     const period = yield* every;
-    const mark = (waited: { readonly on: string; readonly sentence: string }) =>
+    const mark = (waited: typeof short, announce: boolean) =>
       Effect.gen(function* () {
+        if (announce) {
+          yield* log(`${opts.what}: ${waited.sentence}`);
+          if (opts.say !== undefined) {
+            yield* opts.say(waited.sentence);
+          }
+        }
         yield* records.setControl(
           MEMORY_WAIT,
           opts.runId,
@@ -182,6 +200,7 @@ export const waitForMemory = (opts: {
             what: opts.what,
             sentence: waited.sentence,
             ...(waited.on === CHECK_SLOT && { slot: true }),
+            ...(waited.on === "CPU" && { cpu: true }),
             since,
             read: yield* Clock.currentTimeMillis,
             every: Duration.toMillis(period),
@@ -192,7 +211,7 @@ export const waitForMemory = (opts: {
       }).pipe(Effect.ignore({ log: "Warn" }));
     const freed = Effect.gen(function* () {
       for (;;) {
-        yield* opts.checkSlot === undefined
+        yield* opts.checkSlot === undefined || short.on === "CPU"
           ? machineAgainAfter(period)
           : Effect.raceFirst(machineAgainAfter(period), Deferred.await(freedSlot));
         freedSlot = slotsOf(opts.stateDir).freed;
@@ -200,17 +219,13 @@ export const waitForMemory = (opts: {
         if (now === null) {
           return;
         }
+        const changed = short.on !== now.on;
         short = now;
-        yield* mark(now);
+        yield* mark(now, changed);
       }
     });
     return yield* Effect.gen(function* () {
-      const sentence = first.sentence;
-      yield* mark(first);
-      yield* log(`${opts.what}: ${sentence}`);
-      if (opts.say !== undefined) {
-        yield* opts.say(sentence);
-      }
+      yield* mark(first, true);
       const ended = yield* Effect.raceFirst(
         freed.pipe(Effect.as("waited" as const)),
         opts.untilStopped.pipe(Effect.as("stopped" as const)),

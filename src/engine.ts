@@ -4791,7 +4791,7 @@ export const hostLayer: (options: {
               const memory = handedOver ? "free" : yield* admission;
               if (memory === "stopped") {
                 return yield* new WorkflowError({
-                  reason: `${spec.name} did not run: the Run was stopped while it waited for memory`,
+                  reason: `${spec.name} did not run: the Run was stopped while it waited to start`,
                 });
               }
             }

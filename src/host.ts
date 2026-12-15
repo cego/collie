@@ -4978,7 +4978,7 @@ export const frontDoorHandlers = (
                         yield* Queue.fail(
                           queue,
                           new HostRefused({
-                            reason: `invalid_state: run ${runId} was stopped while "${name}" waited for memory, so it did not run.`,
+                            reason: `invalid_state: run ${runId} was stopped while "${name}" waited to start, so it did not run.`,
                           }),
                         );
                         return;

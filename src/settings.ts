@@ -41,6 +41,7 @@ export interface Defaults {
   idleCloseMs: number;
   runModel: boolean;
   memoryHold: number;
+  cpuHold: number | "off";
   checkConcurrency: number | "auto";
   // WARNING: read as written, never coerced: a fallback would silently compact an agent meant to be left alone.
   compactAtTokens: number;
@@ -67,6 +68,7 @@ export const FALLBACK_DEFAULTS: Defaults = {
   idleCloseMs: 60 * 60 * 1000,
   runModel: true,
   memoryHold: 10,
+  cpuHold: 1.5,
   checkConcurrency: "auto",
   compactAtTokens: COMPACT_AT_TOKENS,
   claudeAutoCompactWindow: AUTO_COMPACT_WINDOW,
@@ -303,6 +305,13 @@ export const SETTINGS: ReadonlyArray<Setting> = [
       "While available memory is under this percent of the Machine's total, a new agent, Check pass or collie verify waits. Memory pressure alone never holds work. 0 never holds.",
     unit: "percent",
   }),
+  of("cpu_hold", "text", String(D.cpuHold), {
+    group: "Runs",
+    label: "Hold Checks at high CPU load",
+    description:
+      "Check passes and collie verify wait when the one-minute load reaches this multiple of the Machine's effective cores. Set off to disable the wait.",
+    machine: true,
+  }),
   of("check_concurrency", "text", "auto", {
     group: "Runs",
     label: "Checks at once",
@@ -509,6 +518,12 @@ export function parseSetting(key: string, typed: string) {
       if (key === "claude_auto_compact_window") {
         const window = autoCompactWindowOf(typed);
         return "refused" in window ? window : { value: window.window };
+      }
+      if (key === "cpu_hold") {
+        const hold = said === "off" ? said : Number(said);
+        return hold === "off" || (Number.isFinite(hold) && hold > 0)
+          ? { value: hold }
+          : { refused: `cpu_hold has to be a positive number or off, not "${typed}"` };
       }
       if (key === "check_concurrency") {
         return said === "auto" ||
