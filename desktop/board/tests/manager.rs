@@ -264,19 +264,16 @@ fn wake_now_pause_resume_and_rotate_now_each_send_their_action_with_the_project(
 }
 
 #[test]
-fn the_agent_tab_says_whose_agent_it_is_and_overrides_it_or_goes_back_to_the_default() {
+fn the_header_says_whose_agent_it_is_and_resets_the_project() {
     let harness = Harness::<App>::new();
     let (mut runtime, mut at, _) = opened(&harness, face(json!({})), report(json!({})));
-    tap(&mut runtime, "manager-tab-agent", &mut at);
+    assert!(shows(&runtime, "manager-header/manager-whose"));
     assert!(said(&runtime, "Your default"));
     assert!(!said(&runtime, "Overridden for this Project"));
     assert!(
         !shows(&runtime, "manager-default"),
         "nothing to go back from"
     );
-    runtime.update(|app, _| app.pages.manager.agent.replace_text("codex/gpt-6.2-sol"));
-    tap(&mut runtime, "manager-override", &mut at);
-    tap(&mut runtime, "manager-effort-medium", &mut at);
     runtime
         .state
         .apply(board(Some(face(json!({ "overridden": true })))));
@@ -287,11 +284,7 @@ fn the_agent_tab_says_whose_agent_it_is_and_overrides_it_or_goes_back_to_the_def
     tap(&mut runtime, "manager-default", &mut at);
     assert_eq!(
         acted(&harness)[1..],
-        [
-            json!({ "_tag": "ManagerSet", "project": "pay", "agent": "codex/gpt-6.2-sol" }),
-            json!({ "_tag": "ManagerSet", "project": "pay", "effort": "medium" }),
-            json!({ "_tag": "ManagerSet", "project": "pay", "default": true }),
-        ]
+        [json!({ "_tag": "ManagerSet", "project": "pay", "default": true })]
     );
 }
 
@@ -536,28 +529,43 @@ fn a_rotation_under_the_same_terminal_name_attaches_the_new_terminal() {
 }
 
 #[test]
-fn an_edited_override_field_keeps_its_draft_while_the_other_follows_the_host() {
+fn the_agent_tab_keeps_edited_fallbacks_while_the_header_follows_the_host() {
     let harness = Harness::<App>::new();
     let (mut runtime, mut at, _) = opened(&harness, face(json!({})), report(json!({})));
     tap(&mut runtime, "manager-tab-agent", &mut at);
-    runtime.update(|app, _| app.pages.manager.agent.replace_text("pi/sonnet"));
+    assert!(!shows(&runtime, "manager-agent-input"));
+    for level in ["low", "medium", "high", "xhigh", "max"] {
+        assert!(!shows(&runtime, &format!("manager-effort-{level}")));
+    }
+    runtime.update(|app, _| {
+        app.pages
+            .manager
+            .fallbacks
+            .replace_text("pi/sonnet, codex/gpt-7")
+    });
     runtime
         .state
         .apply(board(Some(face(json!({ "state": "working" })))));
     let chain = json!([
-        { "harness": "claude", "model": "opus", "effort": "high", "running": true },
+        { "harness": "claude", "model": "sonnet", "effort": "low", "running": true },
         { "harness": "codex", "model": "gpt-7", "effort": null, "running": false },
     ]);
     harness
         .fake
         .answer("manager", Ok(report(json!({ "agent": chain }))));
     settle(&harness, &mut runtime);
-    assert_eq!(runtime.state.pages.manager.agent.text, "pi/sonnet");
-    assert_eq!(runtime.state.pages.manager.fallbacks.text, "codex/gpt-7");
+    redraw(&mut runtime);
+    assert!(said(&runtime, "Model: sonnet"));
+    assert_eq!(
+        runtime.state.pages.manager.fallbacks.text,
+        "pi/sonnet, codex/gpt-7"
+    );
     tap(&mut runtime, "manager-override", &mut at);
     assert_eq!(
-        acted(&harness).last(),
-        Some(&json!({ "_tag": "ManagerSet", "project": "pay", "agent": "pi/sonnet" }))
+        acted(&harness)[1..],
+        [
+            json!({ "_tag": "ManagerSet", "project": "pay", "fallbacks": ["pi/sonnet","codex/gpt-7"] })
+        ]
     );
 }
 
@@ -633,12 +641,12 @@ fn override_drafts_belong_to_their_project_and_start_from_its_agent_chain() {
     let mut runtime = runtime(app);
     let mut at = 2000.0;
     open_manager(&harness, &mut runtime, "pay", report(json!({})), &mut at);
-    assert_eq!(runtime.state.pages.manager.agent.text, "claude/opus");
+    assert!(said(&runtime, "Model: opus"));
     assert_eq!(
         runtime.state.pages.manager.fallbacks.text,
         "codex/gpt-6.2-sol"
     );
-    runtime.update(|app, _| app.pages.manager.agent.replace_text("pi/sonnet"));
+    runtime.update(|app, _| app.pages.manager.fallbacks.replace_text("pi/sonnet"));
 
     let chain =
         json!([{ "harness": "codex", "model": "gpt-6.2-sol", "effort": null, "running": true }]);
@@ -649,7 +657,7 @@ fn override_drafts_belong_to_their_project_and_start_from_its_agent_chain() {
         report(json!({ "agent": chain })),
         &mut at,
     );
-    assert_eq!(runtime.state.pages.manager.agent.text, "codex/gpt-6.2-sol");
+    assert!(said(&runtime, "Model: gpt-6.2-sol"));
     assert_eq!(runtime.state.pages.manager.fallbacks.text, "");
     runtime.update(|app, _| app.pages.manager.fallbacks.replace_text("claude/opus"));
     tap(&mut runtime, "manager-override", &mut at);
@@ -782,4 +790,234 @@ fn the_wake_policy_says_what_the_host_does_while_paused_or_holding_routine_news(
         &runtime,
         "Routine News waits for the next wake, even while its cache is warm."
     ));
+}
+
+#[test]
+fn the_header_shows_the_first_choice_while_the_pane_runs_on_a_fallback() {
+    let harness = Harness::<App>::new();
+    let (runtime, _, _) = opened(
+        &harness,
+        face(
+            json!({ "harness": "codex", "model": "gpt-6.2-sol", "effort": "medium",
+            "fallback": { "from": "claude/opus", "why": "Claude usage ran out" }}),
+        ),
+        report(json!({ "agent": [
+            { "harness": "claude", "model": "opus", "effort": "high", "running": false },
+            { "harness": "codex", "model": "gpt-6.2-sol", "effort": "medium", "running": true }
+        ]})),
+    );
+    assert!(said(
+        &runtime,
+        "Harness and model: Codex · gpt-6.2-sol · medium"
+    ));
+    assert!(said(&runtime, "Harness: Claude Code"));
+    assert!(said(&runtime, "Model: opus"));
+    assert!(said(&runtime, "Effort: high"));
+}
+
+#[test]
+fn the_header_shows_the_face_and_asks_once_while_waiting_for_the_projects_machine() {
+    let harness = Harness::<App>::new();
+    let mut app = flock_app(&harness);
+    app.apply(board(Some(face(
+        json!({ "model": "sonnet", "effort": "low" }),
+    ))));
+    let mut runtime = runtime(app);
+    runtime.update(|app, tx| app.open_scope(Some(scope("pay")), tx));
+    let mut at = 2000.0;
+    tap(&mut runtime, "project-tab-manager", &mut at);
+    assert!(said(&runtime, "Harness: Claude Code"));
+    assert!(said(&runtime, "Model: sonnet"));
+    assert!(said(&runtime, "Effort: low"));
+    for key in ["manager-harness", "manager-model", "manager-effort"] {
+        tap(&mut runtime, key, &mut at);
+        assert!(said(&runtime, "vm's harnesses are not read yet"), "{key}");
+        tap(&mut runtime, key, &mut at);
+    }
+    assert_eq!(harness.fake.asked_of("catalogues").len(), 1);
+}
+
+#[test]
+fn the_header_only_offers_models_and_efforts_reported_on_the_projects_machine() {
+    let harness = Harness::<App>::new();
+    let (mut runtime, mut at) = with_catalogues(&harness);
+    tap(&mut runtime, "manager-harness", &mut at);
+    assert!(said(&runtime, "Codex"));
+    assert!(said(&runtime, "Pi"));
+    assert!(said(&runtime, "Not reported on vm"));
+    assert!(!said(&runtime, "across the Flock"));
+    tap(&mut runtime, "manager-harness-menu-item3", &mut at);
+    assert_eq!(acted(&harness).len(), 1, "Pi is only on mk-pc");
+    assert!(shows(&runtime, "manager-harness-menu-menu"));
+    tap(&mut runtime, "manager-harness", &mut at);
+    tap(&mut runtime, "manager-model", &mut at);
+    let ids: Vec<_> = runtime
+        .elements()
+        .into_iter()
+        .filter_map(|e| {
+            e.key?
+                .strip_prefix("manager-model-menu-option-")
+                .map(str::to_string)
+        })
+        .collect();
+    assert_eq!(ids, ["", "opus", "sonnet", "haiku"]);
+    assert!(said(&runtime, "Default · Opus"));
+    tap(&mut runtime, "manager-model", &mut at);
+    tap(&mut runtime, "manager-effort", &mut at);
+    let efforts: Vec<_> = runtime
+        .elements()
+        .into_iter()
+        .filter(|e| e.path.contains("manager-effort-menu-item") && !e.exiting)
+        .filter_map(|e| e.text)
+        .collect();
+    assert_eq!(efforts, ["Default · the harness decides", "high", "max"]);
+    assert!(!said(&runtime, "across the Flock"));
+}
+
+fn with_catalogues(harness: &Harness<App>) -> (Runtime<App>, f64) {
+    let (mut runtime, at, _) = opened(harness, face(json!({})), report(json!({})));
+    let entry = |model: &str, label: &str, efforts: &[&str]| {
+        json!({
+            "model": model, "label": label, "description": null, "efforts": efforts,
+            "defaultEffort": null, "hidden": false, "from": "harness"
+        })
+    };
+    let readings = json!([
+        { "profile": "local", "name": "mk-pc", "problem": null, "catalogues": [
+            { "harness": "pi", "at": NOW, "entries": []},
+            { "harness": "claude", "at": NOW, "entries": [entry("opus", "Opus", &["low"]), entry("local", "Local", &[])]}
+        ]},
+        { "profile": "p-vm", "name": "vm", "problem": null, "catalogues": [
+            { "harness": "claude", "at": NOW, "entries": [
+                entry("opus", "Opus", &["high", "max"]),
+                entry("sonnet", "Sonnet", &["high"]),
+                entry("haiku", "Haiku", &[])
+            ]},
+            { "harness": "codex", "at": NOW, "entries": [entry("gpt-6.2-sol", "Sol", &["medium"])]}
+        ]}
+    ]);
+    assert!(harness.fake.answer("catalogues", Ok(readings)));
+    settle(harness, &mut runtime);
+    runtime.frame_at(at);
+    (runtime, at)
+}
+
+#[test]
+fn picking_a_harness_drops_effort_and_reports_a_refusal() {
+    let harness = Harness::<App>::new();
+    let (mut runtime, mut at) = with_catalogues(&harness);
+    tap(&mut runtime, "manager-harness", &mut at);
+    tap(&mut runtime, "manager-harness-menu-item1", &mut at);
+    assert_eq!(
+        acted(&harness)[1..],
+        [json!({ "_tag": "ManagerSet", "project": "pay", "agent": "codex", "effort": null })]
+    );
+    harness.fake.refuse("act", "Codex unavailable");
+    settle(&harness, &mut runtime);
+    redraw(&mut runtime);
+    assert!(said(&runtime, "Codex unavailable"));
+    assert!(said(&runtime, "Harness: Claude Code"));
+}
+
+#[test]
+fn picking_a_model_only_drops_an_effort_the_model_does_not_list() {
+    let harness = Harness::<App>::new();
+    let (mut runtime, mut at) = with_catalogues(&harness);
+    for model in ["sonnet", "haiku", "", "new-model"] {
+        tap(&mut runtime, "manager-model", &mut at);
+        if model == "new-model" {
+            runtime.paste(model);
+        }
+        tap(
+            &mut runtime,
+            &format!("manager-model-menu-option-{model}"),
+            &mut at,
+        );
+    }
+    assert_eq!(
+        acted(&harness)[1..],
+        [
+            json!({ "_tag": "ManagerSet", "project": "pay", "agent": "claude/sonnet" }),
+            json!({ "_tag": "ManagerSet", "project": "pay", "agent": "claude/haiku", "effort": null }),
+            json!({ "_tag": "ManagerSet", "project": "pay", "agent": "claude" }),
+            json!({ "_tag": "ManagerSet", "project": "pay", "agent": "claude/new-model", "effort": null }),
+        ]
+    );
+}
+
+#[test]
+fn picking_effort_sets_or_clears_just_effort() {
+    let harness = Harness::<App>::new();
+    let (mut runtime, mut at) = with_catalogues(&harness);
+    for key in ["manager-effort-menu-item2", "manager-effort-menu-item0"] {
+        tap(&mut runtime, "manager-effort", &mut at);
+        tap(&mut runtime, key, &mut at);
+    }
+    assert_eq!(
+        acted(&harness)[1..],
+        [
+            json!({ "_tag": "ManagerSet", "project": "pay", "effort": "max" }),
+            json!({ "_tag": "ManagerSet", "project": "pay", "effort": null }),
+        ]
+    );
+}
+
+#[test]
+fn picking_the_current_choice_sends_nothing() {
+    let harness = Harness::<App>::new();
+    let (mut runtime, mut at) = with_catalogues(&harness);
+    for (field, option) in [
+        ("harness", "item0"),
+        ("model", "option-opus"),
+        ("effort", "item1"),
+    ] {
+        tap(&mut runtime, &format!("manager-{field}"), &mut at);
+        tap(
+            &mut runtime,
+            &format!("manager-{field}-menu-{option}"),
+            &mut at,
+        );
+        runtime.frame_at(at);
+        assert!(
+            !shows(&runtime, &format!("manager-{field}-menu-{option}")),
+            "{field}"
+        );
+    }
+    assert_eq!(
+        acted(&harness),
+        [json!({ "_tag": "ManagerOpen", "project": "pay" })]
+    );
+}
+
+#[test]
+fn the_state_strip_keeps_both_actions_in_reach_below_the_header_at_960() {
+    let harness = Harness::<App>::new();
+    let (mut runtime, _, _) = opened(
+        &harness,
+        face(json!({
+            "woke": { "at": "2026-12-09T11:56:00.000Z", "by": "news" },
+            "lastTurnEnded": "2026-12-09T11:58:00.000Z"
+        })),
+        report(json!({})),
+    );
+    runtime.viewport = (960.0, 720.0);
+    redraw(&mut runtime);
+    let rect = |key: &str| {
+        runtime
+            .elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some(key) && !e.exiting)
+            .unwrap_or_else(|| panic!("no {key}"))
+            .rect
+    };
+    let [left, _, width, _] = rect("manager-strip");
+    for key in ["manager-wake", "manager-pause"] {
+        let [x, _, w, _] = rect(key);
+        assert!(
+            w > 0.0 && x + w <= left + width,
+            "{key} ends at {}, strip at {}",
+            x + w,
+            left + width
+        );
+    }
 }

@@ -594,3 +594,92 @@ fn send_to_lists_the_cards_project_manager_and_pastes_the_reference_into_its_pan
     assert_eq!(runtime.state.nav.page, Page::Manager);
     assert_eq!(typed_after(&typed, 1), ["\x1b[200~vm:t-r1 \x1b[201~"]);
 }
+
+#[test]
+fn the_rail_only_offers_the_header_at_full_width_and_refreshes_after_a_pick() {
+    let harness = Harness::<App>::new();
+    let mut runtime = scoped_at(&harness, Some(face(json!({}))), 960.0);
+    runtime.viewport = (960.0, 720.0);
+    redraw(&mut runtime);
+    assert!(path_of(&runtime, "manager-rail").is_some());
+    assert!(path_of(&runtime, "manager-harness").is_none());
+    assert!(harness.fake.asked_of("catalogues").is_empty());
+    runtime.viewport = (1440.0, 900.0);
+    redraw(&mut runtime);
+    assert!(path_of(&runtime, "manager-rail/manager-header/manager-model").is_some());
+    runtime.frame(0.0);
+    assert_eq!(harness.fake.asked_of("catalogues").len(), 1);
+    harness.fake.answer("manager", Ok(report(json!([]))));
+    harness.fake.answer(
+        "catalogues",
+        Ok(json!([{
+            "profile": "p-vm", "name": "vm", "problem": null,
+            "catalogues": [{ "harness": "codex", "at": NOW, "entries": [] }]
+        }])),
+    );
+    settle(&harness, &mut runtime);
+    let mut at = 2000.0;
+    tap(&mut runtime, "manager-harness", &mut at);
+    tap(&mut runtime, "manager-harness-menu-item1", &mut at);
+    assert_eq!(
+        acted(&harness),
+        [json!({ "_tag": "ManagerSet", "project": "pay", "agent": "codex", "effort": null })]
+    );
+    harness.fake.answer("act", Ok(json!("Saved.")));
+    settle(&harness, &mut runtime);
+    let mut read = report(json!([]));
+    read["agent"] =
+        json!([{ "harness": "codex", "model": "default", "effort": null, "running": true }]);
+    assert!(harness.fake.answer("manager", Ok(read)));
+    settle(&harness, &mut runtime);
+    redraw(&mut runtime);
+    assert!(said(&runtime, "Harness: Codex"));
+    assert!(said(&runtime, "No effort listed"));
+    tap(&mut runtime, "manager-effort", &mut at);
+    assert!(path_of(&runtime, "manager-effort-menu-menu").is_none());
+    assert_eq!(harness.fake.asked_of("catalogues").len(), 1);
+}
+
+#[test]
+fn the_header_selects_start_at_the_left_content_edge_and_fit_the_tab_and_rail() {
+    for (width, height) in [(960.0, 720.0), (1440.0, 900.0)] {
+        let harness = Harness::<App>::new();
+        let mut runtime = scoped_at(&harness, Some(face(json!({ "overridden": true }))), width);
+        runtime.viewport = (width, height);
+        redraw(&mut runtime);
+        if width == 1440.0 {
+            check_header(&runtime, "manager-rail");
+        }
+        let mut at = 2000.0;
+        tap(&mut runtime, "project-tab-manager", &mut at);
+        check_header(&runtime, "manager-page");
+    }
+}
+
+fn check_header(runtime: &Runtime<App>, parent: &str) {
+    let element = |key: &str| {
+        runtime
+            .elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some(key) && !e.exiting)
+            .unwrap_or_else(|| panic!("no {key} in {parent}"))
+    };
+    let container = element(parent);
+    let header = element("manager-header");
+    let left = header.rect[0] + header.inset[0];
+    assert_eq!(left, container.rect[0] + container.inset[0]);
+    assert_eq!(element("manager-harness").rect[0], left);
+    for key in [
+        "manager-harness",
+        "manager-model",
+        "manager-effort",
+        "manager-whose",
+        "manager-default",
+    ] {
+        let [x, _, w, _] = element(key).rect;
+        assert!(
+            x >= left && w > 0.0 && x + w <= container.rect[0] + container.rect[2],
+            "{key} in {parent}"
+        );
+    }
+}

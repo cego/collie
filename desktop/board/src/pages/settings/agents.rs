@@ -4,7 +4,7 @@
 use super::registry::HARNESS_NAMES;
 use super::time::when_of;
 pub use collie_desktop_chat::choices::{ChoiceOption, ChoiceSelect};
-use collie_desktop_protocol::generated::{CataloguesSuccessItem, Entrie, EntrieFrom};
+use collie_desktop_protocol::generated::{CataloguesSuccessItem, Entrie, EntrieFrom, Machine};
 use std::collections::BTreeSet;
 
 pub const DEFAULT_MODEL: &str = "default";
@@ -321,6 +321,69 @@ pub fn agent_selects(
         effort,
         lead: lead.join(" · "),
     }
+}
+
+pub fn manager_selects(
+    readings: &[CataloguesSuccessItem],
+    machine: &Machine,
+    set: &AgentSettings,
+) -> AgentSelects {
+    let name = &machine.name;
+    let reading = readings.iter().find(|r| r.profile == machine.profile);
+    let mut selects = agent_selects(
+        readings,
+        std::slice::from_ref(&machine.profile),
+        set,
+        0.0,
+        0,
+    );
+    let AgentSelects {
+        harness,
+        model,
+        effort,
+        ..
+    } = &mut selects;
+    if reading.is_none_or(|r| r.catalogues.is_empty() && r.problem.is_some()) {
+        effort.label = if set.effort.is_empty() {
+            "Default".into()
+        } else {
+            set.effort.clone()
+        };
+        for select in [harness, model, effort] {
+            select.options.clear();
+            select.note = Some(format!("{name}'s harnesses are not read yet"));
+            select.warning = None;
+            select.disabled = false;
+            select.reading = true;
+        }
+        return selects;
+    }
+    harness.note = Some(format!("Harnesses on {name}"));
+    for option in &mut harness.options {
+        option.description = option.disabled.then(|| format!("Not reported on {name}"));
+    }
+    model.warning = None;
+    model.note = Some(format!("Models on {name}"));
+    for option in &mut model.options {
+        if option.value == model.value {
+            model.label.clone_from(&option.label);
+        }
+        option.description = Some(if option.value.is_empty() {
+            format!("Harness default on {name}")
+        } else if option.description.is_none() {
+            format!("Not reported on {name}")
+        } else {
+            format!("On {name}")
+        });
+    }
+    effort.note = Some(format!("Efforts for this model on {name}"));
+    for option in &mut effort.options {
+        option.description = None;
+    }
+    if set.effort.is_empty() && !effort.disabled {
+        effort.label = "Default".into();
+    }
+    selects
 }
 
 /// What choosing `value` for `key` saves together: a new harness drops the model and

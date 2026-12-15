@@ -1688,6 +1688,19 @@ is open, the page goes back to the Project's board and the terminal is let go. O
 `manager_open` and draws the Manager's core terminal, framed "Project Manager" with its
 status, harness · model · effort and Machine, as Go to pane draws a Run's agent.
 
+Above the state strip, choose the Manager's **harness**, **model** and **effort** from
+the same dropdowns as Flock chat. The options come from the Project's Machine. A disabled
+harness says why it is unavailable. You can also type a model ID. Effort is disabled when
+the model lists no levels. While a fallback runs, the dropdowns show the first choice in
+the Project's agent chain and the terminal frame shows what is running.
+
+Each change saves immediately for this Project through `manager_set`. Changing harness
+clears the model and effort overrides. Changing model clears the effort override if the
+new model doesn't list that level. Choose **Default** for effort to clear just that override.
+A live Manager rotates to the new settings. The header says "Your default" while the
+Project follows the Flock, or "Overridden for this Project" with **Back to default** to
+restore all three Flock settings, including fallbacks.
+
 Above the terminal a strip says its state (Asleep, Woken, Working or Waiting on you), what
 woke it and how long ago, or "Paused" while it is paused. A News wake names the newest urgent
 item it carried (the newest item when none was urgent), that item's Task and how many more it
@@ -1714,11 +1727,9 @@ Beside the terminal, three tabs:
   routine News goes only while its cache is warm, or always waits under "Routine at the next
   wake", and a paused Manager takes no wakes), quiet hours, and the routine and check-in choices, each saved with
   `manager_set`.
-- **Agent**: the agent chain from the `manager` call, marked "Your default" or "Overridden
-  for this Project". An override of harness/model, fallbacks or effort, and **Back to
-  default**, go through `manager_set`. The override's fields start from the Project's own chain,
-  each following a re-read until it is edited, and Override sends only what was changed;
-  emptied fallbacks give the Project none. Usage, with the running agent's subscription window
+- **Agent** shows the agent chain. Only fallbacks are editable here. Edit the comma-separated
+  list and choose **Override** to save it for this Project. An empty list turns off fallbacks.
+  The list follows the host until you edit it. Usage, with the running agent's subscription window
   as its Project's Machine last read it (Claude for Claude Code or an `anthropic/` model on pi
   or OpenCode, ChatGPT for Codex or an `openai-codex/` model on them, none otherwise), the
   rotations and **Rotate now** (`manager_rotate`) are below.
@@ -1729,7 +1740,8 @@ its handover, **Open**, and **Ask or tell the Project Manager…**, which sends 
 `manager_tell`. The words stay in the box until the host takes them, unless you edited them after
 sending. **Send** waits for the host's answer before it sends again, and so does a **Try
 again** of a failed ask. While the Manager is paused, **Send** sends nothing. Waiting Tasks are counted across the Flock, wherever they run. The chat beside the board is then the Flock chat's, since the Project has no
-chat of its own. In a window narrower than 1440 points the rail folds to a strip above the
+chat of its own. At 1440 points wide and up, the same harness, model and effort dropdowns and default
+controls appear under the rail's title. In a narrower window the rail folds to a strip above the
 board with only its state, what woke it and what waits on you. The sidebar draws the
 Manager's state glyph on its Project's row (Asleep, Woken, Working or Waiting on you, named
 "Project Manager: <state>"); a Project with no Manager has none.

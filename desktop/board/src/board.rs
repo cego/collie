@@ -1044,7 +1044,15 @@ impl App {
                 if tag == "ManagerTell" {
                     self.manager_told(&again.request, &again.action, true);
                 }
-                if tag.starts_with("Manager") && self.nav.page == crate::shell::Page::Manager {
+                let rail_changed = tag == "ManagerSet"
+                    && self.nav.page == crate::shell::Page::Board
+                    && self.nav.scope.as_ref().is_some_and(|scope| {
+                        scope.installation == again.installation
+                            && again.action["project"] == scope.id
+                    });
+                if rail_changed
+                    || (tag.starts_with("Manager") && self.nav.page == crate::shell::Page::Manager)
+                {
                     crate::pages::manager::Manager::read(self);
                 }
                 let said = if tag == "ProjectArchive" {
