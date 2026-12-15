@@ -3974,9 +3974,11 @@ cannot be asked now, in which case none of the Tasks is filed back; they are fil
 together or not at all. Every edit
 of the log, an undo included, changes the board's `log` marker.
 
-`collie project manager <project> --log` reads the log newest first by when each act was
-done, so an entry offered late from another Machine takes its place by its time, 20 entries at a time,
-and `--before log-<n>` reads on; `--json` answers `{entries, count, next}`. The host's
+`collie project manager <project> --log` reads 20 entries at a time, newest first by when
+each act was done. An entry offered late from another Machine takes its place by that time.
+With `--json`, `entries` holds the current page and `count` is the total across all pages.
+The optional fields `next` and `older` appear only when more entries remain. Pass the entry
+id in `next` to `--before <entry>` to read on. `older` counts the remaining entries. The host's
 `manager` front-door call answers the same pages, and the Manager reads them at the end of
 `collie_handover`, with `log_before`. The board's Project carries `log`: its newest entry's id,
 the count and a revision. A rotated Manager's first message carries its grants and the newest 20
