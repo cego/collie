@@ -4268,7 +4268,6 @@ fn verification_row(
     .color(k.c.text_faint)
     .w(170.0)
     .align(rune::Align::End);
-    // In a narrow rail the run's facts drop under the verdict rather than cut it.
     let facts = row()
         .flex_wrap()
         .justify_end()

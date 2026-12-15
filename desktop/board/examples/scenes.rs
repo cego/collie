@@ -1342,7 +1342,6 @@ fn project_long_about(app: &mut App) {
     app.machines[0].projects.last_mut().unwrap().name = LONG_PROJECT.into();
 }
 
-/// A Task's record in that Project.
 fn project_long_task(app: &mut App) {
     project(app);
     app.machines[0].projects.last_mut().unwrap().name = LONG_PROJECT.into();

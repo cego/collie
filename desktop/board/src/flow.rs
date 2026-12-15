@@ -204,7 +204,6 @@ impl FlowMap {
         }
     }
 
-    /// The Step the inspector shows: the chosen one, else the current one.
     pub fn inspected(&self) -> Option<Spot> {
         self.selected
             .clone()

@@ -1685,7 +1685,6 @@ fn evidence_row(app: &App, one: &TaskRun, item: &Artefact, k: &Kit) -> El {
         .key(key)
 }
 
-/// A row of a list in the Overview, its words from the row's left and cut to one line.
 fn listed(said: String) -> Button {
     let shown = said.clone();
     Button::new(said)

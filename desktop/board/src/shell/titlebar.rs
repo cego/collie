@@ -511,7 +511,6 @@ pub fn breadcrumb(app: &App, k: &Kit) -> El {
                 }),
             None => crumb,
         };
-        // Only names give way: Board, Archived and a page's title stay readable.
         let crumb = if gives_way {
             crumb.truncate().min_w(0.0)
         } else {
