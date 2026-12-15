@@ -68,6 +68,8 @@ import { scopeKey } from "../shared/chat-view";
 import type { ChatScope } from "../shared/chat-view";
 import { claudeCode, claudeModels } from "./claude";
 import { claudeDriver } from "./claude-driver";
+import { antigravityDriver, readAntigravityModels } from "./antigravity-driver";
+import { opencodeDriver, readOpencodeModels } from "./opencode-driver";
 import { loopbackTools } from "./chat-endpoint";
 import { piDriver } from "./pi-driver";
 import { codexDriver, readCodexModels } from "./codex-driver";
@@ -349,6 +351,14 @@ const main = Effect.gen(function* () {
     pi: fromMachine(
       "pi",
       Effect.suspend(() => readPiModels(SubscriptionRef.getUnsafe(flockSettings), own)),
+    ),
+    antigravity: fromMachine(
+      "antigravity",
+      Effect.suspend(() => readAntigravityModels(own)),
+    ),
+    opencode: fromMachine(
+      "opencode",
+      Effect.suspend(() => readOpencodeModels(own)),
     ),
   });
   // WARNING: before Desktop's own settings are held, so a save does not write back what was carried.
@@ -874,6 +884,8 @@ const main = Effect.gen(function* () {
           claude: claudeDriver(claudeCode, context),
           codex: codexDriver(context, endpoint, readUserMcpServers),
           pi: piDriver(context, endpoint, readUserMcpServers),
+          antigravity: antigravityDriver(context, endpoint),
+          opencode: opencodeDriver(context, endpoint),
         })),
       ),
     dir: own,

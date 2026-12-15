@@ -118,6 +118,25 @@ export const opencodeEntries = (text: string) => {
   );
 };
 
+export const agyEntries = (text: string) => {
+  const efforts = HARNESS_MODELS.antigravity?.efforts ?? [];
+  const entries: Array<CatalogueEntry> = [];
+  for (const raw of Str.split(text, "\n")) {
+    const line = Str.trim(Str.split(raw, "\r").at(-1) ?? raw);
+    if (line === "" || !pipe(line, Str.includes("\t"))) {
+      continue;
+    }
+    const tab = Option.getOrElse(pipe(line, Str.indexOf("\t")), () => -1);
+    const id = Str.trim(pipe(line, Str.slice(0, tab)));
+    const label = Str.trim(pipe(line, Str.slice(tab + 1)));
+    if (id === "" || /\s/.test(id)) {
+      continue;
+    }
+    entries.push(entry(id, label === "" ? id : label, { efforts }));
+  }
+  return entries.length === 0 ? null : entries;
+};
+
 export const tableEntries = (harness: string) => {
   const table = HARNESS_MODELS[harness];
   return Arr.map(table?.models ?? [], (model) =>
@@ -143,6 +162,8 @@ export const withAdded = (catalogue: HarnessCatalogue, added: ReadonlyArray<stri
 };
 
 const PAD = 10;
+const paddedHarness = (harness: string) =>
+  harness.length >= PAD ? `${harness} ` : pipe(harness, Str.padEnd(PAD));
 
 export function modelsLines(catalogues: ReadonlyArray<HarnessCatalogue>, only?: string) {
   const kept = Arr.filter(catalogues, (one) => only === undefined || one.harness === only);
@@ -151,7 +172,7 @@ export function modelsLines(catalogues: ReadonlyArray<HarnessCatalogue>, only?: 
   }
   return Arr.join(
     Arr.flatMap(kept, ({ harness, table, entries }) => [
-      ...(table === null ? [] : [`${pipe(harness, Str.padEnd(PAD))}from Collie's table: ${table}`]),
+      ...(table === null ? [] : [`${paddedHarness(harness)}from Collie's table: ${table}`]),
       ...Arr.map(entries, (entry) => {
         const marks = Arr.filter(
           [
@@ -163,7 +184,7 @@ export function modelsLines(catalogues: ReadonlyArray<HarnessCatalogue>, only?: 
           (mark) => mark !== null,
         );
         const named = entry.label === entry.model ? entry.model : `${entry.model} (${entry.label})`;
-        return `${pipe(harness, Str.padEnd(PAD))}${Arr.join([named, ...marks], " · ")}`;
+        return `${paddedHarness(harness)}${Arr.join([named, ...marks], " · ")}`;
       }),
     ]),
     "\n",

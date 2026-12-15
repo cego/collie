@@ -19,10 +19,8 @@ import { parseJson } from "../src/json";
 test("the adapter table covers claude, codex and opencode with model flags", () => {
   expect(HARNESSES.claude!.modelArgs("sonnet")).toEqual(["--model", "sonnet"]);
   expect(HARNESSES.codex!.modelArgs("gpt-5-codex")).toEqual(["-m", "gpt-5-codex"]);
-  expect(HARNESSES.opencode!.modelArgs("anthropic/claude-sonnet-4")).toEqual([
-    "--model",
-    "anthropic/claude-sonnet-4",
-  ]);
+  // WARNING: OpenCode v2 removed the root --model flag; model selection goes via OPENCODE_CONFIG_CONTENT.
+  expect(HARNESSES.opencode!.modelArgs("anthropic/claude-sonnet-4")).toEqual([]);
 });
 
 test("a persona goes in as a file flag where the harness has one, else as a prompt prefix", () => {
@@ -44,6 +42,7 @@ test("model checks accept the alias list, the harness pattern and user extras", 
   expect(knownModel(HARNESSES.claude!, "gpt-5")).toBe(false);
   expect(knownModel(HARNESSES.opencode!, "sonnet")).toBe(false);
   expect(knownModel(HARNESSES.opencode!, "anthropic/claude-sonnet-4")).toBe(true);
+  expect(knownModel(HARNESSES.opencode!, "anthropic/claude-sonnet-4#high")).toBe(true);
   expect(knownModel(HARNESSES.opencode!, "sonnet", ["sonnet"])).toBe(true);
   for (const model of ["gpt-6.1-sol", "gpt-5.6-sol", "gpt5", "o3"]) {
     expect(knownModel(HARNESSES.codex!, model)).toBe(true);
@@ -355,27 +354,30 @@ test("each harness wires the whole Collie Toolkit with its Run and agent environ
       expect(wired.args).toContain('mcp_servers.collie.env.COLLIE_AGENT="source-agent"');
     }
     if (id === "opencode") {
-      expect(parseJson(Schema.Any, wired.env.OPENCODE_CONFIG_CONTENT!).mcp.collie).toEqual({
+      expect(parseJson(Schema.Any, wired.env.OPENCODE_CONFIG_CONTENT!).mcp.servers.collie).toEqual({
         type: "local",
         command: ["/bin/collie", "mcp"],
         environment: launch.env,
-        enabled: true,
+        disabled: false,
       });
     }
   }
 });
 
-test("OpenCode keeps the launch's existing settings and other MCP servers", () => {
+test("OpenCode keeps the launch's existing settings, other MCP servers, and injects the selected model", () => {
   const wired = HARNESSES.opencode!.mcp({
     command: ["collie"],
     env: { COLLIE_RUN: "run-source", COLLIE_AGENT: "source-agent" },
     config: "",
     extension: "",
+    model: "anthropic/claude-sonnet-4#high",
     settings: {
       theme: "dark",
       mcp: {
-        other: { type: "remote", url: "https://example.test/mcp" },
-        collie: { enabled: false },
+        servers: {
+          other: { type: "remote", url: "https://example.test/mcp" },
+          collie: { disabled: true },
+        },
       },
     },
   });
@@ -386,6 +388,16 @@ test("OpenCode keeps the launch's existing settings and other MCP servers", () =
     )(wired.env.OPENCODE_CONFIG_CONTENT!),
   ).toMatchObject({
     theme: "dark",
-    mcp: { other: { url: "https://example.test/mcp" }, collie: { enabled: true } },
+    model: "anthropic/claude-sonnet-4#high",
+    mcp: { servers: { other: { url: "https://example.test/mcp" }, collie: { disabled: false } } },
   });
+
+  const withDefault = HARNESSES.opencode!.mcp({
+    command: ["collie"],
+    env: {},
+    config: "",
+    extension: "",
+    model: DEFAULT_MODEL,
+  });
+  expect(parseJson(Schema.Any, withDefault.env.OPENCODE_CONFIG_CONTENT!).model).toBeUndefined();
 });
