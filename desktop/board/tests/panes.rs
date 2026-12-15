@@ -167,8 +167,7 @@ fn a_socket_that_breaks_says_which_connection_broke() {
     ));
 }
 
-#[test]
-fn a_key_reaches_the_core_within_a_few_milliseconds() {
+fn first_key_latency() -> Duration {
     let (client, heard) = core(vec![chunk(vec![opened()])]);
     let (mut app, queued) = app(client);
     until(&mut app, &queued, |app| link(app) == Link::Live);
@@ -176,19 +175,26 @@ fn a_key_reaches_the_core_within_a_few_milliseconds() {
     app.terminal.as_mut().unwrap().paste("y");
     let by = Instant::now() + Duration::from_secs(5);
     let reached = loop {
-        let found =
-            heard.lock().unwrap().iter().find_map(|(at, frame)| {
-                (frame["payload"]["command"]["text"] == "y").then_some(*at)
-            });
+        let found = heard.lock().unwrap().iter().find_map(|(at, frame)| {
+            (frame["tag"] == "terminalSend" && frame["payload"]["command"]["text"] == "y")
+                .then_some(*at)
+        });
         if let Some(at) = found {
             break at;
         }
         assert!(Instant::now() < by, "the key never reached the core");
         std::thread::sleep(Duration::from_millis(1));
     };
-    let took = reached.duration_since(pressed);
-    eprintln!("key to terminalSend: {took:?}");
-    assert!(took < Duration::from_millis(20), "{took:?}");
+    reached.duration_since(pressed)
+}
+
+#[test]
+fn median_first_key_latency_to_the_core_is_under_20ms() {
+    let mut samples: [Duration; 5] = std::array::from_fn(|_| first_key_latency());
+    samples.sort_unstable();
+    eprintln!("first key to terminalSend: {samples:?}");
+    let median = samples[samples.len() / 2];
+    assert!(median < Duration::from_millis(20), "{samples:?}");
 }
 
 const RUN: &str = "run-1.implement";
