@@ -133,7 +133,7 @@ export const opencodeStep = (state: OpenCodeAguiState, jsonLine: string, nowMs =
   const ensureRun = () => {
     if (now.run === null) {
       const run = `${now.thread}:${now.turns + 1}`;
-      now = { ...now, turns: now.turns + 1, run, startedAt: nowMs };
+      now = { ...now, turns: now.turns + 1, run, startedAt: nowMs, lastTurn: undefined };
       emitted.push({ type: "RUN_STARTED", threadId: now.thread, runId: run });
     }
     return now.run!;
@@ -570,11 +570,14 @@ export const opencodeDriver: (
             parts.push(raw);
             yield* promptAsync(serverUrl, activeSessionId, Arr.join(parts, "\n\n"), password).pipe(
               Effect.catch((err) =>
-                Queue.offer(output, {
-                  type: "RUN_ERROR",
-                  runId: state.run ?? `${id}:${state.turns + 1}`,
-                  message: err.message,
-                }).pipe(Effect.asVoid),
+                Effect.gen(function* () {
+                  yield* endpoint.finish;
+                  yield* Queue.offer(output, {
+                    type: "RUN_ERROR",
+                    runId: state.run ?? `${id}:${state.turns + 1}`,
+                    message: err.message,
+                  });
+                }),
               ),
             );
           }),

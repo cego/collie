@@ -84,6 +84,35 @@ test("opencodeStep maps v2 SSE events to AG-UI and ignores other sessions", () =
   ]);
 });
 
+test("opencodeStep resets lastTurn when a new run starts", () => {
+  const { state } = feed([
+    { type: "session.execution.started", data: { sessionID: "ses_main" } },
+    {
+      type: "session.step.ended",
+      data: {
+        sessionID: "ses_main",
+        tokens: { input: 100, output: 20, reasoning: 0, cache: { read: 0, write: 0 } },
+      },
+    },
+    { type: "session.execution.succeeded", data: { sessionID: "ses_main" } },
+    { type: "session.execution.started", data: { sessionID: "ses_main" } },
+    {
+      type: "session.step.ended",
+      data: {
+        sessionID: "ses_main",
+        tokens: { input: 50, output: 10, reasoning: 5, cache: { read: 10, write: 0 } },
+      },
+    },
+    { type: "session.execution.succeeded", data: { sessionID: "ses_main" } },
+  ]);
+  expect(state.lastTurn?.usage).toEqual({
+    input_tokens: 50,
+    output_tokens: 15,
+    cache_read_input_tokens: 10,
+    cache_creation_input_tokens: 0,
+  });
+});
+
 test("opencodeStep emits RUN_ERROR on session.execution.failed", () => {
   const { events } = feed([
     {
