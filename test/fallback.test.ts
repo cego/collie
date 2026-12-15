@@ -273,7 +273,8 @@ describe("the fallbacks setting", () => {
 
   test("an unknown harness is refused with what is allowed, and empty unsets it", () => {
     expect(parseSetting("fallbacks", "codex, kodex")).toEqual({
-      refused: 'fallbacks: "kodex" names no harness Collie has (claude, codex, opencode, pi)',
+      refused:
+        'fallbacks: "kodex" names no harness Collie has (claude, codex, opencode, pi, antigravity)',
     });
     expect(parseSetting("fallbacks", " ")).toEqual({ value: null });
   });

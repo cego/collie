@@ -3,6 +3,7 @@ import * as Option from "effect/Option";
 import * as Rec from "effect/Record";
 import * as Str from "effect/String";
 import { expect, test } from "bun:test";
+import { hostname } from "node:os";
 import { Effect, Fiber, FileSystem, Order, Schema, Stream } from "effect";
 import { runningChecks } from "../src/check-processes";
 import { writeConfigValue } from "../src/config";
@@ -99,7 +100,7 @@ const committed = (world: World, checks: ReadonlyArray<typeof VerifySpecSchema.T
     }
   }).pipe(Effect.orDie);
 
-test("a Check over the Machine's check_concurrency waits for a slot, pausing only its agent's budget, and starts when one ends; agents still launch", () =>
+test("Checks wait for CPU and a free slot, pausing only their agent's budget, while agents still launch", () =>
   proves(
     "collie-check-slot-",
     (world) =>
@@ -122,10 +123,14 @@ test("a Check over the Machine's check_concurrency waits for a slot, pausing onl
           })),
         );
         yield* writeConfigValue(world.config, "check_concurrency", 2).pipe(Effect.orDie);
+        const proc = yield* machineOf(world, "0-23");
+        const load = (one: number) =>
+          fs.writeFileString(`${proc}/loadavg`, `${one} 4.5 3.2 1/100 200\n`).pipe(Effect.orDie);
+        yield* load(36);
         yield* hostEnv({
           COLLIE_STATE_DIR: world.state,
           COLLIE_USER_DIR: world.config,
-          COLLIE_PROC: yield* machineOf(world, null),
+          COLLIE_PROC: proc,
           COLLIE_MEMORY_EVERY: "100 millis",
         });
         const client = yield* connect(world.state).pipe(Effect.orDie);
@@ -162,6 +167,20 @@ test("a Check over the Machine's check_concurrency waits for a slot, pausing onl
               input,
             })
             .pipe(Effect.orDie);
+        const first = yield* start("checking", { check: "held-a", cwd: world.project });
+        const waiting = yield* until(
+          () =>
+            Effect.all([
+              cardOf(first.runId),
+              fs.exists(`${held("held-a")}/starts`).pipe(Effect.orDie),
+            ]),
+          ([card, started]) => started || Str.includes("CPU")(card?.sentence ?? ""),
+        );
+        expect(waiting[0]?.sentence).toBe(`Waiting for CPU on ${hostname()}: load 36 on 24 cores.`);
+        const log = yield* fs.readFileString(`${world.state}/agents/${first.runId}/agents.log`);
+        expect(log).toContain(
+          `gate: held-a: waiting for CPU on ${hostname()}: load 36 on 24 cores`,
+        );
         const { runId } = yield* start("attended", { work: "it" });
         const launched = (yield* until(
           () => launchOf(world.state, runId, "build"),
@@ -171,9 +190,10 @@ test("a Check over the Machine's check_concurrency waits for a slot, pausing onl
         yield* client
           .control({ runId, control: "hold", set: true, request: "hold-verify" })
           .pipe(Effect.orDie);
-        for (const name of ["held-a", "held-b"]) {
-          yield* start("checking", { check: name, cwd: world.project });
-        }
+        expect(yield* hostRecords(world.state, runningChecks)).toHaveLength(0);
+        expect(yield* fs.exists(`${held("held-a")}/starts`)).toBe(false);
+        yield* load(35.99);
+        yield* start("checking", { check: "held-b", cwd: world.project });
         yield* until(
           () => hostRecords(world.state, runningChecks),
           (running) => running.length === 2,

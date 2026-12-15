@@ -107,6 +107,11 @@ lowered to the lowest cgroup v2 `cpu.max` quota above it. May be fractional
 `auto` is one per 3 **Effective cores**, rounded up. A Check over it waits for a slot.
 _Avoid_: CPU admission.
 
+**Waiting for CPU** — A **Check pass** or `collie verify` leaves its slot free while the
+Machine's one-minute load average is at least `cpu_hold` times its **Effective cores**.
+The Machine setting defaults to 1.5 and `off` disables the wait
+(ADR-draft-agents-and-checks-share-the-machines-cores-below-their-host).
+
 **Thread budget** — The thread count each Run agent and Check is started with, in
 `GOMAXPROCS`, `RAYON_NUM_THREADS`, `UV_THREADPOOL_SIZE` and `VITEST_MAX_WORKERS`. A Check
 placed in the **Work slice** gets max(2, floor(**Effective cores** / the Checks holding a slot
@@ -771,7 +776,7 @@ incomplete; three per Run, one at a time per Machine; never for a Run with a
 implement Run is (ADR-draft-a-run-recovers-where-it-parks).
 
 **Wait** — What holds a Run up at a moment: a **Decision** on it, **Stalled**, a **Hold**,
-**Short of memory**, **Short of disk**, a slot under the **Check cap**, or something it awaits that ends by itself. A Check Collie runs for it
+**Short of memory**, **Short of disk**, **Waiting for CPU**, a slot under the **Check cap**, or something it awaits that ends by itself. A Check Collie runs for it
 is shown the same way. A Run can have several at once, and each front door says the one it
 ranks first.
 
@@ -1220,7 +1225,7 @@ failed attempts that named each, so a test that keeps flaking can be found.
 
 **Change run** — One child Run of a fan-out, owning one Change's branch and merge request and building only that Change's tickets.
 
-**Stacked** — A Change blocked by another Change in the same repository. Its branch is cut from the blocker's, and its merge request targets the blocker's branch. When the blocker merges, Collie reads the retarget from the forge and never makes it itself.
+**Stacked** — A Change blocked by another Change in the same repository. Its branch is cut from the blocker's, and its merge request targets the blocker's branch. When the blocker merges, Collie reads the retarget from the forge and never makes it itself, except in a release set, whose Run retargets the merge request onto the default branch after merging its blocker, where the forge has not ([ADR-draft-a-release-set-tags-once](docs/adr/draft-a-release-set-tags-once.md)).
 
 **Wave** — The Change runs a fan-out starts together: those whose tickets are blocked by no ticket of a Change run still going. Ticket order inside a Change is its Change run's; order between Changes, in one repository or several, is the wave's. A plan whose Changes block each other in a cycle has no wave order and is refused, as is one whose "Blocked by" line names something that is not a ticket of the plan, or which numbers two tickets the same so that such a line cannot say which it means.
 

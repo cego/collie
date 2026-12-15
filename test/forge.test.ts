@@ -38,6 +38,7 @@ import {
   forgeOnPath,
   serveForges,
   rfc822,
+  tokenOf,
   CLI,
 } from "./support/forge";
 import type { FakeMr, ForgeModel } from "./support/forge";
@@ -140,6 +141,58 @@ for (const name of ["gitlab", "github"] as const) {
             ),
           ).toEqual([name === "gitlab" ? { sha: HEAD } : { event: "APPROVE", commit_id: HEAD }]);
           expect(fake.model().approved ?? []).toHaveLength(1);
+        }).pipe(Effect.provide(fake.layer)),
+      );
+    });
+
+    test("retargets a merge request onto a branch through the forge's update, with its login", () => {
+      const start = model(name, { mrs: [mr(name, { targetBranch: "feature" })] });
+      const fake = fakeForge(name, start);
+      return runEffect(
+        Effect.gen(function* () {
+          const retargeted = yield* forge.retarget(ref(name), "main", "/w");
+          expect(retargeted.ok).toBe(true);
+          expect(
+            Arr.map(
+              Arr.filter(fake.requests, (one) => one.method !== "GET"),
+              (one) => [one.method, new URL(one.url).pathname, one.token, one.body],
+            ),
+          ).toEqual([
+            name === "gitlab"
+              ? [
+                  "PUT",
+                  "/api/v4/projects/group%2Fapp/merge_requests/30",
+                  tokenOf(name, start),
+                  { target_branch: "main" },
+                ]
+              : ["PATCH", "/repos/owner/repo/pulls/30", tokenOf(name, start), { base: "main" }],
+          ]);
+          expect(fake.model().mrs[0]!.targetBranch).toBe("main");
+          expect(fake.model().retargets).toEqual([
+            {
+              key: name === "gitlab" ? `${PROJECT[name]}!30` : `${PROJECT[name]}#30`,
+              onto: "main",
+            },
+          ]);
+        }).pipe(Effect.provide(fake.layer)),
+      );
+    });
+
+    test("a refused retarget answers not-ok with the forge's reason", () => {
+      const fake = fakeForge(
+        name,
+        model(name, {
+          mrs: [mr(name, { targetBranch: "feature" })],
+          refusesRetarget: "422 Base branch is protected",
+        }),
+      );
+      return runEffect(
+        Effect.gen(function* () {
+          const retargeted = yield* forge.retarget(ref(name), "main", "/w");
+          expect(retargeted.ok).toBe(false);
+          expect(retargeted.message).toContain("422 Base branch is protected");
+          expect(fake.model().mrs[0]!.targetBranch).toBe("feature");
+          expect(fake.model().retargets ?? []).toEqual([]);
         }).pipe(Effect.provide(fake.layer)),
       );
     });

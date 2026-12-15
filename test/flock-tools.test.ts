@@ -1693,7 +1693,7 @@ test("the chat reads what it runs on, and changes its model with Settings' check
       const refused = yield* call([], "collie_chat_harness", { model: "gpt-6.1-sol" });
       expect(refused).toContain('"gpt-6.1-sol" is not a model claude takes');
       expect(refused).toContain("Nothing was changed.");
-      expect(yield* call([], "collie_chat_harness", { harness: "opencode" })).toContain(
+      expect(yield* call([], "collie_chat_harness", { harness: "unknown" })).toContain(
         "Nothing was changed.",
       );
       expect(chat).toEqual({ proactive: true, chatModel: "sonnet" });

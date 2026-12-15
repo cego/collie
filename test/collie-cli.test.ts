@@ -1151,6 +1151,11 @@ test("usage is each Subscription's reading in the standard envelope, and says wh
               source: "codex-app-server",
               problem: "Codex is not installed on this Machine",
             },
+            {
+              subscription: "antigravity",
+              source: "agy-usage",
+              problem: "Antigravity is not installed on this Machine",
+            },
           ],
         },
       });
@@ -1161,6 +1166,7 @@ test("usage is each Subscription's reading in the standard envelope, and says wh
       expect(Str.split(Str.trim(human.stdout), "\n")).toEqual([
         "claude  Claude Code's login expired; it refreshes when Claude Code next runs",
         "chatgpt Codex is not installed on this Machine",
+        "antigravity Antigravity is not installed on this Machine",
       ]);
       const trail = yield* readAudit(join(state, "usage"));
       expect(Arr.map(trail, ({ operation, actor }) => [operation, actor.origin])).toEqual([

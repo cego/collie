@@ -72,7 +72,7 @@ interface DesktopSetting extends Setting {
   readonly change: (typed: string) => DesktopSettingsChange;
 }
 
-export const CHAT_HARNESSES = ["claude", "codex", "pi"];
+export const CHAT_HARNESSES = ["claude", "codex", "pi", "antigravity", "opencode"];
 export const DEFAULT_CHAT_HARNESS = "claude";
 
 const DESKTOP_SETTINGS: ReadonlyArray<DesktopSetting> = [

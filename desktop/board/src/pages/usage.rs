@@ -27,6 +27,7 @@ fn name_of(subscription: &Subscription) -> &'static str {
     match subscription {
         Subscription::Claude => "Claude",
         Subscription::Chatgpt => "ChatGPT",
+        Subscription::Antigravity => "Antigravity",
     }
 }
 
@@ -34,6 +35,7 @@ fn order_of(subscription: &Subscription) -> u8 {
     match subscription {
         Subscription::Claude => 0,
         Subscription::Chatgpt => 1,
+        Subscription::Antigravity => 2,
     }
 }
 
@@ -42,6 +44,7 @@ fn source_of(source: &Source) -> &'static str {
         Source::ClaudeUsage => "Claude's usage endpoint",
         Source::ClaudeStatusLine => "a Claude status line",
         Source::CodexAppServer => "Codex's app server",
+        Source::AgyUsage => "Antigravity's usage command",
     }
 }
 
@@ -105,6 +108,7 @@ fn account_key(reading: &Reading, machine: &str) -> String {
     let sub = match reading.subscription {
         Subscription::Claude => "claude",
         Subscription::Chatgpt => "chatgpt",
+        Subscription::Antigravity => "antigravity",
     };
     match (&reading.account, &reading.subscription) {
         (None, _) => format!("{sub}:on {machine}"),
