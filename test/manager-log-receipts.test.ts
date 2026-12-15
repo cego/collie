@@ -1,10 +1,13 @@
 import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
 import { Effect } from "effect";
+import { connect } from "../src/host";
+import { hostInstallation } from "../src/project";
+import { stopHost } from "./support/host";
 import { proves } from "./support/world";
 import { projectsDrawn } from "./manager.test-utils";
 
-import { actAs, logOf, managed } from "./manager-log.test-utils";
+import { actAs, doorAs, logOf, managed } from "./manager-log.test-utils";
 
 const hostDb = (state: string) => {
   const db = new Database(`${state}/host.db`);
@@ -106,6 +109,91 @@ test("a batch missing its second claim leaves both acts for a retry", () =>
     ["attended.workflow.ts"],
   ));
 
+test("a star whose claim rejects both writes stays reserved across cleanup and host restart", () =>
+  proves(
+    "collie-manager-claim-unsettled-",
+    (world, core) =>
+      Effect.gen(function* () {
+        const { human, manager, project, hostEnv } = yield* managed(world, core);
+        const drawn = yield* projectsDrawn(world);
+        using db = hostDb(world.state);
+        db.run(
+          "CREATE TRIGGER no_update BEFORE UPDATE ON collie_manager_claims BEGIN SELECT RAISE(IGNORE); END",
+        );
+        db.run(
+          "CREATE TRIGGER no_replacement BEFORE INSERT ON collie_manager_claims WHEN NEW.result IS NOT NULL BEGIN SELECT RAISE(IGNORE); END",
+        );
+        const star = { kind: "project_star", project } as const;
+        expect((yield* Effect.exit(actAs(manager, star, "same", { why: "Refunds" })))._tag).toBe(
+          "Failure",
+        );
+        yield* drawn((one) => one?.starred === true, project);
+        yield* actAs(human, { kind: "project_unstar", project }, "human");
+        yield* drawn((one) => one?.starred === false, project);
+        db.run("DROP TRIGGER no_update");
+        db.run("DROP TRIGGER no_replacement");
+        expect((yield* actAs(manager, { kind: "project_unstar", project }, "same"))?.state).toBe(
+          "skipped",
+        );
+        yield* stopHost(world.state);
+        yield* connect(world.state, { hostEnv });
+        const again = yield* doorAs(world, {
+          frontDoor: "agent",
+          project: { installation: (yield* hostInstallation(world.state)) ?? "", id: project },
+        });
+        expect((yield* actAs(again, star, "same"))?.state).toBe("applied");
+        expect((yield* logOf(again, project)).entries).toMatchObject([
+          { why: "Refunds", undo: { action: { kind: "project_unstar" } } },
+        ]);
+        const after = yield* projectsDrawn(world);
+        expect((yield* after((one) => one !== undefined, project))?.starred).toBe(false);
+      }),
+    ["attended.workflow.ts"],
+  ));
+
+test("when even the pending receipt is lost, a restart cannot repeat an executed act", () =>
+  proves(
+    "collie-manager-claim-lost-",
+    (world, core) =>
+      Effect.gen(function* () {
+        const { human, manager, project, hostEnv } = yield* managed(world, core);
+        using db = hostDb(world.state);
+        db.run(
+          "CREATE TRIGGER no_result BEFORE UPDATE OF result ON collie_manager_claims BEGIN SELECT RAISE(IGNORE); END",
+        );
+        db.run(
+          "CREATE TRIGGER no_pending BEFORE INSERT ON collie_manager_pending BEGIN SELECT RAISE(IGNORE); END",
+        );
+        const star = { kind: "project_star", project } as const;
+        const unstar = { kind: "project_unstar", project } as const;
+        expect((yield* Effect.exit(actAs(manager, star, "live", { why: "Refunds" })))._tag).toBe(
+          "Failure",
+        );
+        expect((yield* Effect.exit(actAs(manager, unstar, "lost")))._tag).toBe("Failure");
+        const drawn = yield* projectsDrawn(world);
+        yield* drawn((one) => one?.starred === false, project);
+        db.run("DROP TRIGGER no_result");
+        db.run("DROP TRIGGER no_pending");
+        expect((yield* actAs(manager, star, "live"))?.state).toBe("applied");
+        expect((yield* logOf(human, project)).entries).toMatchObject([{ why: "Refunds" }]);
+        const recovered = yield* drawn((one) => one?.manager?.log?.count === 1, project);
+        expect(recovered?.starred).toBe(false);
+        yield* actAs(human, star, "manual");
+        yield* stopHost(world.state);
+        yield* connect(world.state, { hostEnv });
+        const again = yield* doorAs(world, {
+          frontDoor: "agent",
+          project: { installation: (yield* hostInstallation(world.state)) ?? "", id: project },
+        });
+        const reply = yield* actAs(again, unstar, "lost");
+        expect(reply?.state).toBe("skipped");
+        expect(reply?.note).toContain("unknown");
+        const after = yield* projectsDrawn(world);
+        expect((yield* after((one) => one !== undefined, project))?.starred).toBe(true);
+      }),
+    ["attended.workflow.ts"],
+  ));
+
 test("an ignored claim update cannot acknowledge a star or let a retry reverse a human's unstar", () =>
   proves(
     "collie-manager-claim-ignored-",
@@ -134,6 +222,25 @@ test("an ignored claim update cannot acknowledge a star or let a retry reverse a
             undo: { action: { kind: "project_unstar" } },
           },
         ]);
+      }),
+    ["attended.workflow.ts"],
+  ));
+
+test("the host cannot acknowledge an undo when SQLite ignores its marker", () =>
+  proves(
+    "collie-manager-undo-missed-",
+    (world, core) =>
+      Effect.gen(function* () {
+        const { human, manager, project } = yield* managed(world, core);
+        yield* actAs(manager, { kind: "project_star", project }, "m-s");
+        const starred = (yield* logOf(human, project)).entries[0]!;
+        using db = hostDb(world.state);
+        db.run(
+          "CREATE TRIGGER ignore_undo BEFORE UPDATE ON collie_manager_log BEGIN SELECT RAISE(IGNORE); END",
+        );
+        const undo = actAs(human, { kind: "manager_undo", project, entry: starred.id }, "h-u");
+        expect((yield* Effect.exit(undo))._tag).toBe("Failure");
+        expect((yield* logOf(human, project)).entries).toEqual([starred]);
       }),
     ["attended.workflow.ts"],
   ));

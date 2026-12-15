@@ -1,5 +1,4 @@
 import * as Arr from "effect/Array";
-import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Rec from "effect/Record";
 import * as Str from "effect/String";
 import { Context, Effect, Layer, Option, Result, Schema, Semaphore, flow } from "effect";
@@ -64,6 +63,7 @@ export type Claimed =
   | { readonly state: "fresh" }
   | { readonly state: "reused"; readonly kind: string }
   | { readonly state: "running" }
+  | { readonly state: "unknown" }
   | { readonly state: "done"; readonly result: ActResult };
 
 export const MANAGER_LOG = "collie/manager-log";
@@ -138,9 +138,8 @@ export const managerLogLayer = Layer.effect(ManagerLog)(
     const sql = yield* SqlClient.SqlClient;
     const reactivity = yield* Reactivity.Reactivity;
     const writes = yield* Semaphore.make(1);
-    // WARNING: an act claimed by an earlier process was cut off with it, so its request is free.
-    const holder = yield* (yield* SecureRandom.SecureRandom).uuidV4();
-    const active = new Map<string, string | null>();
+    const active = new Map<string, { prior: string | null; executed: boolean }>();
+    const unsaved = new Map<string, string>();
     const claimKey = (project: string, asker: string, request: string) =>
       stringifyJson([project, asker, request]);
     // WARNING: read once per host, then kept by the writes, so a board build and a new entry read no log.
@@ -206,15 +205,19 @@ export const managerLogLayer = Layer.effect(ManagerLog)(
           count: (was?.count ?? 0) + (added === undefined ? 0 : 1),
           revision: now.revised,
         });
-        return now.revised;
       });
     const rewrite = (project: string, entry: ManagerLogEntry) =>
       Effect.gen(function* () {
-        const revised = yield* revise(project);
-        yield* sql`
-          UPDATE collie_manager_log SET record = ${encode(entry)}, revised = ${revised}
+        const now = yield* knownNow;
+        const updated = yield* sql`
+          UPDATE collie_manager_log SET record = ${encode(entry)}, revised = ${now.revised + 1}
           WHERE seq = ${seqOf(entry.id) ?? -1} AND project = ${project}
+          RETURNING 1
         `;
+        if (updated.length !== 1) {
+          return yield* Effect.die(new Error(`Could not update Manager log entry ${entry.id}`));
+        }
+        yield* revise(project);
         yield* reactivity.invalidate([MANAGER_LOG]);
       });
     const recordOf = (project: string, request: string) =>
@@ -239,12 +242,14 @@ export const managerLogLayer = Layer.effect(ManagerLog)(
         | { readonly act: string; readonly result: string | null; readonly holder: string }
         | undefined,
       running: boolean,
+      pendingResult: string | undefined,
     ) => {
-      if (row === undefined || (row.result === null && row.holder !== holder)) {
+      if (row === undefined) {
         return undefined;
       }
       const act = Option.getOrUndefined(decodeAct(row.act));
-      const saved = row.result === null ? undefined : decodeResult(row.result);
+      const raw = pendingResult ?? row.result;
+      const saved = raw === null ? undefined : decodeResult(raw);
       const matches =
         ask.key !== undefined && saved?.reply !== undefined
           ? saved.reply.key === ask.key
@@ -253,8 +258,11 @@ export const managerLogLayer = Layer.effect(ManagerLog)(
         const reused: Claimed = { state: "reused", kind: act?.kind ?? "another act" };
         return reused;
       }
-      if (saved === undefined || (running && saved.state !== "applied")) {
+      if (running && saved?.state !== "applied") {
         return { state: "running" as const };
+      }
+      if (saved === undefined || (pendingResult === undefined && row.holder === "running")) {
+        return { state: "unknown" as const };
       }
       const { pending, ...result } = saved;
       return { state: "done" as const, result, pending };
@@ -314,11 +322,11 @@ export const managerLogLayer = Layer.effect(ManagerLog)(
           AND result IS ${prior}`;
         const saved = yield* recovery
           ? sql`
-              INSERT OR REPLACE INTO collie_manager_claims (project, request, asker, act, holder, result)
-              SELECT project, request, asker, act, holder, ${result} FROM collie_manager_claims
+              INSERT INTO collie_manager_pending (project, request, asker, result)
+              SELECT project, request, asker, ${result} FROM collie_manager_claims
               ${match} RETURNING 1
             `
-          : sql`UPDATE collie_manager_claims SET result = ${result} ${match} RETURNING 1`;
+          : sql`UPDATE collie_manager_claims SET result = ${result}, holder = '' ${match} RETURNING 1`;
         if (saved.length !== 1) {
           return yield* Effect.die(new Error(`No Manager claim was settled for ${request}`));
         }
@@ -330,15 +338,36 @@ export const managerLogLayer = Layer.effect(ManagerLog)(
       result: ActResult,
       entry: Unwritten | null,
       prior: string | null,
+      clearPending = false,
     ) =>
-      sql.withTransaction(
-        Effect.gen(function* () {
-          yield* saveResult(project, request, asker, encodeResult(result), prior);
-          if (entry !== null) {
-            yield* putNow(project, request, entry);
-          }
-        }),
-      );
+      sql
+        .withTransaction(
+          Effect.gen(function* () {
+            yield* saveResult(project, request, asker, encodeResult(result), prior);
+            if (clearPending) {
+              const cleared = yield* sql`
+                DELETE FROM collie_manager_pending
+                WHERE project = ${project} AND request = ${request} AND asker = ${asker}
+                RETURNING 1
+              `;
+              if (cleared.length !== 1) {
+                return yield* Effect.die(
+                  new Error(`Could not clear the pending result for ${request}`),
+                );
+              }
+            }
+            if (entry !== null) {
+              yield* putNow(project, request, entry);
+            }
+          }),
+        )
+        .pipe(
+          Effect.onError(() =>
+            Effect.sync(() => {
+              known = null;
+            }),
+          ),
+        );
     return {
       put: (project, request, entry) =>
         writes
@@ -348,21 +377,26 @@ export const managerLogLayer = Layer.effect(ManagerLog)(
         writes
           .withPermits(1)(
             Effect.gen(function* () {
-              const prior = active.get(claimKey(project, asker, request)) ?? null;
+              const key = claimKey(project, asker, request);
+              const claim = active.get(key);
+              if (claim === undefined || claim.executed) {
+                return yield* Effect.die(new Error(`No open Manager claim for ${request}`));
+              }
+              claim.executed = true;
+              const { prior } = claim;
               yield* settle(project, request, asker, result, entry, prior).pipe(
-                Effect.onError(() => {
-                  known = null;
-                  const pending =
-                    entry === null ? result : { ...result, pending: { ...entry, id: "" } };
-                  return saveResult(
-                    project,
-                    request,
-                    asker,
-                    encodeResult(pending),
-                    prior,
-                    true,
-                  ).pipe(Effect.orDie);
-                }),
+                Effect.onError(() =>
+                  Effect.gen(function* () {
+                    const pending = encodeResult(
+                      entry === null ? result : { ...result, pending: { ...entry, id: "" } },
+                    );
+                    unsaved.set(key, pending);
+                    yield* saveResult(project, request, asker, pending, prior, true).pipe(
+                      Effect.orDie,
+                    );
+                    unsaved.delete(key);
+                  }),
+                ),
               );
             }),
           )
@@ -378,10 +412,12 @@ export const managerLogLayer = Layer.effect(ManagerLog)(
                     readonly act: string;
                     readonly result: string | null;
                     readonly holder: string;
+                    readonly pending: string | null;
                   }>`
-                    SELECT request, act, result, holder FROM collie_manager_claims
-                    WHERE project = ${project} AND asker = ${asker}
-                      AND request IN ${sql.in(Arr.map(asks, (ask) => ask.request))}
+                    SELECT c.request, c.act, c.result, c.holder, p.result AS pending FROM collie_manager_claims c
+                    LEFT JOIN collie_manager_pending p USING (project, request, asker)
+                    WHERE c.project = ${project} AND c.asker = ${asker}
+                      AND c.request IN ${sql.in(Arr.map(asks, (ask) => ask.request))}
                   `;
                   const had = new Map(Arr.map(rows, (row) => [row.request, row] as const));
                   const answers = new Map<string, Claimed>();
@@ -390,17 +426,23 @@ export const managerLogLayer = Layer.effect(ManagerLog)(
                   for (const ask of asks) {
                     const row = had.get(ask.request);
                     const key = claimKey(project, asker, ask.request);
-                    const claimed = claimedOf(ask, row, active.has(key));
+                    const pending = row?.pending ?? unsaved.get(key);
+                    const claimed = claimedOf(ask, row, active.has(key), pending);
                     let prior = row?.result ?? null;
-                    if (claimed?.state === "done" && claimed.pending !== undefined) {
+                    if (
+                      claimed?.state === "done" &&
+                      (pending !== undefined || claimed.pending !== undefined)
+                    ) {
                       yield* settle(
                         project,
                         ask.request,
                         asker,
                         claimed.result,
-                        claimed.pending,
+                        claimed.pending ?? null,
                         prior,
+                        row?.pending != null,
                       );
+                      unsaved.delete(key);
                       prior = encodeResult(claimed.result);
                     }
                     if (
@@ -412,19 +454,17 @@ export const managerLogLayer = Layer.effect(ManagerLog)(
                     }
                     answers.set(ask.request, { state: "fresh" });
                     reserved.set(key, prior);
-                    if (claimed === undefined) {
-                      taken.push({ request: ask.request, act: encodeAct(ask.act) });
-                    }
+                    taken.push({ request: ask.request, act: encodeAct(ask.act) });
                   }
                   if (taken.length > 0) {
                     yield* sql.withTransaction(
                       Effect.gen(function* () {
                         const inserted = yield* sql`
                           INSERT INTO collie_manager_claims (project, request, asker, act, holder)
-                          SELECT ${project}, value ->> 'request', ${asker}, value ->> 'act', ${holder}
+                          SELECT ${project}, value ->> 'request', ${asker}, value ->> 'act', 'running'
                           FROM json_each(${stringifyJson(taken)}) WHERE true
                           ON CONFLICT (project, request, asker) DO UPDATE
-                            SET act = excluded.act, holder = excluded.holder WHERE result IS NULL
+                            SET holder = excluded.holder WHERE holder <> 'running'
                           RETURNING 1
                         `;
                         if (inserted.length !== taken.length) {
@@ -436,7 +476,7 @@ export const managerLogLayer = Layer.effect(ManagerLog)(
                     );
                   }
                   for (const [key, prior] of reserved) {
-                    active.set(key, prior);
+                    active.set(key, { prior, executed: false });
                   }
                   return answers;
                 }),
@@ -448,14 +488,30 @@ export const managerLogLayer = Layer.effect(ManagerLog)(
           : writes
               .withPermits(1)(
                 Effect.gen(function* () {
+                  const unused: Array<string> = [];
+                  const retries: Array<string> = [];
                   for (const request of requests) {
-                    active.delete(claimKey(project, asker, request));
+                    const key = claimKey(project, asker, request);
+                    const claim = active.get(key);
+                    active.delete(key);
+                    if (claim !== undefined && !claim.executed) {
+                      (claim.prior === null ? unused : retries).push(request);
+                    }
                   }
-                  yield* sql`
-                    DELETE FROM collie_manager_claims
-                    WHERE project = ${project} AND asker = ${asker} AND result IS NULL
-                      AND request IN ${sql.in(requests)}
-                  `;
+                  if (unused.length > 0) {
+                    yield* sql`
+                      DELETE FROM collie_manager_claims
+                      WHERE project = ${project} AND asker = ${asker} AND result IS NULL
+                        AND request IN ${sql.in(unused)}
+                    `;
+                  }
+                  if (retries.length > 0) {
+                    yield* sql`
+                      UPDATE collie_manager_claims SET holder = ''
+                      WHERE project = ${project} AND asker = ${asker}
+                        AND request IN ${sql.in(retries)} AND result IS NOT NULL
+                    `;
+                  }
                 }),
               )
               .pipe(Effect.orDie),
@@ -506,7 +562,7 @@ export const managerLogLayer = Layer.effect(ManagerLog)(
       ),
     } satisfies ManagerLogApi;
   }),
-).pipe(Layer.provide(SecureRandom.layerWebCrypto));
+);
 
 export const logPut = (project: string, request: string, entry: Unwritten) =>
   ManagerLog.use((log) => log.put(project, request, entry));

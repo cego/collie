@@ -4877,7 +4877,9 @@ export const answerClaimed = (claimed: Claimed | undefined, request: string) => 
     note:
       claimed.state === "running"
         ? `request ${request} is still being carried out; ask again once it has finished`
-        : `request ${request} was already used for ${claimed.kind}; ask again with a request of its own`,
+        : claimed.state === "unknown"
+          ? `request ${request} has an unknown outcome after a host interruption. Check the target before asking again.`
+          : `request ${request} was already used for ${claimed.kind}; ask again with a request of its own`,
   };
   return refused;
 };

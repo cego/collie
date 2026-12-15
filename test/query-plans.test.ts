@@ -730,7 +730,9 @@ test("a Manager log page reads by act time through its index, claims are read in
           "ManagerLog.claim",
           yield* explain(
             sql,
-            `SELECT request, act, result, holder FROM collie_manager_claims WHERE project = ? AND asker = ? AND request IN (?, ?, ?)`,
+            `SELECT c.request, c.act, c.result, c.holder, p.result AS pending FROM collie_manager_claims c
+             LEFT JOIN collie_manager_pending p USING (project, request, asker)
+             WHERE c.project = ? AND c.asker = ? AND c.request IN (?, ?, ?)`,
             ["p", "manager:inst-1/p", "m-1:0", "m-1:1", "m-1:2"],
           ),
         );
@@ -786,12 +788,62 @@ test("a Manager log page reads by act time through its index, claims are read in
         expect((yield* log.markers).get("p")?.count).toBe(6);
         const recovered = yield* issued(claimActs(actor, [lost]));
         expect(recovered.value?.claimed.get("lost")?.state).toBe("done");
-        expect(recovered.statements).toBe(3);
+        expect(recovered.statements).toBe(4);
+        expect((yield* issued(claimActs(actor, [lost]))).statements).toBe(1);
+        const hold = { ...asks[1]!, request: "hold-again" };
+        const first = yield* claimActs(actor, [hold]);
+        yield* logManagerAct(env, hold.act, actor, hold.request, { state: "failed", note: "busy" });
+        yield* first!.release;
+        const failed = Arr.filter(
+          (yield* log.page("p", undefined, 20)).entries,
+          (entry) => entry.receipt?.request === hold.request,
+        )[0]!;
+        expect(failed.receipt?.state).toBe("failed");
+        const before = (yield* log.markers).get("p");
+        const unused = yield* issued(claimActs(actor, [hold]));
+        expect(unused.statements).toBe(2);
+        expect((yield* issued(unused.value!.release)).statements).toBe(1);
+        const retry = yield* claimActs(actor, [hold]);
+        expect(retry?.claimed.get(hold.request)?.state).toBe("fresh");
+        yield* sql`CREATE TRIGGER ignore_rewrite BEFORE UPDATE ON collie_manager_log BEGIN SELECT RAISE(IGNORE); END`;
+        const missed = yield* Effect.exit(recorded(hold));
+        yield* retry!.release;
+        expect(missed._tag).toBe("Failure");
+        expect((yield* Effect.exit(claimActs(actor, [hold])))._tag).toBe("Failure");
+        expect(yield* log.entry("p", failed.id)).toEqual(failed);
+        expect((yield* log.markers).get("p")).toEqual(before);
+        yield* sql`DROP TRIGGER ignore_rewrite`;
+        const fixed = yield* issued(claimActs(actor, [hold]));
+        expect(fixed.value?.claimed.get(hold.request)).toMatchObject({
+          state: "done",
+          result: { state: "applied" },
+        });
+        expect(fixed.statements).toBe(6);
+        expect(yield* log.entry("p", failed.id)).toMatchObject({
+          receipt: { state: "applied", note: "held" },
+          undo: { label: "Lift the hold", action: { kind: "release", run: "run-2" } },
+        });
+        assertIndexed(
+          "ManagerLog.rewrite",
+          yield* explain(
+            sql,
+            `UPDATE collie_manager_log SET record = ?, revised = ? WHERE seq = ? AND project = ? RETURNING 1`,
+            ["{}", 1, 1, "p"],
+          ),
+        );
+        assertIndexed(
+          "ManagerLog.releaseRetry",
+          yield* explain(
+            sql,
+            `UPDATE collie_manager_claims SET holder = '' WHERE project = ? AND asker = ? AND request IN (?, ?) AND result IS NOT NULL`,
+            ["p", "manager:inst-1/p", "m-1:0", "m-1:1"],
+          ),
+        );
         assertIndexed(
           "ManagerLog.record",
           yield* explain(
             sql,
-            `UPDATE collie_manager_claims SET result = ? WHERE project = ? AND request = ? AND asker = ? AND result IS ? RETURNING 1`,
+            `UPDATE collie_manager_claims SET result = ?, holder = '' WHERE project = ? AND request = ? AND asker = ? AND result IS ? RETURNING 1`,
             ["{}", "p", "m-1:0", "manager:inst-1/p", null],
           ),
         );
@@ -799,10 +851,18 @@ test("a Manager log page reads by act time through its index, claims are read in
           "ManagerLog.pending",
           yield* explain(
             sql,
-            `INSERT OR REPLACE INTO collie_manager_claims (project, request, asker, act, holder, result)
-             SELECT project, request, asker, act, holder, ? FROM collie_manager_claims
+            `INSERT INTO collie_manager_pending (project, request, asker, result)
+             SELECT project, request, asker, ? FROM collie_manager_claims
              WHERE project = ? AND request = ? AND asker = ? AND result IS ? RETURNING 1`,
             ["{}", "p", "m-1:0", "manager:inst-1/p", null],
+          ),
+        );
+        assertIndexed(
+          "ManagerLog.clearPending",
+          yield* explain(
+            sql,
+            `DELETE FROM collie_manager_pending WHERE project = ? AND request = ? AND asker = ? RETURNING 1`,
+            ["p", "m-1:0", "manager:inst-1/p"],
           ),
         );
       }).pipe(Effect.provide(layer));

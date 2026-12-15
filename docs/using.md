@@ -3927,12 +3927,18 @@ Manager's grant has since changed. A new request or a retry of a failed act uses
 grant. If that retry is refused, the request id still belongs to the failed act.
 The host claims the whole batch before carrying out its first act. It answers an act as done
 only after it settles the claim and writes the local entry together. If either write fails,
-the host tries to keep the outcome and the dated entry on the claim. Retrying a request
-with a saved outcome finishes writing that entry, including its original undo, without
-repeating the act. Each act in a batch keeps its own time and entry even if a later act
+the request stays reserved. The host saves the outcome and dated entry separately so that
+an exact retry, even after a restart, can finish writing the receipt and its original undo
+without repeating the act. If the database also rejects that pending record, only the live
+host has the outcome. After a restart a reservation with no recoverable result reports an
+unknown outcome and blocks replay. Check the target before using a new request id.
+Each act in a batch keeps its own time and entry even if a later act
 fails. The host releases unused claims however the batch ends. A request the human, another
 agent or the Manager of another Project already used on a Run is refused, so none takes over
 another's hold or stop; a filing refused this way is answered as `failed` with the reason.
+
+If an undo reports that it could not update the log, check the target before trying again.
+The inverse may already have run even though the entry still offers the undo.
 
 An entry whose act applied may carry an undo, which is what Collie carries out to reverse it:
 
