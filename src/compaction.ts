@@ -218,10 +218,7 @@ const ControlJson = Schema.fromJsonString(ControlSchema);
 const encodeControl = flow(Schema.encodeResult(ControlJson), Result.getOrThrow);
 const decodeControl = Schema.decodeUnknownEffect(ControlJson);
 
-export const controlDir = Effect.fn("Compaction.controlDir")(function* (
-  stateDir: string,
-  agent: string,
-) {
+export const controlDir = Effect.fnUntraced(function* (stateDir: string, agent: string) {
   const path = yield* Path.Path;
   return path.join(stateDir, CONTROL_DIR, agent);
 });
@@ -249,21 +246,65 @@ export const withControlLock = <A, E, R>(
     );
   });
 
+interface CachedControl {
+  readonly mtimeMs: number;
+  readonly size: number;
+  readonly record: ControlRecord | null;
+}
+
+const CONTROL_CACHE_MAX = 512;
+const controlCache = new WeakMap<FileSystem.FileSystem, Map<string, CachedControl>>();
+
+const controlCacheFor = (fs: FileSystem.FileSystem) => {
+  let map = controlCache.get(fs);
+  if (!map) {
+    map = new Map();
+    controlCache.set(fs, map);
+  }
+  return map;
+};
+
+const invalidateControl = (fs: FileSystem.FileSystem, file: string) => {
+  controlCache.get(fs)?.delete(file);
+};
+
 // WARNING: a half-written or hand-edited record reads as none; the fallback is dispatching work as before.
-export const readControl = Effect.fn("Compaction.readControl")(function* (
-  stateDir: string,
-  agent: string,
-) {
+export const readControl = Effect.fnUntraced(function* (stateDir: string, agent: string) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const file = path.join(yield* controlDir(stateDir, agent), CONTROL_FILE);
-  if (!(yield* fs.exists(file))) {
-    return null;
+  const cache = controlCacheFor(fs);
+  const stat = yield* fs.stat(file).pipe(Effect.result);
+  if (stat._tag === "Failure") {
+    if (stat.failure.reason._tag === "NotFound") {
+      cache.delete(file);
+      return null;
+    }
+    if (!(yield* fs.exists(file))) {
+      return null;
+    }
+    return yield* fs.readFileString(file).pipe(
+      Effect.flatMap(decodeControl),
+      Effect.orElseSucceed(() => null),
+    );
   }
-  return yield* fs.readFileString(file).pipe(
+  const mtimeMs = Option.isSome(stat.success.mtime) ? stat.success.mtime.value.getTime() : null;
+  const size = Number(stat.success.size);
+  const cached = mtimeMs === null ? undefined : cache.get(file);
+  if (cached && cached.mtimeMs === mtimeMs && cached.size === size) {
+    return cached.record;
+  }
+  const record = yield* fs.readFileString(file).pipe(
     Effect.flatMap(decodeControl),
     Effect.orElseSucceed(() => null),
   );
+  if (mtimeMs !== null) {
+    if (cache.size >= CONTROL_CACHE_MAX) {
+      cache.clear();
+    }
+    cache.set(file, { mtimeMs, size, record });
+  }
+  return record;
 });
 
 const writeControl = Effect.fn("Compaction.writeControl")(function* (
@@ -273,8 +314,10 @@ const writeControl = Effect.fn("Compaction.writeControl")(function* (
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const dir = yield* controlDir(stateDir, record.agent);
+  const file = path.join(dir, CONTROL_FILE);
   yield* fs.makeDirectory(dir, { recursive: true });
-  yield* fs.writeFileString(path.join(dir, CONTROL_FILE), `${encodeControl(record)}\n`);
+  yield* fs.writeFileString(file, `${encodeControl(record)}\n`);
+  invalidateControl(fs, file);
 });
 
 export interface CompactionDeps {
@@ -339,6 +382,7 @@ export const installControls = Effect.fn("Compaction.installControls")(function*
     ),
   );
   yield* fs.remove(dir, { recursive: true, force: true });
+  invalidateControl(fs, `${dir}/${CONTROL_FILE}`);
   for (const { name, text } of Arr.getSomes(kept)) {
     yield* fs.makeDirectory(dir, { recursive: true });
     yield* fs.writeFileString(`${dir}/${name}`, text);
@@ -436,7 +480,9 @@ const stopRecord = Effect.fn("Compaction.stopRecord")(function* (
   if (reached.state === "quiet") {
     yield* note(`${record.agent}: quiet — ${stopFacts(target, reached.turns)}`);
     const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
     yield* fs.remove(record.dir, { recursive: true, force: true });
+    invalidateControl(fs, path.join(record.dir, CONTROL_FILE));
   } else {
     yield* note(notStopped(record.agent, reached, target));
     const at = yield* Clock.currentTimeMillis;
@@ -602,7 +648,7 @@ export const unlistedServers = Effect.fn("Compaction.unlistedServers")(function*
   return found;
 });
 
-export const lostServer = Effect.fn("Compaction.lostServer")(function* (
+export const lostServer = Effect.fnUntraced(function* (
   deps: Pick<CompactionDeps, "ports" | "stateDir">,
   agent: string,
 ) {
@@ -723,10 +769,12 @@ export const putDownControl = Effect.fn("Compaction.putDownControl")(function* <
       if (reached === null) {
         yield* putDownServer(deps, record);
       }
-      yield* fs.remove(path.join(deps.stateDir, CONTROL_DIR, name), {
+      const dir = path.join(deps.stateDir, CONTROL_DIR, name);
+      yield* fs.remove(dir, {
         recursive: true,
         force: true,
       });
+      invalidateControl(fs, path.join(dir, CONTROL_FILE));
       return null;
     }),
   );

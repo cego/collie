@@ -1,8 +1,10 @@
 import { hostname } from "node:os";
 import * as Arr from "effect/Array";
+import * as Cause from "effect/Cause";
 import * as Config from "effect/Config";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import { pipe } from "effect/Function";
 import * as Layer from "effect/Layer";
@@ -25,7 +27,8 @@ import { startRuntimeMetricsSampler } from "./host-metrics";
 
 export const TELEMETRY_FILE = "telemetry.json";
 export const DEFAULT_EXPORT_INTERVAL_MS = 15_000;
-export const DEFAULT_TRACE_MIN_MS = 5;
+export const DEFAULT_TRACE_MIN_MS = 50;
+export const DEFAULT_TRACE_MAX_PER_SEC = 200;
 export const DEFAULT_LOG_LEVEL = "Info" as const;
 export const DEFAULT_PROTOCOL = "protobuf" as const;
 export const DEFAULT_ENVIRONMENT = "dev" as const;
@@ -49,6 +52,7 @@ export const TelemetryFileSchema = Schema.Struct({
   protocol: Schema.optionalKey(TelemetryProtocolSchema),
   exportIntervalMs: Schema.optionalKey(Schema.Finite),
   traceMinMs: Schema.optionalKey(Schema.Finite),
+  traceMaxPerSec: Schema.optionalKey(Schema.Finite),
   logLevel: Schema.optionalKey(TelemetryLogLevelSchema),
   environment: Schema.optionalKey(Schema.String),
   resourceAttributes: Schema.optionalKey(
@@ -67,6 +71,7 @@ export interface ResolvedTelemetryConfig {
   readonly protocol: TelemetryProtocol;
   readonly exportIntervalMs: number;
   readonly traceMinMs: number;
+  readonly traceMaxPerSec: number;
   readonly logLevel: TelemetryLogLevel;
   readonly environment: string;
   readonly resourceAttributes: Readonly<Record<string, string | number | boolean>>;
@@ -154,6 +159,10 @@ export function resolveTelemetryConfig(
     parseProtocol(env["OTEL_EXPORTER_OTLP_PROTOCOL"]) ?? file?.protocol ?? DEFAULT_PROTOCOL;
   const traceMinMs =
     parsePositiveNumber(env["COLLIE_TRACE_MIN_MS"]) ?? file?.traceMinMs ?? DEFAULT_TRACE_MIN_MS;
+  const traceMaxPerSec =
+    parsePositiveNumber(env["COLLIE_TRACE_MAX_PER_SEC"]) ??
+    file?.traceMaxPerSec ??
+    DEFAULT_TRACE_MAX_PER_SEC;
   const rawInterval =
     parsePositiveNumber(env["COLLIE_TELEMETRY_INTERVAL_MS"]) ??
     file?.exportIntervalMs ??
@@ -168,6 +177,7 @@ export function resolveTelemetryConfig(
     protocol,
     exportIntervalMs,
     traceMinMs,
+    traceMaxPerSec,
     logLevel,
     environment,
     resourceAttributes,
@@ -194,18 +204,46 @@ export const readTelemetryFile = Effect.fn("Tracing.readTelemetryFile")(function
   return Option.getOrNull(decoded);
 });
 
-// WARNING: a child never outlasts its parent, so every exported span's parent is exported too.
-export const atLeast = (inner: Tracer.Tracer, minMs: number) => {
-  const minNs = BigInt(Math.round(minMs * 1_000_000));
+export interface AtLeastOptions {
+  readonly maxPerSecond?: number;
+}
+
+const isErrorExit = (exit: Exit.Exit<unknown, unknown>) =>
+  Exit.isFailure(exit) && !Cause.hasInterruptsOnly(exit.cause);
+
+// WARNING: a child never outlasts its parent, so every exported slow span's parent is exported too; failed spans are always exported regardless of duration.
+export const atLeast = (inner: Tracer.Tracer, minMs: number, options?: AtLeastOptions) => {
+  const minNs = BigInt(Math.max(0, Math.round(minMs * 1_000_000)));
+  const maxPerSecond = options?.maxPerSecond ?? 0;
+  let windowSec = -1n;
+  let exportedInWindow = 0;
+
   return Tracer.make({
     context: inner.context,
-    span: (options) => {
-      const span = inner.span(options);
+    span: (spanOptions) => {
+      const span = inner.span(spanOptions);
       const end = span.end.bind(span);
       span.end = (endTime, exit) => {
-        if (span.status._tag === "Started" && endTime - span.status.startTime < minNs) {
-          // WARNING: the OTLP tracer's span keeps `sampled` as a plain field and reads it at its end to decide whether to export it.
-          (span as { sampled: boolean }).sampled = false;
+        if (!isErrorExit(exit)) {
+          const tooShort =
+            span.status._tag === "Started" && endTime - span.status.startTime < minNs;
+          let rateLimited = false;
+          if (!tooShort && maxPerSecond > 0) {
+            const sec = endTime / 1_000_000_000n;
+            if (sec !== windowSec) {
+              windowSec = sec;
+              exportedInWindow = 0;
+            }
+            if (exportedInWindow >= maxPerSecond) {
+              rateLimited = true;
+            } else if (span.sampled) {
+              exportedInWindow += 1;
+            }
+          }
+          if (tooShort || rateLimited) {
+            // WARNING: the OTLP tracer's span keeps `sampled` as a plain field and reads it at its end to decide whether to export it.
+            (span as { sampled: boolean }).sampled = false;
+          }
         }
         end(endTime, exit);
       };
@@ -239,6 +277,7 @@ const TELEMETRY_ENV_KEYS = [
   "OTEL_EXPORTER_OTLP_HEADERS",
   "OTEL_EXPORTER_OTLP_PROTOCOL",
   "COLLIE_TRACE_MIN_MS",
+  "COLLIE_TRACE_MAX_PER_SEC",
   "COLLIE_TELEMETRY_INTERVAL_MS",
 ] as const;
 
@@ -297,7 +336,7 @@ export const tracingLayer = (version: string, stateDir?: string) =>
             ...common,
             url: `${config.endpoint}/v1/traces`,
           }),
-          (inner) => atLeast(inner, config.traceMinMs),
+          (inner) => atLeast(inner, config.traceMinMs, { maxPerSecond: config.traceMaxPerSec }),
         ),
       );
       const logger = Logger.layer(

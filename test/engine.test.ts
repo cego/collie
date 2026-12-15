@@ -2,7 +2,7 @@ import * as Arr from "effect/Array";
 import * as Str from "effect/String";
 import { pipe as pipe_ } from "effect/Function";
 import { expect, test } from "bun:test";
-import { Deferred, Duration, Effect, Exit, FileSystem, Layer, Option, Schema } from "effect";
+import { Deferred, Duration, Effect, Exit, Fiber, FileSystem, Layer, Option, Schema } from "effect";
 import { TestClock } from "effect/testing";
 import * as SqliteClient from "@effect/sql-sqlite-bun/SqliteClient";
 import * as ClusterWorkflowEngine from "effect/cluster/ClusterWorkflowEngine";
@@ -14,7 +14,7 @@ import type * as WorkflowEngine from "effect/workflow/WorkflowEngine";
 import * as Workflow from "effect/workflow/Workflow";
 import * as DurableDeferred from "effect/workflow/DurableDeferred";
 import effectPackage from "effect/package.json";
-import { answerDecision, engineLayer, loadEntry, TOOLCHAIN } from "../src/engine";
+import { answerDecision, detachSpan, engineLayer, loadEntry, TOOLCHAIN } from "../src/engine";
 import { EngineTouches } from "../src/engine-touches";
 import type { HostCodec, HostPayload, HostWorkflow } from "../src/sdk";
 import { runEffect } from "./support/effect";
@@ -877,5 +877,31 @@ test("the engine's count for an execution stands while it sleeps and moves when 
         ),
         Effect.scoped,
       );
+    }).pipe(Effect.scoped),
+  ));
+
+test("detachSpan prevents forked background fibers from inheriting a startup span traceId", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const parentTrace = yield* Effect.withSpan("startup")(
+        Effect.gen(function* () {
+          const parent = yield* Effect.currentSpan;
+          const child = yield* Effect.forkScoped(
+            detachSpan(
+              Effect.withSpan("background-tick")(
+                Effect.map(Effect.currentSpan, (span) => ({
+                  traceId: span.traceId,
+                  parent: span.parent,
+                })),
+              ),
+            ),
+          );
+          const got = yield* Fiber.join(child);
+          expect(got.traceId).not.toBe(parent.traceId);
+          expect(Option.isNone(got.parent)).toBe(true);
+          return parent.traceId;
+        }),
+      );
+      expect(parentTrace.length).toBeGreaterThan(0);
     }).pipe(Effect.scoped),
   ));

@@ -83,7 +83,42 @@ export type HcReply<M extends HcMethod> = Replies[M]["Type"];
 
 const CoreConfig = Schema.Struct({ socket: opt(Schema.String) });
 
-export const coreSocket = Effect.fn("Hc.coreSocket")(function* (
+interface CachedCoreConfig {
+  readonly mtimeMs: number;
+  readonly size: number;
+  readonly socket: string | null;
+}
+
+const CORE_CONFIG_CACHE_MAX = 256;
+const coreConfigCache = new WeakMap<FileSystem.FileSystem, Map<string, CachedCoreConfig>>();
+const runtimeExistsCache = new WeakMap<FileSystem.FileSystem, Map<string, boolean>>();
+
+const cacheFor = <V>(
+  root: WeakMap<FileSystem.FileSystem, Map<string, V>>,
+  fs: FileSystem.FileSystem,
+) => {
+  let map = root.get(fs);
+  if (!map) {
+    map = new Map();
+    root.set(fs, map);
+  }
+  return map;
+};
+
+const readConfiguredSocket = (fs: FileSystem.FileSystem, config: string) =>
+  fs.readFileString(config).pipe(
+    Effect.flatMap((text) => Effect.try(() => Bun.TOML.parse(text))),
+    Effect.map((parsed) =>
+      Option.getOrNull(
+        Option.flatMap(Schema.decodeOption(CoreConfig)(parsed), (cfg) =>
+          Option.fromNullishOr(cfg.socket || null),
+        ),
+      ),
+    ),
+    Effect.orElseSucceed(() => null),
+  );
+
+export const coreSocket = Effect.fnUntraced(function* (
   raw: Readonly<Record<string, string | undefined>>,
 ) {
   if (raw.HC_SOCKET) {
@@ -91,20 +126,46 @@ export const coreSocket = Effect.fn("Hc.coreSocket")(function* (
   }
   const fs = yield* FileSystem.FileSystem;
   const config = `${raw.XDG_CONFIG_HOME || `${raw.HOME ?? ""}/.config`}/herdr-core/config.toml`;
-  const configured = yield* fs.readFileString(config).pipe(
-    Effect.flatMap((text) => Effect.try(() => Bun.TOML.parse(text))),
-    Effect.map((parsed) => Schema.decodeOption(CoreConfig)(parsed)),
-    Effect.orElseSucceed(() => Option.none()),
-  );
-  if (Option.isSome(configured) && configured.value.socket) {
-    return configured.value.socket;
+  const configs = cacheFor(coreConfigCache, fs);
+  const stat = yield* fs.stat(config).pipe(Effect.result);
+  let configured: string | null = null;
+  if (stat._tag === "Success") {
+    const mtimeMs = Option.isSome(stat.success.mtime) ? stat.success.mtime.value.getTime() : null;
+    const size = Number(stat.success.size);
+    const cached = mtimeMs === null ? undefined : configs.get(config);
+    if (cached && cached.mtimeMs === mtimeMs && cached.size === size) {
+      configured = cached.socket;
+    } else {
+      configured = yield* readConfiguredSocket(fs, config);
+      if (mtimeMs !== null) {
+        if (configs.size >= CORE_CONFIG_CACHE_MAX) {
+          configs.clear();
+        }
+        configs.set(config, { mtimeMs, size, socket: configured });
+      }
+    }
+  } else if (stat.failure.reason._tag === "NotFound") {
+    configs.delete(config);
+  } else {
+    configured = yield* readConfiguredSocket(fs, config);
+  }
+  if (configured) {
+    return configured;
   }
   const session = raw.HC_SESSION || "default";
   if (raw.XDG_RUNTIME_DIR) {
     return `${raw.XDG_RUNTIME_DIR}/herdr-core/${session}.sock`;
   }
   const runtime = `/run/user/${process.getuid?.() ?? 0}`;
-  if (yield* fs.exists(runtime).pipe(Effect.orElseSucceed(() => false))) {
+  const runtimes = cacheFor(runtimeExistsCache, fs);
+  let hasRuntime = runtimes.get(runtime);
+  if (hasRuntime === undefined) {
+    hasRuntime = yield* fs.exists(runtime).pipe(Effect.orElseSucceed(() => false));
+    if (hasRuntime) {
+      runtimes.set(runtime, true);
+    }
+  }
+  if (hasRuntime) {
     return `${runtime}/herdr-core/${session}.sock`;
   }
   const state = raw.XDG_STATE_HOME || `${raw.HOME ?? ""}/.local/state`;

@@ -113,7 +113,7 @@ import type { AskedCall, AgentQuestion } from "./compactors";
 import { RECOMMENDED_MARKER, questionRepair, shortfallOf, solutionsOf } from "./question-standard";
 import { UNPROVABLE, endAgent, rootOf } from "./agent-end";
 import type { EndDeps } from "./agent-end";
-import { boundThread, withCodex } from "./codex";
+import { boundThread, cachedBoundThread, withCodex } from "./codex";
 import { kindForRole } from "./cards";
 import { narrativeOf } from "./narrative-model";
 import { Oversight } from "./oversight";
@@ -2269,6 +2269,10 @@ const makeAgents: (
       const record = yield* readControl(host.env.stateDir, launched.agent);
       if (record?.endpoint == null) {
         return null;
+      }
+      const cached = cachedBoundThread(record.endpoint, record.cwd);
+      if (cached !== null) {
+        return cached;
       }
       return yield* withCodex(record.endpoint, (client) => boundThread(client, record.cwd));
     }).pipe(Effect.orElseSucceed(() => null));

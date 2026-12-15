@@ -43,3 +43,44 @@ test("the socket core's config.toml names is the core, under XDG_CONFIG_HOME; HC
       ).toBe(`${dir}/run/herdr-core/default.sock`);
     }),
   ));
+
+test("coreSocket caches config.toml reads by (mtime, size) and invalidates when edited or removed", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const realFs = yield* FileSystem.FileSystem;
+      const dir = yield* realFs.makeTempDirectoryScoped({ prefix: "collie-hc-cache-" });
+      const configPath = `${dir}/config/herdr-core/config.toml`;
+      yield* realFs.makeDirectory(`${dir}/config/herdr-core`, { recursive: true });
+      yield* realFs.writeFileString(configPath, `socket = "${dir}/first.sock"\n`);
+
+      let reads = 0;
+      const countingFs: FileSystem.FileSystem = {
+        ...realFs,
+        readFileString: (file, encoding) =>
+          Effect.suspend(() => {
+            if (file === configPath) {
+              reads += 1;
+            }
+            return realFs.readFileString(file, encoding);
+          }),
+      };
+
+      const vars = { HOME: dir, XDG_CONFIG_HOME: `${dir}/config`, XDG_RUNTIME_DIR: `${dir}/run` };
+      const read = started(vars, (env) => coreSocket(env.raw)).pipe(
+        Effect.provideService(FileSystem.FileSystem, countingFs),
+      );
+
+      expect(yield* read).toBe(`${dir}/first.sock`);
+      expect(yield* read).toBe(`${dir}/first.sock`);
+      expect(yield* read).toBe(`${dir}/first.sock`);
+      expect(reads).toBe(1);
+
+      yield* realFs.writeFileString(configPath, `socket = "${dir}/second-longer.sock"\n`);
+      expect(yield* read).toBe(`${dir}/second-longer.sock`);
+      expect(reads).toBe(2);
+
+      yield* realFs.remove(configPath);
+      expect(yield* read).toBe(`${dir}/run/herdr-core/default.sock`);
+      expect(reads).toBe(2);
+    }),
+  ));
