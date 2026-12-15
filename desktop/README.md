@@ -111,6 +111,7 @@ cargo run -p collie-desktop-board --example scenes -- --scene project --size 172
 cargo run -p collie-desktop-board --example scenes -- --scene settings-board --size 1720x1000 --snap s.png   # Settings' Board group, Suggested Projects last
 cargo run -p collie-desktop-board --example scenes -- --scene cards --snap cards.png   # one card in each state the card anatomy draws
 cargo run -p collie-desktop-board --example scenes -- --scene planning --snap planning.png   # a planning Task's page, on Plan & chat
+cargo run -p collie-desktop-board --example scenes -- --scene plan-not-ready --snap plan.png   # its Task chat beside the plan panel; also plan-ready, plan-decision
 cargo run -p collie-desktop-board --example scenes -- --scene plan-sent --snap plan-sent.png --size 1720x1000   # its plan after comments were sent, one ticket revised
 cargo run -p collie-desktop-board --example scenes -- --scene review-test --snap review-test.png --size 1180x1000 --at 0.6   # Review & test: the gate, criteria, an unproved Check and the diff; `review-test-release` opens Release's warning, `review-test-tray` and `review-test-send-back` the tray and Send back (below 1400 points the form sits below the fold until `--script` taps `review-send-back`, which scrolls to it)
 cargo run -p collie-desktop-board --example scenes -- --scene usage --snap usage.png --size 1180x1100   # the Usage page with one agent on a fallback

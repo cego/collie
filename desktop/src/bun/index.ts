@@ -109,6 +109,8 @@ import {
   doorTo,
   focusOn,
   taskChatOver,
+  taskStartOver,
+  createTaskOver,
   offersOn,
   cardDetailOn,
   usageOn,
@@ -141,6 +143,7 @@ import {
   taskChangesOn,
   finishedTasksOn,
   projectAboutOn,
+  checkoutsOn,
   projectSourcesOn,
   projectRepositoriesOn,
   managerOn,
@@ -1435,6 +1438,8 @@ const main = Effect.gen(function* () {
         return yield* actOn(doors, installation, request, action, logged, unsent);
       }),
     taskChat: taskChatOver(doors, uuid),
+    createTask: createTaskOver(doors, uuid),
+    taskStart: taskStartOver(doors, uuid),
     goToPane: ({ installation, runId }) =>
       Effect.gen(function* () {
         const door = yield* doorTo(doors, installation);
@@ -1480,6 +1485,7 @@ const main = Effect.gen(function* () {
     taskRunEvidence: ({ installation, runs }) => taskRunEvidenceIn(doors, installation, runs),
     taskChanges: ({ installation, task }) =>
       doorTo(doors, installation).pipe(Effect.flatMap((door) => taskChangesOn(door, task))),
+    checkouts: ({ installation }) => doorTo(doors, installation).pipe(Effect.flatMap(checkoutsOn)),
     projectAbout: ({ installation, project }) =>
       doorTo(doors, installation).pipe(Effect.flatMap((door) => projectAboutOn(door, project))),
     projectDescriptionSources: ({ installation, ...about }) =>

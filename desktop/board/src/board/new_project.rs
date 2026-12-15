@@ -7,7 +7,7 @@ use crate::App;
 use crate::calls::{CallError, Failure};
 use crate::pages::common::{Tone, muted, prefilled_as, toned};
 use collie_desktop_protocol::generated::{
-    DescriptionSourceKind, DescriptionSources, ProjectRepositoriesSuccessItem, Suggestion,
+    CheckoutsSuccessItem, DescriptionSourceKind, DescriptionSources, Suggestion,
 };
 use rune::{El, TextEdit, Tx, col, el, icon, row, text};
 use rune_kit::{Button, ButtonVariant, Dialog as Modal, Field, Kit, Select, TextArea, TextInput};
@@ -23,7 +23,7 @@ pub struct NewProject {
     name: TextEdit,
     /// The name Desktop put in, followed while the human has not typed their own.
     named: String,
-    repositories: Option<Result<Vec<ProjectRepositoriesSuccessItem>, String>>,
+    repositories: Option<Result<Vec<CheckoutsSuccessItem>, String>>,
     repository: Option<String>,
     choosing: bool,
     linear: TextEdit,
@@ -188,7 +188,7 @@ impl App {
         core.request(
             "projectRepositories",
             json!({ "installation": installation }),
-            move |app: &mut App, read: Result<Vec<ProjectRepositoriesSuccessItem>, CallError>| {
+            move |app: &mut App, read: Result<Vec<CheckoutsSuccessItem>, CallError>| {
                 if let Some(new) = open(app) {
                     new.repositories = Some(read.map_err(|why| why.0));
                 }

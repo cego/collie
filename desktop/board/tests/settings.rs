@@ -747,6 +747,7 @@ fn machine(name: &str) -> Shown {
         development: None,
         protocol: None,
         files: false,
+        task_chat_text: false,
     }
 }
 

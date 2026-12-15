@@ -344,6 +344,7 @@ test("a comment on a queued Task is still its Activity when the first Run starts
         expect(Arr.map(two?.revisions[0]?.tickets ?? [], (one) => one.id)).toEqual(["1", "2"]);
         expect(Arr.map(two?.comparison?.addedTickets ?? [], (one) => one.id)).toEqual(["3", "4"]);
         expect(two?.comparison?.addedTickets[1]?.blockedBy).toEqual(["3"]);
+        expect(Arr.map(two?.current?.tickets ?? [], (one) => one.repo)).toEqual([".", "."]);
         expect(two?.comparison?.rationale).toBe("Two refunds can arrive at once.");
 
         const second = yield* door.start({

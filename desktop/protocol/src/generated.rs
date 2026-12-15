@@ -71,6 +71,8 @@ pub struct Snapshot {
     pub files: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub artefacts: Option<bool>,
+    #[serde(rename = "taskChatText", default, skip_serializing_if = "Option::is_none")]
+    pub task_chat_text: Option<bool>,
     pub herds: Vec<Herd>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub projects: Option<Vec<Project>>,
@@ -960,6 +962,8 @@ pub struct HandOver {
     pub criteria: f64,
     pub missing: Vec<String>,
     pub started: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -3983,6 +3987,16 @@ pub struct CardDetailSuccessCheck {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TaskChatPayload {
+    pub installation: String,
+    pub task: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum TaskChatSuccess {
     Opened(TaskChatSuccessOpened),
@@ -4014,6 +4028,52 @@ pub struct NotOffered {
 pub enum NotOfferedTag {
     #[serde(rename = "NotOffered")]
     NotOffered,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TaskStartPayload {
+    pub installation: String,
+    pub task: String,
+    pub revision: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workflow: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inputs: Option<std::collections::BTreeMap<String, String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum TaskStartSuccess {
+    Started(Started),
+    NotOffered(NotOffered),
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Started {
+    #[serde(rename = "_tag")]
+    pub tag: StartedTag,
+    pub run: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum StartedTag {
+    #[serde(rename = "Started")]
+    Started,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CreateTaskPayload {
+    pub installation: String,
+    pub instruction: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CreateTaskSuccess {
+    pub task: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -4168,6 +4228,8 @@ pub struct WorkflowsSuccessItemInput {
     pub name: String,
     pub required: bool,
     pub schema: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub strategy: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -4767,27 +4829,27 @@ pub enum GuidanceItemState {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CheckoutsSuccessItem {
+    pub path: String,
+    pub repository: String,
+    pub forge: Forge,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<CheckoutsSuccessItemProject>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CheckoutsSuccessItemProject {
+    pub id: String,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ProjectDescriptionSourcesPayload {
     pub installation: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub repository: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct ProjectRepositoriesSuccessItem {
-    pub path: String,
-    pub repository: String,
-    pub forge: Forge,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub project: Option<ProjectRepositoriesSuccessItemProject>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct ProjectRepositoriesSuccessItemProject {
-    pub id: String,
-    pub name: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -5828,9 +5890,13 @@ pub struct TaskContextSuccessCurrentTicket {
     pub title: String,
     #[serde(rename = "blockedBy")]
     pub blocked_by: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none", with = "crate::double_option")]
+    pub repo: Option<Option<String>>,
     pub criteria: Vec<String>,
     #[serde(rename = "afterMerge")]
     pub after_merge: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -5865,11 +5931,24 @@ pub struct Comparison {
     pub rationale: Option<String>,
     pub sections: Vec<Section>,
     #[serde(rename = "addedTickets")]
-    pub added_tickets: Vec<TaskContextSuccessCurrentTicket>,
+    pub added_tickets: Vec<AddedTicket>,
     #[serde(rename = "removedTickets")]
-    pub removed_tickets: Vec<TaskContextSuccessCurrentTicket>,
+    pub removed_tickets: Vec<AddedTicket>,
     #[serde(rename = "changedTickets")]
     pub changed_tickets: Vec<ChangedTicket>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AddedTicket {
+    pub id: String,
+    pub title: String,
+    #[serde(rename = "blockedBy")]
+    pub blocked_by: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none", with = "crate::double_option")]
+    pub repo: Option<Option<String>>,
+    pub criteria: Vec<String>,
+    #[serde(rename = "afterMerge")]
+    pub after_merge: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

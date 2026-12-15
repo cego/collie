@@ -4420,6 +4420,7 @@ fn menu_place(action: &CardAction) -> Option<(String, Option<&'static str>)> {
     );
     Some(match action {
         CardAction::OpenTask => ("Open the Task".into(), open),
+        CardAction::HandToCollie => ("Hand to Collie".into(), open),
         CardAction::GoToTab => ("Go to its terminals".into(), open),
         CardAction::ChatAboutTask => ("Chat about this Task".into(), open),
         CardAction::OpenMr { .. } => ("Open merge request".into(), open),
@@ -8225,6 +8226,39 @@ fn another_creates_answer_leaves_new_project_open_and_is_told_as_its_own() {
     assert!(node(&runtime, "new-project-refused").is_none());
 }
 
+fn record_terminals(app: &mut App) -> Arc<Mutex<Vec<Option<String>>>> {
+    let asked: Arc<Mutex<Vec<Option<String>>>> = Arc::default();
+    let said = asked.clone();
+    app.go_to = Some(Box::new(move |payload: TerminalPayload, machine, _| {
+        said.lock().unwrap().push(payload.terminal);
+        Tab::new(None, machine, 100, 30)
+    }));
+    asked
+}
+
+fn opened_chat(terminal: &str) -> Value {
+    json!({"_tag": "Opened", "chat": {"terminal": terminal, "harness": "claude",
+        "model": "opus", "attach": format!("hc attach {terminal}")}})
+}
+
+fn lands_on_plan_with_its_chat(
+    runtime: &mut Runtime<App>,
+    asked: &Arc<Mutex<Vec<Option<String>>>>,
+) {
+    redraw(runtime);
+    assert_eq!(runtime.state.record_tab(), "plan");
+    assert_eq!(
+        asked.lock().unwrap().last().cloned().flatten().as_deref(),
+        Some("t-new-chat"),
+        "the Task chat's pane is attached"
+    );
+    let pane = node(runtime, "plan-chat-pane").expect("the Task chat on Plan & chat");
+    assert!(
+        within(&pane).iter().any(|n| n["name"] == "Task chat"),
+        "the pane names the Task chat: {pane:#}"
+    );
+}
+
 fn shared_payments(repository: bool) -> Value {
     backlog_payments(if repository {
         json!({"repository": "github.com/cego/payments", "forge": "github"})
@@ -8344,6 +8378,201 @@ fn shows_the_task_and_back_returns_to_the_tab(runtime: &mut Runtime<App>) {
     assert!(
         node(runtime, "shared-page").is_some(),
         "Back returns to the tab"
+    );
+}
+
+#[test]
+fn new_task_from_the_title_bar_creates_the_task_then_opens_its_chat_at_the_projects_root() {
+    let harness = Harness::new();
+    let mut app = app(&harness, vec![snapshot(&pc(), vec![])]);
+    let asked = record_terminals(&mut app);
+    let mut runtime = runtime(app);
+    press(&mut runtime, "new-task");
+    assert_eq!(
+        node(&runtime, "new-task-summary").expect("the summary")["name"],
+        "Plans at the Projects root on mk-pc."
+    );
+    assert_eq!(
+        node(&runtime, "new-task-goal-prompt").expect("the goal's question drawn")["name"],
+        "What do you want done?"
+    );
+    let goal = "Make the refunds page say a duplicate arrives twice";
+    type_key(&mut runtime, "new-task-goal", goal);
+    press(&mut runtime, "new-task-create");
+    assert_eq!(
+        harness.fake.asked_of("createTask"),
+        [json!({"installation": "inst-pc", "instruction": goal})]
+    );
+    assert!(
+        harness.fake.asked_of("taskChat").is_empty(),
+        "no chat before the Task"
+    );
+    harness
+        .fake
+        .answer("createTask", Ok(json!({"task": "t-new"})));
+    settle(&harness, &mut runtime);
+    assert_eq!(
+        harness.fake.asked_of("taskChat"),
+        [json!({"installation": "inst-pc", "task": "t-new", "workspace": "projects-root"})]
+    );
+    assert!(
+        node(&runtime, "new-task-create").is_none(),
+        "the form is done"
+    );
+    harness
+        .fake
+        .answer("taskChat", Ok(opened_chat("t-new-chat")));
+    settle(&harness, &mut runtime);
+    lands_on_plan_with_its_chat(&mut runtime, &asked);
+    assert_eq!(harness.fake.asked_of("createTask").len(), 1);
+    assert_eq!(harness.fake.asked_of("taskChat").len(), 1);
+}
+
+#[test]
+fn new_task_from_the_planning_column_plans_in_the_checkout_chosen_under_change() {
+    let harness = Harness::new();
+    let mut app = app(&harness, vec![snapshot(&pc(), vec![])]);
+    let asked = record_terminals(&mut app);
+    let mut runtime = runtime(app);
+    press(&mut runtime, "planning-new-task");
+    assert!(
+        node(&runtime, "new-task-checkouts").is_none(),
+        "collapsed until Change…"
+    );
+    assert!(harness.fake.asked_of("checkouts").is_empty());
+    press(&mut runtime, "new-task-change");
+    assert_eq!(
+        harness.fake.asked_of("checkouts"),
+        [json!({"installation": "inst-pc"})]
+    );
+    assert!(node(&runtime, "new-task-checkouts-reading").is_some());
+    harness.fake.answer(
+        "checkouts",
+        Ok(json!([
+            {"path": "/home/mk/work/cego/collie", "repository": "cego/collie", "forge": "github"},
+            {"path": "/home/mk/work/cego/refunds", "repository": "cego/refunds", "forge": "gitlab"},
+        ])),
+    );
+    settle(&harness, &mut runtime);
+    press(&mut runtime, "new-task-checkout:/home/mk/work/cego/refunds");
+    assert_eq!(
+        node(&runtime, "new-task-summary").expect("the summary")["name"],
+        "Plans in refunds on mk-pc."
+    );
+    type_key(&mut runtime, "new-task-goal", "Plan the refunds rework");
+    press(&mut runtime, "new-task-create");
+    harness
+        .fake
+        .answer("createTask", Ok(json!({"task": "t-new"})));
+    settle(&harness, &mut runtime);
+    assert_eq!(
+        harness.fake.asked_of("taskChat"),
+        [
+            json!({"installation": "inst-pc", "task": "t-new", "workspace": "/home/mk/work/cego/refunds"})
+        ]
+    );
+    harness
+        .fake
+        .answer("taskChat", Ok(opened_chat("t-new-chat")));
+    settle(&harness, &mut runtime);
+    lands_on_plan_with_its_chat(&mut runtime, &asked);
+}
+
+#[test]
+fn new_task_from_the_title_bar_on_settings_opens_its_form_and_lands_on_the_task() {
+    let harness = Harness::new();
+    let mut app = app(&harness, vec![snapshot(&pc(), vec![])]);
+    let asked = record_terminals(&mut app);
+    let mut runtime = runtime(app);
+    press(&mut runtime, "nav-settings");
+    press(&mut runtime, "new-task");
+    type_key(&mut runtime, "new-task-goal", "Plan the refunds rework");
+    press(&mut runtime, "new-task-create");
+    harness
+        .fake
+        .answer("createTask", Ok(json!({"task": "t-new"})));
+    settle(&harness, &mut runtime);
+    harness
+        .fake
+        .answer("taskChat", Ok(opened_chat("t-new-chat")));
+    settle(&harness, &mut runtime);
+    lands_on_plan_with_its_chat(&mut runtime, &asked);
+}
+
+#[test]
+fn new_task_whose_chat_is_refused_says_why_on_the_task_and_tries_again_without_a_second_task() {
+    let harness = Harness::new();
+    let mut app = app(&harness, vec![snapshot(&pc(), vec![])]);
+    let asked = record_terminals(&mut app);
+    let mut runtime = runtime(app);
+    press(&mut runtime, "new-task");
+    type_key(&mut runtime, "new-task-goal", "Plan the refunds rework");
+    press(&mut runtime, "new-task-create");
+    harness
+        .fake
+        .answer("createTask", Ok(json!({"task": "t-new"})));
+    settle(&harness, &mut runtime);
+    harness.fake.answer(
+        "taskChat",
+        Err(CallError("core is not running on mk-pc".into())),
+    );
+    settle(&harness, &mut runtime);
+    redraw(&mut runtime);
+    assert_eq!(runtime.state.record_tab(), "plan");
+    assert_eq!(
+        node(&runtime, "plan-chat-refused").expect("the refusal on the Task")["name"],
+        "The Task chat did not open: core is not running on mk-pc"
+    );
+    press(&mut runtime, "plan-chat-again");
+    let at_root = json!({"installation": "inst-pc", "task": "t-new", "workspace": "projects-root"});
+    assert_eq!(
+        harness.fake.asked_of("taskChat"),
+        [at_root.clone(), at_root]
+    );
+    harness
+        .fake
+        .answer("taskChat", Ok(opened_chat("t-new-chat")));
+    settle(&harness, &mut runtime);
+    lands_on_plan_with_its_chat(&mut runtime, &asked);
+    assert!(node(&runtime, "plan-chat-refused").is_none());
+    assert_eq!(harness.fake.asked_of("createTask").len(), 1);
+}
+
+#[test]
+fn new_task_stays_open_while_its_task_is_being_created() {
+    let harness = Harness::new();
+    let mut runtime = runtime_of(&harness, vec![snapshot(&pc(), vec![])]);
+    press(&mut runtime, "new-task");
+    type_key(&mut runtime, "new-task-goal", "Plan the refunds rework");
+    press(&mut runtime, "new-task-create");
+    runtime.key(KeyEvent {
+        key: Key::Escape,
+        mods: Mods::default(),
+    });
+    runtime.frame(1.0);
+    assert!(
+        node(&runtime, "new-task-create").is_some(),
+        "closing while it sends would let its answer land on another draft"
+    );
+    harness.fake.answer(
+        "createTask",
+        Err(CallError(
+            "mk-pc's connection was renewed before this finished".into(),
+        )),
+    );
+    settle(&harness, &mut runtime);
+    assert_eq!(
+        node(&runtime, "new-task-why").expect("why")["name"],
+        "mk-pc's connection was renewed before this finished"
+    );
+    runtime.key(KeyEvent {
+        key: Key::Escape,
+        mods: Mods::default(),
+    });
+    runtime.frame(1.0);
+    assert!(
+        node(&runtime, "new-task-create").is_none(),
+        "settled, it closes"
     );
 }
 
@@ -8494,6 +8723,55 @@ fn the_tab_reads_again_for_a_repository_given_or_changed_and_starts_on_the_new_o
         acts(&harness).last().unwrap()["action"]["input"]["workspace"],
         json!("github.com/cego/checkout")
     );
+}
+
+#[test]
+fn new_task_on_a_host_that_refuses_the_chats_workspace_asks_again_without_it_and_says_no_error() {
+    let harness = Harness::new();
+    let mut app = app(&harness, vec![snapshot(&pc(), vec![])]);
+    let asked = record_terminals(&mut app);
+    let mut runtime = runtime(app);
+    press(&mut runtime, "new-task");
+    type_key(&mut runtime, "new-task-goal", "Plan the refunds rework");
+    press(&mut runtime, "new-task-create");
+    harness
+        .fake
+        .answer("createTask", Ok(json!({"task": "t-new"})));
+    settle(&harness, &mut runtime);
+    harness
+        .fake
+        .answer("taskChat", Ok(json!({"_tag": "NotOffered"})));
+    settle(&harness, &mut runtime);
+    assert_eq!(
+        harness.fake.asked_of("taskChat"),
+        [
+            json!({"installation": "inst-pc", "task": "t-new", "workspace": "projects-root"}),
+            json!({"installation": "inst-pc", "task": "t-new"}),
+        ]
+    );
+    harness
+        .fake
+        .answer("taskChat", Ok(opened_chat("t-new-chat")));
+    settle(&harness, &mut runtime);
+    lands_on_plan_with_its_chat(&mut runtime, &asked);
+    assert!(runtime.state.board.notices.is_empty(), "an error was said");
+    assert!(harness.fake.asked_of("reopen").is_empty(), "no drawn chat");
+}
+
+#[test]
+fn new_task_on_a_host_too_old_to_queue_says_so_in_the_form() {
+    let harness = Harness::new();
+    let mut runtime = runtime_of(&harness, vec![snapshot(&pc(), vec![])]);
+    press(&mut runtime, "new-task");
+    type_key(&mut runtime, "new-task-goal", "Plan the refunds rework");
+    press(&mut runtime, "new-task-create");
+    let said = "mk-pc's Collie is older than this Desktop: it cannot queue a Task. Update Collie on mk-pc, then ask again.";
+    harness
+        .fake
+        .answer("createTask", Err(CallError(said.into())));
+    settle(&harness, &mut runtime);
+    assert_eq!(node(&runtime, "new-task-why").expect("why")["name"], said);
+    assert!(harness.fake.asked_of("taskChat").is_empty());
 }
 
 #[test]

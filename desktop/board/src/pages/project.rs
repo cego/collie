@@ -5,7 +5,7 @@ use crate::calls::CallError;
 use crate::icons;
 use crate::record::view::{segment, segments};
 use crate::shell::Page;
-use collie_desktop_protocol::generated::{Forge, Project, ProjectRepositoriesSuccessItem};
+use collie_desktop_protocol::generated::{CheckoutsSuccessItem, Forge, Project};
 use rune::{El, TextEdit, Tx, col, el, row, text};
 use rune_kit::{IconButton, IconButtonVariant, Kit, Menu, MenuItem};
 use serde_json::json;
@@ -115,7 +115,7 @@ impl App {
         core.request(
             "projectRepositories",
             json!({ "installation": installation }),
-            move |app: &mut App, read: Result<Vec<ProjectRepositoriesSuccessItem>, CallError>| {
+            move |app: &mut App, read: Result<Vec<CheckoutsSuccessItem>, CallError>| {
                 if let Some(Dialog::Repository {
                     project: asked,
                     read: slot,

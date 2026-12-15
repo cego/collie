@@ -228,7 +228,7 @@ use crate::board::offer_form;
 use crate::flow::actions::{self, Effect};
 use collie_desktop_protocol::generated::{
     FollowUp, FollowUpTag, Invoke, InvokeInput, InvokeTag, OffersSuccessItem,
-    OffersSuccessItemKind, OpenLinkPayload, WithdrawNote, WithdrawNoteTag,
+    OffersSuccessItemKind, OpenLinkPayload, TaskChatSuccess, WithdrawNote, WithdrawNoteTag,
 };
 
 impl App {
@@ -876,6 +876,10 @@ impl App {
             self.open_send_back();
             return;
         }
+        if choice.key == super::agents::TASK_CHAT {
+            self.send_to_task_chat(drafts);
+            return;
+        }
         let revision = record.detail().and_then(|d| d.revision.clone());
         let (agent, to) = (choice.agent, choice.to);
         let text = super::review::compose(&drafts, self.many_mrs());
@@ -890,6 +894,83 @@ impl App {
         let write = actions::shown_at(deliver, revision.as_ref());
         let after = After::ClearDrafts { sent: drafts };
         self.act_in_record(record.installation.clone(), write, after);
+    }
+
+    /// Sends the drafts as one `task_chat` text; a host that takes no text drops the Task chat
+    /// from the choices and keeps them.
+    fn send_to_task_chat(&mut self, drafts: Vec<super::review::Draft>) {
+        let (Some(core), Some(record), Some(task)) = (
+            self.core.clone(),
+            self.record.open.as_ref(),
+            self.task_of_record().map(|task| task.id.clone()),
+        ) else {
+            return;
+        };
+        let installation = record.installation.clone();
+        let machine = record.machine.clone();
+        let text = super::review::compose(&drafts, self.many_mrs());
+        let pending = (installation.clone(), task.clone());
+        self.record.chat_sending.insert(pending.clone());
+        core.request(
+            "taskChat",
+            serde_json::json!({"installation": installation, "task": task, "text": text}),
+            move |app: &mut App, answer: Result<TaskChatSuccess, crate::calls::CallError>| {
+                app.record.chat_sending.remove(&pending);
+                let here = app.on_task(&installation, &task);
+                let (said, failed) = match answer {
+                    Ok(TaskChatSuccess::Opened(opened)) => {
+                        app.clear_sent(&drafts);
+                        app.hold_task_chat(installation, task, opened.chat);
+                        ("Sent to the Task chat.".to_string(), false)
+                    }
+                    Ok(TaskChatSuccess::NotOffered(_)) => {
+                        for shown in &mut app.machines {
+                            if shown.machine.installation == installation {
+                                shown.task_chat_text = false;
+                            }
+                        }
+                        (
+                            format!("{machine}'s Collie cannot send comments to the Task chat. Send them to another recipient."),
+                            true,
+                        )
+                    }
+                    Err(why) => (why.to_string(), true),
+                };
+                if here {
+                    app.record.notice = Some(Notice {
+                        said,
+                        failed,
+                        again: None,
+                    });
+                }
+            },
+        );
+    }
+
+    /// Whether the open record's Task chat is still to take its drafts.
+    pub(crate) fn sending_to_task_chat(&self) -> bool {
+        self.record.open.as_ref().is_some_and(|record| {
+            record.task.as_ref().is_some_and(|task| {
+                self.record
+                    .chat_sending
+                    .contains(&(record.installation.clone(), task.clone()))
+            })
+        })
+    }
+
+    /// Whether the open record's Task is planning on a host whose Task chat takes drafts.
+    pub(crate) fn task_chat_takes_drafts(&self) -> bool {
+        let Some(record) = &self.record.open else {
+            return false;
+        };
+        let planning = self.task_of_record().is_some_and(|task| {
+            crate::board::model::column_of(task) == crate::board::model::Column::Planning
+        });
+        planning
+            && self
+                .machines
+                .iter()
+                .any(|m| m.machine.installation == record.installation && m.task_chat_text)
     }
 
     /// The delivery choices for the open record's review comments, and the one picked.
@@ -910,8 +991,14 @@ impl App {
             _ => "implementer",
         };
         let choices = super::agents::delivery_choices(&launches, &live, None, Some(preferred));
-        match choices.is_empty() && self.offers_follow_up() {
+        let choices = match choices.is_empty() && self.offers_follow_up() {
             true => vec![super::agents::follow_up_choice()],
+            false => choices,
+        };
+        match self.task_chat_takes_drafts() {
+            true => std::iter::once(super::agents::task_chat_choice())
+                .chain(choices)
+                .collect(),
             false => choices,
         }
     }

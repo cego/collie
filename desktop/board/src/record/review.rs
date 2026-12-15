@@ -15,6 +15,8 @@ pub enum Anchor {
         /// Set only for another Run's plan, such as a source Run's opened from Task Evidence.
         run: Option<String>,
     },
+    /// A span of a Task spec file, as the spec reader names it, quoted as selected.
+    Spec { file: String, quote: String },
     /// Lines of a changed file on one side: as it is now (`New`) or as it was (`Old`), in the
     /// Run's own patch or, with `of`, in a change at one head.
     Diff {
@@ -132,6 +134,13 @@ pub fn clear_sent(drafts: &[Draft], sent: &[Draft]) -> Vec<Draft> {
 }
 
 /// A selection in a plan file as an anchor; none for one with nothing but whitespace.
+pub fn spec_anchor(file: &str, selected: &str) -> Option<Anchor> {
+    (!selected.trim().is_empty()).then(|| Anchor::Spec {
+        file: file.into(),
+        quote: selected.into(),
+    })
+}
+
 pub fn plan_anchor(file: &str, selected: &str, run: Option<&str>) -> Option<Anchor> {
     (!selected.trim().is_empty()).then(|| Anchor::Plan {
         file: file.into(),
@@ -302,7 +311,7 @@ fn quoted(quote: &str) -> String {
 
 fn quote_of(anchor: &Anchor) -> String {
     match anchor {
-        Anchor::Plan { quote, .. } => quote.clone(),
+        Anchor::Plan { quote, .. } | Anchor::Spec { quote, .. } => quote.clone(),
         Anchor::Diff { lines, .. } => lines.join("\n"),
     }
 }
@@ -317,6 +326,7 @@ fn location_of(anchor: &Anchor, many_mrs: bool) -> String {
             run: Some(run),
             ..
         } => format!("`{file}` in the plan of Run {run}"),
+        Anchor::Spec { file, .. } => format!("the Task spec's `{file}`"),
         Anchor::Diff {
             path,
             side,
@@ -395,6 +405,12 @@ pub fn compose(drafts: &[Draft], many_mrs: bool) -> String {
         .any(|d| matches!(d.anchor, Anchor::Plan { run: None, .. }))
     {
         message.push("Revise the plan and tickets where these comments call for changes. Preserve the Run's scope and constraints. Leave its next-choice menu unanswered.".into());
+    }
+    if drafts
+        .iter()
+        .any(|d| matches!(d.anchor, Anchor::Spec { .. }))
+    {
+        message.push("Revise the Task spec where these comments call for changes.".into());
     }
     message.join("\n\n")
 }
