@@ -9,6 +9,9 @@ import type {
   ChangeDiff,
   ChangeDiffRead,
   ChangeThread,
+  ApprovalRule,
+  ApprovalWait,
+  Approver,
   ChangeThreadsRead,
   DiffLine,
   ThreadWrite,
@@ -868,6 +871,28 @@ const BranchRule = Schema.Struct({
   ),
 });
 
+const Requests = Schema.Struct({
+  repository: Schema.Struct({
+    viewerPermission: optionalText,
+    pullRequest: Schema.NullOr(
+      Schema.Struct({
+        reviewRequests: Schema.Struct({
+          nodes: Schema.Array(
+            Schema.Struct({
+              asCodeOwner: Schema.Boolean,
+              requestedReviewer: Schema.NullOr(
+                Schema.Struct({ login: optionalText, combinedSlug: optionalText }),
+              ),
+            }),
+          ),
+        }),
+      }),
+    ),
+  }),
+});
+const REQUESTS = `query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { viewerPermission pullRequest(number: $number) { reviewRequests(first: 100) { nodes { asCodeOwner requestedReviewer { ... on User { login } ... on Team { combinedSlug } } } } } } }`;
+const MAY_REVIEW = new Set(["WRITE", "MAINTAIN", "ADMIN"]);
+
 const requiredReviews = (repo: string, base: string, cwd: string) =>
   Effect.gen(function* () {
     const [owner, name = ""] = Str.split(repo, "/");
@@ -890,14 +915,11 @@ const requiredReviews = (repo: string, base: string, cwd: string) =>
     }
     const rule = protection.value.repository.ref?.refUpdateRule ?? null;
     const pullRules = Arr.filter(rulesets.value, (one) => one.type === "pull_request");
-    if (
-      rule?.requiresCodeOwnerReviews === true ||
-      Arr.some(pullRules, (one) => one.parameters?.require_code_owner_review === true)
-    ) {
-      return { ok: false, reason: `${base} requires code owners' review` } as const;
-    }
     return {
       ok: true,
+      codeOwners:
+        rule?.requiresCodeOwnerReviews === true ||
+        Arr.some(pullRules, (one) => one.parameters?.require_code_owner_review === true),
       count: Math.max(
         rule?.requiredApprovingReviewCount ?? 0,
         ...Arr.map(pullRules, (one) => one.parameters?.required_approving_review_count ?? 0),
@@ -1038,7 +1060,14 @@ function readReview(ref: MrRef, cwd: string) {
       ([who, review]) => review.state === "CHANGES_REQUESTED" && !review.bot && who !== me,
     );
     const said = pull.value.pull;
+    const base = said.baseRefName ?? "";
     const decision = said.reviewDecision ?? "";
+    let ruled: Effect.Success<ReturnType<typeof requiredReviews>> | undefined;
+    const required = Effect.suspend(() =>
+      ruled === undefined
+        ? Effect.map(requiredReviews(repo, base, cwd), (read) => (ruled = read))
+        : Effect.succeed(ruled),
+    );
     const unapproved = yield* Effect.gen(function* () {
       if (decision === "CHANGES_REQUESTED") {
         return "changes were requested";
@@ -1052,13 +1081,85 @@ function readReview(ref: MrRef, cwd: string) {
       if (!approvers.includes(me)) {
         return "";
       }
-      const required = yield* requiredReviews(repo, said.baseRefName ?? "", cwd);
-      if (!required.ok) {
-        return `${required.reason}, and ${me}'s own approval stands`;
+      const rule = yield* required;
+      if (!rule.ok) {
+        return `${rule.reason}, and ${me}'s own approval stands`;
       }
-      return others.length >= required.count
+      return rule.codeOwners || others.length >= rule.count
         ? ""
-        : `${said.baseRefName} requires ${required.count} approval(s) and has ${others.length} besides ${me}'s own`;
+        : `${said.baseRefName} requires ${rule.count} approval(s) and has ${others.length} besides ${me}'s own`;
+    });
+    const approval = yield* Effect.gen(function* () {
+      if (unapproved === "" || decision === "CHANGES_REQUESTED" || changesRequested) {
+        return undefined;
+      }
+      const rule = yield* required;
+      const asked: Answered<typeof Requests.Type> = yield* graphqlAs(
+        Requests,
+        LOGIN,
+        cwd,
+        REQUESTS,
+        { owner, name, number: Number(ref.iid) },
+      );
+      const requests:
+        | NonNullable<typeof Requests.Type.repository.pullRequest>["reviewRequests"]["nodes"]
+        | null = asked.ok
+        ? (asked.value.repository.pullRequest?.reviewRequests.nodes ?? null)
+        : null;
+      const permission = asked.ok
+        ? (asked.value.repository.viewerPermission ?? undefined)
+        : undefined;
+      const ownerRequests = Arr.filter(requests ?? [], (one) => one.asCodeOwner);
+      const owners: ReadonlyArray<Approver> = Arr.flatMap(ownerRequests, (one) => {
+        const reviewer = one.requestedReviewer;
+        const found: ReadonlyArray<Approver> = reviewer?.combinedSlug
+          ? [{ kind: "team", name: reviewer.combinedSlug }]
+          : reviewer?.login
+            ? [{ kind: "user", name: reviewer.login }]
+            : [];
+        return found;
+      });
+      const unread = requests === null || owners.length < ownerRequests.length;
+      const ownersWanted = ownerRequests.length > 0 && (!rule.ok || rule.codeOwners);
+      const ownerRule: ReadonlyArray<ApprovalRule> = ownersWanted
+        ? [
+            {
+              name: "the code owners",
+              kind: "code_owner",
+              required: 1,
+              given: 0,
+              who: unread ? null : owners,
+            },
+          ]
+        : [];
+      const countRule: ReadonlyArray<ApprovalRule> =
+        rule.ok && others.length + ownerRule.length < rule.count
+          ? [
+              {
+                name: `${base}'s branch protection`,
+                kind: "branch",
+                required: rule.count,
+                given: others.length,
+                who: null,
+              },
+            ]
+          : [];
+      const mine =
+        said.author?.login === me || approvers.includes(me)
+          ? false
+          : ownerRule.length > 0
+            ? Arr.some(owners, (one) => one.kind === "user" && one.name === me)
+              ? true
+              : unread || Arr.some(owners, (one) => one.kind === "team")
+                ? null
+                : false
+            : countRule.length > 0 &&
+                permission !== undefined &&
+                (requests !== null || (rule.ok && !rule.codeOwners))
+              ? MAY_REVIEW.has(permission)
+              : null;
+      const returned: ApprovalWait = { branch: base, mine, rules: [...ownerRule, ...countRule] };
+      return returned;
     });
     const head = said.headRefOid ?? "";
     const state = said.state === "MERGED" ? "merged" : said.state === "OPEN" ? "open" : "closed";
@@ -1082,6 +1183,7 @@ function readReview(ref: MrRef, cwd: string) {
       mergeable: mergeabilityOf(said) ?? null,
       pipeline: rollupChecks(pull.value.rollup),
       comments: judgeComments(comments, me, resolved),
+      ...(approval !== undefined && { approval }),
     };
   });
   return answer;

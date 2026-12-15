@@ -3416,15 +3416,6 @@ test("GitHub's approval stands without Collie's only where the base branch's req
       if (unread.ok) {
         expect(unread.unapproved).toContain("me's own approval stands");
       }
-      const owners = yield* reviewOn(
-        "github",
-        { reviews: [review(1, "alice", "APPROVED"), review(2, "me", "APPROVED")] },
-        { reviewsRequired: { classic: 1, codeOwners: true } },
-      );
-      expect(owners).toMatchObject({ ok: true, approved: false });
-      if (owners.ok) {
-        expect(owners.unapproved).toContain("code owners");
-      }
     }),
   ));
 

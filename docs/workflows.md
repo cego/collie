@@ -770,7 +770,13 @@ Changes requested keep it from being ready. While what it waits for comes by its
 still running, a teammate's approval, review threads to be resolved — the Run is working,
 not needing you: the card stays under Working and says "Waiting for CI and a teammate's
 approval on `<mr>`.", with no notification and nothing in News, until the wait outlasts 2
-hours (2 days for a person), when it parks. Terminal failed CI at the proved head goes to
+hours (2 days for a person), when it parks. Waiting on an approval, the Task carries the
+forge's approval wait: each rule still wanting approvals, its counts and who may give it,
+where the forge says. Where the forge says the approval is yours to give, the Task is in
+Needs you instead; where it says you may not, or cannot say (a GitHub code-owner team),
+it stays under Working. Below GitLab Premium the forge does not name the approvers, but it
+still says whether you may approve, and that alone decides Needs you. The wait is gone once the
+forge reads approved. Terminal failed CI at the proved head goes to
 the same agent's fixer, even when local Checks pass or none are configured. The finding
 names the failed head, check or pipeline, and its forge URL when available. A failure the target branch's newest pipeline shares, test by test, is not the
 fixer's. The Run parks with the cause `target-red`, naming the target branch, its

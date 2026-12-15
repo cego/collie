@@ -504,6 +504,40 @@ export const HandOver = Schema.Struct({
 });
 export type HandOver = typeof HandOver.Type;
 
+export const Approver = Schema.Struct({
+  kind: Schema.Literals(["user", "group", "team"]),
+  name: Schema.String,
+}).annotate({ identifier: "Approver" });
+export type Approver = typeof Approver.Type;
+
+export const ApprovalRule = Schema.Struct({
+  name: Schema.String,
+  kind: Schema.Literals(["code_owner", "rule", "branch"]).annotate({
+    identifier: "ApprovalRuleKind",
+  }),
+  required: Schema.Finite,
+  // WARNING: approvals besides the logged-in user's own.
+  given: Schema.Finite,
+  // WARNING: null where the forge does not say who may approve.
+  who: Schema.NullOr(Schema.Array(Approver)),
+}).annotate({ identifier: "ApprovalRule" });
+export type ApprovalRule = typeof ApprovalRule.Type;
+
+export const ApprovalWait = Schema.Struct({
+  branch: Schema.String,
+  rules: Schema.Array(ApprovalRule),
+  // WARNING: null where the forge does not say whether the logged-in user may approve.
+  mine: Schema.NullOr(Schema.Boolean),
+}).annotate({ identifier: "ApprovalWait" });
+export type ApprovalWait = typeof ApprovalWait.Type;
+
+export const TaskApproval = Schema.Struct({
+  mr: Schema.String,
+  forge: Schema.Literals(["github", "gitlab"]),
+  ...ApprovalWait.fields,
+}).annotate({ identifier: "TaskApproval" });
+export type TaskApproval = typeof TaskApproval.Type;
+
 export const TaskView = Schema.Struct({
   id: Schema.String,
   name: Schema.String,
@@ -568,6 +602,8 @@ export const TaskView = Schema.Struct({
   // WARNING: absent from an older host; Desktop then draws the Task in Building with no badge.
   phase: Schema.optionalKey(Phase),
   needs: Schema.optionalKey(Schema.Boolean),
+  // WARNING: present only while a Release Run waits on the forge's approval.
+  approval: Schema.optionalKey(TaskApproval),
   // WARNING: absent where its work goes to the default branch, or its host is older.
   target: Schema.optionalKey(
     Schema.Struct({ branch: Schema.String, shared: Schema.optionalKey(Schema.String) }),
@@ -3421,9 +3457,14 @@ export function shippingLabel(view: Pick<TaskView, "shipping" | "offer">) {
   return view.shipping === "stage" ? "Stage: " : "Deploy: ";
 }
 
-export function sectionOf(view: Pick<TaskView, "state" | "landed" | "shipping" | "queued">) {
+export function sectionOf(
+  view: Pick<TaskView, "state" | "landed" | "shipping" | "queued" | "approval">,
+) {
   if (view.queued === true) {
     return view.state === "blocked" ? "needs-you" : "queued";
+  }
+  if (view.approval?.mine === true) {
+    return "needs-you";
   }
   if (view.state === "blocked") {
     return view.shipping == null ? "needs-you" : "ready-to-ship";
@@ -3465,7 +3506,10 @@ export const stillOwes = (view: TaskView) => {
 
 // WARNING: `outcome` is the leading Run's recorded Outcome; a Workflow's name decides nothing.
 export function phaseOf(
-  view: Pick<TaskView, "state" | "landed" | "shipping" | "queued" | "planReady" | "branch" | "mr">,
+  view: Pick<
+    TaskView,
+    "state" | "landed" | "shipping" | "queued" | "planReady" | "branch" | "mr" | "approval"
+  >,
   outcome: string,
 ) {
   const section = sectionOf(view);

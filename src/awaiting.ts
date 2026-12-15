@@ -1,10 +1,12 @@
 import { Schema } from "effect";
+import { TaskApproval } from "./board-model";
 import { epochMs } from "./time";
 
 export const AwaitingSchema = Schema.Struct({
   on: Schema.String,
   who: Schema.NullOr(Schema.String),
   since: Schema.String,
+  approval: Schema.optionalKey(TaskApproval),
 });
 export type Awaiting = typeof AwaitingSchema.Type;
 

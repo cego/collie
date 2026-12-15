@@ -179,6 +179,7 @@ import { blockedLine, conflictsWithTarget, reviewWaitOf, standingOf } from "./re
 import type { ReviewStanding } from "./review-wait";
 import { NOTHING_TO_LAND } from "./standing";
 import { AwaitingJson, AwaitingSchema, THE_AUTHOR, overdueLine } from "./awaiting";
+import type { Awaiting } from "./awaiting";
 import { Woke, collieRunOf } from "./mr-watch-model";
 import { readingOf } from "./mr-watch";
 import {
@@ -324,7 +325,7 @@ import type {
 } from "./store";
 import { HostRefused, RequestedBy, RunReport } from "./board-model";
 import { recordPush } from "./pushes";
-import type { Disposition } from "./board-model";
+import type { Disposition, TaskApproval } from "./board-model";
 import {
   TASK_INPUT,
   branchFor,
@@ -451,6 +452,9 @@ export class ToolchainError extends Data.TaggedError("ToolchainError")<{
 }> {}
 
 // WARNING: an external module's `effect` must resolve here, or it is a second copy whose service keys differ.
+const decodeAwaiting = Schema.decodeUnknownEffect(AwaitingJson);
+const encodeAwaiting = Schema.encodeEffect(AwaitingJson);
+
 const NAMESPACES = [
   ["effect", EffectRoot],
   ["effect/workflow", WorkflowModules],
@@ -5295,14 +5299,17 @@ export const hostLayer: (options: {
       const waitOn = (
         runId: string,
         wait:
-          | { readonly on: string; readonly who: string | null }
+          | {
+              readonly on: string;
+              readonly who: string | null;
+              readonly approval?: TaskApproval;
+            }
           | { readonly repair: string; readonly cause: ParkCause }
           | null,
       ) =>
         Effect.gen(function* () {
-          const before = yield* Schema.decodeUnknownEffect(AwaitingJson)(
-            yield* runRecords.control(AWAITING, runId),
-          ).pipe(Effect.option);
+          const stored = yield* runRecords.control(AWAITING, runId);
+          const before = yield* decodeAwaiting(stored).pipe(Effect.option);
           const parked = (yield* runRecords.control(PARKED, runId)) !== null;
           if (wait === null) {
             if (Option.isSome(before)) {
@@ -5316,24 +5323,26 @@ export const hostLayer: (options: {
             return;
           }
           if ("repair" in wait) {
+            if (Option.isSome(before) && before.value.approval !== undefined) {
+              const { approval: _stale, ...waited } = before.value;
+              yield* runRecords.setControl(
+                AWAITING,
+                runId,
+                yield* encodeAwaiting(waited).pipe(Effect.orDie),
+              );
+            }
             return yield* host.parked(runId, wait.repair, wait.cause);
           }
-          const awaiting = {
+          const awaiting: Awaiting = {
             on: wait.on,
             who: wait.who,
             since: Option.isSome(before) ? before.value.since : yield* nowIso,
+            ...(wait.approval !== undefined && { approval: wait.approval }),
           };
           const overdue = overdueLine(awaiting, yield* Clock.currentTimeMillis);
-          if (
-            Option.isNone(before) ||
-            before.value.on !== awaiting.on ||
-            before.value.who !== awaiting.who
-          ) {
-            yield* runRecords.setControl(
-              AWAITING,
-              runId,
-              yield* Schema.encodeEffect(AwaitingJson)(awaiting).pipe(Effect.orDie),
-            );
+          const written = yield* encodeAwaiting(awaiting).pipe(Effect.orDie);
+          if (Option.isNone(before) || written !== stored) {
+            yield* runRecords.setControl(AWAITING, runId, written);
             if (overdue === null && !parked) {
               yield* store.announce;
             }
@@ -6755,7 +6764,7 @@ export const hostLayer: (options: {
             );
             const polled = Effect.gen(function* () {
               for (;;) {
-                const { mr, read, standing } = yield* reviewRead(asked);
+                const { mr, ref, read, standing } = yield* reviewRead(asked);
                 const wait = reviewWaitOf(mr, read);
                 if (standing._tag === "Conflicting" || standing._tag === "FailedCi") {
                   return standing;
@@ -6777,7 +6786,13 @@ export const hostLayer: (options: {
                 yield* waitOn(
                   asked.runId,
                   wait._tag === "Awaiting"
-                    ? wait
+                    ? {
+                        ...wait,
+                        ...(read.ok &&
+                          read.approval !== undefined && {
+                            approval: { mr, forge: forgeOfRef(ref), ...read.approval },
+                          }),
+                      }
                     : { repair: blockedLine(mr, wait.why), cause: wait.cause },
                 );
                 yield* forgeAgainAfter(options.reviewPoll ?? "5 minutes");
@@ -10545,9 +10560,7 @@ const makeRegistry: (
       parked,
       park: parked === null ? null : parkWithRecovery(info!, recovery),
       recovery: Arr.map(recovery.slice(-20), recoveryLine),
-      awaiting: yield* Schema.decodeUnknownEffect(AwaitingJson)(control(AWAITING)).pipe(
-        Effect.orElseSucceed(() => null),
-      ),
+      awaiting: yield* decodeAwaiting(control(AWAITING)).pipe(Effect.orElseSucceed(() => null)),
       usage: yield* Schema.decodeUnknownEffect(UsageWaitJson)(control(USAGE)).pipe(
         Effect.orElseSucceed(() => null),
       ),
