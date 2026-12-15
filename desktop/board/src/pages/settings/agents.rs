@@ -3,6 +3,7 @@
 
 use super::registry::HARNESS_NAMES;
 use super::time::when_of;
+pub use collie_desktop_chat::choices::{ChoiceOption, ChoiceSelect};
 use collie_desktop_protocol::generated::{CataloguesSuccessItem, Entrie, EntrieFrom};
 use std::collections::BTreeSet;
 
@@ -22,33 +23,6 @@ pub fn harness_name(harness: &str) -> String {
         other => other,
     }
     .to_string()
-}
-
-#[derive(Clone, Debug, PartialEq, Default)]
-pub struct ChoiceOption {
-    pub value: String,
-    pub label: String,
-    pub description: Option<String>,
-    pub disabled: bool,
-}
-
-fn option(value: impl Into<String>, label: impl Into<String>) -> ChoiceOption {
-    ChoiceOption {
-        value: value.into(),
-        label: label.into(),
-        ..Default::default()
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Default)]
-pub struct ChoiceSelect {
-    pub value: String,
-    pub label: String,
-    pub name: String,
-    pub options: Vec<ChoiceOption>,
-    pub note: String,
-    pub disabled: bool,
-    pub warning: Option<String>,
 }
 
 /// The agent choice as set, each part empty where it is unset.
@@ -195,7 +169,8 @@ pub fn agent_selects(
                 }
             })
             .collect(),
-        note: "The harness for every step unless it names its own".into(),
+        note: Some("The harness for every step unless it names its own".into()),
+        reading: false,
         disabled: false,
         warning: None,
     };
@@ -213,7 +188,7 @@ pub fn agent_selects(
     let model_set = (!set.model.is_empty()).then_some(set.model.as_str());
     let mut model_options = vec![ChoiceOption {
         description: Some("The harness's default model for workflow steps".into()),
-        ..option("", unset_model.clone())
+        ..ChoiceOption::new("", unset_model.clone())
     }];
     for m in selected.map_or(&[][..], |s| &s.models[..]) {
         let mut parts = vec![count(m.machines.len(), total)];
@@ -221,13 +196,13 @@ pub fn agent_selects(
         parts.extend(m.entry.description.clone());
         model_options.push(ChoiceOption {
             description: Some(parts.join(" · ")),
-            ..option(m.id.clone(), m.entry.label.clone())
+            ..ChoiceOption::new(m.id.clone(), m.entry.label.clone())
         });
     }
     if let Some(set) = model_set
         && !model_options.iter().any(|o| o.value == set)
     {
-        model_options.push(option(set, set));
+        model_options.push(ChoiceOption::new(set, set));
     }
     let effective = match model_set {
         Some(m) if m != DEFAULT_MODEL => m.to_string(),
@@ -245,7 +220,8 @@ pub fn agent_selects(
             None => base_label,
         },
         options: model_options,
-        note: "Models and availability reported across the Flock".into(),
+        note: Some("Models and availability reported across the Flock".into()),
+        reading: false,
         disabled: false,
         warning: match model_set {
             Some(m) if m != DEFAULT_MODEL && held(m).is_none() => Some(format!(
@@ -269,10 +245,10 @@ pub fn agent_selects(
         }
     }
     let unset_effort = "Default · the harness decides";
-    let mut effort_options = vec![option("", unset_effort)];
+    let mut effort_options = vec![ChoiceOption::new("", unset_effort)];
     effort_options.extend(efforts.iter().map(|(value, on)| ChoiceOption {
         description: Some(count(on.len(), total)),
-        ..option(value.clone(), value.clone())
+        ..ChoiceOption::new(value.clone(), value.clone())
     }));
     let effort = ChoiceSelect {
         value: set.effort.clone(),
@@ -292,7 +268,8 @@ pub fn agent_selects(
             }
         ),
         options: effort_options,
-        note: "The efforts reported for this model across the Flock".into(),
+        note: Some("The efforts reported for this model across the Flock".into()),
+        reading: false,
         disabled: efforts.is_empty(),
         warning: None,
     };
@@ -453,7 +430,10 @@ pub fn fallback_options(
                 return Vec::new();
             }
             let name = harness_name(harness);
-            let mut options = vec![option(harness, format!("{name} · its default model"))];
+            let mut options = vec![ChoiceOption::new(
+                harness,
+                format!("{name} · its default model"),
+            )];
             options.extend(
                 selects
                     .model
