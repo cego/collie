@@ -1108,6 +1108,34 @@ fn a_start_read_while_another_page_shows_is_marked_seen_only_once_it_is_drawn() 
 }
 
 #[test]
+fn open_stays_in_the_artefacts_page_beside_chat_and_sidebar() {
+    let harness = Harness::new();
+    let mut runtime = opened(&harness);
+    harness.fake.answer(
+        "artefactSearch",
+        Ok(page(vec![found("vm", notes_vm())], Value::Null, vec![])),
+    );
+    settle(&harness, &mut runtime);
+    runtime.state.nav.chat.set_open(true);
+    runtime.state.nav.rail = Some(false);
+    runtime.set_viewport((960.0, 720.0), 1.0);
+    drawn(&mut runtime, 200.0);
+    runtime.settle_all();
+    runtime.frame(0.0);
+    let ([_, top, _, height], _) = runtime.presented("artefacts-list").unwrap();
+    let ([_, preview, _, _], _) = runtime.presented("artefacts-preview").unwrap();
+    assert!(preview >= top + height, "the preview covers the results");
+    let ([x, _, w, _], _) = runtime.presented("artefacts-page").unwrap();
+    let ([left, _, width, _], _) = runtime.presented("open").unwrap();
+    assert!(
+        left + width <= x + w,
+        "Open ends at {}, page at {}",
+        left + width,
+        x + w
+    );
+}
+
+#[test]
 fn a_text_preview_behind_the_title_bar_is_seen_only_after_scrolling_it_into_view() {
     let harness = Harness::<App>::new();
     let mut runtime = opened(&harness);

@@ -883,6 +883,7 @@ fn result(app: &App, k: &Kit, index: usize, one: &Found) -> El {
         });
     let mut line = row()
         .w_full()
+        .flex_wrap()
         .gap(10.0)
         .center_y()
         .child(dot(k, seen).a11y_hidden())
@@ -897,11 +898,15 @@ fn result(app: &App, k: &Kit, index: usize, one: &Found) -> El {
                 .truncate()
                 .grow(1.0)
                 .shrink()
-                .min_w(0.0),
+                .min_w(120.0),
         )
-        .child(muted(k, item.role.clone()).w(90.0))
-        .child(muted(k, human_bytes(item.size as f64)).w(70.0))
-        .child(muted(k, ago(&item.observed_at, app.board.now())).w(110.0));
+        .child(
+            row()
+                .gap(10.0)
+                .child(muted(k, item.role.clone()).w(90.0))
+                .child(muted(k, human_bytes(item.size as f64)).w(70.0))
+                .child(muted(k, ago(&item.observed_at, app.board.now())).w(110.0)),
+        );
     if one.stale {
         let why = match away(&state.machines, &one.found).map(|m| &m.state) {
             Some(MachineSearchedState::Unsupported) => "cannot search Artefacts on its build",
@@ -1021,7 +1026,7 @@ fn group(app: &App, k: &Kit, group: &Group) -> El {
             })
             .font(k.ty.text_small)
             .color(k.c.text_faint)
-            .truncate()
+            .wrap()
             .grow(1.0)
             .shrink()
             .min_w(0.0),
@@ -1469,15 +1474,19 @@ pub fn view(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
         .border(1.0, k.c.border_muted)
         .children(shown.iter().map(|one| group(app, k, one)));
     if !shown.is_empty() || state.selected.is_some() {
+        let preview = preview(app, k);
+        let (body, list, preview) = if app.nav.page_width.is_some_and(|w| w < 836.0) {
+            (col(), list, preview)
+        } else {
+            (row(), list.grow(1.0).min_w(0.0), preview.w(340.0))
+        };
         children.push(
-            row()
-                .key("artefacts-body")
+            body.key("artefacts-body")
                 .w_full()
-                .flex_wrap()
                 .items_start()
                 .gap(16.0)
-                .child(list.grow(1.0).min_w(440.0))
-                .child(preview(app, k).w(340.0)),
+                .child(list)
+                .child(preview),
         );
     }
     if state.next.is_some() {
