@@ -17,7 +17,7 @@ pub mod questionnaire;
 mod receipts;
 pub mod view;
 
-use collie_desktop_protocol::generated::{About, CheckoutsSuccessItem, LostState};
+use collie_desktop_protocol::generated::{About, LostState};
 pub use dialogs::dialog;
 pub(crate) use dialogs::form as question_form;
 pub use model::{Flock, Placed, Shown};
@@ -174,19 +174,7 @@ pub enum Dialog {
         project: String,
         edit: TextEdit,
     },
-    /// New Task: its goal, and where its Task chat plans once "Change…" names a checkout.
-    NewTask {
-        installation: String,
-        project: Option<String>,
-        goal: TextEdit,
-        changing: bool,
-        /// The Machine's checkouts under its Projects root, once read.
-        checkouts: Option<Result<Vec<CheckoutsSuccessItem>, String>>,
-        /// The chosen checkout's path; none plans at the Projects root.
-        checkout: Option<String>,
-        why: Option<String>,
-        sending: bool,
-    },
+    NewTask(Box<new_task::NewTask>),
     HandOver(Box<hand_over::HandOverForm>),
     /// Moves the picked cards, or only the card whose menu opened it.
     FileTasks {

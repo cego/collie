@@ -214,7 +214,7 @@ pub fn dialog(app: &App, k: &Kit, layer: &mut Vec<El>) {
                 .on_close(close)
                 .build(collie_desktop_theme::dialog(k.dark), layer);
         }
-        Dialog::NewTask { .. } => super::new_task::form(app, k, layer),
+        Dialog::NewTask(_) => super::new_task::form(app, k, layer),
         Dialog::HandOver(form) => {
             let placed = app.placed_by(&form.card);
             let title = placed

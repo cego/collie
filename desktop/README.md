@@ -162,8 +162,9 @@ done
 Machine. To exercise either opener, use that scene with `--script` and a JSON file
 containing `[{"t":0.5,"key":"new-task"}]` or `[{"t":0.5,"key":"planning-new-task"}]`.
 The pending scene holds the checkout request open. The two refusals come from the
-checkout read and Task creation respectively. The filled scene chooses the Atlas
-checkout from a list that also has two clones named maps.
+checkout read and Task creation respectively. The empty and filled scenes resolve
+the unique Atlas checkout. The filled scene types a two-line goal immediately.
+Use `new-task-picker` to see the scrollable list with two clones named maps.
 
 ## Implementation and historical spike notes
 
