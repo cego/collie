@@ -134,7 +134,7 @@ fn facts(rows: impl IntoIterator<Item = El>) -> El {
 /// their words.
 pub(crate) fn segments(k: &Kit) -> El {
     row()
-        .h(32.0)
+        .min_h(32.0)
         .padding(2.0)
         .gap(2.0)
         .center_y()

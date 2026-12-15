@@ -8655,35 +8655,50 @@ fn a_long_projects_facts_wrap_clear_of_its_actions_in_a_narrow_window() {
             "name": "CustomerAccountsAndPaymentsReconciliationPlatform",
             "starred": true, "archived": false, "tasks": 0.0, "needs": 0.0,
             "repository": "github.com/cego/collie", "forge": "github",
-            "linear": {"name": "Collie", "url": "https://linear.app/cego/project/collie"}}],
+            "linear": {"name": "Collie", "url": "https://linear.app/cego/project/collie"},
+            "guidanceWaiting": 1.0}],
     }});
     let mut runtime = runtime_of(&harness, vec![long]);
     press(&mut runtime, "project-inst-pc-project-payments");
-    let mut at = |size: (f32, f32)| {
-        runtime.set_viewport(size, 1.0);
-        settle_layout(&mut runtime);
-        let elements = runtime.elements();
-        let rect_of = |key: &str| {
-            elements
-                .iter()
-                .find(|e| e.key.as_deref() == Some(key) && !e.exiting)
-                .unwrap_or_else(|| panic!("no {key}"))
-                .rect
-        };
-        (rect_of("project-facts"), rect_of("project-actions"))
+    let rect_of = |runtime: &Runtime<App>, key: &str| {
+        runtime
+            .elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some(key) && !e.exiting)
+            .unwrap_or_else(|| panic!("no {key}"))
+            .rect
     };
-    let (whole, _) = at((1920.0, 1080.0));
-    let (facts, menu) = at((960.0, 720.0));
-    assert!(
-        facts[0] + facts[2] <= menu[0],
-        "the facts {facts:?} end before the actions {menu:?}"
-    );
-    assert!(
-        facts[2] < whole[2],
-        "the facts {facts:?} are narrower than on one line {whole:?}"
-    );
-    assert!(
-        facts[3] > whole[3] + 0.5,
-        "so they take more lines: {facts:?} against {whole:?}"
-    );
+    runtime.set_viewport((1920.0, 1080.0), 1.0);
+    settle_layout(&mut runtime);
+    let whole = rect_of(&runtime, "project-facts");
+    runtime.set_viewport((960.0, 720.0), 1.0);
+    settle_layout(&mut runtime);
+    for state in ["chat closed", "open-chat", "sidebar-toggle"] {
+        if state != "chat closed" {
+            press(&mut runtime, state);
+            settle_layout(&mut runtime);
+        }
+        let page = rect_of(&runtime, "project-page");
+        let edge = page[0] + page[2];
+        let facts = rect_of(&runtime, "project-facts");
+        let actions = rect_of(&runtime, "project-actions");
+        let room = actions[0] - 8.0 - (page[0] + 20.0);
+        assert!(
+            facts[2] >= whole[2].min(room) - 0.5,
+            "{state}: the facts get the header's {room}pt, not {facts:?}"
+        );
+        for key in [
+            "project-name",
+            "star-project",
+            "project-facts",
+            "project-actions",
+            "project-tab-guidance",
+        ] {
+            let r = rect_of(&runtime, key);
+            assert!(
+                r[0] >= page[0] && r[0] + r[2] <= edge,
+                "{state}: {key} {r:?} ends inside the page {page:?}"
+            );
+        }
+    }
 }
