@@ -1833,6 +1833,16 @@ export const act = (
                 : Effect.fail(new HostRefused({ reason: outcome.human }));
             }),
           );
+      case "SetFinding":
+        return door
+          .setFinding({
+            runId: action.runId,
+            id: action.id,
+            status: action.reason === null ? "open" : "dismissed",
+            reason: action.reason,
+            request,
+          })
+          .pipe(Effect.as(action.reason === null ? "Reopened" : "Dismissed"));
       case "Dispose":
         return door
           .dispose({

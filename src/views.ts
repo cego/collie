@@ -15,8 +15,8 @@ import { SETTINGS } from "./settings";
 import { readIntent } from "./intent";
 import type { PluginEnv } from "./env";
 import { runTitle } from "./naming";
-import { REVIEW_FILE, findingsIn } from "./output";
-import type { Finding } from "./output";
+import { REVIEW_FILE } from "./output";
+import { findingsWithStatus } from "./finding-status";
 import { findRun, settled } from "./runs";
 import type { RunFacts } from "./runs";
 import { isString } from "./schema";
@@ -47,7 +47,7 @@ import { readLogTail } from "./run-log";
 import { readAudit, startedBy } from "./audit";
 import { onPath } from "./doctor-check";
 import { HARNESSES } from "./harness";
-import type { MachineOwn, ReviewFinding } from "./board-model";
+import type { MachineOwn } from "./board-model";
 import { isReachKey } from "./reach";
 import type { Mutable } from "effect/Types";
 import { stringifyJson } from "./json";
@@ -420,29 +420,6 @@ export const tailOf = Effect.fn("Views.tailOf")(function* (run: RunFacts) {
   };
 });
 
-function reviewFindingOf(finding: Finding) {
-  const shown: Mutable<ReviewFinding> = {
-    severity: finding.severity,
-    title: finding.title,
-    file: finding.file ?? null,
-    line: finding.line ?? null,
-    detail: finding.detail ?? null,
-  };
-  if (finding.end !== undefined) {
-    shown.end = finding.end;
-  }
-  if (finding.side !== undefined) {
-    shown.side = finding.side;
-  }
-  if (finding.quote !== undefined) {
-    shown.quote = finding.quote;
-  }
-  if (finding.head) {
-    shown.head = finding.head;
-  }
-  return shown;
-}
-
 export const buildRunDetail = Effect.fn("Views.buildRunDetail")(function* (opts: {
   env: PluginEnv;
   runId: string;
@@ -521,7 +498,7 @@ export const buildRunDetail = Effect.fn("Views.buildRunDetail")(function* (opts:
     logStart: log?.logStart,
     finishedAt: run.finished ? epochMs(run.finished) : 0,
     mr: opts.mr,
-    findings: Arr.map(yield* findingsIn(run.dir), reviewFindingOf),
+    findings: yield* findingsWithStatus(run.dir),
     ...Option.match(Option.fromNullishOr(reviewedMr(run)), {
       onNone: () => ({}),
       onSome: (reviewed) => ({ reviewed }),

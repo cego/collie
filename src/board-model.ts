@@ -36,7 +36,8 @@ import {
 } from "./task-context-model";
 
 export { PASSES, Pass } from "./verify-model";
-export { ReviewFinding } from "./task-context-model";
+import { FindingDisposition } from "./task-context-model";
+export { FindingDisposition, ReviewFinding } from "./task-context-model";
 import { IntentChangeSchema, ChangedIntent } from "./intent-model";
 import { UsageReading } from "./usage-model";
 import { HarnessCatalogue } from "./catalogue-model";
@@ -232,6 +233,7 @@ export const BoardChild = Schema.Struct({
 export type BoardChild = typeof BoardChild.Type;
 
 export const BoardOffer = Schema.Struct({
+  selects: Schema.optionalKey(Schema.Literal("many")),
   id: Schema.String,
   title: Schema.String,
   run: Schema.optionalKey(Schema.String),
@@ -1374,6 +1376,8 @@ export const RecordUnchanged = Schema.TaggedStruct("Unchanged", { revision: RunR
 export type RecordUnchanged = typeof RecordUnchanged.Type;
 
 export const OfferView = Schema.Struct({
+  selects: Schema.optionalKey(Schema.Literal("many")),
+  unread: Schema.optionalKey(Schema.Boolean),
   textField: Schema.optionalKey(Schema.String),
   id: Schema.String,
   title: Schema.String,
@@ -1670,6 +1674,7 @@ export const ASKED_KINDS = [
   "deliver",
   "followup",
   "take_offer",
+  "set_finding",
   "start",
 ] as const;
 
@@ -2290,6 +2295,22 @@ export const FrontDoorRpcs = RpcGroup.make(
     payload: { proposal: Schema.String, hash: Schema.String, request: Schema.String },
     success: Schema.Struct({ proposal: Schema.String }),
     error: Schema.Union([HostRefused, ProposalRefused, RequestConflict]),
+  }),
+  Rpc.make("runFindings", {
+    payload: { runId: Schema.String },
+    success: Schema.Array(ReviewFinding),
+    error: HostRefused,
+  }),
+  Rpc.make("setFinding", {
+    payload: {
+      runId: Schema.String,
+      id: Schema.String,
+      status: Schema.Literals(["dismissed", "open"]),
+      reason: Schema.NullOr(Schema.String),
+      request: Schema.String,
+    },
+    success: FindingDisposition,
+    error: Schema.Union([HostRefused, RequestConflict]),
   }),
   Rpc.make("dispose", {
     payload: {

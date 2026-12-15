@@ -28,6 +28,7 @@ import {
   evidenceGapsOf,
   evidenceRoots,
   findingsIn,
+  identified,
   isOutcome,
   isSingleRepo,
   isBlocking,
@@ -153,10 +154,45 @@ const proofOf = (input: {
     input,
   );
 
+const ScopedFinding = Schema.Struct({ id: text, title: text });
+const Scope = Schema.Struct({
+  chosen: Schema.Array(ScopedFinding),
+  excluded: Schema.Array(ScopedFinding),
+  instructions: text,
+});
+const findingScope = (source: { kind: string; value: string }, ids: ReadonlyArray<string>) =>
+  Effect.gen(function* () {
+    const all = identified(source.value, yield* findingsIn(source.value));
+    const chosen = Arr.filter(
+      all,
+      (f) => f.status !== "fixed" && f.status !== "obsolete" && (!ids.length || ids.includes(f.id)),
+    );
+    if (!chosen.length || (ids.length && chosen.length !== ids.length)) {
+      return yield* new WorkflowError({ reason: "The selected findings are unavailable" });
+    }
+    const report =
+      chosen[0]?.report ??
+      `${source.value}/${source.kind === "review" ? "review.md" : "findings.json"}`;
+    const instructions = Arr.join(
+      [
+        `Source report: ${report}`,
+        "Only these findings are in scope. Use the report for context and leave every other finding alone.",
+        ...Arr.map(
+          chosen,
+          (f) =>
+            `- ${f.id} ${f.title} (${f.severity}) ${f.file ?? ""}${f.line ? `:${f.line}` : ""} ${f.detail ?? ""} ${f.evidence ?? ""}`,
+        ),
+      ],
+      "\n",
+    );
+    return { chosen, excluded: Arr.filter(all, (f) => !chosen.includes(f)), instructions };
+  });
+
 const inlinePlanRefusal = (
   plan: string,
   root: string,
   source: { readonly kind: string; readonly value: string },
+  scope: typeof Scope.Type | null,
 ) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
@@ -182,25 +218,41 @@ const inlinePlanRefusal = (
     if (unowned.length > 0) {
       return `these criteria of SPEC.md or the work you were given are no ticket's: ${Arr.join(unowned, "; ")}. Copy each, word for word, into the ticket that answers it`;
     }
-    if (source.kind !== "review") {
+    if (!scope) {
       return null;
     }
     const texts = yield* Effect.forEach(tickets, (one) =>
       fs.readFileString(`${plan}/issues/${one.file}`),
     );
-    const dropped = Arr.filter(
-      yield* findingsIn(source.value),
-      (one) =>
-        one.status !== "fixed" &&
-        one.status !== "obsolete" &&
-        !Arr.some(texts, Str.includes(one.title)),
+    const named = (body: string, id: string) =>
+      new RegExp(`(^|[^\\w-])${RegExp.escape(id)}(?![\\w-])`).test(body);
+    const missing = Arr.filter(
+      scope.chosen,
+      (one) => !Arr.some(texts, (body) => named(body, one.id)),
     );
-    return dropped.length === 0
-      ? null
-      : `these findings of the review are no ticket's: ${Arr.join(
-          Arr.map(dropped, (one) => one.title),
-          "; ",
-        )}. Name each, word for word, in the ticket that fixes it`;
+    if (missing.length) {
+      return `Missing selected findings in tickets — ${Arr.join(
+        Arr.map(missing, (f) => f.id),
+        ", ",
+      )}`;
+    }
+    const work = [...texts, yield* fs.readFileString(`${plan}/SPEC.md`)];
+    const extra = Arr.filter(scope.excluded, (one) =>
+      Arr.some(
+        work,
+        (body) =>
+          named(body, one.id) ||
+          (one.title !== "" &&
+            !Arr.some(scope.chosen, (chosen) => Str.includes(one.title)(chosen.title)) &&
+            Str.includes(one.title)(body)),
+      ),
+    );
+    return extra.length
+      ? `Unselected findings in the plan — remove ${Arr.join(
+          Arr.map(extra, (f) => f.id),
+          ", ",
+        )}`
+      : null;
   }).pipe(Effect.catch((cause) => Effect.succeed(`${plan} cannot be read: ${cause.message}`)));
 
 const RECOVERY: Slice = {
@@ -1106,6 +1158,7 @@ const deliverSlices = <R, RS, ES>(ask: {
   });
 
 export const slicePath = (ask: {
+  readonly findings: ReadonlyArray<string> | undefined;
   readonly place: Place;
   readonly source: { readonly kind: string; readonly value: string };
   readonly recovery: string | undefined;
@@ -1120,6 +1173,15 @@ export const slicePath = (ask: {
     // WARNING: an empty Input is one left out, so an empty recovery is new work.
     const recovers = ask.recovery === "" ? undefined : ask.recovery;
     const planned = source.kind !== "plan-dir" && recovers === undefined;
+    const scope =
+      source.kind === "review" || source.kind === "findings"
+        ? yield* Activity.make({
+            name: "finding-scope",
+            success: Scope,
+            error: WorkflowError,
+            execute: findingScope(source, ask.findings ?? []),
+          })
+        : null;
     const parent =
       recovers === undefined
         ? ""
@@ -1173,7 +1235,9 @@ export const slicePath = (ask: {
           input: {
             ...told,
             verify: yield* checksNow,
-            source: sectionOf(`plan.${source.kind}`, told),
+            source: scope
+              ? `${scope.instructions}\nWrite a ticket for each selected finding and include its exact ID and title. Include the report reference in the spec.`
+              : sectionOf(`plan.${source.kind}`, told),
             refusal,
           },
           output: PlanOutputSchema,
@@ -1181,7 +1245,7 @@ export const slicePath = (ask: {
         const refused = yield* Activity.make({
           name: `${operation}.check`,
           success: Schema.NullOr(Schema.String),
-          execute: inlinePlanRefusal(planDir, cwd, source),
+          execute: inlinePlanRefusal(planDir, cwd, source, scope),
         });
         if (refused === null) {
           return { kind: "plan-dir", value: planDir };
@@ -1571,7 +1635,10 @@ export const slicePath = (ask: {
             ...told,
             ...about,
             verify: yield* checksNow,
-            criteria,
+            criteria:
+              scope && holder === null && planned
+                ? `${criteria}\n\n${scope.instructions}`
+                : criteria,
             measure:
               ticket.benchmark === null
                 ? ""
@@ -1586,6 +1653,7 @@ export const slicePath = (ask: {
         };
         const handOver = {
           slice: true,
+          ...(scope && { selection: scope.instructions }),
           ticket: ticket.file,
           accepted: [...accepted],
           checks: ticket.checks,

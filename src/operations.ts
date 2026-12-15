@@ -23,7 +23,8 @@ import { hostLaunches } from "./lifecycle";
 import { readAudit } from "./audit";
 import type { AuditLine } from "./audit";
 import { readForge, readMrStates } from "./merges";
-import { findingsIn } from "./output";
+import type { ReviewFinding } from "./board-model";
+import { findingsWithStatus } from "./finding-status";
 import { latest, readDispositions } from "./disposition";
 import { PLAN_DIR } from "./run-detail";
 import { tailed } from "./views";
@@ -1307,8 +1308,20 @@ const planLines = Effect.fn("operations.planLines")(function* (run: RunFacts) {
   return [`Plan: ${dir} (${tickets} ticket${tickets === 1 ? "" : "s"})`];
 });
 
+export const findingLine = (finding: ReviewFinding) => {
+  const taken = finding.disposition;
+  const details = [taken?.reason ?? taken?.run, finding.evidence, finding.report];
+  return Arr.join(
+    [
+      `(${finding.severity}) ${finding.title} · ${finding.id} ${finding.status}`,
+      ...Arr.filter(details, (part) => part !== undefined),
+    ],
+    " — ",
+  );
+};
+
 const verdictLines = Effect.fn("operations.verdictLines")(function* (run: RunFacts) {
-  const findings = yield* findingsIn(run.dir);
+  const findings = yield* findingsWithStatus(run.dir);
   const disposition = latest(yield* readDispositions(run.dir));
   const left = findings.length - FINDINGS_IN_CONTEXT;
   return [
@@ -1319,10 +1332,17 @@ const verdictLines = Effect.fn("operations.verdictLines")(function* (run: RunFac
           "### Findings",
           "",
           ...Arr.map(
-            findings.slice(0, FINDINGS_IN_CONTEXT),
-            (finding) => `- (${finding.severity}) ${finding.title}`,
+            Arr.take(findings, FINDINGS_IN_CONTEXT),
+            (finding) => `- ${findingLine(finding)}`,
           ),
-          ...(left > 0 ? [`- (${left} more)`] : []),
+          ...(left > 0
+            ? [
+                `- (${left} more) ${Arr.join(
+                  Arr.map(Arr.drop(findings, FINDINGS_IN_CONTEXT), (f) => `${f.id} ${f.status}`),
+                  ", ",
+                )}`,
+              ]
+            : []),
           "",
         ]),
     ...(disposition === null

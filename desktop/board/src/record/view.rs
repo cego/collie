@@ -4249,63 +4249,7 @@ fn review_tab(record: &Record, k: &Kit) -> El {
         Review::Text(t) => Some(section("review-text", "Review", k, [markdown(&t.text, k)])),
         Review::None(_) => None,
     };
-    let findings = (!detail.findings.is_empty()).then(|| {
-        section(
-            "findings",
-            "Findings",
-            k,
-            detail
-                .findings
-                .iter()
-                .enumerate()
-                .map(|(at, f)| {
-                    let place = f.file.clone().map(|file| {
-                        let line = f.line.map(|l| l as u32);
-                        let recorded = recorded_at(detail.reviewed.as_ref(), f);
-                        let said = match (line, &recorded) {
-                            (Some(l), Some((change, _))) => {
-                                format!("{file}:{l} at {}", change.head.get(..7).unwrap_or(""))
-                            }
-                            (Some(l), None) => format!("{file}:{l}"),
-                            (None, _) => file.clone(),
-                        };
-                        let target = Target { file, line };
-                        Button::new(said)
-                            .variant(ButtonVariant::Ghost)
-                            .on_press_tx(move |app: &mut App, tx| match recorded.clone() {
-                                Some((change, spot)) => app.open_finding(at, change, spot),
-                                None => app.follow(target.clone(), tx),
-                            })
-                            .build(k)
-                            .key(format!("finding-go-{at}"))
-                    });
-                    col()
-                        .key(format!("finding-{at}"))
-                        .gap(2.0)
-                        .padding(8.0)
-                        .w_full()
-                        .radius(k.radius.sm)
-                        .fill(k.c.layer_02)
-                        .child(
-                            row()
-                                .gap(8.0)
-                                .center_y()
-                                .child(Badge::new(f.severity.clone()).build(k))
-                                .child(
-                                    text(f.title.clone())
-                                        .font(k.ty.ui_medium)
-                                        .color(k.c.text_strong)
-                                        .wrap()
-                                        .grow(1.0)
-                                        .min_w(0.0),
-                                )
-                                .children(place),
-                        )
-                        .children(f.detail.clone().map(|d| markdown(&d, k)))
-                })
-                .collect::<Vec<_>>(),
-        )
-    });
+    let findings = (!detail.findings.is_empty()).then(|| super::findings::pane(record, detail, k));
     let source = match &record.source {
         Some(Landing::Source { file, line, .. }) => Some(source_file(record, file, *line, k)),
         _ => None,

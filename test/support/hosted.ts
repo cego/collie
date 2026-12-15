@@ -76,7 +76,7 @@ export const hostedRun = Effect.fn("test.hostedRun")(function* (
 
 export const settledRun = Effect.fn("test.settledRun")(function* (
   world: World,
-  workflow: "hello" | "retains",
+  workflow: "hello" | "retains" | "leaves",
   options?: Readonly<Record<string, string>>,
 ) {
   const client = yield* connect(world.state).pipe(Effect.orDie);

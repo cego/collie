@@ -3111,6 +3111,14 @@ and the list says nobody is live on the Run to take them. Desktop never edits th
 agent does, and the Plan & chat tab shows its rewrite. An agent sends the same kind of message with
 `collie run steer --to`.
 
+In **Review & test**, **Findings** shows evidence and the current status. Tick the
+findings to include and use **Implement selected** to start one Run. A suggested fix
+starts checked, as does a blocking finding without a suggestion. Settled findings leave
+the selection. **Dismiss** needs a reason. **Reopen** restores the original judgement.
+A taken finding links to its child. Older Machines still show text and location links.
+A settled card waits while actionable findings have an eligible many offer. Clearing the
+last one releases that hold, and any outstanding merge request or plan still counts.
+
 **Review & test** puts what says whether the Task is ready to ship beside its diff, from the
 top. The **Gate** says one fact a line, each with where it comes from: the merge request's
 pipeline at its head ("Pipeline passed on !7"), "N of M Checks proved, by Collie", the newest

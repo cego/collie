@@ -1564,3 +1564,60 @@ fn a_changes_draft_says_which_merge_request_only_where_the_task_has_several() {
         assert_eq!(text.contains("on !"), on, "{text}");
     }
 }
+
+#[test]
+fn finding_choices_survive_refresh_and_only_checked_open_ids_reach_the_source_machine() {
+    let harness = Harness::<App>::new();
+    let mut runtime = on_finding(&harness);
+    assert!(runtime.find("finding-check-0").is_none());
+    assert!(runtime.find("finding-dismiss-0").is_none());
+    let mut read = detail(HEAD, &[]);
+    read["detail"]["findings"] = json!([
+        {"id":"a","status":"open","title":"Retry","severity":"major"},
+        {"id":"b","status":"disputed","title":"Cache","severity":"minor","suggested":"fix"},
+        {"id":"c","status":"open","title":"Expiry","severity":"minor"}
+    ]);
+    harness.fake.push("runDetail", Ok(read.clone()));
+    harness.fake.answer("offers",Ok(json!([{"id":"choose","title":"Implement selected","workflow":"build","selects":"many","kind":"action","primary":true}])));
+    settle(&mut runtime, &harness, 200.0);
+    for width in [1700.0, 1050.0] {
+        runtime.set_viewport((width, 1400.0), 1.0);
+        runtime.settle_all();
+        runtime.frame(0.0);
+        let x = |key: &str| {
+            runtime
+                .elements()
+                .into_iter()
+                .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+                .unwrap_or_else(|| panic!("no {key}"))
+                .rect[0]
+        };
+        for key in [
+            "findings",
+            "finding-0",
+            "finding-title-0",
+            "finding-status-0",
+            "finding-take-choose",
+        ] {
+            assert!(
+                (x("review") - x(key)).abs() < 1.0,
+                "{key} not aligned at {width}"
+            );
+        }
+    }
+    press(&mut runtime, "finding-check-0", 300.0);
+    press(&mut runtime, "finding-check-2", 400.0);
+    read["detail"]["findings"][1]["status"] = json!("taken");
+    read["detail"]["revision"]["seq"] = json!(8.0);
+    harness.fake.push("runDetail", Ok(read));
+    settle(&mut runtime, &harness, 500.0);
+    assert!(runtime.find("finding-check-1").is_none());
+    press(&mut runtime, "finding-take-choose", 600.0);
+    let sent = harness.fake.asked_of("act");
+    let last = sent.last().unwrap();
+    assert_eq!(last["installation"], "inst-build");
+    assert_eq!(
+        last["action"],
+        json!({"_tag":"Invoke","runId":"r1","offer":"choose","input":{"findings":["c"]}})
+    );
+}

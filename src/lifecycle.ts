@@ -73,6 +73,7 @@ import type {
   BoardSnapshot,
   Controlled,
   Disposition,
+  FindingDisposition,
   Seen,
   ProposalCarried,
   ProposalRefused,
@@ -1631,7 +1632,8 @@ export const describeOffers: (offers: ReadonlyArray<OfferView>) => string = (off
     Arr.map(offers, (offer) => {
       const why = offer.unavailable === null ? "" : ` — unavailable: ${offer.unavailable}`;
       const on = offer.run === undefined ? "" : ` on ${offer.run}`;
-      return `${offer.primary ? "▸" : " "} ${offer.id}  ${offer.title} (${offer.workflow})${on}${why}`;
+      const selection = offer.selects === "many" ? ' · findings=["id",…]' : "";
+      return `${offer.primary ? "▸" : " "} ${offer.id}  ${offer.title} (${offer.workflow})${on}${selection}${why}`;
     }),
     "\n",
   );
@@ -1777,6 +1779,35 @@ export const disposeRun: (
         kind: options.kind,
         ref: options.ref,
         note: options.note,
+        request: options.request,
+      }),
+    options.door,
+  );
+
+export const setFindingRun: (
+  env: PluginEnv,
+  options: {
+    readonly door: Door;
+    readonly runId: string;
+    readonly id: string;
+    readonly status: "dismissed" | "open";
+    readonly reason: string | null;
+    readonly request: string;
+  },
+) => Effect.Effect<
+  { readonly ok: true; readonly value: FindingDisposition } | Failure,
+  never,
+  Client
+> = (env, options) =>
+  asksRun(
+    env,
+    options.runId,
+    (client) =>
+      client.setFinding({
+        runId: options.runId,
+        id: options.id,
+        status: options.status,
+        reason: options.reason,
         request: options.request,
       }),
     options.door,

@@ -66,6 +66,15 @@ owned predecessor is Quiet and preserves unresolved Delivery receipts.
 **Finding status** — `open`, `fixed`, `disputed` or `obsolete`, for one finding with a stable
 id, anchored to the head it was judged at and the note that posted it.
 
+**Finding disposition** records what somebody did with a finding in Collie. A dismissal
+records its reason. Taking records the offer and child Run that received it. Reopening a
+dismissal restores the finding's review status. A review's finding status still records the
+judgement at the reviewed head.
+
+**Selecting offer** — An Offer over one or several actionable findings of a Run, named by
+stable ID. The host resolves the selection, gives the child that work and records which child
+took it. A retry of the same request recovers the same child and disposition.
+
 **Herd** — One herdr-core session: every terminal in it. The scope of the board, the
 conversation, proposals, the budget and elections. Keyed by the canonical path of core's
 socket, never by a directory. A Task records its Herd, and a Machine's host reads that

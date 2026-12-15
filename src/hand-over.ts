@@ -54,6 +54,7 @@ export const HandOver = Schema.Struct({
   reports: Schema.String,
   said: Schema.optionalKey(Outgoing),
   reviewed: Schema.optionalKey(Schema.String),
+  selection: Schema.optionalKey(Schema.String),
   accepted: Schema.optionalKey(Strings),
   checks: Schema.optionalKey(Strings),
   notes: Schema.optionalKey(Strings),
@@ -68,6 +69,7 @@ export interface HandOverGiven {
   readonly checks?: ReadonlyArray<string>;
   readonly findings?: ReadonlyArray<Finding>;
   readonly reviewed?: string;
+  readonly selection?: string;
   readonly said?: Outgoing;
   readonly accepted?: ReadonlyArray<string>;
   readonly slice?: true;
@@ -193,6 +195,9 @@ export const buildHandOver = (state: HandOverState) => {
   if (given.reviewed) {
     record.reviewed = given.reviewed;
   }
+  if (given.selection) {
+    record.selection = given.selection;
+  }
   if (given.slice) {
     record.accepted = given.accepted ?? [];
     record.checks = Arr.dedupe([...state.checks, ...(given.checks ?? [])]);
@@ -267,6 +272,7 @@ export const renderSliceHandOver = (record: HandOver) =>
     [
       `## Hand-over (revision ${record.revision})`,
       `${record.incarnation === 0 ? "You start" : "You take over"} ${record.step}${record.ticket === null ? "" : ` (ticket ${record.ticket})`} of ${record.run}${record.incarnation === 0 ? "; no agent of this Run came before you" : ` from ${record.agent}`}.`,
+      ...(record.selection ? [record.selection] : []),
       ...listed("Accepted Slices:", record.accepted ?? []),
       `Checks: ${(record.checks ?? []).length === 0 ? "none named" : Arr.join(record.checks ?? [], ", ")}.`,
       `Checkout: branch ${record.branch ?? "none"}, head ${short(record.head)}.${

@@ -86,6 +86,7 @@ export default defineWorkflow({
       description:
         "Where the work is written down: a plan, a review, an issue, a follow-up, or words",
     }),
+    findings: Schema.optionalKey(Schema.Array(Schema.String)),
     recovery: Schema.optionalKey(
       Schema.String.annotate({
         description: "The finished Run whose existing work this explicit follow-up recovers",
@@ -272,7 +273,12 @@ export default defineWorkflow({
           });
         }
       }
-      const delivered = yield* slicePath({ place, source, recovery: asked.recovery });
+      const delivered = yield* slicePath({
+        place,
+        source,
+        recovery: asked.recovery,
+        findings: asked.findings,
+      });
       if (!delivered.landed) {
         return delivered.why;
       }

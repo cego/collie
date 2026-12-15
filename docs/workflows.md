@@ -110,16 +110,19 @@ newest finished `plan` runs for this repo and a Linear issue id in the branch na
 candidate is taken as the answer; none or several bring up a menu of them plus **Type it…**,
 which accepts a Linear id or URL, a path to a plan directory, or a plain description of the
 work. What was resolved is recorded with its kind, and the prompts read both
-`{{inputs.plan}}` and `{{inputs.plan_kind}}` (`plan-dir`, `linear`, `review`, `followup` or
-`text`). `review` is what a run chained from a review carries: the findings are the tickets.
+`{{inputs.plan}}` and `{{inputs.plan_kind}}` (`plan-dir`, `linear`, `review`, `findings`, `followup` or
+`text`). The host pins the selected IDs for a managed review or findings directory. A direct
+start without IDs or with `findings=[]` takes all remaining open or disputed findings.
+It refuses an exhausted source. A retry keeps the original selection. The planner and
+builders receive the source report reference and only the selected work.
 
 A source that is not a plan directory starts with a **Plan** step. The implementer, on the
 `build` agent, writes `SPEC.md` and one ticket per piece into the Run's `plan/`, following
-its kind's `## plan.<kind>` section of [`implement.md`](../workflows/implement.md), and builds
+the selected findings or its source instructions in [`implement.md`](../workflows/implement.md), and builds
 nothing. The plan is then read like a plan Run's: a plan the reading refuses, one with no
 ticket, one whose tickets name another repository, one with a criterion in `SPEC.md` or a
-checkbox in a text source that no ticket carries word for word, or a review source's open
-finding named in no ticket, goes back to that step with the reason, under the same
+checkbox in a text source that no ticket carries word for word, or a missing selected ID or explicit
+work on an unselected finding, goes back to that step with the reason, under the same
 no-progress rule as a Slice. The same agent then builds Slice 1. A restarted Run builds from
 the plan it recorded and does not plan again.
 
@@ -1342,7 +1345,9 @@ optionally, the branch with `branch`. A remote start can name the repository by 
 
 **What happens:** one investigator works in the Run's own checkout and returns
 `{ summary, findings: [{ what, evidence }] }`. It changes only what the goal asks,
-has no proof gate and offers no next steps. The host reports
+has no proof gate and offers **Implement selected** when observations remain. Each
+observation retains its evidence, a stable Run-scoped ID and the report reference when
+supplied. One invocation starts one Implement Run. The host reports
 the result to the agent that started it, then closes the investigator and its Task
 workspace unless another Run or a human pane needs it (`closes: "reported"`).
 

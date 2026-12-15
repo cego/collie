@@ -3791,7 +3791,7 @@ scenario("Flow: investigate's reported work is one completed Investigate Step", 
   ),
 );
 
-scenario("investigate asks one investigator and returns findings without proof or offers", () =>
+scenario("investigate keeps its Output and offers its observations with evidence", () =>
   runEffect(
     Effect.gen(function* () {
       const output = {
@@ -3812,7 +3812,12 @@ scenario("investigate asks one investigator and returns findings without proof o
       const entry = yield* loadEntry(shipped("investigate"));
       expect(entry.metadata?.closes).toBe("reported");
       expect(entry.metadata?.outcome).toBeUndefined();
-      expect(entry.metadata?.followUps ?? []).toHaveLength(0);
+      expect(entry.metadata?.actions).toMatchObject([
+        { id: "implement-selected", selects: "many" },
+      ]);
+      expect(yield* findingsIn(runDir(dir, "r-investigate"))).toMatchObject([
+        { id: "r-investigate-F1", title: "A cached build", evidence: "MachinesPage.vue:12" },
+      ]);
     }),
   ),
 );
@@ -6593,6 +6598,121 @@ scenario(
         expect(first).not.toContain("## Hand-over");
       }),
     ),
+);
+
+scenario("slice path: carry selected observations and their report across the hand-over", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const source = "r-investigated";
+      const runId = "r-from-report";
+      const report = {
+        installation: "here",
+        run: source,
+        id: "peer",
+        revision: 2,
+        step: "investigate",
+      };
+      const { bin, forge } = yield* onSlices(runId);
+      const ref = "here/r-investigated/peer@2";
+      yield* rig.queueOutputs([
+        {
+          summary: "Peer issues",
+          report,
+          findings: [
+            { what: "Retry", evidence: "lost response" },
+            { what: "Cache", evidence: "old reply" },
+            { what: "Leaks", evidence: "retained stream" },
+          ],
+        },
+
+        plannedAs(
+          runId,
+          [
+            { file: "01-first.md", title: "r-investigated-F1 Retry", blockedBy: "None" },
+            { file: "02-second.md", title: "r-investigated-F3 Leaks", blockedBy: "01" },
+          ],
+          `# Peers from ${ref}`,
+        ),
+        slicedAs("fixed retries"),
+        CLEAN_SYNTHESIS,
+        slicedAs("fixed leaks"),
+        CLEAN_SYNTHESIS,
+        deliveredAs(forge, "passed"),
+      ]);
+      const investigation = yield* ran({
+        entry: shipped("investigate"),
+        runId: source,
+        input: { goal: "Check peers" },
+      });
+      expect(investigation).toMatchObject({ _tag: "Success", success: { report } });
+      const result = yield* ran({
+        entry: shipped("implement"),
+        runId,
+        input: {
+          plan: runDir(dir, source),
+          findings: ["r-investigated-F1", "r-investigated-F3"],
+          ...FINISH,
+        },
+      });
+      yield* bin.restore();
+      expect(said(result)).toBe(SLICES_MR);
+      for (const step of ["plan", "01-first.md", "02-second.md"]) {
+        const prompt = yield* asked(runId, step);
+        expect(prompt).toContain(ref);
+        expect(prompt).toContain("lost response");
+        expect(prompt).toContain("retained stream");
+        expect(prompt).not.toContain("r-investigated-F2");
+      }
+      const handed = Str.split("## Hand-over")(yield* asked(runId, "02-second.md"))[1];
+      expect(handed).toContain(ref);
+      expect(handed).toContain("r-investigated-F3");
+    }),
+  ),
+);
+
+scenario("slice path: pin two findings and refuse missing and extra work before building", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const runId = "r-selected";
+      const { bin, forge } = yield* onSlices(runId);
+      const fs = yield* FileSystem.FileSystem;
+      const plan = runDir(dir, "r-source");
+      yield* fs.makeDirectory(plan, { recursive: true });
+      yield* fs.writeFileString(`${plan}/review.md`, "Source report");
+      yield* fs.writeFileString(
+        `${plan}/findings.json`,
+        '[{"id":"F1","title":"Retry","severity":"major"},{"id":"F2","title":"Cache","severity":"minor"},{"id":"F3","title":"Leaks","severity":"major"}]',
+      );
+      const first = { file: "01-first.md", title: "F1 Retry", blockedBy: "None" };
+      const second = { file: "02-second.md", title: "F3 Leaks", blockedBy: "01" };
+      yield* rig.queueOutputs([
+        plannedAs(runId, [first]),
+        plannedAs(runId, [first, { ...second, title: "F3 Leaks and F2 Cache" }]),
+        plannedAs(runId, [first, second]),
+        slicedAs("fixed retries"),
+        CLEAN_SYNTHESIS,
+        slicedAs("fixed leaks"),
+        CLEAN_SYNTHESIS,
+        deliveredAs(forge, "passed"),
+      ]);
+      const result = yield* ran({
+        entry: shipped("implement"),
+        runId,
+        input: { plan, findings: ["F1", "F3"], ...FINISH },
+      });
+      yield* bin.restore();
+      expect(said(result)).toBe(SLICES_MR);
+      expect(yield* asked(runId, "plan-2")).toContain("Missing selected findings");
+      expect(yield* asked(runId, "plan-3")).toContain("Unselected findings");
+      for (const step of ["plan", "01-first.md", "02-second.md"]) {
+        const prompt = yield* asked(runId, step);
+        expect(prompt).toContain(`${plan}/review.md`);
+        expect(prompt).toContain("F1");
+        expect(prompt).toContain("F3");
+        expect(prompt).not.toContain("F2 Cache");
+      }
+    }),
+  ),
 );
 
 scenario("slice path: a follow-up builds one Slice, named recovery, on a fresh agent", () =>

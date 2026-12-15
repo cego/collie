@@ -93,6 +93,10 @@ export interface Finding {
   severity: string;
   title: string;
   detail?: string;
+  evidence?: string;
+  basis?: string;
+  suggested?: string;
+  report?: string;
   internal?: boolean;
   forge?: boolean;
   rebuttal?: string;
@@ -319,7 +323,14 @@ export const REVIEW_FILE = "review.md";
 // WARNING: the JSON a card counts; review.md is prose for the human and is never counted.
 export const FINDINGS_FILE = "findings.json";
 
-const FindingsJson = Schema.fromJsonString(Schema.Array(FindingSchema));
+const SavedFinding = Schema.Struct({
+  ...FindingSchema.fields,
+  evidence: Schema.optionalKey(Schema.String),
+  basis: Schema.optionalKey(Schema.String),
+  suggested: Schema.optionalKey(Schema.String),
+  report: Schema.optionalKey(Schema.String),
+});
+const FindingsJson = Schema.fromJsonString(Schema.Array(SavedFinding));
 const decodeFindings = Schema.decodeUnknownEffect(FindingsJson);
 const encodeFindings = flow(Schema.encodeResult(FindingsJson), Result.getOrThrow);
 
@@ -360,11 +371,23 @@ export function riskLine(risks: string) {
 export const findingsIn = (dir: string) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
-    if (!(yield* fs.exists(`${dir}/${REVIEW_FILE}`))) {
+    if (!(yield* fs.exists(`${dir}/${FINDINGS_FILE}`))) {
       return [];
     }
     return yield* decodeFindings(yield* fs.readFileString(`${dir}/${FINDINGS_FILE}`));
   }).pipe(Effect.orElseSucceed(() => []));
+
+export const identified = <T extends Finding>(dir: string, findings: ReadonlyArray<T>) => {
+  const used = new Set(Arr.map(findings, (one) => one.id));
+  const run = Str.split(dir, "/").at(-1);
+  let next = 1;
+  return Arr.map(findings, (one) => {
+    while (used.has(`${run}-F${next}`)) {
+      next++;
+    }
+    return { ...one, id: one.id ?? `${run}-F${next++}` };
+  });
+};
 
 export const openFindingsIn = (dir: string) =>
   findingsIn(dir).pipe(

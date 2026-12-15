@@ -243,6 +243,7 @@ export {
   FINDINGS_FILE,
   REVIEW_FILE,
   findingsIn,
+  identified,
   leaveOutstanding,
   leaveReview,
   openFindingsIn,
@@ -2139,6 +2140,7 @@ export interface FollowUp {
   readonly when: "succeeded" | "failed" | "always";
   /** What Collie fills in from the Run itself; the rest is the caller's to give. */
   readonly inputs?: Readonly<Record<string, Source>>;
+  readonly selects?: "many";
   /** A further condition on the facts, where how it ended is not the whole of it. */
   readonly eligible?: (facts: ActionFacts) => boolean;
   readonly given?: OfferGiven;
@@ -2190,6 +2192,7 @@ export interface ActionProvider {
   readonly eligible: (facts: ActionFacts) => boolean;
   /** What Collie fills in from the Run itself; the rest is the caller's to give. */
   readonly inputs?: Readonly<Record<string, Source>>;
+  readonly selects?: "many";
   readonly given?: OfferGiven;
   readonly ships?: Ships;
   /** What taking it does, which a front door shows and asks about before taking it. */

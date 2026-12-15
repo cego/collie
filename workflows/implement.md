@@ -320,14 +320,6 @@ This command replaces the description of an open request or opens a new request 
 Then read the description back from the forge, and report under `findings`, each with
 `forge: true`, every one it still does not answer.
 
-## plan.review
-
-A review of work that already exists. `{{inputs.plan}}/review.md` is the review, and the
-same findings as JSON are `{{inputs.plan}}/findings.json`. Copy its findings into the spec
-and write one ticket per finding still open, worst severity first, naming the finding's
-title word for word. The fixes land on the branch that was reviewed, which this checkout
-is already on.
-
 ## plan.linear
 
 A Linear issue id. Fetch it with the Linear MCP (`get_issue`) and copy its description into

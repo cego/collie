@@ -8,7 +8,14 @@ import * as SqliteClient from "@effect/sql-sqlite-bun/SqliteClient";
 import * as Reactivity from "effect/reactivity/Reactivity";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Statement from "effect/sql/Statement";
-import { parentOf, RunRecords, runRecordsLayer, stepSamplesOf } from "../src/run-records";
+import { materializeFindings, OPEN_FINDINGS } from "../src/finding-status";
+import {
+  readAhead,
+  parentOf,
+  RunRecords,
+  runRecordsLayer,
+  stepSamplesOf,
+} from "../src/run-records";
 import type { RunRecordsApi } from "../src/run-records";
 import { makeRunModel } from "../src/run-model";
 import type { RunModelApi } from "../src/run-model";
@@ -593,6 +600,39 @@ const asWritten = (run: string) => {
   ];
   return returned;
 };
+
+test("legacy finding counts include zero and warm board reads stay batched across unrelated changes", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const runs = Arr.makeBy(30, (i) => `run-${i}`);
+      const one = yield* builtBy(yield* held(runs));
+      const fs = yield* FileSystem.FileSystem;
+      const path = `${stateDir}/runs/run-0`;
+      yield* fs.makeDirectory(path, { recursive: true });
+      yield* fs.writeFileString(`${path}/findings.json`, '[{"title":"Expiry","severity":"major"}]');
+      for (const id of runs) {
+        yield* one.put(id, "terminal.json", "{}");
+      }
+      const project = materializeFindings(stateDir, runs).pipe(
+        Effect.provideService(RunRecords, one),
+      );
+      yield* project;
+      yield* fs.remove(`${path}/findings.json`);
+      yield* project;
+      const read = (ids: ReadonlyArray<string>) => {
+        const board = readAhead(one, ids);
+        return issued(withHeldBatch(Effect.forEach(ids, (id) => board.fact(id, OPEN_FINDINGS))));
+      };
+      const counts = yield* read(runs);
+      expect(counts.value[0]).toBe("1");
+      expect(counts.value[29]).toBe("0");
+      expect(counts.statements).toBeLessThanOrEqual(1);
+      expect((yield* read(runs)).statements).toBe(0);
+      yield* one.put("run-0", OPEN_FINDINGS, "0");
+      expect((yield* read(Arr.drop(runs, 1))).statements).toBe(0);
+      expect((yield* read(runs)).value[0]).toBe("0");
+    }).pipe(Effect.scoped),
+  ));
 
 test("a held Run's facts, controls and journal lines are read from SQLite once until it is written; any other Run's every time", () =>
   runEffect(

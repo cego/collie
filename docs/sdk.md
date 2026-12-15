@@ -2068,6 +2068,11 @@ export default defineWorkflow({
   Run, worktree, workspace or agent is left behind. Absent, the Run works where it was
   started.
 - **`closes: "reported"`** asks the host to close this Run's agents once its report is delivered or recorded as undelivered. It closes the Task workspace only when no other Run needs it and every remaining pane belongs to this Run or is the Task's shell. A human pane or another Run's live agent keeps the workspace. Without the declaration, reporting leaves the agents open.
+- **`selects: "many"`** marks a selecting offer. Declare `arguments: { findings: Schema.Array(Schema.String) }`
+  and bind the work source with `inputs: { plan: "run-dir" }`. The target declares
+  `findings: Schema.optionalKey(Schema.Array(Schema.String))` and a `work-source` hint
+  on its plan Input. Use `facts.succeeded && facts.openFindings > 0` for a successful Run
+  with work left. The host accepts only distinct actionable IDs and fills the source itself.
 - **`followUps` and `actions`** carry an `id` that is stable and a `title` a human reads.
   Two fields, because a retitled action is the same action and a card matching on the
   title would start a different one. `workflow` is a public id or `"self"` for the one
