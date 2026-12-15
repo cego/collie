@@ -648,6 +648,18 @@ fn settings(app: &mut App) {
     harness.settle(app);
 }
 
+fn update_ready(app: &mut App) {
+    board(app);
+    let harness = Harness::<App>::new();
+    app.core = Some(harness.core.clone());
+    app.listen_updates();
+    harness.fake.push(
+        "updates",
+        Ok(json!({ "version": "1.61.0", "news": { "_tag": "Ready", "version": "1.62.0" } })),
+    );
+    harness.settle(app);
+}
+
 fn schedules(app: &mut App) {
     board(app);
     let harness = Harness::<App>::new();
@@ -1234,6 +1246,7 @@ const SCENES: &[Scene] = &[
     ("settings", settings),
     ("settings-chat-closed", settings_chat_closed),
     ("settings-notifications", settings_notifications),
+    ("update-ready", update_ready),
     ("schedules", schedules),
     ("parked", parked),
     ("guidance", guidance),

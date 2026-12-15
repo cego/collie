@@ -252,7 +252,7 @@ pub fn foot(app: &App, k: &Kit, rail: bool, layer: &mut Vec<El>) -> Option<El> {
         .gap(4.0)
         .center_y()
         .radius(7.0)
-        .child(notice);
+        .child(notice.grow(1.0).min_w(0.0));
     if !rail {
         foot = foot.pr(4.0).border(1.0, k.c.border_weak).child(
             Button::new("Restart")
