@@ -712,7 +712,7 @@ impl App {
             self.placed_at(&record.machine, task).map(|p| p.key)
         });
         if let Some(key) = key {
-            self.start_in_task(&key);
+            self.open_queued(&key);
         }
     }
 

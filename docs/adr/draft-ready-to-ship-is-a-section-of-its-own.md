@@ -35,7 +35,9 @@ and staging gets no merge gates.
   Release, or Merge alone for a Shared branch. A human taking the offer gives the first
   Go for the proved head under [ADR-draft-a-humans-release-is-the-go-for-its-head](draft-a-humans-release-is-the-go-for-its-head.md).
   A moved head or withdrawn approval cannot use that Go. With several ready requests
-  the human can start a release set, whose children each ask for their own Go.
+  for a Workflow declaring a set input, the human chooses each head to release.
+  Each child takes only the Go recorded for its own request and head. A request
+  that loses readiness leaves the set and loses its shipping actions on the card.
 - Merge, Stage or Deploy: a Run asking a Go whose question declares the action it ships.
   Collie reads the declaration, never the workflow's or question's name.
 - A Stage Run asks for no Go, so it is never Ready to ship.
@@ -59,4 +61,4 @@ board, Desktop and chat read that TaskView. Entering Ready to ship raises no not
 - **One gate list for every action.** Staging an open merge request needs no approval
   (ADR-draft-an-open-merge-request-is-staged-by-a-run-of-its-own).
 - **A blanket Go from the card.** A human's offer covers only the first Go at one
-  head. Starting a set grants no Go across the set, and production still asks.
+  head. A set needs a separate choice for each head, and production still asks.

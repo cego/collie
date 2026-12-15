@@ -737,8 +737,10 @@ waiting on a release that failed, or on a merge request left open, is not starte
 ends saying how many released, failed and were not started, and how many were left open
 or left out, naming each, and fails where one failed or was left out, once the rest are
 released and tagged. A failed child offers **Release again** with its
-one merge request; the set's Run never offers the whole set again. Picking several Gos in
-one question is not yet offered: each child asks its own.
+one merge request. The set's Run never offers the whole set again. The board's
+**Release set…** offers a Go for each ready head. A merge child checks the human's
+selection against its own request and head before using it. In a set started directly
+or by an agent, each child asks for its Go.
 
 The set fills `merge_only=true` on its children. Each repository's tag Run starts with
 `together` naming the merged merge requests its tag must carry. Both are hinted `internal`:

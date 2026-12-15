@@ -1911,6 +1911,7 @@ export const act = (
             offer: action.offer,
             input: action.input,
             head: action.head,
+            reviewed: action.reviewed,
             request,
           })
           .pipe(

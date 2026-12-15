@@ -538,6 +538,18 @@ export const TaskApproval = Schema.Struct({
 }).annotate({ identifier: "TaskApproval" });
 export type TaskApproval = typeof TaskApproval.Type;
 
+const ReleaseSet = Schema.Struct({
+  workflow: Schema.String,
+  members: Schema.Array(
+    Schema.Struct({
+      run: Schema.String,
+      offer: Schema.String,
+      mr: Schema.String,
+      head: Schema.String,
+    }),
+  ),
+});
+
 export const TaskView = Schema.Struct({
   id: Schema.String,
   name: Schema.String,
@@ -573,9 +585,7 @@ export const TaskView = Schema.Struct({
   ready: Schema.optionalKey(Schema.Boolean),
   shipping: Schema.optionalKey(Schema.NullOr(ShippingAction)),
   shippingMr: Schema.optionalKey(Schema.NullOr(Schema.String)),
-  releaseSet: Schema.optionalKey(
-    Schema.Struct({ workflow: Schema.String, mrs: Schema.Array(Schema.String) }),
-  ),
+  releaseSet: Schema.optionalKey(ReleaseSet),
   readiness: Schema.optionalKey(ReadyToRelease),
   check: Schema.optionalKey(Schema.NullOr(RunningCheck)),
   reopened: Schema.optionalKey(Schema.NullOr(Reopened)),
@@ -1377,6 +1387,8 @@ export const RecordUnchanged = Schema.TaggedStruct("Unchanged", { revision: RunR
 export type RecordUnchanged = typeof RecordUnchanged.Type;
 
 export const OfferView = Schema.Struct({
+  pinsHead: Schema.optionalKey(Schema.Boolean),
+  releaseSet: Schema.optionalKey(Schema.Boolean),
   textField: Schema.optionalKey(Schema.String),
   id: Schema.String,
   title: Schema.String,
@@ -2485,6 +2497,7 @@ export const FrontDoorRpcs = RpcGroup.make(
       request: Schema.String,
       attachments: Schema.optional(Attachments),
       head: Schema.optional(Schema.String),
+      reviewed: Schema.optional(Schema.Record(Schema.String, Schema.String)),
     },
     success: Started,
     error: Schema.Union([HostRefused, RequestConflict]),
@@ -3270,7 +3283,7 @@ export type CardAction =
   | { readonly kind: "attach" }
   | { readonly kind: "open-mr"; readonly mr: MrRef; readonly named?: string }
   | { readonly kind: "offer"; readonly offer: BoardOffer }
-  | { readonly kind: "release-set"; readonly workflow: string; readonly mrs: ReadonlyArray<string> }
+  | ({ readonly kind: "release-set" } & typeof ReleaseSet.Type)
   | { readonly kind: "check-output" }
   | { readonly kind: "offers" }
   | { readonly kind: "resume" }

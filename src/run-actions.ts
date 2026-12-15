@@ -611,6 +611,7 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
         door: by,
         runId: action.run,
         offer: action.offer,
+        reviewed: action.reviewed,
         input: action.inputs ?? {},
         request: by.requestId,
         attachments: action.attachments,

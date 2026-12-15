@@ -20,6 +20,7 @@ import { until, watching } from "./support/watching";
 const MR = "https://gitlab.example.com/group/app/-/merge_requests/30";
 const OTHER = "https://gitlab.example.com/group/app/-/merge_requests/31";
 const HEAD = "abcdef123456";
+const NEXT = "123456abcdef";
 const SHARED = "feature/checkout";
 const project = { installation: "test-install", id: "project-app" };
 const wired = Schema.decodeUnknownEffect(Wired);
@@ -44,6 +45,7 @@ afterEach(() => runEffect(rig.close()));
 const onBoard = Effect.fn("test.readyBoard")(function* (
   target: string,
   mrs: ReadonlyArray<string>,
+  workflow = "ready-handoff",
 ) {
   yield* writeProject({
     id: project.id,
@@ -63,7 +65,7 @@ const onBoard = Effect.fn("test.readyBoard")(function* (
             mrId(mr)!,
             {
               state: "open",
-              head: HEAD,
+              head: mr === MR ? HEAD : NEXT,
               read,
               asked: read,
               target,
@@ -78,7 +80,7 @@ const onBoard = Effect.fn("test.readyBoard")(function* (
   const runs = yield* Effect.forEach(mrs, (mr) =>
     Effect.gen(function* () {
       const { runId } = yield* host.started(
-        `${fixtures}/ready-handoff.workflow.ts`,
+        `${fixtures}/${workflow}.workflow.ts`,
         mr,
         { mr },
         TASK.id,
@@ -88,7 +90,7 @@ const onBoard = Effect.fn("test.readyBoard")(function* (
         (run) => run?.status.status === "complete",
       );
       yield* appendVerification(evidenceDir(host.dir(), runId), {
-        ...checked("unit", HEAD),
+        ...checked("unit", mr === MR ? HEAD : NEXT),
         run: runId,
       });
       yield* publish(mr);
@@ -139,11 +141,10 @@ test("two ready requests count once, then only the still-green handoff gives a h
       const board = yield* ready;
       expect(board.tasks).toHaveLength(1);
       expect(board.projects?.[0]?.needs).toBe(1);
-      expect(primaryAction(board.tasks[0]!)).toEqual({
-        kind: "release-set",
-        workflow: "ready-handoff",
-        mrs: [MR, OTHER],
-      });
+      expect(board.tasks[0]?.releaseSet).toBeUndefined();
+      expect(primaryAction(board.tasks[0]!)).toMatchObject({ kind: "offer" });
+      const offered = yield* door.offers({ runId: first! });
+      expect(offered[0]?.pinsHead).toBe(true);
       const releases = Arr.flatMap(cardActions(board.tasks[0]!), (action) =>
         action.kind === "offer" && action.offer.id === "release" && !action.offer.unavailable
           ? [action.offer.run]
@@ -159,6 +160,14 @@ test("two ready requests count once, then only the still-green handoff gives a h
       );
       const card = remaining.tasks[0]!;
       expect(card.releaseSet).toBeUndefined();
+      const shippingRuns = (task: typeof card) =>
+        Arr.flatMap(cardActions(task), (action) =>
+          action.kind === "offer" && !action.offer.unavailable ? [action.offer.run] : [],
+        );
+      expect(shippingRuns(card)).toEqual([first, first]);
+      yield* publish(OTHER, { state: "closed" });
+      const closed = yield* until(read, (next) => next.tasks[0]?.mrs?.[1]?.state === "closed", 120);
+      expect(shippingRuns(closed.tasks[0]!)).toEqual([first, first]);
       expect(sectionOf(card)).toBe("ready-to-ship");
       expect(card.needs).toBe(true);
       expect(remaining.projects?.[0]?.needs).toBe(1);
@@ -192,6 +201,43 @@ test("two ready requests count once, then only the still-green handoff gives a h
     }),
   ));
 
+test("the release set takes each reviewed head through its offer and refuses a changed member", () =>
+  inHost(
+    Effect.gen(function* () {
+      const {
+        door,
+        ready,
+        runs: [first, second],
+      } = yield* onBoard("main", [MR, OTHER], "ready-set");
+      const board = yield* ready;
+      expect(board.projects?.[0]?.needs).toBe(1);
+      expect(primaryAction(board.tasks[0]!)).toEqual({
+        kind: "release-set",
+        workflow: "ready-set",
+        members: [
+          { run: first!, offer: "release", mr: MR, head: HEAD },
+          { run: second!, offer: "release", mr: OTHER, head: NEXT },
+        ],
+      });
+      const reviewed = { [MR]: HEAD, [OTHER]: NEXT };
+      const invoke = { runId: first!, offer: "release", input: {}, reviewed, request: "set" };
+      const stale = yield* door
+        .invoke({ ...invoke, request: "moved", reviewed: { [MR]: HEAD, [OTHER]: HEAD } })
+        .pipe(Effect.result);
+      expect(stale._tag).toBe("Failure");
+      const started = yield* door.invoke(invoke);
+      const run = yield* until(
+        () => host.status(started.runId),
+        (one) => one?.status.status === "complete",
+      );
+      expect(run?.input).toMatchObject({ mr: `${MR} ${OTHER}`, ship: "release" });
+      expect((yield* (yield* Host).place(started.runId)).authority.started).toMatchObject({
+        door: "desktop",
+        reviewed,
+      });
+    }),
+  ));
+
 test("a Shared branch handoff needs you until checks fail or the request closes or merges", () =>
   inHost(
     Effect.gen(function* () {
@@ -219,6 +265,12 @@ test("a Shared branch handoff needs you until checks fail or the request closes 
         );
         expect(lost.tasks[0]?.needs).toBeUndefined();
         expect(lost.tasks[0]?.offer).toBeNull();
+        expect(
+          Arr.some(
+            cardActions(lost.tasks[0]!),
+            (action) => action.kind === "offer" && !action.offer.unavailable,
+          ),
+        ).toBe(false);
         expect(lost.projects?.[0]?.needs).toBe(0);
       }
     }),

@@ -462,6 +462,7 @@ export const ActionSchema = Schema.Union([
   }),
   Schema.Struct({
     kind: Schema.Literal("take_offer"),
+    reviewed: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
     run: Schema.String,
     offer: Schema.String,
     inputs: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),

@@ -738,6 +738,7 @@ export default defineWorkflow({
     },
   },
   title: "release — merge and tag a merge request on a human's go",
+  releaseSet: "mr",
   description:
     "Takes one merge request the rest of the way: it waits, at no model cost, until the merge request is approved, answered, green and mergeable at a head the Run's checks proved, asks the human for the go, then claims the repository, merges at that head, tags the release and reads the tag back on origin. An application is staged, from its merge request before the merge or from its tag after it, and goes to production on the human's go. Given several, it releases each by a Release Run of its own, a blocker's before those waiting on it.",
   input: Schema.Struct({
@@ -925,10 +926,16 @@ export default defineWorkflow({
       if (tagOnly && start._tag !== "Merged") {
         return yield* fail(`${mr} is not merged, so nothing was tagged`);
       }
-      if (asked.head !== undefined && !("head" in start && start.head === asked.head)) {
+      const parent = place.lineage[1];
+      const reviewed =
+        setChild && parent !== undefined
+          ? (yield* host.place(parent)).authority.started?.reviewed?.[mr]
+          : undefined;
+      const pinned = reviewed ?? asked.head;
+      if (pinned !== undefined && !("head" in start && start.head === pinned)) {
         const now = "head" in start ? `at ${short(start.head)}` : Str.toLowerCase(start._tag);
         return yield* fail(
-          `${mr} is ${now} now, not at ${short(asked.head)} as reviewed, so nothing was released`,
+          `${mr} is ${now} now, not at ${short(pinned)} as reviewed, so nothing was released`,
         );
       }
       const given =
@@ -938,7 +945,7 @@ export default defineWorkflow({
               name: "given-go",
               success: Schema.NullOr(GivenGo),
               execute: Effect.gen(function* () {
-                if (!(yield* releasedByHuman(place))) {
+                if (reviewed === undefined && !(yield* releasedByHuman(place))) {
                   return null;
                 }
                 const at = yield* host

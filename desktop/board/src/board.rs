@@ -30,7 +30,7 @@ use cards::{CardAction, Disposition};
 use clicks::{BoardState, Gesture, Landed};
 use collie_desktop_protocol::generated::{
     CardDetailSuccess, CardDetailSuccessCheck, CredentialsSuccess, FlockItem, KeptRecord,
-    OffersSuccessItem, Proposal, Question, TaskRunsSuccess, WorkflowsSuccessItem,
+    OffersSuccessItem, Proposal, Question, ReleaseSet, TaskRunsSuccess, WorkflowsSuccessItem,
 };
 use questionnaire::{Does, Event, Questionnaire};
 use rune::TextEdit;
@@ -139,11 +139,16 @@ pub enum Dialog {
         edit: TextEdit,
         as_of: Option<f64>,
     },
+    ReleaseSet {
+        card: String,
+        set: ReleaseSet,
+        selected: HashSet<usize>,
+    },
     Offers {
         card: String,
         installation: String,
         run: String,
-        heads: Vec<(String, String)>,
+        heads: HashMap<String, String>,
         as_of: Option<f64>,
         /// The offer a button named already, by its key.
         chosen: Option<String>,
@@ -1206,15 +1211,12 @@ impl App {
         self.draw_receipts();
     }
 
-    pub fn start_in_task(&mut self, key: &str) {
+    pub fn open_queued(&mut self, key: &str) {
         let Some(card) = self.placed_by(key) else {
             return;
         };
         let installation = card.installation.to_string();
-        let (instruction, preset) = match &card.task.release_set {
-            Some(set) => (set.mrs.join(" "), Some(set.workflow.clone())),
-            None => (card.task.sentence.clone(), None),
-        };
+        let instruction = card.task.sentence.clone();
         let mut checkout = TextEdit::new(PROJECTS_ROOT_OPTION);
         checkout.focused = false;
         self.board.dialog = Some(Dialog::Queued {
@@ -1228,7 +1230,7 @@ impl App {
             why: None,
             opened: 0,
             read_for: None,
-            preset,
+            preset: None,
         });
         self.read_workflows();
     }
@@ -1519,7 +1521,17 @@ impl App {
                 self.open_offers(key, installation, run, as_of, Some(offer.id.clone()))
             }
             CardAction::Offers => self.open_offers(key, installation, run, as_of, None),
-            CardAction::ReleaseSet => self.start_in_task(key),
+            CardAction::ReleaseSet => {
+                if as_of.is_none()
+                    && let Some(set) = card.task.release_set.clone()
+                {
+                    self.board.dialog = Some(Dialog::ReleaseSet {
+                        card: key.into(),
+                        set,
+                        selected: HashSet::new(),
+                    });
+                }
+            }
             CardAction::Resume => {
                 self.act(&installation, json!({"_tag": "Resume", "runId": run}), None);
             }
@@ -1737,10 +1749,59 @@ impl App {
         );
     }
 
-    fn offers_read(&mut self, read: Vec<OffersSuccessItem>) {
-        let Some(Dialog::Offers { offers, chosen, .. }) = &mut self.board.dialog else {
+    fn release_selected(&mut self) {
+        let Some(Dialog::ReleaseSet {
+            card,
+            set,
+            selected,
+        }) = &self.board.dialog
+        else {
             return;
         };
+        let Some(placed) = self.placed_by(card) else {
+            return;
+        };
+        if placed.as_of.is_some() || placed.task.release_set.as_ref() != Some(set) {
+            return;
+        }
+        let mut members = set
+            .members
+            .iter()
+            .enumerate()
+            .filter_map(|(at, member)| selected.contains(&at).then_some(member));
+        let Some(first) = members.next() else { return };
+        let mut action =
+            json!({"_tag": "Invoke", "runId": first.run, "offer": first.offer, "input": {}});
+        if selected.len() == 1 {
+            action["head"] = json!(first.head);
+        } else {
+            let reviewed: serde_json::Map<String, Value> = std::iter::once(first)
+                .chain(members)
+                .map(|one| (one.mr.clone(), json!(one.head)))
+                .collect();
+            action["reviewed"] = Value::Object(reviewed);
+        }
+        let installation = placed.installation.to_string();
+        self.board.dialog = None;
+        self.act(&installation, action, None);
+    }
+
+    fn offers_read(&mut self, mut read: Vec<OffersSuccessItem>) {
+        let Some(Dialog::Offers {
+            offers,
+            chosen,
+            heads,
+            run,
+            ..
+        }) = &mut self.board.dialog
+        else {
+            return;
+        };
+        read.retain(|offer| {
+            offer.ships.is_none()
+                || offer.unavailable.is_some()
+                || heads.contains_key(offer.run.as_ref().unwrap_or(run))
+        });
         let named = chosen
             .as_ref()
             .and_then(|chosen| read.iter().find(|o| &offer_key(o) == chosen).cloned());
@@ -1806,8 +1867,8 @@ impl App {
             "offer": offer.id,
             "input": input,
         });
-        if offer.ships.is_some()
-            && let Some((_, head)) = heads.iter().find(|(run, _)| run == owner)
+        if offer.pins_head == Some(true)
+            && let Some(head) = heads.get(owner)
         {
             action["head"] = json!(head);
         }
@@ -2068,6 +2129,7 @@ impl App {
             Some(
                 Dialog::Words { card, .. }
                 | Dialog::Offers { card, .. }
+                | Dialog::ReleaseSet { card, .. }
                 | Dialog::Proposal { card, .. }
                 | Dialog::Check { card, .. },
             ) => card.clone(),
@@ -2077,6 +2139,12 @@ impl App {
             self.board.dialog = None;
             return;
         };
+        if let Some(Dialog::ReleaseSet { set, .. }) = &self.board.dialog
+            && (placed.as_of.is_some() || placed.task.release_set.as_ref() != Some(set))
+        {
+            self.board.dialog = None;
+            return;
+        }
         let now = match &placed.task.decision {
             Some(collie_desktop_protocol::generated::Decision::Proposal(p)) => Some(p.clone()),
             _ => None,

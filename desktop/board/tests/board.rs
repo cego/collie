@@ -682,52 +682,61 @@ fn invoking_an_offer_accepts_both_numbers_and_free_text_for_the_same_argument() 
 
 #[test]
 fn a_confirmed_shipping_offer_waits_for_its_named_button_and_keeps_the_proved_head() {
-    let harness = Harness::new();
-    let mut state = app(
-        &harness,
-        vec![snapshot(
-            &pc(),
-            vec![task(
-                "t1",
-                "Shipped",
-                "done",
-                json!({
-                    "shipping": "merge", "needs": true, "phase": "review",
-                    "mrs": [{
-                        "id": "github.com/cego/shop#1", "mr": "https://github.com/cego/shop/pull/1",
-                        "label": "cego/shop#1", "short": "shop#1", "run": "r-t1", "state": "open",
-                        "head": "abcdef1", "ready": true, "waitsOn": []
-                    }]
-                }),
+    for pins in [false, true] {
+        let harness = Harness::new();
+        let mut state = app(
+            &harness,
+            vec![snapshot(
+                &pc(),
+                vec![task(
+                    "t1",
+                    "Shipped",
+                    "done",
+                    json!({
+                        "shipping": "merge", "needs": true, "phase": "review",
+                        "mrs": [{
+                            "id": "github.com/cego/shop#1", "mr": "https://github.com/cego/shop/pull/1",
+                            "label": "cego/shop#1", "short": "shop#1", "run": "r-t1", "state": "open",
+                            "head": "abcdef1", "ready": true, "waitsOn": []
+                        }]
+                    }),
+                )],
             )],
-        )],
-    );
-    state.do_action(
-        "inst-pc:t1",
-        &collie_desktop_board::board::cards::CardAction::Offers,
-    );
-    harness.fake.answer(
-        "offers",
-        Ok(json!([{
-            "id": "merge", "title": "Merge", "workflow": "release", "arguments": null,
-            "kind": "follow-up", "ships": "merge", "primary": true, "unavailable": null,
-            "confirm": "Merges it and stops: nothing is tagged or deployed."
-        }])),
-    );
-    let mut runtime = runtime(state);
-    settle(&harness, &mut runtime);
-    press(&mut runtime, "offer-merge");
-    assert!(acts(&harness).is_empty(), "nothing is taken before its yes");
-    assert_eq!(
-        node(&runtime, "offer-confirm").expect("what it does")["name"],
-        "Merges it and stops: nothing is tagged or deployed."
-    );
-    assert_eq!(node(&runtime, "invoke").unwrap()["name"], "Merge");
-    press(&mut runtime, "invoke");
-    assert_eq!(
-        acts(&harness)[0]["action"],
-        json!({"_tag": "Invoke", "runId": "r-t1", "offer": "merge", "input": {}, "head": "abcdef1"})
-    );
+        );
+        state.do_action(
+            "inst-pc:t1",
+            &collie_desktop_board::board::cards::CardAction::Offers,
+        );
+        harness.fake.answer(
+            "offers",
+            Ok(json!([{
+                "id": "merge", "title": "Merge", "workflow": "release", "arguments": null,
+                "kind": "follow-up", "ships": "merge", "primary": true, "unavailable": null,
+                "pinsHead": pins, "confirm": "Merges it and stops: nothing is tagged or deployed."
+            }, {
+                "id": "merge", "title": "Closed", "workflow": "release", "arguments": null,
+                "kind": "follow-up", "ships": "merge", "primary": false, "unavailable": null,
+                "run": "r-closed"
+            }])),
+        );
+        let mut runtime = runtime(state);
+        settle(&harness, &mut runtime);
+        assert!(node(&runtime, "offer-r-closed:merge").is_none());
+        press(&mut runtime, "offer-merge");
+        assert!(acts(&harness).is_empty(), "nothing is taken before its yes");
+        assert_eq!(
+            node(&runtime, "offer-confirm").expect("what it does")["name"],
+            "Merges it and stops: nothing is tagged or deployed."
+        );
+        assert_eq!(node(&runtime, "invoke").unwrap()["name"], "Merge");
+        press(&mut runtime, "invoke");
+        let mut expected =
+            json!({"_tag": "Invoke", "runId": "r-t1", "offer": "merge", "input": {}});
+        if pins {
+            expected["head"] = json!("abcdef1");
+        }
+        assert_eq!(acts(&harness)[0]["action"], expected);
+    }
 }
 
 #[test]
@@ -2701,12 +2710,8 @@ fn startables(workflows: Vec<(&str, &str, Vec<&str>)>) -> Value {
 }
 
 #[test]
-fn a_ready_set_starts_the_offered_workflow_in_its_task_with_both_requests() {
+fn a_ready_set_requires_a_choice_for_each_head_and_invokes_the_owning_offer() {
     let harness = Harness::new();
-    harness.fake.will_answer(
-        "workflows",
-        Ok(startables(vec![("ship", "Release", vec!["mr"])])),
-    );
     let members = [
         "https://github.com/cego/shop/pull/1",
         "https://github.com/cego/shop/pull/2",
@@ -2716,7 +2721,10 @@ fn a_ready_set_starts_the_offered_workflow_in_its_task_with_both_requests() {
         "Ship changes",
         "done",
         json!({"phase": "review", "needs": true, "shipping": "merge",
-            "releaseSet": {"workflow": "ship", "mrs": members}}),
+        "releaseSet": {"workflow": "ship", "members": [
+            {"run":"r-one", "offer":"deliver", "mr":members[0], "head":"abcdef1"},
+            {"run":"r-two", "offer":"deliver", "mr":members[1], "head":"abcdef2"}
+        ]}}),
     );
     let mut runtime = runtime_of(&harness, vec![snapshot(&pc(), vec![card])]);
     settle(&harness, &mut runtime);
@@ -2724,11 +2732,18 @@ fn a_ready_set_starts_the_offered_workflow_in_its_task_with_both_requests() {
     choose(&mut runtime, "Release set…");
     settle(&harness, &mut runtime);
     assert!(acts(&harness).is_empty());
-    press(&mut runtime, "queued-start");
+    assert!(has_state(
+        &node(&runtime, "release-selected").unwrap(),
+        "disabled"
+    ));
+    press(&mut runtime, "review-0");
+    press(&mut runtime, "review-1");
+    assert!(acts(&harness).is_empty());
+    press(&mut runtime, "release-selected");
     assert_eq!(
         acts(&harness)[0]["action"],
-        json!({"_tag": "Start", "task": "pair", "workflow": "ship",
-            "input": {"workspace": "projects-root", "mr": members.join(" ")}})
+        json!({"_tag": "Invoke", "runId": "r-one", "offer": "deliver", "input": {},
+            "reviewed": {(members[0]):"abcdef1", (members[1]):"abcdef2"}})
     );
 }
 

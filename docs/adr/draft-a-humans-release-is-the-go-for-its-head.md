@@ -16,7 +16,10 @@ one of:
 
 - a human's answer **Release** to the question of the Release Run's parent, as implement's
   "What next?";
-- a human taking the **Release** offer of the Run whose merge request it is.
+- a human taking the **Release** offer of the Run whose merge request it is,
+  individually or by selecting that head in **Release set**. For a set, the host
+  records each selected request and head with the human start. A merge child reads
+  only its own entry from its parent's start. A plain workflow start has no selections.
 
 A human is a front door a person types into — the board, Desktop, a terminal — or chat
 carrying the human's own words of that turn, as Collie reads a human elsewhere. The Release

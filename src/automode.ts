@@ -9,6 +9,7 @@ import type { Runner } from "./mr";
 import { redact, scrub } from "./redact";
 
 export const StartedSchema = Schema.Struct({
+  reviewed: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
   door: Schema.Literals(["board", "desktop", "cli-tty", "chat"]),
   words: Schema.String,
 });

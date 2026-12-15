@@ -726,10 +726,10 @@ The card stays in Review & test and the **Needs you only** filter keeps it visib
 On a finished implement Run, **Release** merges, tags and deploys. **Merge** in the
 menu merges and stops. A merge into a Shared branch offers **Merge** alone.
 Taking either offer gives your first Go for the proved head. If the head moves or an
-approval is withdrawn, that Go no longer holds. When several requests are ready for
-the same Release workflow, **Release set…** lists them in the start form. Review the
-list before starting. Each child asks for its own Go. You can also take a single
-request's offer from the menu.
+approval is withdrawn, that Go no longer holds. **Release set…** lists ready requests
+whose offers support a set. Tick each head you approve, then choose **Release selected**.
+That gives the first Go for each selected head. You can also take one request's offer
+from the menu. A request that loses readiness loses its shipping actions.
 
 The handoff mark clears while the Release Run works. An open Go for **Merge**,
 **Stage** or **Deploy** needs you again and uses the existing answer buttons. The host checks

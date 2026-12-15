@@ -784,7 +784,15 @@ pub enum Settled {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ReleaseSet {
     pub workflow: String,
-    pub mrs: Vec<String>,
+    pub members: Vec<Member>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Member {
+    pub run: String,
+    pub offer: String,
+    pub mr: String,
+    pub head: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -3525,6 +3533,8 @@ pub struct Invoke {
     pub input: InvokeInput,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub head: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reviewed: Option<std::collections::BTreeMap<String, String>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -3977,6 +3987,10 @@ pub enum ManagerRotateTag {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct OffersSuccessItem {
+    #[serde(rename = "pinsHead", default, skip_serializing_if = "Option::is_none")]
+    pub pins_head: Option<bool>,
+    #[serde(rename = "releaseSet", default, skip_serializing_if = "Option::is_none")]
+    pub release_set: Option<bool>,
     #[serde(rename = "textField", default, skip_serializing_if = "Option::is_none")]
     pub text_field: Option<String>,
     pub id: String,
