@@ -512,6 +512,32 @@ fn a_session_used_faster_than_its_window_passes_reads_ahead_of_pace_and_a_slower
 }
 
 #[test]
+fn usage_leaves_room_for_the_page_title_with_the_sidebar_unfolded() {
+    let harness = Harness::new();
+    let mut runtime = usage_runtime(&harness);
+    runtime.state.nav.rail = Some(false);
+    runtime.set_viewport((960.0, 720.0), 1.0);
+    harness.fake.answer(
+        "usage",
+        Ok(json!([machine(
+            "vm",
+            vec![reading(json!({})), chatgpt(json!({}))]
+        )])),
+    );
+    settle(&harness, &mut runtime);
+    runtime.frame_at(100.0);
+    runtime.settle_all();
+    runtime.frame(0.0);
+    let ([x, _, w, _], _) = runtime.presented("crumb-here").unwrap();
+    let ([start, _, _, _], _) = runtime.presented("new-task").unwrap();
+    assert!(
+        x + w <= start,
+        "Usage ends at {}, New Task starts at {start}",
+        x + w
+    );
+}
+
+#[test]
 fn a_window_of_kind_other_reads_no_pace() {
     let harness = Harness::<App>::new();
     let mut runtime = usage_runtime(&harness);

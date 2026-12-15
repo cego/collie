@@ -294,8 +294,16 @@ fn terminals(app: &App) -> Vec<Item> {
     live.into_iter().chain(unopened).chain(panes).collect()
 }
 
-pub fn switcher_button(k: &Kit) -> El {
-    Button::new("Go to a page, Project, Task or terminal")
+pub fn switcher_button(app: &App, k: &Kit) -> El {
+    let label = "Go to a page, Project, Task or terminal";
+    if !app.rail() && app.nav.window.is_some_and(|width| width < TOOLBAR_FOLDS) {
+        return IconButton::new(&icons::SEARCH)
+            .label(label)
+            .on_press(|app: &mut App| app.open_switcher())
+            .build(k)
+            .key("quick-switcher");
+    }
+    Button::new(label)
         .icon(&icons::SEARCH)
         .variant(ButtonVariant::Outline)
         .control_size(ControlSize::Small)

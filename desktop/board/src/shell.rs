@@ -929,7 +929,7 @@ pub fn view(app: &App, cx: &mut Cx<App>) -> El {
                 .leading(rail_toggle(rail, k))
                 .leading(titlebar::breadcrumb(app, k))
                 .trailing(titlebar::new_task_button(app, k))
-                .trailing(titlebar::switcher_button(k));
+                .trailing(titlebar::switcher_button(app, k));
             if let Some(update) = crate::updates::toolbar(app, k) {
                 toolbar = toolbar.trailing(update);
             }
