@@ -2727,6 +2727,32 @@ test("Flock chat creates a Project on the named Machine and changes a repository
     }),
   ));
 
+test("a Project created with no Machine named goes to this computer's Machine, and with none here changes nothing", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const asked: Array<Asked> = [];
+      const creating = (machines: ReadonlyArray<ChatMachine>) =>
+        callFlockTool({ ...flockOf(asked), machines: () => machines }, "collie_do", {
+          actions: [{ kind: "project_create", name: "Reviews" }],
+        }).pipe(Effect.provide(platformLayer));
+      const pc = machine("mk-pc", [], asked);
+      const vm = machine("vm-mk", [], asked);
+      expect(yield* creating([vm, { ...pc, local: true }])).toBe("project_create: applied");
+      expect(Arr.map(asked, ({ machine, op }) => `${machine} ${op}`)).toEqual([
+        "mk-pc declare",
+        "mk-pc act",
+      ]);
+      expect(asked.at(-1)?.payload).toMatchObject({
+        actions: [{ kind: "project_create", name: "Reviews" }],
+      });
+      asked.length = 0;
+      expect(yield* creating([vm, pc])).toBe(
+        'project_create: failed — Name the Machine this is for in its "machine" field. Nothing was done.',
+      );
+      expect(asked).toEqual([]);
+    }),
+  ));
+
 const projectFlock = (asked: Array<Asked>) => ({
   ...flockOf(asked),
   scope: PAYMENTS,

@@ -268,7 +268,7 @@ creates each one no Project was ever created from or named.
 with its revision, when it was last changed, by whom, and the prefill it came from, if any.
 The **Project chat** reads it, and every **Run** started in the Project gets it in its Task
 briefing, dated and attributed. It is context with the standing of the human's earlier
-words, never **Authority** or a **Go**. Only a human writes it; an agent's edit is a Proposal
+words, never **Authority** or a **Go**. Only a human, or a chat on the human's words, writes it; an agent's edit is a Proposal
 with one `project_description` action that waits, as **Guidance** does, for a human to accept
 it; any Actor may decline it. A write or an accept that names a revision that is no longer
 current is refused. It says what the Project is; **Guidance** is

@@ -1544,11 +1544,16 @@ const placeOne = Effect.fnUntraced(function* (action: JsonObject, known: Boards,
     if (Result.isFailure(named)) {
       return Result.fail(named.failure);
     }
-    if (named.success === null && known.length > 1) {
+    const here =
+      kind === "project_create"
+        ? Arr.findFirst(known, ({ machine, board }) => machine.local === true && board !== null)
+        : Option.none();
+    const machine = named.success ?? Option.getOrNull(Option.map(here, ({ machine }) => machine));
+    if (machine === null && known.length > 1) {
       return Result.fail('Name the Machine this is for in its "machine" field. Nothing was done.');
     }
     const { machine: _, ...local } = action;
-    return Result.succeed({ machine: named.success, action: local });
+    return Result.succeed({ machine, action: local });
   }
   if (pipe(kind, Str.startsWith("schedule_"))) {
     const named = machineField(action, known);

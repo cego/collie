@@ -3229,6 +3229,16 @@ Project's Manager with `collie_ask_managers` and says the answer came from there
 needs your choice, it asks with the option it recommends first, labelled "(Recommended)", and
 each option's evidence in its description.
 
+On your words, any chat (the Flock chat, a Project's or the Home's) writes a Project's
+description with `project_describe`, accepts, rewords or declines a waiting description or
+guidance proposal with `confirm` or `decline`, and hands a ready spec to Collie with
+`task_start` at once, as you would on the board. An agent acting without your words, such as a
+Project's Manager in a turn Desktop or the Flock chat started, proposes instead: the
+description or guidance waits on About or Guidance for your answer, and its hand-over waits on
+the Task for your yes. A Project the Flock chat creates with no Machine named goes to this
+computer's Machine, as **New Project** does. With several Machines reachable and none of them
+this computer, it is refused with "Name the Machine", and nothing is created.
+
 A Project chat's Manager acts on its own only on the Tasks in its Project now. The Project
 chat names its Project with each request it sends a Machine. When the Manager acts without
 your words, as in a turn the Flock chat asked of it, the Machine checks each Task the action

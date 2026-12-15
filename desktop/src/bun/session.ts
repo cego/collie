@@ -111,6 +111,7 @@ no Machine named is refused when several are reachable. A saved start has no her
 attachments. Name each Schedule as <machine>:<name> when reporting what happened.
 
 A cleanup or home_cleanup, through collie_propose, names the Machine it sweeps in machine.
+A project_create that names no machine goes to this computer's Machine.
 
 A message that starts "${DESKTOP_SAID}" is Desktop handing you News, not the human
 speaking: tell them briefly what in it needs them, and do nothing they have not asked for.

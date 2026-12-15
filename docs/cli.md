@@ -909,7 +909,7 @@ what the human just said. An agent, and a script whose standard input is not a t
 refused with nothing written, and told to propose the whole new text instead, through
 `collie_propose` and one `project_description` action naming the Project, the text and the
 revision it read as `base`, with its reason as the interpretation. That proposal waits for
-the operator alone: `collie confirm <id> --hash <hash>` writes it, `--text` writes your own
+a door that speaks for the human: `collie confirm <id> --hash <hash>` writes it, `--text` writes your own
 wording instead, and `collie decline` writes nothing. A proposal whose `base` the description
 has since moved past is refused `stale_base`, and one whose text, or your wording, is over the
 limit is refused `too_long`; either stays pending, and nothing is written. An empty `--text`
