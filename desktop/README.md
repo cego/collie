@@ -140,6 +140,31 @@ Zig global cache in that cache's `global` rather than `~/.cache/zig`: Zig 0.17.1
 package tarballs another Zig build (a full Ghostty build, say) left in `~/.cache/zig/p`. The cost
 is that compiler_rt and libc++ are built once per cache dir, not once per machine.
 
+### New Task scenes
+
+From `desktop/`, build once and run each scene with a private home and state directory.
+The example uses a fake core and the bundled OpenCode fonts. This captures the five
+states at 960×720 in light mode. Repeat with `--theme dark` and both themes at
+`--size 1440x900` for the full comparison.
+
+```sh
+cargo build --locked -p collie-desktop-board --example scenes
+sandbox=$(mktemp -d)
+mkdir -p "$sandbox/state"
+for state in empty filled pending read-refused create-refused; do
+  HOME="$sandbox" XDG_STATE_HOME="$sandbox/state" XDG_RUNTIME_DIR="$sandbox" \
+    target/debug/examples/scenes --scene "new-task-$state" --size 960x720 \
+    --theme light --scale 1 --at 1 --snap "$sandbox/$state.png" --tree "$sandbox/$state.json"
+done
+```
+
+`new-task-project` stops on the Atlas board on Studio, with Laptop as the local
+Machine. To exercise either opener, use that scene with `--script` and a JSON file
+containing `[{"t":0.5,"key":"new-task"}]` or `[{"t":0.5,"key":"planning-new-task"}]`.
+The pending scene holds the checkout request open. The two refusals come from the
+checkout read and Task creation respectively. The filled scene chooses the Atlas
+checkout from a list that also has two clones named maps.
+
 ## Implementation and historical spike notes
 
 ### What the generator could not map faithfully

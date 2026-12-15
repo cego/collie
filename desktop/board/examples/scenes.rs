@@ -4,7 +4,7 @@
 
 use collie_desktop_board::calls::testing::Harness;
 use collie_desktop_board::{App, view};
-use rune::AppSpec;
+use rune::{AppSpec, Env, Key, KeyEvent, Runtime};
 use serde_json::{Value, json};
 
 const FLOCK: &str = include_str!("../../fixtures/flock.ndjson");
@@ -1114,6 +1114,36 @@ fn settings_notifications(app: &mut App) {
 
 type Scene = (&'static str, fn(&mut App));
 
+#[test]
+fn filled_new_task_shows_the_chosen_checkout() {
+    let mut app = App::default();
+    new_task_filled(&mut app);
+    let mut runtime = Runtime::new(app, view, (960.0, 720.0), Env::default());
+    runtime.frame(0.0);
+    assert!(
+        runtime
+            .elements()
+            .iter()
+            .any(|e| { e.label.as_deref() == Some("In Atlas. Plans in atlas on Studio.") })
+    );
+}
+
+#[test]
+fn new_task_scenes_distinguish_a_pending_read_from_each_refusal() {
+    for (scene, marker) in [
+        ("new-task-pending", "new-task-checkouts-reading"),
+        ("new-task-read-refused", "new-task-checkouts-why"),
+        ("new-task-create-refused", "new-task-why"),
+    ] {
+        let mut app = App::default();
+        let (_, show) = SCENES.iter().find(|(name, _)| *name == scene).expect(scene);
+        show(&mut app);
+        let mut runtime = Runtime::new(app, view, (960.0, 720.0), Env::default());
+        runtime.frame(0.0);
+        assert!(runtime.find(marker).is_some(), "{scene} must show {marker}");
+    }
+}
+
 const SCENES: &[Scene] = &[
     ("board", board),
     ("record", record),
@@ -1163,7 +1193,130 @@ const SCENES: &[Scene] = &[
     ("receipt", receipt),
     ("new-project", new_project),
     ("new-project-changed", new_project_changed),
+    ("new-task-project", |app| {
+        new_task_project(app);
+    }),
+    ("new-task-empty", |app| {
+        new_task_empty(app);
+    }),
+    ("new-task-pending", |app| {
+        new_task_pending(app);
+    }),
+    ("new-task-read-refused", new_task_read_refused),
+    ("new-task-filled", |app| {
+        new_task_filled(app);
+    }),
+    ("new-task-create-refused", new_task_create_refused),
 ];
+
+fn new_task_project(app: &mut App) -> Harness<App> {
+    let harness = Harness::new();
+    app.core = Some(harness.core.clone());
+    let atlas = json!({"installation": "studio", "id": "atlas", "name": "Atlas",
+        "starred": false, "archived": false, "tasks": 0, "needs": 0,
+        "repository": "github.com/example/atlas", "forge": "github"});
+    for (machine, projects) in [
+        (
+            json!({"installation": "local", "profile": "local", "name": "Laptop"}),
+            json!([]),
+        ),
+        (
+            json!({"installation": "studio", "profile": "studio", "name": "Studio",
+            "target": "studio.example.org"}),
+            json!([atlas]),
+        ),
+    ] {
+        app.apply(
+            serde_json::from_value(json!({"machine": machine, "message": {
+                "_tag": "Snapshot", "installation": machine["installation"], "build": "0.118.0",
+                "protocol": 7, "files": true, "herds": [], "tasks": [], "seq": 1,
+                "projects": projects
+            }}))
+            .unwrap(),
+        );
+    }
+    app.nav.scope = Some(collie_desktop_board::board::model::Scope {
+        installation: "studio".into(),
+        id: "atlas".into(),
+    });
+    harness
+}
+
+fn new_task_empty(app: &mut App) -> Harness<App> {
+    let harness = new_task_project(app);
+    app.open_new_task();
+    harness
+}
+
+fn new_task_pending(app: &mut App) -> Harness<App> {
+    let harness = new_task_empty(app);
+    app.change_new_task();
+    harness
+}
+
+fn new_task_read_refused(app: &mut App) {
+    let harness = new_task_pending(app);
+    assert!(
+        harness
+            .fake
+            .refuse("checkouts", "Studio cannot read the Projects directory.")
+    );
+    harness.settle(app);
+}
+
+fn new_task_filled(app: &mut App) -> Harness<App> {
+    let harness = new_task_pending(app);
+    let checkouts: Vec<_> = [
+        "/projects/atlas",
+        "/projects/maps",
+        "/projects/archive/geography/regional-exports/previous-release/maps",
+        "/projects/atlas-geographic-data-import-and-validation-service",
+        "/projects/tiles",
+        "/projects/labels",
+        "/projects/routes",
+        "/projects/elevation",
+        "/projects/search",
+    ]
+    .into_iter()
+    .map(|path| {
+        let name = path.rsplit('/').next().unwrap();
+        json!({"path": path, "repository": format!("github.com/example/{name}"), "forge": "github"})
+    })
+    .collect();
+    assert!(harness.fake.answer("checkouts", Ok(json!(checkouts))));
+    harness.settle(app);
+    let mut runtime = Runtime::new(std::mem::take(app), view, (960.0, 720.0), Env::default());
+    let tap = |runtime: &mut Runtime<App>, key: &str| {
+        runtime.frame(1.0);
+        runtime.settle_all();
+        runtime.frame(0.0);
+        let (x, y) = runtime.find(key).expect(key);
+        runtime.pointer_move(x, y);
+        runtime.frame(1.0);
+        runtime.pointer_down(x, y);
+        runtime.frame(0.05);
+        runtime.pointer_up(x, y);
+        runtime.frame(1.0);
+    };
+    tap(&mut runtime, "new-task-goal");
+    runtime.key(KeyEvent {
+        key: Key::Text("Show closed trails on the map.\nKeep offline maps usable.".into()),
+        mods: Default::default(),
+    });
+    tap(&mut runtime, "new-task-checkout:/projects/atlas");
+    *app = runtime.state;
+    harness
+}
+
+fn new_task_create_refused(app: &mut App) {
+    let harness = new_task_filled(app);
+    app.create_task();
+    assert!(harness.fake.refuse(
+        "createTask",
+        "Studio could not create the Task. The disk is full."
+    ));
+    harness.settle(app);
+}
 
 fn readme_of(repository: &str, text: &str) -> Value {
     json!({"sources": [{"kind": "readme", "name": "README.md",
