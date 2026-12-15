@@ -1,0 +1,530 @@
+import * as Arr from "effect/Array";
+import { describe, expect, test } from "bun:test";
+import { BunServices } from "@effect/platform-bun";
+import { Cause, Effect, FileSystem, Schema } from "effect";
+import { fakeChannel } from "./support/compaction";
+import { runEffect } from "./support/effect";
+import {
+  COLLIE_AGY_HOOKS,
+  COLLIE_AGY_MCP_ENTRY,
+  agyCheckpoints,
+  agyContextTokens,
+  agyHookScript,
+  agyMcpScript,
+  agyTranscriptPath,
+  ensureAgyConfig,
+  recordAgyEvent,
+} from "../src/antigravity";
+import { agyEntries } from "../src/catalogue-model";
+import { COMPACTION_PORTS, VERIFIED_VERSIONS, writeEvent } from "../src/compactors";
+import type { AgentContext } from "../src/compaction";
+import { probeAntigravity, probeLinearMcp } from "../src/connection-probes";
+import { HARNESSES, harnessBinary, resolveChoice, sessionArgs, startArgs } from "../src/harness";
+import { parseJson, stringifyJson } from "../src/json";
+import { readOwnWords } from "../src/own-words";
+import { HARNESS_NAMES, parseSetting } from "../src/settings";
+import { epochMs } from "../src/time";
+import { agyTrust } from "../src/trust";
+import { agyReading } from "../src/usage";
+import { readSource } from "../src/usage-ledger-model";
+import { agyUsage, subscriptionOf } from "../src/usage-model";
+import type { JsonObject } from "../src/schema";
+import type { PluginEnv } from "../src/env";
+
+const run = <A, E>(effect: Effect.Effect<A, E, BunServices.BunServices>) =>
+  Effect.runPromise(effect.pipe(Effect.provide(BunServices.layer)));
+
+const sampleEnv = (home: string, cwd: string) =>
+  ({
+    pluginRoot: cwd,
+    stateDir: `${home}/.collie/state`,
+    userDir: `${home}/.collie/config`,
+    collieDir: `${cwd}/.collie`,
+    claudeManagedDir: `${home}/.claude-managed`,
+    gitlabLogin: null,
+    githubLogin: null,
+    cwd,
+    cwdExplicit: false,
+    home,
+    raw: {},
+  }) satisfies PluginEnv;
+
+describe("Antigravity harness identity and adapter", () => {
+  test("registers id antigravity with binary kind agy and full CLI flags", () => {
+    expect(HARNESS_NAMES).toContain("antigravity");
+    expect(parseSetting("harness", "antigravity")).toEqual({ value: "antigravity" });
+    expect(parseSetting("models.antigravity", "custom-model")).toEqual({
+      value: ["custom-model"],
+    });
+    const adapter = HARNESSES.antigravity!;
+    expect(adapter.id).toBe("antigravity");
+    expect(adapter.kind).toBe("agy");
+    expect(harnessBinary("antigravity")).toBe("agy");
+    expect(adapter.skillCommand("retro")).toBe("/retro");
+    expect(adapter.dirArgs?.("/tmp/run")).toEqual(["--add-dir", "/tmp/run"]);
+    expect(startArgs(adapter, "gemini-4-neon-high", "/tmp/persona.md", "xhigh", "auto")).toEqual([
+      "--model",
+      "gemini-4-neon-high",
+      "--effort",
+      "xhigh",
+      "--mode",
+      "auto",
+    ]);
+    expect(startArgs(adapter, "gemini-4-neon-high", "/tmp/persona.md", "max", "bypass")).toEqual([
+      "--model",
+      "gemini-4-neon-high",
+      "--effort",
+      "max",
+      "--dangerously-skip-permissions",
+    ]);
+    expect(sessionArgs("antigravity", { id: "conv-123", resumed: true })).toEqual({
+      lead: [],
+      tail: ["--resume", "conv-123"],
+    });
+    expect(VERIFIED_VERSIONS.get("antigravity")).toBe("1.5.31");
+  });
+
+  test("resolveChoice accepts Antigravity models and efforts", () => {
+    const ok = resolveChoice([
+      { harness: "antigravity", model: "gemini-4-neon-medium", effort: "xhigh" },
+    ]);
+    expect(ok).toEqual({
+      ok: true,
+      choice: { harness: "antigravity", model: "gemini-4-neon-medium", effort: "xhigh" },
+    });
+    const bad = resolveChoice([
+      { harness: "antigravity", model: "gemini-4-neon-medium", effort: "ultra" },
+    ]);
+    expect(bad.ok).toBe(false);
+  });
+});
+
+describe("agyTrust", () => {
+  test("reads and updates trustedWorkspaces in settings.json with backup", () =>
+    run(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const dir = yield* fs.makeTempDirectoryScoped({ prefix: "collie-agy-trust-" });
+          const backupDir = `${dir}/backups`;
+          const workdir = `${dir}/repo`;
+          yield* fs.makeDirectory(backupDir, { recursive: true });
+          yield* fs.makeDirectory(workdir, { recursive: true });
+          const trust = agyTrust(dir, backupDir);
+
+          expect(yield* trust.state(workdir)).toBe("unknown");
+
+          const settingsDir = `${dir}/.gemini/antigravity-cli`;
+          const settingsPath = `${settingsDir}/settings.json`;
+          yield* fs.makeDirectory(settingsDir, { recursive: true });
+          yield* fs.writeFileString(
+            settingsPath,
+            stringifyJson({ model: "Gemini 4 Neon (Medium)", trustedWorkspaces: ["/other"] }, 2),
+          );
+
+          expect(yield* trust.state(workdir)).toBe("untrusted");
+          const granted = yield* trust.grant(workdir);
+          expect(granted.ok).toBe(true);
+          expect(yield* trust.state(workdir)).toBe("trusted");
+          expect(yield* fs.exists(`${backupDir}/agy-settings.json.bak`)).toBe(true);
+          const written = yield* fs.readFileString(settingsPath);
+          expect(written).toContain("/other");
+          expect(written).toContain(workdir);
+        }),
+      ),
+    ));
+});
+
+describe("ensureAgyConfig and wrapper scripts", () => {
+  test("installs env-gated global hooks and MCP config while preserving user entries", () =>
+    run(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const dir = yield* fs.makeTempDirectoryScoped({ prefix: "collie-agy-cfg-" });
+          const cfgDir = `${dir}/.gemini/config`;
+          yield* fs.makeDirectory(cfgDir, { recursive: true });
+          yield* fs.writeFileString(
+            `${cfgDir}/hooks.json`,
+            stringifyJson({ userHook: { Stop: [{ type: "command", command: "echo ok" }] } }, 2),
+          );
+          yield* fs.writeFileString(
+            `${cfgDir}/mcp_config.json`,
+            stringifyJson({ mcpServers: { linear: { url: "https://mcp.linear.app/mcp" } } }, 2),
+          );
+
+          yield* ensureAgyConfig(dir);
+
+          const hooks = parseJson(
+            Schema.JsonObject,
+            yield* fs.readFileString(`${cfgDir}/hooks.json`),
+          );
+          expect(hooks).toMatchObject({
+            userHook: { Stop: [{ type: "command", command: "echo ok" }] },
+            collie: COLLIE_AGY_HOOKS,
+          });
+          const mcp = parseJson(
+            Schema.JsonObject,
+            yield* fs.readFileString(`${cfgDir}/mcp_config.json`),
+          );
+          expect(mcp).toMatchObject({
+            mcpServers: {
+              linear: { url: "https://mcp.linear.app/mcp" },
+              collie: COLLIE_AGY_MCP_ENTRY,
+            },
+          });
+
+          expect(agyHookScript(["/bin/collie"], "/tmp/ctrl", "/tmp/sess", "/dev/tty")).toContain(
+            "herdr agy-hook /tmp/ctrl /tmp/sess /dev/tty",
+          );
+          expect(agyMcpScript(["/bin/collie"], { COLLIE_RUN: "run-1" })).toContain(
+            "export COLLIE_RUN=run-1",
+          );
+        }),
+      ),
+    ));
+});
+
+describe("recordAgyEvent", () => {
+  test("maps lifecycle hooks to OSC 7501, captures conversationId once, and records telemetry", () =>
+    run(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const dir = yield* fs.makeTempDirectoryScoped({ prefix: "collie-agy-hook-" });
+          const controlDir = `${dir}/control/agent-1`;
+          const sessionFile = `${dir}/agent.session`;
+          const tty = `${dir}/tty`;
+          const transcript = `${dir}/transcript.jsonl`;
+          yield* fs.makeDirectory(controlDir, { recursive: true });
+          yield* fs.writeFileString(
+            transcript,
+            `${stringifyJson({
+              step_index: 1,
+              source: "MODEL",
+              type: "PLANNER_RESPONSE",
+              created_at: "2026-12-15T09:00:00Z",
+              model: "gemini-4-neon-medium",
+              input_tokens: 12_000,
+              cache_read_tokens: 30_000,
+              output_tokens: 400,
+            })}\n`,
+          );
+
+          const send = (payload: JsonObject) =>
+            recordAgyEvent(controlDir, sessionFile, tty, stringifyJson(payload), { writeEvent });
+
+          expect(
+            yield* send({
+              hookEventName: "SessionStart",
+              conversationId: "conv-abc",
+              transcriptPath: transcript,
+            }),
+          ).toBe("{}");
+          expect(yield* fs.readFileString(sessionFile)).toBe("conv-abc");
+
+          yield* send({
+            hookEventName: "PreInvocation",
+            conversationId: "conv-other",
+            invocationNum: 0,
+            lastUserInput: "hello\ncollie-delivery:del-1",
+            transcriptPath: transcript,
+          });
+          expect(yield* fs.readFileString(sessionFile)).toBe("conv-abc");
+
+          yield* send({
+            hookEventName: "PreToolUse",
+            conversationId: "conv-abc",
+          });
+          yield* send({
+            hookEventName: "PostInvocation",
+            conversationId: "conv-abc",
+            transcriptPath: transcript,
+          });
+          yield* send({
+            hookEventName: "Stop",
+            conversationId: "conv-abc",
+            fullyIdle: false,
+            terminationReason: "NO_TOOL_CALL",
+            transcriptPath: transcript,
+          });
+          yield* send({
+            hookEventName: "Stop",
+            conversationId: "conv-abc",
+            fullyIdle: true,
+            terminationReason: "NO_TOOL_CALL",
+            transcriptPath: transcript,
+          });
+          yield* send({
+            hookEventName: "Stop",
+            conversationId: "conv-abc",
+            terminationReason: "ERROR",
+            error: "boom",
+            transcriptPath: transcript,
+          });
+
+          const osc = yield* fs.readFileString(tty);
+          expect(osc).toContain("7501;state=idle:app=agy");
+          expect(osc).toContain("7501;state=working:app=agy");
+          expect(osc).toContain("7501;state=error:app=agy");
+
+          const events = yield* fs.readFileString(`${controlDir}/events.jsonl`);
+          expect(events).toContain('"kind":"session"');
+          expect(events).toContain('"delivery":"del-1"');
+          expect(events).toContain('"tokens":42000');
+          expect(events).toContain('"kind":"settled"');
+          expect(events).toContain('"kind":"stopped"');
+        }),
+      ),
+    ));
+});
+
+describe("Antigravity catalogue, compaction, own-words, ledger, usage, and probes", () => {
+  test("agyEntries parses tab-separated models and skips preamble/spinner lines", () => {
+    const raw =
+      "\r⠋ Fetching available models...\rFetching available models...\ngemini-4-neon-high\tGemini 4 Neon (High)\nclaude-opus-5-5-max\tClaude Opus 5.5 (Max)\n";
+    const entries = agyEntries(raw);
+    expect(entries).toHaveLength(2);
+    expect(entries?.[0]).toMatchObject({
+      model: "gemini-4-neon-high",
+      label: "Gemini 4 Neon (High)",
+      efforts: ["none", "low", "medium", "high", "xhigh", "max"],
+      from: "harness",
+    });
+    expect(agyEntries("Error: not logged in\n")).toBeNull();
+  });
+
+  test("compaction port reads transcript fill, submits /compact, and polls CHECKPOINT", () =>
+    runEffect(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const dir = yield* fs.makeTempDirectoryScoped({ prefix: "collie-agy-compact-" });
+          const controlDir = `${dir}/control`;
+          const transcript = agyTranscriptPath(dir, "conv-1");
+          yield* fs.makeDirectory(
+            `${dir}/.gemini/antigravity-cli/brain/conv-1/.system_generated/logs`,
+            { recursive: true },
+          );
+          yield* fs.writeFileString(
+            transcript,
+            `${stringifyJson({
+              step_index: 2,
+              source: "MODEL",
+              type: "PLANNER_RESPONSE",
+              created_at: "2026-12-15T09:00:00Z",
+              input_tokens: 10_000,
+              cache_read_tokens: 150_000,
+              output_tokens: 500,
+            })}\n`,
+          );
+          yield* writeEvent(controlDir, { session: "conv-1", kind: "session", transcript });
+
+          const submitted: Array<string> = [];
+          const ctx: AgentContext = {
+            agent: "agent-1",
+            harness: "antigravity",
+            cwd: dir,
+            dir: controlDir,
+            endpoint: null,
+            run: "run-1",
+            channel: fakeChannel(submitted),
+          };
+
+          const port = COMPACTION_PORTS.antigravity!;
+          expect(yield* port.usage(ctx)).toBe(160_000);
+          expect(agyContextTokens(yield* fs.readFileString(transcript))).toBe(160_000);
+          expect(agyCheckpoints(yield* fs.readFileString(transcript))).toEqual([]);
+
+          yield* port.request(ctx, "req-1");
+          expect(submitted).toEqual(["/compact"]);
+          expect(yield* port.poll(ctx, "req-1")).toBeNull();
+
+          yield* fs.writeFileString(
+            transcript,
+            `${stringifyJson({
+              step_index: 3,
+              source: "SYSTEM",
+              type: "CHECKPOINT",
+              created_at: "2026-12-15T09:05:00Z",
+              content: "# Resuming from a compaction",
+            })}\n`,
+            { flag: "a" },
+          );
+          expect(yield* port.poll(ctx, "req-1")).toEqual({ kind: "success" });
+          expect(yield* port.reconcile!(ctx, epochMs("2026-12-15T09:01:00Z"))).toEqual({
+            kind: "success",
+          });
+          expect(yield* port.records!(ctx)).toEqual([
+            { path: transcript, format: "antigravity", parent: null },
+          ]);
+        }),
+      ),
+    ));
+
+  test("own-words and usage ledger read Antigravity transcript.jsonl", () =>
+    run(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const dir = yield* fs.makeTempDirectoryScoped({ prefix: "collie-agy-words-" });
+          const transcript = agyTranscriptPath(dir, "sess-1");
+          yield* fs.makeDirectory(
+            `${dir}/.gemini/antigravity-cli/brain/sess-1/.system_generated/logs`,
+            { recursive: true },
+          );
+          const content = Arr.join(
+            [
+              stringifyJson({
+                step_index: 0,
+                source: "USER_EXPLICIT",
+                type: "USER_INPUT",
+                created_at: "2026-12-14T10:00:00Z",
+                content: "<USER_REQUEST>\nRefactor the parser cleanly\n</USER_REQUEST>",
+              }),
+              stringifyJson({
+                step_index: 1,
+                source: "MODEL",
+                type: "PLANNER_RESPONSE",
+                created_at: "2026-12-14T10:00:05Z",
+                model: "gemini-4-neon-medium",
+                input_tokens: 5000,
+                cache_read_tokens: 15_000,
+                output_tokens: 300,
+              }),
+              stringifyJson({
+                step_index: 2,
+                source: "MODEL",
+                type: "GENERIC",
+                created_at: "2026-12-14T10:00:06Z",
+                content: "tool output text",
+              }),
+              stringifyJson({
+                step_index: 3,
+                source: "SYSTEM",
+                type: "CHECKPOINT",
+                created_at: "2026-12-14T10:01:00Z",
+                content: "# Resuming from a compaction",
+              }),
+            ],
+            "\n",
+          );
+          yield* fs.writeFileString(transcript, `${content}\n`);
+
+          const words = yield* readOwnWords(
+            { home: dir, stateDir: `${dir}/state` },
+            epochMs("2026-12-15T10:00:00Z"),
+          );
+          expect(words.messages).toEqual([
+            {
+              source: "antigravity",
+              at: "2026-12-14T10:00:00Z",
+              cwd: null,
+              text: "Refactor the parser cleanly",
+            },
+          ]);
+
+          const ledger = readSource(
+            { path: transcript, format: "antigravity", parent: null },
+            `${content}\n`,
+          );
+          expect(ledger.requests).toEqual([
+            {
+              key: "sess-1:1",
+              at: epochMs("2026-12-14T10:00:05Z"),
+              session: "sess-1",
+              parent: null,
+              model: "gemini-4-neon-medium",
+              input: 5000,
+              cacheRead: 15_000,
+              cacheCreation: null,
+              output: 300,
+              reasoning: null,
+            },
+          ]);
+          expect(Arr.map(ledger.events, (e) => e.what)).toEqual(["tool", "compaction"]);
+        }),
+      ),
+    ));
+
+  test("usage subscription mapping, agyUsage decoding, and agyReading poller", () =>
+    run(
+      Effect.gen(function* () {
+        expect(subscriptionOf({ harness: "antigravity", model: "gemini-4-neon-high" })).toBe(
+          "antigravity",
+        );
+        const parsed = agyUsage({
+          email: "dev@example.com",
+          plan: "enterprise",
+          quotas: [
+            {
+              model: "gemini-4-neon",
+              remainingFraction: 0.25,
+              resetsAt: "2026-12-16T00:00:00Z",
+            },
+          ],
+        });
+        expect(parsed.login).toEqual({
+          account: "dev@example.com",
+          accountLabel: "dev@example.com",
+          plan: "enterprise",
+        });
+        expect(parsed.windows[0]).toMatchObject({
+          model: "gemini-4-neon",
+          usedPercent: 75,
+          reached: false,
+        });
+
+        const ok = yield* agyReading(
+          Effect.succeed(
+            stringifyJson({
+              email: "dev@example.com",
+              windows: [{ label: "Session", usedPercent: 40 }],
+            }),
+          ),
+        );
+        expect(ok.reading.subscription).toBe("antigravity");
+        expect(ok.reading.source).toBe("agy-usage");
+        expect(ok.reading.problem).toBeNull();
+        expect(ok.reading.windows[0]?.usedPercent).toBe(40);
+
+        const missing = yield* agyReading(Effect.succeed(null));
+        expect(missing.called).toBe(false);
+        expect(missing.reading.problem).toContain("not installed");
+
+        const failed = yield* agyReading(
+          Effect.fail(new Cause.UnknownError(undefined, "Error: no quota summary")),
+        );
+        expect(failed.called).toBe(true);
+        expect(failed.reading.problem).toBe("Error: no quota summary");
+      }),
+    ));
+
+  test("connection probes detect Antigravity OAuth token and Linear MCP config", () =>
+    run(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const dir = yield* fs.makeTempDirectoryScoped({ prefix: "collie-agy-probe-" });
+          const env = sampleEnv(dir, dir);
+
+          expect((yield* probeAntigravity(env)).state).toBe("absent");
+
+          yield* fs.makeDirectory(`${dir}/.gemini/antigravity-cli`, { recursive: true });
+          yield* fs.writeFileString(
+            `${dir}/.gemini/antigravity-cli/antigravity-oauth-token`,
+            "token-data",
+          );
+          expect((yield* probeAntigravity(env)).state).toBe("ok");
+
+          yield* fs.makeDirectory(`${dir}/.gemini/config`, { recursive: true });
+          yield* fs.writeFileString(
+            `${dir}/.gemini/config/mcp_config.json`,
+            stringifyJson({ mcpServers: { linear: { url: "https://mcp.linear.app/mcp" } } }),
+          );
+          const linear = yield* probeLinearMcp(env);
+          expect(linear.state).toBe("ok");
+        }),
+      ),
+    ));
+});

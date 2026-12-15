@@ -1,5 +1,6 @@
 import * as Arr from "effect/Array";
 import * as Rec from "effect/Record";
+import * as Str from "effect/String";
 import { Effect, FileSystem, Option, Path, Result, Schema, flow } from "effect";
 import type { PluginEnv } from "./env";
 import { credentials, helleMe } from "./helle";
@@ -177,6 +178,18 @@ export const probeLinearMcp = Effect.fn("Connections.probeLinearMcp")(function* 
         },
       }),
     ),
+    ...Arr.map(
+      [
+        path.join(env.home, ".gemini", "config", "mcp_config.json"),
+        path.join(env.cwd, ".agents", "mcp_config.json"),
+      ],
+      (file) => ({
+        file,
+        harness: "Antigravity",
+        parse: json,
+        servers: (config: McpConfig) => config.mcpServers,
+      }),
+    ),
   ];
   const seen: Array<string> = [];
   let broken: Probe | undefined;
@@ -230,6 +243,34 @@ export const probeLinear = Effect.fn("Connections.probeLinear")(function* (env: 
     state: "ok",
     account: viewer.email,
     detail: `${organization.name} (${organization.urlKey}) as ${viewer.name}`,
+  } satisfies Probe;
+});
+
+export const probeAntigravity = Effect.fn("Connections.probeAntigravity")(function* (
+  env: PluginEnv,
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const tokenFile = path.join(env.home, ".gemini", "antigravity-cli", "antigravity-oauth-token");
+  if (!(yield* fs.exists(tokenFile))) {
+    return {
+      state: "absent",
+      detail: `no Antigravity OAuth token at ${tokenFile}`,
+      fix: "agy login",
+    } satisfies Probe;
+  }
+  const text = yield* fs.readFileString(tokenFile).pipe(Effect.orElseSucceed(() => ""));
+  if (Str.trim(text) === "") {
+    return {
+      state: "broken",
+      detail: `${tokenFile} is empty`,
+      fix: "agy login",
+    } satisfies Probe;
+  }
+  return {
+    state: "ok",
+    account: "antigravity",
+    detail: `Antigravity token present at ${tokenFile}`,
   } satisfies Probe;
 });
 

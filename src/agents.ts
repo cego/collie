@@ -139,6 +139,7 @@ import type * as Types from "effect/Types";
 import { bodySections, layers, personaHoles, skillDirs, skillFile } from "./definitions";
 import { currentEnv, selfCommand } from "./env";
 import type { PluginEnv } from "./env";
+import { agyHookScript, agyMcpScript, ensureAgyConfig } from "./antigravity";
 import {
   HARNESSES,
   foldPreferences,
@@ -2246,7 +2247,7 @@ const makeAgents: (
       }
       const recorded: Launched = {
         ...launched,
-        agentSession: { kind: launched.harness, value: id },
+        agentSession: { kind: adapterFor(launched.harness).kind, value: id },
       };
       yield* recordLaunch(recorded);
       return recorded;
@@ -2875,8 +2876,32 @@ const makeAgents: (
     const submits = (ask.outputSubmit ?? config.output_submit) === "tool";
     const serverEnv = submits ? { ...roleEnv, COLLIE_OUTPUT_SUBMIT: "tool" } : roleEnv;
     const configFile = `${dirFor(ask.runId)}/${stemOf(ask)}.mcp.json`;
-    const extension = `${dirFor(ask.runId)}/${stemOf(ask)}.tools.ts`;
+    const extension =
+      adapter.id === "antigravity"
+        ? `${dirFor(ask.runId)}/${stemOf(ask)}.agy-mcp.sh`
+        : `${dirFor(ask.runId)}/${stemOf(ask)}.tools.ts`;
     yield* write(configFile, mcpConfig(command, serverEnv));
+    const agyEnv: Record<string, string> = {};
+    if (adapter.id === "antigravity") {
+      const fs = yield* FileSystem.FileSystem;
+      yield* ensureAgyConfig(host.env.home).pipe(Effect.ignore);
+      const sessionFile = sessionFileOf(ask);
+      yield* fs.remove(sessionFile, { force: true }).pipe(Effect.orDie);
+      yield* write(extension, agyMcpScript(command, serverEnv));
+      yield* fs.chmod(extension, 0o700).pipe(Effect.orDie);
+      const hookFile = `${dirFor(ask.runId)}/${stemOf(ask)}.agy-hook.sh`;
+      yield* write(
+        hookFile,
+        agyHookScript(
+          command,
+          yield* controlDir(host.env.stateDir, agent),
+          sessionFile,
+          "/dev/tty",
+        ),
+      );
+      yield* fs.chmod(hookFile, 0o700).pipe(Effect.orDie);
+      agyEnv.COLLIE_AGY_HOOK = hookFile;
+    }
     if (adapter.id === "pi") {
       yield* write(
         extension,
@@ -3015,6 +3040,7 @@ const makeAgents: (
               ...serverEnv,
               ...adapter.env,
               ...mcp.env,
+              ...agyEnv,
               ...launchEnv,
               ...threads,
               ...owner,
@@ -3394,6 +3420,13 @@ const makeAgents: (
             launched,
             boundThreadOf(launched),
             "Codex's App Server named no thread",
+          );
+        }
+        if (!alive && adapter.id === "antigravity" && session === null) {
+          return yield* withSession(
+            launched,
+            openedSession(launched),
+            "Antigravity opened no session",
           );
         }
         return launched;

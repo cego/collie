@@ -28,6 +28,7 @@ export const SESSION_STORES = [
   ".codex/history.jsonl",
   ".pi/agent/sessions",
   ".local/share/opencode",
+  ".gemini/antigravity-cli/brain",
 ];
 
 export const SESSIONS_CLOSED =
@@ -181,6 +182,14 @@ const PI_TYPES = new Set([
   "label",
   "session_info",
 ]);
+const ANTIGRAVITY_TYPES = new Set([
+  "USER_INPUT",
+  "PLANNER_RESPONSE",
+  "GENERIC",
+  "SYSTEM_MESSAGE",
+  "ERROR_MESSAGE",
+  "CHECKPOINT",
+]);
 const objectAt = (value: Json | undefined, key: string) => {
   const found = isJsonObject(value) ? value[key] : undefined;
   return isJsonObject(found) ? found : undefined;
@@ -314,6 +323,32 @@ const piSession = (records: ReadonlyArray<JsonObject>) => {
     }
   }
   return { ids, cwd, said, delivered };
+};
+
+const unwrapUserRequest = (text: string) =>
+  Str.trim(
+    pipe(text, Str.replace(/^<USER_REQUEST>\s*/, ""), Str.replace(/\s*<\/USER_REQUEST>$/, "")),
+  );
+
+const antigravitySession = (records: ReadonlyArray<JsonObject>, sessionId: string) => {
+  let delivered = false;
+  const said: Array<Said> = [];
+  for (const line of records) {
+    if (line["type"] !== "USER_INPUT" || line["source"] !== "USER_EXPLICIT") {
+      continue;
+    }
+    const raw = stringAt(line, "content");
+    if (raw === undefined) {
+      continue;
+    }
+    delivered ||= pipe(raw, Str.includes(DELIVERY));
+    const typed = unwrapUserRequest(raw);
+    const at = stringAt(line, "created_at");
+    if (typed !== "" && !injected(typed) && at !== undefined) {
+      said.push({ at, text: typed });
+    }
+  }
+  return { ids: [sessionId], cwd: null, said, delivered };
 };
 
 const OpenCodeRow = Schema.Struct({
@@ -452,6 +487,14 @@ const fileStores: (home: string) => ReadonlyArray<FileStore> = (home) => [
     isSession: (relative) => /^[^/]+\/[^/]+\.jsonl$/.test(relative),
     types: PI_TYPES,
     read: piSession,
+  },
+  {
+    source: "antigravity",
+    root: `${home}/.gemini/antigravity-cli/brain`,
+    isSession: (relative) => /^[^/]+\/\.system_generated\/logs\/transcript\.jsonl$/.test(relative),
+    types: ANTIGRAVITY_TYPES,
+    read: (records, relative) =>
+      antigravitySession(records, Str.split(relative, "/")[0] ?? relative),
   },
 ];
 

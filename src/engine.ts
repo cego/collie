@@ -1611,14 +1611,14 @@ export const SDK_DECLARATIONS = `declare module "collie" {
 
   /** How much of one Subscription a Machine's login has used, and when that was true. */
   export interface UsageReading {
-    readonly subscription: "claude" | "chatgpt";
+    readonly subscription: "claude" | "chatgpt" | "antigravity";
     /** The account's stable id, never its email. */
     readonly account: string | null;
     readonly accountLabel: string | null;
     readonly plan: string | null;
     readonly windows: ReadonlyArray<UsageWindow>;
     readonly at: string;
-    readonly source: "claude-usage" | "claude-status-line" | "codex-app-server";
+    readonly source: "claude-usage" | "claude-status-line" | "codex-app-server" | "agy-usage";
     /** Why there is no fresh reading, in a sentence. */
     readonly problem: string | null;
   }
@@ -1627,7 +1627,7 @@ export const SDK_DECLARATIONS = `declare module "collie" {
   export function subscriptionOf(choice: {
     readonly harness: string;
     readonly model: string;
-  }): "claude" | "chatgpt" | null;
+  }): "claude" | "chatgpt" | "antigravity" | null;
 
   /**
    * How much of the busiest window that applies to this choice is used at \`now\`, and

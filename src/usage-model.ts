@@ -5,7 +5,7 @@ import * as Rec from "effect/Record";
 import { DateTime, Schema } from "effect";
 import { epochMs } from "./time";
 
-export const SUBSCRIPTIONS = ["claude", "chatgpt"] as const;
+export const SUBSCRIPTIONS = ["claude", "chatgpt", "antigravity"] as const;
 export type Subscription = (typeof SUBSCRIPTIONS)[number];
 
 export const UsageWindow = Schema.Struct({
@@ -26,7 +26,7 @@ export const UsageReading = Schema.Struct({
   plan: Schema.NullOr(Schema.String),
   windows: Schema.Array(UsageWindow),
   at: Schema.String,
-  source: Schema.Literals(["claude-usage", "claude-status-line", "codex-app-server"]),
+  source: Schema.Literals(["claude-usage", "claude-status-line", "codex-app-server", "agy-usage"]),
   problem: Schema.NullOr(Schema.String),
 });
 export type UsageReading = typeof UsageReading.Type;
@@ -48,6 +48,10 @@ export function subscriptionOf(choice: ChoiceLike) {
   }
   if (choice.harness === "codex") {
     const returned: Subscription | null = "chatgpt";
+    return returned;
+  }
+  if (choice.harness === "antigravity") {
+    const returned: Subscription | null = "antigravity";
     return returned;
   }
   if (choice.harness !== "pi" && choice.harness !== "opencode") {
@@ -398,6 +402,79 @@ export function codexUsage(usage: CodexRateLimits) {
       ),
     ],
     plan: usage.rateLimits.planType ?? null,
+  };
+}
+
+const AgyQuotaRow = Schema.Struct({
+  label: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  model: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  modelId: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  kind: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  usedPercent: Schema.optionalKey(Schema.NullOr(Schema.Finite)),
+  used_percent: Schema.optionalKey(Schema.NullOr(Schema.Finite)),
+  remainingPercent: Schema.optionalKey(Schema.NullOr(Schema.Finite)),
+  remaining_percent: Schema.optionalKey(Schema.NullOr(Schema.Finite)),
+  remainingFraction: Schema.optionalKey(Schema.NullOr(Schema.Finite)),
+  resetsAt: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  resets_at: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  resetTime: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  reached: Schema.optionalKey(Schema.NullOr(Schema.Boolean)),
+  exhausted: Schema.optionalKey(Schema.NullOr(Schema.Boolean)),
+});
+type AgyQuotaRow = typeof AgyQuotaRow.Type;
+
+export const AgyUsage = Schema.Struct({
+  account: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  email: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  plan: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  tier: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  windows: Schema.optionalKey(Schema.NullOr(Schema.Array(AgyQuotaRow))),
+  quotas: Schema.optionalKey(Schema.NullOr(Schema.Array(AgyQuotaRow))),
+  models: Schema.optionalKey(Schema.NullOr(Schema.Array(AgyQuotaRow))),
+});
+export type AgyUsage = typeof AgyUsage.Type;
+
+function agyWindow(row: AgyQuotaRow) {
+  const model = row.model ?? row.modelId ?? null;
+  const usedPercent =
+    row.usedPercent ??
+    row.used_percent ??
+    (row.remainingPercent != null
+      ? Math.max(0, Math.min(100, 100 - row.remainingPercent))
+      : row.remaining_percent != null
+        ? Math.max(0, Math.min(100, 100 - row.remaining_percent))
+        : row.remainingFraction != null
+          ? Math.max(0, Math.min(100, (1 - row.remainingFraction) * 100))
+          : 0);
+  const kind: UsageWindow["kind"] =
+    row.kind === "session" ||
+    row.kind === "weekly" ||
+    row.kind === "weekly-model" ||
+    row.kind === "other"
+      ? row.kind
+      : model !== null
+        ? "weekly-model"
+        : "session";
+  const label = row.label ?? (model !== null ? `Quota ${model}` : "Quota");
+  return {
+    kind,
+    label,
+    model,
+    usedPercent,
+    resetsAt: row.resetsAt ?? row.resets_at ?? row.resetTime ?? null,
+    reached: row.reached === true || row.exhausted === true || usedPercent >= 100,
+  } satisfies UsageWindow;
+}
+
+export function agyUsage(usage: AgyUsage) {
+  const rows = usage.windows ?? usage.quotas ?? usage.models ?? [];
+  return {
+    login: {
+      account: usage.account ?? usage.email ?? null,
+      accountLabel: usage.email ?? usage.account ?? null,
+      plan: usage.plan ?? usage.tier ?? null,
+    } satisfies Login,
+    windows: Arr.map(rows, agyWindow),
   };
 }
 

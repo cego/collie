@@ -43,6 +43,11 @@ export const HARNESS_MODELS: ModelCatalogue = {
     models: [],
     modelPattern: /^[a-z0-9-]+\/[A-Za-z0-9._:-]+$/,
   },
+  antigravity: {
+    models: [],
+    modelPattern: /^(?:gemini|claude)-[a-z0-9.-]+$/,
+    efforts: ["none", "low", "medium", "high", "xhigh", "max"],
+  },
 };
 
 export function harnessNames() {

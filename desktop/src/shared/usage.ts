@@ -35,12 +35,17 @@ export type Level = "ok" | "warn" | "out";
 const levelOf = (usedPercent: number, exhausted: boolean) =>
   exhausted ? "out" : usedPercent >= WARN_PERCENT ? "warn" : "ok";
 
-const NAMES = { claude: "Claude", chatgpt: "ChatGPT" } satisfies Record<Subscription, string>;
+const NAMES = {
+  claude: "Claude",
+  chatgpt: "ChatGPT",
+  antigravity: "Antigravity",
+} satisfies Record<Subscription, string>;
 
 const SOURCES = {
   "claude-usage": "Claude's usage endpoint",
   "claude-status-line": "a Claude status line",
   "codex-app-server": "Codex's app server",
+  "agy-usage": "Antigravity's usage command",
 } satisfies Record<UsageReading["source"], string>;
 
 export interface UsageEntry {
