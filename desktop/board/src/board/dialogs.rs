@@ -702,9 +702,9 @@ pub fn dialog(app: &App, k: &Kit, layer: &mut Vec<El>) {
                     text(said)
                         .font(k.ty.ui)
                         .color(if action.allowed {
-                            k.c.text_base
-                        } else {
                             k.c.text_muted
+                        } else {
+                            k.c.text_base
                         })
                         .wrap()
                         .w_full(),
