@@ -21,9 +21,9 @@ Runs. On vm-mk, on the 1.19.0 host:
   `DeliveryQueue.read` (26k), `Compactors.externalSubmits` (22k), `Engine.viewOf` (19k) and
   `Artefacts.reconcile` (16k). Question tending ran on every board change, and each pass read every
   live Run's delivery queue and every live agent's harness questions and submits.
-- The trace that showed this stopped arriving: motel stops ingesting after a few minutes of a
-  host under this load, and a restart can bring up a host without `OTEL_EXPORTER_OTLP_ENDPOINT`
-  (#706).
+- The trace that showed this stopped arriving: the local OTLP collector stopped ingesting after a
+  few minutes of a host under this load, and a restart can bring up a host without
+  `OTEL_EXPORTER_OTLP_ENDPOINT` (#706).
 
 ## Decision
 

@@ -10,6 +10,7 @@ pub const DESKTOP_SAID: &str = "Desktop noticed, while you were not asked:";
 /// Each harness the chat runs on, by the name its maker gives it.
 pub fn harness_name(harness: &str) -> String {
     match harness {
+        "antigravity" => "Antigravity",
         "codex" => "Codex",
         "opencode" => "OpenCode",
         "claude" => "Claude Code",

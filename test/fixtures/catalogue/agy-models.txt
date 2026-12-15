@@ -1,0 +1,6 @@
+Fetching available models...
+gemini-4-neon-high	Gemini 4 Neon (High)
+gemini-4-neon-medium	Gemini 4 Neon (Medium)
+gemini-4-carbon-medium	Gemini 4 Carbon (Medium)
+gemini-3.8-flash-low	Gemini 3.8 Flash (Low)
+claude-opus-5-5-max	Claude Opus 5.5 (Max)

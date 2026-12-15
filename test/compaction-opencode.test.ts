@@ -20,12 +20,11 @@ const opencode = COMPACTION_PORTS.opencode!;
 
 interface Line {
   id: string;
-  role: "user" | "assistant";
-  mode?: string;
+  type: "user" | "assistant" | "compaction";
   finish?: string;
-  providerID?: string;
-  modelID?: string;
-  error?: { name: string; data: { message: string } };
+  status?: "running" | "completed" | "failed";
+  model?: { id: string; providerID: string; variant?: string };
+  error?: { type: string; message: string };
   tokens?: {
     total?: number;
     input: number;
@@ -39,8 +38,9 @@ interface Fake {
   session: string;
   directory: string;
   messages: Array<Line>;
-  onSummarize: (fake: Fake) => void;
-  summarizeStatus: number;
+  onCompact: (fake: Fake) => void;
+  compactStatus: number;
+  password: string | null;
   calls: Array<string>;
 }
 let fake: Fake;
@@ -52,9 +52,10 @@ interface FakeServer {
 let server: FakeServer;
 
 type Answer =
-  | boolean
-  | { id: string; directory: string }
-  | Array<{ info: Line }>
+  | { data: { id: string; location: { directory: string } } }
+  | { data: Array<Line>; cursor: { previous: null; next: null } }
+  | { data: { id: string; sessionID: string; type: string } }
+  | { ok: true }
   | { _tag: string; message?: string };
 
 const json = (value: Answer, status = 200) => Response.json(value, { status });
@@ -64,22 +65,33 @@ function serve() {
     port: 0,
     fetch: (request) => {
       const url = new URL(request.url);
+      if (fake.password !== null) {
+        const expected = `Basic ${btoa(`opencode:${fake.password}`)}`;
+        if (request.headers.get("authorization") !== expected) {
+          return json({ _tag: "UnauthorizedError", message: "unauthorized" }, 401);
+        }
+      }
       fake.calls.push(`${request.method} ${url.pathname}`);
-      if (url.pathname === "/session" && request.method === "POST") {
-        return json({ id: fake.session, directory: fake.directory });
+      if (url.pathname === "/api/session" && request.method === "POST") {
+        return json({ data: { id: fake.session, location: { directory: fake.directory } } });
       }
-      if (url.pathname === `/session/${fake.session}` && request.method === "GET") {
-        return json({ id: fake.session, directory: fake.directory });
+      if (url.pathname === `/api/session/${fake.session}` && request.method === "GET") {
+        return json({ data: { id: fake.session, location: { directory: fake.directory } } });
       }
-      if (url.pathname === `/session/${fake.session}/message` && request.method === "GET") {
-        return json(Arr.map(fake.messages, (info) => ({ info })));
+      if (url.pathname === `/api/session/${fake.session}/message` && request.method === "GET") {
+        const ordered =
+          url.searchParams.get("order") === "desc" ? [...fake.messages].reverse() : fake.messages;
+        return json({ data: ordered, cursor: { previous: null, next: null } });
       }
-      if (url.pathname === `/session/${fake.session}/summarize` && request.method === "POST") {
-        if (fake.summarizeStatus >= 300) {
+      if (url.pathname === `/api/session/${fake.session}/compact` && request.method === "POST") {
+        if (fake.compactStatus >= 300) {
           return json({ _tag: "ServiceUnavailableError", message: "not available yet" }, 503);
         }
-        fake.onSummarize(fake);
-        return json(true);
+        fake.onCompact(fake);
+        return json({ data: { id: "inbox-1", sessionID: fake.session, type: "compaction" } });
+      }
+      if (url.pathname === `/api/session/${fake.session}/interrupt` && request.method === "POST") {
+        return json({ ok: true });
       }
       return json({ _tag: "SessionNotFoundError" }, 404);
     },
@@ -114,12 +126,17 @@ const assistant: (id: string, tokens: Line["tokens"], extra?: Partial<Line>) => 
   extra = {},
 ) => ({
   id,
-  role: "assistant",
-  mode: "build",
+  type: "assistant",
   finish: "stop",
-  providerID: "opencode",
-  modelID: "grok-4.5",
+  model: { providerID: "opencode", id: "grok-4.5" },
   tokens,
+  ...extra,
+});
+
+const compaction: (id: string, extra?: Partial<Line>) => Line = (id, extra = {}) => ({
+  id,
+  type: "compaction",
+  status: "completed",
   ...extra,
 });
 
@@ -140,8 +157,9 @@ beforeEach(() =>
         session: "ses_one",
         directory: rig.projectDir,
         messages: [],
-        onSummarize: () => {},
-        summarizeStatus: 200,
+        onCompact: () => {},
+        compactStatus: 200,
+        password: null,
         calls: [],
       };
     }),
@@ -182,11 +200,33 @@ test("a session that has moved directory is not this agent's", () =>
     }),
   ));
 
+test("requests send HTTP Basic auth from server.password when present", () =>
+  runEffect(
+    Effect.gen(function* () {
+      yield* bind();
+      fake.password = "secret-pw";
+      fake.messages = [
+        assistant("m1", {
+          total: 1234,
+          input: 1234,
+          output: 0,
+          reasoning: 0,
+          cache: { read: 0, write: 0 },
+        }),
+      ];
+      const unauthorized = yield* opencode.usage(ctx()).pipe(Effect.result);
+      expect(why(unauthorized)).toContain("401");
+
+      yield* fs.writeFileString(path.join(dir, "server.password"), "secret-pw", { mode: 0o600 });
+      expect(yield* opencode.usage(ctx())).toBe(1234);
+    }),
+  ));
+
 test("a session with no assistant message yet has no context to measure", () =>
   runEffect(
     Effect.gen(function* () {
       yield* bind();
-      fake.messages = [{ id: "m1", role: "user" }];
+      fake.messages = [{ id: "m1", type: "user" }];
       expect(yield* opencode.usage(ctx())).toBeNull();
     }),
   ));
@@ -281,11 +321,7 @@ test("a compaction still being written is not a context to threshold", () =>
           reasoning: 0,
           cache: { read: 0, write: 0 },
         }),
-        assistant(
-          "c1",
-          { total: 866, input: 800, output: 66, reasoning: 0, cache: { read: 0, write: 0 } },
-          { mode: "compaction", finish: undefined },
-        ),
+        compaction("c1", { status: "running" }),
       ];
       expect(yield* opencode.usage(ctx())).toBeNull();
     }),
@@ -303,17 +339,13 @@ test("after a compaction the last real message is stale, so there is no sample",
           reasoning: 0,
           cache: { read: 0, write: 0 },
         }),
-        assistant(
-          "c1",
-          { total: 866, input: 800, output: 66, reasoning: 0, cache: { read: 0, write: 0 } },
-          { mode: "compaction" },
-        ),
+        compaction("c1"),
       ];
       expect(yield* opencode.usage(ctx())).toBeNull();
     }),
   ));
 
-test("a summarize that broke may still have been accepted, so it is not unsubmitted", () =>
+test("a compact that broke may still have been accepted, so it is not unsubmitted", () =>
   runEffect(
     Effect.gen(function* () {
       yield* bind();
@@ -326,11 +358,11 @@ test("a summarize that broke may still have been accepted, so it is not unsubmit
           cache: { read: 0, write: 0 },
         }),
       ];
-      fake.summarizeStatus = 503;
+      fake.compactStatus = 503;
       const failure = yield* opencode.request(ctx(), "req-1").pipe(Effect.result);
 
       expect(why(failure)).toContain("503");
-      // WARNING: The client's timeout fires while the server's summarize keeps going, so this is not a request that never left.
+      // WARNING: The client's timeout fires while the server's compact keeps going, so this is not a request that never left.
       expect(Result.isFailure(failure) && failure.failure instanceof Unsubmitted).toBe(false);
     }),
   ));
@@ -346,17 +378,7 @@ test("a session with no endpoint recorded is a request that never left", () =>
     }),
   ));
 
-test("a session with no model yet cannot be asked to summarize", () =>
-  runEffect(
-    Effect.gen(function* () {
-      yield* bind();
-      fake.messages = [{ id: "m1", role: "user" }];
-      const failure = yield* opencode.request(ctx(), "req-1").pipe(Effect.result);
-      expect(why(failure)).toContain("has not settled on a model");
-    }),
-  ));
-
-test("a 200 from summarize is not proof that anything compacted", () =>
+test("a 200 from compact is not proof that anything compacted", () =>
   runEffect(
     Effect.gen(function* () {
       yield* bind();
@@ -371,7 +393,7 @@ test("a 200 from summarize is not proof that anything compacted", () =>
       ];
       yield* opencode.request(ctx(), "req-1");
 
-      expect(fake.calls).toContain(`POST /session/ses_one/summarize`);
+      expect(fake.calls).toContain(`POST /api/session/ses_one/compact`);
       expect(yield* opencode.poll(ctx(), "req-1")).toBeNull();
     }),
   ));
@@ -388,7 +410,7 @@ test("a compaction the session already had cannot complete this request", () =>
           reasoning: 0,
           cache: { read: 0, write: 0 },
         }),
-        assistant("c-old", undefined, { mode: "compaction" }),
+        compaction("c-old"),
       ];
       yield* opencode.request(ctx(), "req-1");
 
@@ -408,10 +430,10 @@ test("a compaction message that was not there before is the success", () =>
           reasoning: 0,
           cache: { read: 0, write: 0 },
         }),
-        assistant("c-old", undefined, { mode: "compaction" }),
+        compaction("c-old"),
       ];
-      fake.onSummarize = (f) => {
-        f.messages = [...f.messages, assistant("c-new", undefined, { mode: "compaction" })];
+      fake.onCompact = (f) => {
+        f.messages = [...f.messages, compaction("c-new")];
       };
 
       yield* opencode.request(ctx(), "req-1");
@@ -419,7 +441,7 @@ test("a compaction message that was not there before is the success", () =>
     }),
   ));
 
-test("a compaction message still being written is unresolved, not a success", () =>
+test("a compaction message still running is unresolved, not a success", () =>
   runEffect(
     Effect.gen(function* () {
       yield* bind();
@@ -432,11 +454,8 @@ test("a compaction message still being written is unresolved, not a success", ()
           cache: { read: 0, write: 0 },
         }),
       ];
-      fake.onSummarize = (f) => {
-        f.messages = [
-          ...f.messages,
-          assistant("c-new", undefined, { mode: "compaction", finish: undefined }),
-        ];
+      fake.onCompact = (f) => {
+        f.messages = [...f.messages, compaction("c-new", { status: "running" })];
       };
 
       yield* opencode.request(ctx(), "req-1");
@@ -457,14 +476,14 @@ test("the error on that message is the documented confirmed failure", () =>
           cache: { read: 0, write: 0 },
         }),
       ];
-      fake.onSummarize = (f) => {
+      fake.onCompact = (f) => {
         f.messages = [
           ...f.messages,
-          assistant("c-new", undefined, {
-            mode: "compaction",
+          compaction("c-new", {
+            status: "failed",
             error: {
-              name: "ContextOverflowError",
-              data: { message: "the context is too large to compact" },
+              type: "context_overflow",
+              message: "the context is too large to compact",
             },
           }),
         ];
@@ -482,7 +501,7 @@ test("a request nothing recorded as submitted has no outcome", () =>
   runEffect(
     Effect.gen(function* () {
       yield* bind();
-      fake.messages = [assistant("c-new", undefined, { mode: "compaction" })];
+      fake.messages = [compaction("c-new")];
 
       expect(yield* opencode.poll(ctx(), "never-submitted")).toBeNull();
     }),
@@ -522,6 +541,7 @@ onMachineWith("opencode")(
         yield* removesCache("opencode");
         const temporary = yield* fs.makeTempDirectoryScoped({ prefix: "opencode-probe-" });
         const port = 39_517;
+        const pw = "collie-probe-pw";
         const doc = yield* Effect.promise(() => {
           const probe = Bun.spawn(
             [
@@ -531,7 +551,7 @@ onMachineWith("opencode")(
                server=$!
                i=0
                while [ $i -lt 40 ]; do
-                 curl -sf -m 2 "http://127.0.0.1:${port}/doc" && break
+                 curl -sf -m 2 -u "opencode:${pw}" "http://127.0.0.1:${port}/openapi.json" && break
                  i=$((i + 1))
                  sleep 0.5
                done
@@ -540,14 +560,14 @@ onMachineWith("opencode")(
             ],
             {
               cwd: rig.projectDir,
-              env: { ...Bun.env, TMPDIR: temporary },
+              env: { ...Bun.env, TMPDIR: temporary, OPENCODE_SERVER_PASSWORD: pw },
               stdout: "pipe",
               stderr: "ignore",
             },
           );
           return new Response(probe.stdout).text().finally(() => probe.exited);
         });
-        expect(doc, "opencode serve did not answer /doc").toStartWith("{");
+        expect(doc, "opencode serve did not answer /openapi.json").toStartWith("{");
 
         const adapter = yield* (yield* FileSystem.FileSystem).readFileString(
           new URL("../src/opencode.ts", import.meta.url).pathname,
@@ -563,7 +583,7 @@ onMachineWith("opencode")(
         }
         expect(doc).toContain(`"reasoning"`);
         expect(doc).toContain(`"cache"`);
-        expect(doc).toContain(`ContextOverflowError`);
+        expect(doc).toContain(`"Session.Message.Compaction.Failed"`);
       }),
     ),
   { timeout: 90_000 },
@@ -575,22 +595,37 @@ onMachineWith("opencode")(
     runEffect(
       Effect.gen(function* () {
         yield* removesCache("opencode");
+        const temporary = yield* fs.makeTempDirectoryScoped({ prefix: "opencode-ver-" });
+        const env = { ...Bun.env, TMPDIR: temporary };
         const wanted = VERIFIED_VERSIONS.get("opencode") ?? "";
         const version = yield* Effect.promise(() =>
-          Bun.$`opencode --version 2>&1`.nothrow().text(),
+          Bun.$`opencode --version 2>&1`.env(env).nothrow().text(),
         );
         expect(Str.trim(version)).not.toBe("");
         expect(wanted).not.toBe("");
-        yield* opencode.gate;
+        const priorTmp = Bun.env.TMPDIR;
+        yield* Effect.acquireUseRelease(
+          Effect.sync(() => {
+            Bun.env.TMPDIR = temporary;
+          }),
+          () => opencode.gate,
+          () =>
+            Effect.sync(() => {
+              if (priorTmp === undefined) {
+                delete Bun.env.TMPDIR;
+              } else {
+                Bun.env.TMPDIR = priorTmp;
+              }
+            }),
+        );
 
-        const help = yield* Effect.promise(() => Bun.$`opencode --help 2>&1`.nothrow().text());
-        for (const flag of ["--port", "--hostname", "--session", "--model", "--auto"]) {
+        const help = yield* Effect.promise(() =>
+          Bun.$`opencode --help 2>&1`.env(env).nothrow().text(),
+        );
+        for (const flag of ["--server", "--session", "--auto"]) {
           expect(help, `${flag} is gone from the opencode TUI`).toContain(flag);
         }
-        const attach = yield* Effect.promise(() =>
-          Bun.$`opencode attach --help 2>&1`.nothrow().text(),
-        );
-        expect(attach).not.toContain("--auto");
+        expect(help).not.toContain("--model");
       }),
     ),
   { timeout: 60_000 },

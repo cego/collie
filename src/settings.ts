@@ -14,7 +14,7 @@ export const WORKTREES_DIRECTORY = "~/.collie/worktrees";
 // WARNING: auto is the default: an unwatched prompt would stop the Run rather than protect it.
 export const PERMISSION_MODES = ["auto", "bypass", "harness"] as const;
 
-export const HARNESS_NAMES = ["claude", "codex", "opencode", "pi"] as const;
+export const HARNESS_NAMES = ["claude", "codex", "opencode", "pi", "antigravity"] as const;
 
 // WARNING: absolute, not a percent of a window: the four harnesses measure different windows.
 export const COMPACT_AT_TOKENS = 150_000;
@@ -140,11 +140,12 @@ const of = (key: string, kind: SettingKind, fallback: string, explained: Explain
 });
 const D = FALLBACK_DEFAULTS;
 
-const HARNESS_TITLES = {
+export const HARNESS_TITLES = {
   claude: "Claude Code",
   codex: "Codex",
   opencode: "OpenCode",
   pi: "Pi",
+  antigravity: "Antigravity",
 } satisfies Record<(typeof HARNESS_NAMES)[number], string>;
 
 const NOTIFICATION_WORDS = {

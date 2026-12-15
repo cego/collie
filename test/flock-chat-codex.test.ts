@@ -280,6 +280,9 @@ test("the Flock chat's Codex thread starts without the shell tool in a read-only
       const flock = yield* Effect.promise(() => threadStart("flock"));
       expect(flock.sandbox).toBe("read-only");
       expect(flock.config).toMatchObject({ "features.shell_tool": false });
+      expect(threadServers({ start: flock }).collie_desktop).toMatchObject({
+        default_tools_approval_mode: "approve",
+      });
       const project = yield* Effect.promise(() =>
         threadStart({ installation: "inst-payments", id: "project-payments" }),
       );
@@ -313,6 +316,7 @@ test("Codex runs in Desktop's directory unasked and unsandboxed, with Collie's p
             url: expect.stringMatching(/^http:\/\/127\.0\.0\.1:\d+\/mcp$/),
             bearer_token_env_var: "COLLIE_CHAT_MCP_TOKEN",
             tool_timeout_sec: 86_400,
+            default_tools_approval_mode: "approve",
           },
         },
       });
@@ -417,7 +421,12 @@ test("A conversation reopened resumes its Codex thread, and its transcript and h
       const again = yield* driver.open("codex-again", "default", null);
       yield* Effect.addFinalizer(() => again.close);
       yield* again.offer("inspect");
-      expect(inspected(yield* turn(again)).thread).toBe(thread);
+      const resumed = inspected(yield* turn(again));
+      expect(resumed.thread).toBe(thread);
+      expect(resumed.start).toHaveProperty("threadId", thread);
+      expect(threadServers(resumed).collie_desktop).toMatchObject({
+        default_tools_approval_mode: "approve",
+      });
       const transcript = yield* driver.transcript("codex-again");
       expect(Arr.map(transcript, ({ role }) => role)).toEqual([
         "user",
@@ -676,6 +685,9 @@ test("A server Codex already has, by name or by URL, is Codex's own, which works
         yield* session.offer("inspect");
         const details = inspected(yield* turn(session));
         expect(Rec.keys(threadServers(details))).toEqual(["linear-server", "collie_desktop"]);
+        expect(threadServers(details)["linear-server"]).not.toHaveProperty(
+          "default_tools_approval_mode",
+        );
         const told = Str.isString(details.start.developerInstructions)
           ? details.start.developerInstructions
           : "";

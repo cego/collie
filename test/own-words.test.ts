@@ -410,6 +410,79 @@ test("from OpenCode, only what the human typed, with its date and directory", ()
     }).pipe(Effect.scoped),
   ));
 
+test("from OpenCode v2 (session_v2 + session_message), only what the human typed", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const at = yield* places({ "home/.local/share/opencode/.keep": "" });
+      const db = new Database(`${at.home}/.local/share/opencode/opencode.db`);
+      try {
+        db.exec(`
+          CREATE TABLE session_v2 (id TEXT PRIMARY KEY, parent_id TEXT, directory TEXT);
+          CREATE TABLE session_message (
+            id TEXT PRIMARY KEY,
+            session_id TEXT,
+            type TEXT,
+            seq INTEGER,
+            time_created INTEGER,
+            data TEXT
+          );
+        `);
+        const session = db.query("INSERT INTO session_v2 VALUES (?, ?, ?)");
+        const message = db.query("INSERT INTO session_message VALUES (?, ?, ?, ?, ?, ?)");
+        const t = epochMs("2026-10-05T10:00:00.000Z");
+        session.run("oc-v2-human", null, "/home/u/ops");
+        session.run("oc-v2-child", "oc-v2-human", "/home/u/ops");
+        session.run("oc-v2-collie", null, "/home/u/ops");
+        message.run(
+          "m1",
+          "oc-v2-human",
+          "user",
+          1,
+          t,
+          encode({ text: "Ship v2 cleanly.", files: [], agents: [] }),
+        );
+        message.run(
+          "m2",
+          "oc-v2-human",
+          "synthetic",
+          2,
+          t + 1,
+          encode({ text: "Synthetic reminder" }),
+        );
+        message.run(
+          "m3",
+          "oc-v2-human",
+          "assistant",
+          3,
+          t + 2,
+          encode({ text: "Assistant reply" }),
+        );
+        message.run("m4", "oc-v2-child", "user", 1, t + 3, encode({ text: "Subagent prompt" }));
+        message.run(
+          "m5",
+          "oc-v2-collie",
+          "user",
+          1,
+          t + 4,
+          encode({ text: "Work\ncollie-delivery:d-2" }),
+        );
+      } finally {
+        db.close();
+      }
+      const words = yield* readOwnWords(at, NOW);
+      expect(words.messages).toEqual([
+        {
+          source: "opencode",
+          at: "2026-10-05T10:00:00.000Z",
+          cwd: "/home/u/ops",
+          text: "Ship v2 cleanly.",
+        },
+      ]);
+      expect(storeOf(words, "opencode")).toMatchObject({ found: "read", sessions: 3 });
+      expect(words.skipped).toBe(1);
+    }).pipe(Effect.scoped),
+  ));
+
 const audit = (
   operation: string,
   actor: JsonFields,

@@ -52,10 +52,11 @@ pub struct Setting {
     pub machine: bool,
 }
 
-pub const HARNESS_NAMES: [&str; 4] = ["claude", "codex", "opencode", "pi"];
+pub const HARNESS_NAMES: [&str; 5] = ["claude", "codex", "opencode", "pi", "antigravity"];
 
 fn harness_title(harness: &str) -> &'static str {
     match harness {
+        "antigravity" => "Antigravity",
         "claude" => "Claude Code",
         "codex" => "Codex",
         "opencode" => "OpenCode",
