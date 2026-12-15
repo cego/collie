@@ -334,6 +334,19 @@ test("run show says whether a Run's agent is alive as core lists it now, and a d
     ["attended.workflow.ts"],
   ));
 
+test("a host's board says its task_chat takes text, so Desktop offers plan comments to the Task chat", () =>
+  proves(
+    "collie-board-task-chat-text-",
+    (world) =>
+      Effect.gen(function* () {
+        expect((yield* collie(world, ["board"])).envelope.ok).toBe(true);
+        const snapshot = yield* firstSnapshot(world.state);
+        yield* stopHost(world.state);
+        expect(snapshot?.taskChatText).toBe(true);
+      }),
+    [],
+  ));
+
 test("the installation id is the state directory's, through a host restart", () =>
   proves(
     "collie-board-installation-",

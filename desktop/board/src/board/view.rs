@@ -11,7 +11,9 @@ use crate::status::{self, Status};
 use crate::{App, flow, icons};
 use collie_desktop_chat::attachments::iso_of;
 use collie_desktop_chat::glide::smooth;
-use collie_desktop_protocol::generated::{Decision, GlyphState, LostState, ProjectId, State, Task};
+use collie_desktop_protocol::generated::{
+    Decision, GlyphState, LostState, ProjectId, Proposal, State, Task,
+};
 use rune::{Color, El, Icon, Key, LiveRegion, col, el, icon, row, text};
 use rune_kit::{
     Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit, Loader, Menu, MenuItem,
@@ -883,6 +885,18 @@ fn column_heading(k: &Kit, column: Column, count: usize, needs: usize) -> El {
                         .color(k.c.text_muted),
                 ),
         );
+    if column == Column::Planning {
+        heading = heading.child(rune::spacer()).child(
+            IconButton::new(&icons::PLUS)
+                .variant(IconButtonVariant::GhostMuted)
+                .control_size(ControlSize::Small)
+                .label("New Task")
+                .help("New Task")
+                .on_press(App::open_new_task)
+                .build(k)
+                .key("planning-new-task"),
+        );
+    }
     if needs > 0 {
         let said = format!("{needs} need{} you", if needs == 1 { "s" } else { "" });
         heading = heading.child(
@@ -996,6 +1010,7 @@ pub(crate) fn label_of(action: &CardAction, primary: bool) -> Option<String> {
         })
         .into(),
         CardAction::OpenTask => "Open the Task".into(),
+        CardAction::HandToCollie => "Hand to Collie".into(),
         CardAction::ChatAboutTask => "Chat about this Task".into(),
         CardAction::CheckOutput => "Check output…".into(),
         CardAction::Attach => "Attach files…".into(),
@@ -1037,6 +1052,55 @@ pub(crate) fn recovery_list(k: &Kit, key: String, lines: Vec<String>) -> El {
                 .wrap()
                 .w_full()
         }))
+}
+
+pub(crate) fn proposed(proposal: &Proposal, key: String, id: &str, live: bool, k: &Kit) -> El {
+    let c = &k.c;
+    let actions = proposal.actions.iter().enumerate().map(|(at, action)| {
+        let said = format!("{} {}", if action.allowed { "✓" } else { "?" }, action.text);
+        text(said.clone())
+            .key(format!("proposal-action-{at}"))
+            .label(format!(
+                "{}, {}",
+                action.text,
+                if action.allowed {
+                    "allowed now"
+                } else {
+                    "needs your yes"
+                }
+            ))
+            .font(k.ty.small)
+            .color(if action.allowed {
+                c.text_muted
+            } else {
+                c.text_base
+            })
+            .truncate()
+            .help_when_truncated(said)
+            .w_full()
+    });
+    col()
+        .key("proposal")
+        .gap(8.0)
+        .w_full()
+        .child(
+            text(proposal.text.clone())
+                .font(k.ty.ui_medium)
+                .color(c.text_base)
+                .wrap()
+                .max_lines(2)
+                .w_full(),
+        )
+        .children(actions)
+        .child(
+            row().child(
+                small_button("Review…".into(), ButtonVariant::Contrast)
+                    .disabled(!live)
+                    .on_press(move |app: &mut App| app.review(&key))
+                    .build(k)
+                    .key(format!("{id}-review")),
+            ),
+        )
 }
 
 fn small_button(label: String, variant: ButtonVariant) -> Button {
@@ -1508,43 +1572,7 @@ fn card(app: &App, k: &Kit, p: &Placed<'_>, id: &str, layer: &mut Vec<El>) -> El
         card = card.child(block);
     }
     if let Some(Decision::Proposal(proposal)) = &task.decision {
-        let key = key.clone();
-        let actions = proposal.actions.iter().enumerate().map(|(at, action)| {
-            let said = format!("{} {}", if action.allowed { "✓" } else { "?" }, action.text);
-            text(said.clone())
-                .key(format!("proposal-action-{at}"))
-                .label(format!(
-                    "{}, {}",
-                    action.text,
-                    if action.allowed {
-                        "allowed now"
-                    } else {
-                        "needs your yes"
-                    }
-                ))
-                .font(k.ty.small)
-                .color(if action.allowed {
-                    c.text_muted
-                } else {
-                    c.text_base
-                })
-                .truncate()
-                .help_when_truncated(said)
-                .w_full()
-        });
-        card = card.child(
-            asks("proposal", Some(proposal.text.clone()))
-                .children(actions)
-                .child(
-                    row().child(
-                        small_button("Review…".into(), ButtonVariant::Contrast)
-                            .disabled(!live)
-                            .on_press(move |app: &mut App| app.review(&key))
-                            .build(k)
-                            .key(format!("{id}-review")),
-                    ),
-                ),
-        );
+        card = card.child(proposed(proposal, key.clone(), id, live, k));
     } else if !questioned {
         card = card.child(
             text(narrative.clone())
@@ -1557,8 +1585,18 @@ fn card(app: &App, k: &Kit, p: &Placed<'_>, id: &str, layer: &mut Vec<El>) -> El
         );
     }
 
-    if let Some((action, label)) =
-        cards::primary_action(task).and_then(|a| label_of(&a, true).map(|l| (a, l)))
+    if let Some(handed) = super::hand_over::handed(task) {
+        card = card.child(
+            text(handed.clone())
+                .key(format!("{id}-handed"))
+                .label(handed)
+                .font(k.ty.small)
+                .color(c.text_muted),
+        );
+    }
+    if let Some((action, label)) = app
+        .primary_of(p.installation, task)
+        .and_then(|a| label_of(&a, true).map(|l| (a, l)))
     {
         let key = key.clone();
         let control = format!("{id}-primary");

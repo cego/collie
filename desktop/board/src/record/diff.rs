@@ -527,7 +527,7 @@ impl DiffTab {
                 let file = self.state.file_index(path)?;
                 Some(Annotation::new(file, LineRef::new(*side, *last), id))
             }
-            Anchor::Plan { .. } => None,
+            Anchor::Plan { .. } | Anchor::Spec { .. } => None,
         };
         let threads = self.threads().iter().filter_map(|t| self.thread_at(t));
         let notes = drafts

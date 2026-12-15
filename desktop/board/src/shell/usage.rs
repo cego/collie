@@ -24,6 +24,7 @@ fn name_of(subscription: &Subscription) -> &'static str {
     match subscription {
         Subscription::Claude => "Claude",
         Subscription::Chatgpt => "ChatGPT",
+        Subscription::Antigravity => "Antigravity",
     }
 }
 

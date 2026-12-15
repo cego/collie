@@ -1,6 +1,7 @@
 import type { Source } from "./usage-ledger-model";
 import * as Option from "effect/Option";
 import * as Arr from "effect/Array";
+import * as Rec from "effect/Record";
 import * as Str from "effect/String";
 import { pipe as pipe_ } from "effect/Function";
 import type { PlatformError } from "effect";
@@ -14,7 +15,7 @@ import type { Records } from "./records";
 import type { AgentQuestion, HarnessVersionError, Submitting } from "./compactors";
 import { LOCK_CLAIM_SPACING_MS, ensureLockDir, withLock } from "./lock";
 import { reason } from "./naming";
-import { COMPACTION_OFF } from "./settings";
+import { COMPACTION_OFF, HARNESS_TITLES } from "./settings";
 import {
   commandOf,
   processAbsent,
@@ -133,6 +134,7 @@ export interface Stopped {
 export interface StopTarget {
   readonly agent: string;
   readonly cwd: string;
+  readonly dir?: string;
   readonly endpoint: string;
   readonly pid: number;
   readonly command: string;
@@ -486,12 +488,15 @@ export const mayWrite = Effect.fn("Compaction.mayWrite")(function* (record: Cont
   return false;
 });
 
+const HARNESS_TITLE_MAP: ReadonlyMap<string, string> = new Map(Rec.toEntries(HARNESS_TITLES));
+const harnessTitle = (harness: string) => HARNESS_TITLE_MAP.get(harness) ?? harness;
+
 export const keptFor = Effect.fn("Compaction.keptFor")(function* (record: ControlRecord) {
   const target = targetOf(record);
   if (record.stop === null || target === null || !(yield* mayWrite(record))) {
     return null;
   }
-  return `its Codex turn has not stopped: ${notStopped(record.agent, record.stop, target)}`;
+  return `its ${harnessTitle(record.harness)} turn has not stopped: ${notStopped(record.agent, record.stop, target)}`;
 });
 
 export const stopAgent = Effect.fn("Compaction.stopAgent")(function* (
@@ -713,7 +718,7 @@ export const putDownControl = Effect.fn("Compaction.putDownControl")(function* <
       const budget = signalled ? 0 : (deps.stopMs ?? STOP_WAIT_MS);
       const reached = record === null ? null : yield* stopRecord(deps, record, budget);
       if (reached !== null && reached.state !== "quiet") {
-        return `its Codex turn has not stopped: ${notStopped(name, reached, reached.target)}`;
+        return `its ${harnessTitle(record!.harness)} turn has not stopped: ${notStopped(name, reached, reached.target)}`;
       }
       if (reached === null) {
         yield* putDownServer(deps, record);

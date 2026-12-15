@@ -72,6 +72,7 @@ export const HeldConversation = Schema.Struct({ session: Schema.String, harness:
 export type HeldConversation = typeof HeldConversation.Type;
 
 const HARNESS_NAMES = new Map([
+  ["antigravity", "Antigravity"],
   ["codex", "Codex"],
   ["opencode", "OpenCode"],
   ["claude", "Claude Code"],

@@ -3,7 +3,13 @@ import * as Arr from "effect/Array";
 import * as Str from "effect/String";
 import { pipe } from "effect/Function";
 
-import type { ChangeFile, ForgeChecks, Mergeability, MrUnavailable } from "../board-model";
+import type {
+  ApprovalWait,
+  ChangeFile,
+  ForgeChecks,
+  Mergeability,
+  MrUnavailable,
+} from "../board-model";
 import { epochMs } from "../time";
 
 export type CommentKind = "person" | "bot" | "system";
@@ -39,6 +45,7 @@ export type ReviewRead =
       readonly mergeable: Mergeability | null;
       readonly pipeline: ForgeChecks;
       readonly comments: ReadonlyArray<ReviewComment>;
+      readonly approval?: ApprovalWait;
     }
   | { readonly ok: false; readonly reason: string };
 

@@ -68,6 +68,8 @@ import { scopeKey } from "../shared/chat-view";
 import type { ChatScope } from "../shared/chat-view";
 import { claudeCode, claudeModels } from "./claude";
 import { claudeDriver } from "./claude-driver";
+import { antigravityDriver, readAntigravityModels } from "./antigravity-driver";
+import { opencodeDriver, readOpencodeModels } from "./opencode-driver";
 import { loopbackTools } from "./chat-endpoint";
 import { piDriver } from "./pi-driver";
 import { codexDriver, readCodexModels } from "./codex-driver";
@@ -109,6 +111,8 @@ import {
   doorTo,
   focusOn,
   taskChatOver,
+  taskStartOver,
+  createTaskOver,
   offersOn,
   cardDetailOn,
   usageOn,
@@ -141,6 +145,7 @@ import {
   taskChangesOn,
   finishedTasksOn,
   projectAboutOn,
+  checkoutsOn,
   projectSourcesOn,
   projectRepositoriesOn,
   managerOn,
@@ -346,6 +351,14 @@ const main = Effect.gen(function* () {
     pi: fromMachine(
       "pi",
       Effect.suspend(() => readPiModels(SubscriptionRef.getUnsafe(flockSettings), own)),
+    ),
+    antigravity: fromMachine(
+      "antigravity",
+      Effect.suspend(() => readAntigravityModels(own)),
+    ),
+    opencode: fromMachine(
+      "opencode",
+      Effect.suspend(() => readOpencodeModels(own)),
     ),
   });
   // WARNING: before Desktop's own settings are held, so a save does not write back what was carried.
@@ -871,6 +884,8 @@ const main = Effect.gen(function* () {
           claude: claudeDriver(claudeCode, context),
           codex: codexDriver(context, endpoint, readUserMcpServers),
           pi: piDriver(context, endpoint, readUserMcpServers),
+          antigravity: antigravityDriver(context, endpoint),
+          opencode: opencodeDriver(context, endpoint),
         })),
       ),
     dir: own,
@@ -1435,6 +1450,8 @@ const main = Effect.gen(function* () {
         return yield* actOn(doors, installation, request, action, logged, unsent);
       }),
     taskChat: taskChatOver(doors, uuid),
+    createTask: createTaskOver(doors, uuid),
+    taskStart: taskStartOver(doors, uuid),
     goToPane: ({ installation, runId }) =>
       Effect.gen(function* () {
         const door = yield* doorTo(doors, installation);
@@ -1480,6 +1497,7 @@ const main = Effect.gen(function* () {
     taskRunEvidence: ({ installation, runs }) => taskRunEvidenceIn(doors, installation, runs),
     taskChanges: ({ installation, task }) =>
       doorTo(doors, installation).pipe(Effect.flatMap((door) => taskChangesOn(door, task))),
+    checkouts: ({ installation }) => doorTo(doors, installation).pipe(Effect.flatMap(checkoutsOn)),
     projectAbout: ({ installation, project }) =>
       doorTo(doors, installation).pipe(Effect.flatMap((door) => projectAboutOn(door, project))),
     projectDescriptionSources: ({ installation, ...about }) =>

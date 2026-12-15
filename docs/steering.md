@@ -251,12 +251,13 @@ Recorded 2026-09-11 by `tools/steering-live.ts <harness> --agent <name>` against
 and pane snapshots are in the release's `CAPABILITIES.md`. The table in
 `src/steering-caps.ts` says the same thing and may only be changed to match a recorded pass.
 
-| harness  | now      | interrupt | ack      | attribution |
-| -------- | -------- | --------- | -------- | ----------- |
-| claude   | proven   | proven    | proven   | unproven    |
-| codex    | unproven | unproven  | unproven | none        |
-| opencode | unproven | unproven  | unproven | none        |
-| pi       | unproven | proven    | unproven | none        |
+| harness     | now      | interrupt | ack      | attribution |
+| ----------- | -------- | --------- | -------- | ----------- |
+| claude      | proven   | proven    | proven   | unproven    |
+| codex       | unproven | unproven  | unproven | none        |
+| opencode    | proven   | proven    | proven   | none        |
+| pi          | unproven | proven    | unproven | none        |
+| antigravity | proven   | proven    | proven   | unproven    |
 
 Claude took a delivery while working and wrote its ack within ten seconds; Escape and a
 delivery after it left `working` and were acknowledged. Pi left `working` on Escape and

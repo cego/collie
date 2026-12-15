@@ -487,7 +487,8 @@ for await (const chunk of Bun.stdin.stream()) {
           });
           break;
         }
-        loaded = known;
+        loaded = { ...known, params };
+        threads[known.id] = loaded;
         configure(params);
         answer({ thread: { id: known.id } });
         void startup(known.id);

@@ -833,6 +833,8 @@ fn page_pane(app: &App, k: &Kit, layer: &mut Vec<El>, cx: &Cx<App>) -> El {
     let page = page_of(app, k, layer, cx);
     if app.nav.page != Page::Board && pages::project::shown(app).is_some() {
         crate::board::dialog(app, k, layer);
+    } else if app.nav.page != Page::Board {
+        crate::board::new_task::form(app, k, layer);
     }
     pages::project::view(app, k, layer, page)
 }
@@ -932,6 +934,7 @@ pub fn view(app: &App, cx: &mut Cx<App>) -> El {
             let mut toolbar = Toolbar::new()
                 .leading(rail_toggle(rail, k))
                 .leading(titlebar::breadcrumb(app, k))
+                .trailing(titlebar::new_task_button(k))
                 .trailing(titlebar::switcher_button(k));
             if let Some(update) = crate::updates::toolbar(app, k) {
                 toolbar = toolbar.trailing(update);

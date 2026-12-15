@@ -298,7 +298,7 @@ fn writing_on(runtime: &Runtime<App>) -> Option<(Side, u32, u32)> {
         Anchor::Diff {
             side, first, last, ..
         } => Some((*side, *first, *last)),
-        Anchor::Plan { .. } => None,
+        Anchor::Plan { .. } | Anchor::Spec { .. } => None,
     }
 }
 

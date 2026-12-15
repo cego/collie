@@ -369,6 +369,7 @@ fn the_agent_selects_offer_what_the_flock_reports_and_say_where() {
             ("codex", "1 of 2 Machines", false),
             ("opencode", "Not reported on any Machine", true),
             ("pi", "Not reported on any Machine", true),
+            ("antigravity", "Not reported on any Machine", true),
         ]
     );
     assert_eq!(selects.model.label, "OPUS · 2 of 2 Machines");
@@ -747,6 +748,7 @@ fn machine(name: &str) -> Shown {
         development: None,
         protocol: None,
         files: false,
+        task_chat_text: false,
     }
 }
 
@@ -880,7 +882,7 @@ fn opening_settings_asks_the_core_for_everything_it_shows_and_draws_it() {
     );
     assert_eq!(
         said(&runtime, "settings-Agents-count").as_deref(),
-        Some("2 set by you · 21 in all")
+        Some("2 set by you · 22 in all")
     );
     tap(&mut runtime, "settings-nav-About", 800.0);
     assert_eq!(
@@ -1463,7 +1465,10 @@ fn the_harness_select_lists_a_harness_no_machine_reports_and_choosing_it_does_no
         .filter(|e| e.role == "option" && e.path.contains("flock-harness-content"))
         .collect();
     let names: Vec<&str> = options.iter().filter_map(|o| o.label.as_deref()).collect();
-    assert_eq!(names, ["Claude Code", "Codex", "OpenCode", "Pi"]);
+    assert_eq!(
+        names,
+        ["Claude Code", "Codex", "OpenCode", "Pi", "Antigravity"]
+    );
     let pi = options
         .iter()
         .find(|o| o.label.as_deref() == Some("Pi"))

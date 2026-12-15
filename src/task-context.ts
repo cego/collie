@@ -166,6 +166,7 @@ export interface ContextApi {
 export interface Readiness {
   readonly spec: TaskSpec | null;
   readonly challenges: number;
+  readonly workspace?: string;
 }
 
 export class TaskContext extends Context.Service<TaskContext, ContextApi>()("collie/TaskContext") {}

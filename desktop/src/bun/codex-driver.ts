@@ -859,7 +859,12 @@ export const codexDriver: (
             ...(overseer && { "features.shell_tool": false }),
             mcp_servers: {
               ...servers.config.mcp_servers,
-              [SERVER]: { url, bearer_token_env_var: TOKEN_ENV, tool_timeout_sec: TOOL_TIMEOUT },
+              [SERVER]: {
+                url,
+                bearer_token_env_var: TOKEN_ENV,
+                tool_timeout_sec: TOOL_TIMEOUT,
+                default_tools_approval_mode: "approve",
+              },
             },
           },
         };
