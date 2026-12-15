@@ -661,7 +661,7 @@ test("an OpenCode agent started again with compaction off is told to carry on th
 
 const runningNow: RunNow = {
   running: Effect.succeed(true),
-  authority: Effect.succeed({ created: null, roaming: false, started: null }),
+  authority: Effect.succeed({ created: [], roaming: false, started: null }),
   questions: { ask: () => Effect.void, asked: Effect.succeed([]), close: () => Effect.void },
 };
 

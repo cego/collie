@@ -1366,7 +1366,7 @@ export const register = (share: number) => {
 
   const runningNow: RunNow = {
     running: Effect.succeed(true),
-    authority: Effect.succeed({ created: null, roaming: false, started: null }),
+    authority: Effect.succeed({ created: [], roaming: false, started: null }),
     questions: { ask: () => Effect.void, asked: Effect.succeed([]), close: () => Effect.void },
   };
 
@@ -7851,13 +7851,99 @@ export const register = (share: number) => {
         const host = yield* Host;
         const authority = (run: string) => Effect.map(host.place(run), (place) => place.authority);
         expect(yield* authority("run-new")).toEqual({
-          created: { branch: "me/x", checkout: dir, origin },
+          created: [{ branch: "me/x", checkout: dir, repository: dir, origin }],
           roaming: false,
           started: null,
         });
-        expect((yield* authority("run-unbound")).created).toBeNull();
-        expect((yield* authority("run-old")).created).toBeNull();
-        expect(yield* authority("run-roams")).toMatchObject({ created: null, roaming: true });
+        expect((yield* authority("run-unbound")).created).toEqual([]);
+        expect((yield* authority("run-old")).created).toEqual([]);
+        expect(yield* authority("run-roams")).toMatchObject({ created: [], roaming: true });
+      }).pipe(Effect.provide(foundationLayer({ dir })), Effect.scoped, Effect.orDie),
+    ));
+
+  test("a follow-up Run on a branch its Task's earlier Runs created reports each record of that branch, from any repository, and no other branch's; a Run given that branch outside its Task reports none", () =>
+    runEffect(
+      Effect.gen(function* () {
+        const store = yield* Store;
+        const origin = "https://gitlab.example.com/group/app.git";
+        const api = "https://gitlab.example.com/group/api.git";
+        const placedOn = (
+          run: string,
+          task: string,
+          at: { project: string; path: string; branch: string },
+          worktree: { created_branch?: boolean; created_on?: string },
+        ) =>
+          Effect.gen(function* () {
+            yield* store.admit({
+              request: `req-${run}`,
+              run,
+              workflow: "w",
+              project: at.project,
+              input: {},
+              provenance: {},
+              options: {},
+              generation: "g",
+              execution: `exec-${run}`,
+              task,
+              parent: null,
+              placing: encodeJson({ from: at.project, taskLabel: null }),
+            });
+            yield* store.place(run, {
+              checkout: encodeJson({
+                cwd: at.path,
+                branch: at.branch,
+                workspace: null,
+                worktree: {
+                  path: at.path,
+                  branch: at.branch,
+                  created_by_collie: true,
+                  managed_by: "git",
+                  workspace_id: null,
+                  ...worktree,
+                },
+              }),
+              task,
+            });
+          });
+        const made = (on: string) => ({ created_branch: true, created_on: on });
+        yield* placedOn(
+          "run-api",
+          "task-a",
+          { project: `${dir}/api`, path: `${dir}/api-x`, branch: "me/x" },
+          made(api),
+        );
+        yield* placedOn(
+          "run-first",
+          "task-a",
+          { project: dir, path: `${dir}/first`, branch: "me/x" },
+          made(origin),
+        );
+        yield* placedOn(
+          "run-other-branch",
+          "task-a",
+          { project: dir, path: `${dir}/y`, branch: "me/y" },
+          made(origin),
+        );
+        yield* placedOn(
+          "run-follow",
+          "task-a",
+          { project: dir, path: `${dir}/follow`, branch: "me/x" },
+          {},
+        );
+        yield* placedOn(
+          "run-outside",
+          "task-b",
+          { project: dir, path: `${dir}/outside`, branch: "me/x" },
+          {},
+        );
+        const host = yield* Host;
+        const created = (run: string) =>
+          Effect.map(host.place(run), (place) => place.authority.created);
+        expect(yield* created("run-follow")).toEqual([
+          { branch: "me/x", checkout: `${dir}/api-x`, repository: `${dir}/api`, origin: api },
+          { branch: "me/x", checkout: `${dir}/first`, repository: dir, origin },
+        ]);
+        expect(yield* created("run-outside")).toEqual([]);
       }).pipe(Effect.provide(foundationLayer({ dir })), Effect.scoped, Effect.orDie),
     ));
 
@@ -11187,7 +11273,9 @@ export const register = (share: number) => {
           yield* settingsAt(yield* rig.calls()),
         );
         expect(autoMode.allow[1]).toStartWith(`Rewriting history on branch ${branch} of ${origin}`);
-        expect(autoMode.environment[2]).toContain(`branch ${branch}, which this Run created.`);
+        expect(autoMode.environment[2]).toContain(
+          `branch ${branch}, which this Run's Task created.`,
+        );
         expect(autoMode.environment[5]).toBe(
           'The user started this Run from the board with: "Fix the login form"',
         );
