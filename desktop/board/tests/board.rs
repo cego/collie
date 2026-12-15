@@ -4967,12 +4967,12 @@ fn a_card_with_several_questions_answers_the_one_it_shows_in_one_press() {
 }
 
 #[test]
-fn a_proposal_card_lists_each_action_and_whether_it_still_needs_your_yes() {
+fn a_proposal_card_and_its_dialog_emphasize_the_same_action_that_needs_your_yes() {
     let harness = Harness::new();
     let proposal = json!({"kind": "proposal", "id": "p1", "hash": "h1", "text": "Merge and tag it",
         "actions": [{"text": "Merge collie#12", "allowed": true},
             {"text": "Tag v2.0.0", "allowed": false}]});
-    let runtime = runtime_of(
+    let mut runtime = runtime_of(
         &harness,
         vec![snapshot(
             &pc(),
@@ -4996,6 +4996,24 @@ fn a_proposal_card_lists_each_action_and_whether_it_still_needs_your_yes() {
         Some("Tag v2.0.0, needs your yes")
     );
     assert_eq!(said("card-t1-review").as_deref(), Some("Review…"));
+
+    let color = |elements: &[rune::ElementInfo], text: &str| {
+        elements
+            .iter()
+            .find(|e| e.text.as_deref() == Some(text))
+            .and_then(|e| e.text_color)
+            .unwrap_or_else(|| panic!("no text color for {text}"))
+            .hex()
+    };
+    let card = runtime.elements();
+    let allowed = color(&card, "✓ Merge collie#12");
+    let needs_yes = color(&card, "? Tag v2.0.0");
+    assert_ne!(allowed, needs_yes);
+
+    press(&mut runtime, "card-t1-review");
+    let dialog = runtime.elements();
+    assert_eq!(color(&dialog, "1. Merge collie#12"), allowed);
+    assert_eq!(color(&dialog, "2. Tag v2.0.0 — needs your yes"), needs_yes);
 }
 
 #[test]
