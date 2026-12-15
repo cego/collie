@@ -378,6 +378,9 @@ pub fn manager_selects(
     }
     effort.note = Some(format!("Efforts for this model on {name}"));
     for option in &mut effort.options {
+        if option.value.is_empty() {
+            option.label = "Default · use the Flock effort".into();
+        }
         option.description = None;
     }
     if set.effort.is_empty() && !effort.disabled {

@@ -870,12 +870,15 @@ fn the_header_only_offers_models_and_efforts_reported_on_the_projects_machine() 
         .filter(|e| e.path.contains("manager-effort-menu-item") && !e.exiting)
         .filter_map(|e| e.text)
         .collect();
-    assert_eq!(efforts, ["Default · the harness decides", "high", "max"]);
+    assert_eq!(efforts, ["Default · use the Flock effort", "high", "max"]);
     assert!(!said(&runtime, "across the Flock"));
 }
 
 fn with_catalogues(harness: &Harness<App>) -> (Runtime<App>, f64) {
     let (mut runtime, at, _) = opened(harness, face(json!({})), report(json!({})));
+    assert!(harness.fake.answer("act", Ok(json!("Opened."))));
+    settle(harness, &mut runtime);
+    assert!(harness.fake.answer("manager", Ok(report(json!({})))));
     let entry = |model: &str, label: &str, efforts: &[&str]| {
         json!({
             "model": model, "label": label, "description": null, "efforts": efforts,
@@ -903,6 +906,61 @@ fn with_catalogues(harness: &Harness<App>) -> (Runtime<App>, f64) {
 }
 
 #[test]
+fn a_model_pick_waits_for_the_saved_effort_before_deciding_whether_to_drop_it() {
+    let harness = Harness::<App>::new();
+    let (mut runtime, mut at) = with_catalogues(&harness);
+    tap(&mut runtime, "manager-effort", &mut at);
+    tap(&mut runtime, "manager-effort-menu-item2", &mut at);
+    tap(&mut runtime, "manager-model", &mut at);
+    assert!(!shows(&runtime, "manager-model-menu-option-sonnet"));
+    assert!(harness.fake.answer("act", Ok(json!("Saved."))));
+    settle(&harness, &mut runtime);
+    tap(&mut runtime, "manager-model", &mut at);
+    assert!(!shows(&runtime, "manager-model-menu-option-sonnet"));
+    let mut saved = report(json!({}));
+    saved["agent"][0]["effort"] = json!("max");
+    assert!(harness.fake.answer("manager", Ok(saved)));
+    settle(&harness, &mut runtime);
+    tap(&mut runtime, "manager-model", &mut at);
+    tap(&mut runtime, "manager-model-menu-option-sonnet", &mut at);
+    assert_eq!(
+        acted(&harness)[1..],
+        [
+            json!({ "_tag": "ManagerSet", "project": "pay", "effort": "max" }),
+            json!({ "_tag": "ManagerSet", "project": "pay", "agent": "claude/sonnet", "effort": null }),
+        ]
+    );
+}
+
+#[test]
+fn retrying_a_failed_refresh_reads_the_saved_choice_without_saving_again() {
+    let harness = Harness::<App>::new();
+    let (mut runtime, mut at) = with_catalogues(&harness);
+    tap(&mut runtime, "manager-harness", &mut at);
+    tap(&mut runtime, "manager-harness-menu-item1", &mut at);
+    assert!(harness.fake.answer("act", Ok(json!("Saved."))));
+    settle(&harness, &mut runtime);
+    assert!(harness.fake.answer(
+        "manager",
+        Err(collie_desktop_board::calls::CallError(
+            "Disconnected".into()
+        )),
+    ));
+    settle(&harness, &mut runtime);
+    tap(&mut runtime, "manager-model", &mut at);
+    assert!(!shows(&runtime, "manager-model-menu-option-sonnet"));
+    tap(&mut runtime, "manager-retry", &mut at);
+    let read = report(json!({ "agent": [
+        { "harness": "codex", "model": "default", "effort": "medium", "running": false }
+    ]}));
+    assert!(harness.fake.answer("manager", Ok(read)));
+    settle(&harness, &mut runtime);
+    tap(&mut runtime, "manager-model", &mut at);
+    assert!(shows(&runtime, "manager-model-menu-option-gpt-6.2-sol"));
+    assert_eq!(acted(&harness).len(), 2);
+}
+
+#[test]
 fn picking_a_harness_drops_effort_and_reports_a_refusal() {
     let harness = Harness::<App>::new();
     let (mut runtime, mut at) = with_catalogues(&harness);
@@ -917,6 +975,8 @@ fn picking_a_harness_drops_effort_and_reports_a_refusal() {
     redraw(&mut runtime);
     assert!(said(&runtime, "Codex unavailable"));
     assert!(said(&runtime, "Harness: Claude Code"));
+    tap(&mut runtime, "manager-model", &mut at);
+    assert!(shows(&runtime, "manager-model-menu-option-sonnet"));
 }
 
 #[test]
@@ -933,6 +993,9 @@ fn picking_a_model_only_drops_an_effort_the_model_does_not_list() {
             &format!("manager-model-menu-option-{model}"),
             &mut at,
         );
+        let mut saved = report(json!({}));
+        saved["agent"][0]["model"] = json!(if model.is_empty() { "default" } else { model });
+        saved_choice(&harness, &mut runtime, saved);
     }
     assert_eq!(
         acted(&harness)[1..],
@@ -945,14 +1008,24 @@ fn picking_a_model_only_drops_an_effort_the_model_does_not_list() {
     );
 }
 
+fn saved_choice(harness: &Harness<App>, runtime: &mut Runtime<App>, saved: Value) {
+    assert!(harness.fake.answer("act", Ok(json!("Saved."))));
+    settle(harness, runtime);
+    assert!(harness.fake.answer("manager", Ok(saved)));
+    settle(harness, runtime);
+}
+
 #[test]
 fn picking_effort_sets_or_clears_just_effort() {
     let harness = Harness::<App>::new();
     let (mut runtime, mut at) = with_catalogues(&harness);
-    for key in ["manager-effort-menu-item2", "manager-effort-menu-item0"] {
-        tap(&mut runtime, "manager-effort", &mut at);
-        tap(&mut runtime, key, &mut at);
-    }
+    tap(&mut runtime, "manager-effort", &mut at);
+    tap(&mut runtime, "manager-effort-menu-item2", &mut at);
+    let mut saved = report(json!({}));
+    saved["agent"][0]["effort"] = json!("max");
+    saved_choice(&harness, &mut runtime, saved);
+    tap(&mut runtime, "manager-effort", &mut at);
+    tap(&mut runtime, "manager-effort-menu-item0", &mut at);
     assert_eq!(
         acted(&harness)[1..],
         [

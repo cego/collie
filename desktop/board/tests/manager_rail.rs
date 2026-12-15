@@ -596,6 +596,53 @@ fn send_to_lists_the_cards_project_manager_and_pastes_the_reference_into_its_pan
 }
 
 #[test]
+fn the_rail_follows_another_clients_override_while_the_manager_is_paused() {
+    let harness = Harness::<App>::new();
+    let mut runtime = scoped(&harness, Some(face(json!({ "paused": true }))));
+    runtime.frame(0.0);
+    assert!(harness.fake.answer("manager", Ok(report(json!([])))));
+    assert!(harness.fake.answer(
+        "catalogues",
+        Ok(json!([{
+            "profile": "p-vm", "name": "vm", "problem": null,
+            "catalogues": [{ "harness": "codex", "at": NOW, "entries": [{
+                "model": "gpt-5.5", "label": "GPT", "efforts": ["medium"],
+                "description": null, "defaultEffort": null, "hidden": false, "from": "harness"
+            }] }]
+        }])),
+    ));
+    settle(&harness, &mut runtime);
+    redraw(&mut runtime);
+    assert!(said(&runtime, "Harness: Claude Code"));
+    let mut at = 2000.0;
+    for (agent, model) in [("codex", "default"), ("codex/gpt-5.5", "gpt-5.5")] {
+        let changed = face(json!({
+            "paused": true, "overridden": true, "agentOverride": { "agent": agent }
+        }));
+        runtime.state.apply(snapshot(
+            vec![project("pay", "Payments", Some(changed))],
+            json!([]),
+        ));
+        tap(&mut runtime, "manager-model", &mut at);
+        assert!(path_of(&runtime, "manager-model-menu-option-").is_none());
+        let mut read = report(json!([]));
+        read["agent"] = json!([{
+            "harness": "codex", "model": model, "effort": "medium", "running": false
+        }]);
+        assert!(harness.fake.answer("manager", Ok(read)));
+        settle(&harness, &mut runtime);
+        redraw(&mut runtime);
+        assert!(said(&runtime, "Harness: Codex"));
+    }
+    tap(&mut runtime, "manager-model", &mut at);
+    tap(&mut runtime, "manager-model-menu-option-", &mut at);
+    assert_eq!(
+        acted(&harness),
+        [json!({ "_tag": "ManagerSet", "project": "pay", "agent": "codex" })]
+    );
+}
+
+#[test]
 fn the_rail_only_offers_the_header_at_full_width_and_refreshes_after_a_pick() {
     let harness = Harness::<App>::new();
     let mut runtime = scoped_at(&harness, Some(face(json!({}))), 960.0);

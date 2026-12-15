@@ -1694,9 +1694,11 @@ harness says why it is unavailable. You can also type a model ID. Effort is disa
 the model lists no levels. While a fallback runs, the dropdowns show the first choice in
 the Project's agent chain and the terminal frame shows what is running.
 
-Each change saves immediately for this Project through `manager_set`. Changing harness
-clears the model and effort overrides. Changing model clears the effort override if the
-new model doesn't list that level. Choose **Default** for effort to clear just that override.
+Each change saves immediately for this Project through `manager_set`. The dropdowns wait
+for the host to report the saved choice before you can pick again. If that read fails,
+**Retry reading Manager** fetches the choice without repeating the save. Changing harness clears
+the model and effort overrides. Changing model clears the effort override if the new model
+doesn't list that level. Choose **Default** for effort to inherit the Flock's `manager.effort`.
 A live Manager rotates to the new settings. The header says "Your default" while the
 Project follows the Flock, or "Overridden for this Project" with **Back to default** to
 restore all three Flock settings, including fallbacks.
@@ -1741,7 +1743,8 @@ its handover, **Open**, and **Ask or tell the Project Manager…**, which sends 
 sending. **Send** waits for the host's answer before it sends again, and so does a **Try
 again** of a failed ask. While the Manager is paused, **Send** sends nothing. Waiting Tasks are counted across the Flock, wherever they run. The chat beside the board is then the Flock chat's, since the Project has no
 chat of its own. At 1440 points wide and up, the same harness, model and effort dropdowns and default
-controls appear under the rail's title. In a narrower window the rail folds to a strip above the
+controls appear under the rail's title. Both headers follow changes to the Project's override
+from other clients even while the Manager is paused. In a narrower window the rail folds to a strip above the
 board with only its state, what woke it and what waits on you. The sidebar draws the
 Manager's state glyph on its Project's row (Asleep, Woken, Working or Waiting on you, named
 "Project Manager: <state>"); a Project with no Manager has none.

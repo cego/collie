@@ -116,6 +116,7 @@ export const managerFace = (
           ? "waiting"
           : "asleep",
     overridden: project.manager !== undefined,
+    ...(project.manager !== undefined && { agentOverride: project.manager }),
     held: told?.held ?? 0,
     paused: project.wake?.paused === true,
     ...(woke !== undefined && { woke }),

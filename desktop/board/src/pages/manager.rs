@@ -14,7 +14,7 @@ use crate::shell::panes::{Held, Side};
 use crate::status::{Status, glyph};
 use collie_desktop_chat::AgentPicker;
 use collie_desktop_protocol::generated::{
-    CheckIn, Machine, ManagerRotation, ManagerState, ManagerSuccess, ManagerWoke, ManagerWokenBy,
+    CheckIn, Machine, ManagerRotation, ManagerState, ManagerSuccess, ManagerWokenBy,
     ProjectManager, Routine, Significance, Subscription, TerminalPayload, Wake,
 };
 use rune::{El, TextEdit, col, row, text};
@@ -22,7 +22,7 @@ use rune_kit::{
     Button, ButtonVariant, ComboboxState, ControlSize, Kit, Placement, Spinner, TextInput,
 };
 use serde_json::{Value, json};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 /// How long after a turn ends its prompt cache stays warm.
 const WARM_MS: f64 = 5.0 * 60_000.0;
@@ -51,6 +51,7 @@ pub struct Manager {
     pub tab: Tab,
     pub fallbacks: TextEdit,
     seed: String,
+    pub(crate) saving: HashMap<String, Scope>,
     picker: Option<Pick>,
     model_menu: ComboboxState,
     pub menu: bool,
@@ -65,6 +66,16 @@ pub struct Manager {
 }
 
 impl Manager {
+    fn choice_ready(&self) -> bool {
+        !self.reading && matches!(self.read, Some(Ok(_)))
+    }
+
+    fn saving(&self) -> bool {
+        self.saving
+            .values()
+            .any(|scope| Some(scope) == self.project.as_ref())
+    }
+
     pub fn opened(app: &mut App) {
         let state = &mut app.pages.manager;
         let rereads = !(state.reading && state.project == app.nav.scope);
@@ -203,32 +214,37 @@ impl App {
         self.project_of(scope)?.1.manager.as_ref()
     }
 
-    /// The shown Manager's face, while its tab is open.
-    pub(crate) fn shown_manager(&self) -> Option<ProjectManager> {
-        if self.nav.page != Page::Manager {
-            return None;
-        }
-        self.manager_face(self.pages.manager.project.as_ref()?)
-            .cloned()
+    pub(crate) fn scoped_manager(&self) -> Option<&ProjectManager> {
+        self.manager_face(self.nav.scope.as_ref()?)
     }
 
     /// After the board changed: a changed face is read again, its terminal attached if new or
     /// rotated; a face gone leaves the tab for the Project's board.
     pub(crate) fn manager_heard(&mut self, was: Option<ProjectManager>) {
-        if self.nav.page != Page::Manager {
+        let now = self.scoped_manager();
+        if now == was.as_ref() {
             return;
         }
-        let Some(now) = self.shown_manager() else {
-            self.open_page(Page::Board);
+        let (Some(now), Some(was)) = (now, was) else {
+            if now.is_none() && self.nav.page == Page::Manager {
+                self.open_page(Page::Board);
+            }
+            self.manager_came_or_went();
             return;
         };
-        if Some(&now) == was.as_ref() {
+        if self.nav.page != Page::Manager {
+            if now.woke != was.woke
+                || now.overridden != was.overridden
+                || now.agent_override != was.agent_override
+                || now.rotated != was.rotated
+            {
+                self.read_rail();
+            }
             return;
         }
         let renamed =
             self.manager.as_ref().and_then(|held| held.agent.as_deref()) != Some(&now.terminal);
-        let rotated = was.as_ref().map(|was| &was.rotated) != Some(&now.rotated);
-        if renamed || rotated {
+        if renamed || was.rotated != now.rotated {
             self.attach_manager();
         }
         Manager::read(self);
@@ -258,6 +274,9 @@ impl App {
 
     fn pick_manager(&mut self, field: Pick, value: String) {
         let manager = &self.pages.manager;
+        if !manager.choice_ready() || manager.saving() {
+            return;
+        }
         let Some(face) = manager
             .project
             .as_ref()
@@ -311,17 +330,6 @@ impl App {
             .manager_host()
             .map_or_else(|| project.installation.clone(), |m| m.name.clone());
         Some((project.installation.clone(), machine))
-    }
-
-    pub(crate) fn scoped_manager_woke(&self) -> Option<ManagerWoke> {
-        self.manager_face(self.nav.scope.as_ref()?)?.woke.clone()
-    }
-
-    pub(crate) fn scoped_manager_served(&self) -> bool {
-        self.nav
-            .scope
-            .as_ref()
-            .is_some_and(|scope| self.manager_face(scope).is_some())
     }
 
     /// The board's chat follows its Project's Manager: the Flock's while one is served.
@@ -977,7 +985,13 @@ fn header(app: &App, k: &Kit, face: &ProjectManager, layer: &mut Vec<El>) -> El 
         return row();
     };
     let set = manager.choice(face);
-    let selects = agents::manager_selects(&app.pages.settings.catalogues, machine, &set);
+    let mut selects = agents::manager_selects(&app.pages.settings.catalogues, machine, &set);
+    let saving = manager.saving();
+    if saving || (!manager.choice_ready() && !selects.harness.reading) {
+        selects.harness.disabled = true;
+        selects.model.disabled = true;
+        selects.effort.disabled = true;
+    }
     let picker = AgentPicker {
         open: manager.picker,
         menu_mut: |app: &mut App| &mut app.pages.manager.picker,
@@ -1029,7 +1043,12 @@ fn header(app: &App, k: &Kit, face: &ProjectManager, layer: &mut Vec<El>) -> El 
             button(k, "manager-default", "Back to default", |app| {
                 app.manager_set(json!({ "default": true }))
             })
+            .disabled(saving)
         }))
+        .children(
+            (!manager.reading && matches!(manager.read, Some(Err(_))))
+                .then(|| button(k, "manager-retry", "Retry reading Manager", Manager::read)),
+        )
 }
 
 fn agent(app: &App, k: &Kit, face: &ProjectManager, read: &ManagerSuccess, now: f64) -> El {
