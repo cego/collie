@@ -920,7 +920,11 @@ fn awaiting_approval(id: &str, at: f64, mine: Value, needs: bool) -> Value {
 
 #[test]
 fn a_task_waiting_on_the_forges_approval_needs_you_only_where_it_is_yours() {
-    for (mine, needs) in [(json!(true), true), (json!(false), false), (Value::Null, false)] {
+    for (mine, needs) in [
+        (json!(true), true),
+        (json!(false), false),
+        (Value::Null, false),
+    ] {
         let served = awaiting_approval("t-716", 1.0, mine.clone(), needs);
         let card: Task = serde_json::from_value(served.clone()).unwrap();
         assert_eq!(card.approval.as_ref().map(|a| a.mine), Some(mine.as_bool()));
@@ -954,7 +958,9 @@ fn a_task_without_an_approval_decodes_and_sorts_as_before() {
     let mut all = placed(&machines);
     sort_board(&mut all);
     assert_eq!(
-        all.iter().map(|one| one.task.id.as_str()).collect::<Vec<_>>(),
+        all.iter()
+            .map(|one| one.task.id.as_str())
+            .collect::<Vec<_>>(),
         ["t-mine", "t-plain", "t-others"]
     );
 }
