@@ -4522,6 +4522,8 @@ pub enum Subscription {
     Claude,
     #[serde(rename = "chatgpt")]
     Chatgpt,
+    #[serde(rename = "antigravity")]
+    Antigravity,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -4556,6 +4558,8 @@ pub enum Source {
     ClaudeStatusLine,
     #[serde(rename = "codex-app-server")]
     CodexAppServer,
+    #[serde(rename = "agy-usage")]
+    AgyUsage,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -5864,6 +5868,8 @@ pub enum StoreSource {
     Pi,
     #[serde(rename = "opencode")]
     Opencode,
+    #[serde(rename = "antigravity")]
+    Antigravity,
     #[serde(rename = "collie")]
     Collie,
 }

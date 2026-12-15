@@ -223,3 +223,4 @@ process.exitCode = harness
         Effect.as(2),
       ),
     );
+await runtime.dispose();

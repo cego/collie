@@ -32,6 +32,7 @@ fn source_of(source: &StoreSource) -> &'static str {
         StoreSource::Codex => "Codex",
         StoreSource::Pi => "Pi",
         StoreSource::Opencode => "OpenCode",
+        StoreSource::Antigravity => "Antigravity",
         StoreSource::Collie => "Collie's records",
     }
 }

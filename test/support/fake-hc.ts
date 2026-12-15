@@ -149,7 +149,7 @@ const view: (terminal: Terminal) => Schema.JsonObject = (terminal) => ({
   turn: terminal.turn,
 });
 
-const Prompted = Schema.Struct({ parts: Schema.Array(Schema.Struct({ text: Schema.String })) });
+const Prompted = Schema.Struct({ text: Schema.String });
 
 const TURN = "200 millis";
 const text = (value: Schema.Json | undefined) => (isString(value) ? value : undefined);
@@ -321,31 +321,43 @@ export const serveFakeHc = Effect.fn("FakeHc.serve")(function* (
 
   const opencodeServer = (terminal: Terminal, argv: ReadonlyArray<string>) => {
     const session = argv[argv.indexOf("--session") + 1];
-    const served = Bun.serve<undefined>({
-      hostname: "127.0.0.1",
-      port: Number(argv[argv.indexOf("--port") + 1]),
-      fetch: (request) =>
-        Effect.runPromiseWith(services)(
-          Effect.gen(function* () {
-            const path = new URL(request.url).pathname;
-            if (request.method === "GET" && path === `/session/${session}`) {
-              return Response.json({ id: session, directory: terminal.cwd });
-            }
-            if (request.method !== "POST" || path !== `/session/${session}/prompt_async`) {
-              return new Response("not found", { status: 404 });
-            }
-            const body = yield* Effect.promise(() => request.json()).pipe(
-              Effect.flatMap(Schema.decodeUnknownEffect(Prompted)),
-              Effect.orDie,
-            );
-            const prompt = body.parts[0]?.text ?? "";
-            yield* logged("prompt_async", { terminal: terminal.name, text: prompt });
-            yield* take(terminal, prompt);
-            return new Response(null, { status: 204 });
-          }),
-        ),
-    });
-    opencodes.set(terminal.address, served);
+    const serverArg = argv[argv.indexOf("--server") + 1];
+    const port =
+      serverArg !== undefined
+        ? Number(new URL(serverArg).port)
+        : Number(argv[argv.indexOf("--port") + 1]);
+    try {
+      const served = Bun.serve<undefined>({
+        hostname: "127.0.0.1",
+        port,
+        fetch: (request) =>
+          Effect.runPromiseWith(services)(
+            Effect.gen(function* () {
+              const path = new URL(request.url).pathname;
+              if (request.method === "GET" && path === `/api/session/${session}`) {
+                return Response.json({
+                  data: { id: session, location: { directory: terminal.cwd } },
+                });
+              }
+              if (request.method !== "POST" || path !== `/api/session/${session}/prompt`) {
+                return new Response("not found", { status: 404 });
+              }
+              const body = yield* Effect.promise(() => request.json()).pipe(
+                Effect.flatMap(Schema.decodeUnknownEffect(Prompted)),
+                Effect.orDie,
+              );
+              yield* logged("prompt_async", { terminal: terminal.name, text: body.text });
+              yield* take(terminal, body.text);
+              return Response.json({
+                data: { id: "inbox-1", sessionID: session, type: "user" },
+              });
+            }),
+          ),
+      });
+      opencodes.set(terminal.address, served);
+    } catch {
+      // WARNING: a real or fake `opencode serve` may already be listening on this port.
+    }
   };
 
   const profile = (machine: Added) => ({
@@ -474,7 +486,7 @@ export const serveFakeHc = Effect.fn("FakeHc.serve")(function* (
               )
               .pipe(Effect.ignore);
           }
-          if (argv[0] === "opencode" && argv.includes("--port")) {
+          if (argv[0] === "opencode" && (argv.includes("--server") || argv.includes("--port"))) {
             opencodeServer(terminal, argv);
           }
           const startsBlocked = blocked !== null && Str.startsWith(blocked)(terminal.name ?? "");
