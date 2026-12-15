@@ -385,6 +385,7 @@ const PROJECT: f32 = 150.0;
 const ENDING: f32 = 104.0;
 const MR: f32 = 90.0;
 const WHEN: f32 = 176.0;
+const RESTORE: f32 = 72.0;
 
 fn columns(k: &Kit) -> El {
     row()
@@ -401,7 +402,7 @@ fn columns(k: &Kit) -> El {
         .child(cell(k, "Ending", ENDING))
         .child(cell(k, "MR", MR))
         .child(cell(k, "Archived", WHEN))
-        .child(el().w(72.0))
+        .child(el().w(RESTORE))
 }
 
 fn task_row(app: &App, k: &Kit, task: &FinishedTask) -> El {
@@ -475,6 +476,7 @@ fn task_row(app: &App, k: &Kit, task: &FinishedTask) -> El {
                 .help("Put it back in Done")
                 .on_press(move |app: &mut App| app.restore_task(installation.clone(), id.clone()))
                 .build(k)
+                .w(RESTORE)
                 .key(format!(
                     "archived-restore-{}-{}",
                     task.installation, task.task

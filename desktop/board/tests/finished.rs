@@ -268,6 +268,34 @@ fn a_search_and_a_chosen_project_reach_every_machines_request() {
 }
 
 #[test]
+fn archived_task_facts_line_up_with_their_column_headings() {
+    let harness = Harness::new();
+    let mut runtime = runtime_of(&harness);
+    press(&mut runtime, "nav-archived");
+    let task = ended(
+        archived("inst-pc", "t1", "Handle duplicate refunds", 2.0, "r-1"),
+        Some("merged"),
+        Some("!12"),
+        "age",
+    );
+    harness
+        .fake
+        .answer("finishedTasks", Ok(page(vec![task], None)));
+    settle(&harness, &mut runtime);
+    let elements = runtime.elements();
+    let left = |text: &str| {
+        elements
+            .iter()
+            .find(|e| e.path.contains("archived-page") && e.text.as_deref() == Some(text))
+            .unwrap_or_else(|| panic!("missing {text}"))
+            .rect[0]
+    };
+    for (heading, value) in [("Project", "Payments"), ("Ending", "Merged"), ("MR", "!12")] {
+        assert!((left(heading) - left(value)).abs() < 1.0, "{heading}");
+    }
+}
+
+#[test]
 fn an_archived_task_says_how_it_ended_and_why_it_was_archived() {
     let harness = Harness::new();
     let mut runtime = runtime_of(&harness);
