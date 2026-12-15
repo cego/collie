@@ -86,3 +86,4 @@ export const Page = Schema.Struct({
   count: Schema.Finite,
   next: Schema.optionalKey(Schema.String),
 });
+export const decodePage = Schema.decodeUnknownEffect(Page);

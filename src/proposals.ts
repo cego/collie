@@ -268,6 +268,7 @@ export interface Voice {
   readonly attachments?: ReadonlyArray<string>;
   readonly project?: ProjectRef;
   readonly why?: string | undefined;
+  readonly step?: string | undefined;
 }
 
 export type Asker = Omit<Actor, "requestId">;

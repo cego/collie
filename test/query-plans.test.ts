@@ -713,7 +713,7 @@ test("a Manager log page reads by act time through its index, claims are read in
           "ManagerLog.page",
           yield* explain(
             sql,
-            `SELECT seq, record FROM collie_manager_log WHERE project = ? AND (at, seq) < (?, ?) ORDER BY at DESC, seq DESC LIMIT ?`,
+            `SELECT seq, at, record FROM collie_manager_log WHERE project = ? AND (at, seq) < (?, ?) ORDER BY at DESC, seq DESC LIMIT ?`,
             ["p", "~", 10, 21],
           ),
           { requireSubstrings: ["collie_manager_log_at"] },
@@ -730,8 +730,8 @@ test("a Manager log page reads by act time through its index, claims are read in
           "ManagerLog.claim",
           yield* explain(
             sql,
-            `SELECT request, act, result, holder FROM collie_manager_claims WHERE project = ? AND request IN (?, ?, ?)`,
-            ["p", "m-1:0", "m-1:1", "m-1:2"],
+            `SELECT request, act, result, holder FROM collie_manager_claims WHERE project = ? AND asker = ? AND request IN (?, ?, ?)`,
+            ["p", "manager:inst-1/p", "m-1:0", "m-1:1", "m-1:2"],
           ),
         );
         for (const at of [1, 2, 3]) {
@@ -743,7 +743,8 @@ test("a Manager log page reads by act time through its index, claims are read in
         }
         const page = yield* issued(log.page("p", undefined, 2));
         expect(page.statements).toBe(2);
-        expect(page.value).toMatchObject({ count: 3, next: "log-2" });
+        expect(page.value).toMatchObject({ count: 3, next: "log-2", older: 1 });
+        expect((yield* log.page("p", page.value.next, 2)).older).toBeUndefined();
         const warm = yield* issued(log.markers);
         expect(warm.statements).toBe(0);
         expect(warm.value.get("p")).toEqual({ latest: "log-3", count: 3, revision: 3 });
@@ -762,12 +763,12 @@ test("a Manager log page reads by act time through its index, claims are read in
         }));
         const claimed = yield* issued(claimActs(actor, asks));
         expect(claimed.statements).toBe(2);
-        const batch = yield* issued(
-          Effect.forEach(asks, ({ request, act }) =>
-            logManagerAct(env, act, actor, request, { state: "applied", note: "held" }),
-          ),
-        );
-        expect(batch.statements).toBe(6);
+        const recorded = ({ request, act }: (typeof asks)[number]) =>
+          logManagerAct(env, act, actor, request, { state: "applied", note: "held" });
+        const one = yield* issued(recorded(asks[0]!));
+        expect(one.statements).toBe(2);
+        const rest = yield* issued(Effect.forEach(asks.slice(1), recorded));
+        expect(rest.statements).toBe(2 * one.statements);
         const replayed = yield* issued(claimActs(actor, asks));
         expect(replayed.statements).toBe(1);
         expect(Arr.map(asks, ({ request }) => replayed.value?.claimed.get(request)?.state)).toEqual(

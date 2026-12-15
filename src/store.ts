@@ -922,10 +922,11 @@ export const migrations = (imports: {
       CREATE TABLE IF NOT EXISTS collie_manager_claims (
         project TEXT NOT NULL,
         request TEXT NOT NULL,
+        asker TEXT NOT NULL,
         act TEXT NOT NULL,
         result TEXT,
         holder TEXT NOT NULL,
-        PRIMARY KEY (project, request)
+        PRIMARY KEY (project, request, asker)
       )
     `;
   }),

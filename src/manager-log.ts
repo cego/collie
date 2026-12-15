@@ -80,13 +80,24 @@ export interface ManagerLogApi {
     request: string,
     entry: Unwritten,
   ) => Effect.Effect<ManagerLogEntry>;
-  // WARNING: a request is claimed before its act runs, so a copy waits for nothing and another act under it is refused.
   readonly claim: (
     project: string,
+    asker: string,
     asks: ReadonlyArray<{ readonly request: string; readonly act: Action }>,
   ) => Effect.Effect<ReadonlyMap<string, Claimed>>;
-  readonly settle: (project: string, request: string, result: ActResult) => Effect.Effect<void>;
-  readonly release: (project: string, requests: ReadonlyArray<string>) => Effect.Effect<void>;
+  // WARNING: settles the claim and adds the entry together, so an act is answered as done only once its entry is kept.
+  readonly record: (
+    project: string,
+    request: string,
+    asker: string,
+    result: ActResult,
+    entry: Unwritten | null,
+  ) => Effect.Effect<void>;
+  readonly release: (
+    project: string,
+    asker: string,
+    requests: ReadonlyArray<string>,
+  ) => Effect.Effect<void>;
   readonly page: (
     project: string,
     before: string | undefined,
@@ -223,54 +234,71 @@ export const managerLogLayer = Layer.effect(ManagerLog)(
         result?.state === "applied" ? { state: "done", result } : undefined;
       return done;
     };
+    const putNow = (project: string, request: string, entry: Unwritten) =>
+      Effect.gen(function* () {
+        const now = yield* knownNow;
+        const seq = now.top + 1;
+        const written: ManagerLogEntry = { ...entry, id: idOf(seq) };
+        const inserted = yield* sql<{ readonly seq: number }>`
+          INSERT INTO collie_manager_log (seq, project, request, record, revised, at)
+          VALUES (
+            ${seq}, ${project}, ${request}, ${encode(written)}, ${now.revised + 1}, ${entry.at}
+          )
+          ON CONFLICT (project, request) DO NOTHING
+          RETURNING seq
+        `;
+        if (inserted.length > 0) {
+          now.top = seq;
+          yield* revise(project, { at: entry.at, seq });
+          yield* reactivity.invalidate([MANAGER_LOG]);
+          return written;
+        }
+        const was = yield* recordOf(project, request);
+        if (was === undefined) {
+          return written;
+        }
+        // WARNING: a retry keeps what was first asked; only an attempt that failed before may take a later attempt's outcome.
+        if (
+          was.receipt?.state !== "failed" ||
+          entry.receipt?.state !== "applied" ||
+          !sameAct(was.act, entry.act)
+        ) {
+          return was;
+        }
+        const settled: ManagerLogEntry = {
+          ...was,
+          receipt: entry.receipt,
+          ...(entry.run !== undefined && { run: entry.run }),
+          ...(entry.task !== undefined && { task: entry.task }),
+          ...(entry.ran !== undefined && { ran: entry.ran }),
+          ...(entry.undo !== undefined && { undo: entry.undo }),
+        };
+        yield* rewrite(project, settled);
+        return settled;
+      });
     return {
       put: (project, request, entry) =>
         writes
+          .withPermits(1)(putNow(project, request, entry))
+          .pipe(Effect.orDie),
+      record: (project, request, asker, result, entry) =>
+        writes
           .withPermits(1)(
-            Effect.gen(function* () {
-              const now = yield* knownNow;
-              const seq = now.top + 1;
-              const written: ManagerLogEntry = { ...entry, id: idOf(seq) };
-              const inserted = yield* sql<{ readonly seq: number }>`
-                INSERT INTO collie_manager_log (seq, project, request, record, revised, at)
-                VALUES (
-                  ${seq}, ${project}, ${request}, ${encode(written)}, ${now.revised + 1}, ${entry.at}
-                )
-                ON CONFLICT (project, request) DO NOTHING
-                RETURNING seq
-              `;
-              if (inserted.length > 0) {
-                now.top = seq;
-                yield* revise(project, { at: entry.at, seq });
-                yield* reactivity.invalidate([MANAGER_LOG]);
-                return written;
-              }
-              const was = yield* recordOf(project, request);
-              if (was === undefined) {
-                return written;
-              }
-              // WARNING: a retry keeps what was first asked; only an attempt that failed before may take a later attempt's outcome.
-              if (
-                was.receipt?.state !== "failed" ||
-                entry.receipt?.state !== "applied" ||
-                !sameAct(was.act, entry.act)
-              ) {
-                return was;
-              }
-              const settled: ManagerLogEntry = {
-                ...was,
-                receipt: entry.receipt,
-                ...(entry.run !== undefined && { run: entry.run }),
-                ...(entry.task !== undefined && { task: entry.task }),
-                ...(entry.ran !== undefined && { ran: entry.ran }),
-                ...(entry.undo !== undefined && { undo: entry.undo }),
-              };
-              yield* rewrite(project, settled);
-              return settled;
-            }),
+            sql.withTransaction(
+              Effect.gen(function* () {
+                yield* sql`
+                  UPDATE collie_manager_claims SET result = ${encodeResult(result)}
+                  WHERE project = ${project} AND request = ${request} AND asker = ${asker}
+                    AND result IS NULL
+                `;
+                if (entry !== null) {
+                  yield* putNow(project, request, entry);
+                }
+              }),
+            ),
           )
           .pipe(Effect.orDie),
-      claim: (project, asks) =>
+      claim: (project, asker, asks) =>
         asks.length === 0
           ? Effect.succeed(new Map())
           : writes
@@ -283,7 +311,8 @@ export const managerLogLayer = Layer.effect(ManagerLog)(
                     readonly holder: string;
                   }>`
                     SELECT request, act, result, holder FROM collie_manager_claims
-                    WHERE project = ${project} AND request IN ${sql.in(Arr.map(asks, (ask) => ask.request))}
+                    WHERE project = ${project} AND asker = ${asker}
+                      AND request IN ${sql.in(Arr.map(asks, (ask) => ask.request))}
                   `;
                   const had = new Map(Arr.map(rows, (row) => [row.request, row] as const));
                   const answers = new Map<string, Claimed>();
@@ -299,10 +328,10 @@ export const managerLogLayer = Layer.effect(ManagerLog)(
                   }
                   if (taken.length > 0) {
                     yield* sql`
-                      INSERT INTO collie_manager_claims (project, request, act, holder)
-                      SELECT ${project}, value ->> 'request', value ->> 'act', ${holder}
+                      INSERT INTO collie_manager_claims (project, request, asker, act, holder)
+                      SELECT ${project}, value ->> 'request', ${asker}, value ->> 'act', ${holder}
                       FROM json_each(${stringifyJson(taken)}) WHERE true
-                      ON CONFLICT (project, request) DO UPDATE
+                      ON CONFLICT (project, request, asker) DO UPDATE
                         SET act = excluded.act, result = NULL, holder = excluded.holder
                     `;
                   }
@@ -310,17 +339,13 @@ export const managerLogLayer = Layer.effect(ManagerLog)(
                 }),
               )
               .pipe(Effect.orDie),
-      settle: (project, request, result) =>
-        sql`
-          UPDATE collie_manager_claims SET result = ${encodeResult(result)}
-          WHERE project = ${project} AND request = ${request}
-        `.pipe(Effect.asVoid, Effect.orDie),
-      release: (project, requests) =>
+      release: (project, asker, requests) =>
         requests.length === 0
           ? Effect.void
           : sql`
               DELETE FROM collie_manager_claims
-              WHERE project = ${project} AND result IS NULL AND request IN ${sql.in(requests)}
+              WHERE project = ${project} AND asker = ${asker} AND result IS NULL
+                AND request IN ${sql.in(requests)}
             `.pipe(Effect.asVoid, Effect.orDie),
       page: (project, before, limit) =>
         Effect.gen(function* () {
@@ -331,22 +356,29 @@ export const managerLogLayer = Layer.effect(ManagerLog)(
               : yield* sql<{ readonly at: string }>`
                   SELECT at FROM collie_manager_log WHERE seq = ${from} AND project = ${project}
                 `;
-          const rows = yield* sql<{ readonly seq: number; readonly record: string }>`
-            SELECT seq, record FROM collie_manager_log
+          const rows = yield* sql<{
+            readonly seq: number;
+            readonly at: string;
+            readonly record: string;
+          }>`
+            SELECT seq, at, record FROM collie_manager_log
             WHERE project = ${project}
               AND (at, seq) < (${cursor?.at ?? "~"}, ${cursor === undefined ? Number.MAX_SAFE_INTEGER : (from ?? 0)})
             ORDER BY at DESC, seq DESC LIMIT ${limit + 1}
           `;
-          const [counted] = yield* sql<{ readonly count: number }>`
-            SELECT count(*) AS count FROM collie_manager_log WHERE project = ${project}
-          `;
           const shown = rows.slice(0, limit);
-          const entries = Arr.flatMap(shown, (row) => Option.toArray(decode(row.record)));
           const last = shown.at(-1);
+          const [counted] = yield* sql<{ readonly count: number; readonly older: number }>`
+            SELECT count(*) AS count,
+              coalesce(sum((at, seq) < (${last?.at ?? ""}, ${last?.seq ?? 0})), 0) AS older
+            FROM collie_manager_log WHERE project = ${project}
+          `;
+          const entries = Arr.flatMap(shown, (row) => Option.toArray(decode(row.record)));
           const page: ManagerLogPage = {
             entries,
             count: counted?.count ?? 0,
-            ...(rows.length > limit && last !== undefined && { next: idOf(last.seq) }),
+            ...(rows.length > limit &&
+              last !== undefined && { next: idOf(last.seq), older: counted?.older ?? 0 }),
           };
           return page;
         }).pipe(Effect.orDie),
@@ -368,12 +400,18 @@ export const logPut = (project: string, request: string, entry: Unwritten) =>
   ManagerLog.use((log) => log.put(project, request, entry));
 export const logClaim = (
   project: string,
+  asker: string,
   asks: ReadonlyArray<{ readonly request: string; readonly act: Action }>,
-) => ManagerLog.use((log) => log.claim(project, asks));
-export const logSettle = (project: string, request: string, result: ActResult) =>
-  ManagerLog.use((log) => log.settle(project, request, result));
-export const logRelease = (project: string, requests: ReadonlyArray<string>) =>
-  ManagerLog.use((log) => log.release(project, requests));
+) => ManagerLog.use((log) => log.claim(project, asker, asks));
+export const logRecord = (
+  project: string,
+  request: string,
+  asker: string,
+  result: ActResult,
+  entry: Unwritten | null,
+) => ManagerLog.use((log) => log.record(project, request, asker, result, entry));
+export const logRelease = (project: string, asker: string, requests: ReadonlyArray<string>) =>
+  ManagerLog.use((log) => log.release(project, asker, requests));
 export const logPage = (project: string, before?: string, limit = LOG_PAGE) =>
   ManagerLog.use((log) => log.page(project, before, Math.max(1, Math.min(limit, 100))));
 export const logEntry = (project: string, id: string) =>
@@ -538,7 +576,7 @@ export const entryLines = (project: string, entry: ManagerLogEntry) => {
 };
 
 export const logText = (project: string, page: ManagerLogPage) => {
-  const left = page.count - page.entries.length;
+  const left = page.older ?? 0;
   return Arr.join(
     [
       `Manager log: ${page.count} entr${page.count === 1 ? "y" : "ies"}, newest first.`,

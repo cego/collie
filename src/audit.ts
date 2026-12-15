@@ -33,6 +33,7 @@ export const AuditLine = Schema.Struct({
     said: Schema.optionalKey(Schema.String),
     attachments: Schema.optionalKey(Schema.Array(Schema.String)),
     schedule: Schema.optionalKey(ScheduledBy),
+    project: Schema.optionalKey(Schema.Struct({ installation: Schema.String, id: Schema.String })),
   }),
   reason: Schema.optionalKey(Schema.String),
   asked: Schema.optionalKey(Schema.Json),
@@ -72,6 +73,19 @@ export const startedBy = (
     : run.id;
   return `Started by ${run.parent} as ${invocation}`;
 };
+
+export const askerKey = (who: {
+  readonly origin: FrontDoor;
+  readonly from?: Where | undefined;
+  readonly project?: { readonly installation: string; readonly id: string } | undefined;
+}) =>
+  who.project !== undefined
+    ? `manager:${who.project.installation}/${who.project.id}`
+    : who.from?.agent !== undefined
+      ? `agent:${who.from.agent}`
+      : who.origin === "agent"
+        ? "agent"
+        : "human";
 
 export const whoActed = (actor: AuditLine["actor"]) =>
   actor.from?.agent ?? STARTED_FROM[actor.origin] ?? actor.origin;
@@ -207,10 +221,7 @@ const recorded = Effect.fn("Audit.recorded")(function* <A, I extends Schema.Json
         reason: `request "${line.request}" was already ${prior.operation}, not ${line.operation}`,
       });
     }
-    if (
-      prior.actor.from?.agent !== line.from?.agent ||
-      (prior.actor.origin === "agent") !== (line.origin === "agent")
-    ) {
+    if (askerKey(prior.actor) !== askerKey(line)) {
       return yield* new RequestConflict({
         request: line.request,
         reason: `request "${line.request}" was already used by ${whoActed(prior.actor)}, so it cannot be asked again by another`,

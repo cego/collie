@@ -133,7 +133,6 @@ export const ProjectSchema = Schema.Struct({
   name: Schema.String,
   created_at: Schema.String,
   starred_at: Schema.optionalKey(Schema.String),
-  // WARNING: when it was last unstarred, so an undo can tell its own unstar from a later one.
   unstarred_at: Schema.optionalKey(Schema.String),
   archived_at: Schema.optionalKey(Schema.String),
   linear: Schema.optionalKey(LinearLink),

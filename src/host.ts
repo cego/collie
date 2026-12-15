@@ -229,7 +229,16 @@ import {
 import type { FinishedSince, IdleSince, SweptBy } from "./cleanup";
 import { startedOf } from "./automode";
 import { startedOf as processStarted } from "./processes";
-import { once, readAudit, recordAudit, startedBy, trimAudit, whoActed, actorOf } from "./audit";
+import {
+  askerKey,
+  once,
+  readAudit,
+  recordAudit,
+  startedBy,
+  trimAudit,
+  whoActed,
+  actorOf,
+} from "./audit";
 import { usagePhrase } from "./usage-model";
 import { withoutOwnMarks } from "./agent-leftovers";
 import { currentEnv, leaveLauncher, withoutHerdrOne, withoutLauncher } from "./env";
@@ -631,13 +640,11 @@ export const HostRpcs = RpcGroup.make(
     success: Schema.NullOr(ProjectGrants),
     error: HostRefused,
   }),
-  // WARNING: a peer's Manager log entry for a Project kept here.
   Rpc.make("managerLog", {
     payload: { project: Schema.String, request: Schema.String, entry: ManagerLogEntry },
     success: Schema.Boolean,
     error: HostRefused,
   }),
-  // WARNING: an undo asked on the Project's host, carried out where its act was.
   Rpc.make("managerInverse", {
     payload: {
       action: ActionSchema,
@@ -1126,7 +1133,6 @@ interface DoorAnswer {
   readonly followed?: unknown;
 }
 const isControlled = Schema.is(Controlled);
-// WARNING: a control the host could not apply, or that left an agent running, is a failed act, whatever the RPC answered.
 const doorOutcome = (name: string, answered: DoorAnswer) => {
   const controlled = isControlled(answered) ? answered : undefined;
   const failedNow = controlled !== undefined && (!controlled.applied || controlled.left.length > 0);
@@ -1232,14 +1238,14 @@ const managerBound =
                       origin: stampIn(declared, client).origin,
                       ...voiceIn(declared, client),
                     },
-                    grantsHeldFor(asked.value.request),
+                    grantsHeldFor(asked.value.request, stepIn(declared, client)),
                     name === "start" ? asked.value.project : undefined,
                   ).pipe(Effect.provideContext(bun), Effect.orDie);
                   if (refused !== null) {
                     return yield* new HostRefused({ reason: refused });
                   }
                   const request = asked.value.request;
-                  if (request === undefined || byAStep(request)) {
+                  if (request === undefined || byAStep(request, stepIn(declared, client))) {
                     return;
                   }
                   const claims = yield* claimActs(
@@ -1250,7 +1256,7 @@ const managerBound =
                   if (again?.state === "skipped") {
                     return yield* new HostRefused({ reason: again.note ?? "" });
                   }
-                  return claims ?? undefined;
+                  return { release: claims?.release ?? Effect.void, records: again === undefined };
                 });
                 const answer = handler(payload, options);
                 if (Stream.isStream(answer)) {
@@ -1259,8 +1265,8 @@ const managerBound =
                 const asked = Option.getOrUndefined(decodeDoorAsked(payload));
                 const action = asked === undefined ? null : doorAction(name, asked);
                 const request = asked?.request;
-                const logged = (outcome: ExecutionResult) => {
-                  if (action === null || request === undefined || byAStep(request)) {
+                const logged = (records: boolean, outcome: ExecutionResult) => {
+                  if (!records || action === null || request === undefined) {
                     return Effect.void;
                   }
                   const client = servedAs(declared, options).client;
@@ -1276,13 +1282,17 @@ const managerBound =
                     outcome,
                   ).pipe(Effect.provideContext(bun), Effect.orDie);
                 };
-                return Effect.flatMap(refusal, (claims) =>
+                return Effect.flatMap(refusal, (claimed) =>
                   // WARNING: a handler that answers no Stream answers an Effect.
                   (answer as Effect.Effect<DoorAnswer, HostRefused>).pipe(
-                    Effect.tap((answered) => logged(doorOutcome(name, answered))),
-                    Effect.tapError((cause) => logged({ state: "failed", note: cause.reason })),
+                    Effect.tap((answered) =>
+                      logged(claimed?.records ?? false, doorOutcome(name, answered)),
+                    ),
+                    Effect.tapError((cause) =>
+                      logged(claimed?.records ?? false, { state: "failed", note: cause.reason }),
+                    ),
                     Effect.ensuring(
-                      (claims?.release ?? Effect.void).pipe(Effect.provideContext(bun)),
+                      (claimed?.release ?? Effect.void).pipe(Effect.provideContext(bun)),
                     ),
                   ),
                 );
@@ -1306,6 +1316,7 @@ type Declared = Map<
     readonly voice?: Voice;
     // WARNING: one per conversation declared on the channel, for as long as it is open.
     readonly voices?: ReadonlyMap<string, Voice>;
+    readonly step?: string;
   }
 >;
 
@@ -1356,6 +1367,9 @@ const stampIn = (declared: Declared, client: { readonly id: number }) => {
     from: channel?.from,
   };
 };
+
+const stepIn = (declared: Declared, client: { readonly id: number }) =>
+  declared.get(client.id)?.step;
 
 type Development = { readonly development?: string };
 
@@ -3826,7 +3840,7 @@ export const frontDoorHandlers = (
             ),
           ).pipe(Effect.provideContext(hosted));
           const key = stringifyJson([runId, request]);
-          const asked = stringifyJson([operation, reason ?? null]);
+          const asked = stringifyJson([operation, reason ?? null, askerKey(who)]);
           return Effect.suspend(() => {
             const running = controlling.get(key);
             if (running !== undefined) {
@@ -3835,7 +3849,7 @@ export const frontDoorHandlers = (
                 : Effect.fail(
                     new RequestConflict({
                       request,
-                      reason: `request "${request}" is already running ${running.operation} for something else`,
+                      reason: `request "${request}" is already running ${running.operation} for another asker or something else`,
                     }),
                   );
             }
@@ -4047,7 +4061,7 @@ export const frontDoorHandlers = (
       );
       return ServedFrontDoorRpcs.of({
         declare: (
-          { frontDoor, session: _herdrSession, from, stamp: stamped, ...voice },
+          { frontDoor, session: _herdrSession, from, stamp: stamped, step, ...voice },
           { client },
         ) => {
           // WARNING: Which Machine a channel came from is said by this host's own link, never by the channel.
@@ -4114,7 +4128,12 @@ export const frontDoorHandlers = (
               declared.set(client.id, { ...already, ...voiced });
               return;
             }
-            declared.set(client.id, { frontDoor, from: where, ...voiced });
+            declared.set(client.id, {
+              frontDoor,
+              from: where,
+              ...voiced,
+              ...(step !== undefined && { step }),
+            });
           }).pipe(
             Effect.mapError((cause) =>
               Schema.is(HostRefused)(cause) ? cause : new HostRefused({ reason: reason(cause) }),

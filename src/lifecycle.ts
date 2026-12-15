@@ -238,6 +238,9 @@ const declaring: (door: Door, stamp?: string) => Declaration = (door, stamp?) =>
   if (stamp !== undefined) {
     declared = { ...declared, stamp };
   }
+  if (door.step !== undefined) {
+    declared = { ...declared, step: door.step };
+  }
   return declared;
 };
 

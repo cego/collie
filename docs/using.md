@@ -3921,8 +3921,13 @@ the act gave. A Manager's request is claimed on the host that carries it out bef
 the same request asked again for the same act is answered with everything it answered the
 first time (the Run, Task, Tasks filed, revision) and is not carried out again, unless that
 attempt failed; one asked while the first is still being carried out, or already used for
-another act, is refused before it does anything. A request the human or another agent already
-used on a Run is refused to the Manager, so it never takes over their hold or stop.
+another act, is refused before it does anything, whether it comes as an act or straight to a
+Run's control. An act is answered as done only once its entry is kept: the claim is settled and
+the entry written together, when the act finishes and dated then, so in a batch each act has its
+own time, and one carried out before a later one in its batch fails still keeps its entry. A
+claim an act never used is given back however its batch ends. A request the human, another
+agent or the Manager of another Project already used on a Run is refused, so none takes over
+another's hold or stop; a filing refused this way is answered as `failed` with the reason.
 
 An entry whose act applied may carry an undo, which is what Collie carries out to reverse it:
 

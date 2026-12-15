@@ -2,7 +2,7 @@ import * as Arr from "effect/Array";
 import { STOP } from "../src/controls";
 import * as Str from "effect/String";
 import { expect, test } from "bun:test";
-import { Effect, FileSystem, Schema } from "effect";
+import { Effect, FileSystem } from "effect";
 import type { Action } from "../src/actions";
 import { hostInstallation } from "../src/project";
 import { FakeBin } from "./support/bin";
@@ -11,7 +11,15 @@ import { until } from "./support/host";
 import { collie, proves } from "./support/world";
 import { projectsDrawn, sendsTo } from "./manager.test-utils";
 
-import { Page, actAs, logOf, managed, newest, proposeAs, trailOf } from "./manager-log.test-utils";
+import {
+  actAs,
+  decodePage,
+  logOf,
+  managed,
+  newest,
+  proposeAs,
+  trailOf,
+} from "./manager-log.test-utils";
 
 test("a Manager's start is one log entry with its reasoning, evidence, request, receipt, grant and Stop the Run, once however often it is asked; a failed act is kept with its outcome, a Task post is not, a Task Decision is", () =>
   proves(
@@ -235,7 +243,7 @@ test("the manager RPC, collie project manager --log and the handover agree page 
             hostEnv,
           );
           expect(read.envelope.ok).toBe(true);
-          const page = yield* Schema.decodeUnknownEffect(Page)(read.envelope.data);
+          const page = yield* decodePage(read.envelope.data);
           cli.push(...Arr.map(page.entries, (one) => one.id));
           after = page.next;
         } while (after !== undefined);

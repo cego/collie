@@ -40,7 +40,7 @@ import { latest, readDispositions } from "./disposition";
 import { hostname } from "node:os";
 import type { PlatformError } from "effect/PlatformError";
 import { reason } from "./naming";
-import { actorOf, once, readAudit, whoActed } from "./audit";
+import { actorOf, askerKey, once, readAudit, whoActed } from "./audit";
 import type { PlatformServices } from "./platform";
 import type { Records } from "./records";
 import { executorFor, registerExecutor, registeredKinds } from "./executors";
@@ -50,10 +50,9 @@ import {
   isLogged,
   logClaim,
   logEntry,
-  logPut,
+  logRecord,
   logRelease,
   logReplace,
-  logSettle,
   undoLock,
 } from "./manager-log";
 import type { Claimed } from "./manager-log";
@@ -2085,7 +2084,10 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
           more: (kept) => fileAll(kept.filed),
         },
         fileAll([]),
-      ).pipe(Effect.catchTag("RequestConflict", (conflict) => Effect.die(conflict.reason)));
+      ).pipe(Effect.catchTag("RequestConflict", (conflict) => Effect.succeed(conflict)));
+      if (Schema.is(RequestConflict)(landed)) {
+        return failed(landed.reason);
+      }
       const said = Arr.join(
         Arr.flatMap(
           ["filed", "already", "stale", "archived", "missing", "unavailable"] as const,
@@ -3860,73 +3862,74 @@ const carryOutHeld = Effect.fn("runActions.carryOut")(function* (
       act,
     })),
   );
-  for (const [index, proposed] of judged.actions.entries()) {
-    if (skip.includes(index)) {
-      yield* settle(index, "skipped", LEFT_AS_IT_IS);
-      continue;
-    }
-    if ("run" in proposed && failedRuns.has(proposed.run)) {
-      yield* settle(index, "skipped", "after_failure");
-      continue;
-    }
-    const action =
-      proposed.kind === "update_intent" &&
-      proposed.base_version === judged.proposal.intent_versions[proposed.run]
-        ? {
-            ...proposed,
-            base_version: expectedVersions[proposed.run] ?? proposed.base_version,
-          }
-        : proposed.kind === "project_description" && edited !== undefined
-          ? { ...proposed, text: edited }
-          : proposed;
-    if (action.kind === "none" || action.kind === "ask_human") {
-      const state = action.kind === "none" ? "applied" : "failed";
-      const note = action.kind === "none" ? action.why : action.question;
-      yield* settle(index, state, note);
-      if (action.kind === "ask_human") {
+  yield* Effect.gen(function* () {
+    for (const [index, proposed] of judged.actions.entries()) {
+      if (skip.includes(index)) {
+        yield* settle(index, "skipped", LEFT_AS_IT_IS);
+        continue;
+      }
+      if ("run" in proposed && failedRuns.has(proposed.run)) {
+        yield* settle(index, "skipped", "after_failure");
+        continue;
+      }
+      const action =
+        proposed.kind === "update_intent" &&
+        proposed.base_version === judged.proposal.intent_versions[proposed.run]
+          ? {
+              ...proposed,
+              base_version: expectedVersions[proposed.run] ?? proposed.base_version,
+            }
+          : proposed.kind === "project_description" && edited !== undefined
+            ? { ...proposed, text: edited }
+            : proposed;
+      if (action.kind === "none" || action.kind === "ask_human") {
+        const state = action.kind === "none" ? "applied" : "failed";
+        const note = action.kind === "none" ? action.why : action.question;
+        yield* settle(index, state, note);
+        if (action.kind === "ask_human") {
+          break;
+        }
+        continue;
+      }
+      const executor = executorFor(action.kind);
+      if (!executor) {
+        yield* settle(index, "skipped", "executor_missing");
         break;
       }
-      continue;
-    }
-    const executor = executorFor(action.kind);
-    if (!executor) {
-      yield* settle(index, "skipped", "executor_missing");
-      break;
-    }
-    const step = stepOf(actor, ownRequest ? index : `${proposalId}:${index}`);
-    const again = answerClaimed(claims?.claimed.get(step.requestId), step.requestId);
-    if (again !== undefined) {
-      yield* settle(index, again.state, again.note);
-      if (again.state === "skipped") {
+      const step = stepOf(actor, ownRequest ? index : `${proposalId}:${index}`);
+      const again = answerClaimed(claims?.claimed.get(step.requestId), step.requestId);
+      if (again !== undefined) {
+        yield* settle(index, again.state, again.note);
+        if (again.state === "skipped") {
+          break;
+        }
+        continue;
+      }
+      const refusal =
+        (yield* managerAdmission(env, action, actor, held)) ??
+        (yield* admissionFor(env, action, {
+          ...judged.proposal,
+          intent_versions: expectedVersions,
+        }));
+      if (refusal !== null) {
+        yield* settle(index, "skipped", refusal);
         break;
       }
-      continue;
+      yield* stepStarted(file, proposalId, index);
+      const outcome = yield* carriedHeld(step, held, (nested) => executor(action, nested, env));
+      yield* logManagerAct(env, action, actor, step.requestId, outcome);
+      yield* settle(index, outcome.state, outcome.note);
+      if (action.kind === "manager_set") {
+        held.clear();
+      }
+      if (outcome.state === "failed" && "run" in action) {
+        failedRuns.add(action.run);
+      }
+      if (outcome.state !== "failed" && action.kind === "update_intent") {
+        expectedVersions[action.run] = action.base_version + 1;
+      }
     }
-    const refusal =
-      (yield* managerAdmission(env, action, actor, held)) ??
-      (yield* admissionFor(env, action, {
-        ...judged.proposal,
-        intent_versions: expectedVersions,
-      }));
-    if (refusal !== null) {
-      yield* settle(index, "skipped", refusal);
-      break;
-    }
-    yield* stepStarted(file, proposalId, index);
-    const outcome = yield* carriedHeld(step.requestId, held, executor(action, step, env));
-    yield* logManagerAct(env, action, actor, step.requestId, outcome);
-    yield* settle(index, outcome.state, outcome.note);
-    if (action.kind === "manager_set") {
-      held.clear();
-    }
-    if (outcome.state === "failed" && "run" in action) {
-      failedRuns.add(action.run);
-    }
-    if (outcome.state !== "failed" && action.kind === "update_intent") {
-      expectedVersions[action.run] = action.base_version + 1;
-    }
-  }
-  yield* claims?.release ?? Effect.void;
+  }).pipe(Effect.ensuring(claims?.release ?? Effect.void));
   yield* answeredOnTask(
     judged.proposal,
     actor,
@@ -4129,7 +4132,7 @@ const ESCALATE = (kind: string) =>
 
 export type GrantsHeld = Map<string, ProjectGrants | string | null>;
 
-const heldBySteps = new Map<string, GrantsHeld>();
+const heldBySteps = new Map<string, { readonly held: GrantsHeld; readonly token: string }>();
 const decodeLoggedAction = Schema.decodeUnknownOption(ActionSchema);
 
 const undoFailed = (note: string) => {
@@ -4138,7 +4141,6 @@ const undoFailed = (note: string) => {
 };
 
 const isControlled = Schema.is(Controlled);
-// WARNING: only a control that applied and changed the Run moved it; a failed or redundant one did not.
 const CONTROLS_OF = (inverse: Action) => {
   const step =
     "before" in inverse && inverse.before !== undefined ? `:before:${inverse.before}` : "";
@@ -4274,7 +4276,6 @@ const fileBack = Effect.fn("runActions.fileBack")(function* (
   return returned;
 });
 
-// WARNING: an inverse that changed nothing did not undo the act, so its entry stands.
 export const applyInverse = Effect.fn("runActions.applyInverse")(function* (
   env: PluginEnv,
   inverse: Action,
@@ -4358,18 +4359,30 @@ const tellManager = (env: PluginEnv, project: string, key: string, run: string, 
     yield* wakeManager(env, project, "news");
   }).pipe(Effect.ignore);
 
-export const byAStep = (request: string) => heldBySteps.has(request);
-export const grantsHeldFor = (request: string | undefined) => {
-  const returned: GrantsHeld =
-    (request === undefined ? undefined : heldBySteps.get(request)) ?? new Map();
+const heldFor = (request: string | undefined, token: string | undefined) => {
+  const held = request === undefined ? undefined : heldBySteps.get(request);
+  return held !== undefined && token !== undefined && held.token === token ? held.held : undefined;
+};
+export const byAStep = (request: string, token: string | undefined) =>
+  heldFor(request, token) !== undefined;
+export const grantsHeldFor = (request: string | undefined, token: string | undefined) => {
+  const returned: GrantsHeld = heldFor(request, token) ?? new Map();
   return returned;
 };
-// WARNING: a door the step's executor re-enters under its request reuses the batch's grants.
-const carriedHeld = <A, E, R>(request: string, held: GrantsHeld, step: Effect.Effect<A, E, R>) =>
-  Effect.acquireUseRelease(
-    Effect.sync(() => heldBySteps.set(request, held)),
-    () => step,
-    () => Effect.sync(() => heldBySteps.delete(request)),
+// WARNING: only the door the step's executor re-enters with its token is the step's own; another caller reusing its request is not.
+const carriedHeld = <A, E, R>(
+  step: Actor,
+  held: GrantsHeld,
+  carry: (nested: Actor) => Effect.Effect<A, E, R>,
+) =>
+  Effect.flatMap(
+    Effect.flatMap(SecureRandom.SecureRandom, (random) => random.uuidV4()),
+    (token) =>
+      Effect.acquireUseRelease(
+        Effect.sync(() => heldBySteps.set(step.requestId, { held, token })),
+        () => carry({ ...step, step: token }),
+        () => Effect.sync(() => heldBySteps.delete(step.requestId)),
+      ),
   );
 
 // WARNING: a Project kept on another Machine is asked there; no answer refuses, never admits.
@@ -4772,8 +4785,9 @@ export const logManagerAct = Effect.fn("runActions.logManagerAct")(function* (
   if (manager === undefined || speaksForHuman(actor) || !isLogged(action.kind)) {
     return;
   }
-  yield* logSettle(manager.id, request, outcome);
+  const asker = askerKey(actor);
   if (outcome.state === "skipped") {
+    yield* logRecord(manager.id, request, asker, outcome, null);
     return;
   }
   const here = (yield* hostInstallation(env.stateDir)) ?? manager.installation;
@@ -4809,10 +4823,11 @@ export const logManagerAct = Effect.fn("runActions.logManagerAct")(function* (
     ...(undo !== undefined && { undo }),
   };
   if (manager.installation === here) {
-    yield* logPut(manager.id, request, entry);
+    yield* logRecord(manager.id, request, asker, outcome, entry);
     return;
   }
   yield* offerLogEntry(env, here, manager, request, entry);
+  yield* logRecord(manager.id, request, asker, outcome, null);
 });
 
 export const claimActs = Effect.fn("runActions.claimActs")(function* (
@@ -4823,12 +4838,14 @@ export const claimActs = Effect.fn("runActions.claimActs")(function* (
   if (manager === undefined || speaksForHuman(actor)) {
     return null;
   }
+  const asker = askerKey(actor);
   const logged = Arr.filter(asks, (one) => isLogged(one.act.kind));
-  const claimed = yield* logClaim(manager.id, logged);
+  const claimed = yield* logClaim(manager.id, asker, logged);
   return {
     claimed,
     release: logRelease(
       manager.id,
+      asker,
       Arr.flatMap(logged, (one) =>
         claimed.get(one.request)?.state === "fresh" ? [one.request] : [],
       ),
@@ -4875,56 +4892,49 @@ export const carryOutAsked = Effect.fn("runActions.carryOutAsked")(function* (
     grants?: Record<string, string>;
     revision?: RunRevision;
   }> = [];
-  const carried: Array<{
-    readonly at: number;
-    readonly action: Action;
-    readonly request: string;
-    readonly outcome: ExecutionResult;
-  }> = [];
   const held: GrantsHeld = new Map();
   const claims = yield* claimActs(
     actor,
     Arr.map(actions, (act, index) => ({ request: stepOf(actor, index).requestId, act })),
   );
-  for (const [index, action] of actions.entries()) {
-    const executor = executorFor(action.kind);
-    if (!executor) {
-      results.push({
-        kind: action.kind,
-        state: "skipped",
-        note: "executor_missing",
-      });
-      continue;
+  yield* Effect.gen(function* () {
+    for (const [index, action] of actions.entries()) {
+      const executor = executorFor(action.kind);
+      if (!executor) {
+        results.push({
+          kind: action.kind,
+          state: "skipped",
+          note: "executor_missing",
+        });
+        continue;
+      }
+      const step = stepOf(actor, index);
+      const again = answerClaimed(claims?.claimed.get(step.requestId), step.requestId);
+      if (again !== undefined) {
+        results.push({ kind: action.kind, ...again, note: again.note ?? "" });
+        continue;
+      }
+      const refusal =
+        (yield* managerAdmission(env, action, actor, held)) ??
+        (yield* admissionFor(env, action, null));
+      if (refusal !== null) {
+        results.push({ kind: action.kind, state: "skipped", note: refusal });
+        continue;
+      }
+      const outcome = finish(
+        results.length,
+        yield* carriedHeld(step, held, (nested) => executor(action, nested, env)),
+      );
+      yield* logManagerAct(env, action, actor, step.requestId, outcome);
+      if (action.kind === "manager_set") {
+        held.clear();
+      }
+      results.push({ kind: action.kind, ...outcome, note: outcome.note ?? "" });
+      if (outcome.state === "failed") {
+        break;
+      }
     }
-    const step = stepOf(actor, index);
-    const again = answerClaimed(claims?.claimed.get(step.requestId), step.requestId);
-    if (again !== undefined) {
-      results.push({ kind: action.kind, ...again, note: again.note ?? "" });
-      continue;
-    }
-    const refusal =
-      (yield* managerAdmission(env, action, actor, held)) ??
-      (yield* admissionFor(env, action, null));
-    if (refusal !== null) {
-      results.push({ kind: action.kind, state: "skipped", note: refusal });
-      continue;
-    }
-    const outcome = yield* carriedHeld(step.requestId, held, executor(action, step, env));
-    if (action.kind === "manager_set") {
-      held.clear();
-    }
-    carried.push({ at: results.length, action, request: step.requestId, outcome });
-    results.push({ kind: action.kind, ...outcome, note: outcome.note ?? "" });
-    if (outcome.state === "failed") {
-      break;
-    }
-  }
-  for (const { at, action, request, outcome } of carried) {
-    const finished = finish(at, outcome);
-    yield* logManagerAct(env, action, actor, request, finished);
-    results[at] = { kind: action.kind, ...finished, note: finished.note ?? "" };
-  }
-  yield* claims?.release ?? Effect.void;
+  }).pipe(Effect.ensuring(claims?.release ?? Effect.void));
   return results;
 });
 

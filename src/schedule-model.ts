@@ -31,7 +31,6 @@ export const ScheduleRecord = Schema.Struct({
   start: SavedStart,
   paused: Schema.Boolean,
   added: Schema.String,
-  // WARNING: the request that last paused or resumed it, so an undo can tell its own pause from a later one.
   toggled: Schema.optionalKey(Schema.String),
   epoch: Schema.String,
   pending: Schema.NullOr(Schema.String),
