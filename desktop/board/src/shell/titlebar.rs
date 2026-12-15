@@ -14,7 +14,11 @@ use crate::status::{Status, glyph};
 use crate::{App, icons, status};
 use collie_desktop_protocol::rpc::Notice;
 use rune::{El, Key, KeyEvent, TextEdit, Tx, col, row, text};
-use rune_kit::{Button, ButtonVariant, ControlSize, Dialog, Divider, Kit, Popover, TextInput};
+use rune_kit::{
+    Button, ButtonVariant, ControlSize, Dialog, Divider, IconButton, Kit, Popover, TextInput,
+};
+
+const TOOLBAR_FOLDS: f32 = 1200.0;
 
 /// What Desktop posted this session, oldest first with when it came, kept only in memory.
 #[derive(Default)]
@@ -217,7 +221,14 @@ fn items(app: &App, query: &str) -> Vec<Item> {
         .collect()
 }
 
-pub fn new_task_button(k: &Kit) -> El {
+pub fn new_task_button(app: &App, k: &Kit) -> El {
+    if app.nav.window.is_some_and(|width| width < TOOLBAR_FOLDS) {
+        return IconButton::new(&icons::PLUS)
+            .label("New Task")
+            .on_press(App::open_new_task)
+            .build(k)
+            .key("new-task");
+    }
     Button::new("New Task")
         .icon(&icons::PLUS)
         .variant(ButtonVariant::Outline)
