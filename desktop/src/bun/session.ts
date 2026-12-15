@@ -11,7 +11,7 @@ import { realpathSync } from "node:fs";
 import { resolve } from "node:path";
 /* oxlint-enable effecttsgo/node-builtin-import */
 import { Option, Schema } from "effect";
-import { fileToolsFor } from "./file-tools";
+import { FILE_TOOLS } from "./file-tools";
 import { FLOCK_TOOLS } from "./flock-tools";
 import { childEnv } from "./login-env";
 import { standingDirectionContext } from "../../../src/standing-direction";
@@ -30,27 +30,17 @@ directory is changed only through Collie's tools, never by writing its files.
 The tools of the MCP servers the human configured, such as Linear or Slack, are theirs, and
 you use them as they would, without asking first. GitLab and GitHub you reach with glab and gh
 in your shell, signed in as the human. A simple read or change in one of these is yours to
-do here, not a Run's.`;
-
-const oversight = (
-  computer: string,
-) => `You are the human's overseer: you answer, decide and route, and do no work yourself, so this
-conversation stays free for them. You run on ${computer}, the computer Desktop is on, and read
-its files with your own read tools, always by absolute path. A file on a Machine you read with
-collie_read, collie_glob and collie_grep, naming it <machine>:<path>. You have no shell and
-no tool that writes or edits a file, here or on a Machine.
-
-The tools of the MCP servers the human configured, such as Linear or Slack, are theirs, and
-you use them as they would, without asking first, to read and to answer.
-
-Turn real work into a Task: create it with collie_do's create_task, then start a Workflow on
-it with collie_do's start, and tell the human it is under way. The conversation that owns the
-Task's News hears how it goes: a Project's chat for a Task in that Project, otherwise this
-one. Answer a question about a Project by asking that Project's Manager with
-collie_ask_managers, and say that the answer came from its Manager.
+do here, not a Run's.
 When the human's choice is needed, ask with AskUserQuestion: put the option you recommend
 first, end its label with "(Recommended)", and give each option's description the evidence
 for that side.`;
+
+const routing = `Long or multi-step work is best a Task, so this conversation stays free: create it with
+collie_do's create_task, then start a Workflow on it with collie_do's start, and tell the human
+it is under way, unless they ask you to do it yourself. The conversation that owns the Task's
+News hears how it goes: a Project's chat for a Task in that Project, otherwise this one. Answer
+a question about a Project by asking that Project's Manager with collie_ask_managers, and say
+that the answer came from its Manager.`;
 
 export const systemPrompt = (
   computer: string,
@@ -63,7 +53,7 @@ Everything Collie has is named <machine>:<id>, for example vm-mk:run-04ab8fe5. U
 collie_herd gives. A bare id works only where one Machine has it; when a tool says an id is
 on several Machines, ask which one was meant rather than guessing.
 
-${scope === undefined ? oversight(computer) : reach(computer)}
+${reach(computer)}${scope === undefined ? `\n\n${routing}` : ""}
 
 Choose the workflow whose description in collie_workspaces fits the request. A request that
 is not planning, building a change to a merge request, reviewing, renovating or an
@@ -142,10 +132,7 @@ export const isEffort = (effort: string): effort is Effort =>
   Arr.some(EFFORTS, (one) => one === effort);
 
 // WARNING: none of these asks the human first.
-const builtIn = (scope: ChatScope | undefined) =>
-  scope === undefined
-    ? ["Read", "Glob", "Grep"]
-    : ["Read", "Glob", "Grep", "Write", "Edit", "Bash"];
+const BUILT_IN = ["Read", "Glob", "Grep", "Write", "Edit", "Bash"];
 
 type Permission<Input> =
   | {
@@ -303,7 +290,6 @@ export const sessionOptions = <Server>(opts: {
       prefixes,
       (prefix) => pipe(name, Str.startsWith(prefix)) && name.length > prefix.length,
     );
-  const own = builtIn(opts.scope);
   return {
     ...opts.session,
     cwd: opts.cwd,
@@ -311,7 +297,7 @@ export const sessionOptions = <Server>(opts: {
     ...(opts.effort !== undefined && { effort: opts.effort }),
     thinking: { type: "adaptive" as const, display: "summarized" as const },
     systemPrompt: systemPrompt(hostname(), opts.scope),
-    tools: ["AskUserQuestion", ...own],
+    tools: ["AskUserQuestion", ...BUILT_IN],
     settingSources: [],
     strictMcpConfig: false,
     mcpServers: {
@@ -319,11 +305,8 @@ export const sessionOptions = <Server>(opts: {
       collie: { type: "sdk" as const, name: "collie", instance: opts.server },
     },
     allowedTools: [
-      ...own,
-      ...Arr.map(
-        [...FLOCK_TOOLS, ...fileToolsFor(opts.scope)],
-        (tool) => `mcp__collie__${tool.name}`,
-      ),
+      ...BUILT_IN,
+      ...Arr.map([...FLOCK_TOOLS, ...FILE_TOOLS], (tool) => `mcp__collie__${tool.name}`),
     ],
     canUseTool: <Input>(
       name: string,
@@ -352,7 +335,7 @@ export const sessionOptions = <Server>(opts: {
                       updatedInput: { ...input, answers },
                     }) satisfies Permission<Input>,
             )
-          : own.includes(name) || mcpServer !== undefined || ofUserServer(name)
+          : BUILT_IN.includes(name) || mcpServer !== undefined || ofUserServer(name)
             ? Promise.resolve({ behavior: "allow" as const, updatedInput: input })
             : Promise.resolve({
                 behavior: "deny" as const,

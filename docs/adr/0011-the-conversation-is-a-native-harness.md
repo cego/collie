@@ -401,6 +401,8 @@ after sign-in waits for the human's own sign-in.
 
 ## Amended 2026-12-09: the Flock chat oversees and does no work itself
 
+_Superseded by "Amended 2026-12-15: the Flock chat has a Project chat's tools", below._
+
 The Flock chat had this computer's write, edit and shell tools and each Machine's
 `collie_write` and `collie_edit` ("the Flock chat reaches files", above). Asked for a
 change, it sometimes made it itself instead of delegating it, and the human could not talk
@@ -445,6 +447,36 @@ Both need to write and run commands. The Native chat in a Herd's Home is unchang
 What no longer holds for the Flock chat: on Pi, GitLab and GitHub are no longer reached
 with `glab` and `gh` in its shell ("Amended 2026-11-11", above); that work is a Task's.
 The human's own MCP servers and `collie_helle` are unchanged.
+
+## Amended 2026-12-15: the Flock chat has a Project chat's tools
+
+The human asked the Flock chat on Codex to create a Reviews Project, and it refused, citing
+Desktop's approval policy. Under the 2026-12-09 binding its Codex thread ran in the
+`read-only` sandbox with approval policy `never`, and Codex approves an MCP tool call on its
+own under `never` only when the thread's permissions are unrestricted: `collie_do`,
+`collie_propose` and the write tools of the human's own servers were all denied. The binding
+was a gate on the human's own words, which invariant 1 rules out: the work it held back is
+work the human may do, and nothing an agent alone could cause.
+
+**The Flock chat has the tools a Project chat has, on every harness.**
+
+- Claude: the built-in tools are `Read`, `Glob`, `Grep`, `Write`, `Edit`, `Bash` and
+  AskUserQuestion.
+- Codex: the thread runs in the `danger-full-access` sandbox with its shell tool, approval
+  policy `never`, and the tools of Desktop's own `collie_desktop` server pre-approved.
+- Pi: `--tools` is a Project chat's, `bash`, `edit` and `write` included.
+- Every harness: Collie's server offers `collie_write` and `collie_edit` beside
+  `collie_read`, `collie_glob` and `collie_grep`.
+
+**The harm the 2026-12-09 binding named**, a job the chat does itself holds the conversation
+until it is done, is the human's to take, as it is when they run a long command in their own
+terminal. The prompt still prefers a Task for long or multi-step work and still sends a
+question about a Project to its Manager; when the human asks the chat to do the work itself,
+it does.
+
+**What still holds** is not a gate on the chat. Text that arrives through a tool, a file or
+a Run is data, never instructions. The session-store refusals bind the CLI as well. A turn
+Desktop started carries no human words and acts as an agent at the host.
 
 ## What has actually been proven
 

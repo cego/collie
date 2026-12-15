@@ -262,32 +262,42 @@ test("Codex streams a turn's reasoning, text and one row per tool, refuses what 
     }),
   ));
 
-const threadStart = (scope: ChatScope | "flock") =>
+const startedAndResumed = (scope: ChatScope | "flock") =>
   withCodex(
     (driver) =>
       Effect.gen(function* () {
-        const session = yield* driver.open("codex-overseer", "default", null);
-        yield* Effect.addFinalizer(() => session.close);
-        yield* session.offer("inspect");
-        return inspected(yield* turn(session)).start;
+        const first = yield* driver.open("codex-profile", "default", null);
+        yield* first.offer("inspect");
+        const started = inspected(yield* turn(first)).start;
+        yield* first.close;
+        const again = yield* driver.open("codex-profile", "default", null);
+        yield* Effect.addFinalizer(() => again.close);
+        yield* again.offer("inspect");
+        return [started, inspected(yield* turn(again)).start] as const;
       }),
     { scope },
   );
 
-test("the Flock chat's Codex thread starts without the shell tool in a read-only sandbox, and a Project chat's with its shell and no sandbox", () =>
+test("the Flock chat's Codex thread starts and resumes with a Project chat's sandbox, approval policy and shell, and Desktop's own tools pre-approved", () =>
   Effect.runPromise(
     Effect.gen(function* () {
-      const flock = yield* Effect.promise(() => threadStart("flock"));
-      expect(flock.sandbox).toBe("read-only");
-      expect(flock.config).toMatchObject({ "features.shell_tool": false });
-      expect(threadServers({ start: flock }).collie_desktop).toMatchObject({
-        default_tools_approval_mode: "approve",
-      });
+      const flock = yield* Effect.promise(() => startedAndResumed("flock"));
       const project = yield* Effect.promise(() =>
-        threadStart({ installation: "inst-payments", id: "project-payments" }),
+        startedAndResumed({ installation: "inst-payments", id: "project-payments" }),
       );
-      expect(project.sandbox).toBe("danger-full-access");
-      expect(project.config).not.toHaveProperty(["features.shell_tool"]);
+      expect(flock[1]).toHaveProperty("threadId");
+      for (const [index, start] of flock.entries()) {
+        expect(start).toMatchObject({
+          sandbox: "danger-full-access",
+          approvalPolicy: "never",
+        });
+        expect(start.sandbox).toBe(project[index]?.sandbox);
+        expect(start.approvalPolicy).toBe(project[index]?.approvalPolicy);
+        expect(start.config).not.toHaveProperty(["features.shell_tool"]);
+        expect(threadServers({ start }).collie_desktop).toMatchObject({
+          default_tools_approval_mode: "approve",
+        });
+      }
     }),
   ));
 

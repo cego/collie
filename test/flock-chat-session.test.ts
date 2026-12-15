@@ -166,37 +166,35 @@ const offeredIn = (scope: ChatScope | undefined) =>
     standing: () => undefined,
   });
 
-test("the Flock chat's own tools only read and ask, and a Project chat's still write, edit and run a shell", () =>
+test("the Flock chat's own tools are a Project chat's, and it writes, edits and runs a shell unasked", () =>
   Effect.runPromise(
     Effect.gen(function* () {
       const flock = offeredIn(undefined);
       const project = offeredIn(PAYMENTS);
-      expect(flock.tools).toEqual(["AskUserQuestion", "Read", "Glob", "Grep"]);
+      expect(flock.tools).toEqual(project.tools);
+      expect(flock.allowedTools).toEqual(project.allowedTools);
       for (const name of ["Write", "Edit", "Bash"]) {
-        expect(flock.allowedTools).not.toContain(name);
-        expect(project.tools).toContain(name);
-        expect(project.allowedTools).toContain(name);
+        expect(flock.tools).toContain(name);
+        expect(flock.allowedTools).toContain(name);
         expect(
           yield* Effect.promise(() => flock.canUseTool(name, { command: "ls" }, permission)),
-        ).toMatchObject({ behavior: "deny" });
+        ).toMatchObject({ behavior: "allow" });
       }
     }),
   ));
 
-test("Collie's tools offered to the Flock chat leave out collie_write and collie_edit, and a Project chat's keep them", () => {
+test("Collie's tools allowed in the Flock chat include collie_write and collie_edit, as a Project chat's do", () => {
   const flock = offeredIn(undefined).allowedTools;
   const project = offeredIn(PAYMENTS).allowedTools;
-  for (const name of ["mcp__collie__collie_write", "mcp__collie__collie_edit"]) {
-    expect(flock).not.toContain(name);
-    expect(project).toContain(name);
-  }
   for (const name of [
+    "mcp__collie__collie_write",
+    "mcp__collie__collie_edit",
     "mcp__collie__collie_read",
-    "mcp__collie__collie_grep",
     "mcp__collie__collie_do",
     "mcp__collie__collie_ask_managers",
   ]) {
     expect(flock).toContain(name);
+    expect(project).toContain(name);
   }
 });
 

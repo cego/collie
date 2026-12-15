@@ -216,15 +216,13 @@ _Avoid_: takeover, resuming a Run's agent, loop agent.
 at once (earlier ones can be reopened), a session of the harness Desktop's Settings name
 for it — the user's own Claude Code (the default), Pi or Codex — driven from Desktop's main
 process, on the model Settings name or else the harness's own default. A conversation is
-held on one harness: a new model keeps it, a new harness starts a fresh one. It is the
-human's overseer: it answers, decides and routes, and does no work itself. Real work
-becomes a Task, and a question about a **Project** goes to that Project's Manager through
-`collie_ask_managers`, saying so. It reaches Collie through **Collie tools**, every one
-that starts or acts on work included, this computer through that harness's own read-only
-file tools, and each Machine's files through `collie_read`, `collie_glob` and
-`collie_grep`; none of them asks first. It has no write, edit or shell tool on any harness,
-so a job never holds the conversation the human needs
-([ADR-0011](docs/adr/0011-the-conversation-is-a-native-harness.md), amended 2026-12-09). It
+held on one harness: a new model keeps it, a new harness starts a fresh one. It acts for the human with the tools a **Project chat** has: it prefers to turn long work
+into a Task, so the conversation stays free, and sends a question about a **Project** to
+that Project's Manager through `collie_ask_managers`, saying so. It reaches Collie through
+**Collie tools**, this computer through that harness's own file and shell tools, and each
+Machine's files through `collie_read`, `collie_glob`, `collie_grep`, `collie_write` and
+`collie_edit`; none of them asks first
+([ADR-0011](docs/adr/0011-the-conversation-is-a-native-harness.md), amended 2026-12-15). It
 hears the **News** no listening **Project chat** can take. Its Collie and file tools are
 answered by each Machine's host over that Machine's `chat` channel, and name everything
 `<machine>:<id>`, a file `<machine>:<path>`. Beside each Home's Native chat, never instead
@@ -290,8 +288,7 @@ starts a Run into the Task from one revision, written out as a plan directory; a
 _Avoid_: "Hand to Collie" as a term; it is Desktop's label for `task_start`.
 
 **Project chat** — The **Flock chat** focused on one **Project**, with its own history and
-each turn starting with that Project's **Tasks**. It is not an overseer: it keeps this
-computer's write, edit and shell tools and each Machine's `collie_write` and `collie_edit`.
+each turn starting with that Project's **Tasks**. It has the Flock chat's tools.
 It stands in for the **Project Manager** only where the Project's host serves none: there it
 hears its Project's **News** and speaks first about it, even when nobody has opened it since
 Desktop started, since Desktop keeps one for every such unarchived Project and its harness
@@ -434,8 +431,7 @@ the host of the Machine it names (`desktop/src/bun/flock-tools.ts`); `collie_run
 Native chat's `collie_installation` reads its Machine's Schedules through their shared list shape;
 the Flock chat's own `collie_schedules` names each `<machine>:<name>`. Schedule changes are `collie_propose` actions
 over the same host operation the CLI uses.
-It also has file tools of its own that are not the Toolkit's (a Project chat five, the
-overseer only the three that read), so Native chat's reach is unchanged.
+It also has file tools of its own that are not the Toolkit's (five, in every chat), so Native chat's reach is unchanged.
 
 **Redirect notice** — What a per-workspace Collie pane from an older release shows on its
 next launch: one line and "Open Collie". No board, no chat.
