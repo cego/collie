@@ -465,7 +465,7 @@ describe("Antigravity catalogue, compaction, own-words, ledger, usage, and probe
           ],
         });
         expect(parsed.login).toEqual({
-          account: "dev@example.com",
+          account: null,
           accountLabel: "dev@example.com",
           plan: "enterprise",
         });

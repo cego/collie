@@ -470,7 +470,7 @@ export function agyUsage(usage: AgyUsage) {
   const rows = usage.windows ?? usage.quotas ?? usage.models ?? [];
   return {
     login: {
-      account: usage.account ?? usage.email ?? null,
+      account: usage.account ?? null,
       accountLabel: usage.email ?? usage.account ?? null,
       plan: usage.plan ?? usage.tier ?? null,
     } satisfies Login,
