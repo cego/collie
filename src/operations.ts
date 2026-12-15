@@ -719,6 +719,12 @@ export const request = Effect.fn("operations.request")(function* (
   if (options.actions.length === 0) {
     return err("invalid_input", "A request with no actions changes nothing; say what to do.");
   }
+  if (Arr.some(options.actions, (action) => action.kind === "linear_complete")) {
+    return err(
+      "invalid_input",
+      "Only the host suggests moving a finished Linear issue, from the Project's backlog; confirm its suggestion instead. Nothing was recorded.",
+    );
+  }
   if (Arr.some(options.actions, (action) => action.kind === "guidance")) {
     return yield* proposeGuidance(herdKey, options);
   }

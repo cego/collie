@@ -33,6 +33,10 @@ export type DeployTier = "production" | "staging";
 // WARNING: "none" only where the forge was read and lists no production environment.
 export type ProductionWaitRead = "carries" | "listed" | "none" | "unread";
 
+export type ReleasedRead =
+  | { readonly ok: true; readonly tag: string | null }
+  | { readonly ok: false; readonly reason: string };
+
 export type ForBranch =
   | {
       readonly ok: true;
@@ -239,6 +243,12 @@ export interface Forge {
     cwd: string,
     run: Runner<R>,
   ) => Effect.Effect<ProductionWaitRead, never, R | ForgeHttp>;
+  readonly releasedIn: <R>(
+    ref: MrRef,
+    mergedSha: string,
+    cwd: string,
+    run: Runner<R>,
+  ) => Effect.Effect<ReleasedRead, never, R | ForgeHttp>;
   readonly deployed: <R>(
     ref: MrRef,
     tier: DeployTier,

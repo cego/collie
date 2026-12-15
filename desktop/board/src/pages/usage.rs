@@ -46,7 +46,7 @@ fn source_of(source: &Source) -> &'static str {
 }
 
 /// A window as it stands at `now`: once its reset has passed it is unused, whatever was read.
-fn current(window: &Window, now: f64) -> Window {
+pub(crate) fn current(window: &Window, now: f64) -> Window {
     match window.resets_at.as_deref().and_then(epoch_ms) {
         Some(at) if at <= now => Window {
             used_percent: 0.0,

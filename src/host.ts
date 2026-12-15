@@ -370,7 +370,8 @@ import {
 import { projectRepositories, projectsRoot } from "./projects";
 import { readSharedBranches } from "./shared-branches";
 import { CREATE_SUGGESTED, projectSuggestions } from "./suggestions";
-import { projectBacklog } from "./backlog";
+import { projectBacklog, suggestFinished } from "./backlog";
+import type { TaskRuns } from "./backlog";
 import { retitleGenericTasks } from "./tasknames";
 import { VerifySpecSchema } from "./verify-spec";
 import {
@@ -1742,6 +1743,7 @@ const ACTED_KINDS = new Set<string>([
   "issue_intake",
   "linear_publish",
   "linear_progress",
+  "linear_move_back",
   "task_file",
   "task_follow",
   "task_unfollow",
@@ -2891,6 +2893,8 @@ export const frontDoorHandlers = (
         nudges,
         ...shared
       } = yield* SharedBoard;
+      const taskRuns: TaskRuns = (tasks) =>
+        registry.scoped({ _tag: "tasks", tasks }).pipe(Effect.map(Arr.map(shared.factsOf)));
       const collecting = yield* Collecting;
       const forgeHttp = yield* ForgeHttp;
       const failedSuggestions = new Map<string, string>();
@@ -4071,7 +4075,11 @@ export const frontDoorHandlers = (
             Effect.provideContext(bun),
           ),
         projectBacklog: ({ project, after }) =>
-          projectBacklog(env, project, after).pipe(
+          projectBacklog(env, project, after, taskRuns, (id, link, finishing, unjudged, refs) =>
+            suggestFinished(env, id, link, finishing, unjudged, refs).pipe(
+              Effect.provideContext(bun),
+            ),
+          ).pipe(
             Effect.mapError((cause) => new HostRefused({ reason: reason(cause) })),
             Effect.provideContext(bun),
           ),
@@ -4445,7 +4453,7 @@ export const frontDoorHandlers = (
               editString({ path, oldString, newString, replaceAll }, env.stateDir),
             ),
           ),
-        confirm: ({ proposal, hash, request, text }, { client }) =>
+        confirm: ({ proposal, hash, request, text, skip }, { client }) =>
           answeredOnce(proposal, hash, request, "confirmed", (file, lines) =>
             lines === null
               ? Effect.uninterruptible(
@@ -4464,6 +4472,8 @@ export const frontDoorHandlers = (
                         { ...whoOf(client), requestId: request },
                         false,
                         text,
+                        skip,
+                        taskRuns,
                       ),
                     );
                     carrying.delete(carryingKey(proposal, request));
@@ -5551,7 +5561,7 @@ export const frontDoorHandlers = (
             Effect.flatMap(({ answerRead }) =>
               Effect.gen(function* () {
                 if (tool !== "collie_run") {
-                  return yield* answerRead(askerEnv(client), tool, input);
+                  return yield* answerRead(askerEnv(client), tool, input, undefined, taskRuns);
                 }
                 const { describeOffers, refusal } = yield* Effect.promise(
                   () => import("./lifecycle"),

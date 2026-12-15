@@ -70,6 +70,7 @@ pub const SUBS: [&str; 6] = [
 fn sub_of(key: &str) -> &'static str {
     match key {
         "harness" | "model" | "effort" | "fallbacks" => SUBS[0],
+        "manager.agent" | "manager.effort" | "manager.fallbacks" => SUBS[0],
         "permissions" | "trust" => SUBS[1],
         "compact_at_tokens" | "claude_auto_compact_window" | "quiet_ms" | "idle_close_ms" => {
             SUBS[2]

@@ -238,6 +238,7 @@ impl App {
                 proposal,
                 hash,
                 text: None,
+                skip: None,
             }),
             Answer::Reject => ActPayloadAction::Decline(Decline {
                 tag: DeclineTag::Decline,
@@ -277,6 +278,7 @@ impl App {
             proposal: editing.id.clone(),
             hash: editing.hash.clone(),
             text: Some(wording),
+            skip: None,
         });
         self.answer_guidance(&installation, action, request);
     }

@@ -23,6 +23,8 @@ import {
   createLinearComment,
   createLinearIssue,
   linearCredentials,
+  linearIssueState,
+  moveLinearIssue,
   readBackComment,
   readBackIssue,
   resolveLinearIssue,
@@ -30,7 +32,8 @@ import {
   resolveLinearTeam,
 } from "./linear";
 import { LinearIndex } from "./linear-index";
-import { issueKey, parseIssue, readIssues } from "./backlog";
+import { issueKey, notCurrent, parseIssue, readIssues } from "./backlog";
+import type { TaskRuns } from "./backlog";
 import type { LinearAdmission, LinearProgress } from "./linear-index";
 import { leaksIn, refusal } from "./public-text";
 import { latest, readDispositions } from "./disposition";
@@ -169,9 +172,15 @@ import {
   answeredBy,
   confirm as confirmProposal,
   decline as declineProposal,
+  append as appendProposal,
+  atomically,
   everyProposal,
+  finishedMoves,
+  isFinishedSuggestion,
+  proposalLine,
   journalOf,
   record as recordProposal,
+  LEFT_AS_IT_IS,
   read as readProposals,
   stepResults,
   stepSettled,
@@ -2807,6 +2816,107 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
   registerExecutor("project_artefact_restore", markArtefact(false));
   registerExecutor("project_describe", describe);
   registerExecutor("project_description", describe);
+  // WARNING: re-read first, so an issue Linear or someone moved since the suggestion is never overwritten.
+  registerExecutor("linear_complete", (action, _by, env) =>
+    Effect.gen(function* () {
+      const link = (yield* readProject(action.project))?.linear;
+      if (link === undefined) {
+        return failed(
+          `${action.identifier}: Project ${action.project} is linked to no Linear project any more`,
+        );
+      }
+      const creds = yield* linearCredentials(env);
+      const now = yield* linearIssueState(creds, link, action.issue);
+      const skipped = (note: string) => ({ state: "skipped" as const, note });
+      if (now.state.type === "completed" || now.state.type === "canceled") {
+        return skipped(`${action.identifier} is already ${now.state.name} in Linear`);
+      }
+      if (now.state.id !== action.from.id) {
+        return skipped(
+          `${action.identifier} is in ${now.state.name} now, not ${action.from.name}, so it was left as it is`,
+        );
+      }
+      const moved = yield* moveLinearIssue(creds, link, action.issue, action.state.id);
+      return {
+        state: "applied" as const,
+        note: `moved ${action.identifier} from ${action.from.name} to ${moved.name} in Linear`,
+      };
+    }).pipe(
+      Effect.catchTag("LinearError", (cause) =>
+        Effect.succeed(failed(`${action.identifier}: ${cause.message}. Fix: ${cause.fix}`)),
+      ),
+    ),
+  );
+  // WARNING: only while the issue is in the state Collie set, so a newer change in Linear is never overwritten.
+  registerExecutor("linear_move_back", (action, by, env) =>
+    Effect.gen(function* () {
+      if (!speaksForHuman(by)) {
+        return failed(
+          `only the human moves an issue back in Linear, since Collie writes it there as them, and ${actorName(by)} does not speak for them; nothing was written`,
+        );
+      }
+      const move = Option.getOrUndefined(
+        Arr.findLast(
+          finishedMoves(yield* everyProposal),
+          (one) => one.action.issue === action.issue || one.action.identifier === action.issue,
+        ),
+      );
+      if (move === undefined) {
+        return failed(
+          `Collie moved no issue ${action.issue} in Linear, so there is nothing to move back`,
+        );
+      }
+      const { project, issue, identifier, state, from } = move.action;
+      if (move.back) {
+        return failed(`${identifier} was moved back to ${from.name} already; nothing was written`);
+      }
+      const link = (yield* readProject(project))?.linear;
+      if (link === undefined) {
+        return failed(`Project ${project} is linked to no Linear project any more`);
+      }
+      const creds = yield* linearCredentials(env);
+      const now = yield* linearIssueState(creds, link, issue);
+      if (now.state.id !== state.id) {
+        return failed(
+          `${identifier} is in ${now.state.name} now, not ${state.name} as Collie set it, so it was left as it is`,
+        );
+      }
+      const back = yield* moveLinearIssue(creds, link, issue, from.id);
+      const note = `moved ${identifier} back from ${state.name} to ${back.name} in Linear`;
+      const made = yield* proposalLine({
+        interpretation: `Move ${identifier} back to ${from.name}`,
+        targets: [],
+        actions: [{ kind: "linear_move_back", issue }],
+        allowedNow: [],
+        intentVersions: {},
+        by: actorName(by),
+      });
+      const at = yield* nowIso;
+      const journal = `project:${project}`;
+      yield* atomically(
+        Effect.forEach(
+          [
+            made,
+            { kind: "confirmed" as const, id: made.id, at, by: actorName(by), ...voiceOf(by) },
+            {
+              kind: "step" as const,
+              proposal: made.id,
+              index: 0,
+              state: "applied" as const,
+              at,
+              note,
+            },
+          ],
+          (line) => appendProposal(journal, line),
+        ),
+      );
+      return { state: "applied" as const, note };
+    }).pipe(
+      Effect.catchTag("LinearError", (cause) =>
+        Effect.succeed(failed(`${cause.message}. Fix: ${cause.fix}`)),
+      ),
+    ),
+  );
   // WARNING: the operator's confirmed answer is the guidance, so nothing else is written.
   registerExecutor("guidance", (action) =>
     Effect.succeed({ state: "applied" as const, note: `guidance for Project ${action.project}` }),
@@ -3254,9 +3364,11 @@ export const carryOut = (
   actor: Actor,
   ownRequest = false,
   edited?: string,
+  skip: ReadonlyArray<number> = [],
+  taskRuns?: TaskRuns,
 ) =>
   Effect.flatMap(describedIn(proposalId), (project) => {
-    const carried = carryOutHeld(env, proposalId, hash, actor, ownRequest, edited);
+    const carried = carryOutHeld(env, proposalId, hash, actor, ownRequest, edited, skip, taskRuns);
     return project === null ? carried : withProjectLock(project, carried);
   });
 
@@ -3267,6 +3379,8 @@ const carryOutHeld = Effect.fn("runActions.carryOut")(function* (
   actor: Actor,
   ownRequest = false,
   edited?: string,
+  skip: ReadonlyArray<number> = [],
+  taskRuns?: TaskRuns,
 ) {
   // WARNING: without registration every action is refused as executor_missing, which would misstate this build.
   yield* registerRunExecutors();
@@ -3277,9 +3391,10 @@ const carryOutHeld = Effect.fn("runActions.carryOut")(function* (
       detail: `no proposal "${proposalId}"`,
     });
   }
+  const lines = yield* readProposals(file);
   const proposal = Option.getOrUndefined(
     Arr.findFirst(
-      yield* readProposals(file),
+      lines,
       (line): line is ProposalRecord => line.kind === "proposal" && line.id === proposalId,
     ),
   );
@@ -3293,6 +3408,26 @@ const carryOutHeld = Effect.fn("runActions.carryOut")(function* (
     }
   }
 
+  if (skip.length > 0) {
+    const actions = proposal?.actions ?? [];
+    const outside = Arr.filter(skip, (index) => index < 0 || index >= actions.length);
+    if (proposal === undefined || !isFinishedSuggestion(proposal) || outside.length > 0) {
+      return yield* new ProposalRefused({
+        refused: "invalid_input",
+        detail:
+          outside.length > 0
+            ? `"${proposalId}" has ${actions.length} actions, so ${Arr.join(Arr.map(outside, String), ", ")} names none; nothing was carried out`
+            : `only a suggestion to move finished Linear issues leaves actions out, since its moves do not depend on each other; nothing of "${proposalId}" was carried out`,
+      });
+    }
+  }
+  const confirmed = Arr.some(lines, (line) => line.kind === "confirmed" && line.id === proposalId);
+  if (proposal !== undefined && isFinishedSuggestion(proposal) && !confirmed) {
+    const stale = yield* notCurrent(env, proposal, skip, taskRuns);
+    if (stale !== undefined) {
+      return yield* new ProposalRefused({ refused: "not_current", detail: stale });
+    }
+  }
   const asked = proposal?.actions.length === 1 ? proposal.actions[0] : undefined;
   if (asked?.kind === "project_description") {
     if (!speaksForHuman(actor)) {
@@ -3348,6 +3483,10 @@ const carryOutHeld = Effect.fn("runActions.carryOut")(function* (
     });
   });
   for (const [index, proposed] of judged.actions.entries()) {
+    if (skip.includes(index)) {
+      yield* settle(index, "skipped", LEFT_AS_IT_IS);
+      continue;
+    }
     if ("run" in proposed && failedRuns.has(proposed.run)) {
       yield* settle(index, "skipped", "after_failure");
       continue;

@@ -250,6 +250,13 @@ fn filing_bar(app: &App, k: &Kit) -> El {
                 .build(k)
                 .key("file-into"),
         )
+        .children(app.selection_has_manager().then(|| {
+            Button::new("Send to Project Manager")
+                .control_size(ControlSize::Small)
+                .on_press(App::send_to_manager)
+                .build(k)
+                .key("send-to-manager")
+        }))
         .child(
             Button::new("Clear")
                 .variant(ButtonVariant::Ghost)

@@ -1156,6 +1156,9 @@ const SCENES: &[Scene] = &[
     ("project-backlog", project_backlog),
     ("project-backlog-linear", project_backlog_linear),
     ("project-backlog-unreadable", project_backlog_unreadable),
+    ("project-manager", project_manager),
+    ("project-manager-fallback", project_manager_fallback),
+    ("project-rail", project_rail),
     ("settings-board", settings_board),
     ("receipt", receipt),
     ("new-project", new_project),
@@ -1463,5 +1466,149 @@ fn project_backlog_unreadable(app: &mut App) {
             json!({"reason": "no LINEAR_API_KEY in ~/.config/collie/linear.env",
             "fix": "sign in to Linear in Settings, or set LINEAR_API_KEY in ~/.config/collie/linear.env"}),
         ),
+    );
+}
+
+/// Collie's Project Manager tab, its terminal connected and its host answering `manager`.
+fn manager_scene(
+    app: &mut App,
+    face: Value,
+    read: Value,
+    tab: collie_desktop_board::pages::manager::Tab,
+) {
+    use base64::Engine;
+    use collie_desktop_terminal::view::Tab;
+    project(app);
+    app.board.clock = collie_desktop_board::pages::clock::epoch_ms("2026-12-09T12:00:00.000Z");
+    app.machines[0].projects[0].manager = Some(serde_json::from_value(face).unwrap());
+    let window = |label: &str, used: f64| {
+        json!({"kind": if label == "weekly" { "weekly" } else { "session" }, "label": label,
+            "model": null, "usedPercent": used, "resetsAt": "2026-12-09T15:00:00.000Z",
+            "reached": used >= 100.0})
+    };
+    let reading = |subscription: &str, windows: Value| {
+        json!({"subscription": subscription, "account": null, "accountLabel": null, "plan": null,
+            "windows": windows, "at": "2026-12-09T11:59:00.000Z", "source": "claude-usage",
+            "problem": null})
+    };
+    app.pages.usage.machines = app
+        .machines
+        .iter()
+        .map(|shown| {
+            serde_json::from_value(json!({"profile": shown.machine.profile,
+                "name": shown.machine.name, "problem": null, "readings": [
+                    reading("claude", json!([window("5-hour", 100.0), window("weekly", 64.0)])),
+                    reading("chatgpt", json!([window("5-hour", 23.0), window("weekly", 41.0)]))]}))
+            .unwrap()
+        })
+        .collect();
+    let harness = Harness::<App>::new();
+    app.core = Some(harness.core.clone());
+    app.go_to = Some(Box::new(|_, machine, _| {
+        let mut tab = Tab::new(None, machine, 100, 30);
+        tab.shown(
+            serde_json::from_value(json!({"_tag": "Opened", "at": {
+            "session": null, "workspace": "collie-manager-collie", "tab": null, "pane": "manager"}}))
+            .unwrap(),
+        );
+        let bytes = base64::engine::general_purpose::STANDARD.encode(
+            "\x1b[?2004h> Refunds ended and Ledger has a disputed review comment.\r\n\r\n\
+            I asked Ledger's reviewer to answer the dispute, and I'm waiting on you to\r\n\
+            choose whether Refunds ships this week.\r\n\r\n> ",
+        );
+        tab.shown(serde_json::from_value(json!({"_tag": "Frame", "bytes": bytes})).unwrap());
+        tab
+    }));
+    app.open_page(collie_desktop_board::shell::Page::Manager);
+    app.pages.manager.tab = tab;
+    harness.fake.answer("manager", Ok(read));
+    harness.fake.answer(
+        "projectHandover",
+        Ok(json!("2 open commitment(s).\n- review ticket 01 once its reviewer answers\n- tell mk when Ledger merges")),
+    );
+    harness.settle(app);
+}
+
+fn manager_read(wakes: Value, agent: Value, held: Value) -> Value {
+    json!({
+        "wakes": wakes,
+        "rotations": [{"at": "2026-12-08T09:00:00.000Z", "cause": "size",
+            "harness": "claude", "model": "opus", "effort": "high"}],
+        "agent": agent,
+        "usage": {"turns": 14, "tokens": 182000.0, "context": 41000.0, "perTurn": 1.4},
+        "held": held,
+        "policy": {"routine": "warm", "checkIn": "30m", "quiet": {"from": "22:00", "to": "07:00"}},
+    })
+}
+
+fn project_manager(app: &mut App) {
+    let wakes = json!([
+        {"at": "2026-12-09T11:20:00.000Z", "by": "check-in", "omitted": 0,
+            "delivery": "read", "items": []},
+        {"at": "2026-12-09T11:56:00.000Z", "by": "news", "omitted": 0,
+            "delivery": "read", "items": [
+                {"key": "k1", "run": "r-1", "text": "Refunds: its Run ended",
+                    "at": "2026-12-09T11:55:00.000Z", "significance": "decision"},
+                {"key": "k2", "run": "r-2", "text": "Ledger: a review comment disputed",
+                    "at": "2026-12-09T11:55:30.000Z", "significance": "decision"}]}]);
+    let agent = json!([
+        {"harness": "claude", "model": "opus", "effort": "high", "running": true},
+        {"harness": "codex", "model": "gpt-6.2-sol", "effort": null, "running": false}]);
+    let held = json!([{"key": "k3", "run": "r-3", "text": "Ledger: a merge request opened",
+        "at": "2026-12-09T11:59:00.000Z", "significance": "routine"}]);
+    manager_scene(
+        app,
+        json!({"terminal": "collie-manager-collie", "harness": "claude", "model": "opus",
+            "effort": "high", "state": "waiting", "overridden": false, "held": 1.0,
+            "paused": false, "lastTurnEnded": "2026-12-09T11:58:00.000Z",
+            "woke": {"at": "2026-12-09T11:56:00.000Z", "by": "news"}}),
+        manager_read(wakes, agent, held),
+        collie_desktop_board::pages::manager::Tab::News,
+    );
+}
+
+fn project_rail(app: &mut App) {
+    project(app);
+    app.board.clock = collie_desktop_board::pages::clock::epoch_ms("2026-12-09T12:00:00.000Z");
+    app.machines[0].projects[0].manager = Some(
+        serde_json::from_value(json!({"terminal": "collie-manager-collie", "harness": "claude",
+            "model": "opus", "effort": "high", "state": "waiting", "overridden": false,
+            "held": 1.0, "paused": false, "woke": {"at": "2026-12-09T11:56:00.000Z", "by": "news"}}))
+        .unwrap(),
+    );
+    let harness = Harness::<App>::new();
+    app.core = Some(harness.core.clone());
+    app.manager_came_or_went();
+    let wakes = json!([{"at": "2026-12-09T11:56:00.000Z", "by": "news", "omitted": 0,
+        "delivery": "read", "items": [{"key": "k1", "run": "r-1",
+            "text": "a pending Choice", "at": "2026-12-09T11:55:00.000Z",
+            "significance": "decision"}]}]);
+    let agent = json!([{"harness": "claude", "model": "opus", "effort": "high", "running": true}]);
+    harness
+        .fake
+        .answer("manager", Ok(manager_read(wakes, agent, json!([]))));
+    harness.fake.answer(
+        "projectHandover",
+        Ok(json!("2 open commitment(s).\n- review ticket 01 once its reviewer answers\n- tell mk when Ledger merges")),
+    );
+    harness.settle(app);
+}
+
+/// Collie's Manager moved to Codex when Claude's usage ran out, its chain saying so too.
+fn project_manager_fallback(app: &mut App) {
+    let wakes = json!([{"at": "2026-12-09T11:20:00.000Z", "by": "check-in", "omitted": 0,
+        "delivery": "read", "items": []}]);
+    let agent = json!([
+        {"harness": "claude", "model": "opus", "effort": "high", "running": false,
+            "why": "Claude usage ran out"},
+        {"harness": "codex", "model": "gpt-6.2-sol", "effort": null, "running": true}]);
+    manager_scene(
+        app,
+        json!({"terminal": "collie-manager-collie", "harness": "codex", "model": "gpt-6.2-sol",
+            "effort": "high", "state": "asleep", "overridden": true, "held": 0.0,
+            "paused": false, "woke": {"at": "2026-12-09T11:20:00.000Z", "by": "check-in"},
+            "fallback": {"from": "claude/opus", "why": "Claude usage ran out"}}),
+        manager_read(wakes, agent, json!([])),
+        collie_desktop_board::pages::manager::Tab::Agent,
     );
 }
