@@ -1322,7 +1322,8 @@ what the review read says, never on an agent's Output
   GitHub reads two rules apart: a `code_owner` rule while code owners' review requests
   are outstanding, listing the users and teams requested (`who` null where any requested
   reviewer cannot be read; where the requests themselves cannot be read no owner is
-  assumed outstanding, and `mine` is null), and a `branch` rule while the other approvals are short of the base
+  assumed outstanding, and on a branch requiring code owners' review `mine` is null),
+  and a `branch` rule while the other approvals are short of the base
   branch's required count, with `who` null. Where the branch's protection cannot be
   read, the wait keeps the branch and invents no count: only an outstanding code-owner
   rule, or none. GitHub's `mine` is false for the pull request's author and for a login

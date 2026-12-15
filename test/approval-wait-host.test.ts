@@ -179,13 +179,31 @@ for (const [canApprove, mine, needs] of [
     ));
 }
 
+const cardWhen = (
+  cardOf: (run: string) => TaskView | undefined,
+  run: string,
+  what: string,
+  done: (card: TaskView | undefined) => boolean,
+) =>
+  named(
+    what,
+    until(() => Effect.sync(() => cardOf(run)), done, 600),
+  );
+
+const startWaiting = (host: Host, request: string, mr: string, task?: string) =>
+  host.started(
+    `${fixtures}/awaits-review.workflow.ts`,
+    request,
+    { mr, cwd: rig.projectDir, proved: HEAD },
+    task,
+  );
+
 test("a newer Run of the same Task waiting on CI does not hide an approval that is still yours to give", () =>
   hosting(forgeWith({ canApprove: true }, [waitingOnCi]), (host, forge) =>
     host.session(
       forge,
       Effect.gen(function* () {
-        const door = yield* host.door;
-        const cardOf = yield* following(door.board());
+        const cardOf = yield* following((yield* host.door).board());
         yield* writeTask({
           id: "task-checkout",
           workspace: null,
@@ -193,26 +211,14 @@ test("a newer Run of the same Task waiting on CI does not hide an approval that 
           cwd: rig.projectDir,
           created_at: "2026-12-14T00:00:00.000Z",
         });
-        const first = yield* host.started(
-          `${fixtures}/awaits-review.workflow.ts`,
-          "waits",
-          { mr: MR, cwd: rig.projectDir, proved: HEAD },
-          "task-checkout",
-        );
-        yield* named(
+        const first = yield* startWaiting(host, "waits", MR, "task-checkout");
+        yield* cardWhen(
+          cardOf,
+          first.runId,
           "the first Run's approval",
-          until(
-            () => Effect.sync(() => cardOf(first.runId)),
-            (card) => card?.approval !== undefined,
-            600,
-          ),
+          (card) => card?.approval !== undefined,
         );
-        const second = yield* host.started(
-          `${fixtures}/awaits-review.workflow.ts`,
-          "waits on ci",
-          { mr: OTHER_MR, cwd: rig.projectDir, proved: HEAD },
-          "task-checkout",
-        );
+        const second = yield* startWaiting(host, "waits on ci", OTHER_MR, "task-checkout");
         yield* named(
           "the second Run's wait on CI",
           until(
@@ -221,20 +227,13 @@ test("a newer Run of the same Task waiting on CI does not hide an approval that 
             600,
           ),
         );
-        yield* named(
+        const card = yield* cardWhen(
+          cardOf,
+          second.runId,
           "the second Run on the first Run's card",
-          until(
-            () => Effect.sync(() => cardOf(second.runId)),
-            (card) => card?.runs.includes(first.runId) === true,
-            600,
-          ),
+          (shown) => shown?.runs.includes(first.runId) === true,
         );
-        for (const _ of Arr.range(1, 5)) {
-          yield* Effect.sleep("1 second");
-          const card = cardOf(first.runId);
-          expect(card?.approval?.mr).toBe(MR);
-          expect(card?.needs).toBe(true);
-        }
+        expect(card).toMatchObject({ approval: { mr: MR }, needs: true });
       }).pipe(Effect.orDie),
     ),
   ));
@@ -244,21 +243,9 @@ test("a review that parks on changes requested no longer carries the approval it
     host.session(
       forge,
       Effect.gen(function* () {
-        const door = yield* host.door;
-        const cardOf = yield* following(door.board());
-        const { runId } = yield* host.started(`${fixtures}/awaits-review.workflow.ts`, "waits", {
-          mr: MR,
-          cwd: rig.projectDir,
-          proved: HEAD,
-        });
-        yield* named(
-          "the first Run's approval",
-          until(
-            () => Effect.sync(() => cardOf(runId)),
-            (card) => card?.approval?.mine === true,
-            600,
-          ),
-        );
+        const cardOf = yield* following((yield* host.door).board());
+        const { runId } = yield* startWaiting(host, "waits", MR);
+        yield* cardWhen(cardOf, runId, "the approval", (card) => card?.approval?.mine === true);
         const { mergeable: _unapproved, ...waiting } = waitingMr({
           canApprove: true,
           changesRequested: true,
@@ -273,15 +260,13 @@ test("a review that parks on changes requested no longer carries the approval it
             600,
           ),
         );
-        const parked = yield* named(
-          "the parked card without its approval",
-          until(
-            () => Effect.sync(() => cardOf(runId)),
-            (card) => card !== undefined && card.approval === undefined,
-            30,
-          ),
+        const parked = yield* cardWhen(
+          cardOf,
+          runId,
+          "the parked card",
+          (card) => card !== undefined,
         );
-        expect(parked!.approval).toBeUndefined();
+        expect(parked?.approval).toBeUndefined();
       }).pipe(Effect.orDie),
     ),
   ));

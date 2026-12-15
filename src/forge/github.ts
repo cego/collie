@@ -1153,7 +1153,9 @@ function readReview(ref: MrRef, cwd: string) {
               : unread || Arr.some(owners, (one) => one.kind === "team")
                 ? null
                 : false
-            : countRule.length > 0 && requests !== null && permission !== undefined
+            : countRule.length > 0 &&
+                permission !== undefined &&
+                (requests !== null || (rule.ok && !rule.codeOwners))
               ? MAY_REVIEW.has(permission)
               : null;
       const returned: ApprovalWait = { branch: base, mine, rules: [...ownerRule, ...countRule] };

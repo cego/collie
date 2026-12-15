@@ -452,6 +452,9 @@ export class ToolchainError extends Data.TaggedError("ToolchainError")<{
 }> {}
 
 // WARNING: an external module's `effect` must resolve here, or it is a second copy whose service keys differ.
+const decodeAwaiting = Schema.decodeUnknownEffect(AwaitingJson);
+const encodeAwaiting = Schema.encodeEffect(AwaitingJson);
+
 const NAMESPACES = [
   ["effect", EffectRoot],
   ["effect/workflow", WorkflowModules],
@@ -5306,9 +5309,7 @@ export const hostLayer: (options: {
       ) =>
         Effect.gen(function* () {
           const stored = yield* runRecords.control(AWAITING, runId);
-          const before = yield* Schema.decodeUnknownEffect(AwaitingJson)(stored).pipe(
-            Effect.option,
-          );
+          const before = yield* decodeAwaiting(stored).pipe(Effect.option);
           const parked = (yield* runRecords.control(PARKED, runId)) !== null;
           if (wait === null) {
             if (Option.isSome(before)) {
@@ -5327,7 +5328,7 @@ export const hostLayer: (options: {
               yield* runRecords.setControl(
                 AWAITING,
                 runId,
-                yield* Schema.encodeEffect(AwaitingJson)(waited).pipe(Effect.orDie),
+                yield* encodeAwaiting(waited).pipe(Effect.orDie),
               );
             }
             return yield* host.parked(runId, wait.repair, wait.cause);
@@ -5339,7 +5340,7 @@ export const hostLayer: (options: {
             ...(wait.approval !== undefined && { approval: wait.approval }),
           };
           const overdue = overdueLine(awaiting, yield* Clock.currentTimeMillis);
-          const written = yield* Schema.encodeEffect(AwaitingJson)(awaiting).pipe(Effect.orDie);
+          const written = yield* encodeAwaiting(awaiting).pipe(Effect.orDie);
           if (Option.isNone(before) || written !== stored) {
             yield* runRecords.setControl(AWAITING, runId, written);
             if (overdue === null && !parked) {
@@ -10559,9 +10560,7 @@ const makeRegistry: (
       parked,
       park: parked === null ? null : parkWithRecovery(info!, recovery),
       recovery: Arr.map(recovery.slice(-20), recoveryLine),
-      awaiting: yield* Schema.decodeUnknownEffect(AwaitingJson)(control(AWAITING)).pipe(
-        Effect.orElseSucceed(() => null),
-      ),
+      awaiting: yield* decodeAwaiting(control(AWAITING)).pipe(Effect.orElseSucceed(() => null)),
       usage: yield* Schema.decodeUnknownEffect(UsageWaitJson)(control(USAGE)).pipe(
         Effect.orElseSucceed(() => null),
       ),
