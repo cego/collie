@@ -682,7 +682,12 @@ fn invoking_an_offer_accepts_both_numbers_and_free_text_for_the_same_argument() 
 
 #[test]
 fn a_confirmed_shipping_offer_waits_for_its_named_button_and_keeps_the_proved_head() {
-    for pins in [false, true] {
+    for (pins, lost) in [
+        (false, None),
+        (true, None),
+        (false, Some("open")),
+        (true, Some("closed")),
+    ] {
         let harness = Harness::new();
         let mut state = app(
             &harness,
@@ -729,6 +734,25 @@ fn a_confirmed_shipping_offer_waits_for_its_named_button_and_keeps_the_proved_he
             "Merges it and stops: nothing is tagged or deployed."
         );
         assert_eq!(node(&runtime, "invoke").unwrap()["name"], "Merge");
+        if let Some(state) = lost {
+            let changed = task(
+                "t1",
+                "Shipped",
+                "done",
+                json!({"mrs": [{
+                    "id": "github.com/cego/shop#1", "mr": "https://github.com/cego/shop/pull/1",
+                    "label": "cego/shop#1", "short": "shop#1", "run": "r-t1", "state": state,
+                    "head": "abcdef1", "ready": false, "waitsOn": []
+                }]}),
+            );
+            runtime
+                .state
+                .apply(serde_json::from_value(snapshot(&pc(), vec![changed])).unwrap());
+            runtime.state.make_offer();
+            assert!(acts(&harness).is_empty(), "the handoff lost readiness");
+            assert!(runtime.state.board.dialog.is_none());
+            continue;
+        }
         press(&mut runtime, "invoke");
         let mut expected =
             json!({"_tag": "Invoke", "runId": "r-t1", "offer": "merge", "input": {}});

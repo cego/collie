@@ -13,6 +13,7 @@ import { nowIso } from "../src/time";
 import { appendVerification } from "../src/verify";
 import { checked, TASK } from "./board.test-utils";
 import { runEffect } from "./support/effect";
+import { PROJECT } from "./support/forge";
 import { fixtures } from "./support/host";
 import { Rig } from "./support/recorder";
 import { until, watching } from "./support/watching";
@@ -122,7 +123,10 @@ const inHost = <A, E>(work: Effect.Effect<A, E, Effect.Services<Session>>) =>
         installed: true,
         loggedIn: ["gitlab.example.com"],
         login: "mk",
-        mrs: [],
+        mrs: [
+          { project: PROJECT.gitlab, iid: "30", state: "open", head: HEAD, approvers: ["alice"] },
+          { project: PROJECT.gitlab, iid: "31", state: "open", head: NEXT, approvers: ["bob"] },
+        ],
       });
       return yield* host.session(forge, work);
     }),
@@ -234,6 +238,7 @@ test("the release set takes each reviewed head through its offer and refuses a c
       expect((yield* (yield* Host).place(started.runId)).authority.started).toMatchObject({
         door: "desktop",
         reviewed,
+        approvers: { [MR]: ["alice"], [OTHER]: ["bob"] },
       });
     }),
   ));

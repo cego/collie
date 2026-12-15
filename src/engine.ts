@@ -614,7 +614,12 @@ export const SDK_DECLARATIONS = `declare module "collie" {
         readonly origin: string;
       }>;
       readonly roaming: boolean;
-      readonly started: { readonly door: "board" | "desktop" | "cli-tty" | "chat"; readonly words: string; readonly reviewed?: Readonly<Record<string, string>> } | null;
+      readonly started: {
+        readonly door: "board" | "desktop" | "cli-tty" | "chat";
+        readonly words: string;
+        readonly reviewed?: Readonly<Record<string, string>>;
+        readonly approvers?: Readonly<Record<string, ReadonlyArray<string>>>;
+      } | null;
     };
   }
 
@@ -12878,10 +12883,7 @@ const makeRegistry: (
         parent: row.run,
         verify: inherited,
         attachments: options.attachments,
-        started:
-          options.started !== undefined && options.reviewed !== undefined
-            ? { ...options.started, reviewed: options.reviewed }
-            : options.started,
+        started: options.started,
         options: launch,
       });
     }, invoking.withPermits(1)),

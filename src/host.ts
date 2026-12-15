@@ -4403,6 +4403,7 @@ export const frontDoorHandlers = (
               () => runId,
               { operation: "invoke", request, ...whoOf(client), asked, result: Started },
               Effect.gen(function* () {
+                let started = startedOf(whoOf(client).origin, whoOf(client).said, input, undefined);
                 if (reviewed !== undefined) {
                   const card = Arr.findFirst((yield* shared.latest).views, (one) =>
                     one.runs.includes(runId),
@@ -4423,6 +4424,25 @@ export const frontDoorHandlers = (
                       reason: "The release set changed. Review the ready heads again.",
                     });
                   }
+                  if (started !== undefined) {
+                    const approvers: Record<string, ReadonlyArray<string>> = {};
+                    yield* Effect.forEach(
+                      Rec.keys(reviewed),
+                      (mr) =>
+                        Effect.gen(function* () {
+                          const ref = readMrRef(mr);
+                          if (ref === null) {
+                            return;
+                          }
+                          const read = yield* forgeOf(ref).readReview(ref, env.cwd, shell);
+                          if (read.ok && read.state === "open" && read.head === reviewed[mr]) {
+                            approvers[mr] = read.approvers;
+                          }
+                        }),
+                      { concurrency: 4, discard: true },
+                    ).pipe(Effect.provideService(ForgeHttp, forgeHttp));
+                    started = { ...started, reviewed, approvers };
+                  }
                 }
                 return yield* registry.invoke({
                   runId,
@@ -4432,7 +4452,7 @@ export const frontDoorHandlers = (
                   attachments,
                   head,
                   reviewed,
-                  started: startedOf(whoOf(client).origin, whoOf(client).said, input, undefined),
+                  started,
                 });
               }).pipe(Effect.map(saying(removed))),
             ),

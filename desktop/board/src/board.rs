@@ -2145,6 +2145,31 @@ impl App {
             self.board.dialog = None;
             return;
         }
+        if let Some(Dialog::Offers {
+            run, heads, picked, ..
+        }) = &self.board.dialog
+        {
+            let stale =
+                |(owner, head): (&String, &String)| {
+                    placed.as_of.is_some()
+                        || !placed.task.mrs.iter().flatten().any(|mr| {
+                            mr.ready && mr.run == *owner && mr.head.as_ref() == Some(head)
+                        })
+                };
+            let expired = match picked {
+                Some(offer) => {
+                    offer.ships.is_some()
+                        && heads
+                            .get_key_value(offer.run.as_ref().unwrap_or(run))
+                            .is_none_or(stale)
+                }
+                None => heads.iter().any(stale),
+            };
+            if expired {
+                self.board.dialog = None;
+                return;
+            }
+        }
         let now = match &placed.task.decision {
             Some(collie_desktop_protocol::generated::Decision::Proposal(p)) => Some(p.clone()),
             _ => None,

@@ -993,9 +993,10 @@ count, so a GitHub checkout that also has an old GitLab remote is GitHub. A chec
 any other host has no forge; generated branch naming and the merge request step both
 refuse it and name the host.
 
-`collie board` and chat open with a header sentence that counts the whole Herd: `One task is
-waiting on you. 1 ready to release, 2 waiting on you. 4 working, 1 gone quiet.` — the
-middle counts being this week's endings. Desktop's board opens with its headline instead
+`collie board` and chat open with a header sentence that counts the whole Herd.
+In `3 tasks need you (1 ready to ship). 2 in Waiting on you. 4 working, 1 gone quiet.`
+the three include the ready Task. Only the separate **Waiting on you** count is limited
+to this week's endings. Desktop's board opens with its headline instead
 (see above), amber while anything needs you, and its toolbar gives each Subscription's
 busiest window in a few characters — `claude 31% · chatgpt 2%`, naming the model where a
 model's own window is the busiest (`claude Opus out`) — amber from 70%, red from 85% and `out` once

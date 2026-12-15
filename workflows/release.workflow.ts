@@ -927,10 +927,11 @@ export default defineWorkflow({
         return yield* fail(`${mr} is not merged, so nothing was tagged`);
       }
       const parent = place.lineage[1];
-      const reviewed =
+      const setStart =
         setChild && parent !== undefined
-          ? (yield* host.place(parent)).authority.started?.reviewed?.[mr]
+          ? (yield* host.place(parent)).authority.started
           : undefined;
+      const reviewed = setStart?.reviewed?.[mr];
       const pinned = reviewed ?? asked.head;
       if (pinned !== undefined && !("head" in start && start.head === pinned)) {
         const now = "head" in start ? `at ${short(start.head)}` : Str.toLowerCase(start._tag);
@@ -945,7 +946,13 @@ export default defineWorkflow({
               name: "given-go",
               success: Schema.NullOr(GivenGo),
               execute: Effect.gen(function* () {
-                if (reviewed === undefined && !(yield* releasedByHuman(place))) {
+                if (setChild) {
+                  const approvers = setStart?.approvers?.[mr];
+                  return reviewed === undefined || approvers === undefined
+                    ? null
+                    : { head: reviewed, approvers };
+                }
+                if (!(yield* releasedByHuman(place))) {
                   return null;
                 }
                 const at = yield* host

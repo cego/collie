@@ -3710,18 +3710,20 @@ export function headerSentence(views: ReadonlyArray<TaskView>, now?: number) {
   const quiet = Arr.filter(working, (view) => view.state === "quiet").length;
   const opening =
     needs === 0
-      ? "Nothing needs you."
-      : `${needs === 1 ? "One task is" : `${needs} tasks are`} waiting on you.`;
+      ? "Nothing needs you"
+      : needs === 1
+        ? "One task needs you"
+        : `${needs} tasks need you`;
   const gone = quiet === 0 ? "" : `, ${quiet} gone quiet`;
   const waitingAll = Arr.filter(views, (view) => sectionOf(view) === "waiting");
   const waiting = now === undefined ? waitingAll : foldWaiting(waitingAll, now).recent;
   const ready = Arr.filter(views, (view) => sectionOf(view) === "ready-to-ship").length;
-  const held = [
-    ...(ready === 0 ? [] : [`${ready} ready to ship`]),
-    ...(waiting.length === 0 ? [] : [`${waiting.length} waiting on you`]),
-  ];
-  const inHand = held.length === 0 ? "" : ` ${Arr.join(held, ", ")}.`;
-  return { text: `${opening}${inHand} ${working.length} working${gone}.`, urgent: needs > 0 };
+  const shipping = ready === 0 ? "" : ` (${ready} ready to ship)`;
+  const held = waiting.length === 0 ? "" : ` ${waiting.length} in Waiting on you.`;
+  return {
+    text: `${opening}${shipping}.${held} ${working.length} working${gone}.`,
+    urgent: needs > 0,
+  };
 }
 
 export function mrLabel(mr: string) {

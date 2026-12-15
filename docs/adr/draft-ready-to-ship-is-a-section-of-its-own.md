@@ -36,8 +36,9 @@ and staging gets no merge gates.
   Go for the proved head under [ADR-draft-a-humans-release-is-the-go-for-its-head](draft-a-humans-release-is-the-go-for-its-head.md).
   A moved head or withdrawn approval cannot use that Go. With several ready requests
   for a Workflow declaring a set input, the human chooses each head to release.
-  Each child takes only the Go recorded for its own request and head. A request
-  that loses readiness leaves the set and loses its shipping actions on the card.
+  Each child checks its own head and the approvals recorded at selection, even if
+  it started later. A request that loses readiness leaves the set, loses its shipping
+  actions on the card and closes any open shipping confirmation for that request.
 - Merge, Stage or Deploy: a Run asking a Go whose question declares the action it ships.
   Collie reads the declaration, never the workflow's or question's name.
 - A Stage Run asks for no Go, so it is never Ready to ship.

@@ -2096,8 +2096,9 @@ export default defineWorkflow({
   in that input. The board groups ready Release follow-ups to that workflow when
   they bind that input to `merge-request`, need no other arguments and bind at
   most `ship: "release"`. The human selects each reviewed head. Merge children read
-  the parent's `authority.started.reviewed` by request URL. An ordinary start
-  carries no such Go.
+  the parent's `authority.started.reviewed` and `authority.started.approvers` by
+  request URL. A missing approver list means the host could not establish who
+  approved that head, so the child asks again. An ordinary start carries no such Go.
   An optional `entry(facts)` names its entry in the offer's title. `facts.recovery` holds
   implementation and review facts where the module declares that entry and hints a work
   source. A filled work source remains the destination of a text follow-up's new words;

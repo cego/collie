@@ -12229,6 +12229,7 @@ const goGiven: (
     readonly started?: "board";
     readonly answered?: "board" | "agent";
     readonly reviewed?: Readonly<Record<string, string>>;
+    readonly approvers?: Readonly<Record<string, ReadonlyArray<string>>>;
   },
   afterStart?: Effect.Effect<void, never, FileSystem.FileSystem>,
 ) => HostOverride = (given, afterStart = Effect.void) =>
@@ -12247,7 +12248,12 @@ const goGiven: (
                 ...place.authority,
                 started:
                   runId === "r-implement" && given.reviewed !== undefined
-                    ? { door: "desktop", words: "", reviewed: given.reviewed }
+                    ? {
+                        door: "desktop",
+                        words: "",
+                        reviewed: given.reviewed,
+                        ...(given.approvers !== undefined && { approvers: given.approvers }),
+                      }
                     : given.started === undefined
                       ? null
                       : { door: given.started, words: "" },
@@ -12282,7 +12288,10 @@ const goGiven: (
               entry: shipped("release"),
               runId,
               input: { mr: target, merge_only: true },
-              host: Layer.provide(goGiven({ reviewed }), releaseHost()),
+              host: Layer.provide(
+                goGiven({ reviewed, approvers: { [mr]: ["alice"], [other]: ["bob"] } }),
+                releaseHost(),
+              ),
             },
             (run) =>
               Effect.gen(function* () {
@@ -12307,6 +12316,44 @@ const goGiven: (
       }),
     ),
   );
+
+  for (const lost of ["withdrawn", "unknown"]) {
+    scenario(`a reviewed release set asks a delayed child again when its approval is ${lost}`, () =>
+      runEffect(
+        Effect.gen(function* () {
+          const { bin, forge, head } = yield* releasable("gitlab", { approvers: ["bob"] });
+          const other = `${mr}99`;
+          const given = {
+            reviewed: { [other]: "deadbeef", [mr]: head },
+            approvers: { [other]: ["bob"], ...(lost === "withdrawn" && { [mr]: ["alice"] }) },
+          };
+          yield* rig.queueOutputs([PACKAGED]);
+          yield* driven(
+            {
+              entry: shipped("release"),
+              runId: `r-set-${lost}`,
+              input: { mr: target, merge_only: true },
+              host: Layer.provide(goGiven(given), releaseHost()),
+            },
+            (run) =>
+              Effect.gen(function* () {
+                const [, asked] = yield* until(
+                  () => Effect.all([run.status, run.asked]),
+                  ([status, asks]) =>
+                    status.status === "complete" || status.status === "failed" || asks.length > 0,
+                );
+                expect(asked).toHaveLength(1);
+                expect(asked[0]!.prompt).toContain("approved by bob");
+                yield* run.answer("go-1", "Finish");
+                yield* ended(run.status);
+              }),
+          );
+          expect((yield* forge.model()).merges ?? []).toEqual([]);
+          yield* bin.restore();
+        }),
+      ),
+    );
+  }
 
   for (const given of [{ answered: "board" }, { started: "board" }] as const) {
     scenario(
