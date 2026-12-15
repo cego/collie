@@ -72,7 +72,7 @@ Collie never types an excerpt of a long message instead: a cut can change what i
 into the settings file it already passes, at launch:
 
 - `environment` says who this session is: the Run, the agent, the Workflow and the Machine.
-  It names the checkout, its remote and its branch, and whether the Run created that branch.
+  It names the checkout, its remote and its branch, and whether the Run's Task created that branch.
   It says that the `collie` CLI, its MCP tools and Collie's state directory are the user's
   own installation acting on the user's Runs, not a shared resource or someone else's
   workload. It explains a `collie-delivery:` message as D2 does: a step's message is the
@@ -80,12 +80,16 @@ into the settings file it already passes, at launch:
 - `environment` quotes the words a human started the Run with, where a human did, credential
   values redacted. For chat, that is the human's own message from that turn, never chat's
   rewording.
-- `allow` covers history on the Run's branch: `commit --amend`, a rebase onto the default
-  branch, and `push --force-with-lease` of that branch to that remote. It is written only
-  where the Run created the branch and, when the agent is launched, the agent works in the
-  checkout the Run made it in, that checkout's origin is still the one the branch was new on,
-  and the forge says the branch is not the default branch and matches no protection rule or
-  ruleset, whatever that rule allows. A branch of the same name in another repository, or
+- `allow` covers history on the branch the Run's Task created: `commit --amend`, a
+  rebase of that branch, and publishing the rewritten head with `collie run publish
+  <run> --force-with-lease`. The host pushes it with a lease at the head the Task last
+  published there, so it never names a raw `push --force-with-lease`. It is written only
+  where a Run of the same Task, the Run itself included, created the branch and, when the
+  agent is launched, the agent works in a checkout of the same clone, that checkout's
+  origin is still the one the branch was new on, and the forge says the branch is not the
+  default branch and matches no protection rule or ruleset, whatever that rule allows. A
+  follow-up Run is placed on its Task's branch rather than creating one, and its rebase
+  is the Task's own history. A branch of the same name in another repository, or
   behind a retargeted origin, is not the Run's. Creating a branch does not make it unprotected: a new `release/*` branch can match a
   rule already. A forge that cannot say counts as protected. Where a human started the Run,
   an action their starting words name directly and specifically, on this Run's repository,
@@ -135,8 +139,10 @@ for its token at each use. The token is never written into the checkout.
 - **Production deploys.** No Clearance names a production job, and D4 leaves production
   jobs to the human. The classifier's Production Deploy rule is untouched.
 - **Force-push and deletion of default or protected branches, tags and releases.** D3's
-  history allowance names only a branch the Run created that the forge, at launch, says is
-  neither the default branch nor protected. A branch the Run was given, such as another
+  history allowance names only a branch the Run's Task created that the forge, at launch,
+  says is neither the default branch nor protected, and a rewritten head reaches origin
+  only through the host's lease-pinned publish, which a push nobody in the Task made
+  fails. A branch the Run was given, such as another
   person's merge request under review, is not covered, and neither is one whose protection
   the forge cannot read. A rule added after launch is not seen by that agent's block, and
   the forge's own protection still refuses the push. Git Destructive keeps its default.
