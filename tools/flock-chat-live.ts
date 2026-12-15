@@ -220,8 +220,69 @@ const decodeStore = Schema.decodeUnknownOption(
     cli_auth_credentials_store: Schema.optionalKey(
       Schema.Literals(["file", "keyring", "auto", "ephemeral"]),
     ),
+    features: Schema.optionalKey(
+      Schema.Struct({ secret_auth_storage: Schema.optionalKey(Schema.Boolean) }),
+    ),
   }),
 );
+
+const decodeEncryptedLogin = Schema.decodeUnknownOption(
+  Schema.fromJsonString(
+    Schema.Struct({
+      version: Schema.Literals([0, 1]),
+      secrets: Schema.Struct({ "global/CODEX_AUTH": Schema.optionalKey(Schema.NonEmptyString) }),
+    }),
+  ),
+);
+
+const codexKeyring = Effect.fn("FlockLive.codexKeyring")(function* (
+  dir: string,
+  path: string,
+  encrypted: boolean,
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const file = `${dir}/secrets/codex_auth.age`;
+  if (encrypted && !(yield* fs.exists(file))) {
+    return null;
+  }
+  const mac = process.platform === "darwin";
+  const tool = mac ? "security" : "secret-tool";
+  const command = Bun.which(tool, { PATH: path });
+  if (command === null) {
+    return yield* Effect.fail(`Codex keyring needs ${tool}`);
+  }
+  const service = encrypted ? "codex" : "Codex Auth";
+  const account = `${encrypted ? "secrets" : "cli"}|${fingerprint(yield* fs.realPath(dir))}`;
+  const read = yield* exec(
+    mac
+      ? [command, "find-generic-password", "-s", service, "-a", account, "-w"]
+      : [command, "lookup", "service", service, "username", account],
+  ).pipe(Effect.timeout("10 seconds"));
+  const value = Str.trim(read.stdout);
+  if (read.exitCode !== 0 || !value) {
+    const absent = mac ? read.exitCode === 44 : read.exitCode === 1 && !Str.trim(read.stderr);
+    if (!encrypted && absent) {
+      return null;
+    }
+    return yield* Effect.fail("Could not read the Codex keyring");
+  }
+  if (!encrypted) {
+    return value;
+  }
+  const contents = yield* fs.readFile(file);
+  const { Decrypter } = yield* Effect.promise(() => import("age-encryption"));
+  const reader = new Decrypter();
+  reader.addPassphrase(value);
+  const text = yield* Effect.tryPromise({
+    try: () => reader.decrypt(contents, "text"),
+    catch: () => "Could not open the encrypted Codex login",
+  });
+  const login = decodeEncryptedLogin(text);
+  if (Option.isNone(login)) {
+    return yield* Effect.fail("Unrecognized encrypted Codex login");
+  }
+  return login.value.secrets["global/CODEX_AUTH"] ?? null;
+});
 
 const codexSource = Effect.fn("FlockLive.codexSource")(function* (dir: string, path: string) {
   const fs = yield* FileSystem.FileSystem;
@@ -238,33 +299,15 @@ const codexSource = Effect.fn("FlockLive.codexSource")(function* (dir: string, p
     return null;
   }
   const file = `${dir}/auth.json`;
-  if (store !== "file") {
-    const mac = process.platform === "darwin";
-    const tool = mac ? "security" : "secret-tool";
-    const command = Bun.which(tool, { PATH: path });
-    if (command === null) {
-      if (store === "keyring" || !(yield* fs.exists(file))) {
-        return yield* Effect.fail(`Codex keyring needs ${tool}`);
-      }
-    } else {
-      const account = `cli|${fingerprint(yield* fs.realPath(dir))}`;
-      const read = yield* exec(
-        mac
-          ? [command, "find-generic-password", "-s", "Codex Auth", "-a", account, "-w"]
-          : [command, "lookup", "service", "Codex Auth", "username", account],
-      ).pipe(Effect.timeout("10 seconds"));
-      if (read.exitCode === 0 && Str.trim(read.stdout)) {
-        return Str.trim(read.stdout);
-      }
-      if (store === "keyring") {
-        if (mac ? read.exitCode === 44 : read.exitCode === 1 && !Str.trim(read.stderr)) {
-          return null;
-        }
-        return yield* Effect.fail("Could not read the Codex keyring");
-      }
-    }
+  const fromFile = fs.readFileString(file);
+  if (store === "file") {
+    return (yield* fs.exists(file)) ? yield* fromFile : null;
   }
-  return (yield* fs.exists(file)) ? yield* fs.readFileString(file) : null;
+  const keyring = codexKeyring(dir, path, settings.value.features?.secret_auth_storage ?? false);
+  if (store === "keyring" || !(yield* fs.exists(file))) {
+    return yield* keyring;
+  }
+  return (yield* keyring.pipe(Effect.orElseSucceed(() => null))) ?? (yield* fromFile);
 });
 
 const decodeCodex = Schema.decodeUnknownOption(
@@ -310,6 +353,7 @@ const PiCredential = Schema.Union([
     access: Schema.NonEmptyString,
     expires: Schema.Finite,
     accountId: Schema.optionalKey(Schema.String),
+    enterpriseUrl: Schema.optionalKey(Schema.String),
   }),
   Schema.Struct({
     type: Schema.Literal("api_key"),
