@@ -364,6 +364,8 @@ import {
   startIn,
   taskChatWhere,
   handOverReady,
+  planningSource,
+  sourceMarkOf,
 } from "./run-actions";
 import { projectRepositories, projectsRoot } from "./projects";
 import { readSharedBranches } from "./shared-branches";
@@ -1899,8 +1901,21 @@ const hostBoard = (dir: string) =>
           proposals: boardProposals,
           now,
           kept: readinessKept,
+          sourced: (task) => sourceMarkOf(env.stateDir, task),
           readinessOf: (tasks) =>
             TaskContext.use((context) => context.readinessOf(tasks)).pipe(
+              Effect.flatMap((read) =>
+                Effect.forEach(
+                  tasks,
+                  (task) =>
+                    Effect.map(planningSource(env.stateDir, task), (workspace) => {
+                      const one = read.get(task) ?? { spec: null, challenges: 0 };
+                      return [task, workspace === null ? one : { ...one, workspace }] as const;
+                    }),
+                  { concurrency: 8 },
+                ),
+              ),
+              Effect.map((read) => new Map(read)),
               Effect.provideContext(bun),
             ),
         }),
@@ -2904,6 +2919,7 @@ export const frontDoorHandlers = (
           protocol: PROTOCOL,
           files: true,
           artefacts: true,
+          taskChatText: true,
           herds: Arr.flatMap(sessions, ({ herd }) => (herd === null ? [] : [{ id: herd }])),
         })),
         Effect.provideContext(bun),
@@ -3783,7 +3799,19 @@ export const frontDoorHandlers = (
             ),
           ),
         publish: (
-          { runId, title, file, onto, pushOnly, skipCi, replaceDescription, head, branch, request },
+          {
+            runId,
+            title,
+            file,
+            onto,
+            pushOnly,
+            skipCi,
+            replaceDescription,
+            forceWithLease,
+            head,
+            branch,
+            request,
+          },
           { client },
         ) =>
           Effect.gen(function* () {
@@ -3818,7 +3846,11 @@ export const frontDoorHandlers = (
                 operation: "publish",
                 request,
                 ...whoOf(client),
-                asked: replaceDescription ? { ...asked, replaceDescription } : asked,
+                asked: {
+                  ...asked,
+                  ...(replaceDescription && { replaceDescription }),
+                  ...(forceWithLease && { forceWithLease }),
+                },
                 result: Schema.Struct({ url: Schema.String }),
               },
               Effect.gen(function* () {
@@ -3831,6 +3863,7 @@ export const frontDoorHandlers = (
                     pushOnly,
                     skipCi,
                     replaceDescription,
+                    forceWithLease,
                     branch: pin.branch,
                   })
                   .pipe(
@@ -3928,7 +3961,10 @@ export const frontDoorHandlers = (
                   description,
                   inputs: Arr.map(
                     Arr.filter(inputs, (one) => one.strategy !== "internal"),
-                    ({ name, required, schema }) => ({ name, required, schema }),
+                    ({ name, required, schema, strategy }) =>
+                      strategy === null || strategy === undefined
+                        ? { name, required, schema }
+                        : { name, required, schema, strategy },
                   ),
                 })),
               ),

@@ -2193,6 +2193,71 @@ menu adds **Copy attach command**, which copies the command the host answered (`
 <task>-chat`), so the same session can be opened from a shell. A host too old to start a
 Task chat opens the chat Desktop draws itself beside the Task, as before, with no error.
 
+**New Task**, in the title bar on every page and as the "+" on the Planning column, starts a
+Task by planning it. Type the goal and press **Create and open its chat**: Desktop queues the
+Task (`create_task`) on the Machine of the Project in view, in that Project, or on this
+computer, then asks its host for the Task chat (`task_chat`) and opens the new Task's record on
+**Plan & chat** with that chat attached. The form stays open until the Task is made. The line
+under the goal says where it plans, "Plans at the Projects root on vm-mk." by default: a new
+Task's words are a goal, so no model call places them. **Change…** lists the Machine's
+checkouts under its Projects root (those with a GitHub or GitLab origin); choosing one plans
+in a planning checkout of it instead, sent by its path, and the line names it. The form asks
+for nothing else: the chat is Claude Code. A host that does not take `task_chat`'s
+`workspace` is asked again without it and opens its chat as before, with no error; one too old
+to queue a Task says so in the form. If the chat does not open, Plan & chat says why, with
+**Try again**, which asks for the same Task's chat again.
+
+On **Plan & chat** you plan with the Task chat, and the panel beside it shows what the chat
+writes. The chat writes the plan to the Task spec (`task_edit_spec`), and the panel draws its
+current revision as the board says it moved: the objective, then each ticket with its number,
+title, how many acceptance criteria it has and its repository. **Read and review** opens the
+plan reader on the spec beside the chat, with the spec and each ticket as its files (a ticket as
+Hand to Collie writes it), rendered or raw; **Back to the plan** returns to the panel. Before the chat has written one, the panel says "No spec yet". Below the
+spec, the host says whether the plan is ready to hand over: "Ready to hand over" with the
+revision's ticket and criterion counts, or, under "Before it can be handed over", each thing
+still missing in the host's words. Desktop never decides this from the spec itself. Once a Run
+was started from that revision, the panel names it instead. A host too old to say shows the
+spec with no readiness. A Task whose Run has a plan shows that plan, as below, under the spec
+when the Task also keeps one. The whole panel scrolls as one, so every question, ticket, **Read
+and review** (beside the revision) and the readiness under the Run's plan can be reached however
+long the spec is. In either reader the list of files scrolls on its own, so the last ticket of a
+long plan opens like the first. While the Task is in Planning, the spec reader holds
+**Approve: Hand to Collie…** under its bar, outside the spec's scroll so it stays in reach, which opens the same Hand to Collie form, and the
+Task's header hides its own Hand to Collie while the reader is open. Until the host says the
+plan is ready, it says what is still missing in the host's words instead, wrapped to the
+reader's width and scrolled with the spec, so a long list never pushes the spec out of reach; while the host's ready revision is newer than the one shown, it names that
+revision and waits for it to be read. There, on a Machine whose Collie takes comments for the
+Task chat, selecting text in the spec or a ticket opens the comment box, before any Run exists;
+those drafts are the Task's own, and go as plan comments do below. In either reader the drafts sit
+beside the file only where the reader is wide enough for its files, a readable file and the
+drafts; otherwise they sit under the file and share its height, the drafts, recipients and Send
+scrolling together, so they never cover its controls. Drafts already written stay listed and
+editable even when the Task chat has refused them; with no other recipient, Send says nobody can
+take them yet. Outside Planning the reader
+has no Approve and takes no comments.
+
+**Hand to Collie** in Desktop starts the Run from a ready plan with one click. It is on the
+panel under the readiness, as the Planning card's button and in the Task's header, and only
+while the host says the plan is ready; once a Run was started from it, the card and header
+say "Handed to Collie as <run>", in Planning and after it, beside the Task's other actions. It opens one sentence, such as "Build it with
+implement on vm-mk, in collie, from spec revision 3: 4 tickets, 11 criteria. When the merge
+request is open, ask me.", and **Start the Run**, which sends that revision once.
+**Change…** shows the Machine, which is the Task's own, and offers the Workflow (only those
+that build from a work source), its inputs at their defaults and the workspace, which starts
+as the checkout the Task chat planned in; emptied, it is the Projects root. A workspace you
+type is read with Enter, and Start waits until its Workflows are read. A refusal stays in the
+form in the host's words; a revision that moved since offers **Reload the summary**, which
+starts again only a newer revision that is ready. An answer that comes back after a Reload is
+named as that older revision's ("Revision 3 was refused: …", or the Run it started) and leaves
+the newer one startable. A Run started from the revision while the
+form is open, from anywhere, is named there and turns Start off. A host that takes no `task_start`
+shows no Hand to Collie.
+
+The Task's open Decisions show above the plan, under **Needs you**: each Run's question with the
+same form its card and Overview answer it with, and a Proposal, such as an agent's hand-over
+waiting for your yes, with **Review…**, which opens the card's proposal to read and confirm.
+An answer given here, on the card or in chat clears it everywhere with the next board update.
+
 **Send to…**, on a card's menu and on a Task's Overview, types the Task's reference, such as
 `vm-mk:task-fc021352`, into a terminal: one paste with a trailing space and no Enter, so you
 finish the sentence yourself. It lists the panes drawn now (a record's shown, split and Flow
@@ -2839,8 +2904,8 @@ a Run whose details are not on its Machine says so, and a Machine out of reach s
 banner. A card's record is its Task's page, which opens on **Overview** unless the board asked for a
 tab or a jump chose one, or the Task is in Planning: then **Plan & chat** leads the tabs, Overview
 second, and the page opens on it; a Run's record opened outside a Task opens on **Flow** where the host
-supplies one. The page has six tabs, in order: **Overview**; **Plan & chat**, the plan with a
-button that opens the Task's chat; **Flow**; **Review & test**, the workspace that says whether the Task is ready to ship (below), with a
+supplies one. The page has six tabs, in order: **Overview**; **Plan & chat**, the Task chat beside
+the plan panel; **Flow**; **Review & test**, the workspace that says whether the Task is ready to ship (below), with a
 switch between the review and the diff where the Run has both; **Evidence**, with **Artefacts** and **Log** folded
 under it; and **Agents**, the live pane. A tab with nothing to show is left out: a queued Task
 has only Overview and Plan & chat, an ended Task with no live agent has no Agents, and a Run with no checks, files, artefacts
@@ -2893,7 +2958,7 @@ you leave, and one still being read then waits for Play. A jump to a finding lan
 target instead. Closing the record, or opening another Task's, forgets every place.
 Switching Runs in the same Task resets those tabs but keeps the Flow and its selection.
 
-The record's **Plan & chat** tab renders the spec, read whole from the host where it is longer than the
+Where the Task keeps no spec, the record's **Plan & chat** tab renders its Run's plan, read whole from the host where it is longer than the
 details carry, and lists the tickets, each expanding
 in place, read from the host when first opened. Where the spec has two headings or more, a
 contents list above it names those of levels 1 to 3, and pressing one scrolls its heading to
@@ -3014,7 +3079,12 @@ builder), a role the Run has a live agent in, or one of its live agents, labelle
 Agents tab labels them; a Run on a Machine whose Collie predates addressed deliveries
 (board protocol 3, or a saved board) offers only its live agents, with the planner first
 for plan comments and otherwise its live builder —
-and **Send**. Your explicit recipient choice takes precedence. Plan comments ask for revision
+and **Send**. While the Task is in Planning, **The Task chat** is listed first and chosen: Send
+gives it every draft as one message (`task_chat` with `text`), the same message a builder
+would get, and starts the chat if none is live. Only a Machine whose board says its Collie
+takes that text (`taskChatText`) lists the Task chat; an older one lists the other recipients
+only, and so does one that refused that text once, until its next board. While the Task chat is taking them, that Task's Send waits, and what it answered is said
+on that Task's record only. Your explicit recipient choice takes precedence. Plan comments ask for revision
 without answering the Run's next-choice menu. The line it leaves says whether the agent was
 seen to take it, or whether the message is queued durably until the agent is idle.
 Queued acceptance clears the sent drafts: the host keeps their exact words and submits
@@ -4758,9 +4828,9 @@ and your own lists still apply. Collie never writes `soft_deny` or `hard_deny`, 
 
 1. **This session**: the agent, its Run, Workflow and Machine, started by your Collie.
 2. **Checkout**: its directory, `origin`'s URL, and its branch, which is one of:
-   "which this Run created"; "which this Run created, and which the forge reports protected
-   or could not say"; "which this Run was given and did not create"; or "detached at the
-   default branch" for a roaming checkout.
+   "which this Run's Task created"; "which this Run's Task created, and which the forge
+   reports protected or could not say"; "which this Run was given and did not create"; or
+   "detached at the default branch" for a roaming checkout.
 3. **Collie**: the `collie` CLI, the `collie_*` MCP tools and the state directory are your
    own installation acting on your own Runs, not a shared resource.
 4. **collie-delivery messages**: what a [Delivery](../CONTEXT.md)'s sender line means, and
@@ -4773,17 +4843,23 @@ and your own lists still apply. Collie never writes `soft_deny` or `hard_deny`, 
 
 `allow` adds:
 
-- **History on the Run's own branch**: `git commit --amend`, a rebase onto the default
-  branch, and `git push --force-with-lease` of that branch to `origin`, and nothing on any
-  other branch. Only where the Run created the branch, and the forge says, when the agent
-  is launched, that it is unprotected.
+- **History on the Run's Task's branch**: `git commit --amend`, a rebase of that branch,
+  and publishing the rewritten head with `collie run publish <run> --force-with-lease`,
+  which the host pushes with a lease at the head the Task last published there. That
+  publish is the only way rewritten history reaches `origin`: the allowance never names a
+  raw `git push --force-with-lease`, nor any other branch. Only where a Run of the same
+  Task, this one included, created the branch, the agent works in a checkout of the same
+  clone (any worktree of it, even once the creating Run's checkout is removed), and the
+  forge says, when the agent is launched, that it is unprotected.
 - **Your stated intent**: an action your starting words name directly and specifically, on
   this Run's repository. Only where entry 5 is there.
 
-**"The Run created the branch"** is recorded when its checkout is placed: the branch was
-neither a local branch nor on `origin` before. A checkout that already existed, a branch
-the Run was given, such as another person's merge request under review, a roaming
-checkout, and a Run recorded before this was kept never created one.
+**"The Run's Task created the branch"** is recorded when a Run's checkout is placed: the
+branch was neither a local branch nor on `origin` before. A follow-up Run placed on that
+branch has every record its Task holds for a branch of that name, and its launch takes the
+one on its own checkout's origin and clone. A checkout that already existed, a branch given outside the
+Task, such as another person's merge request under review, a roaming checkout, and a Run
+recorded before this was kept never created one.
 
 **"Unprotected"** is read from the forge at each Claude launch, since a branch the Run
 created can match a rule already (a new `release/*` branch, say). The branch is protected

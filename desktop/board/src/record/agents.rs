@@ -106,6 +106,18 @@ pub fn follow_up_choice() -> DeliveryChoice {
     }
 }
 
+/// The choice that sends the drafts to the Task chat while its Task is planning.
+pub const TASK_CHAT: &str = "@task-chat";
+
+pub fn task_chat_choice() -> DeliveryChoice {
+    DeliveryChoice {
+        key: TASK_CHAT.into(),
+        label: "The Task chat".into(),
+        to: None,
+        agent: None,
+    }
+}
+
 /// The first board protocol whose hosts take a delivery to a role or to no agent.
 pub const ADDRESSED_DELIVERY: u32 = 4;
 

@@ -994,6 +994,8 @@ export interface HostApi {
     readonly skipCi?: boolean | undefined;
     /** Replace an open merge request's description with the file instead of posting it as a note. */
     readonly replaceDescription?: boolean | undefined;
+    /** Push with a lease at the head this Run's Task last published, for a rebased branch the Task created and the forge leaves unprotected. */
+    readonly forceWithLease?: boolean | undefined;
     /** The commit or ref to resolve before screening. Defaults to the checkout's HEAD. */
     readonly head?: string | undefined;
     /** The branch `head` was read on; a checkout since moved to another is refused. */
@@ -1432,6 +1434,17 @@ export interface HostApi {
     /** Locate a foreign repository's checkout under the Projects root for a child Run. */
     readonly checkout?: boolean;
   }) => Effect.Effect<MergeRequestRead>;
+  /** The default branch of the merge request's repository, as its forge reads it now. Take it inside an Activity. */
+  readonly readDefaultBranch: (options: {
+    readonly cwd: string;
+    readonly mr: string;
+  }) => Effect.Effect<string, WorkflowError>;
+  /** Retargets the merge request onto `onto` through its forge. Take it inside an Activity. */
+  readonly retargetMergeRequest: (options: {
+    readonly cwd: string;
+    readonly mr: string;
+    readonly onto: string;
+  }) => Effect.Effect<Posted>;
   /**
    * Whether the forge shows stage rolled back: the newest successful deployment of each of
    * `environments` carries none of `off` and carries what production's has. Where

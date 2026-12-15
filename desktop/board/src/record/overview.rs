@@ -15,10 +15,10 @@ use crate::board::model::Scope;
 use crate::calls::CallError;
 use collie_desktop_protocol::generated::{
     ActPayloadAction, Activity, Agent, Artefact, ArtefactCollection, ArtefactsPayload, ChangeDid,
-    ChangeRun, DetailMr, LinearProgressItemState, Post, Relation, Scope as ChatScope, ScopeKind,
-    Task, TaskChangesSuccess, TaskChatSuccess, TaskChatSuccessOpenedChat, TaskContextSuccess,
-    TaskPost, TaskPostTag, TaskReview, TaskRun, TaskRunEvidence, TaskRunEvidencePayload,
-    TaskRunsSuccess, Verification,
+    ChangeRun, DetailMr, LinearProgressItemState, Post, Question, Relation, Scope as ChatScope,
+    ScopeKind, Task, TaskChangesSuccess, TaskChatSuccess, TaskChatSuccessOpenedChat,
+    TaskContextSuccess, TaskPost, TaskPostTag, TaskReview, TaskRun, TaskRunEvidence,
+    TaskRunEvidencePayload, TaskRunsSuccess, Verification,
 };
 use rune::edit::TextEdit;
 use rune::{El, Key, KeyEvent, Tx, col, row, text};
@@ -88,7 +88,10 @@ impl App {
 
     /// Whether the tab shown draws the Task's context: Overview, and Review & test's criteria.
     fn follows_context(&self) -> bool {
-        matches!(self.record_tab().as_str(), "overview" | "review" | "diff")
+        matches!(
+            self.record_tab().as_str(),
+            "overview" | "plan" | "review" | "diff"
+        )
     }
 
     /// The open record, where it was opened through its Task.
@@ -628,10 +631,7 @@ impl App {
         chat: TaskChatSuccessOpenedChat,
     ) {
         let terminal = chat.terminal.clone();
-        if !self.serves_task_chat(&installation, &task) {
-            self.task_chats
-                .insert((installation.clone(), task.clone()), chat);
-        }
+        self.hold_task_chat(installation.clone(), task.clone(), chat);
         let Some(record) =
             self.record.open.as_mut().filter(|r| {
                 r.installation == installation && r.task.as_deref() == Some(task.as_str())
@@ -647,7 +647,19 @@ impl App {
         self.pick_agent(terminal);
     }
 
-    fn on_task(&self, installation: &str, task: &str) -> bool {
+    /// Keeps the host's answer until the board carries that chat itself.
+    pub(crate) fn hold_task_chat(
+        &mut self,
+        installation: String,
+        task: String,
+        chat: TaskChatSuccessOpenedChat,
+    ) {
+        if !self.serves_task_chat(&installation, &task) {
+            self.task_chats.insert((installation, task), chat);
+        }
+    }
+
+    pub(crate) fn on_task(&self, installation: &str, task: &str) -> bool {
         self.record
             .open
             .as_ref()
@@ -674,7 +686,12 @@ impl App {
     }
 
     /// Today's Desktop-drawn Task chat, for a host that does not start one itself.
-    fn draw_task_chat(&mut self, installation: String, id: String, name: Option<String>) {
+    pub(crate) fn draw_task_chat(
+        &mut self,
+        installation: String,
+        id: String,
+        name: Option<String>,
+    ) {
         let scope = ChatScope {
             installation,
             id,
@@ -1044,37 +1061,41 @@ fn linear(record: &Record, task: Option<&Task>, k: &Kit) -> Option<El> {
 fn decisions(app: &App, record: &Record, k: &Kit) -> Option<El> {
     app.record_archived().is_none().then_some(())?;
     let sitting = record.sitting.as_ref().filter(|s| !s.entries.is_empty())?;
-    let each = sitting.entries.iter().map(|entry| {
-        let question = &entry.question;
-        let source = source_of(question, &record.machine);
-        col()
-            .key(format!("decision-{}-{}", question.run, question.id))
-            .role("group")
-            .label(question.text.clone())
-            .gap(8.0)
-            .padding(12.0)
-            .w_full()
-            .radius(k.radius.lg)
-            .border(1.0, k.c.border_weak)
-            .child(
-                text(source.clone())
-                    .key("decision-source")
-                    .label(source)
-                    .font(k.ty.text_xsmall)
-                    .color(k.c.text_muted)
-                    .wrap()
-                    .w_full(),
-            )
-            .child(crate::board::question_form(
-                app,
-                k,
-                &record.installation,
-                &record.machine,
-                question,
-                false,
-            ))
-    });
+    let each = sitting
+        .entries
+        .iter()
+        .map(|entry| decision(app, record, &entry.question, k));
     Some(section("overview-decisions", "Open decisions", k, each))
+}
+
+pub(super) fn decision(app: &App, record: &Record, question: &Question, k: &Kit) -> El {
+    let source = source_of(question, &record.machine);
+    col()
+        .key(format!("decision-{}-{}", question.run, question.id))
+        .role("group")
+        .label(question.text.clone())
+        .gap(8.0)
+        .padding(12.0)
+        .w_full()
+        .radius(k.radius.lg)
+        .border(1.0, k.c.border_weak)
+        .child(
+            text(source.clone())
+                .key("decision-source")
+                .label(source)
+                .font(k.ty.text_xsmall)
+                .color(k.c.text_muted)
+                .wrap()
+                .w_full(),
+        )
+        .child(crate::board::question_form(
+            app,
+            k,
+            &record.installation,
+            &record.machine,
+            question,
+            false,
+        ))
 }
 
 /// The Task's live agents, each opening its own pane.
@@ -1704,7 +1725,7 @@ fn joined(earlier: Option<Activity>, read: Option<&TaskContextSuccess>) -> Optio
     (first <= last + 1.0).then_some(earlier)
 }
 
-fn read_of(record: &Record) -> Option<&TaskContextSuccess> {
+pub(super) fn read_of(record: &Record) -> Option<&TaskContextSuccess> {
     record.context.as_ref()?.as_ref().ok()?.as_ref()
 }
 

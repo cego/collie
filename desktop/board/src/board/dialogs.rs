@@ -214,6 +214,17 @@ pub fn dialog(app: &App, k: &Kit, layer: &mut Vec<El>) {
                 .on_close(close)
                 .build(collie_desktop_theme::dialog(k.dark), layer);
         }
+        Dialog::NewTask { .. } => super::new_task::form(app, k, layer),
+        Dialog::HandOver(form) => {
+            let placed = app.placed_by(&form.card);
+            let title = placed
+                .as_ref()
+                .map_or_else(String::new, |placed| placed.task.name.clone());
+            let live = placed
+                .as_ref()
+                .and_then(|placed| placed.task.hand_over.as_ref());
+            super::hand_over::view(form, live, &title, k, layer)
+        }
         Dialog::FileTasks { only } => {
             let targets = app.filing_targets();
             let projects = super::model::project_rows(&app.machines).0;
