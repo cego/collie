@@ -20,6 +20,7 @@ import type {
   RequestedBy,
 } from "./board-model";
 import type { Launched } from "./launches";
+import type { MemoryWait } from "./memory-wait";
 import type { RunState } from "./runs";
 import type { StepLine, StepMeta, StepPlace } from "./steps";
 import type { Proof } from "./verify-model";
@@ -895,7 +896,7 @@ export interface WaitFacts {
   readonly blocked: boolean;
   readonly parked: { readonly reason: string | null } | null;
   readonly heldBy: string | null;
-  readonly memory: "memory" | "check slot" | null;
+  readonly memory: MemoryWait | null;
   readonly usage: UsageWait | null;
   readonly check: {
     readonly name: string;
@@ -936,9 +937,11 @@ export function laneWaitOf(facts: WaitFacts) {
       wait: "memory",
       needsYou: false,
       said:
-        facts.memory === "check slot"
+        facts.memory.slot === true
           ? `Waiting for a Check slot on ${facts.machine}`
-          : `${facts.machine} is short of memory`,
+          : facts.memory.cpu === true
+            ? `Waiting for CPU on ${facts.machine}`
+            : `${facts.machine} is short of memory`,
     };
     return returned;
   }

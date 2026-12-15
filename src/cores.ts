@@ -2,8 +2,8 @@ import * as Arr from "effect/Array";
 import * as Rec from "effect/Record";
 import * as Str from "effect/String";
 import { Effect, FileSystem } from "effect";
-import { availableParallelism } from "node:os";
-import { loadDefaults } from "./config";
+import { availableParallelism, loadavg } from "node:os";
+import { FALLBACK_DEFAULTS, loadDefaults } from "./config";
 import { PROC_ENV } from "./memory";
 
 export const CGROUP_ENV = "COLLIE_CGROUP";
@@ -85,13 +85,21 @@ export const machineShare = Effect.fn("Cores.machineShare")(function* (env: {
           proc: proc ?? "/proc",
           cgroup: env.raw[CGROUP_ENV] ?? "/sys/fs/cgroup",
         });
-  const auto: CheckConcurrency = "auto";
-  const concurrency = yield* loadDefaults(env.userDir).pipe(
-    Effect.map((defaults) => defaults.checkConcurrency),
-    Effect.orElseSucceed(() => auto),
+  const { checkConcurrency, cpuHold } = yield* loadDefaults(env.userDir).pipe(
+    Effect.orElseSucceed(() => FALLBACK_DEFAULTS),
   );
-  const cap = checkCap(concurrency, cores);
-  return { cores, cap, budget: threadBudget(cores, cap) };
+  const cap = checkCap(checkConcurrency, cores);
+  return { cores, cap, cpuHold, budget: threadBudget(cores, cap) };
+});
+
+export const loadOne = Effect.fn("Cores.loadOne")(function* (proc: string | undefined) {
+  if (!proc) {
+    return loadavg()[0] ?? 0;
+  }
+  return yield* (yield* FileSystem.FileSystem).readFileString(`${proc}/loadavg`).pipe(
+    Effect.map((line) => Number(Str.split(line, " ")[0])),
+    Effect.orElseSucceed(() => 0),
+  );
 });
 
 export const threadEnv = (budget: number) =>

@@ -397,6 +397,17 @@ pub fn settings() -> Vec<Setting> {
             .unit("percent"),
         ),
         of(
+            "cpu_hold",
+            Text,
+            "1.5",
+            words(
+                "Runs",
+                "Hold Checks at high CPU load",
+                "Check passes and collie verify wait when the one-minute load reaches this multiple of the Machine's effective cores. Set off to disable the wait.",
+            )
+            .machine(),
+        ),
+        of(
             "check_concurrency",
             Text,
             "auto",

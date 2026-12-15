@@ -6,6 +6,7 @@ import { hostname } from "node:os";
 import { runEffect } from "./support/effect";
 import { Rig } from "./support/recorder";
 import { writeConfigValue } from "../src/config";
+import { laneWaitOf } from "../src/flow";
 import {
   holdsBudgetOf,
   MEMORY_WAIT,
@@ -328,6 +329,7 @@ const forSlot = (
   scope: Scope.Scope,
   asker: string | null = null,
   slot: CheckSlot = { recorded: null, admit: null },
+  untilStopped: Effect.Effect<void> = Effect.never,
 ) =>
   waitForMemory({
     env: rig.pluginEnv(),
@@ -337,8 +339,104 @@ const forSlot = (
     reserve: "minimum",
     asker,
     checkSlot: { scope, slot },
-    untilStopped: Effect.never,
+    untilStopped,
   });
+
+const fourCores = Effect.gen(function* () {
+  const fs = yield* FileSystem.FileSystem;
+  yield* fs.makeDirectory(`${rig.procDir}/self`);
+  yield* fs.writeFileString(`${rig.procDir}/self/status`, "Cpus_allowed_list: 0-3\n");
+  yield* writeConfigValue(rig.userDir, "check_concurrency", 1);
+  return (one: number) => fs.writeFileString(`${rig.procDir}/loadavg`, `${one} 8 9\n`);
+});
+
+for (const end of ["load drops", "cpu_hold is off", "the Run stops"]) {
+  test(`a CPU wait leaves the slot free until ${end}`, () =>
+    runEffect(
+      onTestClock(
+        Effect.gen(function* () {
+          const load = yield* fourCores;
+          yield* load(5);
+          yield* writeConfigValue(rig.userDir, "cpu_hold", 1.25);
+          const stop = yield* Deferred.make<void>();
+          const scope = yield* Effect.scope;
+          const fiber = yield* Effect.forkChild(
+            forSlot(scope, "build", undefined, Deferred.await(stop)),
+          );
+          yield* TestClock.testClockWith((clock) =>
+            clock.withLive(
+              until(
+                () => Effect.sync(() => clock.stateUnsafe().sleeps.length),
+                (count) => count > 0 || fiber.pollUnsafe() !== undefined,
+              ),
+            ),
+          );
+          expect((yield* memoryWaitOf("r1"))?.sentence).toBe(
+            `waiting for CPU on ${hostname()}: load 5 on 4 cores`,
+          );
+          expect(yield* holdsBudgetOf("r1", "build")).toBe(true);
+          if (end === "the Run stops") {
+            yield* Deferred.succeed(stop, undefined);
+            expect(yield* Fiber.join(fiber)).toBe("stopped");
+            expect(yield* log).toMatch(/verify: stopped after waiting \S+ for CPU/);
+          } else {
+            if (end === "cpu_hold is off") {
+              yield* writeConfigValue(rig.userDir, "cpu_hold", "off");
+            } else {
+              yield* load(4.99);
+            }
+            expect(yield* Effect.scoped(Effect.flatMap(Effect.scope, forSlot))).toBe("free");
+            yield* TestClock.adjust("14 seconds");
+            expect(fiber.pollUnsafe()).toBeUndefined();
+            yield* TestClock.adjust("1 second");
+            expect(yield* Fiber.join(fiber)).toBe("waited");
+            expect(yield* log).toContain("verify: waited 15s for CPU");
+          }
+          expect(yield* memoryWaitOf("r1")).toBeNull();
+        }).pipe(Effect.scoped),
+      ),
+    ));
+}
+
+test("a Check that gets to the front of the queue under load reports its new wait", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const load = yield* fourCores;
+      yield* load(9);
+      const scope = yield* Scope.make();
+      yield* writeConfigValue(rig.userDir, "cpu_hold", "off");
+      expect(yield* forSlot(scope)).toBe("free");
+      yield* writeConfigValue(rig.userDir, "cpu_hold", 1.5);
+      const next = yield* Effect.forkChild(forSlot(yield* Effect.scope));
+      yield* until(
+        () => memoryWaitOf("r1"),
+        (one) => one?.slot === true,
+      );
+      yield* Scope.close(scope, Exit.void);
+      const wait = yield* until(
+        () => memoryWaitOf("r1"),
+        (one) => one?.cpu === true,
+      );
+      expect(wait?.sentence).toBe(`waiting for CPU on ${hostname()}: load 9 on 4 cores`);
+      yield* Fiber.interrupt(next);
+      expect(yield* log).toContain(`verify: waiting for CPU on ${hostname()}: load 9 on 4 cores`);
+      expect(
+        laneWaitOf({
+          memory: wait,
+          machine: hostname(),
+          proposals: 0,
+          blocked: false,
+          parked: null,
+          heldBy: null,
+          usage: null,
+          check: null,
+          awaiting: false,
+          sleeping: false,
+          now: 0,
+        })?.said,
+      ).toBe(`Waiting for CPU on ${hostname()}`);
+    }),
+  ));
 
 test("a Check over check_concurrency waits for a slot, saying how many run, until one ends", () =>
   runEffect(
