@@ -219,19 +219,12 @@ test("a newer Run of the same Task waiting on CI does not hide an approval that 
           (card) => card?.approval !== undefined,
         );
         const second = yield* startWaiting(host, "waits on ci", OTHER_MR, "task-checkout");
-        yield* named(
-          "the second Run's wait on CI",
-          until(
-            () => host.status(second.runId),
-            (view) => view?.awaiting != null,
-            600,
-          ),
-        );
         const card = yield* cardWhen(
           cardOf,
           second.runId,
-          "the second Run on the first Run's card",
-          (shown) => shown?.runs.includes(first.runId) === true,
+          "the second Run's wait on CI on the first Run's card",
+          (shown) =>
+            shown?.runs.includes(first.runId) === true && Str.includes("!31")(shown.sentence),
         );
         expect(card).toMatchObject({ approval: { mr: MR }, needs: true });
       }).pipe(Effect.orDie),
@@ -252,19 +245,11 @@ test("a review that parks on changes requested no longer carries the approval it
           rules: [{ name: "/apps/checkout/", codeOwner: true, required: 1, approvers: ["carol"] }],
         });
         yield* forge.set({ ...forgeWith({}), mrs: [waiting] });
-        yield* named(
-          "the park",
-          until(
-            () => host.status(runId),
-            (view) => view?.parked != null,
-            600,
-          ),
-        );
         const parked = yield* cardWhen(
           cardOf,
           runId,
           "the parked card",
-          (card) => card !== undefined,
+          (card) => card?.park != null,
         );
         expect(parked?.approval).toBeUndefined();
       }).pipe(Effect.orDie),
