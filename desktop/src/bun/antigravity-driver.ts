@@ -6,11 +6,11 @@ import { pipe } from "effect/Function";
 import { homedir, hostname } from "node:os";
 import { Clock, Effect, FileSystem, Path, Queue, Schema, Stream } from "effect";
 import type { Cause } from "effect";
-import { ensureAgyConfig } from "../../../src/antigravity";
 import { agyEntries } from "../../../src/catalogue-model";
 import { DEFAULT_MODEL } from "../../../src/harness-choice";
 import { stringifyJson } from "../../../src/json";
-import { isString } from "../../../src/schema";
+import { isJsonObject, isString } from "../../../src/schema";
+import type { JsonObject } from "../../../src/schema";
 import { standingDirectionContext } from "../../../src/standing-direction";
 import type { AguiEvent } from "../shared/agui";
 import { ends } from "../shared/agui";
@@ -270,7 +270,10 @@ export const agyStep = (state: AgyAguiState, line: string) => {
           runId: run,
           message: r.error ?? r.finished_reason ?? "Antigravity turn failed",
         };
-  return [{ ...now, run: null, startedTools: new Set(), lastTurn }, [...emitted, done]] as const;
+  return [
+    { ...now, run: null, startedTools: new Set<number>(), lastTurn },
+    [...emitted, done],
+  ] as const;
 };
 
 const flattenContent = (content: string | Array<ContentBlock>) =>
@@ -286,6 +289,41 @@ const flattenContent = (content: string | Array<ContentBlock>) =>
         ),
         "\n\n",
       );
+
+const COLLIE_AGY_MCP_ENTRY = {
+  command: "sh",
+  args: ["-c", 'if [ -n "$COLLIE_AGY_MCP" ]; then exec "$COLLIE_AGY_MCP"; fi'],
+};
+
+const ensureAgyMcpConfig = Effect.fn("AntigravityDriver.ensureAgyMcpConfig")(function* (
+  home: string,
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const dir = `${home}/.gemini/config`;
+  const file = `${dir}/mcp_config.json`;
+  yield* fs.makeDirectory(dir, { recursive: true });
+  let current: JsonObject = {};
+  if (yield* fs.exists(file)) {
+    const raw = yield* fs.readFileString(file).pipe(Effect.orElseSucceed(() => null));
+    if (raw === null) {
+      return;
+    }
+    const decoded = Schema.decodeOption(Schema.fromJsonString(Schema.JsonObject))(raw);
+    if (Option.isNone(decoded)) {
+      return;
+    }
+    current = decoded.value;
+  }
+  const servers = isJsonObject(current["mcpServers"]) ? current["mcpServers"] : {};
+  if (servers["collie"] !== undefined) {
+    return;
+  }
+  const updated: JsonObject = Object.assign({}, servers, { collie: COLLIE_AGY_MCP_ENTRY });
+  const encoded = `${stringifyJson({ ...current, mcpServers: updated }, 2)}\n`;
+  const tmp = `${file}.collie-${process.pid}`;
+  yield* fs.writeFileString(tmp, encoded);
+  yield* fs.rename(tmp, file);
+});
 
 const mcpBridgeScript = (url: string, token: string) => `#!${process.execPath}
 const URL = ${stringifyJson(url)};
@@ -418,7 +456,7 @@ export const antigravityDriver: (
             const fs = yield* FileSystem.FileSystem;
             yield* fs.makeDirectory(context.dir, { recursive: true });
             yield* fs.writeFileString(bridge, mcpBridgeScript(url, token), { mode: 0o700 });
-            yield* ensureAgyConfig(homedir());
+            yield* ensureAgyMcpConfig(homedir());
           }).pipe(Effect.ignore),
         ),
       );
@@ -505,7 +543,7 @@ export const antigravityDriver: (
               firstTurn = false;
               parts.push(systemPrompt(hostname(), context.flock.scope));
               const standing = standingDirectionContext(context.flock.standingDirection());
-              if (standing !== "") {
+              if (standing !== undefined && standing !== "") {
                 parts.push(standing);
               }
             }

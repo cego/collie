@@ -6,7 +6,7 @@ import { Data, Effect, Schema } from "effect";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
-import { reason } from "./naming";
+const reason = (error: { readonly message: string }) => error.message;
 
 export class OpenCodeError extends Data.TaggedError("OpenCodeError")<{
   readonly message: string;

@@ -142,10 +142,10 @@ export const opencodeStep = (state: OpenCodeAguiState, jsonLine: string, nowMs =
   switch (ev.type) {
     case "session.execution.started":
       ensureRun();
-      return [now, emitted];
+      return [now, emitted] as const;
     case "session.step.started":
       ensureRun();
-      return [{ ...now, message: data.assistantMessageID ?? now.message }, emitted];
+      return [{ ...now, message: data.assistantMessageID ?? now.message }, emitted] as const;
     case "session.reasoning.started": {
       const run = ensureRun();
       const id = `${now.message || run}:reasoning`;
@@ -154,24 +154,25 @@ export const opencodeStep = (state: OpenCodeAguiState, jsonLine: string, nowMs =
         { type: "REASONING_START", messageId: id },
         { type: "REASONING_MESSAGE_START", messageId: id, role: "reasoning" },
       );
-      return [now, emitted];
+      return [now, emitted] as const;
     }
     case "session.reasoning.delta": {
       const run = ensureRun();
       const delta = data.delta ?? data.text ?? "";
       if (delta === "") {
-        return [now, emitted];
+        return [now, emitted] as const;
       }
-      if (now.openReasoning === null) {
-        const id = `${now.message || run}:reasoning`;
-        now = { ...now, openReasoning: id };
+      let reasoningId = now.openReasoning;
+      if (reasoningId === null) {
+        reasoningId = `${now.message || run}:reasoning`;
+        now = { ...now, openReasoning: reasoningId };
         emitted.push(
-          { type: "REASONING_START", messageId: id },
-          { type: "REASONING_MESSAGE_START", messageId: id, role: "reasoning" },
+          { type: "REASONING_START", messageId: reasoningId },
+          { type: "REASONING_MESSAGE_START", messageId: reasoningId, role: "reasoning" },
         );
       }
-      emitted.push({ type: "REASONING_MESSAGE_CONTENT", messageId: now.openReasoning, delta });
-      return [now, emitted];
+      emitted.push({ type: "REASONING_MESSAGE_CONTENT", messageId: reasoningId, delta });
+      return [now, emitted] as const;
     }
     case "session.reasoning.ended": {
       if (now.openReasoning !== null) {
@@ -181,35 +182,36 @@ export const opencodeStep = (state: OpenCodeAguiState, jsonLine: string, nowMs =
         );
         now = { ...now, openReasoning: null };
       }
-      return [now, emitted];
+      return [now, emitted] as const;
     }
     case "session.text.started": {
       const run = ensureRun();
       const id = `${now.message || run}:text`;
       now = { ...now, openText: id };
       emitted.push({ type: "TEXT_MESSAGE_START", messageId: id, role: "assistant" });
-      return [now, emitted];
+      return [now, emitted] as const;
     }
     case "session.text.delta": {
       const run = ensureRun();
       const delta = data.delta ?? data.text ?? "";
       if (delta === "") {
-        return [now, emitted];
+        return [now, emitted] as const;
       }
-      if (now.openText === null) {
-        const id = `${now.message || run}:text`;
-        now = { ...now, openText: id };
-        emitted.push({ type: "TEXT_MESSAGE_START", messageId: id, role: "assistant" });
+      let textId = now.openText;
+      if (textId === null) {
+        textId = `${now.message || run}:text`;
+        now = { ...now, openText: textId };
+        emitted.push({ type: "TEXT_MESSAGE_START", messageId: textId, role: "assistant" });
       }
-      emitted.push({ type: "TEXT_MESSAGE_CONTENT", messageId: now.openText, delta });
-      return [now, emitted];
+      emitted.push({ type: "TEXT_MESSAGE_CONTENT", messageId: textId, delta });
+      return [now, emitted] as const;
     }
     case "session.text.ended": {
       if (now.openText !== null) {
         emitted.push({ type: "TEXT_MESSAGE_END", messageId: now.openText });
         now = { ...now, openText: null };
       }
-      return [now, emitted];
+      return [now, emitted] as const;
     }
     case "session.tool.called": {
       const run = ensureRun();
@@ -233,12 +235,12 @@ export const opencodeStep = (state: OpenCodeAguiState, jsonLine: string, nowMs =
         }
       }
       emitted.push({ type: "TOOL_CALL_END", toolCallId: callId });
-      return [now, emitted];
+      return [now, emitted] as const;
     }
     case "session.tool.success": {
       const callId = data.id ?? "";
       if (callId === "") {
-        return [now, emitted];
+        return [now, emitted] as const;
       }
       const text = Arr.join(
         Arr.flatMap(data.content ?? [], (item) => (item.text === undefined ? [] : [item.text])),
@@ -251,12 +253,12 @@ export const opencodeStep = (state: OpenCodeAguiState, jsonLine: string, nowMs =
         content: text,
         role: "tool",
       });
-      return [now, emitted];
+      return [now, emitted] as const;
     }
     case "session.tool.failed": {
       const callId = data.id ?? "";
       if (callId === "") {
-        return [now, emitted];
+        return [now, emitted] as const;
       }
       emitted.push({
         type: "TOOL_CALL_RESULT",
@@ -265,7 +267,7 @@ export const opencodeStep = (state: OpenCodeAguiState, jsonLine: string, nowMs =
         content: data.error?.message ?? "Tool failed",
         role: "tool",
       });
-      return [now, emitted];
+      return [now, emitted] as const;
     }
     case "session.step.ended": {
       if (data.tokens !== undefined) {
@@ -282,7 +284,7 @@ export const opencodeStep = (state: OpenCodeAguiState, jsonLine: string, nowMs =
         };
         now = { ...now, lastTurn: nextCost };
       }
-      return [now, emitted];
+      return [now, emitted] as const;
     }
     case "session.execution.succeeded":
     case "session.execution.interrupted": {
@@ -290,7 +292,7 @@ export const opencodeStep = (state: OpenCodeAguiState, jsonLine: string, nowMs =
       const [closed, events] = closeBlocks(now);
       now = closed;
       emitted.push(...events, { type: "RUN_FINISHED", threadId: now.thread, runId: run });
-      return [{ ...now, run: null }, emitted];
+      return [{ ...now, run: null }, emitted] as const;
     }
     case "session.execution.failed": {
       const run = ensureRun();
@@ -301,10 +303,10 @@ export const opencodeStep = (state: OpenCodeAguiState, jsonLine: string, nowMs =
         runId: run,
         message: data.error?.message ?? "OpenCode turn failed",
       });
-      return [{ ...now, run: null }, emitted];
+      return [{ ...now, run: null }, emitted] as const;
     }
     default:
-      return [now, emitted];
+      return [now, emitted] as const;
   }
 };
 
@@ -551,7 +553,7 @@ export const opencodeDriver: (
               firstTurn = false;
               parts.push(systemPrompt(hostname(), context.flock.scope));
               const standing = standingDirectionContext(context.flock.standingDirection());
-              if (standing !== "") {
+              if (standing !== undefined && standing !== "") {
                 parts.push(standing);
               }
             }
