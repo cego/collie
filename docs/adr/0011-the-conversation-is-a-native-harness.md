@@ -483,7 +483,7 @@ Flock chat to create a Project and file a Task in it. Each disposable host recor
 creations as `chat`, with the human's message in `said`. On `bbebb2e3f`, Codex refused
 the tool call and its host recorded no Project.
 
-Proven 2026-12-15 on vm-mk.cegohost.dk, at `ebf8e504560f8df14012f0dbe1aba4b6293f38f2`:
+Proven 2026-12-15 on vm-mk.cegohost.dk, at `1de3c23af4681b86e3de93137ed5a27dee3184a7`:
 
 | Harness     | Version               | Result | Reason |
 | ----------- | --------------------- | ------ | ------ |
