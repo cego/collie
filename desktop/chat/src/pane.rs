@@ -231,7 +231,7 @@ fn popped<S: Host>(k: &Kit) -> El {
         .items_start()
         .gap(6.0)
         .pt(96.0)
-        .px(24.0)
+        .px(16.0)
         .child(
             el().size(40.0, 40.0)
                 .radius(12.0)

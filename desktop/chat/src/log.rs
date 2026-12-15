@@ -269,7 +269,6 @@ fn placeholder(k: &Kit, key: &str, mark: El, title: &str, said: &str) -> El {
         .gap(6.0)
         .w_full()
         .pt(72.0)
-        .px(24.0)
         .child(
             el().size(40.0, 40.0)
                 .radius(12.0)
