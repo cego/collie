@@ -268,6 +268,38 @@ fn a_search_and_a_chosen_project_reach_every_machines_request() {
 }
 
 #[test]
+fn archived_projects_and_task_facts_stay_readable_beside_chat_and_sidebar() {
+    let harness = Harness::new();
+    let mut runtime = runtime_of(&harness);
+    press(&mut runtime, "nav-archived");
+    let task = archived("inst-pc", "t1", "Handle duplicate refunds", 2.0, "r-1");
+    harness
+        .fake
+        .answer("finishedTasks", Ok(page(vec![task], None)));
+    runtime.state.nav.chat.set_open(true);
+    runtime.state.nav.rail = Some(false);
+    runtime.set_viewport((960.0, 720.0), 1.0);
+    settle(&harness, &mut runtime);
+    runtime.settle_all();
+    runtime.frame(0.0);
+    let elements = runtime.elements();
+    for (row, words) in [
+        ("archived-project-inst-pc-project-ledger", "Ledger"),
+        ("archived-task-inst-pc-t1", "no merge request"),
+    ] {
+        let line = elements
+            .iter()
+            .find(|e| e.path.contains(row) && e.text.as_deref().is_some_and(|s| s.contains(words)))
+            .unwrap_or_else(|| panic!("missing {words}"));
+        assert!(
+            line.rect[2] >= 40.0,
+            "{words} squeezed into {:?}",
+            line.rect
+        );
+    }
+}
+
+#[test]
 fn archived_task_facts_line_up_with_their_column_headings() {
     let harness = Harness::new();
     let mut runtime = runtime_of(&harness);
