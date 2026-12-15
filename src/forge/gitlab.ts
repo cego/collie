@@ -16,6 +16,8 @@ import {
 import { CommandLine } from "effect/process";
 import { mrWords } from "../board-model";
 import type {
+  ApprovalRule,
+  Approver,
   ForgeChecks,
   Mergeability,
   MrDetails,
@@ -1189,19 +1191,26 @@ const ReviewMr = Schema.Struct({
   detailed_merge_status: optionalText,
   merge_status: optionalText,
   web_url: optionalText,
+  target_branch: optionalText,
 });
 const ApprovalState = Schema.Struct({
   rules: Schema.Array(
     Schema.Struct({
       name: Schema.String,
+      rule_type: optionalText,
       approvals_required: Schema.Finite,
       approved_by: Schema.optionalKey(Schema.NullOr(Schema.Array(Username))),
+      eligible_approvers: Schema.optionalKey(Schema.NullOr(Schema.Array(Username))),
+      groups: Schema.optionalKey(
+        Schema.NullOr(Schema.Array(Schema.Struct({ full_path: Schema.String }))),
+      ),
     }),
   ),
 });
 const ReviewApprovals = Schema.Struct({
   approvals_required: optionalCount,
   approved_by: Schema.optionalKey(Schema.NullOr(Schema.Array(Schema.Struct({ user: Username })))),
+  user_can_approve: optionalFlag,
 });
 const Discussions = Schema.Array(
   Schema.Struct({
@@ -1283,19 +1292,53 @@ function readReview(ref: MrRef, cwd: string) {
     const listed = Arr.map(approved.value.approved_by ?? [], (one) => one.user.username);
     // WARNING: approval state is a Premium or Ultimate feature; elsewhere approvals read as one rule.
     const state = yield* rest(ApprovalState, `${route}/approval_state`);
-    const rules = !state.ok
+    const rules: ReadonlyArray<{
+      readonly name: string;
+      readonly shown: string;
+      readonly kind: ApprovalRule["kind"];
+      readonly required: number;
+      readonly by: ReadonlyArray<string>;
+      readonly who: ApprovalRule["who"];
+    }> = !state.ok
       ? [
           {
             name: "the merge request",
+            shown: "the merge request",
+            kind: "rule",
             required: approved.value.approvals_required ?? 0,
             by: listed,
+            who: null,
           },
         ]
-      : Arr.map(state.value.rules, (rule) => ({
-          name: `rule "${rule.name}"`,
-          required: rule.approvals_required,
-          by: Arr.map(rule.approved_by ?? [], (one) => one.username),
-        }));
+      : Arr.map(state.value.rules, (rule) => {
+          const who: ReadonlyArray<Approver> = [
+            ...Arr.map(rule.eligible_approvers ?? [], (one) => ({
+              kind: "user" as const,
+              name: one.username,
+            })),
+            ...Arr.map(rule.groups ?? [], (one) => ({
+              kind: "group" as const,
+              name: one.full_path,
+            })),
+          ];
+          const owners = rule.rule_type === "code_owner";
+          return {
+            name: `rule "${rule.name}"`,
+            shown: owners
+              ? `the code owners of ${pipe(rule.name, Str.replaceAll(/^\/+|\/+$/g, ""))}`
+              : rule.name,
+            kind: owners ? "code_owner" : "rule",
+            required: rule.approvals_required,
+            by: Arr.map(rule.approved_by ?? [], (one) => one.username),
+            who: who.length === 0 ? null : who,
+          };
+        });
+    const wanting = Arr.flatMap(rules, (rule) => {
+      const given = Arr.filter(rule.by, (who) => who !== login).length;
+      return rule.required > given
+        ? [{ name: rule.shown, kind: rule.kind, required: rule.required, given, who: rule.who }]
+        : [];
+    });
     // WARNING: names bound to a release come from the same snapshot as its required approvals.
     const approvers =
       state.ok && rules.length > 0 ? Arr.dedupe(Arr.flatMap(rules, (rule) => rule.by)) : listed;
@@ -1369,6 +1412,13 @@ function readReview(ref: MrRef, cwd: string) {
       mergeable: mergeabilityOf(said.detailed_merge_status, said.merge_status) ?? null,
       pipeline: headChecks(said.head_pipeline ?? said.pipeline ?? null, head),
       comments: judgeComments(comments, login, resolved),
+      ...(wanting.length > 0 && {
+        approval: {
+          branch: said.target_branch ?? "",
+          rules: wanting,
+          mine: approved.value.user_can_approve ?? null,
+        },
+      }),
     };
   });
   return returned;
@@ -2150,6 +2200,39 @@ export const gitlab: Forge = {
             ok: false,
             message: `could not replace the description of ${whereOf(ref)}: ${replaced.reason}`,
           };
+    }),
+  retarget: (ref, onto, cwd) =>
+    Effect.gen(function* () {
+      const reached = projectRest(ref, cwd);
+      if (!reached.ok) {
+        return { ok: false, message: reached.reason };
+      }
+      const retargeted = yield* request(
+        reached.login,
+        cwd,
+        "PUT",
+        `${reached.project}/merge_requests/${ref.iid}`,
+        { target_branch: onto },
+      );
+      return retargeted.ok
+        ? { ok: true, message: `retargeted ${whereOf(ref)} to ${onto}` }
+        : {
+            ok: false,
+            message: `could not retarget ${whereOf(ref)} to ${onto}: ${retargeted.reason}`,
+          };
+    }),
+  defaultBranch: (ref, cwd) =>
+    Effect.gen(function* () {
+      const reached = projectRest(ref, cwd);
+      if (!reached.ok) {
+        const returned: Answered<string> = reached;
+        return returned;
+      }
+      const read = yield* requestAs(DefaultBranch, reached.login, cwd, reached.project);
+      const returned: Answered<string> = read.ok
+        ? { ok: true, value: read.value.default_branch }
+        : read;
+      return returned;
     }),
   reviewRequests: (host, login, cwd) => reviewRequests(host, login, cwd),
   mine: (named, cwd, run) =>

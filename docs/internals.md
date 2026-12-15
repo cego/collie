@@ -181,8 +181,8 @@ To see what the host spends its CPU on, ask it: `collie host profile` samples th
 through the runtime's own inspector Profiler for a window, 60 s unless `--for` says otherwise and
 at most 10 minutes, and answers its functions ranked by self time, with the process's and the main
 thread's CPU over the window. It needs no environment variable, no restart and no collector, so it
-still answers when motel has stopped ingesting from a loaded host or a restart has lost the OTLP
-environment; use OTLP for latency and span trees, and the profile for where the CPU goes. One
+still answers when an OTLP collector is unreachable or unconfigured; use OTLP for metrics,
+latency and span trees, and the profile for where the CPU goes. One
 profile runs at a time: a second asked for while one runs is refused with `invalid_state` and the
 first runs on. The sampler waits out the window outside the front door's hold, so background passes
 run while it samples. The host keeps each profile at
@@ -192,26 +192,41 @@ sampling intervals (1 ms each): Bun records no idle samples, so a longer gap is 
 thread spent outside JavaScript and is charged to no function. The profile sees only the main
 thread's JavaScript: the door's thread and native work show only in the process's CPU.
 
-A host makes no spans unless `OTEL_EXPORTER_OTLP_ENDPOINT` is set, since making them was most
-of what an idle host allocated. When it is set, the host sends its spans and logs as OTLP/JSON
-to that base URL, under the service `collie-host`. It sends only spans that took at least
-`COLLIE_TRACE_MIN_MS` (5 ms by default). A busy host makes thousands of sub-millisecond file
-reads a second, and that many spans stalled the exporter within a minute. A span's parent
-always lasts at least as long as the span, so every span sent arrives with its parents. Every `Effect.fn` name becomes a span, for
-example `Board.build`, `Engine.viewOf` and each RPC, so a trace shows where a slow board build
-or a slow answer spends its time, on the live host and without a benchmark.
-[motel](https://github.com/kitlangton/motel) is a local OTLP store that serves this. Run it from
-a clone with `bun install && bun src/motel.ts daemon`, which listens on `127.0.0.1:27686`. Then
-restart the host with the variable set:
+A host makes no spans unless telemetry is configured — either in machine-local
+`~/.collie/user/telemetry.json` (mode `0600`, not Flock-synced, surviving restarts and upgrades)
+or via `OTEL_EXPORTER_OTLP_ENDPOINT`, since making spans was most of what an idle host allocated.
+Setting `OTEL_EXPORTER_OTLP_ENDPOINT=""` explicitly disables export even when `telemetry.json` is
+present (for example in benchmarks). When configured, the host exports OTLP metrics (`/v1/metrics`,
+delta temporality), spans (`/v1/traces`), and `Info`+ logs (`/v1/logs`) as gzip-compressed
+OTLP/HTTP protobuf by default (or `protocol: "json"` / `OTEL_EXPORTER_OTLP_PROTOCOL=http/json`),
+under service `collie-host`, with optional `headers` / `OTEL_EXPORTER_OTLP_HEADERS` for auth.
+Host metrics (`src/host-metrics.ts`) cover process RSS/heap, CPU %, event-loop lag, live Runs,
+tasks, alive agents, active streams, board builds, unary RPCs, stream first-value latency, and
+background passes (`git_sync`, `tend_questions`, `reconcile_artefacts`). It sends only spans that
+took at least `COLLIE_TRACE_MIN_MS` (`traceMinMs`, 5 ms by default). A busy host makes thousands
+of sub-millisecond file reads a second, and that many spans stalled the exporter within a minute.
+A span's parent always lasts at least as long as the span, so every span sent arrives with its
+parents. Every `Effect.fn` name becomes a span, for example `Board.build`, `Engine.viewOf` and
+each RPC, so a trace shows where a slow board build or a slow answer spends its time, on the live
+host and without a benchmark.
 
-```sh
-OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:27686 collie host restart
+Configure a persistent collector (for example Elastic APM) in `~/.collie/user/telemetry.json`
+(mode `0600`):
+
+```json
+{
+  "endpoint": "https://apm-server.example.com",
+  "headers": { "Authorization": "ApiKey <key>" },
+  "protocol": "protobuf",
+  "exportIntervalMs": 15000,
+  "traceMinMs": 5,
+  "logLevel": "Info",
+  "environment": "dev"
+}
 ```
 
-Read the spans with `bun src/motel.ts trace-stats operation count collie-host`, or with
-`search-traces` or the TUI. A host started any other way, such as by a client or by
-`collie upgrade`, starts without the variable and so stops tracing. Spans cost time of their
-own, so compare durations within one trace rather than against an untraced host.
+Then restart the host with `collie host restart`. Spans cost time of their own, so compare
+durations within one trace rather than against an untraced host.
 
 A workflow is a TypeScript module, and the host runs it on Effect's own engine
 ([ADR-0014](adr/0014-native-workflows-run-on-effects-own-engine.md)): a
@@ -1280,8 +1295,9 @@ allows, and `null` where the forge cannot say. Both forges are read over HTTP wi
 CLI's login. GitLab reads the project's default branch and every page of its protected
 branches, matching their wildcards; GitHub reads the default branch, the rules active for
 the name (`rules/branches/<name>`), and the classic protection rules' patterns through
-GraphQL. A Claude agent's launch reads it for the branch its Run created,
-and only `false` gives the agent the history allowance
+GraphQL. A Claude agent's launch reads it for the branch its Run's Task created, and only
+`false` gives the agent the history allowance, whose one way to push rewritten history is
+`collie run publish --force-with-lease`; that publish reads it again before pushing
 ([What a Claude agent's auto mode is told](using.md#what-a-claude-agents-auto-mode-is-told)).
 
 Three operations carry a merge request through its review and merge. Collie decides on
@@ -1297,7 +1313,7 @@ what the review read says, never on an agent's Output
   forges which are **external** (a person's, not by Collie's login) and **answered** (a
   later comment by Collie's login in its thread, any comment by Collie's login linking it,
   or a resolved thread). **Approved** means the forge's rules are met without Collie's
-  own approval: GitLab counts each approval rule again without Collie's login (the
+  own approval, except on a GitHub branch requiring code owners' review (below): GitLab counts each approval rule again without Collie's login (the
   approvals read is one rule where the tier has no approval state). Where GitLab returns
   approval rules, the reported approvers are the distinct usernames recorded on those
   same rules, excluding Collie's login. This binds a release go to the approvals used for
@@ -1306,8 +1322,34 @@ what the review read says, never on an agent's Output
   supplies the names. See GitLab's [approval details](https://docs.gitlab.com/api/merge_request_approvals/#retrieve-approval-details-for-a-merge-request).
   GitHub's `APPROVED`
   stands where Collie's login has no approving review, else only where others reach the
-  base branch's required count, from its protection and rulesets. A count that cannot be
-  read, or code owners' review, is not approved, and the read says why.
+  base branch's required count, from its protection and rulesets. Where the branch
+  requires code owners' review, `reviewDecision` decides: `APPROVED` is approved,
+  `REVIEW_REQUIRED` is not. There Collie's own approval counts when its login is a code
+  owner, so a merge request only Collie's login approved can read approved: no
+  independent approval is required beyond what GitHub requires. A count that cannot be
+  read is not approved, and the read says why.
+  An unapproved read also carries the **approval wait**: the target branch, each rule
+  still wanting approvals with its name, kind (`code_owner`, `rule` or `branch`),
+  required and given counts (Collie's login not counted), and `who` may give them, and
+  `mine`, whether the logged-in user may. GitLab's `mine` is the approvals endpoint's
+  `user_can_approve`; its rules and `who` (eligible users, then groups) come from
+  `approval_state`, and where that is refused (below Premium) the one rule is the merge
+  request's own count with `who` null; `mine` still comes from `user_can_approve`.
+  GitHub reads two rules apart: a `code_owner` rule while code owners' review requests
+  are outstanding, listing the users and teams requested (`who` null where any requested
+  reviewer cannot be read; where the requests themselves cannot be read no owner is
+  assumed outstanding, and on a branch requiring code owners' review `mine` is null),
+  and a `branch` rule while the other approvals are short of the base
+  branch's required count, with `who` null. Where the branch's protection cannot be
+  read, the wait keeps the branch and invents no count: only an outstanding code-owner
+  rule, or none. GitHub's `mine` is false for the pull request's author and for a login
+  whose approval already stands, since a second review by it adds nothing; true for a
+  requested code-owner user, or, with no code owner outstanding, where the count is short
+  and the login has write access; and null where only a team or an unreadable reviewer is
+  requested, where the rules cannot be read, or where GitHub does not say the login's
+  permission, since a team's members are not read. Null is **unknown**: it never puts
+  the Task in Needs you. A Task with several Runs waiting on approvals shows the one that
+  is the logged-in user's, else the first; a review that parks drops its approval wait.
 - **`reply(ref, comment, body)`** posts `body` as it is: in the comment's thread where it
   has one (a GitLab discussion, a GitHub review comment's replies), else as a new comment.
   It never resolves a thread.
