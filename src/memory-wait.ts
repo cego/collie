@@ -79,9 +79,12 @@ export const memoryWaitOf = (runId: string) =>
 export const holdsBudgetOf = (runId: string, agent: string) =>
   Effect.map(waitsOf(runId), (waits) => Arr.some(waits, (one) => one.asker === agent));
 
+const product = (a: number, b: number) =>
+  BigDecimal.multiply(BigDecimal.fromNumberUnsafe(a), BigDecimal.fromNumberUnsafe(b));
+
 const takeSlot = (env: PluginEnv, stateDir: string, asked: AskedSlot) =>
   Effect.gen(function* () {
-    const { cap, cores, cpuHold } = yield* machineShare(env);
+    const { cap, cores, cpuHold, quota, period } = yield* machineShare(env);
     const load = cpuHold === "off" ? 0 : yield* loadOne(env.raw[PROC_ENV]);
     const recorded = new Set(
       Arr.map(
@@ -100,13 +103,7 @@ const takeSlot = (env: PluginEnv, stateDir: string, asked: AskedSlot) =>
     if (
       cpuHold !== "off" &&
       Number.isFinite(load) &&
-      BigDecimal.isGreaterThanOrEqualTo(
-        BigDecimal.fromNumberUnsafe(load),
-        BigDecimal.multiply(
-          BigDecimal.fromNumberUnsafe(cpuHold),
-          BigDecimal.fromNumberUnsafe(cores),
-        ),
-      )
+      BigDecimal.isGreaterThanOrEqualTo(product(load, period), product(cpuHold, quota))
     ) {
       return {
         on: "CPU",

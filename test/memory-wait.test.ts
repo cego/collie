@@ -351,19 +351,20 @@ const loadOn = (cores: number) =>
     return (one: number) => fs.writeFileString(`${rig.procDir}/loadavg`, `${one} 8 9\n`);
   });
 
-for (const { cores, hold, below, at, above } of [
+for (const { cores, cpuMax, hold, below, at, above } of [
   { cores: 25, hold: 1.1, below: 27.49, at: 27.5, above: 27.51 },
   { cores: 24, hold: 1.1, below: 26.39, at: 26.4, above: 26.41 },
-  { cores: 2.2, hold: undefined, below: 3.29, at: 3.3, above: 3.31 },
+  { cores: 2.2, cpuMax: "220000 100000", below: 3.29, at: 3.3, above: 3.31 },
+  { cores: 5 / 3, cpuMax: "100000 60000", below: 2.49, at: 2.5, above: 2.51 },
 ]) {
   test(`a Check waits at and above a decimal CPU threshold on ${cores} cores`, () =>
     runEffect(
       Effect.gen(function* () {
         const load = yield* loadOn(Math.ceil(cores));
-        if (!Number.isInteger(cores)) {
+        if (cpuMax !== undefined) {
           const fs = yield* FileSystem.FileSystem;
           yield* fs.writeFileString(`${rig.procDir}/self/cgroup`, "0::/\n");
-          yield* fs.writeFileString(`${rig.root}/cpu.max`, "220000 100000\n");
+          yield* fs.writeFileString(`${rig.root}/cpu.max`, `${cpuMax}\n`);
         }
         if (hold !== undefined) {
           yield* writeConfigValue(rig.userDir, "cpu_hold", hold);

@@ -408,7 +408,9 @@ row yet. It tests the CPU threshold and takes a free slot in the same step, so C
 admitted together never pass the cap.
 
 Only Checks wait for CPU. At a one-minute load average of at least `cpu_hold` times
-the effective cores from `machineShare`, the slot stays free. The Machine setting defaults
+the effective cores from `machineShare`, the slot stays free. When a cgroup limits the
+Machine, the host compares `load × period` with `cpu_hold × quota` in decimal so rounding
+a fractional core count cannot admit a Check at equality. The Machine setting defaults
 to `1.5` and accepts `off` to disable this wait. The host uses `loadavg()[0]` on Linux
 and macOS. Tests supply the first field of `loadavg` under `COLLIE_PROC`. The same
 `memory-wait` control carries `cpu: true` and the reading for the card,

@@ -30,10 +30,13 @@ const allowedCount = (status: string) => {
   return Number.isFinite(count) && count > 0 ? count : null;
 };
 
+const capacity = (quota: number, period = 1) => ({ quota, period, cores: quota / period });
+
 const quotaOf = (cpuMax: string) => {
-  const [quota, period] = Str.split(Str.trim(cpuMax), " ");
-  const cores = Number(quota) / Number(period);
-  return Number.isFinite(cores) && cores > 0 ? cores : null;
+  const [quota, period = 0] = Arr.map(Str.split(Str.trim(cpuMax), " "), Number);
+  return Number.isSafeInteger(quota) && quota > 0 && Number.isSafeInteger(period) && period > 0
+    ? capacity(quota, period)
+    : null;
 };
 
 // WARNING: a path with .. names a cgroup outside this namespace's mount, so only the root's quota is read.
@@ -54,18 +57,18 @@ export const effectiveCores = Effect.fn("Cores.effective")(function* (roots: {
   const fs = yield* FileSystem.FileSystem;
   const read = (path: string) => fs.readFileString(path).pipe(Effect.orElseSucceed(() => ""));
   const affinity = allowedCount(yield* read(`${roots.proc}/self/status`)) ?? availableParallelism();
+  let limit = capacity(affinity);
   const own = /^0::(.+)$/m.exec(yield* read(`${roots.proc}/self/cgroup`));
   if (own === null) {
-    return affinity;
+    return limit;
   }
-  let cores = affinity;
   for (const dir of cgroupDirs(own[1]!)) {
-    const quota = quotaOf(yield* read(`${roots.cgroup}${dir}/cpu.max`));
-    if (quota !== null && quota < cores) {
-      cores = quota;
+    const next = quotaOf(yield* read(`${roots.cgroup}${dir}/cpu.max`));
+    if (next !== null && next.quota * limit.period < limit.quota * next.period) {
+      limit = next;
     }
   }
-  return cores;
+  return limit;
 });
 
 export const checkCap = (concurrency: CheckConcurrency, cores: number) =>
@@ -78,9 +81,9 @@ export const machineShare = Effect.fn("Cores.machineShare")(function* (env: {
   readonly userDir: string;
 }) {
   const proc = env.raw[PROC_ENV];
-  const cores =
+  const limit =
     proc === undefined && process.platform !== "linux"
-      ? availableParallelism()
+      ? capacity(availableParallelism())
       : yield* effectiveCores({
           proc: proc ?? "/proc",
           cgroup: env.raw[CGROUP_ENV] ?? "/sys/fs/cgroup",
@@ -88,8 +91,8 @@ export const machineShare = Effect.fn("Cores.machineShare")(function* (env: {
   const { checkConcurrency, cpuHold } = yield* loadDefaults(env.userDir).pipe(
     Effect.orElseSucceed(() => FALLBACK_DEFAULTS),
   );
-  const cap = checkCap(checkConcurrency, cores);
-  return { cores, cap, cpuHold, budget: threadBudget(cores, cap) };
+  const cap = checkCap(checkConcurrency, limit.cores);
+  return { ...limit, cap, cpuHold, budget: threadBudget(limit.cores, cap) };
 });
 
 export const loadOne = Effect.fn("Cores.loadOne")(function* (proc: string | undefined) {
