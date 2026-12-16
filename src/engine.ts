@@ -13145,14 +13145,9 @@ const makeRegistry: (
       recoveryPark?: string,
       healing?: string,
     ) {
-      yield* store.revive([runId]);
-      const recovered = yield* recover(
-        new Set(
-          recoveryPark === undefined
-            ? [runId, ...descendantsOf(yield* store.runs, runId)]
-            : [runId],
-        ),
-      );
+      const descendants = recoveryPark === undefined ? descendantsOf(yield* store.runs, runId) : [];
+      yield* store.revive([runId, ...descendants]);
+      const recovered = yield* recover(new Set([runId, ...descendants]));
       entryCauses.set(runId, "resumed");
       const controlled = yield* (
         recoveryPark === undefined

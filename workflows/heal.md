@@ -4,12 +4,17 @@ Run {{run}} is parked (park {{park}}), and Collie's own recovery could not move 
 started you before telling a person.
 
 1. **Get the Run moving through its own agents.** Read its record (`collie_run` with run
-   `{{run}}`), its agents' panes and transcripts, its checks and its pipeline. Then tell the
-   agent that can act what it missed: `collie_do` with
-   `{"kind":"deliver","run":"{{run}}","to":"<role or agent>","text":"..."}`. Once the fact
-   the park waits for is there, `collie_do` with `{"kind":"resume","run":"{{run}}"}`.
-   Collie refuses anything else from you: you cannot answer its questions, lift a Hold,
-   undo a Stop, take an offer or touch another Run. Those are a person's.
+   `{{run}}`), its review and open findings (`collie_run` with `{"run":"{{run}}","ref":"review"}`),
+   its agents' panes and transcripts, its checks and its pipeline. Then tell the agent that
+   can act what it missed: `collie_do` with
+   `{"kind":"deliver","run":"{{run}}","to":"<role or agent>","text":"..."}`. When steering
+   an agent to address open findings, name each finding by id, its `file:line` and the
+   concrete fix. Once the fact the park waits for is there, `collie_do` with
+   `{"kind":"resume","run":"{{run}}"}`. Your resume addresses this park on `{{run}}` only;
+   if a child Run is blocked behind a suspended or stopped root that needs a routine root
+   resume, escalate (`result: escalate`) naming the root Run to resume. Collie refuses
+   anything else from you: you cannot answer its questions, lift a Hold, undo a Stop, take
+   an offer or touch another Run. Those are a person's.
 2. **Never do the Run's work for it.** Do not write code, edit its checkout, commit, push
    or merge. Its own agents do its work.
 3. **Ask why Collie needed anyone at all.** A park that an agent's message cleared is a

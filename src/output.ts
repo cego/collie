@@ -368,12 +368,14 @@ export const identified = <T extends Finding>(dir: string, findings: ReadonlyArr
   });
 };
 
+export const isOpenFinding = (finding: Finding) =>
+  finding.status !== "fixed" && finding.status !== "obsolete";
+
+export const openFindings = (dir: string) =>
+  findingsIn(dir).pipe(Effect.map((found) => Arr.filter(found, isOpenFinding)));
+
 export const openFindingsIn = (dir: string) =>
-  findingsIn(dir).pipe(
-    Effect.map(
-      (found) => Arr.filter(found, (f) => f.status !== "fixed" && f.status !== "obsolete").length,
-    ),
-  );
+  openFindings(dir).pipe(Effect.map((found) => found.length));
 
 export type Parsed<T> = { ok: true; value: T } | { ok: false; error: string };
 

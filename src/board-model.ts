@@ -733,6 +733,13 @@ export const LoggedAction = Schema.StructWithRest(Schema.Struct({ kind: Schema.S
   Schema.Record(Schema.String, Schema.Json),
 ]);
 
+export const ManagerUndone = Schema.Struct({
+  at: Schema.String,
+  by: Schema.String,
+  receipt: ManagerLogReceipt,
+}).annotate({ identifier: "ManagerUndone" });
+export type ManagerUndone = typeof ManagerUndone.Type;
+
 export const ManagerLogEntry = Schema.Struct({
   id: Schema.String,
   at: Schema.String,
@@ -755,11 +762,7 @@ export const ManagerLogEntry = Schema.Struct({
       identifier: "ManagerUndo",
     }),
   ),
-  undone: Schema.optionalKey(
-    Schema.Struct({ at: Schema.String, by: Schema.String, receipt: ManagerLogReceipt }).annotate({
-      identifier: "ManagerUndone",
-    }),
-  ),
+  undone: Schema.optionalKey(ManagerUndone),
 }).annotate({ identifier: "ManagerLogEntry" });
 export type ManagerLogEntry = typeof ManagerLogEntry.Type;
 

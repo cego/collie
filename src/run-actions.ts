@@ -49,7 +49,10 @@ import {
   inverseOf,
   isLogged,
   logClaim,
+  logClearPendingUndo,
   logEntry,
+  logKeepPendingUndo,
+  logPendingUndo,
   logRecord,
   logRelease,
   logReplace,
@@ -229,7 +232,13 @@ import { DESCRIPTION_LIMIT } from "./project-model";
 import type { ProjectDescription } from "./project-model";
 import { isUnanswered, Store } from "./store";
 import { shipGrantOf } from "./shipping";
-import type { ProposalCarried, RunRevision, StepResult, TaskView } from "./board-model";
+import type {
+  ManagerUndone,
+  ProposalCarried,
+  RunRevision,
+  StepResult,
+  TaskView,
+} from "./board-model";
 import { fingerprint } from "./verify";
 import { findRun, settled as runSettled } from "./runs";
 import { takenOffer } from "./offers";
@@ -2507,7 +2516,8 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
         if (entry === null) {
           return failed(`no entry ${action.entry} in ${action.project}'s Manager log`);
         }
-        if (entry.undone !== undefined) {
+        const pending = yield* logPendingUndo(action.project, entry.id);
+        if (pending === null && entry.undone !== undefined) {
           return failed(
             `${entry.id} was already undone by ${entry.undone.by} at ${entry.undone.at}`,
           );
@@ -2517,43 +2527,59 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
             `${entry.id} cannot be undone: Collie has no inverse of ${entry.act?.kind ?? entry.kind} that it carried out`,
           );
         }
-        const inverse = Option.getOrUndefined(decodeLoggedAction(entry.undo.action));
-        if (inverse === undefined) {
-          return failed(`${entry.id}'s undo is not an act this Collie knows`);
+        let undone: ManagerUndone;
+        if (pending !== null) {
+          undone = pending.undone;
+        } else {
+          const inverse = Option.getOrUndefined(decodeLoggedAction(entry.undo.action));
+          if (inverse === undefined) {
+            return failed(`${entry.id}'s undo is not an act this Collie knows`);
+          }
+          const here = yield* hostInstallation(env.stateDir);
+          const outcome =
+            entry.ran === undefined || entry.ran === here
+              ? yield* applyInverse(env, inverse, entry.undo.expect, by)
+              : yield* inverseOn(env, entry.ran, inverse, entry.undo.expect, by);
+          if (outcome.state !== "applied") {
+            return failed(
+              `${entry.undo.label} did not apply, so ${entry.id} stands: ${outcome.note ?? outcome.state}`,
+            );
+          }
+          const receipt = {
+            request: by.requestId,
+            state: outcome.state,
+            note: outcome.note ?? "",
+            ...(outcome.run !== undefined && { run: outcome.run }),
+          };
+          undone = { at: yield* nowIso, by: actorName(by), receipt };
         }
-        const here = yield* hostInstallation(env.stateDir);
-        const outcome =
-          entry.ran === undefined || entry.ran === here
-            ? yield* applyInverse(env, inverse, entry.undo.expect, by)
-            : yield* inverseOn(env, entry.ran, inverse, entry.undo.expect, by);
-        if (outcome.state !== "applied") {
-          return failed(
-            `${entry.undo.label} did not apply, so ${entry.id} stands: ${outcome.note ?? outcome.state}`,
+        const { undo } = entry;
+        yield* Effect.gen(function* () {
+          if (entry.undone === undefined) {
+            yield* logReplace(action.project, { ...entry, undone });
+          }
+          yield* tellManager(
+            env,
+            action.project,
+            `undo-${entry.id}`,
+            entry.run ?? entry.task ?? "",
+            `${undone.by} undid ${entry.id} (${entry.act?.kind ?? entry.kind}) with ${undo.label}: ${undone.receipt.note}`,
           );
-        }
-        const receipt = {
-          request: by.requestId,
-          state: outcome.state,
-          note: outcome.note ?? "",
-          ...(outcome.run !== undefined && { run: outcome.run }),
-        };
-        const who = actorName(by);
-        yield* logReplace(action.project, {
-          ...entry,
-          undone: { at: yield* nowIso, by: who, receipt },
-        });
-        yield* tellManager(
-          env,
-          action.project,
-          `undo-${entry.id}`,
-          entry.run ?? entry.task ?? "",
-          `${who} undid ${entry.id} (${entry.act?.kind ?? entry.kind}) with ${entry.undo.label}: ${receipt.note}`,
+        }).pipe(
+          Effect.onError(() =>
+            pending?.persisted === true
+              ? Effect.void
+              : logKeepPendingUndo(action.project, entry.id, undone),
+          ),
         );
+        if (pending !== null) {
+          yield* logClearPendingUndo(action.project, entry.id, pending.persisted);
+        }
         return {
           state: "applied" as const,
-          note: `${entry.undo.label}: ${receipt.note}`,
+          note: `${undo.label}: ${undone.receipt.note}`,
           project: action.project,
-          ...(outcome.run !== undefined && { run: outcome.run }),
+          ...(undone.receipt.run !== undefined && { run: undone.receipt.run }),
         };
       }).pipe(Effect.catch((cause) => Effect.succeed(failed(reason(cause))))),
     ),

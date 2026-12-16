@@ -1238,10 +1238,16 @@ export const resumeRun: (
         if (!done.applied) {
           return yield* new HostRefused({ reason: done.detail });
         }
-        return yield* client.run({ runId: options.runId });
+        return { runId: done.runId, view: yield* client.run({ runId: done.runId }) };
       }),
     options.door,
-  ).pipe(Effect.map(shown(options.runId)));
+  ).pipe(
+    Effect.map((answered) =>
+      answered.ok
+        ? shown(answered.value.runId)({ ok: true, value: answered.value.view })
+        : answered,
+    ),
+  );
 
 export const changeIntentRun = (
   env: PluginEnv,

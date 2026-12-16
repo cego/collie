@@ -1,3 +1,4 @@
+import { Database } from "bun:sqlite";
 import * as Arr from "effect/Array";
 import * as Str from "effect/String";
 import { expect, test } from "bun:test";
@@ -6,6 +7,8 @@ import { stopHost, until } from "./support/host";
 import { runEffect } from "./support/effect";
 import { twoMachines } from "./support/peers";
 import { connect, frontDoor, socketOf } from "../src/host";
+import { managerInbox } from "../src/manager-forward";
+import { read as readNews } from "../src/news";
 import { act, sendsTo } from "./manager.test-utils";
 import { readAudit } from "../src/audit";
 import { runDir } from "../src/engine";
@@ -236,6 +239,102 @@ test("an act a Manager carries out on another Machine is logged on the Machine t
           expect(Arr.map(lifted, (line) => [line.actor.origin, line.actor.requestId])).toEqual([
             ["cli", "u-1:0"],
           ]);
+        }),
+      ["asks.workflow.ts"],
+    ),
+  ));
+
+test("a remote undo whose owner marker write fails recovers on retry without invoking managerInverse on the remote Machine again", () =>
+  runEffect(
+    twoMachines(
+      "collie-fwd-undo-recover-",
+      (first, second) =>
+        Effect.gen(function* () {
+          const there = yield* linked(first, second);
+          const project =
+            (yield* act(second.world, { kind: "project_create", name: "Payments" }, "p-1"))
+              ?.project ?? "";
+          const run = yield* choiceOn(
+            first,
+            yield* taskIn(first, { installation: there, id: project }, "1"),
+          );
+          const manager = yield* frontDoor(socketOf(first.world.state));
+          yield* manager.declare({
+            frontDoor: "agent",
+            project: { installation: there, id: project },
+          });
+          expect(
+            (yield* manager.act({ actions: [{ kind: "hold", run }], request: "m-1" }))[0]?.state,
+          ).toBe("applied");
+
+          const owner = yield* frontDoor(socketOf(second.world.state));
+          const [entry] =
+            (yield* until(
+              () => owner.manager({ project }),
+              (report) => (report.log?.count ?? 0) === 1,
+            )).log?.entries ?? [];
+          const entryId = entry?.id ?? "";
+
+          using db = new Database(`${second.world.state}/host.db`);
+          db.exec("PRAGMA busy_timeout = 5000");
+          db.run(
+            "CREATE TRIGGER ignore_undo BEFORE UPDATE ON collie_manager_log BEGIN SELECT RAISE(IGNORE); END",
+          );
+
+          expect(
+            (yield* Effect.exit(
+              owner.act({
+                actions: [{ kind: "manager_undo", project, entry: entryId }],
+                request: "u-1",
+              }),
+            ))._tag,
+          ).toBe("Failure");
+
+          const afterFirst = yield* (yield* connect(first.world.state)).run({ runId: run });
+          expect(afterFirst?.controls ?? []).not.toContain("hold");
+          expect((yield* act(first.world, { kind: "hold", run }, "re-hold"))?.state).toBe(
+            "applied",
+          );
+
+          db.run("DROP TRIGGER ignore_undo");
+
+          const recovered = yield* owner.act({
+            actions: [{ kind: "manager_undo", project, entry: entryId }],
+            request: "u-2",
+          });
+          expect(recovered[0]?.state).toBe("applied");
+          expect((yield* owner.manager({ project })).log?.entries[0]?.undone).toMatchObject({
+            by: "cli:u-1:0",
+            receipt: { request: "u-1:0", state: "applied" },
+          });
+          const inbox = yield* readNews(yield* managerInbox(second.world.state, project));
+          expect(
+            Arr.filter(inbox, (line) => line.kind === "item" && line.key === `undo-${entryId}`),
+          ).toHaveLength(1);
+
+          const afterRetry = yield* (yield* connect(first.world.state)).run({ runId: run });
+          expect(afterRetry?.controls ?? []).toContain("hold");
+          const lifted = Arr.filter(
+            yield* Effect.flatMap(FileSystem.FileSystem, (fs) =>
+              hostRecords(
+                first.world.state,
+                readAudit(runDir(first.world.state, run)).pipe(
+                  Effect.provideService(FileSystem.FileSystem, fs),
+                ),
+              ),
+            ),
+            (line) => line.operation === "unhold",
+          );
+          expect(Arr.map(lifted, (line) => [line.actor.origin, line.actor.requestId])).toEqual([
+            ["cli", "u-1:0"],
+          ]);
+
+          const repeat = yield* owner.act({
+            actions: [{ kind: "manager_undo", project, entry: entryId }],
+            request: "u-3",
+          });
+          expect(repeat[0]?.state).toBe("failed");
+          expect(repeat[0]?.note).toContain("already undone");
         }),
       ["asks.workflow.ts"],
     ),
