@@ -917,9 +917,10 @@ lost. Only a door that speaks for the human writes it: a terminal, Desktop, or c
 what the human just said. An agent, and a script whose standard input is not a terminal, is
 refused with nothing written, and told to propose the whole new text instead, through
 `collie_propose` and one `project_description` action naming the Project, the text and the
-revision it read as `base`, with its reason as the interpretation. That proposal waits for
-the operator alone: `collie confirm <id> --hash <hash>` writes it, `--text` writes your own
-wording instead, and `collie decline` writes nothing. A proposal whose `base` the description
+revision it read as `base`, with its reason as the interpretation. Only a door that speaks
+for the human can accept it with `collie confirm <id> --hash <hash>` or substitute your
+wording with `--text`. Any Actor can use `collie decline <id> --hash <hash>`, leaving the description
+unchanged. A proposal whose `base` the description
 has since moved past is refused `stale_base`, and one whose text, or your wording, is over the
 limit is refused `too_long`; either stays pending, and nothing is written. An empty `--text`
 clears the description. A `project_describe` may name the prefill its text came from as
@@ -1820,10 +1821,14 @@ comes through these: the evaluator's proposals wait on the board, and chat asks 
 last-moment admission check and the same executors a confirmation runs. `take_offer` takes
 one of a run's offers by the id `collie_run` lists, with what its own arguments take as
 `inputs`, as `collie run action` does: the offer is decided again as it is taken, one the
-run no longer makes is refused with why, and the answer names the run it started. It also takes the
-board's decisions, which are not actions on a run: `confirm` a waiting proposal by its id
-and the hash `collie_receipts` lists beside it, `decline` one by the same two, and `disposition` to record
-what became of a finished run's work. It answers a line per action saying what each one
+run no longer makes is refused with why, and the answer names the run it started.
+
+To `confirm` or `decline` a waiting proposal, use the id and hash from `collie_guidance` for
+guidance, `collie_project` for a Project description or `collie_receipts` for a run. In Desktop
+chat with several Machines, set `proposal` to `<machine>:<proposal id>` using the Machine
+that listed it. Use `disposition` to record what became of a finished run's work.
+
+`collie_do` answers a line per action saying what each one
 came to. A kind outside that set is refused with the name of the tool that does take it:
 amending an Intent, forking a definition, changing the defaults, keeping a run's checks for
 its repository, a cleanup and an upgrade are `collie_propose`'s.

@@ -121,9 +121,7 @@ export default function(pi) {
         "--no-prompt-templates",
         "--no-context-files",
         "--tools",
-        context.flock.scope === undefined
-          ? "read,grep,find,ls,tool_search,mcp__*"
-          : "read,bash,edit,write,grep,find,ls,tool_search,mcp__*",
+        "read,bash,edit,write,grep,find,ls,tool_search,mcp__*",
       ];
       if (model !== "default") {
         args.push("--model", model);
