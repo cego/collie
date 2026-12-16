@@ -194,6 +194,7 @@ import { readDefinitions } from "./authoring";
 import { SharedDefinition } from "./definitions-model";
 import { DefinitionRefused, sharedDefinitions, takeDefinitions } from "./shared-definitions";
 import { askingOf, boardLookup, sideJobs } from "./side-jobs";
+import { repairOver } from "./side-jobs";
 import { healParks, recoverParks } from "./park-recovery";
 import { Notifier } from "./notify";
 import { machineMemory } from "./memory";
@@ -2438,6 +2439,7 @@ const hostBoard = (dir: string) =>
           registry.wake(run, name, woke).pipe(Effect.provideContext(hosted)),
         outstanding: store.outstanding,
       },
+      repair: repairOver(registry, env, hosted),
       requested: requestedOver(
         (suffix) => Effect.map(store.requestedEnding(suffix), (row) => row !== null),
         registry,
@@ -2729,6 +2731,7 @@ const sideJobsLayer = (
         record,
         stop,
         watches,
+        repair,
         requested,
         nudged,
         nudges,
@@ -2770,6 +2773,7 @@ const sideJobsLayer = (
           record,
           stop,
           watches,
+          repair,
           requested,
           intake: {
             me: { installation, host: machineName() },

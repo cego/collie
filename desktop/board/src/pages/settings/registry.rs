@@ -193,6 +193,47 @@ pub fn settings() -> Vec<Setting> {
                 "How hard every step's agent thinks, unless the step names its own. Unset leaves it to the harness.",
             ),
         ),
+        of(
+            "models",
+            List,
+            "",
+            words(
+                "Agents",
+                "Model pool",
+                "Enabled harnesses or harness/model entries that auto-routing may pick from, separated by commas. Empty keeps the single harness/model default.",
+            ),
+        ),
+        of(
+            "role_models",
+            Json,
+            "",
+            words(
+                "Agents",
+                "Role model overrides",
+                "Optional JSON object mapping \"<role>\" or \"<role>:<domain>\" to an ordered list of harness or harness/model entries that override auto-routing.",
+            ),
+        ),
+        of(
+            "decision_api_key",
+            Text,
+            "",
+            words(
+                "Agents",
+                "Decision classifier API key",
+                "Optional Gemini API key for classifying ambiguous work domains when repository stack detection returns general. Empty uses GEMINI_API_KEY if set, or skips classification.",
+            )
+            .machine(),
+        ),
+        of(
+            "decision_model",
+            Text,
+            "gemini-decision-2",
+            words(
+                "Agents",
+                "Decision classifier model",
+                "Gemini Decision model used to classify ambiguous work domains when an API key is configured.",
+            ),
+        ),
     ];
     for harness in HARNESS_NAMES {
         let title = harness_title(harness);
@@ -308,7 +349,7 @@ pub fn settings() -> Vec<Setting> {
             words(
                 "Agents",
                 "Claude Code's auto-compact window",
-                "Where Claude Code compacts by itself: a whole number of tokens from 100000 to 1000000, or auto for the model's own window. Claude Code agents only, from the next one started.",
+                "Where Claude Code and OpenCode compact by themselves: a whole number of tokens from 100000 to 1000000, or auto for the model's own window. Applies to Claude Code and OpenCode agents, from the next one started.",
             )
             .unit("tokens"),
         ),

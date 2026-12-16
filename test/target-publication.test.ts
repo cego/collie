@@ -29,7 +29,7 @@ const planAt = (at: string) =>
     yield* fs.writeFileString(`${at}/SPEC.md`, "# Build a picker\n");
     yield* fs.writeFileString(
       `${at}/issues/01-first.md`,
-      "# Build the picker\n\n**Checks:** unit\n",
+      "# Build the picker\n\n**Domain:** frontend\n\n**Checks:** unit\n",
     );
     return at;
   });

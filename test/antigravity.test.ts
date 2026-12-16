@@ -11,13 +11,15 @@ import {
   agyContextTokens,
   agyHookScript,
   agyMcpScript,
+  agyPromptReady,
   agyTranscriptPath,
   ensureAgyConfig,
   recordAgyEvent,
 } from "../src/antigravity";
 import { agyEntries } from "../src/catalogue-model";
 import { COMPACTION_PORTS, VERIFIED_VERSIONS, writeEvent } from "../src/compactors";
-import type { AgentContext } from "../src/compaction";
+import { awaitReady } from "../src/compaction";
+import type { AgentContext, ReadyContext } from "../src/compaction";
 import { probeAntigravity, probeLinearMcp } from "../src/connection-probes";
 import { HARNESSES, harnessBinary, resolveChoice, sessionArgs, startArgs } from "../src/harness";
 import { parseJson, stringifyJson } from "../src/json";
@@ -629,6 +631,135 @@ describe("Antigravity catalogue, compaction, own-words, ledger, usage, and probe
           );
           const linear = yield* probeLinearMcp(env);
           expect(linear.state).toBe("ok");
+        }),
+      ),
+    ));
+});
+
+const IDLE_AGY_SCREEN = Arr.join(
+  [
+    "",
+    "      ▄▀▀▄        Antigravity CLI 1.5.32",
+    "     ▀▀▀▀▀▀       dev@example.com (Agent Platform)",
+    "   ▄▀▀    ▀▀▄     Gemini 4 Neon (High)",
+    "",
+    "────────────────────────────────────────────────────────────────────────────────",
+    ">",
+    "────────────────────────────────────────────────────────────────────────────────",
+    "? for shortcuts                                             Gemini 4 Neon · high",
+  ],
+  "\n",
+);
+
+const WORKING_AGY_SCREEN = Arr.join(
+  [
+    "────────────────────────────────────────────────────────────────────────────────",
+    ">",
+    "────────────────────────────────────────────────────────────────────────────────",
+    "esc to cancel                                               Gemini 4 Neon · high",
+  ],
+  "\n",
+);
+
+describe("Antigravity startup readiness", () => {
+  test("agyPromptReady matches the interactive composer box and rejects loading or trust screens", () => {
+    expect(agyPromptReady(IDLE_AGY_SCREEN)).toBe(true);
+    expect(agyPromptReady(WORKING_AGY_SCREEN)).toBe(true);
+    expect(agyPromptReady("")).toBe(false);
+    expect(agyPromptReady("Antigravity CLI 1.5.32\nLoading workspace...")).toBe(false);
+    expect(
+      agyPromptReady("Do you trust this workspace?\n> Yes, trust this folder\n  No, exit"),
+    ).toBe(false);
+  });
+
+  test("antigravity.ready detects prompt readiness before SessionStart fires and ignores synthetic resume markers", () =>
+    runEffect(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const dir = yield* fs.makeTempDirectoryScoped({ prefix: "collie-agy-ready-" });
+          const port = COMPACTION_PORTS.antigravity!;
+          let screen: string | null = "Loading...";
+          const ctx: ReadyContext = {
+            agent: "agy-1",
+            harness: "antigravity",
+            cwd: dir,
+            dir,
+            endpoint: null,
+            readPane: () => Effect.succeed(screen),
+          };
+
+          expect(yield* port.ready!(ctx)).toBe(false);
+
+          yield* port.install({
+            agent: "agy-1",
+            harness: "antigravity",
+            cwd: dir,
+            dir,
+            session: "conv-resumed",
+          });
+          expect(yield* port.ready!(ctx)).toBe(false);
+
+          screen = IDLE_AGY_SCREEN;
+          expect(yield* port.ready!(ctx)).toBe(true);
+
+          screen = null;
+          expect(yield* port.ready!(ctx)).toBe(false);
+          yield* writeEvent(dir, {
+            session: "conv-resumed",
+            kind: "session",
+            transcript: `${dir}/transcript.jsonl`,
+          });
+          expect(yield* port.ready!(ctx)).toBe(true);
+        }),
+      ),
+    ));
+
+  test("awaitReady polls herdr.terminalRead until Antigravity draws its prompt", () =>
+    runEffect(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const stateDir = yield* fs.makeTempDirectoryScoped({ prefix: "collie-agy-await-" });
+          const controlDir = `${stateDir}/compaction/agy-2`;
+          yield* fs.makeDirectory(controlDir, { recursive: true });
+          yield* fs.writeFileString(
+            `${controlDir}/control.json`,
+            stringifyJson({
+              agent: "agy-2",
+              harness: "antigravity",
+              cwd: stateDir,
+              dir: controlDir,
+              endpoint: null,
+              pid: null,
+              command: null,
+              started: null,
+              attempt: null,
+              runLog: null,
+              stop: null,
+            }),
+          );
+
+          let polls = 0;
+          const late = yield* awaitReady(
+            {
+              ports: COMPACTION_PORTS,
+              stateDir,
+              log: () => Effect.void,
+              pollMs: 1,
+              herdr: {
+                terminalRead: (target) => {
+                  expect(target).toBe("agy-2");
+                  polls += 1;
+                  return Effect.succeed(polls < 3 ? "Starting..." : IDLE_AGY_SCREEN);
+                },
+              },
+            },
+            "agy-2",
+            2000,
+          );
+          expect(late).toBeNull();
+          expect(polls).toBe(3);
         }),
       ),
     ));

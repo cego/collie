@@ -643,6 +643,7 @@ test("implement started to prove performance is refused at the front door, namin
       const shipped = `${import.meta.dir}/../workflows`;
       for (const name of [
         "implement.workflow.ts",
+        "shipping.ts",
         "implement.md",
         "reviewing.ts",
         "review.md",

@@ -3,7 +3,8 @@ import * as Arr from "effect/Array";
 import * as Str from "effect/String";
 import { pipe as pipe_ } from "effect/Function";
 import { Result } from "effect";
-import { afterMergeIn, checksIn, criteriaIn, REPO_LINE } from "./plan";
+import { afterMergeIn, checksIn, criteriaIn, parseDomain, REPO_LINE } from "./plan";
+import type { WorkDomain } from "./settings";
 
 export interface SpecTicket {
   // WARNING: the ticket's one number however it was padded, so `3` is `03` in every revision.
@@ -11,6 +12,7 @@ export interface SpecTicket {
   readonly title: string;
   readonly blockedBy: ReadonlyArray<string>;
   readonly repo?: string | null;
+  readonly domain?: WorkDomain | null;
   readonly criteria: ReadonlyArray<string>;
   readonly afterMerge: ReadonlyArray<string>;
   readonly checks: ReadonlyArray<string>;
@@ -107,11 +109,13 @@ export function ticketsInSpec(text: string) {
       return Result.failVoid;
     }
     const body = Arr.join(block.body, "\n");
+    const parsedDomain = parseDomain(body);
     const identity: SpecTicket = {
       id: ticketNumber(digits),
       title: Str.trim(found[2] ?? ""),
       blockedBy: blockersIn(body),
       repo: repoIn(body),
+      domain: parsedDomain.ok ? parsedDomain.domain : null,
       criteria: criteriaIn(body),
       afterMerge: afterMergeIn(body),
       checks: checksIn(body),

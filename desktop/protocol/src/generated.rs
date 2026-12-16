@@ -505,6 +505,8 @@ pub enum Cause {
     CiFailed,
     #[serde(rename = "target-red")]
     TargetRed,
+    #[serde(rename = "target-conflict")]
+    TargetConflict,
     #[serde(rename = "forge-unavailable")]
     ForgeUnavailable,
     #[serde(rename = "remote-unavailable")]

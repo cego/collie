@@ -84,6 +84,33 @@ fn run(command: &mut Command) {
 }
 
 fn main() {
+    let out = PathBuf::from(std::env::var("OUT_DIR").unwrap());
+    let lib_name = if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
+        "ghostty-vt.lib"
+    } else {
+        "libghostty-vt.a"
+    };
+    println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-env-changed=GHOSTTY_VT_PREBUILT_DIR");
+    let prebuilt_dir = std::env::var_os("GHOSTTY_VT_PREBUILT_DIR")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from);
+    if let Some(ref prebuilt) = prebuilt_dir {
+        let prebuilt_lib = prebuilt.join(lib_name);
+        let prebuilt_bindings = prebuilt.join("bindings.rs");
+        if prebuilt_lib.exists() && prebuilt_bindings.exists() {
+            let lib = out.join("lib");
+            std::fs::create_dir_all(&lib).unwrap();
+            std::fs::copy(&prebuilt_lib, lib.join(lib_name)).unwrap();
+            std::fs::copy(&prebuilt_bindings, out.join("bindings.rs")).unwrap();
+            println!("cargo:rerun-if-changed={}", prebuilt_lib.display());
+            println!("cargo:rerun-if-changed={}", prebuilt_bindings.display());
+            println!("cargo:rustc-link-search=native={}", lib.display());
+            println!("cargo:rustc-link-lib=static=ghostty-vt");
+            return;
+        }
+    }
+
     let manifest = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
     let src = manifest
         .join("../vendor/ghostty")
@@ -91,7 +118,6 @@ fn main() {
         .expect("vendor/ghostty missing: run `git submodule update --init --depth 1`");
     // Windows' canonical form is `\\?\C:\...`, which clang can't resolve includes against.
     let src = PathBuf::from(src.to_string_lossy().trim_start_matches(r"\\?\").to_owned());
-    let out = PathBuf::from(std::env::var("OUT_DIR").unwrap());
     for path in ["src", "build.zig", "build.zig.zon", "include", "deps"] {
         println!("cargo:rerun-if-changed={}", src.join(path).display());
     }
@@ -194,4 +220,12 @@ fn main() {
         .expect("bindgen failed on ghostty/vt.h")
         .write_to_file(out.join("bindings.rs"))
         .unwrap();
+
+    if let Some(ref prebuilt) = prebuilt_dir
+        && std::env::var("GHOSTTY_VT_WRITE_PREBUILT").as_deref() == Ok("1")
+    {
+        std::fs::create_dir_all(prebuilt).unwrap();
+        std::fs::copy(lib.join(lib_name), prebuilt.join(lib_name)).unwrap();
+        std::fs::copy(out.join("bindings.rs"), prebuilt.join("bindings.rs")).unwrap();
+    }
 }

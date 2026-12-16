@@ -125,6 +125,18 @@ import {
   readConfig,
 } from "./config";
 import type { Defaults } from "./config";
+import {
+  entryString,
+  isWorkDomain,
+  planRoute,
+  providerOf,
+  ROUTING_SOURCES,
+  WORK_DOMAINS,
+} from "./routing";
+import type { RoutingSource, WorkDomain } from "./routing";
+import { detectRepoDomain } from "./repo-domain";
+import { classifyDomain } from "./decision-classifier";
+import type { DecisionTransport } from "./decision-classifier";
 import { autoModeBlock, autoModeFacts } from "./automode";
 import type { AutoModeBlock, RunAuthority } from "./automode";
 import { shell } from "./mr";
@@ -142,6 +154,7 @@ import type * as Types from "effect/Types";
 import { bodySections, layers, personaHoles, skillDirs, skillFile } from "./definitions";
 import { currentEnv, selfCommand } from "./env";
 import type { PluginEnv } from "./env";
+import type { AutoCompactWindow } from "./settings";
 import { agyHookScript, agyMcpScript, ensureAgyConfig } from "./antigravity";
 import {
   HARNESSES,
@@ -296,12 +309,20 @@ export interface AgentAsk {
   readonly outputSubmit?: "file" | "tool";
 }
 
+export const RoutingProvenance = Schema.Struct({
+  role: Schema.String,
+  domain: Schema.Literals(WORK_DOMAINS),
+  source: Schema.Literals(ROUTING_SOURCES),
+});
+export type RoutingProvenance = typeof RoutingProvenance.Type;
+
 export const AgentChoiceSchema = Schema.Struct({
   ...RanOn.fields,
   claudeSubagents: Schema.optionalKey(ClaudeSubagents),
   from: Schema.optionalKey(RanOn),
   why: Schema.optionalKey(Schema.String),
   next: Schema.optionalKey(RanOn),
+  routing: Schema.optionalKey(RoutingProvenance),
 });
 export type ChosenAgent = typeof AgentChoiceSchema.Type;
 
@@ -409,6 +430,16 @@ const answerTitle = (asked: AskedQuestion | undefined) =>
   Option.getOrUndefined(Arr.findFirst(asked?.options ?? [], (one) => one.id === asked?.answer))
     ?.title ?? asked?.answer;
 
+export interface ChooseWork {
+  readonly runId: string;
+  readonly operation: string;
+  readonly role?: string;
+  readonly domain?: WorkDomain;
+  readonly cwd?: string;
+  readonly avoidProvider?: string;
+  readonly promptSummary?: string;
+}
+
 export interface AgentsApi {
   readonly outputFor: (runId: string, operation: string) => string;
   readonly skills: (names: ReadonlyArray<string>) => Effect.Effect<ReadonlyMap<string, string>>;
@@ -436,7 +467,7 @@ export interface AgentsApi {
   readonly unhealthy: (launched: Launched) => Effect.Effect<string>;
   readonly choose: (
     layers: ReadonlyArray<Preferences | undefined>,
-    work: { readonly runId: string; readonly operation: string },
+    work: ChooseWork,
     spent?: ReadonlyArray<SpentChoice>,
   ) => Effect.Effect<ChosenAgent, WorkflowError>;
   readonly choiceOf: (
@@ -617,6 +648,9 @@ interface Doing<Output extends OutputContract> {
   readonly cwd?: string;
   readonly output?: Output;
   readonly role?: string;
+  readonly domain?: WorkDomain;
+  readonly avoidProvider?: string;
+  readonly peerChoice?: Pick<AgentChoice, "harness" | "model">;
   readonly agent?: string;
   readonly workflow?: string;
   readonly skill?: string;
@@ -772,12 +806,41 @@ export const agentWork: <
       ...scopes,
       ceilingIn(given),
     ];
+    const avoidProvider =
+      given.avoidProvider ??
+      (given.peerChoice === undefined ? undefined : providerOf(given.peerChoice));
+    const chooseWork: Types.Mutable<ChooseWork> = {
+      runId: work.runId,
+      operation: work.operation,
+      role,
+      cwd: work.cwd,
+      promptSummary: prompt.text,
+    };
+    const optionDomainRaw = Str.toLowerCase(Str.trim(place.options.domain ?? ""));
+    if (optionDomainRaw !== "" && !isWorkDomain(optionDomainRaw)) {
+      return yield* new WorkflowError({
+        reason: `invalid domain "${optionDomainRaw}"; expected one of ${Arr.join(WORK_DOMAINS, ", ")}`,
+      });
+    }
+    const explicitDomain =
+      given.domain ??
+      (optionDomainRaw !== "" && isWorkDomain(optionDomainRaw) ? optionDomainRaw : undefined);
+    if (explicitDomain !== undefined) {
+      chooseWork.domain = explicitDomain;
+    }
+    if (avoidProvider !== undefined) {
+      chooseWork.avoidProvider = avoidProvider;
+    }
     const choice = yield* Activity.make({
       name: `${work.operation}.agent`,
       success: AgentChoiceSchema,
       error: WorkflowError,
-      execute: held === null ? agents.choose(layers, work) : Effect.succeed(held),
+      execute: held === null ? agents.choose(layers, chooseWork) : Effect.succeed(held),
     });
+    const fallbackWork: ChooseWork =
+      chooseWork.domain === undefined && choice.routing !== undefined
+        ? { ...chooseWork, domain: choice.routing.domain }
+        : chooseWork;
     const ask: Types.Mutable<AgentAsk> = {
       runId: work.runId,
       operation: work.operation,
@@ -1369,11 +1432,14 @@ export const agentWork: <
         name: `${work.operation}.fallback-${n}.agent`,
         success: AgentChoiceSchema,
         error: WorkflowError,
-        execute: agents.choose(layers, work, spent),
+        execute: agents.choose(layers, fallbackWork, spent),
       });
       if (nothingHasRoom(next)) {
         const room = untilUsageRoom(
-          Effect.map(agents.choose(layers, work, spent), (chosen) => !nothingHasRoom(chosen)),
+          Effect.map(
+            agents.choose(layers, fallbackWork, spent),
+            (chosen) => !nothingHasRoom(chosen),
+          ),
           READING_EVERY_MS,
         ).pipe(
           Effect.as(out),
@@ -1939,6 +2005,10 @@ export interface AgentHost {
   readonly model: string;
   readonly effort?: string;
   readonly models?: Readonly<Record<string, ReadonlyArray<string>>>;
+  readonly modelPool?: ReadonlyArray<string>;
+  readonly roleModels?: Readonly<Record<string, ReadonlyArray<string>>>;
+  readonly decisionTransport?: DecisionTransport;
+  readonly decisionTimeoutMs?: number;
   readonly catalogue?: Effect.Effect<MachineCatalogue>;
   readonly readings?: Effect.Effect<ReadonlyArray<UsageReading>>;
   readonly ownReading?: (agent: string) => Effect.Effect<UsageReading | null>;
@@ -2203,6 +2273,7 @@ const makeAgents: (
     agent: string,
     settings: JsonObject,
     resumed: string | null,
+    autoCompactWindow: AutoCompactWindow | null,
   ) =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
@@ -2212,7 +2283,7 @@ const makeAgents: (
       const pluginDir = `${dirFor(ask.runId)}/${stemOf(ask)}.opencode-plugin`;
       const into = `${yield* controlDir(host.env.stateDir, agent)}/${OPENCODE_USAGE}`;
       yield* write(`${pluginDir}/package.json`, OPENCODE_PLUGIN_PACKAGE);
-      yield* write(`${pluginDir}/index.js`, opencodeUsage(into));
+      yield* write(`${pluginDir}/index.js`, opencodeUsage(into, autoCompactWindow));
       yield* write(
         `${pluginDir}/tui.js`,
         opencodeReporter(
@@ -2953,6 +3024,7 @@ const makeAgents: (
             agent,
             operators ?? {},
             session?.resumed === true ? session.id : null,
+            window.passed,
           )
         : operators;
     const mcp = adapter.mcp({
@@ -5263,9 +5335,37 @@ const makeAgents: (
     untilStopped: (runId) => under(untilControlSet(runId, STOP)),
     wakes: wakesOf,
     unhealthy,
-    choose: (layers, { runId, operation }, spent = []) =>
+    choose: (layers, work, spent = []) =>
       under(
         Effect.gen(function* () {
+          const { runId, operation } = work;
+          const role = work.role ?? operation;
+          const defaults = yield* loadDefaults(host.env.userDir).pipe(
+            Effect.orElseSucceed(() => FALLBACK_DEFAULTS),
+          );
+          const repoDomain =
+            work.domain ??
+            (work.cwd === undefined
+              ? "general"
+              : yield* detectRepoDomain(work.cwd).pipe(
+                  Effect.mapError((cause) => new WorkflowError({ reason: cause.message })),
+                ));
+          const decisionApiKey =
+            Str.trim(host.env.raw["GEMINI_API_KEY"] ?? "") || defaults.decisionApiKey;
+          const promptSummary = Str.trim(work.promptSummary ?? "");
+          const domain =
+            work.domain === undefined &&
+            repoDomain === "general" &&
+            decisionApiKey !== "" &&
+            promptSummary !== ""
+              ? yield* classifyDomain({
+                  promptSummary,
+                  apiKey: decisionApiKey,
+                  model: defaults.decisionModel,
+                  timeoutMs: host.decisionTimeoutMs,
+                  transport: host.decisionTransport,
+                })
+              : repoDomain;
           const raw = (yield* readConfig(host.env.userDir).pipe(
             Effect.mapError((cause) => new WorkflowError({ reason: String(cause) })),
           )).claude_subagents;
@@ -5284,16 +5384,12 @@ const makeAgents: (
             claudeSubagents: policy,
           };
           const readings = yield* host.readings ?? Effect.succeed([]);
-          const chain =
-            host.fallbacks ??
-            loadDefaults(host.env.userDir).pipe(
-              Effect.map(({ fallbacks }) => fallbacks),
-              Effect.orElseSucceed(() => []),
-            );
+          const fallbacks = yield* host.fallbacks ?? Effect.succeed(defaults.fallbacks);
+          const modelPool = host.modelPool ?? defaults.modelPool;
+          const roleModels = host.roleModels ?? defaults.roleModels;
           const now = yield* Clock.currentTimeMillis;
           const read = roomFor(readings, now);
           const out = Arr.map(spent, (one) => ({ ...one, on: pinned(one.on) }));
-          const fallbacks = yield* chain;
           const catalogue = host.catalogue === undefined ? undefined : yield* host.catalogue;
           const room: Room = (choice, upTo) => {
             const judged = read(choice, upTo);
@@ -5305,9 +5401,59 @@ const makeAgents: (
             );
             return judged.room && ran !== undefined ? { room: false, why: ran.why } : judged;
           };
+          const foldedAbove = foldPreferences(layers);
+          const explicitAbove =
+            foldedAbove.harness !== undefined || foldedAbove.model !== undefined;
+          const plan = explicitAbove
+            ? null
+            : planRoute({
+                role,
+                domain,
+                modelPool,
+                roleModels,
+                avoidProvider: work.avoidProvider,
+                effortHint: foldedAbove.effort ?? configured.effort,
+                extraModels: host.models,
+                catalogue,
+              });
+          const routedPrimary = plan !== null && plan.primary !== null ? plan.primary : null;
+          const routedConfigured: Types.Mutable<Preferences> | null =
+            routedPrimary === null
+              ? null
+              : { harness: routedPrimary.harness, model: routedPrimary.model };
+          if (routedConfigured !== null && routedPrimary !== null) {
+            if (routedPrimary.effort !== null) {
+              routedConfigured.effort = routedPrimary.effort;
+            }
+            if (routedPrimary.harness === "claude" && policy !== undefined) {
+              routedConfigured.claudeSubagents = policy;
+            }
+          }
+          const effectiveConfigured: Preferences = routedConfigured ?? configured;
+          const effectiveLayers =
+            routedPrimary === null
+              ? layers
+              : Arr.map(layers, (layer) => {
+                  if (layer === undefined || layer.effort === undefined) {
+                    return layer;
+                  }
+                  const { effort: _ignored, ...rest } = layer;
+                  return rest;
+                });
+          const effectiveFallbacks =
+            plan === null || plan.fallbacks.length === 0
+              ? fallbacks
+              : [
+                  ...Arr.map(plan.fallbacks, entryString),
+                  ...Arr.filter(
+                    fallbacks,
+                    (entry) => !Arr.some(plan.fallbacks, (one) => entryString(one) === entry),
+                  ),
+                ];
+          const source: RoutingSource = explicitAbove ? "explicit" : (plan?.source ?? "default");
           const resolved = resolveWithRoom(
-            [configured, ...layers],
-            fallbacks,
+            [effectiveConfigured, ...effectiveLayers],
+            effectiveFallbacks,
             room,
             host.models,
             catalogue,
@@ -5317,8 +5463,8 @@ const makeAgents: (
           }
           const { choice, from, why, skipped } = resolved.chosen;
           const after = resolveWithRoom(
-            [configured, ...layers],
-            fallbacks,
+            [effectiveConfigured, ...effectiveLayers],
+            effectiveFallbacks,
             (one, upTo) =>
               sameUsage(pinned(one), pinned(choice))
                 ? { room: false, why: "spent" }
@@ -5338,7 +5484,10 @@ const makeAgents: (
           } else if (spent.length === 0 && why !== null) {
             yield* log(runId, `${operation}: stays on ${said(choice)}: ${why}`);
           }
-          const chosen: Types.Mutable<ChosenAgent> = { ...choice };
+          const chosen: Types.Mutable<ChosenAgent> = {
+            ...choice,
+            routing: { role, domain, source },
+          };
           fellBack(chosen, from, why);
           if (next !== null) {
             chosen.next = { harness: next.harness, model: next.model, effort: next.effort };

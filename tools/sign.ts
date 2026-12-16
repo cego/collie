@@ -47,8 +47,8 @@ const refusalOf = (variable: string, privateKey: string, publicKey: string) => {
 
 const program = Effect.gen(function* () {
   const fs = yield* FileSystem.FileSystem;
-  const keys = [];
-  const refusals = [];
+  const keys: Array<(typeof KEYS)[number] & { readonly privateKey: string }> = [];
+  const refusals: Array<string> = [];
   for (const key of KEYS) {
     const privateKey = yield* Config.String(key.variable).pipe(Config.withDefault(""));
     const refusal = refusalOf(key.variable, privateKey, key.publicKey);
@@ -64,18 +64,26 @@ const program = Effect.gen(function* () {
   const ed25519 = Option.getOrUndefined(
     Arr.findFirst(keys, (key) => key.variable === "COLLIE_SIGNING_KEY"),
   )!;
-  for (const file of process.argv.slice(2)) {
-    const bytes = yield* fs.readFile(file);
-    for (const key of keys) {
-      yield* fs.writeFileString(`${file}${key.suffix}`, `${key.sign(bytes, key.privateKey)}\n`);
-    }
-    const applied = appliedSignatureOf(file);
-    if (applied !== null) {
-      const tar = Bun.zstdDecompressSync(bytes);
-      yield* fs.writeFileString(applied, `${signRelease(tar, ed25519.privateKey)}\n`);
-    }
-    yield* Effect.log(`signed ${file}`);
-  }
+  yield* Effect.forEach(
+    process.argv.slice(2),
+    (file) =>
+      Effect.gen(function* () {
+        const bytes = yield* fs.readFile(file);
+        yield* Effect.forEach(
+          keys,
+          (key) =>
+            fs.writeFileString(`${file}${key.suffix}`, `${key.sign(bytes, key.privateKey)}\n`),
+          { concurrency: "unbounded", discard: true },
+        );
+        const applied = appliedSignatureOf(file);
+        if (applied !== null) {
+          const tar = Bun.zstdDecompressSync(bytes);
+          yield* fs.writeFileString(applied, `${signRelease(tar, ed25519.privateKey)}\n`);
+        }
+        yield* Effect.log(`signed ${file}`);
+      }),
+    { concurrency: "unbounded", discard: true },
+  );
 });
 
 BunRuntime.runMain(program.pipe(Effect.provide(BunServices.layer)));

@@ -31,7 +31,18 @@ const run = (argv: ReadonlyArray<string>) => {
   }
 };
 
-const tree = builtBinary();
+builtBinary();
+
+const fixtureInputs = [
+  "bench/history-size/seed.ts",
+  "bench/history-size/world.ts",
+  "bench/history-size/prepare.ts",
+  "bench/history-size/workflows/bench-live.workflow.ts",
+  "src/store.ts",
+  "src/records.ts",
+  "src/run-records.ts",
+  "src/archive.ts",
+];
 
 const seed = (history: number) =>
   Effect.gen(function* () {
@@ -77,19 +88,21 @@ const asked = Bun.argv.slice(2).map(Number);
 const sizes = asked.length === 0 ? SIZES : asked;
 // WARNING: a seeding host takes this process's environment as it was when the first one entered its world, so each size seeds in a process of its own.
 if (sizes.length > 1) {
-  for (const history of sizes) {
-    run([process.execPath, import.meta.path, String(history)]);
-  }
-  process.exit(0);
+  const children = sizes.map((history) =>
+    Bun.spawn([process.execPath, import.meta.path, String(history)], {
+      cwd: root,
+      stdio: ["ignore", "inherit", "inherit"],
+    }),
+  );
+  const codes = await Promise.all(children.map((child) => child.exited));
+  const failed = codes.find((code) => code !== 0);
+  process.exit(failed ?? 0);
 }
 for (const history of sizes) {
   const kept = keptOf(history);
   const stamp = hash([
-    tree,
     liveOf(history),
-    ...["seed.ts", "world.ts", "prepare.ts", "workflows/bench-live.workflow.ts"].map((file) =>
-      readFileSync(`${root}bench/history-size/${file}`, "utf8"),
-    ),
+    ...fixtureInputs.map((file) => readFileSync(`${root}${file}`, "utf8")),
   ]);
   if (readOr(`${kept}.stamp`) === stamp) {
     console.error(`history-size: the ${history} History fixture is kept already`);

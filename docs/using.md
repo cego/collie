@@ -2218,19 +2218,27 @@ menu adds **Copy attach command**, which copies the command the host answered (`
 <task>-chat`), so the same session can be opened from a shell. A host too old to start a
 Task chat opens the chat Desktop draws itself beside the Task, as before, with no error.
 
-**New Task**, in the title bar on every page and as the "+" on the Planning column, starts a
-Task by planning it. Type the goal and press **Create and open its chat**: Desktop queues the
-Task (`create_task`) on the Machine of the Project in view, in that Project, or on this
-computer, then asks its host for the Task chat (`task_chat`) and opens the new Task's record on
-**Plan & chat** with that chat attached. The form stays open until the Task is made. The line
-under the goal says where it plans, "Plans at the Projects root on vm-mk." by default: a new
-Task's words are a goal, so no model call places them. **Change…** lists the Machine's
-checkouts under its Projects root (those with a GitHub or GitLab origin); choosing one plans
-in a planning checkout of it instead, sent by its path, and the line names it. The form asks
-for nothing else: the chat is Claude Code. A host that does not take `task_chat`'s
-`workspace` is asked again without it and opens its chat as before, with no error; one too old
-to queue a Task says so in the form. If the chat does not open, Plan & chat says why, with
-**Try again**, which asks for the same Task's chat again.
+**New Task** in the title bar and **+** on the Planning column open the same form.
+Type the goal or paste an issue link. Return adds a line. Choose **Create Task** or press
+**⌘Return** on macOS or **Ctrl+Enter** elsewhere. Desktop queues the Task and opens
+**Plan & chat** to plan the work with its Task chat. Nothing runs until you hand over the plan.
+
+- **Machine** and **Project** start with the live, unarchived Project in view and its Machine.
+  Otherwise Desktop chooses this computer if reachable, then the first reachable Machine,
+  with **Unsorted** selected. Changing Machine resets Project to Unsorted.
+- **Checkout** starts with the only checkout matching the Project's repository on that Machine.
+  With no repository, no match or several matches, it starts at **Projects root**. You can
+  choose a different checkout by path. While Desktop looks for a match, keep typing or
+  choose **Projects root** to continue immediately. If the read fails, choose **Retry** or
+  **Projects root**. Changing Project starts the choice over.
+- Tab and Shift+Tab move through the form. Open a picker with Return or Space, move with
+  the arrow keys and press Return to choose. Escape closes the picker first, then the form,
+  returning focus to the control that opened it.
+
+The form stays open during creation. If creation fails, the goal and choices stay in the
+form so you can try again or cancel. A host too old to queue a Task says so here. If the
+host does not accept a workspace for the Task chat, Desktop asks again without one. If the
+chat fails to open, **Try again** on **Plan & chat** opens the same Task's chat.
 
 On **Plan & chat** you plan with the Task chat, and the panel beside it shows what the chat
 writes. The chat writes the plan to the Task spec (`task_edit_spec`), and the panel draws its
@@ -4938,13 +4946,16 @@ So two compactions are at work, and they are set apart:
 
 - `compact_at_tokens` is Collie's floor, checked only at a work boundary, before a reused
   agent is given its next piece of work.
-- Claude Code's own compaction happens whenever a conversation fills its auto-compact
-  window, which is `claude_auto_compact_window` ("Claude Code's auto-compact window" under
-  Settings). Collie starts every Claude Code agent of a Run, and the Home's native chat
-  on Claude Code, with it as `--autocompact <value>`: 300000 until set, or `auto` for the
-  model's own tuned window, which on a 1M model is about 967K. The flag is for that launch
-  alone, outranks your `~/.claude/settings.json` and managed settings, and writes nothing
-  to `~/.claude`. It is
+- Claude Code's and OpenCode's own compaction happens whenever a conversation fills its
+  auto-compact window, which is `claude_auto_compact_window` ("Claude Code's auto-compact
+  window" under Settings). Collie starts every Claude Code agent of a Run, and the Home's
+  native chat on Claude Code, with it as `--autocompact <value>`: 300000 until set, or
+  `auto` for the model's own tuned window, which on a 1M model is about 967K. For OpenCode
+  agents (and Managers), Collie's server plugin caps model context limits above the
+  configured window (leaving smaller models and `auto` untouched), so OpenCode compacts at
+  the configured level instead of waiting for a 1M model's full window. The setting is for
+  that launch alone, outranks your `~/.claude/settings.json` and managed settings, and
+  writes nothing to `~/.claude`. It is
   read at each start, so an edit reaches the next agent without restarting the host; an
   agent already running keeps the window it was started with.
 

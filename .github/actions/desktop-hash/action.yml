@@ -1,0 +1,54 @@
+name: Desktop content hashes
+description: Compute deterministic content hashes for Desktop Rust sources and full Desktop runtime inputs
+outputs:
+  rust:
+    description: Hash of Desktop Rust crates, Cargo.lock, toolchain, fixtures, and vendor/ghostty SHA
+    value: ${{ steps.hash.outputs.rust }}
+  checks:
+    description: Hash of Desktop Rust inputs plus Desktop Bun core and shared schemas
+    value: ${{ steps.hash.outputs.checks }}
+runs:
+  using: composite
+  steps:
+    - id: hash
+      shell: bash
+      run: |
+        ghostty_sha=$(git ls-tree HEAD desktop/vendor/ghostty | awk '{print $3}')
+        rust_hash=$(
+          {
+            echo "ghostty:$ghostty_sha"
+            git ls-tree -r HEAD \
+              desktop/Cargo.toml \
+              desktop/Cargo.lock \
+              desktop/rust-toolchain.toml \
+              desktop/board \
+              desktop/chat \
+              desktop/ghostty-sys \
+              desktop/protocol \
+              desktop/terminal \
+              desktop/theme \
+              desktop/update \
+              desktop/fixtures
+          } | sha256sum | awk '{print $1}'
+        )
+        checks_hash=$(
+          {
+            echo "rust:$rust_hash"
+            git ls-tree -r HEAD \
+              desktop/package.json \
+              desktop/bun.lock \
+              desktop/core \
+              desktop/src \
+              desktop/scripts/linux-media.ts \
+              tools/rune-types.ts \
+              test/rune-contract.test.ts \
+              test/rune-types.test.ts \
+              test/rune-shell.test.ts \
+              test/rune-media.test.ts \
+              package.json \
+              bun.lock \
+              src
+          } | sha256sum | awk '{print $1}'
+        )
+        echo "rust=$rust_hash" >> "$GITHUB_OUTPUT"
+        echo "checks=$checks_hash" >> "$GITHUB_OUTPUT"

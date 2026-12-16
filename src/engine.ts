@@ -80,6 +80,7 @@ import {
   Children,
   Host,
   RESERVED_INPUTS,
+  WORK_DOMAINS,
   AgentScopes,
   Run,
   WorkflowAgents,
@@ -87,6 +88,7 @@ import {
   checkEntry,
   definitionOf,
   describeMetadata,
+  isWorkDomain,
   jsonSchemaFor,
 } from "./sdk";
 import type {
@@ -161,12 +163,13 @@ import { ForgeHttp, forgeHttpLayer } from "./forge/http";
 import { followRequest } from "./follow-through";
 import { EngineTouches, engineTouchesLayer, touching } from "./engine-touches";
 import { ciJob, sharedFailure, takeTarget } from "./ci-job";
-import { parkEvidence, rememberFailedCi } from "./park-recheck";
+import { conflictTarget, parkEvidence, rememberFailedCi } from "./park-recheck";
 import { land, LandingSchema, readLanding, takeOver } from "./landing";
 import {
   carried,
   fastForward,
   readMergeRequest,
+  retarget,
   readProduction,
   readRollback,
   readStage,
@@ -753,8 +756,9 @@ export const SDK_DECLARATIONS = `declare module "collie" {
   export type MergeOutcome =
     | { readonly _tag: "Merged"; readonly sha: string }
     | { readonly _tag: "HeadMoved"; readonly head: string }
+    | { readonly _tag: "TargetMoved"; readonly target: string }
     | { readonly _tag: "MergedOutside"; readonly sha: string; readonly by: string; readonly at: string }
-    | { readonly _tag: "Refused"; readonly reason: string }
+    | { readonly _tag: "Refused"; readonly reason: string; readonly integration?: boolean }
     | { readonly _tag: "Transient"; readonly reason: string };
   export const MergeOutcomeSchema: Schema.Codec<MergeOutcome, unknown, never, never>;
 
@@ -793,7 +797,7 @@ export const SDK_DECLARATIONS = `declare module "collie" {
   export type ReviewStanding =
     | { readonly _tag: "Ready"; readonly head: string; readonly approvers: ReadonlyArray<string> }
     | { readonly _tag: "Unanswered"; readonly head: string; readonly comments: ReadonlyArray<OpenComment>; readonly approvers?: ReadonlyArray<string> }
-    | { readonly _tag: "Moved"; readonly head: string }
+    | { readonly _tag: "Moved"; readonly head: string; readonly target?: string }
     | { readonly _tag: "Conflicting"; readonly head: string }
     | { readonly _tag: "FailedCi"; readonly head: string; readonly name: string; readonly url?: string }
     | { readonly _tag: "Merged"; readonly sha: string; readonly by: string; readonly at: string }
@@ -888,7 +892,7 @@ export const SDK_DECLARATIONS = `declare module "collie" {
   export const StageReadSchema: Schema.Codec<StageRead, unknown, never, never>;
   /** A merge request as its forge reads it now: its state, title, address and the branches it merges, and its plan's wave where a fan-out's Change run opened it. */
   export type MergeRequestRead =
-    | { readonly _tag: "Read"; readonly state: string; readonly title: string; readonly source: string; readonly target: string; readonly url: string; readonly merged?: string; readonly checkout?: string; readonly wave?: { readonly plan: string; readonly at: number } }
+    | { readonly _tag: "Read"; readonly state: string; readonly title: string; readonly source: string; readonly target: string; readonly url: string; readonly fork?: boolean; readonly merged?: string; readonly checkout?: string; readonly wave?: { readonly plan: string; readonly at: number } }
     | { readonly _tag: "Unreadable"; readonly why: string };
   export const MergeRequestReadSchema: Schema.Codec<MergeRequestRead, unknown, never, never>;
   /** A set's merge requests, blockers first, each with those of the set it waits on, by branch and by its plan's earlier waves; or those waiting on each other. */
@@ -1212,6 +1216,8 @@ export const SDK_DECLARATIONS = `declare module "collie" {
       readonly wait?: boolean;
       readonly settle?: boolean;
     }) => Effect.Effect<CiJob>;
+    readonly claimRepair: (runId: string, mr: string) => Effect.Effect<void, WorkflowError>;
+    readonly conflictTarget: (runId:string,cwd:string,mr:string,branch:string)=>Effect.Effect<string|null>;
     /** This Run's CI failure on its merge request's head where its target branch's newest commit shares it, else null. */
     readonly targetFailure: (options: {
       readonly runId: string;
@@ -1315,6 +1321,7 @@ export const SDK_DECLARATIONS = `declare module "collie" {
      * its outcome after; fails for a Run that recorded none. Take it inside an Activity.
      */
     readonly merge: (options: {
+      readonly target?: string;
       readonly runId: string;
       readonly cwd: string;
       readonly head: string;
@@ -1492,7 +1499,7 @@ export const SDK_DECLARATIONS = `declare module "collie" {
     /** The default branch of the merge request's repository, as its forge reads it now. Take it inside an Activity. */
     readonly readDefaultBranch: (options: { readonly cwd: string; readonly mr: string }) => Effect.Effect<string, WorkflowError>;
     /** Retargets the merge request onto \`onto\` through its forge. Take it inside an Activity. */
-    readonly retargetMergeRequest: (options: { readonly cwd: string; readonly mr: string; readonly onto: string }) => Effect.Effect<Posted>;
+    readonly retargetMergeRequest: (options: { readonly cwd: string; readonly mr: string; readonly from: string; readonly onto: string }) => Effect.Effect<Posted>;
     /** Whether stage is shown back on what production carries, and off \`off\`, in \`environments\` where named. Take it inside an Activity. */
     readonly readRollback: (options: {
       readonly runId: string;
@@ -1988,6 +1995,7 @@ export const SDK_DECLARATIONS = `declare module "collie" {
     readonly role: string;
     readonly workflow: string;
     readonly harness: string;
+    readonly model?: string | null;
     readonly terminalId?: string;
   }
 
@@ -2016,6 +2024,7 @@ export const SDK_DECLARATIONS = `declare module "collie" {
      * record it under \`assumptions\` in its Output, which that Output's schema has to have.
      */
     readonly askRoute: (role: string, lineage: ReadonlyArray<string>) => Effect.Effect<string>;
+    readonly lastLaunch: (runId: string, agent: string) => Effect.Effect<Launched | null>;
     readonly launch: (ask: AgentAsk) => Effect.Effect<Launched, AgentUncertain | AgentParked>;
     /** This work's agent started again with its prompt, where it is gone and wrote nothing. */
     readonly revive: (
@@ -2093,6 +2102,9 @@ export const SDK_DECLARATIONS = `declare module "collie" {
     /** What the Output has to be. Left out, the agent answers in plain text. */
     readonly output?: Output;
     readonly role?: string;
+    readonly domain?: WorkDomain;
+    readonly avoidProvider?: string;
+    readonly peerChoice?: { readonly harness: string; readonly model: string };
     /** The agent this work goes to, where several operations are one agent's list. */
     readonly agent?: string;
     readonly workflow?: string;
@@ -2690,10 +2702,27 @@ export const SDK_DECLARATIONS = `declare module "collie" {
   export function identityProblem(keys: ReadonlyArray<string>): string | null;
 
   /** One ticket of a plan: where it is, what it is called, what it waits for. */
+  export type WorkDomain = "frontend" | "design" | "backend" | "devops" | "performance" | "general";
+
+  export const WORK_DOMAINS: readonly [
+    "frontend",
+    "design",
+    "backend",
+    "devops",
+    "performance",
+    "general",
+  ];
+
+  export function detectRepoDomain(
+    cwd: string,
+  ): Effect.Effect<WorkDomain, { readonly message: string }, FileSystem.FileSystem | Path.Path>;
+
   export interface Slice {
     readonly file: string;
     readonly number: string;
     readonly title: string;
+    /** Optional work domain from the ticket's **Domain:** header, or null when omitted. */
+    readonly domain: WorkDomain | null;
     readonly blockedBy: ReadonlyArray<string>;
     /** The verification names its **Checks:** line promised will prove it. */
     readonly checks: ReadonlyArray<string>;
@@ -2783,8 +2812,14 @@ export const SDK_DECLARATIONS = `declare module "collie" {
       | "unknown-blocker"
       | "duplicate-ticket"
       | "bad-change"
-      | "bad-prerequisite";
+      | "bad-prerequisite"
+      | "bad-domain"
+      | "missing-domain";
     readonly message: string;
+  }
+
+  export interface PlanReposOptions {
+    readonly requireDomain?: boolean;
   }
 
   export interface PlanRepos {
@@ -2798,12 +2833,14 @@ export const SDK_DECLARATIONS = `declare module "collie" {
   export function readPlanRepos(
     tickets: ReadonlyArray<{ readonly file: string; readonly text: string }>,
     checkouts: ReadonlySet<string>,
+    options?: PlanReposOptions,
   ): PlanRepos;
 
   /** The same reading, against a plan directory and the checkouts under a root. */
   export function planReposOf(
     planDir: string,
     root: string,
+    options?: PlanReposOptions,
   ): Effect.Effect<PlanRepos, PlatformError, FileSystem.FileSystem | Path.Path>;
 
   /** Whether this plan is one repository and that repository is the run's own root. */
@@ -6272,6 +6309,49 @@ export const hostLayer: (options: {
               );
             }),
           ).pipe(Effect.orDie),
+        claimRepair: (runId, mr) =>
+          changingClaims.withPermit(
+            Effect.gen(function* () {
+              const id = mrId(mr);
+              if (id === null) {
+                return yield* new WorkflowError({
+                  reason: `Cannot identify the repository of ${mr}`,
+                });
+              }
+              const control = `repair:${id}`;
+              const [owner] = yield* runRecords.everyControl(control);
+              if (owner?.run === runId) {
+                return;
+              }
+              if (owner) {
+                const busy = `${owner.run} already owns repair of ${mr}`;
+                const stop = yield* runRecords.control(STOP, owner.run);
+                if (stop !== null) {
+                  const executions = yield* Effect.serviceOption(Executions);
+                  const agents = yield* Effect.serviceOption(Agents);
+                  if (
+                    Option.isNone(executions) ||
+                    Option.isNone(agents) ||
+                    !(yield* executions.value.stopped(owner.run))
+                  ) {
+                    return yield* new WorkflowError({ reason: `${busy} and has not stopped yet` });
+                  }
+                  const { left } = yield* agents.value.halt(owner.run);
+                  if (left.length > 0) {
+                    return yield* new WorkflowError({ reason: `${busy}: ${Arr.join(left, "; ")}` });
+                  }
+                  if ((yield* runRecords.control(STOP, owner.run)) !== stop) {
+                    return yield* new WorkflowError({ reason: busy });
+                  }
+                } else if ((yield* runRecords.fact(owner.run, TERMINAL)) === null) {
+                  return yield* new WorkflowError({ reason: busy });
+                }
+                yield* runRecords.setControl(control, owner.run, null);
+              }
+              yield* runRecords.setControl(control, runId, mr);
+            }),
+          ),
+        conflictTarget: (runId, cwd, mr, branch) => under(conflictTarget(runId, cwd, mr, branch)),
         targetFailure: (asked) =>
           under(
             Effect.gen(function* () {
@@ -6822,6 +6902,7 @@ export const hostLayer: (options: {
         merge: (asked) =>
           Effect.gen(function* () {
             return yield* land({
+              target: asked.target,
               runDir: runDir(dir, asked.runId),
               mr: yield* mergeRequestOf(asked.runId),
               head: asked.head,
@@ -7289,7 +7370,7 @@ export const hostLayer: (options: {
           const ref = readMrRef(asked.mr);
           return ref === null
             ? Effect.succeed({ ok: false, message: `${asked.mr} is not a merge request` })
-            : under(forgeOf(ref).retarget(ref, asked.onto, asked.cwd));
+            : under(retarget({ ...asked, ref, run: runShell }));
         },
         readProduction: (asked) =>
           Effect.gen(function* () {
@@ -8240,6 +8321,16 @@ const refuseOptions: (
         Arr.map(strange, (name) => `"${name}"`),
         ", ",
       )}: ` + `the host's own are ${Arr.join(Struct.keys(RESERVED_INPUTS), ", ")}`,
+    );
+  }
+  const askedDomain = Option.getOrUndefined(
+    Option.map(Option.fromNullishOr(options.domain), (present) =>
+      Str.toLowerCase(Str.trim(present)),
+    ),
+  );
+  if (askedDomain !== undefined && askedDomain !== "" && !isWorkDomain(askedDomain)) {
+    return refusedInput(
+      `"${askedDomain}" is not a work domain a Run can be asked for; one of ${Arr.join(WORK_DOMAINS, ", ")}`,
     );
   }
   const asked = Option.getOrUndefined(
@@ -12926,6 +13017,9 @@ const makeRegistry: (
           );
           if (previous.risks !== undefined) {
             launch.risks ??= previous.risks;
+          }
+          if (previous.domain !== undefined) {
+            launch.domain ??= previous.domain;
           }
         }
       }

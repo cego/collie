@@ -24,6 +24,7 @@ export const MR_STATES_FILE = "board/mr-states.json";
 
 const StateSchema = Schema.Literals(["open", "merged", "closed", "on-stage", "in-prod"]);
 export const MrEntry = Schema.Struct({
+  fork: Schema.optionalKey(Schema.Boolean),
   state: Schema.optionalKey(StateSchema),
   checks: Schema.optionalKey(ForgeChecks),
   head: Schema.optionalKey(Schema.NullOr(Schema.String)),

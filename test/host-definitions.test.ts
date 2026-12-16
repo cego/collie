@@ -18,6 +18,7 @@ const SHIPPED = [
   "plan",
   "release",
   "renovate",
+  "repair",
   "review",
   "review-improve",
   "self-improve",

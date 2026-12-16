@@ -25,6 +25,7 @@ import {
   Result as SchemaResult,
 } from "effect";
 import { CommandLine } from "effect/process";
+import { WORK_DOMAINS, isWorkDomain } from "../routing";
 import { redactedField, withNotice } from "../redact";
 import type { PlatformServices } from "../platform";
 import { Argument, Command, Flag } from "effect/cli";
@@ -283,6 +284,12 @@ const runStart = Command.make(
       Flag.withDescription("The effort this Run's agents are asked for, over the workflow's own"),
       Flag.optional,
     ),
+    domain: Flag.String("domain").pipe(
+      Flag.withDescription(
+        `The work domain for model routing (${Arr.join(WORK_DOMAINS, ", ")}), over repository detection`,
+      ),
+      Flag.optional,
+    ),
     attach: attachFlag,
     requestId: requestIdFlag,
   },
@@ -302,6 +309,7 @@ const runStart = Command.make(
     harness,
     model,
     effort,
+    domain,
     attach,
     requestId: request,
   }) =>
@@ -338,6 +346,15 @@ const runStart = Command.make(
           if (!given.ok) {
             return withId(err("invalid_input", given.error));
           }
+          const askedDomain = Option.map(domain, (value) => Str.toLowerCase(Str.trim(value)));
+          if (Option.isSome(askedDomain) && !isWorkDomain(askedDomain.value)) {
+            return withId(
+              err(
+                "invalid_input",
+                `unknown domain "${askedDomain.value}"; expected one of ${Arr.join(WORK_DOMAINS, ", ")}`,
+              ),
+            );
+          }
           return yield* mutation(
             base.env,
             {
@@ -358,6 +375,7 @@ const runStart = Command.make(
                 harness: Option.getOrNull(harness),
                 model: Option.getOrNull(model),
                 effort: Option.getOrNull(effort),
+                domain: Option.getOrNull(askedDomain),
               },
             },
             Option.some(id),
@@ -380,7 +398,7 @@ const runStart = Command.make(
                   // WARNING: the host's own options are kept apart from the author's payload, so a module's input never gets host values.
                   const launch = hostOptions(explicit.given);
                   const agent = Arr.flatMap(
-                    Rec.toEntries({ harness, model, effort }),
+                    Rec.toEntries({ harness, model, effort, domain: askedDomain }),
                     ([name, value]) => (Option.isSome(value) ? [[name, value.value] as const] : []),
                   );
                   if ("inputs" in saved) {

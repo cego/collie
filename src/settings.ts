@@ -1,4 +1,5 @@
 import * as Arr from "effect/Array";
+import * as Rec from "effect/Record";
 import * as Str from "effect/String";
 import { pipe } from "effect/Function";
 import { Option, Schema } from "effect";
@@ -15,6 +16,18 @@ export const WORKTREES_DIRECTORY = "~/.collie/worktrees";
 export const PERMISSION_MODES = ["auto", "bypass", "harness"] as const;
 
 export const HARNESS_NAMES = ["claude", "codex", "opencode", "pi", "antigravity"] as const;
+
+export const WORK_DOMAINS = [
+  "frontend",
+  "design",
+  "backend",
+  "devops",
+  "performance",
+  "general",
+] as const;
+export type WorkDomain = (typeof WORK_DOMAINS)[number];
+export const isWorkDomain = (value: string): value is WorkDomain =>
+  Arr.some(WORK_DOMAINS, (domain) => domain === value);
 
 // WARNING: absolute, not a percent of a window: the four harnesses measure different windows.
 export const COMPACT_AT_TOKENS = 150_000;
@@ -47,7 +60,11 @@ export interface Defaults {
   compactAtTokens: number;
   claudeAutoCompactWindow: number | string;
   models: Readonly<Record<string, ReadonlyArray<string>>>;
+  modelPool: ReadonlyArray<string>;
+  roleModels: Readonly<Record<string, ReadonlyArray<string>>>;
   fallbacks: ReadonlyArray<string>;
+  decisionApiKey: string;
+  decisionModel: string;
   trust: "auto" | "never";
   permissions: string;
   notifications: Readonly<Record<string, boolean>>;
@@ -73,7 +90,11 @@ export const FALLBACK_DEFAULTS: Defaults = {
   compactAtTokens: COMPACT_AT_TOKENS,
   claudeAutoCompactWindow: AUTO_COMPACT_WINDOW,
   models: {},
+  modelPool: [],
+  roleModels: {},
   fallbacks: [],
+  decisionApiKey: "",
+  decisionModel: "gemini-decision-2",
   trust: "auto",
   permissions: "auto",
   notifications: {},
@@ -187,6 +208,31 @@ export const SETTINGS: ReadonlyArray<Setting> = [
     description:
       "How hard every step's agent thinks, unless the step names its own. Unset leaves it to the harness.",
   }),
+  of("models", "list", "", {
+    group: "Agents",
+    label: "Model pool",
+    description:
+      "Enabled harnesses or harness/model entries that auto-routing may pick from, separated by commas. Empty keeps the single harness/model default.",
+  }),
+  of("role_models", "json", "", {
+    group: "Agents",
+    label: "Role model overrides",
+    description:
+      'Optional JSON object mapping "<role>" or "<role>:<domain>" to an ordered list of harness or harness/model entries that override auto-routing.',
+  }),
+  of("decision_api_key", "text", D.decisionApiKey, {
+    group: "Agents",
+    label: "Decision classifier API key",
+    description:
+      "Optional Gemini API key for classifying ambiguous work domains when repository stack detection returns general. Empty uses GEMINI_API_KEY if set, or skips classification.",
+    machine: true,
+  }),
+  of("decision_model", "text", D.decisionModel, {
+    group: "Agents",
+    label: "Decision classifier model",
+    description:
+      "Gemini Decision model used to classify ambiguous work domains when an API key is configured.",
+  }),
   ...Arr.map(HARNESS_NAMES, (harness) =>
     of(`models.${harness}`, "list", "", {
       group: "Agents",
@@ -251,7 +297,7 @@ export const SETTINGS: ReadonlyArray<Setting> = [
   of("claude_auto_compact_window", "text", String(D.claudeAutoCompactWindow), {
     group: "Agents",
     label: "Claude Code's auto-compact window",
-    description: `Where Claude Code compacts by itself: a whole number of tokens from ${AUTO_COMPACT_LEAST} to ${AUTO_COMPACT_MOST}, or auto for the model's own window. Claude Code agents only, from the next one started.`,
+    description: `Where Claude Code and OpenCode compact by themselves: a whole number of tokens from ${AUTO_COMPACT_LEAST} to ${AUTO_COMPACT_MOST}, or auto for the model's own window. Applies to Claude Code and OpenCode agents, from the next one started.`,
     unit: "tokens",
   }),
   of("quiet_ms", "number", String(D.quietMs), {
@@ -433,6 +479,64 @@ export function fallbackProblem(entry: string) {
   return at === entry.length - 1 ? `"${entry}" names no model after its /` : null;
 }
 
+const RoleModelsJson = Schema.fromJsonString(
+  Schema.Record(Schema.String, Schema.Array(Schema.String)),
+);
+const decodeRoleModelsJson = Schema.decodeUnknownResult(RoleModelsJson);
+const ROLE_NAME_PATTERN = /^[a-z0-9-]+$/;
+
+export function roleModelsProblem(map: Readonly<Record<string, ReadonlyArray<string>>>) {
+  for (const [key, entries] of Rec.toEntries(map)) {
+    const parts = Str.split(key, ":");
+    if (parts.length > 2 || !ROLE_NAME_PATTERN.test(parts[0] ?? "")) {
+      return `"${key}" must be <role> or <role>:<domain>`;
+    }
+    if (parts.length === 2 && !isWorkDomain(parts[1] ?? "")) {
+      return `"${key}" names unknown domain "${parts[1]}" (${Arr.join(WORK_DOMAINS, ", ")})`;
+    }
+    if (entries.length === 0) {
+      return `"${key}" must list at least one harness or harness/model entry`;
+    }
+    for (const raw of entries) {
+      const entry = Str.trim(raw);
+      const bad = fallbackProblem(entry);
+      if (bad !== null) {
+        return `"${key}": ${bad}`;
+      }
+    }
+  }
+  return null;
+}
+
+export function parseRoleModels(text: string) {
+  const decoded = decodeRoleModelsJson(text);
+  if (decoded._tag === "Failure") {
+    const returned:
+      | { readonly roleModels: Readonly<Record<string, ReadonlyArray<string>>> }
+      | { readonly refused: string } = {
+      refused: `role_models must be a JSON object mapping roles to model arrays: ${String(decoded.failure)}`,
+    };
+    return returned;
+  }
+  const problem = roleModelsProblem(decoded.success);
+  if (problem !== null) {
+    const returned:
+      | { readonly roleModels: Readonly<Record<string, ReadonlyArray<string>>> }
+      | { readonly refused: string } = {
+      refused: `role_models: ${problem}`,
+    };
+    return returned;
+  }
+  const cleaned: Record<string, ReadonlyArray<string>> = {};
+  for (const [key, entries] of Rec.toEntries(decoded.success)) {
+    cleaned[key] = Arr.map(entries, (entry) => Str.trim(entry));
+  }
+  const returned:
+    | { readonly roleModels: Readonly<Record<string, ReadonlyArray<string>>> }
+    | { readonly refused: string } = { roleModels: cleaned };
+  return returned;
+}
+
 export function autoCompactWindowOf(typed: string) {
   const said = Str.trim(typed);
   if (said === "auto") {
@@ -500,7 +604,7 @@ export function parseSetting(key: string, typed: string) {
         (item) => item !== "",
       );
       const bad =
-        key === "fallbacks" || key === "manager.fallbacks"
+        key === "models" || key === "fallbacks" || key === "manager.fallbacks"
           ? Option.getOrUndefined(
               Arr.findFirst(Arr.map(items, fallbackProblem), (one) => one !== null),
             )
@@ -511,7 +615,12 @@ export function parseSetting(key: string, typed: string) {
       return { value: items.length === 0 ? null : items };
     }
     case "json": {
-      const parsed = key === "claude_subagents" ? parseSubagents(said) : parseProfile(said);
+      const parsed =
+        key === "claude_subagents"
+          ? parseSubagents(said)
+          : key === "role_models"
+            ? parseRoleModels(said)
+            : parseProfile(said);
       return "refused" in parsed ? parsed : { value: said };
     }
     case "text": {

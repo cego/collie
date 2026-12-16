@@ -1,7 +1,13 @@
 import * as Arr from "effect/Array";
 import { expect, test } from "bun:test";
 import { Effect, FileSystem } from "effect";
-import { opencodeReporter, opencodeUsage } from "../src/harness";
+import {
+  autoCompactWindowFor,
+  HARNESSES,
+  opencodeReporter,
+  opencodeUsage,
+  startArgs,
+} from "../src/harness";
 import { readSource } from "../src/usage-ledger-model";
 import type { JsonObject } from "../src/schema";
 import { runEffect } from "./support/effect";
@@ -20,12 +26,29 @@ interface ReporterModule {
     }) => () => void;
   };
 }
+interface FakeModel {
+  readonly providerID: string;
+  readonly id: string;
+  limit: {
+    context?: number;
+    input?: number;
+    output?: number;
+  };
+}
+interface FakeModelRegistry {
+  readonly list: () => ReadonlyArray<FakeModel>;
+  readonly update: (providerID: string, id: string, mutate: (next: FakeModel) => void) => void;
+}
 interface UsageModule {
   readonly default: {
     readonly id: string;
     readonly setup: (api: {
-      event: { subscribe: () => AsyncIterable<OpenCodeEvent> };
-    }) => () => void;
+      event?: { subscribe: () => AsyncIterable<OpenCodeEvent> };
+      model?: {
+        transform: (fn: (registry: FakeModelRegistry) => void) => Promise<void> | void;
+        reload: () => Promise<void> | void;
+      };
+    }) => Promise<() => void> | (() => void);
   };
 }
 
@@ -168,26 +191,30 @@ test("the usage plugin records v2 step, compaction, and tool events for the usag
           data: { sessionID: "ses_main", reason: "manual", text: "summary" },
         },
       ];
-      plugin.default.setup({
-        event: {
-          subscribe: () => ({
-            [Symbol.asyncIterator]() {
-              let index = 0;
-              return {
-                next: () => {
-                  const value = events[index];
-                  index += 1;
-                  return Promise.resolve(
-                    value === undefined
-                      ? ({ value: undefined, done: true } as const)
-                      : ({ value, done: false } as const),
-                  );
+      yield* Effect.promise(() =>
+        Promise.resolve(
+          plugin.default.setup({
+            event: {
+              subscribe: () => ({
+                [Symbol.asyncIterator]() {
+                  let index = 0;
+                  return {
+                    next: () => {
+                      const value = events[index];
+                      index += 1;
+                      return Promise.resolve(
+                        value === undefined
+                          ? ({ value: undefined, done: true } as const)
+                          : ({ value, done: false } as const),
+                      );
+                    },
+                  };
                 },
-              };
+              }),
             },
           }),
-        },
-      });
+        ),
+      );
       yield* Effect.sleep("50 millis");
       const text = yield* fs.readFileString(usageFile);
       const reading = readSource({ path: usageFile, format: "opencode", parent: null }, text);
@@ -206,5 +233,121 @@ test("the usage plugin records v2 step, compaction, and tool events for the usag
         expect.objectContaining({ what: "tool", key: "call_1", chars: 11, parent: "ses_main" }),
         expect.objectContaining({ what: "compaction", key: "evt_c1", session: "ses_main" }),
       ]);
+    }),
+  ));
+
+test("the usage plugin caps model context limits above the configured auto-compact window", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const dir = yield* fs.makeTempDirectoryScoped({ prefix: "collie-oc-cap-" });
+      const usageFile = `${dir}/opencode-usage.jsonl`;
+      yield* fs.writeFileString(`${dir}/index.js`, opencodeUsage(usageFile, 300_000));
+      const plugin = yield* Effect.promise(() => {
+        const returned: Promise<UsageModule> = import(`${dir}/index.js`);
+        return returned;
+      });
+      const models: Array<FakeModel> = [
+        {
+          providerID: "opencode",
+          id: "deepseek-v4.1-flash",
+          limit: { context: 1_000_000, output: 384_000 },
+        },
+        {
+          providerID: "anthropic",
+          id: "claude-opus-4-6",
+          limit: { context: 1_000_000, input: 1_000_000, output: 64_000 },
+        },
+        {
+          providerID: "openai",
+          id: "small-model",
+          limit: { context: 200_000, input: 200_000, output: 16_000 },
+        },
+      ];
+      let reloaded = 0;
+      const registry: FakeModelRegistry = {
+        list: () => models,
+        update: (providerID, id, mutate) => {
+          for (const model of models) {
+            if (model.providerID === providerID && model.id === id) {
+              mutate(model);
+            }
+          }
+        },
+      };
+      yield* Effect.promise(() =>
+        Promise.resolve(
+          plugin.default.setup({
+            model: {
+              transform: (fn) => {
+                fn(registry);
+              },
+              reload: () => {
+                reloaded += 1;
+              },
+            },
+          }),
+        ),
+      );
+      expect(reloaded).toBe(1);
+      expect(models[0]?.limit).toEqual({ context: 300_000, output: 384_000 });
+      expect(models[1]?.limit).toEqual({ context: 300_000, input: 300_000, output: 64_000 });
+      expect(models[2]?.limit).toEqual({ context: 200_000, input: 200_000, output: 16_000 });
+    }),
+  ));
+
+test("the usage plugin leaves model limits untouched when auto-compact window is auto or null", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const dir = yield* fs.makeTempDirectoryScoped({ prefix: "collie-oc-auto-" });
+      const usageFile = `${dir}/opencode-usage.jsonl`;
+      yield* fs.writeFileString(`${dir}/index-null.js`, opencodeUsage(usageFile, null));
+      yield* fs.writeFileString(`${dir}/index-auto.js`, opencodeUsage(usageFile, "auto"));
+      let transforms = 0;
+      for (const file of [`${dir}/index-null.js`, `${dir}/index-auto.js`]) {
+        const plugin = yield* Effect.promise(() => {
+          const returned: Promise<UsageModule> = import(file);
+          return returned;
+        });
+        yield* Effect.promise(() =>
+          Promise.resolve(
+            plugin.default.setup({
+              model: {
+                transform: () => {
+                  transforms += 1;
+                },
+                reload: () => {},
+              },
+            }),
+          ),
+        );
+      }
+      expect(transforms).toBe(0);
+    }),
+  ));
+
+test("autoCompactWindowFor resolves OpenCode windows without probing --help or emitting CLI flags", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const opencode = HARNESSES.opencode!;
+      let probed = 0;
+      const help = () => {
+        probed += 1;
+        return Effect.succeed("");
+      };
+      expect(yield* autoCompactWindowFor(opencode, 300_000, help)).toEqual({
+        passed: 300_000,
+        leftOff: null,
+      });
+      expect(yield* autoCompactWindowFor(opencode, "auto", help)).toEqual({
+        passed: "auto",
+        leftOff: null,
+      });
+      expect(yield* autoCompactWindowFor(opencode, 50_000, help)).toHaveProperty("refused");
+      expect(probed).toBe(0);
+      expect(startArgs(opencode, "default", "/tmp/p.md", undefined, "auto", 300_000)).not.toContain(
+        "--autocompact",
+      );
     }),
   ));
