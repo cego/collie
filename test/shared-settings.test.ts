@@ -20,6 +20,38 @@ import { connect } from "../src/host";
 import { stopHost } from "./support/host";
 import { collie, proves } from "./support/world";
 
+test("the CLI and settings action edit cpu_hold on this Machine alone", () =>
+  proves(
+    "collie-cpu-hold-",
+    (world) =>
+      Effect.gen(function* () {
+        const key = "cpu_hold";
+        const set = yield* collie(world, ["settings", "set", key, "2.25"]);
+        expect(set.envelope.ok).toBe(true);
+        expect((yield* loadDefaults(world.config)).cpuHold).toBe(2.25);
+        const client = yield* connect(world.state);
+        yield* client.declare({ frontDoor: "desktop" });
+        const edit = (value: string) =>
+          client.setSettings({
+            request: `cpu-${value}`,
+            settings: [{ key, value, at: "2099-10-07T11:00:00.000Z" }],
+          });
+        const shared = yield* edit("off");
+        expect(Arr.map(shared.settings, (one) => one.key)).not.toContain(key);
+        for (const bad of ["0", "-1", "Infinity", "auto"]) {
+          expect(yield* edit(bad).pipe(Effect.flip)).toMatchObject({
+            reason: expect.stringContaining(key),
+          });
+        }
+        expect((yield* collie(world, ["settings", "list"])).envelope.data).toMatchObject({
+          settings: expect.arrayContaining([
+            expect.objectContaining({ key, fallback: "1.5", value: "off" }),
+          ]),
+        });
+      }).pipe(Effect.ensuring(stopHost(world.state))),
+    [],
+  ));
+
 test("a host shares its settings with when each was set, and keeps the latest edit of each", () =>
   proves(
     "collie-shared-settings-",

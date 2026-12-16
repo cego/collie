@@ -557,6 +557,7 @@ test("the Task chat's prompt has it keep the plan with task_edit_spec in the tic
         expect(prompt).toContain("task_edit_spec");
         expect(prompt).toContain("## Tickets");
         expect(prompt).toContain("**Repo:**");
+        expect(prompt).toContain("**Domain:**");
         expect(prompt).toContain("A message that starts with a sender line");
         expect(prompt).toContain("collie_do deliver");
 
@@ -569,9 +570,11 @@ test("the Task chat's prompt has it keep the plan with task_edit_spec in the tic
           "## Tickets",
           "### 01 Refuse a replay",
           "**Repo:** payments",
+          "**Domain:** backend",
           "- [ ] A second refund with the same key is refused",
           "### 02 Say why",
           "**Repo:** web",
+          "**Domain:** frontend",
           "**Blocked by:** 01",
           "- [ ] The refusal names the first refund",
           "",

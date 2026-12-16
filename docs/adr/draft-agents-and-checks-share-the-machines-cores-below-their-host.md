@@ -50,8 +50,16 @@ core the host does not want. Each command in the work slice has its own scope wi
 no systemd user manager, or on macOS, everything runs at normal weight and `collie doctor` says so
 and why. The chats are the human's and are not placed in the work slice.
 
-**D5. No load-average admission.** Nothing waits for load or CPU pressure. CPU is shared by D2 to
-D4; memory and disk are still waited for.
+**D5. Checks wait for CPU.** The cap alone let suites time out on vm-mk at loads of 40 to
+80 on 24 cores. Before a gate pass or `collie verify` takes a free slot, the host compares
+the one-minute load average with `cpu_hold` times the Machine's effective cores. At or
+above that threshold it leaves the slot free and reads again every 15 seconds. The
+Machine's own `cpu_hold` defaults to 1.5 (load 36 on vm-mk). Set it to `off` to skip this wait.
+
+The card reads `Waiting for CPU on vm-mk: load 62 on 24 cores.` The Run's log records the
+reading and how the wait ended. Like a memory wait, it can be stopped and never fails a Run.
+Only Checks wait for CPU. Agents still launch, and a running Check keeps its workers and runs
+to completion even if the load rises.
 
 ## Consequences
 

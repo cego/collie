@@ -2,13 +2,15 @@ import { Herdr } from "../src/herdr";
 import * as Str from "effect/String";
 import { pipe as pipe_ } from "effect/Function";
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { ConfigProvider, DateTime, Effect, FileSystem, Result, Schema } from "effect";
+import { ConfigProvider, DateTime, Effect, Fiber, FileSystem, Result, Schema } from "effect";
 import { foundationLayer, Registry, registryLayer } from "../src/engine";
 import { agentsLayer } from "../src/agents";
 import { land, readLanding, takeOver, writeLanding } from "../src/landing";
+import { retarget } from "../src/releasing";
 import type { Landing } from "../src/landing";
 import { forgeHttpTest } from "../src/forge/http";
 import { WorkflowError } from "../src/sdk";
+import { isString } from "../src/schema";
 import { RunRecords } from "../src/run-records";
 import { FakeBin } from "./support/bin";
 import { exec } from "./support/command";
@@ -81,6 +83,7 @@ const attempt: (forge: "gitlab" | "github", over?: Partial<Landing>) => Landing 
   state: "attempt",
   mr: URL_OF[forge],
   head: HEAD,
+  target: "main",
   at: "2026-10-20T11:00:00Z",
   ...over,
 });
@@ -92,9 +95,7 @@ for (const forge of ["gitlab", "github"] as const) {
         const fs = yield* FileSystem.FileSystem;
         const { runDir, seen, merge } = yield* landing(forge);
         expect(yield* merge()).toEqual({ _tag: "Merged", sha: MERGED });
-        expect(seen).toEqual([
-          { state: "attempt", mr: URL_OF[forge], head: HEAD, at: expect.any(String) },
-        ]);
+        expect(seen).toEqual([attempt(forge, { at: expect.any(String) })]);
         expect(yield* readLanding(runDir)).toEqual({ ...seen[0]!, state: "landed", sha: MERGED });
         expect(Str.split(yield* fs.readFileString(`${runDir}/log.txt`), "\n")).toEqual([
           `landing: attempting to merge ${URL_OF[forge]} at ${HEAD}`,
@@ -155,6 +156,30 @@ for (const forge of ["gitlab", "github"] as const) {
         expect(yield* merge()).toEqual({ _tag: "Merged", sha: MERGED });
         expect(seen).toHaveLength(1);
         expect(yield* readLanding(runDir)).toEqual(landed);
+      }),
+    ));
+
+  test(`${forge}: a replay cannot spend a landing for another target even at the same head`, () =>
+    runEffect(
+      Effect.gen(function* () {
+        const { runDir, fake } = yield* landing(forge, {
+          state: "merged",
+          mergedBy: "me",
+          mergedAt: "2026-10-20T11:01:00Z",
+        });
+        for (const saved of [attempt(forge), attempt(forge, { state: "landed", sha: MERGED })]) {
+          yield* writeLanding(runDir, saved);
+          const result = yield* land({
+            runDir,
+            mr: URL_OF[forge],
+            head: HEAD,
+            target: "other",
+            cwd: "/w",
+            run: fake.run,
+          }).pipe(Effect.provide(fake.layer));
+          expect(result._tag).toBe("MergedOutside");
+          expect(fake.model().merges ?? []).toEqual([]);
+        }
       }),
     ));
 
@@ -279,6 +304,78 @@ test("github: a merge whose every call answers 502 is transient, from how the re
     }),
   ));
 
+for (const [when, after, queued] of [
+  ["the landing check", "statusCheckRollup", false],
+  ["the landing check", "statusCheckRollup", true],
+  ["queue lookup", "mergeQueue(", false],
+  ["queue lookup", "mergeQueue(", true],
+] as const) {
+  test(`github: a retarget after ${when} prevents ${queued ? "enqueue" : "direct merge"}`, () =>
+    runEffect(
+      Effect.gen(function* () {
+        const queues = { mergeQueues: queued ? ["main", "other"] : [] };
+        const { runDir, fake } = yield* landing("github", {}, queues);
+        const http = forgeHttpTest(fake.run, (input, init) =>
+          fake.fetch(input, init).then((response) => {
+            if (isString(init?.body) && pipe_(init.body, Str.includes(after))) {
+              fake.set(model("github", { targetBranch: "other" }, queues));
+            }
+            return response;
+          }),
+        );
+        const merging = yield* Effect.forkScoped(
+          land({
+            runDir,
+            mr: URL_OF.github,
+            head: HEAD,
+            target: "main",
+            cwd: "/w",
+            run: fake.run,
+          }).pipe(Effect.provide(http)),
+        );
+        yield* Effect.yieldNow.pipe(
+          Effect.repeat({
+            until: () => merging.pollUnsafe() !== undefined || !!fake.model().enqueued,
+          }),
+        );
+        expect(fake.model().enqueued ?? []).toEqual([]);
+        expect(fake.model().merges ?? []).toEqual([]);
+        expect(yield* Fiber.join(merging)).toEqual({ _tag: "TargetMoved", target: "other" });
+        expect((yield* readLanding(runDir))?.state).toBe("withdrawn");
+      }),
+    ));
+}
+
+test("the watcher cannot move a request while its proved head is in the merge queue", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const { runDir, fake } = yield* landing("github", {}, { mergeQueues: ["main"] });
+      yield* Effect.forkScoped(
+        land({
+          runDir,
+          mr: URL_OF.github,
+          head: HEAD,
+          target: "main",
+          cwd: "/w",
+          run: fake.run,
+        }).pipe(Effect.provide(fake.layer)),
+      );
+      yield* Effect.yieldNow.pipe(
+        Effect.repeat({ until: () => fake.model().mrs[0]?.queued === HEAD }),
+      );
+      const moved = yield* retarget({
+        ref: { project: PROJECT.github, iid: "30" },
+        from: "main",
+        onto: "other",
+        projects: [],
+        cwd: "/w",
+        run: fake.run,
+      }).pipe(Effect.provide(fake.layer));
+      expect(moved.ok).toBe(false);
+      expect(fake.model().retargets ?? []).toEqual([]);
+    }),
+  ));
+
 test("github: an attempt left while queued settles as landed once the queue merges it at its head", () =>
   runEffect(
     Effect.gen(function* () {
@@ -316,7 +413,7 @@ test("gitlab: an attempt left settles as merged outside the Run when a user name
 test("a landing an older build kept is read from its Run's records", () =>
   runEffect(
     Effect.gen(function* () {
-      const kept = attempt("gitlab", { state: "landed", sha: MERGED });
+      const { target: _, ...kept } = attempt("gitlab", { state: "landed", sha: MERGED });
       yield* RunRecords.use((records) =>
         records.put("r-kept", "landing.json", stringifyJson(kept)),
       );
@@ -389,6 +486,7 @@ for (const forge of ["gitlab", "github"] as const) {
           state: "landed",
           mr: URL_OF[forge],
           head: HEAD,
+          target: "main",
           sha: MERGED,
           from: "r-failed",
         });
@@ -403,7 +501,7 @@ for (const forge of ["gitlab", "github"] as const) {
       }),
     ));
 
-  test(`${forge}: nothing is taken over from a Run that succeeded, still runs, or merged another commit`, () =>
+  test(`${forge}: nothing is taken over from a Run that succeeded, still runs, or merged another commit or target`, () =>
     runEffect(
       Effect.gen(function* () {
         const why = (runs: ReadonlyArray<ReturnType<typeof lander>>, sha = MERGED) =>
@@ -431,6 +529,11 @@ for (const forge of ["gitlab", "github"] as const) {
         expect(
           yield* why([lander(forge, "r-failed", { succeeded: false, failure: "x" })], "c0ffee"),
         ).toBe(`${URL_OF[forge]} was merged at c0ffee, not at the ${MERGED} r-failed landed`);
+        expect(
+          yield* why([
+            lander(forge, "r-failed", { succeeded: false, failure: "x" }, { target: "other" }),
+          ]),
+        ).toContain("other");
       }),
     ));
 }

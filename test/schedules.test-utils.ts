@@ -19,7 +19,7 @@ import type { World } from "./support/world";
 import { exec } from "./support/command";
 import { stringifyJson } from "../src/json";
 
-export const SHARES = 2;
+export const SHARES = 6;
 
 export const register = (share: number) => {
   const test = shardedTest(share, SHARES);

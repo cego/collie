@@ -444,6 +444,7 @@ impl App {
                 offer: offer.id.clone(),
                 input: InvokeInput {},
                 head,
+                reviewed: None,
             }),
             request,
             input: Some(input),
@@ -842,6 +843,7 @@ impl App {
                     offer: offer.id,
                     input: InvokeInput {},
                     head: None,
+                    reviewed: None,
                 });
                 self.act_in_record(installation, action, After::TookOver { run, n });
             }

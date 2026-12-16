@@ -72,7 +72,7 @@ interface DesktopSetting extends Setting {
   readonly change: (typed: string) => DesktopSettingsChange;
 }
 
-export const CHAT_HARNESSES = ["claude", "codex", "pi"];
+export const CHAT_HARNESSES = ["claude", "codex", "pi", "antigravity", "opencode"];
 export const DEFAULT_CHAT_HARNESS = "claude";
 
 const DESKTOP_SETTINGS: ReadonlyArray<DesktopSetting> = [
@@ -114,7 +114,7 @@ const SUBS: ReadonlyArray<readonly [string, (key: string) => boolean]> = [
   [
     "Who does the work",
     (key) =>
-      ["harness", "model", "effort", "fallbacks"].includes(key) ||
+      ["harness", "model", "effort", "models", "role_models", "fallbacks"].includes(key) ||
       pipe(key, Str.startsWith("manager.")),
   ],
   [
@@ -131,7 +131,8 @@ const SUBS: ReadonlyArray<readonly [string, (key: string) => boolean]> = [
   [
     "Advanced",
     (key) =>
-      pipe(key, Str.startsWith("models.")) || ["agent_profile", "claude_subagents"].includes(key),
+      pipe(key, Str.startsWith("models.")) ||
+      ["agent_profile", "claude_subagents", "decision_api_key", "decision_model"].includes(key),
   ],
   ["Release approvals", (key) => pipe(key, Str.startsWith("release."))],
   ["Toasts", (key) => pipe(key, Str.startsWith("notifications."))],

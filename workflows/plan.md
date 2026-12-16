@@ -81,6 +81,15 @@ is itself a repository. It is a path under that root: never absolute, and never 
 ticket without one, or one naming a path that is not checked out under the root, stops the
 whole hand-off.
 
+Every ticket also carries a single primary `**Domain:** <domain>` header line beside
+`**Repo:**` — one of `frontend`, `design`, `backend`, `devops`, `performance`, or
+`general`. Do not mix domains inside a single ticket: when work crosses domain boundaries
+(for example, a backend API change and a frontend UI change), split it into separate
+single-domain tickets connected by explicit `**Blocked by:**` edges (such as the frontend
+ticket blocked by the backend ticket) so each slice routes cleanly to the best model for
+its domain. Avoid artificial micro-tickets for trivial 1-line glue that naturally belongs
+with the primary domain's ticket. An unrecognized `**Domain:**` value stops the hand-off.
+
 A ticket that belongs in a merge request of its own, one a reviewer should read apart from
 the rest of its repository's work, also carries `**Change:** <name>` beside its `Repo:`
 line. Every ticket naming the same repository and Change is built on one branch and lands in

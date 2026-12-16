@@ -38,7 +38,7 @@ import { buildBoard } from "../../src/board";
 import { FrontDoorRpcs, mrId } from "../../src/board-model";
 import type { Toasted } from "../../src/board-model";
 import { factsOfView } from "../../src/runs";
-import { askingOf, mergeWatch } from "../../src/side-jobs";
+import { askingOf, mergeWatch, repairOver } from "../../src/side-jobs";
 import { requestedOver, startRequested } from "../../src/review-requests";
 import type { Intake } from "../../src/review-requests";
 import { recoverParks } from "../../src/park-recovery";
@@ -212,6 +212,7 @@ export const watching = (
               registry.wake(run, name, woke).pipe(Effect.provideContext(hosted)),
             outstanding: store.outstanding,
           },
+          repair: repairOver(registry, env(), hosted),
           requested: requestedOver(
             (suffix) => Effect.map(store.requestedEnding(suffix), (row) => row !== null),
             registry,

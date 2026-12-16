@@ -25,7 +25,7 @@ import { TOOLS } from "./tools";
 import { stringifyJson } from "./json";
 
 // WARNING: shorter than HARNESSES: chat needs a native editor, a resumable session id, and a way to add Collie's tools.
-export const CHAT_HARNESSES = ["claude", "pi"] as const;
+export const CHAT_HARNESSES = ["claude", "pi", "antigravity", "opencode"] as const;
 export type ChatHarness = (typeof CHAT_HARNESSES)[number];
 
 export const DEFAULT_CHAT_HARNESS: ChatHarness = "claude";
@@ -95,34 +95,41 @@ export function chatArgs(
   const flag = HARNESSES[harness]?.autoCompactFlag;
   const window =
     flag === undefined || autoCompactWindow === null ? [] : [flag, String(autoCompactWindow)];
-  return harness === "claude"
-    ? [
-        // WARNING: never --continue, which reopens the latest conversation in this directory, possibly someone else's.
-        "--session-id",
-        sessionId,
-        "--append-system-prompt-file",
-        files.systemPrompt,
-        "--mcp-config",
-        files.mcpConfig,
-        "--settings",
-        files.settings,
-        "--model",
-        CLAUDE_CHAT_MODEL,
-        "--effort",
-        "medium",
-        ...window,
-      ]
-    : [
-        "--session-id",
-        sessionId,
-        // WARNING: pi reads a path given here as file contents.
-        "--append-system-prompt",
-        files.systemPrompt,
-        "-e",
-        files.extension,
-        // WARNING: no context files, so the role is the appended prompt, not whatever repository the terminal is in.
-        "--no-context-files",
-      ];
+  if (harness === "claude") {
+    return [
+      // WARNING: never --continue, which reopens the latest conversation in this directory, possibly someone else's.
+      "--session-id",
+      sessionId,
+      "--append-system-prompt-file",
+      files.systemPrompt,
+      "--mcp-config",
+      files.mcpConfig,
+      "--settings",
+      files.settings,
+      "--model",
+      CLAUDE_CHAT_MODEL,
+      "--effort",
+      "medium",
+      ...window,
+    ];
+  }
+  if (harness === "antigravity") {
+    return ["--resume", sessionId, ...window];
+  }
+  if (harness === "opencode") {
+    return ["--session", sessionId, ...window];
+  }
+  return [
+    "--session-id",
+    sessionId,
+    // WARNING: pi reads a path given here as file contents.
+    "--append-system-prompt",
+    files.systemPrompt,
+    "-e",
+    files.extension,
+    // WARNING: no context files, so the role is the appended prompt, not whatever repository the terminal is in.
+    "--no-context-files",
+  ];
 }
 
 // WARNING: never sendUserMessage, which looks typed by the human; Claude has no push and is told on its next turn.
@@ -499,6 +506,7 @@ const PLAN_IN_SPEC = `Keep this Task's plan in its Task spec, never only in this
 ## Tickets
 ### 01 <ticket title>
 **Repo:** <the repository it changes>
+**Domain:** <frontend | design | backend | devops | performance | general — one primary domain per ticket; split cross-domain work with Blocked by>
 **Blocked by:** <the tickets it waits on, where one does>
 - [ ] <an acceptance criterion>`;
 

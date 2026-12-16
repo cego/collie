@@ -157,19 +157,17 @@ const offered = (scope: ChatScope | undefined) =>
     }).pipe(Effect.scoped, Effect.provide(platformLayer)),
   );
 
-test("Collie's tools offered to the Flock chat leave out collie_write and collie_edit, and refuse them, while a Project chat's keep both", () =>
+test("Collie's tools offered to the Flock chat are a Project chat's, and its collie_write goes to the Machine it names", () =>
   Effect.runPromise(
     Effect.gen(function* () {
       const flock = yield* Effect.promise(() => offered(undefined));
       const project = yield* Effect.promise(() => offered(PAYMENTS));
-      for (const name of ["collie_write", "collie_edit"]) {
-        expect(flock.names).not.toContain(name);
-        expect(project.names).toContain(name);
+      expect(flock.names).toEqual(project.names);
+      for (const name of ["collie_write", "collie_edit", "collie_ask_managers"]) {
+        expect(flock.names).toContain(name);
       }
-      expect(flock.names).toContain("collie_read");
-      expect(flock.names).toContain("collie_ask_managers");
       expect(flock.written).toMatchObject({
-        content: [{ type: "text", text: expect.stringContaining("not offered") }],
+        content: [{ type: "text", text: 'No Machine "vm-mk".' }],
       });
     }),
   ));

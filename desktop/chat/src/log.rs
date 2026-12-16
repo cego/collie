@@ -1084,6 +1084,7 @@ fn setup<S: Host>(chat: &Chat, k: &Kit) -> Option<El> {
                                         StoreSource::Codex => "Codex",
                                         StoreSource::Pi => "Pi",
                                         StoreSource::Opencode => "OpenCode",
+                                        StoreSource::Antigravity => "Antigravity",
                                         StoreSource::Collie => "Collie's records",
                                     };
                                     let said = match store.found {

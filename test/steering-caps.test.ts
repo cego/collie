@@ -101,11 +101,33 @@ test("proven is a recorded date, attribution and the other harnesses are not, an
         ),
       );
       expect(proven.sort()).toEqual([
+        "antigravity.ack",
+        "antigravity.interrupt",
+        "antigravity.now",
         "claude.ack",
         "claude.interrupt",
         "claude.now",
+        "opencode.ack",
+        "opencode.interrupt",
+        "opencode.now",
         "pi.interrupt",
       ]);
+
+      const fs = yield* FileSystem.FileSystem;
+      const doc = yield* fs.readFileString(new URL("../CAPABILITIES.md", import.meta.url).pathname);
+      for (const [harness, row] of Rec.toEntries(CAPABILITIES)) {
+        for (const [capability, record] of Rec.toEntries(row)) {
+          if (record.status !== "proven") {
+            continue;
+          }
+          const escaped = pipe_(record.version_floor, Str.replaceAll(".", String.raw`\.`));
+          const heading = new RegExp(`^### ${harness} ${escaped} — ${record.tested_at}$`, "m");
+          expect(doc).toMatch(heading);
+          const tail = Str.split(doc, heading)[1] ?? "";
+          const section = Str.split(tail, /^### /m)[0] ?? "";
+          expect(section).toMatch(new RegExp(`^\\|\\s*${capability}\\s*\\|\\s*pass\\s*\\|`, "m"));
+        }
+      }
 
       expect(needed("boundary")).toBeNull();
       // WARNING: A boundary delivery is the next prompt file, which every harness already takes.

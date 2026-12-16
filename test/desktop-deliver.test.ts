@@ -409,6 +409,11 @@ test("the Project Manager tab's Wake now, settings, Back to default and Rotate n
         { kind: "manager_set", state: "applied", note: "back to the default" },
       );
       expect(back.decoded).toEqual([{ kind: "manager_set", project: "pay", default: true }]);
+      const dropped = yield* sent(
+        { _tag: "ManagerSet", project: "pay", effort: null },
+        { kind: "manager_set", state: "applied", note: "set" },
+      );
+      expect(dropped.decoded).toEqual([{ kind: "manager_set", project: "pay", effort: null }]);
       const wake = yield* sent(
         { _tag: "ManagerSet", project: "pay", wake: { checkIn: "30m", quiet: null } },
         { kind: "manager_set", state: "applied", note: "set" },

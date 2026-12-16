@@ -152,6 +152,8 @@ pub struct ProjectManager {
     pub effort: String,
     pub state: ManagerState,
     pub overridden: bool,
+    #[serde(rename = "agentOverride", default, skip_serializing_if = "Option::is_none")]
+    pub agent_override: Option<ManagerOverride>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub woke: Option<ManagerWoke>,
     pub held: f64,
@@ -174,6 +176,16 @@ pub enum ManagerState {
     Working,
     #[serde(rename = "waiting")]
     Waiting,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ManagerOverride {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fallbacks: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -297,6 +309,8 @@ pub struct Task {
     pub shipping: Option<Option<Action>>,
     #[serde(rename = "shippingMr", default, skip_serializing_if = "Option::is_none", with = "crate::double_option")]
     pub shipping_mr: Option<Option<String>>,
+    #[serde(rename = "releaseSet", default, skip_serializing_if = "Option::is_none")]
+    pub release_set: Option<ReleaseSet>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub readiness: Option<Readiness>,
     #[serde(default, skip_serializing_if = "Option::is_none", with = "crate::double_option")]
@@ -491,6 +505,8 @@ pub enum Cause {
     CiFailed,
     #[serde(rename = "target-red")]
     TargetRed,
+    #[serde(rename = "target-conflict")]
+    TargetConflict,
     #[serde(rename = "forge-unavailable")]
     ForgeUnavailable,
     #[serde(rename = "remote-unavailable")]
@@ -777,6 +793,20 @@ pub enum Settled {
     Abandoned,
     #[serde(rename = "superseded")]
     Superseded,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ReleaseSet {
+    pub workflow: String,
+    pub members: Vec<Member>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Member {
+    pub run: String,
+    pub offer: String,
+    pub mr: String,
+    pub head: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -3517,6 +3547,8 @@ pub struct Invoke {
     pub input: InvokeInput,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub head: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reviewed: Option<std::collections::BTreeMap<String, String>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -3902,8 +3934,8 @@ pub struct ManagerSet {
     pub project: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub effort: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none", with = "crate::double_option")]
+    pub effort: Option<Option<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fallbacks: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -3969,6 +4001,10 @@ pub enum ManagerRotateTag {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct OffersSuccessItem {
+    #[serde(rename = "pinsHead", default, skip_serializing_if = "Option::is_none")]
+    pub pins_head: Option<bool>,
+    #[serde(rename = "releaseSet", default, skip_serializing_if = "Option::is_none")]
+    pub release_set: Option<bool>,
     #[serde(rename = "textField", default, skip_serializing_if = "Option::is_none")]
     pub text_field: Option<String>,
     pub id: String,
@@ -4522,6 +4558,8 @@ pub enum Subscription {
     Claude,
     #[serde(rename = "chatgpt")]
     Chatgpt,
+    #[serde(rename = "antigravity")]
+    Antigravity,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -4556,6 +4594,8 @@ pub enum Source {
     ClaudeStatusLine,
     #[serde(rename = "codex-app-server")]
     CodexAppServer,
+    #[serde(rename = "agy-usage")]
+    AgyUsage,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -5864,6 +5904,8 @@ pub enum StoreSource {
     Pi,
     #[serde(rename = "opencode")]
     Opencode,
+    #[serde(rename = "antigravity")]
+    Antigravity,
     #[serde(rename = "collie")]
     Collie,
 }

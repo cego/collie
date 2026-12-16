@@ -17,7 +17,7 @@ import { forgeOnPath, FORGE_HOST, PROJECT, serveForges } from "./support/forge";
 
 const encode = flow(Schema.encodeResult(Schema.fromJsonString(Schema.Unknown)), Result.getOrThrow);
 
-export const SHARES = 2;
+export const SHARES = 4;
 
 export const register = (share: number) => {
   const test = shardedTest(share, SHARES);

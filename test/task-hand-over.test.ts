@@ -34,6 +34,7 @@ A second refund of one order leaves it refunded once.
 ### 01 Refuse a replay
 
 **Repo:** .
+**Domain:** backend
 
 ### 02 Show the refund
 
@@ -55,12 +56,14 @@ A second refund of one order leaves it refunded once.
 ### 01 Refuse a replay
 
 **Repo:** .
+**Domain:** backend
 
 - [ ] A second refund of one order is refused
 
 ### 02 Show the refund
 
 **Repo:** .
+**Domain:** frontend
 **Blocked by:** 1
 
 - [ ] The order's history shows one refund
@@ -260,13 +263,23 @@ test("a Task's hand-over names a ticket with no criteria and one naming no repos
         expect(unready?.missing).toEqual([
           'ticket 1 "Refuse a replay" has no acceptance criteria',
           'ticket 2 "Show the refund" names no repository',
+          'ticket 2 "Show the refund" names no domain',
         ]);
-        yield* edit(desk, task, READY, 1);
-        const ready = yield* until(
+        const badDomainSpec = Str.replace("**Domain:** frontend", "**Domain:** mobile")(READY);
+        yield* edit(desk, task, badDomainSpec, 1);
+        const badDomain = yield* until(
           () => handOverOf(world, task),
           (read) => read?.revision === 2,
         );
-        expect(ready).toEqual({ revision: 2, tickets: 2, criteria: 3, missing: [], started: null });
+        expect(badDomain?.missing).toEqual([
+          'ticket 2 "Show the refund" names an unrecognized domain "mobile" (expected one of frontend, design, backend, devops, performance, general)',
+        ]);
+        yield* edit(desk, task, READY, 2);
+        const ready = yield* until(
+          () => handOverOf(world, task),
+          (read) => read?.revision === 3,
+        );
+        expect(ready).toEqual({ revision: 3, tickets: 2, criteria: 3, missing: [], started: null });
         expect(yield* handOverOf(world, bare)).toEqual({
           revision: 0,
           tickets: 0,
@@ -310,6 +323,7 @@ test("a human's task_start writes the revision out in the Task's folder and star
         ]);
         const second = yield* fs.readFileString(`${plan}/issues/02-show-the-refund.md`);
         expect(second).toContain("**Repo:** .");
+        expect(second).toContain("**Domain:** frontend");
         expect(second).toContain("**Blocked by:** 1");
         expect(second).toContain("- [ ] The refund's amount is the order's");
 

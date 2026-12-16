@@ -17,7 +17,9 @@ import {
 import type { AtDispatch, CheckoutNow, HandOverGiven, HandOverState } from "./hand-over";
 import { readIntent } from "./intent";
 import { appendRunJournal, readRunJournal, runJournal } from "./journal";
+import * as Rec from "effect/Record";
 import * as Struct from "effect/Struct";
+import { CommandLine } from "effect/process";
 import * as Num from "effect/Number";
 import * as Arr from "effect/Array";
 import * as Str from "effect/String";
@@ -92,6 +94,7 @@ import type { CompactionDeps, CompactionPorts, ControlRecord } from "./compactio
 import {
   COMPACTION_PORTS,
   OPENCODE_USAGE,
+  opencodePassword,
   atLeast,
   installedVersion,
   questionsSince,
@@ -110,7 +113,7 @@ import type { AskedCall, AgentQuestion } from "./compactors";
 import { RECOMMENDED_MARKER, questionRepair, shortfallOf, solutionsOf } from "./question-standard";
 import { UNPROVABLE, endAgent, rootOf } from "./agent-end";
 import type { EndDeps } from "./agent-end";
-import { boundThread, withCodex } from "./codex";
+import { boundThread, cachedBoundThread, withCodex } from "./codex";
 import { kindForRole } from "./cards";
 import { narrativeOf } from "./narrative-model";
 import { Oversight } from "./oversight";
@@ -122,6 +125,18 @@ import {
   readConfig,
 } from "./config";
 import type { Defaults } from "./config";
+import {
+  entryString,
+  isWorkDomain,
+  planRoute,
+  providerOf,
+  ROUTING_SOURCES,
+  WORK_DOMAINS,
+} from "./routing";
+import type { RoutingSource, WorkDomain } from "./routing";
+import { detectRepoDomain } from "./repo-domain";
+import { classifyDomain } from "./decision-classifier";
+import type { DecisionTransport } from "./decision-classifier";
 import { autoModeBlock, autoModeFacts } from "./automode";
 import type { AutoModeBlock, RunAuthority } from "./automode";
 import { shell } from "./mr";
@@ -139,8 +154,11 @@ import type * as Types from "effect/Types";
 import { bodySections, layers, personaHoles, skillDirs, skillFile } from "./definitions";
 import { currentEnv, selfCommand } from "./env";
 import type { PluginEnv } from "./env";
+import type { AutoCompactWindow } from "./settings";
+import { agyHookScript, agyMcpScript, ensureAgyConfig } from "./antigravity";
 import {
   HARNESSES,
+  OPENCODE_PLUGIN_PACKAGE,
   foldPreferences,
   autoCompactWindowFor,
   installedHelp,
@@ -291,12 +309,20 @@ export interface AgentAsk {
   readonly outputSubmit?: "file" | "tool";
 }
 
+export const RoutingProvenance = Schema.Struct({
+  role: Schema.String,
+  domain: Schema.Literals(WORK_DOMAINS),
+  source: Schema.Literals(ROUTING_SOURCES),
+});
+export type RoutingProvenance = typeof RoutingProvenance.Type;
+
 export const AgentChoiceSchema = Schema.Struct({
   ...RanOn.fields,
   claudeSubagents: Schema.optionalKey(ClaudeSubagents),
   from: Schema.optionalKey(RanOn),
   why: Schema.optionalKey(Schema.String),
   next: Schema.optionalKey(RanOn),
+  routing: Schema.optionalKey(RoutingProvenance),
 });
 export type ChosenAgent = typeof AgentChoiceSchema.Type;
 
@@ -404,6 +430,16 @@ const answerTitle = (asked: AskedQuestion | undefined) =>
   Option.getOrUndefined(Arr.findFirst(asked?.options ?? [], (one) => one.id === asked?.answer))
     ?.title ?? asked?.answer;
 
+export interface ChooseWork {
+  readonly runId: string;
+  readonly operation: string;
+  readonly role?: string;
+  readonly domain?: WorkDomain;
+  readonly cwd?: string;
+  readonly avoidProvider?: string;
+  readonly promptSummary?: string;
+}
+
 export interface AgentsApi {
   readonly outputFor: (runId: string, operation: string) => string;
   readonly skills: (names: ReadonlyArray<string>) => Effect.Effect<ReadonlyMap<string, string>>;
@@ -431,7 +467,7 @@ export interface AgentsApi {
   readonly unhealthy: (launched: Launched) => Effect.Effect<string>;
   readonly choose: (
     layers: ReadonlyArray<Preferences | undefined>,
-    work: { readonly runId: string; readonly operation: string },
+    work: ChooseWork,
     spent?: ReadonlyArray<SpentChoice>,
   ) => Effect.Effect<ChosenAgent, WorkflowError>;
   readonly choiceOf: (
@@ -612,6 +648,9 @@ interface Doing<Output extends OutputContract> {
   readonly cwd?: string;
   readonly output?: Output;
   readonly role?: string;
+  readonly domain?: WorkDomain;
+  readonly avoidProvider?: string;
+  readonly peerChoice?: Pick<AgentChoice, "harness" | "model">;
   readonly agent?: string;
   readonly workflow?: string;
   readonly skill?: string;
@@ -767,12 +806,41 @@ export const agentWork: <
       ...scopes,
       ceilingIn(given),
     ];
+    const avoidProvider =
+      given.avoidProvider ??
+      (given.peerChoice === undefined ? undefined : providerOf(given.peerChoice));
+    const chooseWork: Types.Mutable<ChooseWork> = {
+      runId: work.runId,
+      operation: work.operation,
+      role,
+      cwd: work.cwd,
+      promptSummary: prompt.text,
+    };
+    const optionDomainRaw = Str.toLowerCase(Str.trim(place.options.domain ?? ""));
+    if (optionDomainRaw !== "" && !isWorkDomain(optionDomainRaw)) {
+      return yield* new WorkflowError({
+        reason: `invalid domain "${optionDomainRaw}"; expected one of ${Arr.join(WORK_DOMAINS, ", ")}`,
+      });
+    }
+    const explicitDomain =
+      given.domain ??
+      (optionDomainRaw !== "" && isWorkDomain(optionDomainRaw) ? optionDomainRaw : undefined);
+    if (explicitDomain !== undefined) {
+      chooseWork.domain = explicitDomain;
+    }
+    if (avoidProvider !== undefined) {
+      chooseWork.avoidProvider = avoidProvider;
+    }
     const choice = yield* Activity.make({
       name: `${work.operation}.agent`,
       success: AgentChoiceSchema,
       error: WorkflowError,
-      execute: held === null ? agents.choose(layers, work) : Effect.succeed(held),
+      execute: held === null ? agents.choose(layers, chooseWork) : Effect.succeed(held),
     });
+    const fallbackWork: ChooseWork =
+      chooseWork.domain === undefined && choice.routing !== undefined
+        ? { ...chooseWork, domain: choice.routing.domain }
+        : chooseWork;
     const ask: Types.Mutable<AgentAsk> = {
       runId: work.runId,
       operation: work.operation,
@@ -1364,11 +1432,14 @@ export const agentWork: <
         name: `${work.operation}.fallback-${n}.agent`,
         success: AgentChoiceSchema,
         error: WorkflowError,
-        execute: agents.choose(layers, work, spent),
+        execute: agents.choose(layers, fallbackWork, spent),
       });
       if (nothingHasRoom(next)) {
         const room = untilUsageRoom(
-          Effect.map(agents.choose(layers, work, spent), (chosen) => !nothingHasRoom(chosen)),
+          Effect.map(
+            agents.choose(layers, fallbackWork, spent),
+            (chosen) => !nothingHasRoom(chosen),
+          ),
           READING_EVERY_MS,
         ).pipe(
           Effect.as(out),
@@ -1934,6 +2005,10 @@ export interface AgentHost {
   readonly model: string;
   readonly effort?: string;
   readonly models?: Readonly<Record<string, ReadonlyArray<string>>>;
+  readonly modelPool?: ReadonlyArray<string>;
+  readonly roleModels?: Readonly<Record<string, ReadonlyArray<string>>>;
+  readonly decisionTransport?: DecisionTransport;
+  readonly decisionTimeoutMs?: number;
   readonly catalogue?: Effect.Effect<MachineCatalogue>;
   readonly readings?: Effect.Effect<ReadonlyArray<UsageReading>>;
   readonly ownReading?: (agent: string) => Effect.Effect<UsageReading | null>;
@@ -2193,32 +2268,36 @@ const makeAgents: (
   const promptFile = (ask: AgentAsk) => `${dirFor(ask.runId)}/${stemOf(ask)}.prompt.md`;
   const sessionFileOf = (about: { readonly runId: string; readonly operation: string }) =>
     `${dirFor(about.runId)}/${stemOf(about)}.session`;
-  const withReporter = (ask: AgentAsk, settings: JsonObject, resumed: string | null) =>
+  const withOpencodePlugin = (
+    ask: AgentAsk,
+    agent: string,
+    settings: JsonObject,
+    resumed: string | null,
+    autoCompactWindow: AutoCompactWindow | null,
+  ) =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const sessionFile = sessionFileOf(ask);
       // WARNING: an earlier launch of this step may have left a session file that would be read as this launch's.
       yield* fs.remove(sessionFile, { force: true }).pipe(Effect.orDie);
-      const reporter = `${dirFor(ask.runId)}/${stemOf(ask)}.status.js`;
+      const pluginDir = `${dirFor(ask.runId)}/${stemOf(ask)}.opencode-plugin`;
+      const into = `${yield* controlDir(host.env.stateDir, agent)}/${OPENCODE_USAGE}`;
+      yield* write(`${pluginDir}/package.json`, OPENCODE_PLUGIN_PACKAGE);
+      yield* write(`${pluginDir}/index.js`, opencodeUsage(into, autoCompactWindow));
       yield* write(
-        reporter,
+        `${pluginDir}/tui.js`,
         opencodeReporter(
           resumed === null
             ? { sessionFile, tty: "/dev/tty" }
             : { sessionFile, tty: "/dev/tty", session: resumed },
         ),
       );
-      const plugins = isJsonArray(settings.plugin) ? settings.plugin : [];
-      return { ...settings, plugin: [...plugins, `file://${reporter}`] };
-    });
-  // WARNING: Collie's usage plugin goes after every other plugin.
-  const withUsage = (ask: AgentAsk, agent: string, settings: JsonObject) =>
-    Effect.gen(function* () {
-      const plugin = `${dirFor(ask.runId)}/${stemOf(ask)}.usage.js`;
-      const into = `${yield* controlDir(host.env.stateDir, agent)}/${OPENCODE_USAGE}`;
-      yield* write(plugin, opencodeUsage(into));
-      const plugins = isJsonArray(settings.plugin) ? settings.plugin : [];
-      return { ...settings, plugin: [...plugins, `file://${plugin}`] };
+      const prior = isJsonArray(settings.plugins)
+        ? settings.plugins
+        : isJsonArray(settings.plugin)
+          ? settings.plugin
+          : [];
+      return { ...settings, plugins: [...prior, pluginDir] };
     });
   const withSession = (
     launched: Launched,
@@ -2246,7 +2325,7 @@ const makeAgents: (
       }
       const recorded: Launched = {
         ...launched,
-        agentSession: { kind: launched.harness, value: id },
+        agentSession: { kind: adapterFor(launched.harness).kind, value: id },
       };
       yield* recordLaunch(recorded);
       return recorded;
@@ -2261,6 +2340,10 @@ const makeAgents: (
       const record = yield* readControl(host.env.stateDir, launched.agent);
       if (record?.endpoint == null) {
         return null;
+      }
+      const cached = cachedBoundThread(record.endpoint, record.cwd);
+      if (cached !== null) {
+        return cached;
       }
       return yield* withCodex(record.endpoint, (client) => boundThread(client, record.cwd));
     }).pipe(Effect.orElseSucceed(() => null));
@@ -2875,8 +2958,32 @@ const makeAgents: (
     const submits = (ask.outputSubmit ?? config.output_submit) === "tool";
     const serverEnv = submits ? { ...roleEnv, COLLIE_OUTPUT_SUBMIT: "tool" } : roleEnv;
     const configFile = `${dirFor(ask.runId)}/${stemOf(ask)}.mcp.json`;
-    const extension = `${dirFor(ask.runId)}/${stemOf(ask)}.tools.ts`;
+    const extension =
+      adapter.id === "antigravity"
+        ? `${dirFor(ask.runId)}/${stemOf(ask)}.agy-mcp.sh`
+        : `${dirFor(ask.runId)}/${stemOf(ask)}.tools.ts`;
     yield* write(configFile, mcpConfig(command, serverEnv));
+    const agyEnv: Record<string, string> = {};
+    if (adapter.id === "antigravity") {
+      const fs = yield* FileSystem.FileSystem;
+      yield* ensureAgyConfig(host.env.home).pipe(Effect.ignore);
+      const sessionFile = sessionFileOf(ask);
+      yield* fs.remove(sessionFile, { force: true }).pipe(Effect.orDie);
+      yield* write(extension, agyMcpScript(command, serverEnv));
+      yield* fs.chmod(extension, 0o700).pipe(Effect.orDie);
+      const hookFile = `${dirFor(ask.runId)}/${stemOf(ask)}.agy-hook.sh`;
+      yield* write(
+        hookFile,
+        agyHookScript(
+          command,
+          yield* controlDir(host.env.stateDir, agent),
+          sessionFile,
+          "/dev/tty",
+        ),
+      );
+      yield* fs.chmod(hookFile, 0o700).pipe(Effect.orDie);
+      agyEnv.COLLIE_AGY_HOOK = hookFile;
+    }
     if (adapter.id === "pi") {
       yield* write(
         extension,
@@ -2910,12 +3017,16 @@ const makeAgents: (
             host.env.raw.OPENCODE_CONFIG_CONTENT,
           )
         : undefined;
-    const reported =
-      adapter.id === "opencode"
-        ? yield* withReporter(ask, operators ?? {}, session?.resumed === true ? session.id : null)
-        : operators;
     const settings =
-      adapter.id === "opencode" ? yield* withUsage(ask, agent, reported ?? {}) : reported;
+      adapter.id === "opencode"
+        ? yield* withOpencodePlugin(
+            ask,
+            agent,
+            operators ?? {},
+            session?.resumed === true ? session.id : null,
+            window.passed,
+          )
+        : operators;
     const mcp = adapter.mcp({
       command,
       env: serverEnv,
@@ -2923,12 +3034,28 @@ const makeAgents: (
       extension,
       settings,
       effort: ask.effort,
+      model: ask.model ?? host.model,
     });
     return yield* withControlLock(
       host.env.stateDir,
       agent,
       Effect.gen(function* () {
-        const env = envLines(profile.env ?? {}, host.env.home);
+        const envEntries = (record: Readonly<Record<string, string>>) => Rec.toEntries(record);
+        const extraEnv =
+          adapter.id === "opencode"
+            ? yield* Effect.forEach(
+                [
+                  ...envEntries(serverEnv),
+                  ...envEntries(adapter.env ?? {}),
+                  ...envEntries(mcp.env),
+                ],
+                ([key, value]) =>
+                  Effect.orDie(Effect.fromResult(CommandLine.quote(value))).pipe(
+                    Effect.map((quoted) => `export ${key}=${quoted}`),
+                  ),
+              )
+            : [];
+        const env = [...envLines(profile.env ?? {}, host.env.home), ...extraEnv];
         const controls = yield* installControls(
           compactionDeps(host, ask.runId),
           {
@@ -2999,6 +3126,13 @@ const makeAgents: (
         const named = { [RUN_LABEL]: ask.runId, operation: ask.operation };
         const labels = ask.task === null ? named : { ...named, task: ask.task };
         const opened = session === null ? null : sessionArgs(adapter.id, session);
+        const opencodeAuth: Record<string, string> = {};
+        if (adapter.id === "opencode") {
+          const password = yield* opencodePassword(yield* controlDir(host.env.stateDir, agent));
+          if (password !== null) {
+            opencodeAuth.OPENCODE_SERVER_PASSWORD = password;
+          }
+        }
         const terminal = yield* host.herdr
           .agentLaunch({
             name: agent,
@@ -3015,6 +3149,8 @@ const makeAgents: (
               ...serverEnv,
               ...adapter.env,
               ...mcp.env,
+              ...opencodeAuth,
+              ...agyEnv,
               ...launchEnv,
               ...threads,
               ...owner,
@@ -3394,6 +3530,13 @@ const makeAgents: (
             launched,
             boundThreadOf(launched),
             "Codex's App Server named no thread",
+          );
+        }
+        if (!alive && adapter.id === "antigravity" && session === null) {
+          return yield* withSession(
+            launched,
+            openedSession(launched),
+            "Antigravity opened no session",
           );
         }
         return launched;
@@ -4097,12 +4240,16 @@ const makeAgents: (
   const turnBegun = new Set<string>();
   const resuming = Semaphore.makeUnsafe(1);
 
-  const posting: (base: string, session: string) => DeliveringHerdr = (base, session) => ({
+  const posting: (base: string, session: string, password: string | null) => DeliveringHerdr = (
+    base,
+    session,
+    password,
+  ) => ({
     agentList: () => host.herdr.agentList(),
     agentSendKeys: (target, keys) => host.herdr.agentSendKeys(target, keys),
     agentStatus: (target) => host.herdr.agentStatus(target),
     agentPrompt: (_target, text) =>
-      promptAsync(base, session, text).pipe(
+      promptAsync(base, session, text, password).pipe(
         Effect.as("unobserved" as const),
         Effect.mapError((cause) => new HerdrError({ message: cause.message, detail: "" })),
       ),
@@ -4279,7 +4426,8 @@ const makeAgents: (
             ? ((yield* readControl(host.env.stateDir, agent))?.endpoint ?? null)
             : null;
         if (base !== null && had !== null) {
-          delivery = { ...delivery, herdr: posting(base, had) };
+          const password = yield* opencodePassword(yield* controlDir(host.env.stateDir, agent));
+          delivery = { ...delivery, herdr: posting(base, had, password) };
         }
         const sent = yield* deliver(now, told, delivery);
         yield* log(
@@ -5187,9 +5335,37 @@ const makeAgents: (
     untilStopped: (runId) => under(untilControlSet(runId, STOP)),
     wakes: wakesOf,
     unhealthy,
-    choose: (layers, { runId, operation }, spent = []) =>
+    choose: (layers, work, spent = []) =>
       under(
         Effect.gen(function* () {
+          const { runId, operation } = work;
+          const role = work.role ?? operation;
+          const defaults = yield* loadDefaults(host.env.userDir).pipe(
+            Effect.orElseSucceed(() => FALLBACK_DEFAULTS),
+          );
+          const repoDomain =
+            work.domain ??
+            (work.cwd === undefined
+              ? "general"
+              : yield* detectRepoDomain(work.cwd).pipe(
+                  Effect.mapError((cause) => new WorkflowError({ reason: cause.message })),
+                ));
+          const decisionApiKey =
+            Str.trim(host.env.raw["GEMINI_API_KEY"] ?? "") || defaults.decisionApiKey;
+          const promptSummary = Str.trim(work.promptSummary ?? "");
+          const domain =
+            work.domain === undefined &&
+            repoDomain === "general" &&
+            decisionApiKey !== "" &&
+            promptSummary !== ""
+              ? yield* classifyDomain({
+                  promptSummary,
+                  apiKey: decisionApiKey,
+                  model: defaults.decisionModel,
+                  timeoutMs: host.decisionTimeoutMs,
+                  transport: host.decisionTransport,
+                })
+              : repoDomain;
           const raw = (yield* readConfig(host.env.userDir).pipe(
             Effect.mapError((cause) => new WorkflowError({ reason: String(cause) })),
           )).claude_subagents;
@@ -5208,16 +5384,12 @@ const makeAgents: (
             claudeSubagents: policy,
           };
           const readings = yield* host.readings ?? Effect.succeed([]);
-          const chain =
-            host.fallbacks ??
-            loadDefaults(host.env.userDir).pipe(
-              Effect.map(({ fallbacks }) => fallbacks),
-              Effect.orElseSucceed(() => []),
-            );
+          const fallbacks = yield* host.fallbacks ?? Effect.succeed(defaults.fallbacks);
+          const modelPool = host.modelPool ?? defaults.modelPool;
+          const roleModels = host.roleModels ?? defaults.roleModels;
           const now = yield* Clock.currentTimeMillis;
           const read = roomFor(readings, now);
           const out = Arr.map(spent, (one) => ({ ...one, on: pinned(one.on) }));
-          const fallbacks = yield* chain;
           const catalogue = host.catalogue === undefined ? undefined : yield* host.catalogue;
           const room: Room = (choice, upTo) => {
             const judged = read(choice, upTo);
@@ -5229,9 +5401,59 @@ const makeAgents: (
             );
             return judged.room && ran !== undefined ? { room: false, why: ran.why } : judged;
           };
+          const foldedAbove = foldPreferences(layers);
+          const explicitAbove =
+            foldedAbove.harness !== undefined || foldedAbove.model !== undefined;
+          const plan = explicitAbove
+            ? null
+            : planRoute({
+                role,
+                domain,
+                modelPool,
+                roleModels,
+                avoidProvider: work.avoidProvider,
+                effortHint: foldedAbove.effort ?? configured.effort,
+                extraModels: host.models,
+                catalogue,
+              });
+          const routedPrimary = plan !== null && plan.primary !== null ? plan.primary : null;
+          const routedConfigured: Types.Mutable<Preferences> | null =
+            routedPrimary === null
+              ? null
+              : { harness: routedPrimary.harness, model: routedPrimary.model };
+          if (routedConfigured !== null && routedPrimary !== null) {
+            if (routedPrimary.effort !== null) {
+              routedConfigured.effort = routedPrimary.effort;
+            }
+            if (routedPrimary.harness === "claude" && policy !== undefined) {
+              routedConfigured.claudeSubagents = policy;
+            }
+          }
+          const effectiveConfigured: Preferences = routedConfigured ?? configured;
+          const effectiveLayers =
+            routedPrimary === null
+              ? layers
+              : Arr.map(layers, (layer) => {
+                  if (layer === undefined || layer.effort === undefined) {
+                    return layer;
+                  }
+                  const { effort: _ignored, ...rest } = layer;
+                  return rest;
+                });
+          const effectiveFallbacks =
+            plan === null || plan.fallbacks.length === 0
+              ? fallbacks
+              : [
+                  ...Arr.map(plan.fallbacks, entryString),
+                  ...Arr.filter(
+                    fallbacks,
+                    (entry) => !Arr.some(plan.fallbacks, (one) => entryString(one) === entry),
+                  ),
+                ];
+          const source: RoutingSource = explicitAbove ? "explicit" : (plan?.source ?? "default");
           const resolved = resolveWithRoom(
-            [configured, ...layers],
-            fallbacks,
+            [effectiveConfigured, ...effectiveLayers],
+            effectiveFallbacks,
             room,
             host.models,
             catalogue,
@@ -5241,8 +5463,8 @@ const makeAgents: (
           }
           const { choice, from, why, skipped } = resolved.chosen;
           const after = resolveWithRoom(
-            [configured, ...layers],
-            fallbacks,
+            [effectiveConfigured, ...effectiveLayers],
+            effectiveFallbacks,
             (one, upTo) =>
               sameUsage(pinned(one), pinned(choice))
                 ? { room: false, why: "spent" }
@@ -5262,7 +5484,10 @@ const makeAgents: (
           } else if (spent.length === 0 && why !== null) {
             yield* log(runId, `${operation}: stays on ${said(choice)}: ${why}`);
           }
-          const chosen: Types.Mutable<ChosenAgent> = { ...choice };
+          const chosen: Types.Mutable<ChosenAgent> = {
+            ...choice,
+            routing: { role, domain, source },
+          };
           fellBack(chosen, from, why);
           if (next !== null) {
             chosen.next = { harness: next.harness, model: next.model, effort: next.effort };

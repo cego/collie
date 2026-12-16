@@ -1,0 +1,32 @@
+name: Prebuilt Ghostty VT
+description: Restore prebuilt libghostty-vt and bindings keyed by vendor/ghostty SHA, or set up Zig to build them once
+runs:
+  using: composite
+  steps:
+    - id: sha
+      shell: bash
+      run: |
+        sha=$(git ls-tree HEAD desktop/vendor/ghostty | awk '{print $3}')
+        echo "sha=$sha" >> "$GITHUB_OUTPUT"
+        echo "GHOSTTY_VT_PREBUILT_DIR=$RUNNER_TEMP/ghostty-prebuilt" >> "$GITHUB_ENV"
+    - id: cache
+      uses: actions/cache@v6
+      with:
+        path: |
+          ${{ runner.temp }}/ghostty-prebuilt
+          desktop/vendor/ghostty/src/font/res
+        key: ghostty-vt-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.sha.outputs.sha }}-${{ hashFiles('desktop/ghostty-sys/build.rs') }}
+    - if: steps.cache.outputs.cache-hit != 'true'
+      shell: bash
+      run: |
+        git submodule update --init --depth 1 desktop/vendor/ghostty
+        echo "GHOSTTY_VT_WRITE_PREBUILT=1" >> "$GITHUB_ENV"
+    - if: steps.cache.outputs.cache-hit != 'true' && runner.os == 'Linux'
+      uses: ./.github/actions/apt-install
+      with:
+        packages: libclang-dev
+    - if: steps.cache.outputs.cache-hit != 'true'
+      uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+      with:
+        version: 0.17.1
+        use-tool-cache: true

@@ -866,7 +866,7 @@ fn beside_rail(app: &App, k: &Kit, layer: &mut Vec<El>, width: f32) -> El {
     let rail = col()
         .px(24.0)
         .pt(16.0)
-        .child(pages::manager::rail(app, k, scope, face, narrow));
+        .child(pages::manager::rail(app, k, scope, face, narrow, layer));
     let board = col().grow(1.0).shrink().min_h(0.0).child(board);
     let (shelf, first, second) = if narrow {
         (col(), rail.w_full(), board)

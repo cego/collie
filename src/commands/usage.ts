@@ -10,6 +10,9 @@ import { current, resetPhrase } from "../usage-model";
 import type { UsageReading } from "../usage-model";
 import { answering, cliDoor } from "./shared";
 
+const padSub = (subscription: string) =>
+  subscription.length >= 8 ? `${subscription} ` : pipe_(subscription, Str.padEnd(8));
+
 export function usageLines(readings: ReadonlyArray<UsageReading>, now: number) {
   return Arr.join(
     Arr.flatMap(readings, (reading) => {
@@ -17,7 +20,7 @@ export function usageLines(readings: ReadonlyArray<UsageReading>, now: number) {
         Arr.filter([reading.plan, reading.accountLabel], (part) => part !== null),
         " · ",
       );
-      const head = `${pipe_(reading.subscription, Str.padEnd(8))}${who === "" ? "" : `${who}  `}`;
+      const head = `${padSub(reading.subscription)}${who === "" ? "" : `${who}  `}`;
       const windows = Arr.map(reading.windows, (read) => {
         const window = current(read, now);
         const used = `${window.label} ${Math.round(window.usedPercent)}%${window.reached ? " (reached)" : ""}`;
@@ -32,7 +35,7 @@ export function usageLines(readings: ReadonlyArray<UsageReading>, now: number) {
           : windows.length === 0
             ? reading.problem
             : `${reading.problem}; ${age}`;
-      return [...windows, `${pipe_(reading.subscription, Str.padEnd(8))}${said}`];
+      return [...windows, `${padSub(reading.subscription)}${said}`];
     }),
     "\n",
   );

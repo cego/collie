@@ -29,7 +29,7 @@ import { RELAUNCH, RunRecords } from "../src/run-records";
 import { appendLine } from "../src/steering";
 import { registerAgent, scopeFor } from "../src/registry";
 import { COMPACT_AT_TOKENS } from "../src/settings";
-import { COMPACTION_PORTS, codexPort } from "../src/compactors";
+import { COMPACTION_PORTS, codexPort, writeEvent } from "../src/compactors";
 import { isString } from "../src/schema";
 
 const asJson = flow(Schema.encodeResult(Schema.fromJsonString(Schema.Unknown)), Result.getOrThrow);
@@ -133,7 +133,19 @@ const hostOf: () => AgentHost = () => ({
       ...COMPACTION_PORTS.opencode!,
       gate: Effect.void,
       install: (ctx) =>
-        COMPACTION_PORTS.opencode!.install({ ...ctx, session: ctx.session ?? "ses_notes" }),
+        Effect.gen(function* () {
+          const listener = Bun.listen({
+            hostname: "127.0.0.1",
+            port: 0,
+            socket: { data: () => {} },
+          });
+          const port = listener.port;
+          listener.stop(true);
+          const session = ctx.session ?? "ses_notes";
+          const endpoint = `http://127.0.0.1:${port}`;
+          yield* writeEvent(ctx.dir, { session, kind: "session" });
+          return { args: ["--server", endpoint, "--session", session], endpoint };
+        }),
     },
   },
 });
@@ -459,7 +471,7 @@ test("a core holder loss mid-Run starts each agent of the Run again in its own s
           const runId = yield* started("claude,codex,pi,opencode", "r1");
           const named = (operation: string) => agentName(runId, operation, null, 1);
           yield* until(
-            () => fs.exists(`${dir()}/agents/${runId}/opencode.status.js`),
+            () => fs.exists(`${dir()}/agents/${runId}/opencode.opencode-plugin/tui.js`),
             (there) => there,
           );
           yield* fs.writeFileString(`${dir()}/agents/${runId}/opencode.session`, "ses_notes");
@@ -596,7 +608,7 @@ test("an OpenCode agent started again that never reports idle is not told to car
           const runId = yield* started("opencode", "r1");
           const agent = agentName(runId, "opencode", null, 1);
           yield* until(
-            () => fs.exists(`${dir()}/agents/${runId}/opencode.status.js`),
+            () => fs.exists(`${dir()}/agents/${runId}/opencode.opencode-plugin/tui.js`),
             (there) => there,
           );
           yield* fs.writeFileString(`${dir()}/agents/${runId}/opencode.session`, "ses_notes");
@@ -637,7 +649,7 @@ test("an OpenCode agent started again with compaction off is told to carry on th
           const runId = yield* started("opencode", "r1");
           const agent = agentName(runId, "opencode", null, 1);
           yield* until(
-            () => fs.exists(`${dir()}/agents/${runId}/opencode.status.js`),
+            () => fs.exists(`${dir()}/agents/${runId}/opencode.opencode-plugin/tui.js`),
             (there) => there,
           );
           yield* fs.writeFileString(`${dir()}/agents/${runId}/opencode.session`, "ses_notes");
