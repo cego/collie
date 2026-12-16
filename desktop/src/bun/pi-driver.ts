@@ -101,21 +101,6 @@ export default function(pi) {
       );
       const env = childEnv();
       const codeMode = piChatCodeMode(env);
-      const tools = Arr.join(
-        [
-          "read",
-          "bash",
-          "edit",
-          "write",
-          "grep",
-          "find",
-          "ls",
-          "tool_search",
-          ...codeMode.tools,
-          "mcp__*",
-        ],
-        ",",
-      );
       const args = [
         ...(command ?? []),
         "--mode",
@@ -140,7 +125,7 @@ export default function(pi) {
         "--no-prompt-templates",
         "--no-context-files",
         "--tools",
-        tools,
+        "*",
       ];
       if (model !== "default") {
         args.push("--model", model);

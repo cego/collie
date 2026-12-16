@@ -196,7 +196,7 @@ test("Pi's start isolates resources, keeps the token in its environment and send
         "--no-prompt-templates",
         "--no-context-files",
         "--tools",
-        "read,bash,edit,write,grep,find,ls,tool_search,codemode,mcp__*",
+        "*",
         "--model",
         "openai-codex/gpt-6.1-sol",
         "--thinking",
@@ -229,7 +229,7 @@ test("Pi's start isolates resources, keeps the token in its environment and send
     }),
   ));
 
-test("Pi's chat omits builtin:codemode and codemode from --tools when COLLIE_CODE_MODE=0", () =>
+test("Pi's chat omits builtin:codemode when COLLIE_CODE_MODE=0", () =>
   withPi((driver) =>
     Effect.gen(function* () {
       const env = Bun.env;
@@ -260,9 +260,7 @@ test("Pi's chat omits builtin:codemode and codemode from --tools when COLLIE_COD
       expect(details.args).not.toContain("builtin:codemode");
       const toolsIndex = details.args.indexOf("--tools");
       expect(toolsIndex).toBeGreaterThanOrEqual(0);
-      expect(details.args[toolsIndex + 1]).toBe(
-        "read,bash,edit,write,grep,find,ls,tool_search,mcp__*",
-      );
+      expect(details.args[toolsIndex + 1]).toBe("*");
     }),
   ));
 
@@ -364,15 +362,13 @@ const piTools = (scope: ChatScope | "flock") =>
     scope,
   );
 
-test("the Flock chat's Pi has a Project chat's tools, bash, edit and write included", () =>
+test("the Flock chat's Pi has a Project chat's tools, with every built-in and MCP tool enabled", () =>
   Effect.runPromise(
     Effect.gen(function* () {
       const flock = yield* Effect.promise(() => piTools("flock"));
       const project = yield* Effect.promise(() => piTools(PAYMENTS));
       expect(flock).toEqual(project);
-      for (const name of ["bash", "edit", "write"]) {
-        expect(flock).toContain(name);
-      }
+      expect(flock).toEqual(["*"]);
     }),
   ));
 

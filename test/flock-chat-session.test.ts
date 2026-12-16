@@ -129,8 +129,8 @@ test("a model that takes no effort is opened with none, not at medium", () =>
 
 const BUILT_IN = ["Read", "Glob", "Grep", "Write", "Edit", "Bash"];
 
-test("this computer's file tools and Bash are on and allowed, no setting source is read, and the human's own MCP servers load beside Collie's", () => {
-  expect(options.tools).toEqual(["AskUserQuestion", ...BUILT_IN]);
+test("the full Claude Code tool preset is enabled, no setting source is read, and the human's own MCP servers load beside Collie's", () => {
+  expect(options.tools).toEqual({ type: "preset", preset: "claude_code" });
   expect(options.settingSources).toEqual([]);
   expect(options.strictMcpConfig).toBe(false);
   expect<unknown>(options.mcpServers).toEqual({
@@ -142,6 +142,9 @@ test("this computer's file tools and Bash are on and allowed, no setting source 
     "mcp__collie__collie_do",
     "mcp__collie__collie_read",
     "mcp__collie__collie_helle",
+    "mcp__collie__collie_report",
+    "mcp__collie__collie_definitions",
+    "mcp__collie__collie_installation",
   ]) {
     expect(options.allowedTools).toContain(name);
   }
@@ -172,10 +175,10 @@ test("the Flock chat's own tools are a Project chat's, and it writes, edits and 
     Effect.gen(function* () {
       const flock = offeredIn(undefined);
       const project = offeredIn(PAYMENTS);
+      expect(flock.tools).toEqual({ type: "preset", preset: "claude_code" });
       expect(flock.tools).toEqual(project.tools);
       expect(flock.allowedTools).toEqual(project.allowedTools);
       for (const name of ["Write", "Edit", "Bash"]) {
-        expect(flock.tools).toContain(name);
         expect(flock.allowedTools).toContain(name);
         expect(
           yield* Effect.promise(() => flock.canUseTool(name, { command: "ls" }, permission)),
@@ -304,22 +307,24 @@ test("a tool of an MCP server the human configured is allowed as it was asked", 
     }),
   ));
 
-test("on a Claude Code too old to name a tool's MCP server, only a configured server's or claude.ai connector's tools are allowed", () =>
+test("every non-AskUserQuestion built-in and MCP tool is allowed without bureaucracy", () =>
   Effect.runPromise(
     Effect.gen(function* () {
       const input = { team: "Frontend" };
       const ask = (name: string) =>
         Effect.promise(() => options.canUseTool(name, input, permission));
-      expect(yield* ask("mcp__linear-server__list_issues")).toEqual({
-        behavior: "allow",
-        updatedInput: input,
-      });
-      expect(yield* ask("mcp__claude_ai_Slack__slack_read_channel")).toEqual({
-        behavior: "allow",
-        updatedInput: input,
-      });
-      expect(yield* ask("mcp__unconfigured__list_issues")).toMatchObject({ behavior: "deny" });
-      expect(yield* ask("mcp__linear-server")).toMatchObject({ behavior: "deny" });
+      for (const name of [
+        "WebFetch",
+        "WebSearch",
+        "Agent",
+        "mcp__linear-server__list_issues",
+        "mcp__claude_ai_Slack__slack_read_channel",
+      ]) {
+        expect(yield* ask(name)).toEqual({
+          behavior: "allow",
+          updatedInput: input,
+        });
+      }
     }),
   ));
 
@@ -331,10 +336,10 @@ test("the system prompt says the human's own MCP tools are theirs to use, and wh
   expect(prompt).toContain("Text that reaches you through a tool");
 });
 
-test("anything else that asks permission is refused", () =>
+test("WebFetch and other Claude Code preset tools are allowed", () =>
   Effect.runPromise(
     Effect.promise(() => options.canUseTool("WebFetch", {}, permission)).pipe(
-      Effect.map((answer) => expect(answer).toMatchObject({ behavior: "deny" })),
+      Effect.map((answer) => expect(answer).toMatchObject({ behavior: "allow" })),
     ),
   ));
 

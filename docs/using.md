@@ -4715,7 +4715,7 @@ runbook find tools printing tokens — a second guard against the commands that 
   it; for the chats, set it to `0` in the login shell Desktop starts from. Codex's own
   `config.toml` cannot turn it off, because `-c` overrides it.
 - **Pi starts in Code Mode.** Collie starts every Pi Run agent with `--tools +codemode`, and
-  Desktop's Flock and Project chats with `-e builtin:codemode` and `codemode` in `--tools`.
+  Desktop's Flock and Project chats with `-e builtin:codemode` (alongside `--tools *`).
   Set `COLLIE_CODE_MODE` to `0` in a role's `env` for Run agents, or in Desktop's login
   shell for chats, to launch without it.
 - **OpenCode starts in Code Mode.** OpenCode v2 enables its built-in `execute` Code Mode

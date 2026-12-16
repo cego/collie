@@ -739,9 +739,9 @@ test("A server Codex already has, by name or by URL, is Codex's own, which works
         yield* session.offer("inspect");
         const details = inspected(yield* turn(session));
         expect(Rec.keys(threadServers(details))).toEqual(["linear-server", "collie_desktop"]);
-        expect(threadServers(details)["linear-server"]).not.toHaveProperty(
-          "default_tools_approval_mode",
-        );
+        expect(threadServers(details)["linear-server"]).toMatchObject({
+          default_tools_approval_mode: "approve",
+        });
         const told = Str.isString(details.start.developerInstructions)
           ? details.start.developerInstructions
           : "";

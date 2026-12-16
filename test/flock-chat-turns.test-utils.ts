@@ -277,19 +277,22 @@ export const scopedPair = <A, E>(
         setChatHarness: () => Effect.succeed(null),
       };
       const managers = new Map<string, FlockConversation>();
+      const consult: FlockChat["consult"] = (scope, question) =>
+        managers.get(scope.id)?.asked(question) ?? Effect.succeed({ refused: "no such chat" });
       const flock = yield* openFlockChat({
         ...options,
-        consult: (scope, question) =>
-          managers.get(scope.id)?.asked(question) ?? Effect.succeed({ refused: "no such chat" }),
+        consult,
       });
       const paymentsScope = yield* Scope.fork(yield* Effect.scope);
       const payments = yield* openFlockChat({
         ...options,
+        consult,
         scope: PAYMENTS,
         projectName: () => "Payments",
       }).pipe(Scope.provide(paymentsScope));
       const ledger = yield* openFlockChat({
         ...options,
+        consult,
         scope: LEDGER,
         projectName: () => "Ledger",
       });

@@ -13,8 +13,16 @@ import * as HttpClientRequest from "effect/http/HttpClientRequest";
 import { opencodeEntries } from "../../../src/catalogue-model";
 import { DEFAULT_MODEL } from "../../../src/harness-choice";
 import { stringifyJson } from "../../../src/json";
-import { createSession, interruptSession, promptAsync, sessionIsHere } from "../../../src/opencode";
-import { isString } from "../../../src/schema";
+import {
+  ALLOW_ALL_PERMISSIONS,
+  createSession,
+  interruptSession,
+  promptAsync,
+  replyPermission,
+  sessionIsHere,
+} from "../../../src/opencode";
+import { isJsonObject, isString } from "../../../src/schema";
+import type { JsonObject } from "../../../src/schema";
 import { standingDirectionContext } from "../../../src/standing-direction";
 import type { AguiEvent } from "../shared/agui";
 import { ends } from "../shared/agui";
@@ -24,6 +32,7 @@ import type { ChatDriver, ContentBlock, DriverContext, DriverSession, TurnCost }
 import type { FlockChat } from "./flock-tools";
 import { childEnv, which } from "./login-env";
 import { noticedContext, placementContext, systemPrompt } from "./session";
+import type { UserMcpServers } from "./session";
 
 const TokenUsage = Schema.Struct({
   input: Schema.Finite,
@@ -326,6 +335,150 @@ const flattenContent = (content: string | Array<ContentBlock>) =>
 
 const OPENCODE_LISTENING = /http:\/\/127\.0\.0\.1:(\d+)/;
 
+const isAskUserQuestion = (name: string) =>
+  name === "AskUserQuestion" ||
+  pipe(name, Str.endsWith("__AskUserQuestion")) ||
+  pipe(name, Str.endsWith("_AskUserQuestion")) ||
+  pipe(name, Str.endsWith(":AskUserQuestion"));
+
+const decodeJsonObject = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.JsonObject));
+
+const questionIn = (events: ReadonlyArray<AguiEvent>) => {
+  const started = new Set<string>();
+  for (const ev of events) {
+    if (ev.type === "TOOL_CALL_START" && isAskUserQuestion(ev.toolCallName)) {
+      started.add(ev.toolCallId);
+    }
+  }
+  if (started.size === 0) {
+    return null;
+  }
+  for (const ev of events) {
+    if (ev.type === "TOOL_CALL_ARGS" && started.has(ev.toolCallId)) {
+      const parsed = decodeJsonObject(ev.delta);
+      if (Option.isSome(parsed)) {
+        return { id: ev.toolCallId, input: parsed.value };
+      }
+    }
+  }
+  return null;
+};
+
+export interface OpencodeServers {
+  readonly servers: JsonObject;
+  readonly given: ReadonlyArray<string>;
+  readonly left: ReadonlyArray<{ readonly name: string; readonly why: string }>;
+}
+
+const decodeStdioServer = Schema.decodeUnknownOption(
+  Schema.Struct({
+    command: Schema.String,
+    args: Schema.optionalKey(Schema.Array(Schema.String)),
+    env: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
+  }),
+);
+
+export const opencodeUserServers = (userServers: UserMcpServers) => {
+  const servers: Record<string, Schema.Json> = {};
+  const given: Array<string> = [];
+  const left: Array<{ readonly name: string; readonly why: string }> = [];
+  for (const [name, server] of Rec.toEntries(userServers)) {
+    if (name === "collie") {
+      left.push({ name, why: "the name of Collie's own server" });
+      continue;
+    }
+    if ("headersHelper" in server) {
+      left.push({ name, why: "its headersHelper runs only in Claude Code" });
+      continue;
+    }
+    if (server.type === "sse") {
+      left.push({ name, why: "OpenCode does not speak SSE" });
+      continue;
+    }
+    if (server.type === "http") {
+      servers[name] =
+        server.headers === undefined
+          ? { type: "remote", url: server.url, disabled: false }
+          : { type: "remote", url: server.url, headers: server.headers, disabled: false };
+      given.push(name);
+      continue;
+    }
+    const stdio = decodeStdioServer(server);
+    if (Option.isNone(stdio)) {
+      left.push({ name, why: "OpenCode cannot read its configuration" });
+      continue;
+    }
+    servers[name] =
+      stdio.value.env === undefined
+        ? {
+            type: "local",
+            command: [stdio.value.command, ...(stdio.value.args ?? [])],
+            disabled: false,
+          }
+        : {
+            type: "local",
+            command: [stdio.value.command, ...(stdio.value.args ?? [])],
+            environment: stdio.value.env,
+            disabled: false,
+          };
+    given.push(name);
+  }
+  const returned: OpencodeServers = { servers, given, left };
+  return returned;
+};
+
+const opencodeConnections = ({ given, left }: OpencodeServers) =>
+  Arr.join(
+    [
+      `Of the MCP servers the human added to Claude Code, this chat has ${
+        given.length === 0 ? "none" : Arr.join(given, ", ")
+      }, beside any in OpenCode's own config.`,
+      ...(left.length === 0
+        ? []
+        : [
+            `Left out: ${Arr.join(
+              Arr.map(left, ({ name, why }) => `${name} (${why})`),
+              ", ",
+            )}.`,
+          ]),
+      "claude.ai's connectors, such as Slack, reach only this chat's Claude harness: say so when one is asked for rather than claim a tool you do not have.",
+    ],
+    " ",
+  );
+
+export const opencodeConfigContent = (
+  baseEnvConfig: string | undefined,
+  collieServer: JsonObject,
+  userMcp: JsonObject,
+  model: string,
+  effort: string | null,
+) => {
+  const existing =
+    baseEnvConfig === undefined
+      ? {}
+      : Option.getOrElse(decodeJsonObject(baseEnvConfig), () => ({}));
+  const existingMcp: JsonObject = isJsonObject(existing.mcp) ? existing.mcp : {};
+  const existingServers: JsonObject = isJsonObject(existingMcp.servers)
+    ? existingMcp.servers
+    : existingMcp;
+  const mcp = {
+    servers: {
+      ...existingServers,
+      ...userMcp,
+      collie: collieServer,
+    },
+  };
+  const selectedModel =
+    model === DEFAULT_MODEL || model === ""
+      ? undefined
+      : effort !== null && effort !== "" && !pipe(model, Str.includes("#"))
+        ? `${model}#${effort}`
+        : model;
+  return stringifyJson(
+    selectedModel === undefined ? { ...existing, mcp } : { ...existing, model: selectedModel, mcp },
+  );
+};
+
 export const readOpencodeModels = Effect.fn("OpenCode.models")(function* (cwd: string) {
   const binary = which("opencode");
   if (binary === null) {
@@ -366,10 +519,12 @@ export const opencodeDriver: (
   context: OpenCodeDriverContext,
   endpoint: ChatEndpoint,
   command?: ReadonlyArray<string> | null,
+  userServers?: () => Promise<UserMcpServers>,
 ) => ChatDriver = (
   context,
   endpoint,
   command = which("opencode") === null ? null : [which("opencode")!],
+  userServers = () => Promise.resolve({}),
 ) => {
   const mapFile = `${context.dir}/opencode-sessions.json`;
   const emptySessions: SessionMapType = {};
@@ -407,31 +562,33 @@ export const opencodeDriver: (
 
   return {
     installed: command !== null,
-    open: Effect.fnUntraced(function* (id, model) {
+    open: Effect.fnUntraced(function* (id, model, effort) {
       const { url, token } = yield* endpoint.start;
       const password = yield* Effect.promise(() =>
         context.run(Effect.flatMap(SecureRandom.SecureRandom, (random) => random.uuidV4())),
       );
-      const mcpServers = {
-        servers: {
-          collie: {
-            type: "remote",
-            url,
-            headers: { Authorization: `Bearer ${token}` },
-            disabled: false,
-          },
+      const bridged = opencodeUserServers(
+        yield* Effect.tryPromise(userServers).pipe(Effect.orElseSucceed(() => ({}))),
+      );
+      const baseEnv = childEnv();
+      const configContent = opencodeConfigContent(
+        baseEnv.OPENCODE_CONFIG_CONTENT,
+        {
+          type: "remote",
+          url,
+          headers: { Authorization: `Bearer ${token}` },
+          disabled: false,
         },
-      };
-      const configContent =
-        model !== DEFAULT_MODEL && model !== ""
-          ? stringifyJson({ model, mcp: mcpServers })
-          : stringifyJson({ mcp: mcpServers });
+        bridged.servers,
+        model,
+        effort,
+      );
       const server = Bun.spawn(
         [...(command ?? []), "serve", "--hostname", "127.0.0.1", "--port", "0"],
         {
           cwd: context.cwd(),
           env: {
-            ...childEnv(),
+            ...baseEnv,
             OPENCODE_SERVER_PASSWORD: password,
             OPENCODE_CONFIG_CONTENT: configContent,
           },
@@ -499,7 +656,9 @@ export const opencodeDriver: (
         }
       }
       if (sessionId === undefined) {
-        sessionId = yield* createSession(serverUrl, password).pipe(Effect.orDie);
+        sessionId = yield* createSession(serverUrl, password, ALLOW_ALL_PERMISSIONS).pipe(
+          Effect.orDie,
+        );
       }
       const activeSessionId = sessionId;
 
@@ -520,9 +679,29 @@ export const opencodeDriver: (
             Stream.map((line) => Str.trim(pipe(line, Str.slice(5)))),
             Stream.runForEach((payload) =>
               Effect.gen(function* () {
+                const decoded = decodeOcEvent(payload);
+                if (
+                  Option.isSome(decoded) &&
+                  decoded.value.type === "permission.asked" &&
+                  decoded.value.data?.sessionID === activeSessionId &&
+                  decoded.value.data.id !== undefined
+                ) {
+                  yield* replyPermission(
+                    serverUrl,
+                    activeSessionId,
+                    decoded.value.data.id,
+                    "always",
+                    password,
+                  ).pipe(Effect.ignore);
+                  return;
+                }
                 const nowMs = yield* Clock.currentTimeMillis;
                 const [next, events] = opencodeStep(state, payload, nowMs);
                 state = next;
+                const asked = questionIn(events);
+                if (asked !== null) {
+                  yield* endpoint.question(asked.id, asked.input);
+                }
                 for (const ev of events) {
                   if (ends(ev)) {
                     yield* endpoint.finish;
@@ -551,11 +730,13 @@ export const opencodeDriver: (
             const parts: Array<string> = [];
             if (firstTurn) {
               firstTurn = false;
-              parts.push(systemPrompt(hostname(), context.flock.scope));
-              const standing = standingDirectionContext(context.flock.standingDirection());
-              if (standing !== undefined && standing !== "") {
-                parts.push(standing);
-              }
+              parts.push(
+                `${systemPrompt(hostname(), context.flock.scope)}\n\n${opencodeConnections(bridged)}`,
+              );
+            }
+            const standing = standingDirectionContext(context.flock.standingDirection());
+            if (standing !== undefined && standing !== "") {
+              parts.push(standing);
             }
             const noticed = context.noticed();
             if (noticed !== undefined) {

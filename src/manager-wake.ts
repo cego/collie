@@ -22,7 +22,7 @@ import { promptManager } from "./dispatcher";
 import type { PluginEnv } from "./env";
 import { Herdr } from "./herdr";
 import type { AgentStatus, ManagerTerminal } from "./herdr";
-import { HARNESSES } from "./harness";
+import { HARNESSES, personaPrefix } from "./harness";
 import { DEFAULT_MODEL, resolveWithRoom, said as saidChoice } from "./harness-choice";
 import type { AgentChoice, Chosen, Room } from "./harness-choice";
 import { appendJournal, readJournal } from "./journal";
@@ -453,7 +453,18 @@ const rotate = Effect.fn("ManagerWake.rotate")(function* (
     Effect.catchCause(() => Effect.succeed("It could not be read now; ask collie_handover.")),
   );
   const moved = fallback === undefined ? "" : `: moved from ${fallback.from}, ${fallback.why}`;
-  return `You start a fresh session as ${record.name}'s Manager, rotated (${cause}${moved}). Your Project's handover:\n${handover}`;
+  const intro = `You start a fresh session as ${record.name}'s Manager, rotated (${cause}${moved}). Your Project's handover:\n${handover}`;
+  const adapter = HARNESSES[opened.harness];
+  if (adapter === undefined || adapter.personaArgs !== undefined) {
+    return intro;
+  }
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const promptText = yield* fs
+    .readFileString(path.join(env.stateDir, "projects", record.id, "manager", "system-prompt.md"))
+    .pipe(Effect.orElseSucceed(() => ""));
+  const prefix = personaPrefix(adapter, promptText);
+  return prefix === null || Str.trim(prefix) === "" ? intro : `${prefix}\n\n${intro}`;
 });
 
 const deliver = Effect.fn("ManagerWake.deliver")(function* (
