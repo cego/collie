@@ -152,12 +152,41 @@ const statStamp = (info: FileSystem.File.Info) => {
   return `${info.type}:${String(info.size)}:${mtime}`;
 };
 
+const hasParentSegment = (value: string) => /(?:^|[\\/])\.\.(?:[\\/]|$)/.test(value);
+
+// WARNING: FileSystem.realPath and path.join collapse symlink/.. lexically; resolve symlinks before each "..".
+const resolveRealDir = (checkoutDir: string) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    if (!hasParentSegment(checkoutDir)) {
+      return yield* fs.realPath(checkoutDir);
+    }
+    let current = path.isAbsolute(checkoutDir) ? path.parse(checkoutDir).root : ".";
+    for (const segment of Str.split(checkoutDir, /[\\/]+/)) {
+      if (segment === "" || segment === ".") {
+        continue;
+      }
+      if (segment === "..") {
+        current = path.dirname(yield* fs.realPath(current));
+      } else {
+        current = path.join(current, segment);
+      }
+    }
+    return yield* fs.realPath(current);
+  });
+
 export const readGitCheckoutInfo = Effect.fn("Projects.readGitCheckoutInfo")(function* (
   checkoutDir: string,
 ) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  const dotGit = path.join(checkoutDir, ".git");
+  const realDir = yield* resolveRealDir(checkoutDir).pipe(Effect.result);
+  if (Result.isFailure(realDir)) {
+    return null;
+  }
+  const baseDir = hasParentSegment(checkoutDir) ? realDir.success : checkoutDir;
+  const dotGit = path.join(baseDir, ".git");
   const dotGitStat = yield* fs.stat(dotGit).pipe(Effect.result);
   if (Result.isFailure(dotGitStat)) {
     return null;
@@ -176,7 +205,7 @@ export const readGitCheckoutInfo = Effect.fn("Projects.readGitCheckoutInfo")(fun
     if (match === null) {
       return null;
     }
-    gitDir = path.resolve(checkoutDir, Str.trim(match[1] ?? ""));
+    gitDir = path.resolve(baseDir, Str.trim(match[1] ?? ""));
   } else {
     return null;
   }
@@ -198,10 +227,10 @@ export const readGitCheckoutInfo = Effect.fn("Projects.readGitCheckoutInfo")(fun
     return null;
   }
 
-  const stamp = `${gitDir}|${commonDir}|${statStamp(configStat.success)}|${
+  const stamp = `${baseDir}|${gitDir}|${commonDir}|${statStamp(configStat.success)}|${
     Result.isSuccess(headStat) ? statStamp(headStat.success) : "missing"
   }`;
-  const cached = remotesCache.get(checkoutDir);
+  const cached = remotesCache.get(realDir.success);
   if (cached !== undefined && cached.stamp === stamp) {
     return cached.info;
   }
@@ -228,7 +257,7 @@ export const readGitCheckoutInfo = Effect.fn("Projects.readGitCheckoutInfo")(fun
     upstream: parsed.upstream,
     needsFallback: parsed.needsFallback,
   };
-  remotesCache.set(checkoutDir, { stamp, info });
+  remotesCache.set(realDir.success, { stamp, info });
   return info;
 });
 
