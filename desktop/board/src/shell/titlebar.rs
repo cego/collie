@@ -3,6 +3,7 @@
 //! decisions that wait.
 
 use super::Page;
+use super::UsageEntry;
 use super::panes::Side;
 use crate::board::answers::open_questions;
 use crate::board::model::{Scope, card_key, needs_you, project_rows, scoped};
@@ -12,13 +13,151 @@ use crate::pages::usage::{Level, WindowView, usage_page};
 use crate::record::view::agent_status;
 use crate::status::{Status, glyph};
 use crate::{App, icons, status};
+use collie_desktop_protocol::generated::News;
 use collie_desktop_protocol::rpc::Notice;
-use rune::{El, Key, KeyEvent, TextEdit, Tx, col, row, text};
+use rune::{El, Key, KeyEvent, TextEdit, TextStyle, Tx, col, row, text};
 use rune_kit::{
     Button, ButtonVariant, ControlSize, Dialog, Divider, IconButton, Kit, Popover, TextInput,
 };
 
 const TOOLBAR_FOLDS: f32 = 1200.0;
+const TOOLBAR_PAD: f32 = 12.0;
+const TOOLBAR_GAP: f32 = 4.0;
+const TOOLBAR_BAND_GAP: f32 = 16.0;
+const ICON_BUTTON: f32 = 24.0;
+
+/// Which toolbar controls show their icon alone, and how wide each usage entry may be.
+#[derive(Clone, Copy, Debug)]
+pub struct Fit {
+    pub new_task_icon: bool,
+    pub switcher_icon: bool,
+    pub new_project_icon: bool,
+    /// An entry's widest point; zero hides usage entries in the button, keeping its summary.
+    pub usage_entry_max: f32,
+}
+
+impl Fit {
+    pub fn of(app: &App, k: &Kit, window: f32, rail: bool) -> Fit {
+        let side = if rail {
+            &app.nav.rail_pane
+        } else {
+            &app.nav.sidebar
+        };
+        let toolbar = (window - side.shown_width()).max(0.0);
+        let pad = if side.is_open() { TOOLBAR_PAD } else { 80.0 };
+        let leading = ICON_BUTTON + 4.0 + crumb_min_width(app, k);
+        let budget = toolbar - pad - TOOLBAR_PAD - TOOLBAR_BAND_GAP - leading - 4.0;
+        let entries = app.usage_entries();
+        let entry_widths: Vec<f32> = entries
+            .iter()
+            .map(|entry| rune::text::advance(&entry.text, entry_font(k, entry)))
+            .collect();
+        let dots = {
+            let n = rows(app).len() as f32;
+            if n == 0.0 {
+                0.0
+            } else {
+                n * 10.0 + (n - 1.0) * 3.0
+            }
+        };
+        let with_entries = |width: f32| {
+            20.0 + dots
+                + if entries.is_empty() {
+                    0.0
+                } else {
+                    entries.len() as f32 * 6.0 + width
+                }
+        };
+        let status_full = with_entries(entry_widths.iter().sum());
+        let updates = app
+            .updates
+            .heard
+            .as_ref()
+            .and_then(|heard| match &heard.news {
+                News::Downloading(next) => Some(rune::text::advance(
+                    &format!("Downloading Collie {}…", next.version),
+                    k.ty.ui,
+                )),
+                _ => None,
+            });
+        let waiting = app.decisions_waiting();
+        let chat = 20.0
+            + 14.0
+            + 6.0
+            + rune::text::advance("Chat", k.ty.ui)
+            + if waiting > 0 {
+                6.0 + 10.0 + rune::text::advance(&waiting.to_string(), k.ty.text_xsmall_medium)
+            } else {
+                0.0
+            };
+        let new_task_full = 20.0 + 14.0 + 6.0 + rune::text::advance("New Task", k.ty.small_medium);
+        let switcher_full = 20.0
+            + 14.0
+            + 6.0
+            + rune::text::advance("Go to a page, Project, Task or terminal", k.ty.small_medium);
+        let new_project_full =
+            20.0 + 14.0 + 6.0 + rune::text::advance("New Project", k.ty.small_medium);
+        let fixed = |new_task: bool, switcher: bool, new_project: bool| {
+            let mut count = 6.0;
+            let mut total = 28.0
+                + chat
+                + if new_task { ICON_BUTTON } else { new_task_full }
+                + if switcher { ICON_BUTTON } else { switcher_full }
+                + if new_project {
+                    ICON_BUTTON
+                } else {
+                    new_project_full
+                };
+            if let Some(width) = updates {
+                total += width;
+                count += 1.0;
+            }
+            total + (count - 1.0) * TOOLBAR_GAP
+        };
+        let fits = |new_task, switcher, new_project, status: f32| {
+            fixed(new_task, switcher, new_project) + status <= budget
+        };
+        let mut fit = Fit {
+            new_task_icon: true,
+            switcher_icon: true,
+            new_project_icon: true,
+            usage_entry_max: f32::INFINITY,
+        };
+        let folded = window < TOOLBAR_FOLDS;
+        let mut candidates = vec![(folded, folded && !rail, false)];
+        for one in [
+            (folded, true, false),
+            (true, true, false),
+            (true, true, true),
+        ] {
+            if !candidates.contains(&one) {
+                candidates.push(one);
+            }
+        }
+        for (new_task, switcher, new_project) in candidates {
+            if fits(new_task, switcher, new_project, status_full) {
+                fit.new_task_icon = new_task;
+                fit.switcher_icon = switcher;
+                fit.new_project_icon = new_project;
+                return fit;
+            }
+        }
+        let room = budget - fixed(true, true, true) - (20.0 + dots) - entries.len() as f32 * 6.0;
+        fit.usage_entry_max = if entries.is_empty() || room <= 0.0 {
+            0.0
+        } else {
+            room / entries.len() as f32
+        };
+        fit
+    }
+}
+
+fn entry_font(k: &Kit, entry: &UsageEntry) -> TextStyle {
+    match status::soft(k, entry.level.tone()) {
+        Some(_) if entry.level != Level::Ok => k.ty.ui_medium,
+        _ => k.ty.ui,
+    }
+}
 
 /// What Desktop posted this session, oldest first with when it came, kept only in memory.
 #[derive(Default)]
@@ -221,8 +360,8 @@ fn items(app: &App, query: &str) -> Vec<Item> {
         .collect()
 }
 
-pub fn new_task_button(app: &App, k: &Kit) -> El {
-    if app.nav.window.is_some_and(|width| width < TOOLBAR_FOLDS) {
+pub fn new_task_button(k: &Kit, fit: &Fit) -> El {
+    if fit.new_task_icon {
         return IconButton::new(&icons::PLUS)
             .label("New Task")
             .on_press(App::open_new_task)
@@ -294,9 +433,9 @@ fn terminals(app: &App) -> Vec<Item> {
     live.into_iter().chain(unopened).chain(panes).collect()
 }
 
-pub fn switcher_button(app: &App, k: &Kit) -> El {
+pub fn switcher_button(k: &Kit, fit: &Fit) -> El {
     let label = "Go to a page, Project, Task or terminal";
-    if !app.rail() && app.nav.window.is_some_and(|width| width < TOOLBAR_FOLDS) {
+    if fit.switcher_icon {
         return IconButton::new(&icons::SEARCH)
             .label(label)
             .on_press(|app: &mut App| app.open_switcher())
@@ -439,16 +578,34 @@ pub fn switcher(app: &App, k: &Kit, layer: &mut Vec<El>) {
         .build(collie_desktop_theme::dialog(k.dark), layer);
 }
 
-/// Where you are: the Board, then the Project, then the Task or page, each crumb but the last a
-/// way back up.
-pub fn breadcrumb(app: &App, k: &Kit) -> El {
-    enum Up {
-        Board,
-        Project(Scope),
-        Archived,
-        Overview,
-    }
-    let mut crumbs: Vec<(String, &str, Option<Up>)> = Vec::new();
+#[derive(Clone)]
+enum Up {
+    Board,
+    Project(Scope),
+    Archived,
+    Overview,
+}
+
+struct Crumb {
+    said: String,
+    key: &'static str,
+    up: Option<Up>,
+    gives_way: bool,
+}
+
+fn places(app: &App) -> Vec<Crumb> {
+    let mut crumbs: Vec<Crumb> = Vec::new();
+    let mut push = |said: String, key: &'static str, up: Option<Up>| {
+        let gives_way = key == "crumb-task"
+            || matches!(up, Some(Up::Project(_)))
+            || (key == "crumb-project" && up.is_none());
+        crumbs.push(Crumb {
+            said,
+            key,
+            up,
+            gives_way,
+        });
+    };
     let record = (app.nav.page == Page::Board)
         .then_some(app.record.open.as_ref())
         .flatten();
@@ -463,42 +620,65 @@ pub fn breadcrumb(app: &App, k: &Kit) -> El {
     });
     match record {
         Some(record) => {
-            crumbs.push(("Board".into(), "crumb-board", Some(Up::Board)));
+            push("Board".into(), "crumb-board", Some(Up::Board));
             match app.record_crumbs() {
                 Some((home, name)) => {
                     if app.record_archived().is_some() {
-                        crumbs.push(("Archived".into(), "crumb-project", Some(Up::Archived)));
+                        push("Archived".into(), "crumb-project", Some(Up::Archived));
                     } else if let Some((said, scope)) = home {
-                        crumbs.push((said, "crumb-project", Some(Up::Project(scope))));
+                        push(said, "crumb-project", Some(Up::Project(scope)));
                     }
                     let up = (app.record_tab() != "overview").then_some(Up::Overview);
-                    crumbs.push((name, "crumb-task", up));
+                    push(name, "crumb-task", up);
                 }
-                None => crumbs.push((
+                None => push(
                     record
                         .detail()
                         .map_or_else(|| record.run.clone(), |d| d.title.clone()),
                     "crumb-task",
                     None,
-                )),
+                ),
             }
         }
         None => {
             if let Some((said, scope)) = project {
-                crumbs.push(("Board".into(), "crumb-board", Some(Up::Board)));
+                push("Board".into(), "crumb-board", Some(Up::Board));
                 let here = app.nav.page == Page::Board;
-                crumbs.push((said, "crumb-project", (!here).then_some(Up::Project(scope))));
+                push(said, "crumb-project", (!here).then_some(Up::Project(scope)));
                 if !here {
-                    crumbs.push((app.nav.page.title().into(), "crumb-here", None));
+                    push(app.nav.page.title().into(), "crumb-here", None);
                 }
             } else {
-                crumbs.push((app.nav.page.title().into(), "crumb-here", None));
+                push(app.nav.page.title().into(), "crumb-here", None);
             }
         }
     }
+    crumbs
+}
+
+fn crumb_min_width(app: &App, k: &Kit) -> f32 {
+    let crumbs = places(app);
+    let last = crumbs.len() - 1;
+    let mut width = 0.0;
+    for (i, crumb) in crumbs.iter().enumerate() {
+        if i > 0 {
+            width += rune::text::advance("›", k.ty.text_small) + 4.0;
+        }
+        if !crumb.gives_way {
+            let font = if i == last { k.ty.ui_medium } else { k.ty.ui };
+            width += rune::text::advance(&crumb.said, font) + 12.0;
+        }
+    }
+    width
+}
+
+/// Where you are: the Board, then the Project, then the Task or page, each crumb but the last a
+/// way back up.
+pub fn breadcrumb(app: &App, k: &Kit) -> El {
+    let crumbs = places(app);
     let said = crumbs
         .iter()
-        .map(|(said, ..)| said.as_str())
+        .map(|crumb| crumb.said.as_str())
         .collect::<Vec<_>>()
         .join(" › ");
     let last = crumbs.len() - 1;
@@ -510,10 +690,7 @@ pub fn breadcrumb(app: &App, k: &Kit) -> El {
         .center_y()
         .min_w(0.0)
         .shrink();
-    for (i, (said, key, up)) in crumbs.into_iter().enumerate() {
-        let gives_way = key == "crumb-task"
-            || matches!(up, Some(Up::Project(_)))
-            || (key == "crumb-project" && up.is_none());
+    for (i, crumb) in crumbs.into_iter().enumerate() {
         if i > 0 {
             trail = trail.child(
                 text("›")
@@ -522,12 +699,12 @@ pub fn breadcrumb(app: &App, k: &Kit) -> El {
                     .a11y_hidden(),
             );
         }
-        let crumb = text(said)
+        let crumb_el = text(crumb.said)
             .font(if i == last { k.ty.ui_medium } else { k.ty.ui })
             .color(k.c.text_strong)
             .px(6.0);
-        let crumb = match up {
-            Some(up) => crumb
+        let crumb_el = match crumb.up {
+            Some(up) => crumb_el
                 .role("button")
                 .focusable(true)
                 .focus_ring(2.0, 0.0, k.c.border_focus)
@@ -539,14 +716,14 @@ pub fn breadcrumb(app: &App, k: &Kit) -> El {
                     Up::Archived => app.back(),
                     Up::Overview => app.show_overview(),
                 }),
-            None => crumb,
+            None => crumb_el,
         };
-        let crumb = if gives_way {
-            crumb.truncate().min_w(0.0)
+        let crumb_el = if crumb.gives_way {
+            crumb_el.truncate().min_w(0.0)
         } else {
-            crumb
+            crumb_el
         };
-        trail = trail.child(crumb.key(key.to_string()));
+        trail = trail.child(crumb_el.key(crumb.key.to_string()));
     }
     trail
 }
@@ -666,7 +843,7 @@ fn window_line(k: &Kit, window: &WindowView) -> El {
 
 /// One button for the Flock and usage: a glyph for each Machine's reach and each account's busiest
 /// window, opening a popover with each Machine's reach and each account's windows.
-pub fn status_button(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
+pub fn status_button(app: &App, k: &Kit, fit: &Fit, layer: &mut Vec<El>) -> El {
     let machines = rows(app);
     let (reached, _) = reach(&machines);
     let entries = app.usage_entries();
@@ -682,16 +859,22 @@ pub fn status_button(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
     }
     shown = shown.child(dots);
     for entry in &entries {
-        let (font, color) = match status::soft(k, entry.level.tone()) {
-            Some(tone) if entry.level != Level::Ok => (k.ty.ui_medium, tone.fg),
-            _ => (k.ty.ui, k.c.text_muted),
+        if fit.usage_entry_max <= 0.0 {
+            break;
+        }
+        let font = entry_font(k, entry);
+        let color = match status::soft(k, entry.level.tone()) {
+            Some(tone) if entry.level != Level::Ok => tone.fg,
+            _ => k.c.text_muted,
         };
-        shown = shown.child(
-            text(entry.text.clone())
-                .key(format!("toolbar-usage-{}", entry.key))
-                .font(font)
-                .color(color),
-        );
+        let mut label = text(entry.text.clone())
+            .key(format!("toolbar-usage-{}", entry.key))
+            .font(font)
+            .color(color);
+        if fit.usage_entry_max.is_finite() {
+            label = label.truncate_middle().max_w(fit.usage_entry_max);
+        }
+        shown = shown.child(label);
     }
     let mut said = format!("Flock: {reached}");
     if !entries.is_empty() {

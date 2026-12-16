@@ -21,7 +21,7 @@ use collie_desktop_protocol::generated::{About, Scope as ChatScope, State, Sugge
 use collie_desktop_terminal::view::Keyed;
 use rune::{Cx, El, Icon, Tx, col, el, row, text};
 use rune_kit::shell::{PaneState, Sidebar, SidebarHeader, SidebarRow, SplitView, Toolbar};
-use rune_kit::{Button, ButtonVariant, ControlSize, Divider, IconButton, Kit};
+use rune_kit::{Button, ButtonVariant, ControlSize, Divider, IconButton, IconButtonVariant, Kit};
 use serde_json::{Value, json};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -689,13 +689,26 @@ fn machine_of<'a>(app: &'a App, installation: &str) -> Option<&'a str> {
         .map(|shown| shown.machine.name.as_str())
 }
 /// What the board's toolbar offers of the scope it is in; a Project's own actions are on its page.
-fn project_controls(app: &App, k: &Kit) -> Vec<El> {
+fn project_controls(app: &App, k: &Kit, fit: &titlebar::Fit) -> Vec<El> {
+    let disabled = app.local_installation().is_none();
+    if fit.new_project_icon {
+        return vec![
+            IconButton::new(&icons::FOLDER)
+                .label("New Project")
+                .variant(IconButtonVariant::Ghost)
+                .disabled(disabled)
+                .help("Create a Project on this computer")
+                .on_press(|app: &mut App| app.new_project())
+                .build(k)
+                .key("new-project"),
+        ];
+    }
     vec![
         Button::new("New Project")
             .icon(&icons::PLUS)
             .variant(ButtonVariant::Ghost)
             .control_size(ControlSize::Small)
-            .disabled(app.local_installation().is_none())
+            .disabled(disabled)
             .help("Create a Project on this computer")
             .on_press(|app: &mut App| app.new_project())
             .build(k)
@@ -928,20 +941,21 @@ pub fn view(app: &App, cx: &mut Cx<App>) -> El {
             chat_pane_in(app, k, &mut layer),
         )
         .toolbar({
+            let fit = titlebar::Fit::of(app, k, cx.window_size().0, rail);
             let mut toolbar = Toolbar::new()
                 .leading(rail_toggle(rail, k))
                 .leading(titlebar::breadcrumb(app, k))
-                .trailing(titlebar::new_task_button(app, k))
-                .trailing(titlebar::switcher_button(app, k));
+                .trailing(titlebar::new_task_button(k, &fit))
+                .trailing(titlebar::switcher_button(k, &fit));
             if let Some(update) = crate::updates::toolbar(app, k) {
                 toolbar = toolbar.trailing(update);
             }
-            for control in project_controls(app, side) {
+            for control in project_controls(app, side, &fit) {
                 toolbar = toolbar.trailing(control);
             }
             toolbar
                 .trailing(titlebar::bell(app, k, &mut layer))
-                .trailing(titlebar::status_button(app, k, &mut layer))
+                .trailing(titlebar::status_button(app, k, &fit, &mut layer))
                 .trailing(titlebar::chat_toggle(app, k))
         })
         .titlebar_inset(cx.titlebar_inset())

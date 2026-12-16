@@ -528,6 +528,16 @@ fn usage(app: &mut App) {
     harness.settle(app);
 }
 
+fn usage_accounts(app: &mut App) {
+    usage(app);
+    app.nav.rail = Some(false);
+    let machines = &mut app.pages.usage.machines;
+    machines[0].readings.truncate(1);
+    let office = &mut machines[1].readings[0];
+    office.account = Some("org:office".into());
+    office.account_label = Some("office@example.com".into());
+}
+
 fn machines(app: &mut App) {
     let pc = json!({ "profile": "local", "name": "mk-pc" });
     let vm = json!({ "profile": "p-vm", "name": "vm-mk", "target": "mk@vm-mk" });
@@ -1241,6 +1251,7 @@ const SCENES: &[Scene] = &[
     ("review-test-tray", review_test_tray),
     ("review-test-send-back", review_test_send_back),
     ("usage", usage),
+    ("usage-accounts", usage_accounts),
     ("machines", machines),
     ("machines-checks", machines_checks),
     ("settings", settings),
