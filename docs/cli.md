@@ -1031,7 +1031,7 @@ collie run start review --input target=https://github.com/acme/app/pull/30 --inp
 collie run start review --input target=worktree --input plan= --input proves=
 collie run start implement --input plan=ENG-123 --input recovery= --input onto= --input then=
 collie run start plan --input goal="one registry" --input then= --input onto= --input workspace=projects-root
-collie run start revert-merge --mr https://gitlab.example.com/group/project/-/merge_requests/713
+collie run start revert-merge --mr https://gitlab.example.com/group/project/-/merge_requests/<iid>
 ```
 
 `--mr <ref>` is a shorthand for `--input mr=<ref>` on a Workflow that takes one, such as
