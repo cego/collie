@@ -12,8 +12,10 @@ runs:
     - id: cache
       uses: actions/cache@v6
       with:
-        path: ${{ runner.temp }}/ghostty-prebuilt
-        key: ghostty-vt-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.sha.outputs.sha }}-${{ hashFiles('desktop/ghostty-sys/build.rs') }}
+        path: |
+          ${{ runner.temp }}/ghostty-prebuilt
+          desktop/vendor/ghostty/src/font/res
+        key: ghostty-vt-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.sha.outputs.sha }}-${{ hashFiles('desktop/ghostty-sys/build.rs') }}
     - if: steps.cache.outputs.cache-hit != 'true'
       shell: bash
       run: |
