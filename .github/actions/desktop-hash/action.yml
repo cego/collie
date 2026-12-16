@@ -39,6 +39,12 @@ runs:
               desktop/bun.lock \
               desktop/core \
               desktop/src \
+              desktop/scripts/linux-media.ts \
+              tools/rune-types.ts \
+              test/rune-contract.test.ts \
+              test/rune-types.test.ts \
+              test/rune-shell.test.ts \
+              test/rune-media.test.ts \
               package.json \
               bun.lock \
               src

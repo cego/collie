@@ -31,7 +31,18 @@ const run = (argv: ReadonlyArray<string>) => {
   }
 };
 
-const tree = builtBinary();
+builtBinary();
+
+const fixtureInputs = [
+  "bench/history-size/seed.ts",
+  "bench/history-size/world.ts",
+  "bench/history-size/prepare.ts",
+  "bench/history-size/workflows/bench-live.workflow.ts",
+  "src/store.ts",
+  "src/records.ts",
+  "src/run-records.ts",
+  "src/archive.ts",
+];
 
 const seed = (history: number) =>
   Effect.gen(function* () {
@@ -90,11 +101,8 @@ if (sizes.length > 1) {
 for (const history of sizes) {
   const kept = keptOf(history);
   const stamp = hash([
-    tree,
     liveOf(history),
-    ...["seed.ts", "world.ts", "prepare.ts", "workflows/bench-live.workflow.ts"].map((file) =>
-      readFileSync(`${root}bench/history-size/${file}`, "utf8"),
-    ),
+    ...fixtureInputs.map((file) => readFileSync(`${root}${file}`, "utf8")),
   ]);
   if (readOr(`${kept}.stamp`) === stamp) {
     console.error(`history-size: the ${history} History fixture is kept already`);
