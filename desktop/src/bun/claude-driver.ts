@@ -3,7 +3,8 @@ import * as Arr from "effect/Array";
 import * as Str from "effect/String";
 import { pipe as pipe_ } from "effect/Function";
 import { homedir } from "node:os";
-import { Config, Effect, Option, Path, Queue, Schema, Stream } from "effect";
+import { BunChildProcessSpawner } from "@effect/platform-bun";
+import { Config, Effect, Layer, Option, Path, Queue, Schema, Stream } from "effect";
 import type { FileSystem } from "effect";
 import type * as SecureRandom from "effect/crypto/SecureRandom";
 import { startState, step } from "./agui";
@@ -11,8 +12,9 @@ import type { SdkMessage } from "./agui";
 import { TurnCost } from "./driver";
 import type { ChatDriver, ContentBlock, DriverContext } from "./driver";
 import { which } from "./login-env";
-import { isEffort, sessionOptions } from "./session";
+import { isEffort, sessionOptions, userMcpServersPath } from "./session";
 import type { UserMcpServers } from "./session";
+import { acceptClaudeCodeModeCaveats } from "../../../src/code-mode";
 import { transcriptOf } from "./transcript";
 import type { FlockChat } from "./flock-tools";
 
@@ -78,23 +80,34 @@ export const claudeDriver: <Server>(
         Effect.orElseSucceed(() => ({})),
       );
       const inbox = yield* Queue.unbounded<UserMessage>();
+      const options = sessionOptions({
+        scope: opts.flock.scope,
+        cwd: opts.cwd(),
+        session: known === undefined ? { sessionId: id } : { resume: id },
+        model,
+        effort: effort !== null && isEffort(effort) ? effort : undefined,
+        server,
+        claude: which("claude"),
+        userServers,
+        ask: opts.ask,
+        noticed: opts.noticed,
+        focus: opts.focus,
+        placement: opts.placement,
+        standing: () => opts.flock.standingDirection(),
+      });
+      if (options.env.CLAUDE_CODE_EXPERIMENTAL_CODE_MODE !== "0" && opts.run !== undefined) {
+        yield* Effect.tryPromise(() =>
+          opts.run(
+            acceptClaudeCodeModeCaveats(userMcpServersPath(), opts.dir).pipe(
+              Effect.provide(BunChildProcessSpawner.layer.pipe(Layer.provide(Path.layer))),
+              Effect.ignore,
+            ),
+          ),
+        ).pipe(Effect.ignore);
+      }
       const session = claude.query({
         prompt: Stream.toAsyncIterable(Stream.fromQueue(inbox)),
-        options: sessionOptions({
-          scope: opts.flock.scope,
-          cwd: opts.cwd(),
-          session: known === undefined ? { sessionId: id } : { resume: id },
-          model,
-          effort: effort !== null && isEffort(effort) ? effort : undefined,
-          server,
-          claude: which("claude"),
-          userServers,
-          ask: opts.ask,
-          noticed: opts.noticed,
-          focus: opts.focus,
-          placement: opts.placement,
-          standing: () => opts.flock.standingDirection(),
-        }),
+        options,
       });
       let lastTurn: TurnCost | undefined;
       return {

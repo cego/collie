@@ -4702,10 +4702,27 @@ runbook find tools printing tokens — a second guard against the commands that 
   that Machine's home, and each Machine keeps its own file at that path. The server Collie
   starts for a Codex or OpenCode agent runs the same lines first, so its tools see the same
   environment.
-- **Claude starts in Code Mode.** Collie launches every Claude agent with
-  `CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1` and accepts Code Mode's caveats for you along with
-  the directory's trust (see [Trust](#trust-the-first-run-in-a-repo); under `trust: never` Claude asks in the pane).
-  Set the variable to `0` in `env` to launch without it.
+- **Claude starts in Code Mode.** Collie launches every Claude agent, and the Flock and
+  Project chats when Claude is their harness, with `CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1`
+  and accepts Code Mode's caveats for you (for Run agents, along with the directory's trust;
+  see [Trust](#trust-the-first-run-in-a-repo); under `trust: never` Claude asks in the pane).
+  Set the variable to `0` in a role's `env` for Run agents, or in the login shell Desktop
+  starts from for chats, to launch without it.
+- **Codex starts in Code Mode.** Collie starts every Codex agent, and the Flock and Project
+  chats when Codex is their harness, with `-c features.code_mode=true`, so Codex can call
+  several tools from one script. Codex marks the feature as under development. Set
+  `COLLIE_CODE_MODE` to `0` in a role's `env` to launch that role's Codex agents without
+  it; for the chats, set it to `0` in the login shell Desktop starts from. Codex's own
+  `config.toml` cannot turn it off, because `-c` overrides it.
+- **Pi starts in Code Mode.** Collie starts every Pi Run agent with `--tools +codemode`, and
+  Desktop's Flock and Project chats with `-e builtin:codemode` (alongside `--tools *`).
+  Set `COLLIE_CODE_MODE` to `0` in a role's `env` for Run agents, or in Desktop's login
+  shell for chats, to launch without it.
+- **OpenCode starts in Code Mode.** OpenCode v2 enables its built-in `execute` Code Mode
+  tool by default for both Run agents and Desktop chats, so Collie passes no extra flag;
+  disable `execute` in OpenCode's own agent permissions if you want it off.
+- **Antigravity has no Code Mode.** `agy` does not expose a Code Mode option, so Collie
+  passes none.
 - **A secret is never a literal.** The setting is shared with every Machine, so a value
   that looks like a credential is refused with the reason, and is held in a file instead.
   A file that is missing, or not mode `0600`, stops that agent's launch with its path and

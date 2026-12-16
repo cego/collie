@@ -401,3 +401,9 @@ test("OpenCode keeps the launch's existing settings, other MCP servers, and inje
   });
   expect(parseJson(Schema.Any, withDefault.env.OPENCODE_CONFIG_CONTENT!).model).toBeUndefined();
 });
+
+test("pi Run agents launch with --tools +codemode unless COLLIE_CODE_MODE=0", () => {
+  expect(HARNESSES.pi!.codeModeArgs?.({})).toEqual(["--tools", "+codemode"]);
+  expect(HARNESSES.pi!.codeModeArgs?.({ COLLIE_CODE_MODE: "1" })).toEqual(["--tools", "+codemode"]);
+  expect(HARNESSES.pi!.codeModeArgs?.({ COLLIE_CODE_MODE: "0" })).toEqual([]);
+});
