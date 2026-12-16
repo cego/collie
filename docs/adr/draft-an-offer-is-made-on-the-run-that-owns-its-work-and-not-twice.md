@@ -55,6 +55,6 @@ reach.
 ## Consequences
 
 - An unattended Run still asks nobody anything: Improvements, `plan then=implement`, a
-  fan-out's Change Runs and `then=finish`. The human still finds Release on the card. The
-  Release Run still asks its own Go.
+  fan-out's Change Runs and `then=finish`. The human still finds Release on the card.
+  Taking it gives [the first Go for that head](draft-a-humans-release-is-the-go-for-its-head.md).
 - Card and chat can no longer start two Releases of one merge request at once.

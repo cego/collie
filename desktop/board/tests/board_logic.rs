@@ -6,7 +6,7 @@ use collie_desktop_board::board::answers::{
     Answering, Condition, Now, Sitting, answer_key, card_question,
 };
 use collie_desktop_board::board::cards::{
-    CardAction, card_actions, card_flow, mr_foot, primary_action,
+    CardAction, card_actions, card_flow, mr_foot, needs_why, primary_action,
 };
 use collie_desktop_board::board::model::{
     Column, Flock, Scope, Shown, apply_item, column_of, fallback_of, needs_of, needs_you, placed,
@@ -73,6 +73,17 @@ fn pairs(said: &[(&str, &str)]) -> Vec<(String, String)> {
     said.iter()
         .map(|(a, b)| (a.to_string(), b.to_string()))
         .collect()
+}
+
+#[test]
+fn a_ready_handoff_says_why_it_needs_you() {
+    let ready = serde_json::from_value(task(
+        "t-ship",
+        "done",
+        json!({"phase": "review", "needs": true, "shipping": "merge"}),
+    ))
+    .unwrap();
+    assert_eq!(needs_why(&ready), "Ready to ship");
 }
 
 #[test]

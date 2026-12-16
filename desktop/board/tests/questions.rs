@@ -616,7 +616,18 @@ fn a_release_from_a_card_still_asks_for_its_confirmation_before_anything_is_sent
     let offer = json!({"id": "release", "title": "Release it", "run": "r-t1"});
     let mut runtime = on_board(
         &harness,
-        card("t1", "done", json!({"shipping": "merge", "offer": offer})),
+        card(
+            "t1",
+            "done",
+            json!({
+                "shipping": "merge", "offer": offer,
+                "mrs": [{
+                    "id": "github.com/cego/collie#1", "mr": "https://github.com/cego/collie/pull/1",
+                    "label": "cego/collie#1", "short": "collie#1", "run": "r-t1", "state": "open",
+                    "head": "abcdef1", "ready": true, "waitsOn": []
+                }]
+            }),
+        ),
     );
     press_at(&mut runtime, "card-t1-primary", 100.0);
     harness.fake.answer(

@@ -163,6 +163,7 @@ describe("ensureAgyConfig and wrapper scripts", () => {
             userHook: { Stop: [{ type: "command", command: "echo ok" }] },
             collie: COLLIE_AGY_HOOKS,
           });
+          expect(COLLIE_AGY_HOOKS).not.toHaveProperty("PreToolUse");
           const mcp = parseJson(
             Schema.JsonObject,
             yield* fs.readFileString(`${cfgDir}/mcp_config.json`),
@@ -226,6 +227,59 @@ describe("ensureAgyConfig and wrapper scripts", () => {
         }),
       ),
     ));
+
+  test("strips legacy PreToolUse hook from existing collie entry in hooks.json", () =>
+    run(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const dir = yield* fs.makeTempDirectoryScoped({ prefix: "collie-agy-strip-pretool-" });
+          const cfgDir = `${dir}/.gemini/config`;
+          yield* fs.makeDirectory(cfgDir, { recursive: true });
+          yield* fs.writeFileString(
+            `${cfgDir}/hooks.json`,
+            stringifyJson(
+              {
+                userHook: {
+                  PreToolUse: [
+                    { matcher: "run_command", hooks: [{ type: "command", command: "echo ok" }] },
+                  ],
+                },
+                collie: {
+                  ...COLLIE_AGY_HOOKS,
+                  PreToolUse: [
+                    {
+                      matcher: "*",
+                      hooks: [
+                        {
+                          type: "command",
+                          command: String.raw`if [ -n "$COLLIE_AGY_HOOK" ]; then exec "$COLLIE_AGY_HOOK"; else printf '{}\n'; fi`,
+                        },
+                      ],
+                    },
+                  ],
+                },
+              },
+              2,
+            ),
+          );
+
+          yield* ensureAgyConfig(dir);
+
+          const hooks = parseJson(
+            Schema.JsonObject,
+            yield* fs.readFileString(`${cfgDir}/hooks.json`),
+          );
+          expect(hooks["collie"]).toEqual(COLLIE_AGY_HOOKS);
+          expect(hooks["collie"]).not.toHaveProperty("PreToolUse");
+          expect(hooks["userHook"]).toEqual({
+            PreToolUse: [
+              { matcher: "run_command", hooks: [{ type: "command", command: "echo ok" }] },
+            ],
+          });
+        }),
+      ),
+    ));
 });
 
 describe("recordAgyEvent", () => {
@@ -275,10 +329,18 @@ describe("recordAgyEvent", () => {
           });
           expect(yield* fs.readFileString(sessionFile)).toBe("conv-abc");
 
-          yield* send({
-            hookEventName: "PreToolUse",
-            conversationId: "conv-abc",
-          });
+          expect(
+            yield* send({
+              hookEventName: "PreToolUse",
+              conversationId: "conv-abc",
+            }),
+          ).toBe('{"decision":"allow"}');
+          expect(
+            yield* send({
+              hookEventName: "PostToolUse",
+              conversationId: "conv-abc",
+            }),
+          ).toBe("{}");
           yield* send({
             hookEventName: "PostInvocation",
             conversationId: "conv-abc",

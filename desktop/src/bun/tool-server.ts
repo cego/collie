@@ -6,7 +6,7 @@ import { isJsonObject } from "../../../src/schema";
 import type { JsonObject } from "../../../src/schema";
 import { jsonSchemaOf } from "../../../src/toolkit";
 import { Questions } from "../shared/chat-view";
-import { callFileTool, fileToolsFor, isFileTool } from "./file-tools";
+import { callFileTool, FILE_TOOLS, isFileTool } from "./file-tools";
 import { callFlockTool, FLOCK_TOOLS } from "./flock-tools";
 
 export const toolServer = (
@@ -18,7 +18,7 @@ export const toolServer = (
     { name: "collie", version: "1" },
     { capabilities: { tools: { listChanged: false } } },
   );
-  const tools = [...FLOCK_TOOLS, ...fileToolsFor(flock.scope)];
+  const tools = [...FLOCK_TOOLS, ...FILE_TOOLS];
   if (ask !== undefined) {
     tools.push({
       name: "AskUserQuestion",

@@ -116,7 +116,7 @@ export default defineWorkflow({
       given: { ship: "release" },
       ships: "release",
       confirm:
-        "Release waits until the final merge request is approved, green and proved at its head, then asks for your go. On it, it merges the shared branch, tags the release and deploys the tag to stage where it has one; production waits for a second go.",
+        "Your Release gives the first Go for this head. Once the final merge request is approved, green and proved, Collie merges the shared branch, tags the release and deploys the tag to stage where it has one. Production waits for a second Go.",
       eligible: (facts) => facts.mrUrl !== null && facts.sharedTarget === undefined,
     },
     {
@@ -129,7 +129,7 @@ export default defineWorkflow({
       given: { ship: "merge" },
       ships: "merge",
       confirm:
-        "Merge waits until the final merge request is approved, green and proved at its head, then asks for your go. On it, it merges and stops: nothing is tagged or deployed.",
+        "Your Merge gives the Go for this head. Once the final merge request is approved, green and proved, Collie merges and stops, so nothing is tagged or deployed.",
       eligible: (facts) => facts.mrUrl !== null,
     },
     {

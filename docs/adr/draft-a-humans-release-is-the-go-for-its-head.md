@@ -16,7 +16,10 @@ one of:
 
 - a human's answer **Release** to the question of the Release Run's parent, as implement's
   "What next?";
-- a human taking the **Release** offer of the Run whose merge request it is.
+- a human taking the **Release** offer of the Run whose merge request it is,
+  individually or by selecting that head in **Release set**. For a set, the host
+  records each selected request, head and its forge approvers with the human start. A merge child reads
+  only its own entry from its parent's start. A plain workflow start has no selections.
 
 A human is a front door a person types into — the board, Desktop, a terminal — or chat
 carrying the human's own words of that turn, as Collie reads a human elsewhere. The Release
@@ -40,6 +43,10 @@ readiness it takes the go without asking, records that it did, and goes on to cl
 merge, where the head and target still match and every approver then still approves.
 A retarget, a moved head or a lost approval asks D5's go again. Readiness already requires the pipeline green and
 the forge saying it can merge, so neither can be worse than when the go was given.
+
+For a set, the host reads the approvers at selection, before any child waits for
+another merge. Each child checks that every approver recorded for its head still
+approves. If the host could not read them at that head, the child asks for a Go.
 
 **D3. Nothing else changes.** Every wait stays: the approval, the answered comments, the
 Checks and pipeline at the head, the forge's mergeability, the Helle claim and the go's own

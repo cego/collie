@@ -640,6 +640,8 @@ export interface Declarations {
   readonly heals?: true;
   /** Built in Slices, recorded on each Run when it starts: it never heals, and retries an agent's herdr or forge outage for up to an hour. */
   readonly slices?: true;
+  /** The input that accepts a space-separated set of merge requests with separately reviewed heads. */
+  readonly releaseSet?: string;
   readonly followUps?: ReadonlyArray<FollowUp>;
   readonly actions?: ReadonlyArray<ActionProvider>;
   /**
@@ -2124,6 +2126,7 @@ export interface WorkflowMetadata {
   readonly closes?: "reported";
   readonly heals?: true;
   readonly slices?: true;
+  readonly releaseSet?: string;
   readonly followUps?: ReadonlyArray<FollowUp>;
   readonly actions?: ReadonlyArray<ActionProvider>;
   readonly path?: ReadonlyArray<StepMeta>;
@@ -2270,6 +2273,7 @@ const DeclaredMetadata = Schema.Struct({
   closes: Schema.optionalKey(Schema.Literal("reported")),
   heals: Schema.optionalKey(Schema.Literal(true)),
   slices: Schema.optionalKey(Schema.Literal(true)),
+  releaseSet: Schema.optionalKey(Schema.NonEmptyString),
   outcome: Schema.optionalKey(
     Schema.Struct({
       fixed: Schema.optionalKey(Schema.String),
@@ -2358,6 +2362,9 @@ export function checkEntry(entry: WorkflowEntry) {
     problems.push(`checkout ${stringifyJson(checkout)} is not branch or roaming`);
   }
   problems.push(...offerProblems(entry.metadata, entry.id));
+  if (entry.metadata?.releaseSet !== undefined && !fields.has(entry.metadata.releaseSet)) {
+    problems.push(`releaseSet names "${entry.metadata.releaseSet}", which is not an input`);
+  }
   for (const id of repeatedIds(entry.metadata?.path ?? [])) {
     problems.push(`path lists the Step "${id}" more than once`);
   }

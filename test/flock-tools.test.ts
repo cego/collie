@@ -36,7 +36,7 @@ import { tableOffer } from "../desktop/src/bun/chat-choices";
 import type { ChatChoices } from "../desktop/src/shared/chat-choices";
 import { fastForward } from "./support/effect";
 import { task } from "./support/task";
-import { stringifyJson } from "../src/json";
+import { parseJson, stringifyJson } from "../src/json";
 import type { ProjectAbout } from "../src/project-model";
 
 interface Asked {
@@ -221,6 +221,20 @@ const machine = (
       Effect.sync(() => {
         note("projectAbout", payload);
         return { project: payload.project, name: "Payments", archived: false, proposals: [] };
+      }),
+    projectDescriptionSources: (payload) =>
+      Effect.sync(() => {
+        note("projectDescriptionSources", payload);
+        return {
+          sources: [
+            {
+              kind: "readme" as const,
+              name: "README",
+              source: name,
+              text: 'Example "project": "payments"',
+            },
+          ],
+        };
       }),
     taskRuns: (payload) =>
       Effect.sync(() => {
@@ -2725,6 +2739,84 @@ test("Flock chat creates a Project on the named Machine and changes a repository
       ]);
       expect(actions[0]?.payload).not.toHaveProperty("actions.0.machine");
     }),
+  ));
+
+test("a Project created with no Machine named goes to this computer's Machine, and with none here changes nothing", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const asked: Array<Asked> = [];
+      const creating = (machines: ReadonlyArray<ChatMachine>) =>
+        callFlockTool({ ...flockOf(asked), machines: () => machines }, "collie_do", {
+          actions: [{ kind: "project_create", name: "Reviews" }],
+        }).pipe(Effect.provide(platformLayer));
+      const pc = machine("mk-pc", [], asked);
+      const vm = machine("vm-mk", [], asked);
+      expect(yield* creating([vm, { ...pc, local: true }])).toBe("project_create: applied");
+      expect(Arr.map(asked, ({ machine, op }) => `${machine} ${op}`)).toEqual([
+        "mk-pc declare",
+        "mk-pc act",
+      ]);
+      expect(asked.at(-1)?.payload).toMatchObject({
+        actions: [{ kind: "project_create", name: "Reviews" }],
+      });
+      asked.length = 0;
+      expect(yield* creating([vm, pc])).toBe(
+        'project_create: failed — Name the Machine this is for in its "machine" field. Nothing was done.',
+      );
+      expect(asked).toEqual([]);
+    }),
+  ));
+
+test("the Project footer's actions reach its Machine without rewriting the description or sources", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const asked: Array<Asked> = [];
+      const text = 'Refunds go to {"project": "payments"}.';
+      const about: ProjectAbout = {
+        project: "payments",
+        name: "Payments",
+        archived: false,
+        description: { text, revision: 2, at: "2026-12-01", by: "human:r-0" },
+        proposals: [],
+      };
+      const vm = machine("vm-mk", [], asked);
+      const keeper = {
+        ...vm,
+        door: { ...vm.door, projectAbout: () => Effect.succeed(about) },
+      };
+      const flock = { ...flockOf(asked), machines: () => [machine("mk-pc", [], asked), keeper] };
+      const read = yield* callFlockTool(flock, "collie_project", {
+        project: "vm-mk:payments",
+        sources: true,
+      });
+      expect(read).toContain(text);
+      expect(read).toContain('Example "project": "payments"');
+      expect(asked).toEqual([
+        { machine: "vm-mk", op: "projectDescriptionSources", payload: { project: "payments" } },
+      ]);
+      const example = (kind: string) =>
+        parseJson(
+          Schema.Record(Schema.String, Schema.Json),
+          Option.getOrThrow(pipe_(read, Str.match(new RegExp(`\\{"kind": "${kind}"[^}]*\\}`))))[0],
+        );
+      yield* callFlockTool(flock, "collie_do", { actions: [example("project_describe")] });
+      yield* callFlockTool(flock, "collie_propose", {
+        interpretation: "the human settled the refund window",
+        actions: [example("project_description")],
+      });
+      expect(Arr.filter(asked, ({ op }) => op === "act" || op === "propose")).toMatchObject([
+        {
+          machine: "vm-mk",
+          op: "act",
+          payload: { actions: [{ kind: "project_describe", project: "payments", base: 2 }] },
+        },
+        {
+          machine: "vm-mk",
+          op: "propose",
+          payload: { actions: [{ kind: "project_description", project: "payments", base: 2 }] },
+        },
+      ]);
+    }).pipe(Effect.provide(platformLayer)),
   ));
 
 const projectFlock = (asked: Array<Asked>) => ({

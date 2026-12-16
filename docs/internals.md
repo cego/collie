@@ -2030,10 +2030,12 @@ workers as the Machine has cores free (see [Keeping the suite and a start
 fast](#keeping-the-suite-and-a-start-fast)). The lock also covers
 builds so a queued suite cannot replace the executables an active suite runs. Tests within
 each file stay sequential: fixtures
-change environment variables and prototypes, so `--concurrent` is not safe here. A test's
-default timeout is 30 seconds rather than Bun's five: a test that starts processes is
-slower on a busy machine, and that is not a hang. The `test/support/hosts.ts` preload sets it,
-so every `bun test` gets it, the gate's and an agent's alike. For debugging, `bun test
+change environment variables and prototypes, so `--concurrent` is not safe here. The
+`test/support/hosts.ts` preload gives each test 30 seconds because process startup
+slows down on a busy Machine. In a plain multi-file `bun test`, Bun 1.4.5 resets that
+timeout to five seconds after the first file. The Codex chat tests set the same 30 seconds
+in their own file because reopening and reading a thread starts several App Servers.
+Use `--isolate` to run the preload for each file. For debugging, `bun test
 ./test/engine.test.ts` runs one file against the sources, without workers.
 
 One whole suite runs at a time on a Machine, per user. `bun run test` takes a lock,

@@ -4425,23 +4425,68 @@ export const frontDoorHandlers = (
               return dropped;
             }),
           ),
-        invoke: ({ runId, offer, input: given, request, attachments, head }, { client }) => {
+        invoke: (
+          { runId, offer, input: given, request, attachments, head, reviewed },
+          { client },
+        ) => {
           const { value: input, removed } = scrubJson(given);
           return attachedFor(attachments, (asked) =>
             fresh(
               () => runId,
               { operation: "invoke", request, ...whoOf(client), asked, result: Started },
-              registry
-                .invoke({
+              Effect.gen(function* () {
+                let started = startedOf(whoOf(client).origin, whoOf(client).said, input, undefined);
+                if (reviewed !== undefined) {
+                  const card = Arr.findFirst((yield* shared.latest).views, (one) =>
+                    one.runs.includes(runId),
+                  );
+                  const members = Option.getOrUndefined(card)?.releaseSet?.members ?? [];
+                  if (
+                    Rec.keys(reviewed).length < 2 ||
+                    !Arr.some(
+                      members,
+                      (one) =>
+                        one.run === runId && one.offer === offer && reviewed[one.mr] === one.head,
+                    ) ||
+                    !Rec.every(reviewed, (sha, mr) =>
+                      Arr.some(members, (one) => one.mr === mr && one.head === sha),
+                    )
+                  ) {
+                    return yield* new HostRefused({
+                      reason: "The release set changed. Review the ready heads again.",
+                    });
+                  }
+                  if (started !== undefined) {
+                    const approvers: Record<string, ReadonlyArray<string>> = {};
+                    yield* Effect.forEach(
+                      Rec.keys(reviewed),
+                      (mr) =>
+                        Effect.gen(function* () {
+                          const ref = readMrRef(mr);
+                          if (ref === null) {
+                            return;
+                          }
+                          const read = yield* forgeOf(ref).readReview(ref, env.cwd, shell);
+                          if (read.ok && read.state === "open" && read.head === reviewed[mr]) {
+                            approvers[mr] = read.approvers;
+                          }
+                        }),
+                      { concurrency: 4, discard: true },
+                    ).pipe(Effect.provideService(ForgeHttp, forgeHttp));
+                    started = { ...started, reviewed, approvers };
+                  }
+                }
+                return yield* registry.invoke({
                   runId,
                   offer,
                   input,
                   request,
                   attachments,
                   head,
-                  started: startedOf(whoOf(client).origin, whoOf(client).said, input, undefined),
-                })
-                .pipe(Effect.map(saying(removed))),
+                  reviewed,
+                  started,
+                });
+              }).pipe(Effect.map(saying(removed))),
             ),
           );
         },
