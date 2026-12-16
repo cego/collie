@@ -202,6 +202,7 @@ import { machineMemory } from "./memory";
 import { Usage, usageLayer } from "./usage";
 import { HarnessCatalogues, catalogueLayer } from "./catalogue";
 import { connectionsOnMachine } from "./connections";
+import { recordHostConnectionNews } from "./environment-news";
 import { SLACK_BOT_RETIRED } from "./slack-credentials";
 import { readConnectionLogin } from "./connection-login";
 import { Schedules, schedulesLayer } from "./schedules";
@@ -4893,7 +4894,16 @@ export const frontDoorHandlers = (
             }),
           ),
         models: () => harnesses.catalogues,
-        connections: () => connectionsOnMachine(env),
+        connections: () =>
+          connectionsOnMachine(env).pipe(
+            Effect.tap((readings) =>
+              Effect.forEach(
+                readings,
+                ({ id, reading }) => recordHostConnectionNews(env, id, reading),
+                { discard: true },
+              ),
+            ),
+          ),
         slackChoices: () => Effect.fail(new HostRefused({ reason: SLACK_BOT_RETIRED })),
         connectionLogin: ({ id }) =>
           readConnectionLogin(env, id).pipe(

@@ -130,6 +130,9 @@ export const recordForgeCliNews = Effect.fn("EnvironmentNews.recordForgeCli")(fu
     yield* syncEnvironmentNews(file, key, text);
     return;
   }
+  if (reading.state !== "absent") {
+    return;
+  }
   const fix = reading.fix || info.loginFix;
   const text = `${info.cli} is not logged in on ${machine} (${info.label}: ${reading.detail}). Fix: \`${fix}\`.`;
   yield* syncEnvironmentNews(file, key, text);

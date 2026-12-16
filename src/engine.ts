@@ -6253,7 +6253,11 @@ export const hostLayer: (options: {
             const { env } = yield* placing;
             const run = yield* Effect.serviceOption(Run);
             const cwd = Option.isSome(run) ? (yield* host.place(run.value.id)).cwd : env.cwd;
-            return yield* under(connectionOnMachine({ ...env, cwd }, id, options.slack));
+            return yield* under(
+              connectionOnMachine({ ...env, cwd }, id, options.slack).pipe(
+                Effect.tap((reading) => recordHostConnectionNews(env, id, reading)),
+              ),
+            );
           }),
         shareForApproval: (asked) =>
           under(
