@@ -114,3 +114,27 @@ test("checkoutsUnder caches discovery for its TTL and refreshes after expiry", (
       expect(yield* checkoutsUnder(root)).toEqual([`${root}/alpha`, `${root}/beta`]);
     }).pipe(Effect.provide(TestClock.layer())),
   ));
+
+test("readGitCheckoutInfo resolves symlinks before traversing parent segments", () =>
+  runOnPath(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const lexical = `${rig.root}/lexical/app`;
+      const actual = `${rig.root}/target/app`;
+      yield* fs.makeDirectory(`${lexical}/.git`, { recursive: true });
+      yield* fs.writeFileString(
+        `${lexical}/.git/config`,
+        `[remote "origin"]\n\turl = https://github.com/group/lexical.git\n`,
+      );
+      yield* fs.makeDirectory(`${actual}/.git`, { recursive: true });
+      yield* fs.writeFileString(
+        `${actual}/.git/config`,
+        `[remote "origin"]\n\turl = https://gitlab.example.com/group/actual.git\n`,
+      );
+      yield* fs.makeDirectory(`${rig.root}/target/child`, { recursive: true });
+      yield* fs.symlink(`${rig.root}/target/child`, `${rig.root}/lexical/alias`);
+
+      const info = yield* readGitCheckoutInfo(`${rig.root}/lexical/alias/../app`);
+      expect(info?.origin).toEqual(["https://gitlab.example.com/group/actual.git"]);
+    }),
+  ));
