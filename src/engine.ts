@@ -9429,6 +9429,7 @@ export interface RegistryApi {
   readonly start: (
     options: StartOptions,
   ) => Effect.Effect<Admitted, HostRefused | RequestConflict, HostServices>;
+  readonly releaseStartInFlight: (request: string) => boolean;
   readonly check: (options: StartOptions) => Effect.Effect<void, HostRefused, HostServices>;
   readonly result: (runId: string) => Effect.Effect<unknown, WorkflowError>;
   readonly status: (
@@ -12968,6 +12969,8 @@ const makeRegistry: (
     return { request, launch, settled, provenance, payload, approved };
   });
 
+  const inFlightReleaseStarts = new Map<string, number>();
+
   const startWork = Effect.fn("Engine.Registry.start")(function* (options: StartOptions) {
     const generation = options.generation;
     const runId = options.runId ?? `run-${pipe(yield* random.uuidV4(), Str.slice(0, 8))}`;
@@ -13022,113 +13025,133 @@ const makeRegistry: (
           )
         : [];
     let claimedReleaseLocally = false;
-    if (releaseMrs.length > 0) {
-      const existingClaims = yield* store.releaseClaims(releaseMrs);
-      const existingByMr = new Map(Arr.map(existingClaims, (row) => [row.mr, row] as const));
-      const replaceable: Array<ReleaseClaimRow> = [];
-      for (const row of existingClaims) {
-        if (row.request === requestKey) {
-          continue;
-        }
-        if (row.run_id === null) {
-          return yield* new HostRefused({
-            reason: `${row.mr} already has a Release start in progress (${row.request})`,
-          });
-        }
-        if (!(yield* hasEnded(row.run_id))) {
-          return yield* new HostRefused({
-            reason: `${row.mr} is already owned by Release Run ${row.run_id}`,
-          });
-        }
-        replaceable.push(row);
+    const enterReleaseStart = () => {
+      if (releaseMrs.length > 0) {
+        inFlightReleaseStarts.set(requestKey, (inFlightReleaseStarts.get(requestKey) ?? 0) + 1);
       }
-      const now = yield* nowIso;
-      const taskRow =
-        options.task == null
-          ? null
-          : yield* readTask(options.task).pipe(
-              Effect.provideContext(bun),
-              Effect.orElseSucceed(() => null),
-            );
-      const projectId = taskRow?.project?.id ?? "";
-      const freshMrs = Arr.filter(releaseMrs, (mr) => !existingByMr.has(mr));
-      if (freshMrs.length > 0) {
-        const newlyClaimed = yield* store.claimRelease(
-          Arr.map(freshMrs, (mr) => ({
-            mr,
-            project: projectId,
-            task: options.task ?? runId,
+    };
+    const leaveReleaseStart = () => {
+      if (releaseMrs.length > 0) {
+        const count = (inFlightReleaseStarts.get(requestKey) ?? 1) - 1;
+        if (count <= 0) {
+          inFlightReleaseStarts.delete(requestKey);
+        } else {
+          inFlightReleaseStarts.set(requestKey, count);
+        }
+      }
+    };
+    const claimed = yield* Effect.gen(function* () {
+      enterReleaseStart();
+      if (releaseMrs.length > 0) {
+        const existingClaims = yield* store.releaseClaims(releaseMrs);
+        const existingByMr = new Map(Arr.map(existingClaims, (row) => [row.mr, row] as const));
+        const replaceable: Array<ReleaseClaimRow> = [];
+        for (const row of existingClaims) {
+          if (row.request === requestKey) {
+            continue;
+          }
+          if (row.run_id === null) {
+            return yield* new HostRefused({
+              reason: `${row.mr} already has a Release start in progress (${row.request})`,
+            });
+          }
+          if (!(yield* hasEnded(row.run_id))) {
+            return yield* new HostRefused({
+              reason: `${row.mr} is already owned by Release Run ${row.run_id}`,
+            });
+          }
+          replaceable.push(row);
+        }
+        const now = yield* nowIso;
+        const taskRow =
+          options.task == null
+            ? null
+            : yield* readTask(options.task).pipe(
+                Effect.provideContext(bun),
+                Effect.orElseSucceed(() => null),
+              );
+        const projectId = taskRow?.project?.id ?? "";
+        const freshMrs = Arr.filter(releaseMrs, (mr) => !existingByMr.has(mr));
+        if (freshMrs.length > 0) {
+          const newlyClaimed = yield* store.claimRelease(
+            Arr.map(freshMrs, (mr) => ({
+              mr,
+              project: projectId,
+              task: options.task ?? runId,
+              request: requestKey,
+              run_id: null,
+              policy: "manual",
+              created_at: now,
+            })),
+          );
+          if (newlyClaimed.length < freshMrs.length) {
+            yield* store.deletePendingReleaseClaim(requestKey);
+            const taken =
+              Arr.findFirst(freshMrs, (mr) => !newlyClaimed.includes(mr)).pipe(
+                Option.getOrUndefined,
+              ) ?? freshMrs[0]!;
+            return yield* new HostRefused({
+              reason: `${taken} is already claimed by another Release`,
+            });
+          }
+          claimedReleaseLocally = true;
+        }
+        for (const row of replaceable) {
+          const replaced = yield* store.replaceReleaseClaim(row.request, {
+            mr: row.mr,
+            project: projectId || row.project,
+            task: options.task ?? row.task,
             request: requestKey,
             run_id: null,
             policy: "manual",
             created_at: now,
-          })),
-        );
-        if (newlyClaimed.length < freshMrs.length) {
-          yield* store.deletePendingReleaseClaim(requestKey);
-          const taken =
-            Arr.findFirst(freshMrs, (mr) => !newlyClaimed.includes(mr)).pipe(
-              Option.getOrUndefined,
-            ) ?? freshMrs[0]!;
-          return yield* new HostRefused({
-            reason: `${taken} is already claimed by another Release`,
           });
-        }
-        claimedReleaseLocally = true;
-      }
-      for (const row of replaceable) {
-        const replaced = yield* store.replaceReleaseClaim(row.request, {
-          mr: row.mr,
-          project: projectId || row.project,
-          task: options.task ?? row.task,
-          request: requestKey,
-          run_id: null,
-          policy: "manual",
-          created_at: now,
-        });
-        if (!replaced) {
-          if (claimedReleaseLocally) {
-            yield* store.deletePendingReleaseClaim(requestKey);
+          if (!replaced) {
+            if (claimedReleaseLocally) {
+              yield* store.deletePendingReleaseClaim(requestKey);
+            }
+            return yield* new HostRefused({
+              reason: `${row.mr} was claimed by another Release`,
+            });
           }
-          return yield* new HostRefused({
-            reason: `${row.mr} was claimed by another Release`,
-          });
+          claimedReleaseLocally = true;
         }
-        claimedReleaseLocally = true;
       }
-    }
-    const claimed = yield* claimAndPlace({
-      request: requestKey,
-      run: runId,
-      workflow: generation.id,
-      project: options.project,
-      input: settled.input,
-      provenance,
-      options: launch,
-      placing: encodePlacing({
-        requestedBy: options.requestedBy,
-        ...(options.heals !== undefined && { heals: options.heals }),
-        started: options.started,
-        branchBase: options.branchBase,
-        closes: generation.closes,
-        from: request.kind === "existing" ? request.path : options.project,
-        taskLabel: options.taskLabel ?? null,
-        root: options.root ?? null,
-        ...(options.continues !== undefined && { continues: options.continues }),
-      }),
-      generation: generation.name,
-      execution: yield* generation.registration.workflow.executionId(payload),
-      task: options.task ?? null,
-      parent: options.parent ?? null,
-      attachments: options.attachments,
+      const placed = yield* claimAndPlace({
+        request: requestKey,
+        run: runId,
+        workflow: generation.id,
+        project: options.project,
+        input: settled.input,
+        provenance,
+        options: launch,
+        placing: encodePlacing({
+          requestedBy: options.requestedBy,
+          ...(options.heals !== undefined && { heals: options.heals }),
+          started: options.started,
+          branchBase: options.branchBase,
+          closes: generation.closes,
+          from: request.kind === "existing" ? request.path : options.project,
+          taskLabel: options.taskLabel ?? null,
+          root: options.root ?? null,
+          ...(options.continues !== undefined && { continues: options.continues }),
+        }),
+        generation: generation.name,
+        execution: yield* generation.registration.workflow.executionId(payload),
+        task: options.task ?? null,
+        parent: options.parent ?? null,
+        attachments: options.attachments,
+      });
+      if (releaseMrs.length > 0) {
+        yield* store.bindReleaseClaim(placed.row.request, placed.row.run);
+      }
+      return placed;
     }).pipe(
       Effect.onError(() =>
         claimedReleaseLocally ? store.deletePendingReleaseClaim(requestKey) : Effect.void,
       ),
+      Effect.ensuring(Effect.sync(leaveReleaseStart)),
     );
-    if (releaseMrs.length > 0) {
-      yield* store.bindReleaseClaim(claimed.row.request, claimed.row.run);
-    }
     yield* freezeApproved({
       dir,
       runId: claimed.row.run,
@@ -13318,6 +13341,7 @@ const makeRegistry: (
 
     use: useEntry,
     resolve,
+    releaseStartInFlight: (request: string) => inFlightReleaseStarts.has(request),
 
     registrations: held,
 

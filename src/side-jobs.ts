@@ -413,7 +413,7 @@ export const repairOver = (
 };
 
 export const autoReleaseOver = (
-  registry: RegistryApi,
+  registry: Pick<RegistryApi, "resolve" | "start" | "releaseStartInFlight">,
   store: StoreApi,
   env: PluginEnv,
   hosted: Context.Context<HostServices>,
@@ -460,6 +460,59 @@ export const autoReleaseOver = (
 
   const autoRelease: AutoRelease = (candidates) =>
     Effect.gen(function* () {
+      const orderedClaimMrs = (
+        request: string,
+        task: string,
+        rows: ReadonlyArray<ReleaseClaimRow>,
+      ) => {
+        const prefix = `auto-release:${task}:`;
+        const orderedIds = Str.startsWith(prefix)(request)
+          ? Arr.filter(Str.split(Str.slice(prefix.length)(request), ","), (id) =>
+              Arr.some(rows, (row) => row.mr === id),
+            )
+          : Arr.map(rows, (row) => row.mr);
+        return orderedIds.length > 0 ? orderedIds : Arr.map(rows, (row) => row.mr);
+      };
+      const recordRecoveredAutomaticStart = (
+        first: ReleaseClaimRow,
+        request: string,
+        mrs: ReadonlyArray<string>,
+        started: typeof Started.Type,
+      ) =>
+        Effect.gen(function* () {
+          const now = yield* nowIso;
+          yield* recordAudit(runDir(env.stateDir, started.runId), {
+            operation: "start",
+            request,
+            origin: "host",
+            reason: `Project Release policy is automatic for ${Arr.join(mrs, ", ")} (recovered pending claim)`,
+            result: Started,
+            value: started,
+          }).pipe(Effect.ignore({ log: "Unhandled" }));
+          yield* logPut(first.project, request, {
+            at: now,
+            kind: "acted",
+            by: "host",
+            act: {
+              kind: "release_start",
+              policy: "automatic",
+              mrs,
+              stack: mrs,
+              run: started.runId,
+            },
+            task: first.task,
+            run: started.runId,
+            why: "Project Release policy is automatic; recovered pending Release Run for finished merge requests in stack order",
+            evidence: Arr.map(mrs, (id) => `mr:${id}`),
+            receipt: {
+              request,
+              state: "applied",
+              note: `started ${started.runId}`,
+              run: started.runId,
+              task: first.task,
+            },
+          });
+        });
       const pending = yield* store.pendingReleaseClaims;
       if (pending.length > 0) {
         const byRequest = Arr.groupBy(pending, (row) => row.request);
@@ -468,9 +521,21 @@ export const autoReleaseOver = (
           if (first === undefined) {
             continue;
           }
+          if (registry.releaseStartInFlight(request)) {
+            continue;
+          }
           const existing = yield* store.requested(request);
           if (existing !== null) {
             yield* store.bindReleaseClaim(request, existing.run);
+            if (first.policy === "automatic") {
+              const mrs = orderedClaimMrs(request, first.task, rows);
+              yield* recordRecoveredAutomaticStart(first, request, mrs, {
+                runId: existing.run,
+                registration: existing.generation,
+                execution: existing.execution,
+                fresh: false,
+              });
+            }
             continue;
           }
           if (first.policy !== "automatic") {
@@ -496,13 +561,7 @@ export const autoReleaseOver = (
           if (workflowId === null) {
             continue;
           }
-          const prefix = `auto-release:${first.task}:`;
-          const orderedIds = Str.startsWith(prefix)(request)
-            ? Arr.filter(Str.split(Str.slice(prefix.length)(request), ","), (id) =>
-                Arr.some(rows, (row) => row.mr === id),
-              )
-            : Arr.map(rows, (row) => row.mr);
-          const mrs = orderedIds.length > 0 ? orderedIds : Arr.map(rows, (row) => row.mr);
+          const mrs = orderedClaimMrs(request, first.task, rows);
           const recovered = yield* Effect.gen(function* () {
             const generation = yield* registry.resolve({
               project: projectPath,
@@ -529,40 +588,7 @@ export const autoReleaseOver = (
           );
           if (recovered !== null) {
             yield* store.bindReleaseClaim(request, recovered.runId);
-            if (recovered.fresh) {
-              const now = yield* nowIso;
-              yield* recordAudit(runDir(env.stateDir, recovered.runId), {
-                operation: "start",
-                request,
-                origin: "host",
-                reason: `Project Release policy is automatic for ${Arr.join(mrs, ", ")} (recovered pending claim)`,
-                result: Started,
-                value: recovered,
-              });
-              yield* logPut(first.project, request, {
-                at: now,
-                kind: "acted",
-                by: "host",
-                act: {
-                  kind: "release_start",
-                  policy: "automatic",
-                  mrs,
-                  stack: mrs,
-                  run: recovered.runId,
-                },
-                task: first.task,
-                run: recovered.runId,
-                why: "Project Release policy is automatic; recovered pending Release Run for finished merge requests in stack order",
-                evidence: Arr.map(mrs, (id) => `mr:${id}`),
-                receipt: {
-                  request,
-                  state: "applied",
-                  note: `started ${recovered.runId}`,
-                  run: recovered.runId,
-                  task: first.task,
-                },
-              });
-            }
+            yield* recordRecoveredAutomaticStart(first, request, mrs, recovered);
           }
         }
       }
