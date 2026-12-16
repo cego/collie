@@ -101,22 +101,6 @@ jobs:
             30,
             31,
             32,
-            33,
-            34,
-            35,
-            36,
-            37,
-            38,
-            39,
-            40,
-            41,
-            42,
-            43,
-            44,
-            45,
-            46,
-            47,
-            48,
           ]
     steps:
       - uses: actions/checkout@v7
@@ -141,7 +125,7 @@ jobs:
           --path-ignore-patterns=test/rune-shell.test.ts
           --path-ignore-patterns=test/rune-media.test.ts
         env:
-          COLLIE_TEST_BUDGET: 8
+          COLLIE_TEST_BUDGET: 6
       - uses: actions/upload-artifact@v7
         with:
           name: test-timings-shard-${{ matrix.shard }}

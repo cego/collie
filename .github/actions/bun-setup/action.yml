@@ -22,13 +22,13 @@ runs:
     - uses: actions/cache@v6
       with:
         path: ~/.bun/install/cache
-        key: bun-store-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('bun.lock', 'desktop/bun.lock') }}
+        key: bun-store-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles(format('{0}/bun.lock', inputs.working-directory), format('{0}/desktop/bun.lock', inputs.working-directory)) }}
         restore-keys: bun-store-v1-${{ runner.os }}-${{ runner.arch }}-
     - if: inputs.cache-hc == 'true'
       uses: actions/cache@v6
       with:
         path: ${{ inputs.working-directory }}/node_modules/.cache/collie-hc
-        key: hc-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('hc-pin.json') }}
+        key: hc-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles(format('{0}/hc-pin.json', inputs.working-directory)) }}
     - shell: bash
       working-directory: ${{ inputs.working-directory }}
       env:
