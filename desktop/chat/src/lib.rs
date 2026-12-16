@@ -1,4 +1,5 @@
 //! The Flock chat and agent markdown, as Rune draws them.
+mod agent_picker;
 pub mod agui;
 pub mod ansi;
 pub mod attachments;
@@ -19,5 +20,6 @@ pub mod view;
 pub mod window;
 pub mod words;
 
+pub use agent_picker::AgentPicker;
 pub use chat::Chat;
 pub use host::Host;

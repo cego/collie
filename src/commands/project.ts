@@ -549,7 +549,7 @@ const backlog = Command.make(
 type ManagerAsked = Omit<Extract<Action, { kind: "manager_set" }>, "kind" | "project">;
 const QUIET = /^([01]\d|2[0-3]):[0-5]\d-([01]\d|2[0-3]):[0-5]\d$/;
 const SET_TAKES =
-  "--set takes agent=<harness or harness/model>, effort=<effort>, fallbacks=<a, b>, default, routine=warm|next, quiet=HH:MM-HH:MM|none or check-in=off|30m|2h.";
+  "--set takes agent=<harness or harness/model>, effort=<effort> (empty drops it), fallbacks=<a, b>, default, routine=warm|next, quiet=HH:MM-HH:MM|none or check-in=off|30m|2h.";
 const managerSet = (said: ReadonlyArray<string>) => {
   let asked: ManagerAsked = {};
   for (const one of said) {
@@ -559,6 +559,8 @@ const managerSet = (said: ReadonlyArray<string>) => {
       asked = { ...asked, default: true };
     } else if (rest.length > 0 && (key === "agent" || key === "effort") && value !== "") {
       asked = { ...asked, [key]: value };
+    } else if (rest.length > 0 && key === "effort") {
+      asked = { ...asked, effort: null };
     } else if (rest.length > 0 && key === "fallbacks") {
       asked = {
         ...asked,
@@ -585,7 +587,7 @@ const manager = Command.make(
     project: Argument.String("project").pipe(Argument.withDescription("The Project's id")),
     set: Flag.String("set").pipe(
       Flag.withDescription(
-        "agent=<harness or harness/model>, effort=<effort>, fallbacks=<a, b> or default: this Project's override of the manager settings; routine=warm|next, quiet=HH:MM-HH:MM|none, check-in=off|30m|2h: when it wakes. Repeatable",
+        "agent=<harness or harness/model>, effort=<effort> (empty drops it), fallbacks=<a, b> or default: this Project's override of the manager settings; routine=warm|next, quiet=HH:MM-HH:MM|none, check-in=off|30m|2h: when it wakes. Repeatable",
       ),
       Flag.atLeast(0),
     ),

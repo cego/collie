@@ -393,7 +393,7 @@ export const DesktopAction = Schema.Union([
   Schema.TaggedStruct("ManagerSet", {
     project: Schema.String,
     agent: Schema.optionalKey(Schema.String),
-    effort: Schema.optionalKey(Schema.String),
+    effort: Schema.optionalKey(Schema.NullOr(Schema.String)),
     fallbacks: Schema.optionalKey(Schema.Array(Schema.String)),
     default: Schema.optionalKey(Schema.Boolean),
     wake: Schema.optionalKey(

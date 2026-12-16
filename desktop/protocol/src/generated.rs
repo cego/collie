@@ -152,6 +152,8 @@ pub struct ProjectManager {
     pub effort: String,
     pub state: ManagerState,
     pub overridden: bool,
+    #[serde(rename = "agentOverride", default, skip_serializing_if = "Option::is_none")]
+    pub agent_override: Option<ManagerOverride>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub woke: Option<ManagerWoke>,
     pub held: f64,
@@ -174,6 +176,16 @@ pub enum ManagerState {
     Working,
     #[serde(rename = "waiting")]
     Waiting,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ManagerOverride {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fallbacks: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -3902,8 +3914,8 @@ pub struct ManagerSet {
     pub project: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub effort: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none", with = "crate::double_option")]
+    pub effort: Option<Option<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fallbacks: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
