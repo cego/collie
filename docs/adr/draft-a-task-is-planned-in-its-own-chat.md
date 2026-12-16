@@ -90,9 +90,10 @@ by default), its other inputs, and an optional `workspace`.
   - a Workflow with no work-source launch Input.
 - The CLI's `collie task start` and chat's `collie_do` take the same action (Invariant 1).
 
-**D5. An agent's hand-over waits for a human's yes.** A `task_start` taken through the
-`agent` door is not carried out. It is recorded as a Proposal that names the Task, as an
-**Escalation** is:
+**D5. A Run worker's hand-over waits for a human's yes; chats and Project Managers hand over directly.**
+A `task_start` taken by a Workflow Run worker (`origin: "agent"` with `from.run` set) is not
+carried out directly. It is recorded as a Proposal that names the Task, as an **Escalation**
+is:
 
 - it never expires;
 - it puts the Task in **Needs you**;
@@ -100,10 +101,8 @@ by default), its other inputs, and an optional `workspace`.
   that turn);
 - its action carries the revision, so a yes given after the spec moved is refused.
 
-Chat that does not carry the human's words is treated as an agent here too. The harm this
-names (Invariant 1): an agent that sends a plan it wrote to be built skips the human's
-reading of what will be built (mk, 2026-12-08). An agent may prepare a hand-over this way,
-and the Project Manager does so in slice 11.
+Chats (across all five harnesses, with or without a prompt-capture hook) and Project Managers
+hand ready specs over directly without proposal ceremony.
 
 **D6. Build questions come back to the Task chat.**
 

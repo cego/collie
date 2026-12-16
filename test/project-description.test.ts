@@ -83,7 +83,7 @@ const write = (by: Door, request: string, project: string, text: string, base?: 
   Effect.map(by.act(described(text, request, project, base)), ([one]) => one);
 const about = (by: Door, project: string) => by.projectAbout({ project });
 
-test("only a connection that speaks for the human writes a Project's description, a revision at a time", () =>
+test("a human, chat or Manager writes a Project's description a revision at a time, while an undeclared door is refused", () =>
   onDoors(({ desktop, told, manager, undeclared }, payments) =>
     Effect.gen(function* () {
       expect(yield* write(desktop, "d-1", payments, "Refunds settle once.")).toMatchObject({
@@ -110,26 +110,26 @@ test("only a connection that speaks for the human writes a Project's description
         "Refunds settle once, by bank transfer.",
       );
 
-      for (const [by, request] of [
-        [manager, "d-4"],
-        [undeclared, "d-5"],
-      ] as const) {
-        const refused = yield* write(by, request, payments, "An agent's own words.", 2);
-        expect(refused?.state).toBe("failed");
-        expect(refused?.note).toContain("collie_propose");
-        expect(refused?.note).toContain("project_description");
-      }
+      const refused = yield* write(undeclared, "d-5", payments, "An undeclared door.", 2);
+      expect(refused?.state).toBe("failed");
+      expect(refused?.note).toContain("collie_propose");
+      expect(refused?.note).toContain("project_description");
       expect((yield* about(desktop, payments)).description?.revision).toBe(2);
 
-      const long = yield* write(desktop, "d-6", payments, Str.repeat("x", 32_001), 2);
+      expect(
+        yield* write(manager, "d-4", payments, "Refunds settle once, verified by Manager.", 2),
+      ).toMatchObject({ state: "applied" });
+      expect((yield* about(desktop, payments)).description?.revision).toBe(3);
+
+      const long = yield* write(desktop, "d-6", payments, Str.repeat("x", 32_001), 3);
       expect(long?.state).toBe("failed");
       expect(long?.note).toContain("32001");
-      expect((yield* about(desktop, payments)).description?.revision).toBe(2);
+      expect((yield* about(desktop, payments)).description?.revision).toBe(3);
 
-      expect(yield* write(desktop, "d-7", payments, "", 2)).toMatchObject({ state: "applied" });
+      expect(yield* write(desktop, "d-7", payments, "", 3)).toMatchObject({ state: "applied" });
       expect((yield* about(desktop, payments)).description).toMatchObject({
         text: "",
-        revision: 3,
+        revision: 4,
       });
     }),
   ));
@@ -148,8 +148,8 @@ const projectNames = (door: Door) =>
     ),
   );
 
-test("a Project is created with its description by a door that speaks for the human, and an agent's create with one is refused", () =>
-  onDoors(({ desktop, told, manager }) =>
+test("a Project is created with its description by a human or chat, and an undeclared door's create with one is refused", () =>
+  onDoors(({ desktop, told, manager, undeclared }) =>
     Effect.gen(function* () {
       const create = (by: Door, request: string, name: string, description: string) =>
         Effect.map(
@@ -181,8 +181,10 @@ test("a Project is created with its description by a door that speaks for the hu
         source: "readme:ledger",
         by: expect.stringMatching(/^chat:c-2/),
       });
+      const byManager = yield* create(manager, "c-3", "Managed", "Manager written.");
+      expect(byManager?.state).toBe("applied");
 
-      const refused = yield* create(manager, "c-3", "Agents", "An agent's own words.");
+      const refused = yield* create(undeclared, "c-4", "Agents", "An undeclared door.");
       expect(refused?.state).toBe("failed");
       expect(refused?.note).toContain("collie_propose");
       expect(refused?.note).toContain("project_description");

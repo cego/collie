@@ -89,6 +89,7 @@ import { memoryWaitOf, waitLine } from "./memory-wait";
 import { machineHerd } from "./steering";
 import { loadDefinitions, layers } from "./definitions";
 import { chatHarnessOf, chatPath, heardVoice, pushable, readChat, whyUnavailable } from "./chat";
+import { harnessBinary } from "./harness";
 import { doctor } from "./doctor";
 import { compareRuns } from "./trial-compare";
 import { trialLines } from "./trial-model";
@@ -1457,7 +1458,7 @@ const installationFacts = Effect.fn("Tools.installation")(function* (env: Plugin
       "every new Run begins with, by the directory of each open Task:",
       ...(defaults.length > 0 ? defaults : ["- (no open Tasks)"]),
       "",
-      `chat: ${harness}${whyUnavailable(harness, Bun.which(harness)) ?? " installed"}, running ${chat?.harness ?? "nothing"}`,
+      `chat: ${harness}${whyUnavailable(harness, Bun.which(harnessBinary(harness))) ?? " installed"}, running ${chat?.harness ?? "nothing"}`,
       `delivery: ${pushable(harness).how}`,
       ...(standing === undefined ? [] : ["", standing]),
     ],

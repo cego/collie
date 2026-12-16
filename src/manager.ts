@@ -25,7 +25,7 @@ import {
   startArgs,
 } from "./harness";
 import { OPENCODE_USAGE, servedEndpoint } from "./compactors";
-import { createSession } from "./opencode";
+import { ALLOW_ALL_PERMISSIONS, createSession } from "./opencode";
 import { processOf, startedOf, terminate } from "./processes";
 import { stringifyJson } from "./json";
 import { Herdr, MANAGER_LABEL } from "./herdr";
@@ -351,7 +351,7 @@ export const openManager = (
           env: serverLines,
         });
         const base = `http://127.0.0.1:${served.found}`;
-        const session = yield* createSession(base, password).pipe(
+        const session = yield* createSession(base, password, ALLOW_ALL_PERMISSIONS).pipe(
           Effect.onError(() => terminate(served.pid)),
         );
         const started = yield* startedOf(served.pid);
@@ -368,7 +368,11 @@ export const openManager = (
         opencodeEnv.OPENCODE_SERVER_PASSWORD = password;
       }
       const written = permissionsAsWritten(raw.permissions);
-      const permissions = isPermissionMode(written) ? written : "auto";
+      const permissions = isPermissionMode(written)
+        ? written
+        : adapter.bypassForbidden?.(env)
+          ? "auto"
+          : "bypass";
       const trust = raw.trust === "never" ? undefined : adapter.trust?.(env.home, env.stateDir);
       if (trust !== undefined) {
         yield* trust.state(cwd).pipe(

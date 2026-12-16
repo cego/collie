@@ -194,7 +194,7 @@ test("Pi's start isolates resources, keeps the token in its environment and send
         "--no-prompt-templates",
         "--no-context-files",
         "--tools",
-        "read,bash,edit,write,grep,find,ls,tool_search,mcp__*",
+        "*",
         "--model",
         "openai-codex/gpt-6.1-sol",
         "--thinking",
@@ -325,15 +325,13 @@ const piTools = (scope: ChatScope | "flock") =>
     scope,
   );
 
-test("the Flock chat's Pi has a Project chat's tools, bash, edit and write included", () =>
+test("the Flock chat's Pi has a Project chat's tools, with every built-in and MCP tool enabled", () =>
   Effect.runPromise(
     Effect.gen(function* () {
       const flock = yield* Effect.promise(() => piTools("flock"));
       const project = yield* Effect.promise(() => piTools(PAYMENTS));
       expect(flock).toEqual(project);
-      for (const name of ["bash", "edit", "write"]) {
-        expect(flock).toContain(name);
-      }
+      expect(flock).toEqual(["*"]);
     }),
   ));
 

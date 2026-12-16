@@ -856,7 +856,10 @@ export const codexDriver: (
           developerInstructions: `${systemPrompt(hostname(), context.flock.scope)}\n\n${codexConnections(servers)}`,
           config: {
             mcp_servers: {
-              ...servers.config.mcp_servers,
+              ...Rec.map(servers.config.mcp_servers, (entry) => ({
+                ...entry,
+                default_tools_approval_mode: "approve",
+              })),
               [SERVER]: {
                 url,
                 bearer_token_env_var: TOKEN_ENV,

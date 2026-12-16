@@ -2046,6 +2046,9 @@ export const FLOCK_READS = [
   "collie_linear",
   "collie_backlog",
   "collie_project",
+  "collie_report",
+  "collie_definitions",
+  "collie_installation",
 ] as const;
 
 export const ShellResult = Schema.Struct({

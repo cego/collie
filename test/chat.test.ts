@@ -95,12 +95,13 @@ test("the record survives a round trip through disk", () =>
     }),
   ));
 
-test("chat keeps native tools and adds Collie's tools", () => {
+test("chat keeps native tools and adds Collie's tools across every harness", () => {
   const files = {
     systemPrompt: "/p/collie-chat.md",
     mcpConfig: "/d/mcp.json",
     extension: "/d/c.ts",
     settings: "/d/settings.json",
+    agyMcp: "/d/agy-mcp.sh",
   };
   const claude = chatArgs("claude", "s-1", files, 400_000);
   expect(claude).toEqual([
@@ -116,6 +117,8 @@ test("chat keeps native tools and adds Collie's tools", () => {
     "opus",
     "--effort",
     "medium",
+    "--permission-mode",
+    "bypassPermissions",
     "--autocompact",
     "400000",
   ]);
@@ -130,7 +133,28 @@ test("chat keeps native tools and adds Collie's tools", () => {
     "-e",
     "/d/c.ts",
     "--no-context-files",
+    "--tools",
+    "*",
   ]);
+  const codex = chatArgs("codex", "s-3", files, null, {
+    self: ["/bin/collie"],
+    serverEnv: { COLLIE_STATE_DIR: "/s" },
+    systemPromptText: "You are Collie.",
+  });
+  expect(codex).toContain("--dangerously-bypass-approvals-and-sandbox");
+  expect(codex).toContain("--search");
+  expect(codex).toContain('developer_instructions="You are Collie."');
+  expect(codex).toContain('mcp_servers.collie.command="/bin/collie"');
+  expect(codex).toContain('mcp_servers.collie.default_tools_approval_mode="approve"');
+  const agy = chatArgs("antigravity", "s-4", files, null);
+  expect(agy).toContain("--dangerously-skip-permissions");
+  expect(agy).toContain("--prompt-interactive");
+  expect(agy).not.toContain("--resume");
+  const opencode = chatArgs("opencode", "s-5", files, null);
+  expect(opencode).toContain("--standalone");
+  expect(opencode).toContain("--auto");
+  expect(opencode).toContain("--session");
+  expect(opencode).toContain("s-5");
 });
 
 test("both harnesses are wired to the same Collie reads", () => {

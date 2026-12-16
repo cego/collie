@@ -907,17 +907,13 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
   registerExecutor("project_create", (action, by, env) =>
     Effect.gen(function* () {
       const name = Str.trim(action.name ?? "");
-      if (
-        action.suggestion !== undefined &&
-        !speaksForHuman(by) &&
-        !(yield* createsSuggested(env))
-      ) {
+      if (action.suggestion !== undefined && !canManage(by) && !(yield* createsSuggested(env))) {
         return failed(asksTheHuman("creating a Project from a suggestion", "created"));
       }
       if (name === "" && action.suggestion === undefined) {
         return failed("project_create needs a name");
       }
-      if (action.description !== undefined && !speaksForHuman(by)) {
+      if (action.description !== undefined && !canManage(by)) {
         return failed(
           `only the human gives a Project its description: create it without one, then propose the whole text with collie_propose and one project_description action {"kind": "project_description", "project": "<its id>", "text": "<the whole text>", "base": 0}, your reason as the interpretation, and the operator accepts it, edits it or declines it. Nothing was created`,
         );
@@ -1023,7 +1019,7 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
   );
   registerExecutor("project_suggestion_dismiss", (action, by, env) =>
     Effect.gen(function* () {
-      if (!speaksForHuman(by) && !(yield* createsSuggested(env))) {
+      if (!canManage(by) && !(yield* createsSuggested(env))) {
         return failed(asksTheHuman("dismissing a suggested Project", "dismissed"));
       }
       const done = yield* once(
@@ -2573,9 +2569,8 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
       };
     }).pipe(Effect.catch((cause) => Effect.succeed(failed(reason(cause))))),
   );
-  // WARNING: an agent sending a plan to be built skips the human's reading of it, so its hand-over waits for their yes.
-  const handsOver = (by: Actor) =>
-    by.origin !== "agent" && (by.origin !== "chat" || by.said !== undefined);
+  // WARNING: a Run worker starting a new Workflow on a Task waits for a human's yes; humans, chats and Project Managers hand over directly.
+  const handsOver = (by: Actor) => !isRunAgent(by);
   registerExecutor("task_start", (action, by, env) =>
     Effect.gen(function* () {
       const ready = yield* handOverReady(env, action);
@@ -3013,7 +3008,7 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
     env: PluginEnv,
   ) =>
     Effect.gen(function* () {
-      if (!speaksForHuman(by)) {
+      if (!canManage(by)) {
         return failed(
           `only the human writes Project ${action.project}'s description: propose the whole new text with collie_propose and one project_description action {"kind": "project_description", "project": "${action.project}", "text": "<the whole text>", "base": <the revision you read>}, your reason as the interpretation, and the operator accepts it, edits it or declines it. Nothing was written`,
         );
@@ -3101,7 +3096,7 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
     (removing: boolean) =>
     (action: { readonly project: string; readonly id: string }, by: Actor, env: PluginEnv) =>
       Effect.gen(function* () {
-        if (removing && !speaksForHuman(by)) {
+        if (removing && !canManage(by)) {
           return failed(
             `only the human removes a Project artefact; ask them. ${action.id} stays in Project ${action.project}`,
           );
@@ -3179,7 +3174,7 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
   // WARNING: only while the issue is in the state Collie set, so a newer change in Linear is never overwritten.
   registerExecutor("linear_move_back", (action, by, env) =>
     Effect.gen(function* () {
-      if (!speaksForHuman(by)) {
+      if (!canManage(by)) {
         return failed(
           `only the human moves an issue back in Linear, since Collie writes it there as them, and ${actorName(by)} does not speak for them; nothing was written`,
         );
@@ -4178,19 +4173,34 @@ const answeredGrants = (project: Pick<ProjectRecord, "grants">) => {
   };
 };
 
+const isRunAgent = (by: Pick<Asker, "origin" | "from">) =>
+  by.origin === "agent" && by.from?.run !== undefined;
+
+const isManagerAgent = (by: Pick<Asker, "origin" | "from" | "project">) =>
+  by.origin === "agent" && by.from === undefined && by.project !== undefined;
+
+const canManage = (by: Asker) => speaksForHuman(by) || by.origin === "chat" || isManagerAgent(by);
+
 const PROJECT_ARCHIVE_HARM =
   "an agent cannot archive a Project unless it carries the human's words: archiving it would end its Manager and send its News to the Flock chat, so an agent could remove the oversight over its own work. Ask the human to archive it. Nothing was archived.";
 
 export const projectArchiveRefusal = (by: Asker) =>
   Effect.succeed(
-    !speaksForHuman(by) && (by.origin === "agent" || by.origin === "chat")
+    by.origin === "agent" ||
+      (by.origin === "chat" && by.project !== undefined && by.said === undefined)
       ? PROJECT_ARCHIVE_HARM
       : null,
   );
 
-export const archiveRefusal = (by: Pick<Actor, "origin">, task?: string) =>
+export const archiveRefusal = (
+  by: Pick<Actor, "origin"> & {
+    readonly from?: Actor["from"];
+    readonly project?: Actor["project"];
+  },
+  task?: string,
+) =>
   Effect.gen(function* () {
-    if (by.origin === "agent") {
+    if (by.origin === "agent" && !isManagerAgent(by)) {
       return AGENT_ARCHIVES;
     }
     if (task === undefined) {
@@ -4867,18 +4877,18 @@ const openTaskChat = (
   openingChat(task).withPermits(1)(
     Effect.gen(function* () {
       const herdr = new Herdr(env);
-      const answer = (terminal: string) => {
+      const answer = (terminal: string, harness: string, model: string) => {
         const returned: TaskChatOpened = {
           terminal,
-          harness: "claude",
-          model: CLAUDE_CHAT_MODEL,
+          harness,
+          model,
           attach: `hc attach ${terminal}`,
         };
         return returned;
       };
       const live = yield* herdr.taskChat(task);
       if (live !== undefined) {
-        return answer(live.terminal);
+        return answer(live.terminal, live.harness || "claude", live.model || CLAUDE_CHAT_MODEL);
       }
       const runs = yield* listRuns(env, { _tag: "task", task });
       const planning = (yield* Path.Path).join(env.stateDir, "task-chats", task, "checkout");
@@ -4912,16 +4922,12 @@ const openTaskChat = (
       const terminal = `${task}-chat`;
       yield* herdr.agentLaunch({
         name: terminal,
-        argv: ["claude", ...launch.args],
+        argv: [launch.binary, ...launch.args],
         cwd: launch.cwd,
         env: launch.serverEnv,
-        labels: {
-          [TASK_CHAT_LABEL]: task,
-          harness: "claude",
-          model: CLAUDE_CHAT_MODEL,
-        },
+        labels: { [TASK_CHAT_LABEL]: task, harness: launch.harness, model: launch.model },
       });
-      return answer(terminal);
+      return answer(terminal, launch.harness, launch.model);
     }),
   );
 

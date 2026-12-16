@@ -289,7 +289,7 @@ const AskManagersTool = Tool.make("collie_ask_managers", {
     "runs is told the question and answers later, as News in this chat. Any other is asked in " +
     "that Project's own chat, and its answer comes back under its Project: only the answer, " +
     "while its earlier conversation, drafts and tool output stay in its chat, and it acts on " +
-    "nothing. Name each Project as <machine>:<project>. Only the Flock chat asks Managers.",
+    "nothing. Name each Project as <machine>:<project>.",
   parameters: Schema.Struct({
     projects: Schema.Array(Schema.String),
     question: Schema.String,
@@ -301,7 +301,6 @@ const AskManagersTool = Tool.make("collie_ask_managers", {
   .annotate(Tool.Title, "Ask Project Managers")
   .annotate(Tool.Readonly, true);
 
-// WARNING: definitions, installation and holds read a Machine's files, which no host operation hands over.
 export const FlockTools = Toolkit.make(
   CollieTools.tools.collie_herd,
   CollieTools.tools.collie_run,
@@ -315,6 +314,9 @@ export const FlockTools = Toolkit.make(
   CollieTools.tools.collie_guidance,
   CollieTools.tools.collie_project,
   CollieTools.tools.collie_change_diff,
+  CollieTools.tools.collie_report,
+  CollieTools.tools.collie_definitions,
+  CollieTools.tools.collie_installation,
   CollieTools.tools.collie_news,
   CollieTools.tools.collie_models,
   CollieTools.tools.collie_connections,
@@ -740,14 +742,11 @@ const projectOwner = (flock: FlockChat, named: string | undefined) => {
     : Result.succeed({ machine: owner.value, project });
 };
 
-// WARNING: a Manager asking Managers could wait on one waiting on it, so only the Flock asks.
+// WARNING: a Project chat asking itself would deadlock waiting on its own turn.
 const askManagers = Effect.fn("FlockTools.askManagers")(function* (
   flock: FlockChat,
   input: typeof AskManagersTool.parametersSchema.Type,
 ) {
-  if (flock.scope !== undefined) {
-    return "Only the Flock chat asks Managers; this chat is a Project's or a Task's. Nothing was asked.";
-  }
   const { consult } = flock;
   const question = Str.trim(input.question);
   const named = Arr.dedupe(input.projects);
@@ -763,6 +762,14 @@ const askManagers = Effect.fn("FlockTools.askManagers")(function* (
       }
       const { machine, project } = owner.success;
       const link = `${machine.name}:${project}`;
+      if (
+        flock.scope !== undefined &&
+        flock.scope.kind !== "task" &&
+        machine.installation === flock.scope.installation &&
+        project === flock.scope.id
+      ) {
+        return Effect.succeed(`## ${link}\nThis chat is already that Project's Manager.`);
+      }
       const manager =
         machine.board._tag === "Live"
           ? Arr.findFirst(machine.board.projects ?? [], ({ id }) => id === project).pipe(
@@ -980,9 +987,7 @@ export const projectContext = (project: {
   "A hard-to-reverse destructive choice with no recoverable backup is the operator's: collie_propose it with escalate naming its Task. " +
   "It waits under Needs you, runs once on their yes, and its result is posted on that Task. " +
   "Confirm an escalation only when the human said yes to it in this conversation. " +
-  "Its description is the human's own context for the Project. Never write it on your own initiative: " +
-  "propose a change, such as a decision the human just made, with collie_propose and one project_description action " +
-  "holding the whole new text and the revision you read as base. Write it with project_describe only when the human asks for it in this conversation. " +
+  "Update the Project's description with project_describe when it needs updating, or propose a draft with collie_propose if you want the human to review it first. " +
   `Its open commitments, by relevance to this turn:\n${project.handover}\n\n` +
   `Its description:\n${project.described}`;
 
@@ -1092,6 +1097,19 @@ const workspaces = Effect.fn("FlockTools.workspaces")(function* (flock: FlockCha
     "\n\n",
   );
 });
+
+const onEveryMachine = (
+  flock: FlockChat,
+  tool: "collie_report" | "collie_definitions" | "collie_installation",
+  input: JsonObject,
+) =>
+  Effect.forEach(flock.machines(), (machine) => readOn(machine, tool, input), {
+    concurrency: "unbounded",
+  }).pipe(
+    Effect.map((sections) =>
+      sections.length === 0 ? "No Machines reachable." : Arr.join(sections, "\n\n"),
+    ),
+  );
 
 const schedules = Effect.fn("FlockTools.schedules")(function* (flock: FlockChat) {
   const sections = yield* Effect.forEach(
@@ -2400,6 +2418,9 @@ const handlersFor = (flock: FlockChat, sent: JsonObject) =>
       collie_task_changes: (input) => answer(taskChanges(flock, input)),
       collie_guidance: (input) => answer(guidance(flock, input)),
       collie_change_diff: (input) => answer(changeDiff(flock, input)),
+      collie_report: (input) => answer(onEveryMachine(flock, "collie_report", input)),
+      collie_definitions: () => answer(onEveryMachine(flock, "collie_definitions", {})),
+      collie_installation: () => answer(onEveryMachine(flock, "collie_installation", {})),
       collie_news: () => answer(news(flock)),
       collie_models: (asked) => answer(models(flock, asked)),
       collie_connections: (asked) => answer(connections(flock, asked)),

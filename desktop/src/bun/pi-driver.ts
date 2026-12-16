@@ -121,7 +121,7 @@ export default function(pi) {
         "--no-prompt-templates",
         "--no-context-files",
         "--tools",
-        "read,bash,edit,write,grep,find,ls,tool_search,mcp__*",
+        "*",
       ];
       if (model !== "default") {
         args.push("--model", model);

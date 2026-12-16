@@ -1351,7 +1351,10 @@ test("a Project's chat shares the Flock's servers and write and shell tools but 
   };
   const asking = Deferred.makeUnsafe<void>();
   const base = scripted(seen, answered);
-  const opened: Array<{ readonly cwd: string; readonly tools: ReadonlyArray<string> }> = [];
+  const opened: Array<{
+    readonly cwd: string;
+    readonly tools: { readonly type: "preset"; readonly preset: "claude_code" };
+  }> = [];
   const claude: ClaudeCode<string> = {
     ...base,
     query: (params) => {
@@ -1394,7 +1397,7 @@ test("a Project's chat shares the Flock's servers and write and shell tools but 
         yield* Fiber.join(waiting);
         expect(opened).toHaveLength(2);
         for (const { tools } of opened) {
-          expect(tools).toEqual(expect.arrayContaining(["Write", "Edit", "Bash"]));
+          expect(tools).toEqual({ type: "preset", preset: "claude_code" });
         }
         expect(seen.servers[0]).toEqual(seen.servers[1]);
         expect(opened).toContainEqual(
@@ -1474,7 +1477,13 @@ test("the Flock asks two Managers in their own chats and hears only each one's a
           projects: ["vm-mk:project-2"],
           question: "And yours?",
         }),
-      ).toContain("Only the Flock chat asks Managers");
+      ).toContain(LEDGER_SAYS);
+      expect(
+        yield* callFlockTool(Option.getOrThrow(fromManager), "collie_ask_managers", {
+          projects: ["vm-mk:project-1"],
+          question: "Self?",
+        }),
+      ).toContain("This chat is already that Project's Manager.");
       expect(
         yield* callFlockTool(Option.getOrThrow(own), "collie_ask_managers", {
           projects: ["nowhere:project-9"],
@@ -1605,7 +1614,10 @@ test("a Task's chat is a fresh agent each time it opens, keeps what the human sa
     transcripts: new Map([["task-old", []]]),
   };
   const base = scripted(seen, answered);
-  const opened: Array<{ readonly cwd: string; readonly tools: ReadonlyArray<string> }> = [];
+  const opened: Array<{
+    readonly cwd: string;
+    readonly tools: { readonly type: "preset"; readonly preset: "claude_code" };
+  }> = [];
   const claude: ClaudeCode<string> = {
     ...base,
     query: (params) => {
@@ -1687,7 +1699,7 @@ test("a Task's chat is a fresh agent each time it opens, keeps what the human sa
 
       expect(opened).toHaveLength(3);
       expect(opened[1]!.cwd).toBe(`${dir}/task-chats/inst-a/t-1`);
-      expect(opened[1]!.tools).toEqual(expect.arrayContaining(["Write", "Edit", "Bash"]));
+      expect(opened[1]!.tools).toEqual({ type: "preset", preset: "claude_code" });
       expect(seen.servers[1]).toEqual(seen.servers[0]);
       expect(seen.sessions[1]).not.toMatchObject({ resume: "task-old" });
       expect(seen.sessions[1]).not.toMatchObject({ sessionId: "task-old" });
