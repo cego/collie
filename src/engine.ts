@@ -1301,6 +1301,8 @@ export const SDK_DECLARATIONS = `declare module "collie" {
       mr: string,
       cwd: string,
     ) => Effect.Effect<{ readonly branch: string; readonly name: string } | null>;
+    /** The Project's Release policy for this Run's Task ("manual" when unset or in no Project). */
+    readonly releasePolicy: (runId: string) => Effect.Effect<"manual" | "automatic">;
     /** The merge request this Run recorded, or null where it recorded none. */
     readonly recordedMergeRequest: (runId: string) => Effect.Effect<string | null>;
     /** The child Run this Run started as \`invocation\`, or null where it started none. */
@@ -1813,7 +1815,11 @@ export const SDK_DECLARATIONS = `declare module "collie" {
 
   /** A question as the host records it: its identity, what it asks, what it takes. */
   export type ShippingGo =
-    | { readonly action: "merge" | "stage" | "deploy"; readonly head: string }
+    | {
+        readonly action: "merge" | "stage" | "deploy";
+        readonly head: string;
+        readonly target?: string;
+      }
     | { readonly action: "deploy"; readonly tag: string };
 
   /** The human's grants a declaration falls under: merging into the default branch, releasing, staging. */

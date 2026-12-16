@@ -181,7 +181,13 @@ test("automatic Project starts one Release Run for two stacked MRs, merges in st
           ([a, b]) => a?.status.status === "complete" && b?.status.status === "complete",
         );
         yield* waitTasks((all) =>
-          Arr.some(all, (one) => one.id === task && (one.mrs?.length ?? 0) === 2),
+          Arr.some(
+            all,
+            (one) =>
+              one.id === task &&
+              (one.mrs?.length ?? 0) === 2 &&
+              Arr.every(one.mrs ?? [], (mr) => mr.state === "open" && mr.head !== null),
+          ),
         );
         expect(
           (yield* actAs(human, { kind: "manager_set", project, release: "automatic" }, "p-auto"))
