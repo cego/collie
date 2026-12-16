@@ -8122,6 +8122,57 @@ fn new_task_ignores_stale_reads_and_keeps_the_root_through_retry() {
 }
 
 #[test]
+fn new_task_drops_an_explicit_checkout_when_the_machine_or_project_changes() {
+    for switch_machine in [false, true] {
+        let harness = Harness::new();
+        let mut runtime = runtime(task_project(&harness));
+        press(&mut runtime, "new-task");
+        type_key(&mut runtime, "new-task-goal", "Trails");
+        press(&mut runtime, "new-task-checkout");
+        assert!(harness.fake.answer(
+            "checkouts",
+            Ok(json!([
+                atlas_checkout("/work/atlas"),
+                atlas_checkout("/work/maps")
+            ]))
+        ));
+        settle(&harness, &mut runtime);
+        press(&mut runtime, "new-task-checkout:/work/maps");
+        assert_eq!(named(&runtime, "new-task-checkout"), "Checkout: maps");
+        if switch_machine {
+            press(&mut runtime, "new-task-machine");
+            press(&mut runtime, "new-task-machine:inst-pc");
+            assert_eq!(named(&runtime, "new-task-project"), "Project: Unsorted");
+        } else {
+            press(&mut runtime, "new-task-project");
+            press(&mut runtime, "new-task-project:");
+        }
+        assert_eq!(
+            named(&runtime, "new-task-checkout"),
+            "Checkout: Projects root"
+        );
+        press(&mut runtime, "new-task-create");
+        let installation = if switch_machine { "inst-pc" } else { "inst-vm" };
+        assert_eq!(
+            harness.fake.asked_of("createTask"),
+            [json!({"installation": installation, "instruction": "Trails"})]
+        );
+        harness
+            .fake
+            .answer("createTask", Ok(json!({"task": "t-new"})));
+        settle(&harness, &mut runtime);
+        assert_eq!(
+            harness.fake.asked_of("taskChat"),
+            [json!({
+                "installation": installation,
+                "task": "t-new",
+                "workspace": "projects-root"
+            })]
+        );
+    }
+}
+
+#[test]
 fn new_task_ignores_a_previous_scope_and_recovers_when_placement_becomes_unavailable() {
     let harness = Harness::new();
     let mut runtime = runtime(task_project(&harness));
