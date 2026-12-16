@@ -7856,7 +7856,7 @@ fn create_chord(runtime: &mut Runtime<App>) {
         runtime,
         Key::Enter,
         Mods {
-            cmd: true,
+            cmd: cfg!(target_os = "macos"),
             ctrl: !cfg!(target_os = "macos"),
             ..Mods::default()
         },
@@ -7867,13 +7867,36 @@ fn create_chord(runtime: &mut Runtime<App>) {
 fn new_task_takes_multiline_input_immediately_and_submits_once_from_either_opener() {
     for opener in ["new-task", "planning-new-task"] {
         let harness = Harness::new();
-        let mut runtime = runtime_of(&harness, vec![snapshot(&pc(), vec![])]);
+        let mut runtime = runtime_of(
+            &harness,
+            vec![snapshot_with(
+                &pc(),
+                vec![],
+                vec![project("atlas", "Atlas", false, false)],
+            )],
+        );
         press(&mut runtime, opener);
         assert!(
             focus_within(&runtime, "new-task-goal"),
             "{opener}: {:?}",
             focused(&runtime)
         );
+        task_key(&mut runtime, Key::Escape, Mods::default());
+        assert_eq!(focused(&runtime).as_deref(), Some(opener));
+        press(&mut runtime, opener);
+        press(&mut runtime, "new-task-project");
+        press(&mut runtime, "new-task-project:atlas");
+        press(&mut runtime, "new-task-checkout");
+        assert!(harness.fake.answer(
+            "checkouts",
+            Ok(json!([
+                atlas_checkout("/work/atlas"),
+                atlas_checkout("/work/maps")
+            ]))
+        ));
+        settle(&harness, &mut runtime);
+        press(&mut runtime, "new-task-checkout:/work/maps");
+        press(&mut runtime, "new-task-goal");
         task_key(&mut runtime, Key::Text("  ".into()), Mods::default());
         create_chord(&mut runtime);
         assert!(harness.fake.asked_of("createTask").is_empty());
@@ -7882,23 +7905,28 @@ fn new_task_takes_multiline_input_immediately_and_submits_once_from_either_opene
         task_key(&mut runtime, Key::Text("  two ".into()), Mods::default());
         create_chord(&mut runtime);
         create_chord(&mut runtime);
-        assert_eq!(
-            harness.fake.asked_of("createTask"),
-            [json!({"installation":"inst-pc","instruction":"One\n  two"})]
-        );
-        task_key(&mut runtime, Key::Escape, Mods::default());
+        let placed = json!({"installation":"inst-pc","project":"atlas","instruction":"One\n  two"});
+        assert_eq!(harness.fake.asked_of("createTask"), [placed.clone()]);
         harness.fake.refuse("createTask", "Disk full");
         settle(&harness, &mut runtime);
         assert_eq!(node(&runtime, "new-task-why").unwrap()["name"], "Disk full");
         create_chord(&mut runtime);
         assert_eq!(
-            harness.fake.asked_of("createTask")[1]["instruction"],
-            "One\n  two"
+            harness.fake.asked_of("createTask"),
+            [placed.clone(), placed]
         );
-        harness.fake.refuse("createTask", "Disk full");
+        harness
+            .fake
+            .answer("createTask", Ok(json!({"task":"t-new"})));
         settle(&harness, &mut runtime);
-        task_key(&mut runtime, Key::Escape, Mods::default());
-        assert_eq!(focused(&runtime).as_deref(), Some(opener));
+        assert_eq!(
+            harness.fake.asked_of("taskChat"),
+            [json!({
+                "installation": "inst-pc",
+                "task": "t-new",
+                "workspace": "/work/maps"
+            })]
+        );
     }
 }
 
