@@ -322,10 +322,10 @@ const sample = Effect.gen(function* () {
     yield* Effect.sleep(Math.max(0, at - (performance.now() - started)));
     fibers.push(yield* Effect.forkScoped(act));
   }
-  const until = (at: number) => Effect.sleep(Math.max(0, at - (performance.now() - started)));
-  yield* until(WORKLOAD_MS);
   yield* Fiber.joinAll(fibers).pipe(Effect.timeout("30 seconds"));
   yield* boardRead("before quiet");
+  // WARNING: keep a full settle window after late workload fibers before measuring quiet wake-ups.
+  yield* Effect.sleep(Math.max(WORKLOAD_MS - (performance.now() - started), SETTLE_MS));
   const cpuWorked = cpuMs(pid);
   const costsWorked = counts();
   yield* say(`quiet for ${QUIET_MS / 1000} s`);
