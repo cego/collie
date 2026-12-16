@@ -492,6 +492,7 @@ test("a Manager's batch of controls reads its Project's grants once, at the act 
             OTEL_EXPORTER_OTLP_PROTOCOL: "http/json",
             COLLIE_TELEMETRY_INTERVAL_MS: "1000",
             COLLIE_TRACE_MIN_MS: "0",
+            COLLIE_TRACE_MAX_PER_SEC: "0",
           },
         });
         const installation = (yield* hostInstallation(world.state)) ?? "";
