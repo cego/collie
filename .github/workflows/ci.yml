@@ -133,7 +133,8 @@ jobs:
         with:
           path: .scratch/test-fixture-cache
           key: test-fixtures-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('test/support/forwarder.ts', 'test/support/fake-ssh*.ts', 'test/support/codex-server.ts', 'package.json', 'bun.lock') }}
-      # desktop-checks runs the four Rust-backed rune-* tests with GStreamer.
+      # desktop-checks runs the four Rust-backed rune-* tests with GStreamer;
+      # desktop-clippy runs the three tests that import desktop/node_modules.
       - run: >-
           bun run test --shard=${{ matrix.shard }}/${{ strategy.job-total }}
           --path-ignore-patterns=desktop/**
@@ -146,6 +147,9 @@ jobs:
           --path-ignore-patterns=test/rune-types.test.ts
           --path-ignore-patterns=test/rune-shell.test.ts
           --path-ignore-patterns=test/rune-media.test.ts
+          --path-ignore-patterns=test/rune-bundle.test.ts
+          --path-ignore-patterns=test/flock-chat-live.test.ts
+          --path-ignore-patterns=test/flock-chat-window.test.ts
         env:
           COLLIE_TEST_BUDGET: 6
       - uses: actions/upload-artifact@v7
@@ -215,6 +219,7 @@ jobs:
       # Desktop's Effect is the root's, so the board's Schemas exist once.
       - run: bun run typecheck
         working-directory: desktop
+      - run: bun test --parallel=3 test/rune-bundle.test.ts test/flock-chat-live.test.ts test/flock-chat-window.test.ts
       - id: desktop-hash
         uses: ./.github/actions/desktop-hash
       - id: passed
