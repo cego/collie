@@ -3,7 +3,7 @@ import { pipe as pipe_ } from "effect/Function";
 import * as Arr from "effect/Array";
 import * as Option from "effect/Option";
 import { expect, test } from "bun:test";
-import { Effect, Fiber, FileSystem } from "effect";
+import { Effect, Fiber, FileSystem, Schema } from "effect";
 import { readAudit } from "../src/audit";
 import { recordsAt, recordsReadLayer } from "../src/records";
 import type { MrState } from "../src/board-model";
@@ -12,7 +12,8 @@ import { factsOfView } from "../src/runs";
 import { storedAnswers } from "./support/forge";
 import { runEffect } from "./support/effect";
 import type { HostReply } from "./support/host";
-import { events, fixtures, openHost, runDirOf, until, workspace } from "./support/host";
+import { events, fixtures, openHost, runDirOf, stopHost, until, workspace } from "./support/host";
+import { collie, proves, save } from "./support/world";
 
 const suspended = (reply: typeof HostReply.Type) => reply.status === "suspended";
 const complete = (reply: typeof HostReply.Type) => reply.status === "complete";
@@ -640,4 +641,101 @@ test("a Run stopped twice at its question is stopped each time and asks nobody",
       expect((yield* facts)?.engine?.questions).toMatchObject([{ name: "decision", open: false }]);
       yield* host.stop;
     }).pipe(Effect.scoped),
+  ));
+
+test("resuming a child whose root was stopped takes up the root and descendants once and names the root", () =>
+  proves(
+    "collie-control-resume-child-root-",
+    (world) =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const project = `${world.project}/one-project`;
+        const saved = `${project}/.collie/workflows`;
+        yield* save(saved, [
+          "reviewed.workflow.ts",
+          "graded.workflow.ts",
+          "capability.ts",
+          "house.ts",
+        ]);
+        yield* fs
+          .writeFileString(`${saved}/house.ts`, 'export const HOUSE = "strict";\n')
+          .pipe(Effect.orDie);
+        const client = yield* connect(world.state).pipe(Effect.orDie);
+        const started = yield* client
+          .start({
+            project,
+            id: "reviewed",
+            request: "req-1",
+            input: { notes: "one", grade: "pass", wait: true },
+          })
+          .pipe(Effect.orDie);
+        const childId = `${started.runId}.grade-one`;
+        yield* until(
+          () => client.run({ runId: childId }).pipe(Effect.orDie),
+          (view) =>
+            view?.status.status === "suspended" &&
+            Arr.some(view.waiting, (one) => one.name === "ready"),
+        );
+
+        yield* client
+          .control({ runId: started.runId, control: "stop", set: true, request: "stop-1" })
+          .pipe(Effect.orDie);
+        expect(
+          (yield* client.run({ runId: started.runId }).pipe(Effect.orDie))?.controls,
+        ).toContain("stop");
+        expect((yield* client.run({ runId: childId }).pipe(Effect.orDie))?.controls).toContain(
+          "stop",
+        );
+
+        const resumed = yield* client
+          .resume({ runId: childId, request: "resume-child-1" })
+          .pipe(Effect.orDie);
+        expect(resumed).toMatchObject({ applied: true, runId: started.runId });
+        expect((yield* client.run({ runId: started.runId }).pipe(Effect.orDie))?.controls).toEqual(
+          [],
+        );
+        expect((yield* client.run({ runId: childId }).pipe(Effect.orDie))?.controls).toEqual([]);
+
+        yield* client
+          .control({ runId: started.runId, control: "stop", set: true, request: "stop-2" })
+          .pipe(Effect.orDie);
+        const cli = yield* collie(world, ["run", "resume", childId, "--request-id", "resume-cli"]);
+        expect(cli.envelope.ok).toBe(true);
+        const cliData = yield* Schema.decodeUnknownEffect(
+          Schema.Struct({ run: Schema.Struct({ runId: Schema.String }) }),
+        )(cli.envelope.data).pipe(Effect.orDie);
+        expect(cliData.run.runId).toBe(started.runId);
+        expect((yield* client.run({ runId: started.runId }).pipe(Effect.orDie))?.controls).toEqual(
+          [],
+        );
+        expect((yield* client.run({ runId: childId }).pipe(Effect.orDie))?.controls).toEqual([]);
+
+        yield* client
+          .answer({ runId: childId, decision: "ready", value: "yes", request: "ready-1" })
+          .pipe(Effect.orDie);
+        yield* until(
+          () => client.run({ runId: started.runId }).pipe(Effect.orDie),
+          (view) =>
+            view?.status.status === "suspended" &&
+            Arr.some(view.waiting, (one) => one.name === "sign-off"),
+        );
+        yield* client
+          .answer({ runId: started.runId, decision: "sign-off", value: "ok", request: "sign-1" })
+          .pipe(Effect.orDie);
+        const done = yield* until(
+          () => client.run({ runId: started.runId }).pipe(Effect.orDie),
+          (view) => view?.status.status === "complete",
+        );
+        expect(done?.status).toEqual({
+          status: "complete",
+          value: "strict:one+strict:one/pass+ok",
+        });
+        expect(
+          Arr.filter(yield* events(world.state, childId), (line) =>
+            pipe_(line, Str.startsWith("graded ")),
+          ),
+        ).toEqual(["graded strict:one/pass"]);
+        yield* stopHost(world.state);
+      }),
+    [],
   ));

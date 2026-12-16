@@ -28,7 +28,9 @@ import { recordWatchEvent } from "./watch-journal";
 import type { WatchRow } from "./store";
 import { shell } from "./mr";
 import { append as appendNews, newsPath, read as readNews, retired, supersede } from "./news";
-import { disputesIn, eventsIn, holding, idleAgain, readSaid, remember } from "./proactive";
+import { openFindings } from "./output";
+import type { Finding } from "./output";
+import { disputesIn, eventsIn, holding, idleAgain, readSaid, remember, rootsOf } from "./proactive";
 import { MANAGER_REPLY, managerTurns, managersHear } from "./manager-wake";
 import { forwardHeard } from "./manager-forward";
 import { hostInstallation } from "./project";
@@ -76,12 +78,32 @@ const escalatedDrift = Effect.fn("SideJobs.escalatedDrift")(function* (
   return drifting;
 });
 
+const openFindingsOf = Effect.fn("SideJobs.openFindingsOf")(function* (
+  runs: ReadonlyArray<RunFacts>,
+) {
+  const out = new Map<string, ReadonlyArray<Finding>>();
+  for (const run of runs) {
+    const wakes =
+      run.asking.length > 0 ||
+      (run.state === "waiting" && run.asking.length === 0 && run.park?.kind !== "rechecks");
+    if (!wakes) {
+      continue;
+    }
+    const found = yield* openFindings(run.dir);
+    if (found.length > 0) {
+      out.set(run.id, found);
+    }
+  }
+  return out;
+});
+
 const sayWhatHappened = Effect.fn("SideJobs.sayWhatHappened")(function* (
   stateDir: string,
   key: string,
   runs: ReadonlyArray<RunFacts>,
   views: ReadonlyArray<TaskView>,
   done: ReadonlyMap<string, Reopened>,
+  roots: ReadonlyMap<string, string>,
 ) {
   const dir = yield* herdDir(stateDir, key);
   const said = yield* readSaid(dir);
@@ -94,8 +116,9 @@ const sayWhatHappened = Effect.fn("SideJobs.sayWhatHappened")(function* (
   for (const event of disputes) {
     held.add(event.key);
   }
+  const findings = yield* openFindingsOf(runs);
   const heard: Array<string> = [];
-  for (const event of [...eventsIn(runs, drifting, ready, done), ...disputes]) {
+  for (const event of [...eventsIn(runs, drifting, ready, done, findings, roots), ...disputes]) {
     if (!held.has(event.key) || (said.has(event.key) && !gone.has(event.key))) {
       continue;
     }
@@ -155,6 +178,7 @@ const news = Effect.fn("SideJobs.news")(function* (
   const here = yield* hostInstallation(env.stateDir);
   const projectOfTask = new Map(Arr.map(tasks, (task) => [task.id, task.project ?? null]));
   const own = yield* machineHerd(env).pipe(Effect.orElseSucceed(() => null));
+  const roots = rootsOf(runs);
   for (const { herd } of sessions) {
     if (herd === null) {
       continue;
@@ -171,7 +195,7 @@ const news = Effect.fn("SideJobs.news")(function* (
       }
       return { id: run.id, project: ref === null || elsewhere.has(run.id) ? null : ref.id };
     });
-    const heard = yield* sayWhatHappened(env.stateDir, herd, mine, views, done);
+    const heard = yield* sayWhatHappened(env.stateDir, herd, mine, views, done, roots);
     yield* managersHear(env, owners, heard);
     if (here !== null && elsewhere.size > 0) {
       yield* forwardHeard(env, here, yield* newsPath(env.stateDir, herd), elsewhere, heard);
