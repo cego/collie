@@ -89,8 +89,9 @@ const cliHome = Effect.fn("test.cliHome")(function* () {
 const cli = Effect.fn("test.cli")(function* (
   args: Array<string>,
   extraEnv: Record<string, string> = {},
+  existing?: Effect.Success<ReturnType<typeof cliHome>>,
 ) {
-  const home = yield* cliHome();
+  const home = existing ?? (yield* cliHome());
   const proc = Bun.spawn([...home.command, ...args], {
     cwd: root,
     env: { ...home.env, ...extraEnv },
@@ -577,15 +578,20 @@ test("every documented start, run inside a checkout, is admitted as written", ()
       const bin = join(tree.dir, "bin");
       yield* fs.makeDirectory(bin, { recursive: true });
       yield* fs.writeFileString(join(bin, "glab"), "#!/bin/sh\necho '[]'\n", { mode: 0o755 });
+      const home = yield* cliHome();
       const starts = yield* documentedStarts();
       expect(starts.length).toBeGreaterThan(2);
       for (const line of starts) {
-        const started = yield* cli(["--json", ...words(line).slice(1)], {
-          COLLIE_CWD: checkout,
-          GITTE_CWD: tree.root,
-          GITLAB_USER_LOGIN: "tester",
-          PATH: `${bin}:/usr/bin:/bin`,
-        });
+        const started = yield* cli(
+          ["--json", ...words(line).slice(1)],
+          {
+            COLLIE_CWD: checkout,
+            GITTE_CWD: tree.root,
+            GITLAB_USER_LOGIN: "tester",
+            PATH: `${bin}:/usr/bin:/bin`,
+          },
+          home,
+        );
         const envelope = yield* parseEnvelope(started.stdout);
         expect({ line, ok: envelope.ok, error: envelope.error?.message }).toEqual({
           line,

@@ -88,7 +88,11 @@ export default defineWorkflow({
       description:
         "Where the work is written down: a plan, a review, an issue, a follow-up, or words",
     }),
-    findings: Schema.optionalKey(Schema.Array(Schema.String)),
+    findings: Schema.optionalKey(
+      Schema.Array(Schema.String).annotate({
+        description: "The findings this Run is to build, by id",
+      }),
+    ),
     recovery: Schema.optionalKey(
       Schema.String.annotate({
         description: "The finished Run whose existing work this explicit follow-up recovers",
@@ -118,8 +122,14 @@ export default defineWorkflow({
       reviewer: REVIEWER,
     },
   },
-  // oxlint-disable-next-line unicorn/no-thenable -- the Input is named `then`
-  hints: { plan: "work-source", then: "reach", onto: "target-branch", recovery: "recovers" },
+  hints: {
+    plan: "work-source",
+    findings: "internal",
+    // oxlint-disable-next-line unicorn/no-thenable -- the Input is named `then`
+    then: "reach",
+    onto: "target-branch",
+    recovery: "recovers",
+  },
   path: [...delivery, next],
   // WARNING: the branch is built on a worktree of its own, so two Runs never share an index.
   checkout: "branch",

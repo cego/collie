@@ -3638,7 +3638,11 @@ scenario("what a finished Run of each shipped module offers is the module's own 
           }),
           (offer) => [offer.id, offer.workflow, offer.primary],
         ),
-      ).toEqual([["run-again", idOf("review"), true]]);
+      ).toEqual([
+        ["run-again", idOf("review"), true],
+        ["investigate-further", "investigate", false],
+        ["plan-this", "plan", false],
+      ]);
       expect(
         Arr.map(
           offersFrom(review, facts({ diffTarget: "branch:main...HEAD" })),
@@ -3684,7 +3688,13 @@ scenario("what a finished Run of each shipped module offers is the module's own 
         [],
       );
 
-      expect(yield* declaredIn(shipped("architecture"))).toEqual([]);
+      const architecture = yield* declaredIn(shipped("architecture"));
+      expect(Arr.map(offersFrom(architecture, facts({ openFindings: 2 })), (o) => o.id)).toEqual([
+        "implement-selected",
+        "investigate-further",
+        "plan-this",
+      ]);
+      expect(offersFrom(architecture, facts({ openFindings: 0 }))).toEqual([]);
 
       const renovate = yield* declaredIn(shipped("renovate"));
       const failed = facts({ succeeded: false, claim: "project" });
@@ -3715,7 +3725,7 @@ once("moved to a directory of its own, a shipped module is the same workflow", (
       const fs = yield* FileSystem.FileSystem;
       const mine = `${rig.root}/user/workflows`;
       yield* fs.makeDirectory(mine, { recursive: true });
-      for (const name of ["architecture.workflow.ts", "architecture.md"]) {
+      for (const name of ["architecture.workflow.ts", "architecture.md", "selected.ts"]) {
         yield* fs.copyFile(`${ROOT}workflows/${name}`, `${mine}/${name}`);
       }
       yield* rig.queueOutputs([REPORT]);
@@ -3820,6 +3830,8 @@ scenario("investigate keeps its Output and offers its observations with evidence
       expect(entry.metadata?.outcome).toBeUndefined();
       expect(entry.metadata?.actions).toMatchObject([
         { id: "implement-selected", selects: "many" },
+        { id: "investigate-further", selects: "one" },
+        { id: "plan-this", selects: "one" },
       ]);
       expect(yield* findingsIn(runDir(dir, "r-investigate"))).toMatchObject([
         { id: "r-investigate-F1", title: "A cached build", evidence: "MachinesPage.vue:12" },

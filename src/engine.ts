@@ -12135,7 +12135,10 @@ const makeRegistry: (
           offer.arguments,
           new Set([
             ...Rec.keys(offer.given ?? {}),
-            ...Rec.keys(Rec.filter(target?.hints ?? {}, (hint) => hint === "internal")),
+            ...Arr.filter(
+              Rec.keys(Rec.filter(target?.hints ?? {}, (hint) => hint === "internal")),
+              (name) => !(offer.selects !== undefined && name === "findings"),
+            ),
           ]),
         ),
       })),
@@ -13330,7 +13333,10 @@ const makeRegistry: (
       }
       const bound = Arr.findFirst(
         Rec.keys(options.input),
-        (name) => name in (offer.given ?? {}) || starting.hints[name] === "internal",
+        (name) =>
+          name in (offer.given ?? {}) ||
+          (starting.hints[name] === "internal" &&
+            !(offer.selects !== undefined && name === "findings")),
       );
       if (Option.isSome(bound)) {
         return yield* new HostRefused({

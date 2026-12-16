@@ -1193,7 +1193,6 @@ export default defineWorkflow({
   outcome: { fixed: "review" },
   actions: [
     IMPROVE_ACTION,
-    ...reviewFindingOffers,
     {
       id: "run-again",
       title: "Review again",
@@ -1202,6 +1201,7 @@ export default defineWorkflow({
       inputs: { target: "diff-target", previous: "run-id" },
       eligible: (facts) => facts.diffTarget !== null,
     },
+    ...reviewFindingOffers,
   ],
   run: ({ input }) => runReview(input),
 });

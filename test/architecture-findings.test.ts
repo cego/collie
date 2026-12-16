@@ -34,6 +34,8 @@ const setupRepo = (rig: Rig) =>
     yield* git(["init", "-q", "--bare", `${rig.root}/origin.git`], rig.root);
     yield* git(["init", "-q", "-b", "main"], rig.projectDir);
     yield* git(["remote", "add", "origin", `https://${PROJECT}.git`], rig.projectDir);
+    // WARNING: insteadOf rewrites origin's URL as git reads it, so the forge project is named by an upstream it does not rewrite.
+    yield* git(["remote", "add", "upstream", "git@gitlab.cego.dk:mk/collie.git"], rig.projectDir);
     yield* git(
       ["config", `url.${rig.root}/origin.git.insteadOf`, `https://${PROJECT}.git`],
       rig.projectDir,
@@ -44,9 +46,6 @@ const setupRepo = (rig: Rig) =>
       ["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"],
       rig.projectDir,
     );
-    yield* git(["config", "--unset-all", `url.${rig.root}/origin.git.insteadOf`], rig.projectDir);
-    yield* git(["remote", "set-url", "origin", `https://${PROJECT}.git`], rig.projectDir);
-    yield* git(["remote", "set-url", "--push", "origin", `${rig.root}/origin.git`], rig.projectDir);
   });
 
 const decodeRunId = Schema.decodeUnknownEffect(Schema.Struct({ run: Schema.String }));
