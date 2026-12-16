@@ -45,7 +45,6 @@ import { connection } from "./connections.ts";
 import * as Workflow from "effect/workflow/Workflow";
 import { WorkflowInstance } from "effect/workflow/WorkflowEngine";
 import { shippingOffers } from "./shipping.ts";
-import { IMPLEMENTER } from "./reviewing.ts";
 import { GivenGo, givenAt, holdsFor } from "./release-go.ts";
 import {
   Assessed,
@@ -287,7 +286,7 @@ const assess = step({
   description:
     "Whether the repository is a package or an application, and where it deploys to stage.",
   kind: "agent",
-  role: "implementer",
+  role: "release",
 });
 const proveHead = step({
   id: "prove",
@@ -310,7 +309,7 @@ const comments = step({
   description:
     "The agent answers each new review comment: fixed and pushed, or disputed with a reason.",
   kind: "agent",
-  role: "implementer",
+  role: "release",
 });
 const shareAsk = step({
   id: "share-for-approval",
@@ -341,7 +340,7 @@ const stageMr = step({
   title: "Stage the merge request",
   description: "The merge request's own pipeline deploys its head to stage, unmerged, for testing.",
   kind: "agent",
-  role: "implementer",
+  role: "release",
 });
 const merge = step({
   id: "merge",
@@ -355,14 +354,14 @@ const tag = step({
   description:
     "The agent tags the merge, and Collie reads the tag and its pipeline back on origin.",
   kind: "agent",
-  role: "implementer",
+  role: "release",
 });
 const stage = step({
   id: "stage",
   title: "Stage",
   description: "The agent tags the merge and stage gets the tag, and Collie reads stage back.",
   kind: "agent",
-  role: "implementer",
+  role: "release",
 });
 const productionGo = step({
   id: "production-go",
@@ -375,7 +374,7 @@ const playProduction = step({
   title: "Production",
   description: "Production is played where you asked, and Collie waits until it carries the merge.",
   kind: "agent",
-  role: "implementer",
+  role: "release",
 });
 
 const commentLines = (comments: ReadonlyArray<OpenComment>) =>
@@ -873,7 +872,7 @@ const runRelease =
       const as = (operation: string) => ({
         operation,
         agent: RELEASER,
-        role: "implementer",
+        role: "release",
         input,
       });
 
@@ -919,7 +918,11 @@ const runRelease =
                   const approvers = setStart?.approvers?.[mr];
                   return reviewed === undefined || approvers === undefined
                     ? null
-                    : { head: reviewed, approvers };
+                    : {
+                        head: reviewed,
+                        ...(start.target !== undefined && { target: start.target }),
+                        approvers,
+                      };
                 }
                 if (!(yield* releasedByHuman(place))) {
                   return null;
@@ -2326,7 +2329,7 @@ export default defineWorkflow({
     "Takes one merge request the rest of the way: it waits, at no model cost, until the merge request is approved, answered, green and mergeable at a head the Run's checks proved, asks the human for the go, then claims the repository, merges at that head, tags the release and reads the tag back on origin. An application is staged, from its merge request before the merge or from its tag after it, and goes to production on the human's go. Given several, it releases each by a Release Run of its own, a blocker's before those waiting on it.",
   input: ReleaseOptions,
   output: Schema.String,
-  agents: { roles: { implementer: IMPLEMENTER } },
+  agents: { roles: { release: {} } },
   hints: { mr: "diff-target", merge_only: "internal", together: "internal", head: "internal" },
   path: [
     checkingOut,
@@ -2364,7 +2367,7 @@ export const repair = defineWorkflow({
   input: Schema.Struct({ mr: Schema.String }),
   hints: { mr: "diff-target" },
   output: Schema.String,
-  agents: { roles: { implementer: IMPLEMENTER } },
+  agents: { roles: { release: {} } },
   path: [checkingOut, proveHead],
   followUps: shippingOffers,
   run: runRelease(true),

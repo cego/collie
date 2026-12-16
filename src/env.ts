@@ -156,6 +156,7 @@ const environmentKeys = [
   "XDG_RUNTIME_DIR",
   "XDG_CONFIG_HOME",
   "HC_INSTALL_DIR",
+  "GEMINI_API_KEY",
 ] as const;
 
 export const currentEnv = Effect.gen(function* () {

@@ -12,6 +12,7 @@ import { settings } from "./commands/settings";
 import { cleanup } from "./commands/cleanup";
 import { usage } from "./commands/usage";
 import { models } from "./commands/models";
+import { routing } from "./commands/routing";
 import { connections } from "./commands/connections";
 import { schedule } from "./commands/schedule";
 import { root } from "./commands/shared";
@@ -57,6 +58,7 @@ export const app = root.pipe(
     cleanup,
     usage,
     models,
+    routing,
     connections,
     schedule,
     host,

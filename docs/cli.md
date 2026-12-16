@@ -62,7 +62,7 @@ collie --json --workspace /src/repo run start plan --input goal="ship it" --inpu
 ```
 
 `--machine` is for a command that names no Run: `board`, `run start`, `run list`,
-`schedule`, `cleanup`, `models`, `connections` and `doctor`. A
+`schedule`, `cleanup`, `models`, `routing`, `connections` and `doctor`. A
 command that names a Run needs none (see [Another Machine's Runs](#another-machines-runs)).
 A start on another Machine opens its own Task there, so `--task` is refused with it, and
 the module is the one that Machine has saved.
@@ -1756,7 +1756,8 @@ collie --json task chat task-1a2b3c4d --text "Split ticket 02 in two."
 
 `collie task start <id> [--revision N] [--workflow W] [--input k=v…]` hands a Task's spec
 to Collie. The host writes that revision once as a plan in `task-chats/<id>/plans/<N>`: its
-`SPEC.md` and one `issues/NN-<slug>.md` per ticket, with its `**Repo:**`, `**Blocked by:**`
+`SPEC.md` and one `issues/NN-<slug>.md` per ticket, with its `**Repo:**`, `**Blocked by:**`,
+optional `**Domain:**` (`frontend`, `design`, `backend`, `devops`, `performance`, or `general`),
 and acceptance criteria. A second hand-over of the same revision reuses it. The host then
 starts the Workflow, `implement` unless `--workflow` names another, in the Task, through the
 same start `run start` takes, with its work-source Input set to that plan. `--workspace`
@@ -3190,6 +3191,12 @@ JSON as one quoted argument and is refused as a whole where any part of it is
 `manager.fallbacks` choose the agent every Project's Manager runs on, unless a Project
 overrides them with `collie project manager --set`.
 
+Auto-routing settings under **Agents** ([ADR-0068](adr/0068-work-routes-by-role-and-domain-across-a-model-pool.md)):
+
+- `models`: comma-separated list of enabled `harness` or `harness/model` entries for role-and-domain auto-routing (for example, `claude/opus, codex, antigravity/gemini-4-neon, opencode/deepseek-v4.1-flash`). Empty keeps the single `harness`/`model` default.
+- `role_models`: JSON object mapping `<role>` or `<role>:<domain>` to an ordered list of `harness` or `harness/model` entries that override auto-routing without forking workflows.
+- `decision_api_key` (this Machine only) and `decision_model` (default `gemini-decision-2`): opt-in Gemini Decisions API credentials used only when no explicit or repository `domain` applies and a prompt summary is present. Empty falls back to `GEMINI_API_KEY` if set, or skips classification.
+
 `collie settings set board.done_days 3` keeps Seen Finished Tasks in Done for three days.
 The setting accepts whole days of at least 1 and defaults to 1. See
 [Days in Done](using.md#the-control-plane) for how edits affect Tasks already in Done.
@@ -3374,6 +3381,16 @@ when it was. `efforts` is empty for a model that takes none: a Pi model that doe
 and every OpenCode model. `defaultEffort` is the harness's own default, where it names one.
 `from` is `harness`, `table`, or `added` for a model the `models.<harness>` setting adds.
 Chat reads the same catalogue with `collie_models`.
+
+## Routing
+
+```sh
+collie routing [--domain frontend|design|backend|devops|performance|general] [--json]
+```
+
+Prints the active `models` pool, global `fallbacks`, and the resolved primary Model and fallback chain for each role (and `implementer:<domain>`) on this Machine using its live **Harness catalogue** and **Usage reading** ([ADR-0068](adr/0068-work-routes-by-role-and-domain-across-a-model-pool.md)). Pass `--domain <domain>` to filter all roles to one work domain, or `--machine <name>` to inspect a paired Machine.
+
+When the primary Subscription is Exhausted, the human output marks the currently active fallback entry (for example, `[active: claude/opus medium; session 100%]`). Under `--json`, `data` is `{ "machine", "models", "roleModels", "fallbacks", "routes" }`, where each route carries `role`, `domain`, `source` (`auto`, `role-override`, `explicit`, or `default`), `primary`, `selected`, `from`, `why`, `chain`, and `problem`.
 
 ## Connections
 
