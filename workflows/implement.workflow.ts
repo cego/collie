@@ -6,6 +6,7 @@ import * as Rec from "effect/Record";
 import * as Option from "effect/Option";
 import {
   Children,
+  FINDINGS_FILE,
   Host,
   Run,
   WorkflowError,
@@ -19,7 +20,7 @@ import {
   forecast,
   step,
 } from "collie";
-import { Deferred, Effect, Fiber, Predicate, Schema } from "effect";
+import { Deferred, Effect, Fiber, FileSystem, Predicate, Schema } from "effect";
 import * as Activity from "effect/workflow/Activity";
 import { connection } from "./connections.ts";
 import { IMPLEMENTER, REVIEWER } from "./reviewing.ts";
@@ -148,9 +149,21 @@ export default defineWorkflow({
       const source = yield* Activity.make({
         name: "work-source",
         success: Schema.Struct({ kind: Schema.String, value: Schema.String }),
-        execute: classifyWorkSource(asked.plan).pipe(
-          Effect.orElseSucceed(() => ({ kind: "text", value: asked.plan })),
-        ),
+        execute: Effect.gen(function* () {
+          const read = yield* classifyWorkSource(asked.plan).pipe(
+            Effect.orElseSucceed(() => ({ kind: "text", value: asked.plan })),
+          );
+          if (
+            (asked.findings?.length ?? 0) > 0 &&
+            read.kind === "plan-dir" &&
+            (yield* (yield* FileSystem.FileSystem)
+              .exists(`${read.value}/${FINDINGS_FILE}`)
+              .pipe(Effect.orElseSucceed(() => false)))
+          ) {
+            return { kind: "findings", value: read.value };
+          }
+          return read;
+        }),
       });
       const share = place.options.repo ?? "";
       if (source.kind === "linear") {

@@ -1219,14 +1219,26 @@ name.
 rooted at, and the architect is told the goal so it knows where to look.
 
 **What happens:** an architect rates every candidate by the deletion test, applies the
-strong ones only, and writes a report into the run directory. Everything else is deferred
-with a reason rather than half-applied.
+strong ones only, and writes a report and plan into the run directory. Everything else is
+deferred with a reason rather than half-applied, and those deferred candidates are published
+as selectable findings with stable Run-scoped IDs and the architect's report reference
+(applied candidates and incidental blocking Output stay separate; an empty deferred list
+adds no findings).
 
-**Ends with a menu:** **Implement now** (chains `implement` on the report) or **Stop here**.
-**Implement now** names the branch after the `slug` the architect put in its Output, which
-is the work you agreed on: `architecture`'s goal is a question rather than a name for the work, so without it
-every architecture run in a repo would be handed the same branch
-([how the branch is chosen](cli.md#start-a-run)).
+**Two ways to take work forward:**
+
+- **Menu — Implement now / Stop here:** **Implement now** chains `implement` on
+  Architecture's own `plan/` directory (`${run.dir}/plan`), naming the branch after the
+  `slug` the architect put in its Output (`architecture`'s goal is a question rather than a
+  name for the work, so without it every architecture run in a repo would be handed the same
+  branch; see [how the branch is chosen](cli.md#start-a-run)). **Stop here** finishes with
+  the report.
+- **Deferred candidates (once finished):** when deferred candidates remain open after the
+  Architecture Run finishes, Collie offers **Implement selected** (`many`, scoped to the
+  chosen findings rather than Architecture's `plan/`), **Investigate further** (`one`), and
+  **Plan this** (`one`) across the Desktop Findings pane, CLI and chat. Taking or dismissing
+  the final deferred candidate releases the findings-based hold when no independent
+  obligation remains.
 
 Its Flow forecasts Architecture, which produces the plan, and What next. Implement now
 starts a separate row in the same Task.
