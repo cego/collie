@@ -3613,6 +3613,23 @@ fails first (a usage limit, an outage) leaves it waiting; Desktop tries again at
 two-minute look. A Machine whose host does not answer a News look within ten seconds is
 said to be unread rather than holding up the rest.
 
+Environment failures on a Machine that need the operator also reach the Flock chat as
+ownerless (`run: ""`), `consequential` News items, keyed per Machine and problem so repeated
+readings never add a second item and a later working read supersedes the item automatically:
+
+- **Expired or refused harness login** (`env:harness-login:<machine>:<harness>`): raised when
+  the host's usage reader finds a harness's login expired or refused (`claude`, `codex`, or
+  `antigravity`). The item names the Machine, the harness, and the renewing command
+  (`claude auth login`, `codex login`, or `agy login`). Transient rate limits (HTTP 429) or an
+  uninstalled harness raise no item. Once a later usage reading succeeds, the item is
+  superseded.
+- **Missing or logged-out forge CLI** (`env:forge-cli:<machine>:<forge>`, for `github` or
+  `gitlab`): raised when a host connection read finds `gh` or `glab` missing from the host's
+  `PATH` or not logged in. The item names the Machine, the forge, what is wrong, and the fix
+  (installing `gh` / `glab`, or running `gh auth login` / `glab auth login`). If the problem
+  changes (for example, from missing to not logged in), the previous item is superseded and
+  replaced with the updated fix; once a later read succeeds, the item is superseded.
+
 The chat reads each Machine's board from the one the window draws: `collie_herd`, where a
 bare id is, the Herds a News look asks and whether a Machine's Collie can take a write all
 come from the board Desktop already follows, so no tool call has a host build one. A bare

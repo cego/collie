@@ -3910,6 +3910,15 @@ a host and finds none starts one, detached, and leaves it running — so the wor
 command, the board or the chat turn that asked for it. Typing it is how you watch one in a
 terminal.
 
+Both an initial start and `host restart` (including starts from Desktop) launch the host
+through the operator's login shell (`$SHELL -lc 'out=$1; shift; exec "$@" >>"$out" 2>&1' ...`)
+so the host inherits the login `PATH` (such as `mise` shims for `gh` and `glab`). Execing the
+host inside the shell preserves literal arguments, the restart marker and owning PID; a host
+failure after exec reports the same diagnosis. When `$SHELL` is unset, missing, not executable,
+or a non-POSIX shell (`fish`, `csh`, `tcsh`, `nu`, `nushell`, `pwsh`, `elvish`, `xonsh`, `ion`,
+`nologin`, `false`), Collie falls back to direct start through `/bin/sh -c` with the caller's
+environment.
+
 `host restart` replaces the host that owns the state directory (this installation's by
 default) with this install's: it asks the owner to hand its running checks over and to stop,
 kills it if it is still there five seconds past its stop grace, starts a host, and waits until
