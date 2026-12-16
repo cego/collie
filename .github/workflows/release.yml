@@ -11,6 +11,27 @@ permissions:
   actions: write
 
 jobs:
+  # Creates the draft release immediately at t=0 so build jobs upload signed assets
+  # directly in parallel without an artifact upload/download hop.
+  prepare:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          if ! gh api "repos/$GITHUB_REPOSITORY/releases?per_page=20" --jq ".[] | select(.tag_name == \"$GITHUB_REF_NAME\") | .id" | grep -q .; then
+            gh release create "$GITHUB_REF_NAME" --draft --repo "$GITHUB_REPOSITORY" --title "Collie $GITHUB_REF_NAME" --notes "Collie $GITHUB_REF_NAME"
+          fi
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/bun-setup
+      - run: |
+          bun run tools/sign.ts install-desktop.sh setup.sh
+          bun run tools/release-upload.ts "$GITHUB_REF_NAME" install-desktop.sh* setup.sh*
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COLLIE_SIGNING_KEY: ${{ secrets.COLLIE_SIGNING_KEY }}
+          COLLIE_SIGNING_KEY_P256: ${{ secrets.COLLIE_SIGNING_KEY_P256 }}
+
   build:
     runs-on: ubuntu-latest
     strategy:
@@ -32,13 +53,16 @@ jobs:
       - run: bun run tools/build.ts ${{ matrix.target }} collie-${{ matrix.target }}
       - if: matrix.target == 'linux-x64'
         run: sh tools/smoke.sh ./collie-${{ matrix.target }}
-      - uses: actions/upload-artifact@v7
-        with:
-          name: collie-${{ matrix.target }}
-          path: collie-${{ matrix.target }}
+      - run: |
+          bun run tools/sign.ts collie-${{ matrix.target }}
+          bun run tools/release-upload.ts "$GITHUB_REF_NAME" collie-${{ matrix.target }}*
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COLLIE_SIGNING_KEY: ${{ secrets.COLLIE_SIGNING_KEY }}
+          COLLIE_SIGNING_KEY_P256: ${{ secrets.COLLIE_SIGNING_KEY_P256 }}
 
   # Build and smoke both darwin runners natively on macOS in parallel with Linux builds,
-  # eliminating the cross-compile -> upload -> download -> re-upload serial hop.
+  # then sign and upload directly to the draft release.
   macos-runner:
     runs-on: macos-15
     steps:
@@ -65,55 +89,40 @@ jobs:
             codesign --force --sign - collie-darwin-arm64
             codesign --verify collie-darwin-arm64
           fi
-      - run: sh tools/smoke.sh ./collie-darwin-arm64
       - run: |
-          if arch -x86_64 /usr/bin/true 2>/dev/null; then
-            ./collie-darwin-x64 --version
-            ./collie-darwin-x64 --help >/dev/null
-          else
-            echo "no Rosetta on this runner, so collie-darwin-x64 is published unsmoked"
-          fi
-      - uses: actions/upload-artifact@v7
-        with:
-          name: collie-darwin
-          path: |
-            collie-darwin-arm64
-            collie-darwin-x64
+          sh tools/smoke.sh ./collie-darwin-arm64 &
+          p1=$!
+          (
+            if arch -x86_64 /usr/bin/true 2>/dev/null; then
+              ./collie-darwin-x64 --version
+              ./collie-darwin-x64 --help >/dev/null
+            else
+              echo "no Rosetta on this runner, so collie-darwin-x64 is published unsmoked"
+            fi
+          ) &
+          p2=$!
+          wait "$p1"
+          wait "$p2"
+      - run: |
+          bun run tools/sign.ts collie-darwin-arm64 collie-darwin-x64
+          bun run tools/release-upload.ts "$GITHUB_REF_NAME" collie-darwin-arm64* collie-darwin-x64*
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COLLIE_SIGNING_KEY: ${{ secrets.COLLIE_SIGNING_KEY }}
+          COLLIE_SIGNING_KEY_P256: ${{ secrets.COLLIE_SIGNING_KEY_P256 }}
 
   desktop-bundle:
     uses: ./.github/workflows/rune-bundle.yml
     secrets: inherit
 
   release:
-    needs: [build, macos-runner, desktop-bundle]
+    needs: [prepare, build, macos-runner, desktop-bundle]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/download-artifact@v8
-        with:
-          merge-multiple: true
-      # Signed after the build matrix, in the one job that holds the secret.
-      - uses: actions/checkout@v7
-        with:
-          path: repo
-      - uses: ./repo/.github/actions/bun-setup
-        with:
-          working-directory: repo
-      - run: cp repo/install-desktop.sh repo/setup.sh .
-      # Collie's installer, Desktop's installer, its update archive (also as the tar it is applied as, which is
-      # what Desktop verifies), its update manifest and any delta patch, beside the runners.
       - run: |
-          shopt -s nullglob
-          bun run tools/sign.ts ../collie-* ../*-collie-desktop* ../*-update.json ../*.patch ../install-desktop.sh ../setup.sh
-        working-directory: repo
-        env:
-          COLLIE_SIGNING_KEY: ${{ secrets.COLLIE_SIGNING_KEY }}
-          COLLIE_SIGNING_KEY_P256: ${{ secrets.COLLIE_SIGNING_KEY_P256 }}
-      # Create the release first, then upload assets in parallel (8 concurrent streams).
-      - run: |
-          shopt -s nullglob
-          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --title "Collie $GITHUB_REF_NAME" --notes "Collie $GITHUB_REF_NAME"
-          files=(collie-* *-collie-desktop* *-update.json* *.patch* install-desktop.sh* setup.sh*)
-          printf '%s\0' "${files[@]}" | xargs -0 -n 1 -P 8 gh release upload "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY"
+          id=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=20" --jq ".[] | select(.tag_name == \"$GITHUB_REF_NAME\") | .id" | head -n 1)
+          test -n "$id"
+          gh api --method PATCH "repos/$GITHUB_REPOSITORY/releases/$id" -F draft=false --jq .html_url
         env:
           GH_TOKEN: ${{ github.token }}
       # Dispatch Apple notarization asynchronously so the release itself publishes in under a minute.

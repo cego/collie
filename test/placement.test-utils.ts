@@ -50,7 +50,7 @@ import { HELLE_URL } from "../src/helle-url";
 import type { Call } from "./support/recorder";
 import { shardedTest } from "./support/sharded";
 
-export const SHARES = 3;
+export const SHARES = 5;
 
 export const register = (share: number) => {
   const test = shardedTest(share, SHARES);

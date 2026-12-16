@@ -18,6 +18,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/bun-setup
+        with:
+          scripts: "true"
       - run: bun run check:static
 
   build-smoke:
@@ -41,6 +43,14 @@ jobs:
       - uses: ./.github/actions/bun-setup
         with:
           cache-hc: "true"
+      - uses: actions/cache@v6
+        with:
+          path: |
+            .scratch/history-size/h1000
+            .scratch/history-size/h1000.stamp
+            .scratch/history-size/h10000
+            .scratch/history-size/h10000.stamp
+          key: history-size-fixtures-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('bench/history-size/**', 'src/store.ts', 'src/records.ts', 'src/run-records.ts', 'src/archive.ts') }}
       - name: Measure the host at 1,000 and 10,000 History Runs
         run: bun run bench/history-size/gate.ts
 
@@ -52,6 +62,14 @@ jobs:
       - uses: ./.github/actions/bun-setup
         with:
           cache-hc: "true"
+      - uses: actions/cache@v6
+        with:
+          path: |
+            .scratch/history-size/h1000
+            .scratch/history-size/h1000.stamp
+            .scratch/history-size/h10000
+            .scratch/history-size/h10000.stamp
+          key: history-size-fixtures-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('bench/history-size/**', 'src/store.ts', 'src/records.ts', 'src/run-records.ts', 'src/archive.ts') }}
       - name: Verify the gate catches a History-sized board read
         run: |
           status=0
@@ -101,6 +119,10 @@ jobs:
             30,
             31,
             32,
+            33,
+            34,
+            35,
+            36,
           ]
     steps:
       - uses: actions/checkout@v7
@@ -131,6 +153,7 @@ jobs:
           name: test-timings-shard-${{ matrix.shard }}
           path: .scratch/test-timings.json
           include-hidden-files: true
+          compression-level: 0
 
   # The required check. Never skipped, which a required check would read as passing.
   test:
@@ -187,6 +210,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/bun-setup
+        with:
+          desktop: "true"
       # Desktop's Effect is the root's, so the board's Schemas exist once.
       - run: bun run typecheck
         working-directory: desktop
@@ -227,20 +252,18 @@ jobs:
       VK_ICD_FILENAMES: /usr/share/vulkan/icd.d/lvp_icd.json
     steps:
       - uses: actions/checkout@v7
-      - uses: ./.github/actions/bun-setup
-        with:
-          cache-hc: "true"
-      - uses: actions/cache@v6
-        with:
-          path: .scratch/test-fixture-cache
-          key: test-fixtures-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('test/support/forwarder.ts', 'test/support/fake-ssh*.ts', 'test/support/codex-server.ts', 'package.json', 'bun.lock') }}
       - id: desktop-hash
         uses: ./.github/actions/desktop-hash
       - id: passed
         uses: actions/cache@v6
         with:
           path: ${{ runner.temp }}/desktop-checks-ok
-          key: desktop-checks-ok-v1-${{ steps.desktop-hash.outputs.checks }}
+          key: desktop-checks-ok-v2-${{ steps.desktop-hash.outputs.checks }}
+      - if: steps.passed.outputs.cache-hit != 'true'
+        uses: ./.github/actions/bun-setup
+        with:
+          desktop: "true"
+          cache-hc: "true"
       # The terminal's wide-glyph test exercises a real system CJK fallback.
       - if: steps.passed.outputs.cache-hit != 'true'
         uses: ./.github/actions/apt-install
@@ -249,7 +272,8 @@ jobs:
       - if: steps.passed.outputs.cache-hit != 'true'
         uses: ./.github/actions/ghostty-prebuilt
       # Installs the toolchain desktop/rust-toolchain.toml pins (also used by rune-contract/rune-shell).
-      - run: rustup toolchain install
+      - if: steps.passed.outputs.cache-hit != 'true'
+        run: rustup toolchain install
         working-directory: desktop
       - if: steps.passed.outputs.cache-hit != 'true'
         uses: ./.github/actions/desktop-rust-cache
@@ -260,10 +284,6 @@ jobs:
         run: cargo test --workspace
         working-directory: desktop
       - if: steps.passed.outputs.cache-hit != 'true'
+        run: bun test --parallel=4 test/rune-contract.test.ts test/rune-types.test.ts test/rune-shell.test.ts test/rune-media.test.ts
+      - if: steps.passed.outputs.cache-hit != 'true'
         run: echo ok > "$RUNNER_TEMP/desktop-checks-ok"
-      # The repo's runner, so these get the same per-test budget as every other suite.
-      - if: steps.passed.outputs.cache-hit == 'true'
-        uses: ./.github/actions/apt-install
-        with:
-          packages: libgstreamer1.0-dev gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-alsa gstreamer1.0-libav
-      - run: bun run test test/rune-contract.test.ts test/rune-types.test.ts test/rune-shell.test.ts test/rune-media.test.ts

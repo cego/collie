@@ -23981,7 +23981,7 @@ const withForges = (body: () => Promise<void>) =>
     }),
   );
 
-export const SHARES = 48;
+export const SHARES = 64;
 
 // WARNING: Hashing each name means adding one moves no other share.
 export const split = (names: ReadonlyArray<string>, of: number) => {

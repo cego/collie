@@ -18,9 +18,18 @@ jobs:
         with:
           path: ${{ runner.temp }}/desktop-shell
           key: desktop-shell-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.desktop-hash.outputs.rust }}
+      - id: media-cache
+        uses: actions/cache@v6
+        with:
+          path: ${{ runner.temp }}/linux-media
+          key: linux-media-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('desktop/scripts/linux-media.ts') }}-${{ steps.desktop-hash.outputs.rust }}
       - if: steps.shell-cache.outputs.cache-hit == 'true'
         run: echo "COLLIE_PREBUILT_SHELL=$RUNNER_TEMP/desktop-shell/collie-desktop-board" >> "$GITHUB_ENV"
-      - if: steps.shell-cache.outputs.cache-hit == 'true'
+      - if: steps.media-cache.outputs.cache-hit == 'true'
+        run: echo "COLLIE_PREBUILT_LINUX_MEDIA=$RUNNER_TEMP/linux-media" >> "$GITHUB_ENV"
+      - if: steps.media-cache.outputs.cache-hit != 'true'
+        run: echo "COLLIE_SAVE_LINUX_MEDIA=$RUNNER_TEMP/linux-media" >> "$GITHUB_ENV"
+      - if: steps.shell-cache.outputs.cache-hit == 'true' && steps.media-cache.outputs.cache-hit != 'true'
         uses: ./.github/actions/apt-install
         with:
           packages: libgstreamer1.0-dev gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-alsa gstreamer1.0-libav
@@ -38,6 +47,8 @@ jobs:
         with:
           profile: release
       - uses: ./.github/actions/bun-setup
+        with:
+          desktop: "true"
       - uses: actions/cache@v6
         with:
           path: node_modules/.cache/collie-compat-manager
@@ -51,11 +62,15 @@ jobs:
           mkdir -p "$RUNNER_TEMP/desktop-shell"
           cp desktop/target/release/collie-desktop-board "$RUNNER_TEMP/desktop-shell/collie-desktop-board"
       - run: du -sh desktop/dist/build/*/* desktop/dist/artifacts/* | tee -a "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@v7
-        with:
-          name: collie-desktop
-          path: desktop/dist/artifacts/*
-          if-no-files-found: error
+      - if: github.ref_type == 'tag'
+        run: |
+          shopt -s nullglob
+          bun run tools/sign.ts desktop/dist/artifacts/*-collie-desktop* desktop/dist/artifacts/*-update.json desktop/dist/artifacts/*.patch
+          bun run tools/release-upload.ts "$GITHUB_REF_NAME" desktop/dist/artifacts/*-collie-desktop* desktop/dist/artifacts/*-update.json* desktop/dist/artifacts/*.patch*
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COLLIE_SIGNING_KEY: ${{ secrets.COLLIE_SIGNING_KEY }}
+          COLLIE_SIGNING_KEY_P256: ${{ secrets.COLLIE_SIGNING_KEY_P256 }}
 
   macos-tests:
     runs-on: macos-15
@@ -111,6 +126,8 @@ jobs:
         with:
           profile: release
       - uses: ./.github/actions/bun-setup
+        with:
+          desktop: "true"
       - uses: actions/cache@v6
         with:
           path: node_modules/.cache/collie-compat-manager
@@ -151,8 +168,12 @@ jobs:
           cp desktop/target/release/collie-desktop-board "$RUNNER_TEMP/desktop-shell/collie-desktop-board"
       - run: sh tools/verify-mac-app.sh desktop/dist
       - run: du -sh desktop/dist/build/*/* desktop/dist/artifacts/* | tee -a "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@v7
-        with:
-          name: collie-desktop-macos
-          path: desktop/dist/artifacts/*
-          if-no-files-found: error
+      - if: github.ref_type == 'tag'
+        run: |
+          shopt -s nullglob
+          bun run tools/sign.ts desktop/dist/artifacts/*-collie-desktop* desktop/dist/artifacts/*-update.json desktop/dist/artifacts/*.patch
+          bun run tools/release-upload.ts "$GITHUB_REF_NAME" desktop/dist/artifacts/*-collie-desktop* desktop/dist/artifacts/*-update.json* desktop/dist/artifacts/*.patch*
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COLLIE_SIGNING_KEY: ${{ secrets.COLLIE_SIGNING_KEY }}
+          COLLIE_SIGNING_KEY_P256: ${{ secrets.COLLIE_SIGNING_KEY_P256 }}
