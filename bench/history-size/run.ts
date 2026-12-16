@@ -17,10 +17,10 @@ import { boardNow, followed, mismatches } from "./seed";
 import type { Expected, Seeded } from "./seed";
 import { enter, keptOf, liveOf, waitFilled, worldOf } from "./world";
 
-const WORKLOAD_MS = Number(Bun.env.COLLIE_BENCH_WORKLOAD_MS ?? 10_000);
+const WORKLOAD_MS = Number(Bun.env.COLLIE_BENCH_WORKLOAD_MS ?? 12_000);
 const QUIET_MS = Number(Bun.env.COLLIE_BENCH_QUIET_MS ?? 5000);
-const SCALE = WORKLOAD_MS / 60_000;
-const atMs = (ms: number) => Math.round(ms * SCALE);
+const SETTLE_MS = Math.min(5000, Math.round(WORKLOAD_MS / 3));
+const atMs = (ms: number) => Math.round((ms / 55_000) * Math.max(1000, WORKLOAD_MS - SETTLE_MS));
 
 const { values } = parseArgs({ args: Bun.argv.slice(2), options: { history: { type: "string" } } });
 const history = Number(values.history);
