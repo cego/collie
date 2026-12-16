@@ -178,10 +178,16 @@ export default defineWorkflow({
     yield* Effect.forEach(
       runs,
       (runId) =>
-        until(
-          () => cardOf(door, runId),
-          (card) => (card?.mrState ?? null) !== null,
-        ),
+        Effect.gen(function* () {
+          yield* until(
+            () => client.run({ runId }),
+            (view) => view?.status.status === "complete",
+          );
+          yield* until(
+            () => cardOf(door, runId),
+            (card) => (card?.mrState ?? null) !== null,
+          );
+        }),
       { concurrency: "unbounded" },
     );
     return runs;
@@ -395,6 +401,10 @@ export default defineWorkflow({
             request: "carry-onto",
             input: { mr: mrUrl("7"), onto: SHARED },
           });
+          yield* until(
+            () => client.run({ runId }),
+            (view) => view?.status.status === "complete",
+          );
           const card = yield* until(
             () => cardOf(door, runId),
             (seen) => (seen?.mrState ?? null) !== null,

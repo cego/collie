@@ -1349,12 +1349,14 @@ test("a Project's chat shares the Flock's servers and write and shell tools but 
     efforts: [],
     transcripts: new Map([["flock-old", []]]),
   };
+  const asked = Deferred.makeUnsafe<void>();
   const asking = Deferred.makeUnsafe<void>();
   const base = scripted(seen, answered);
   const opened: Array<{
     readonly cwd: string;
     readonly tools: { readonly type: "preset"; readonly preset: "claude_code" };
   }> = [];
+  let resolution: string | undefined;
   const claude: ClaudeCode<string> = {
     ...base,
     query: (params) => {
@@ -1365,18 +1367,26 @@ test("a Project's chat shares the Flock's servers and write and shell tools but 
         return session;
       }
       // WARNING: the Payments turn asks, and waits for its click, while the Flock's goes on.
-      const answers = params.options.canUseTool(
-        "AskUserQuestion",
-        { questions: [] },
-        { signal: new AbortController().signal, toolUseID: "toolu_payments" },
-      );
+      const signal = new AbortController().signal;
       return Object.assign(
         Stream.toAsyncIterable(
-          Stream.fromEffect(
-            Effect.promise(() => answers).pipe(
-              Effect.tap(() => Deferred.succeed(asking, undefined)),
+          Stream.fromAsyncIterable(session, String).pipe(
+            Stream.mapEffect((event) =>
+              event.type !== "result"
+                ? Effect.succeed(event)
+                : Effect.gen(function* () {
+                    const answers = params.options.canUseTool(
+                      "AskUserQuestion",
+                      { questions: [] },
+                      { signal, toolUseID: "toolu_payments" },
+                    );
+                    yield* Deferred.succeed(asked, undefined);
+                    resolution = (yield* Effect.promise(() => answers)).behavior;
+                    yield* Deferred.succeed(asking, undefined);
+                    return event;
+                  }),
             ),
-          ).pipe(Stream.flatMap(() => Stream.fromAsyncIterable(session, String))),
+          ),
         ),
         { interrupt: session.interrupt, close: session.close },
       );
@@ -1389,12 +1399,14 @@ test("a Project's chat shares the Flock's servers and write and shell tools but 
         const waiting = yield* Stream.runCollect(payments.send("refunds?", null, false)).pipe(
           Effect.forkScoped,
         );
+        yield* Deferred.await(asked);
         yield* Stream.runDrain(flock.send("anything new?", null, false));
         // WARNING: a click in the Flock's chat is not an answer to the Project's question.
         yield* flock.answer("toolu_payments", { "Which one?": "the Flock's" });
         expect(Deferred.isDoneUnsafe(asking)).toBe(false);
         yield* payments.answer("toolu_payments", { "Which one?": "Payments" });
         yield* Fiber.join(waiting);
+        expect(resolution).toBe("allow");
         expect(opened).toHaveLength(2);
         for (const { tools } of opened) {
           expect(tools).toEqual({ type: "preset", preset: "claude_code" });

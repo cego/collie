@@ -316,3 +316,44 @@ test("a Heal queued behind a release's wake is refused once that wake parks its 
       1_000_000,
     ),
   ));
+
+test("a resume that names a particular recovery park on a child still addresses that park, not its root", () =>
+  runEffect(
+    hosted(
+      Effect.gen(function* () {
+        const registry = yield* Registry;
+        const generation = yield* registry.load(`${fixtures}/parks-with-findings.workflow.ts`);
+        const { runId: rootId } = yield* registry.start({
+          generation,
+          request: "root",
+          project: rig.projectDir,
+          input: { role: "parent", findings: 0, mode: "park", cause: "output-absent" },
+          text: {},
+          task: null,
+        });
+        const childId = `${rootId}.kid`;
+        const child = yield* until(
+          () => registry.view(childId),
+          (view) => view?.park != null && view.status.status === "suspended",
+        );
+        const park = child!.park!.id;
+        yield* appendMetric(evidenceDir(env().stateDir, childId), {
+          at: child!.park!.since ?? child!.created,
+          kind: "recovery",
+          subject: "",
+          value: 0,
+          note: "",
+          cause: child!.park!.cause,
+          action: "resumed",
+          outcome: "claimed",
+          park,
+          entries: Arr.filter(
+            yield* readStepLines(runDir(env().stateDir, childId)),
+            (line) => line.kind === "entry",
+          ).length,
+        });
+        const recovered = yield* takeUp({ registry, stateDir: env().stateDir }, child!, park);
+        expect(recovered).toMatchObject({ runId: childId, applied: true });
+      }),
+    ),
+  ));

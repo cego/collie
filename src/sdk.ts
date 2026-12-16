@@ -246,11 +246,12 @@ export {
   FINDINGS_FILE,
   REVIEW_FILE,
   findingsIn,
-  leaveOutstanding,
-  leaveReview,
+  identified,
   openFindingsIn,
   riskLine,
 } from "./output";
+
+export { leaveOutstanding, leaveReview } from "./finding-status";
 
 export type { FailedTest, Snapshot, Verification } from "./verify";
 export type { VerifySpec } from "./verify-spec";
@@ -768,6 +769,17 @@ const SingleClaim = Schema.NullOr(Schema.Struct({ slug: Schema.String })).pipe(
 export const ClaimedSchema = Schema.Union([Holding, SingleClaim]);
 
 export interface HostApi {
+  readonly findings: (runId: string) => Effect.Effect<
+    ReadonlyArray<{
+      readonly id?: string;
+      readonly judgement?: string;
+      readonly status?: string;
+      readonly disposition?: {
+        readonly status: "open" | "dismissed" | "taken";
+        readonly run?: string;
+      };
+    }>
+  >;
   readonly reviewFix: (
     runId: string,
     target: string,
@@ -2179,6 +2191,7 @@ export interface FollowUp {
   readonly when: "succeeded" | "failed" | "always";
   /** What Collie fills in from the Run itself; the rest is the caller's to give. */
   readonly inputs?: Readonly<Record<string, Source>>;
+  readonly selects?: "many" | "one";
   /** A further condition on the facts, where how it ended is not the whole of it. */
   readonly eligible?: (facts: ActionFacts) => boolean;
   readonly given?: OfferGiven;
@@ -2230,6 +2243,7 @@ export interface ActionProvider {
   readonly eligible: (facts: ActionFacts) => boolean;
   /** What Collie fills in from the Run itself; the rest is the caller's to give. */
   readonly inputs?: Readonly<Record<string, Source>>;
+  readonly selects?: "many" | "one";
   readonly given?: OfferGiven;
   readonly ships?: Ships;
   /** What taking it does, which a front door shows and asks about before taking it. */

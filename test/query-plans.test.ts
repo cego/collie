@@ -832,10 +832,18 @@ test("a Manager log page reads by act time through its index, claims are read in
           ),
         );
         assertIndexed(
+          "ManagerLog.releaseUnused",
+          yield* explain(
+            sql,
+            `DELETE FROM collie_manager_claims WHERE project = ? AND asker = ? AND result IS NULL AND request IN (?, ?) RETURNING request`,
+            ["p", "manager:inst-1/p", "m-1:0", "m-1:1"],
+          ),
+        );
+        assertIndexed(
           "ManagerLog.releaseRetry",
           yield* explain(
             sql,
-            `UPDATE collie_manager_claims SET holder = '' WHERE project = ? AND asker = ? AND request IN (?, ?) AND result IS NOT NULL`,
+            `UPDATE collie_manager_claims SET holder = '' WHERE project = ? AND asker = ? AND request IN (?, ?) AND result IS NOT NULL RETURNING request`,
             ["p", "manager:inst-1/p", "m-1:0", "m-1:1"],
           ),
         );
@@ -865,6 +873,27 @@ test("a Manager log page reads by act time through its index, claims are read in
             ["p", "m-1:0", "manager:inst-1/p"],
           ),
         );
+        assertIndexed(
+          "ManagerLog.pendingUndo",
+          yield* explain(
+            sql,
+            `SELECT undone FROM collie_manager_pending_undos WHERE project = ? AND entry = ?`,
+            ["p", "log-1"],
+          ),
+        );
+        assertIndexed(
+          "ManagerLog.clearPendingUndo",
+          yield* explain(
+            sql,
+            `DELETE FROM collie_manager_pending_undos WHERE project = ? AND entry = ? RETURNING 1`,
+            ["p", "log-1"],
+          ),
+        );
+        const pendingUndoDdl = yield* sql<{ readonly sql: string }>`
+          SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'collie_manager_pending_undos'
+        `;
+        expect(pendingUndoDdl[0]?.sql).toBeDefined();
+        expect(pendingUndoDdl[0]?.sql).not.toContain("WITHOUT ROWID");
       }).pipe(Effect.provide(layer));
     }).pipe(Effect.scoped),
   ));

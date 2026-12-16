@@ -110,16 +110,19 @@ newest finished `plan` runs for this repo and a Linear issue id in the branch na
 candidate is taken as the answer; none or several bring up a menu of them plus **Type it…**,
 which accepts a Linear id or URL, a path to a plan directory, or a plain description of the
 work. What was resolved is recorded with its kind, and the prompts read both
-`{{inputs.plan}}` and `{{inputs.plan_kind}}` (`plan-dir`, `linear`, `review`, `followup` or
-`text`). `review` is what a run chained from a review carries: the findings are the tickets.
+`{{inputs.plan}}` and `{{inputs.plan_kind}}` (`plan-dir`, `linear`, `review`, `findings`, `followup` or
+`text`). The host pins the selected IDs for a managed review or findings directory. A direct
+start without IDs or with `findings=[]` takes all remaining open or disputed findings.
+It refuses an exhausted source. A retry keeps the original selection. The planner and
+builders receive the source report reference and only the selected work.
 
 A source that is not a plan directory starts with a **Plan** step. The implementer, on the
 `build` agent, writes `SPEC.md` and one ticket per piece into the Run's `plan/`, following
-its kind's `## plan.<kind>` section of [`implement.md`](../workflows/implement.md), and builds
+the selected findings or its source instructions in [`implement.md`](../workflows/implement.md), and builds
 nothing. The plan is then read like a plan Run's: a plan the reading refuses, one with no
 ticket, one whose tickets name another repository, one with a criterion in `SPEC.md` or a
-checkbox in a text source that no ticket carries word for word, or a review source's open
-finding named in no ticket, goes back to that step with the reason, under the same
+checkbox in a text source that no ticket carries word for word, or a missing selected ID or explicit
+work on an unselected finding, goes back to that step with the reason, under the same
 no-progress rule as a Slice. The same agent then builds Slice 1. A restarted Run builds from
 the plan it recorded and does not plan again.
 
@@ -542,6 +545,16 @@ change breaks is exactly the blocker worth raising. Minor findings are exempt.
 Its Flow forecasts Review and What next, with Synthesis between them when a fork seats
 multiple reviewers. Fix findings is drawn off the path; each review and menu round keeps
 its own run. Implement starts a separate row in the same Task.
+
+**Actions:** **Improve** (`review-improve`) is a selecting (`many`) offer over open or
+disputed findings at the current head of an MR you authored or a branch owned by one of your
+Tasks. Invoking it requires explicit finding IDs; a direct legacy `review-improve` start
+without IDs takes only the remaining actionable findings at that head. Only the selected
+findings go to the fixer and the re-review's fix obligations; unselected findings keep their
+ID, judgement, head and note in the ledger and remain actionable on the resulting Run. One
+Improve runs at a time per change. **Investigate further** and **Plan this** are
+single-finding (`one`) offers that bind the child's `goal` from one actionable finding's
+evidence, location and review report reference and mark that finding as taken.
 
 Module: [`workflows/review.workflow.ts`](../workflows/review.workflow.ts), with its prompts
 in [`workflows/review.md`](../workflows/review.md).
@@ -1246,14 +1259,26 @@ name.
 rooted at, and the architect is told the goal so it knows where to look.
 
 **What happens:** an architect rates every candidate by the deletion test, applies the
-strong ones only, and writes a report into the run directory. Everything else is deferred
-with a reason rather than half-applied.
+strong ones only, and writes a report and plan into the run directory. Everything else is
+deferred with a reason rather than half-applied, and those deferred candidates are published
+as selectable findings with stable Run-scoped IDs and the architect's report reference
+(applied candidates and incidental blocking Output stay separate; an empty deferred list
+adds no findings).
 
-**Ends with a menu:** **Implement now** (chains `implement` on the report) or **Stop here**.
-**Implement now** names the branch after the `slug` the architect put in its Output, which
-is the work you agreed on: `architecture`'s goal is a question rather than a name for the work, so without it
-every architecture run in a repo would be handed the same branch
-([how the branch is chosen](cli.md#start-a-run)).
+**Two ways to take work forward:**
+
+- **Menu — Implement now / Stop here:** **Implement now** chains `implement` on
+  Architecture's own `plan/` directory (`${run.dir}/plan`), naming the branch after the
+  `slug` the architect put in its Output (`architecture`'s goal is a question rather than a
+  name for the work, so without it every architecture run in a repo would be handed the same
+  branch; see [how the branch is chosen](cli.md#start-a-run)). **Stop here** finishes with
+  the report.
+- **Deferred candidates (once finished):** when deferred candidates remain open after the
+  Architecture Run finishes, Collie offers **Implement selected** (`many`, scoped to the
+  chosen findings rather than Architecture's `plan/`), **Investigate further** (`one`), and
+  **Plan this** (`one`) across the Desktop Findings pane, CLI and chat. Taking or dismissing
+  the final deferred candidate releases the findings-based hold when no independent
+  obligation remains.
 
 Its Flow forecasts Architecture, which produces the plan, and What next. Implement now
 starts a separate row in the same Task.
@@ -1401,7 +1426,10 @@ optionally, the branch with `branch`. A remote start can name the repository by 
 
 **What happens:** one investigator works in the Run's own checkout and returns
 `{ summary, findings: [{ what, evidence }] }`. It changes only what the goal asks,
-has no proof gate and offers no next steps. The host reports
+has no proof gate and offers **Implement selected** (`many`), **Investigate further** (`one`)
+and **Plan this** (`one`) when observations remain. Each observation retains its evidence, a
+stable Run-scoped ID and the report reference when supplied. One invocation starts one child
+Run and marks the chosen finding(s) as taken. The host reports
 the result to the agent that started it, then closes the investigator and its Task
 workspace unless another Run or a human pane needs it (`closes: "reported"`).
 

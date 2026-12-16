@@ -1461,7 +1461,12 @@ way, naming the prompt file, since a resume lists core's agents again and takes 
 agent or starts it. The host
 registers the modules as they are now and recovers unfinished admissions and recorded
 answers, only for the resumed Run and the Runs it started, then clears the stop before
-waking work. Other Runs are left as they are: one on the same module that a host left
+waking work. Calling `resume` without a recovery park (through the CLI, an action, chat or
+MCP) on a child Run whose root Run is suspended or stopped resumes that root Run instead,
+reviving and taking up the root and every descendant once, and the response names the root
+Run; if the root is neither suspended nor stopped, `resume` addresses the child as before. Automatic
+recovery and Heal resumes that target a specific park are unchanged and still address that
+park on the named Run. Other Runs are left as they are: one on the same module that a host left
 mid-work waits at its start, untouched, until its own resume or a `recover`. A restored module is picked up
 without restarting the host.
 
@@ -2019,6 +2024,36 @@ carrying on is one of its offers:
 collie --json run actions <run-id>
 collie --json run action <run-id> follow-up --input plan="the docs change is still outside src/"
 ```
+
+Use the IDs from the source Run. For example, on an investigation with three observations,
+take the first two together and record why the third can wait.
+
+```sh
+collie --json run findings run-a
+collie --json run action run-a implement-selected --input 'findings=["run-a-F1","run-a-F2"]' --request-id picked-1
+collie --json run action run-a investigate-further --input 'findings=["run-a-F3"]' --request-id probe-1
+collie --json run action run-a plan-this --input 'findings=["run-a-F3"]' --request-id plan-1
+collie --json run finding run-a run-a-F3 --dismiss "Covered by the retry tests"
+collie --json run finding run-a run-a-F3 --reopen
+```
+
+On success `data` contains `{run, findings}`, `{run, from, offer}` (the new Run, source
+and offer), or `{run, finding}` (the disposition receipt). Each finding read includes
+`id`, `status`, the underlying `judgement` and any `disposition` with `by`, `at` and
+the dismissal `reason` or the take's `offer` and child `run`. Older records without
+stamped IDs receive deterministic IDs when read. Single-finding offers (`investigate-further`,
+`plan-this`) require exactly one actionable ID in `findings` and bind the child's `goal` on
+the host from that finding's evidence, location and report reference (refusing extra `goal`
+overrides or zero/multiple IDs). Retry with the same request ID and
+arguments, including the same attachments in order.
+
+Chat reads `collie_run` with `{"run":"run-a"}`. Chat's `collie_do` and the board's
+`act` take the same actions, one request per gesture. For example, send
+`{"actions":[{"kind":"take_offer","run":"run-a","offer":"implement-selected","inputs":{"findings":"[\"run-a-F1\",\"run-a-F2\"]"}}]}`.
+To dismiss use `{"kind":"set_finding","run":"run-a","id":"run-a-F3","status":"dismissed","reason":"Already covered"}`
+inside `actions`. To reopen use `"status":"open"` and omit the reason.
+Selecting offers require an explicit nonempty list. A direct Implement start on a managed
+findings directory with an omitted or empty list takes just the remaining actionable IDs.
 
 A follow-up carries on its parent's work, so it runs on the parent's branch — in the
 worktree that branch already has — and updates the parent's merge request rather than
@@ -3907,6 +3942,15 @@ The process durable work runs in. Nobody is expected to type the first: a client
 a host and finds none starts one, detached, and leaves it running — so the work outlives the
 command, the board or the chat turn that asked for it. Typing it is how you watch one in a
 terminal.
+
+Both an initial start and `host restart` (including starts from Desktop) launch the host
+through the operator's login shell (`$SHELL -lc 'out=$1; shift; exec "$@" >>"$out" 2>&1' ...`)
+so the host inherits the login `PATH` (such as `mise` shims for `gh` and `glab`). Execing the
+host inside the shell preserves literal arguments, the restart marker and owning PID; a host
+failure after exec reports the same diagnosis. When `$SHELL` is unset, missing, not executable,
+or a non-POSIX shell (`fish`, `csh`, `tcsh`, `nu`, `nushell`, `pwsh`, `elvish`, `xonsh`, `ion`,
+`nologin`, `false`), Collie falls back to direct start through `/bin/sh -c` with the caller's
+environment.
 
 `host restart` replaces the host that owns the state directory (this installation's by
 default) with this install's: it asks the owner to hand its running checks over and to stop,

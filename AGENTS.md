@@ -99,6 +99,11 @@ here are in [`src/README.md`](src/README.md).
   [ADR-draft-settings-read-what-harnesses-report](docs/adr/draft-settings-read-what-harnesses-report.md),
   [`docs/cli.md`](docs/cli.md#models), `src/catalogue-model.ts`, `src/catalogue.ts`,
   `src/commands/models.ts`, `test/catalogue-model.test.ts`, `test/catalogue.test.ts`.
+- **Finding disposition and selection** → [ADR-draft-a-selecting-offer-records-the-findings-it-takes](docs/adr/draft-a-selecting-offer-records-the-findings-it-takes.md),
+  `src/finding-status.ts`, `src/engine.ts`, `workflows/selected.ts`, `workflows/slicing.ts`,
+  `test/findings-host.test.ts`, `test/improve-selected.test.ts`, `test/single-finding-offers.test.ts`,
+  `test/architecture-findings.test.ts`, `desktop/board/src/record/findings.rs`,
+  `desktop/board/tests/integration/change_diff.rs`.
 - **Review comments** → [ADR-0051](docs/adr/0051-a-review-comment-is-written-on-desktops-own-views.md),
   where they go and a Task's together: [ADR-draft-a-review-comment-goes-where-the-human-sends-it](docs/adr/draft-a-review-comment-goes-where-the-human-sends-it.md),
   the builder or a follow-up, replace and delete, what changed since:

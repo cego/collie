@@ -6,6 +6,7 @@ import * as Rec from "effect/Record";
 import * as Option from "effect/Option";
 import {
   Children,
+  FINDINGS_FILE,
   Host,
   Run,
   WorkflowError,
@@ -19,7 +20,7 @@ import {
   forecast,
   step,
 } from "collie";
-import { Deferred, Effect, Fiber, Predicate, Schema } from "effect";
+import { Deferred, Effect, Fiber, FileSystem, Predicate, Schema } from "effect";
 import * as Activity from "effect/workflow/Activity";
 import { connection } from "./connections.ts";
 import { IMPLEMENTER, REVIEWER } from "./reviewing.ts";
@@ -87,6 +88,11 @@ export default defineWorkflow({
       description:
         "Where the work is written down: a plan, a review, an issue, a follow-up, or words",
     }),
+    findings: Schema.optionalKey(
+      Schema.Array(Schema.String).annotate({
+        description: "The findings this Run is to build, by id",
+      }),
+    ),
     recovery: Schema.optionalKey(
       Schema.String.annotate({
         description: "The finished Run whose existing work this explicit follow-up recovers",
@@ -116,8 +122,14 @@ export default defineWorkflow({
       reviewer: REVIEWER,
     },
   },
-  // oxlint-disable-next-line unicorn/no-thenable -- the Input is named `then`
-  hints: { plan: "work-source", then: "reach", onto: "target-branch", recovery: "recovers" },
+  hints: {
+    plan: "work-source",
+    findings: "internal",
+    // oxlint-disable-next-line unicorn/no-thenable -- the Input is named `then`
+    then: "reach",
+    onto: "target-branch",
+    recovery: "recovers",
+  },
   path: [...delivery, next],
   // WARNING: the branch is built on a worktree of its own, so two Runs never share an index.
   checkout: "branch",
@@ -147,9 +159,21 @@ export default defineWorkflow({
       const source = yield* Activity.make({
         name: "work-source",
         success: Schema.Struct({ kind: Schema.String, value: Schema.String }),
-        execute: classifyWorkSource(asked.plan).pipe(
-          Effect.orElseSucceed(() => ({ kind: "text", value: asked.plan })),
-        ),
+        execute: Effect.gen(function* () {
+          const read = yield* classifyWorkSource(asked.plan).pipe(
+            Effect.orElseSucceed(() => ({ kind: "text", value: asked.plan })),
+          );
+          if (
+            (asked.findings?.length ?? 0) > 0 &&
+            read.kind === "plan-dir" &&
+            (yield* (yield* FileSystem.FileSystem)
+              .exists(`${read.value}/${FINDINGS_FILE}`)
+              .pipe(Effect.orElseSucceed(() => false)))
+          ) {
+            return { kind: "findings", value: read.value };
+          }
+          return read;
+        }),
       });
       const share = place.options.repo ?? "";
       if (source.kind === "linear") {
@@ -239,7 +263,12 @@ export default defineWorkflow({
           });
         }
       }
-      const delivered = yield* slicePath({ place, source, recovery: asked.recovery });
+      const delivered = yield* slicePath({
+        place,
+        source,
+        recovery: asked.recovery,
+        findings: asked.findings,
+      });
       if (!delivered.landed) {
         return delivered.why;
       }

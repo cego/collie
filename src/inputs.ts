@@ -25,7 +25,7 @@ export interface PickItem {
   subtitle?: string;
 }
 
-export type WorkSourceKind = "plan-dir" | "linear" | "text" | "review" | "followup";
+export type WorkSourceKind = "plan-dir" | "linear" | "text" | "review" | "findings" | "followup";
 
 export { targetKind, type TargetKind };
 
@@ -569,6 +569,12 @@ export function classifyWorkSource(typed: string) {
       return { kind: "plan-dir", value: text, source, label: textLabel(path.basename(text)) };
     }
 
+    if (
+      text !== "" &&
+      (yield* (yield* FileSystem.FileSystem).exists(path.join(text, FINDINGS_FILE)))
+    ) {
+      return { kind: "findings", value: text, source, label: textLabel(path.basename(text)) };
+    }
     return { kind: "text", value: text, source, label: textLabel(text) };
   });
   return returned;

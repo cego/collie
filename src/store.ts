@@ -937,7 +937,7 @@ export const migrations = (imports: {
       WHERE manager IS NOT NULL
     `;
   }),
-  "66_release_claims": Effect.gen(function* () {
+  "67_release_claims": Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     yield* sql`
       CREATE TABLE IF NOT EXISTS collie_release_claims (
@@ -963,6 +963,17 @@ export const migrations = (imports: {
     yield* sql`
       CREATE INDEX IF NOT EXISTS collie_release_claims_pending ON collie_release_claims (request)
       WHERE run_id IS NULL
+    `;
+  }),
+  "66_manager_pending_undos": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`
+      CREATE TABLE IF NOT EXISTS collie_manager_pending_undos (
+        project TEXT NOT NULL,
+        entry TEXT NOT NULL,
+        undone TEXT NOT NULL,
+        PRIMARY KEY (project, entry)
+      )
     `;
   }),
   "65_manager_pending": Effect.gen(function* () {

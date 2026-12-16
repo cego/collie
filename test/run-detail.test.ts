@@ -740,8 +740,17 @@ test("a finding reaches the record where its reviewer recorded it, with the chan
         const detail = yield* buildRunDetail({ env, runId: run.id, runs: [run], mr: null });
         expect(detail?.reviewed).toBe(ledger);
         expect(detail?.findings).toEqual([
-          { ...recorded, detail: null },
-          { severity: "minor", title: "Older", file: "x.ts", line: null, detail: null },
+          { ...recorded, detail: null, id: `${run.id}-F1`, judgement: "open", status: "open" },
+          {
+            severity: "minor",
+            title: "Older",
+            file: "x.ts",
+            line: null,
+            detail: null,
+            id: `${run.id}-F2`,
+            judgement: "open",
+            status: "open",
+          },
         ]);
       }),
     ),

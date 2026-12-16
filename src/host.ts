@@ -133,7 +133,8 @@ import {
   revisionOf,
 } from "./engine";
 import type { HostServices, KeptViews, Locate, Tending } from "./engine";
-import { RequestedBy, sortBoard } from "./board-model";
+import { changingFindings, findingsWithStatus, setFinding } from "./finding-status";
+import { FindingDisposition, RequestedBy, sortBoard } from "./board-model";
 import { TaskContext } from "./task-context";
 import { readinessKeeper, withHandOvers } from "./task-hand-over";
 import { CardRows, writeCards } from "./card-rows";
@@ -201,6 +202,7 @@ import { machineMemory } from "./memory";
 import { Usage, usageLayer } from "./usage";
 import { HarnessCatalogues, catalogueLayer } from "./catalogue";
 import { connectionsOnMachine } from "./connections";
+import { recordHostConnectionNews } from "./environment-news";
 import { SLACK_BOT_RETIRED } from "./slack-credentials";
 import { readConnectionLogin } from "./connection-login";
 import { Schedules, schedulesLayer } from "./schedules";
@@ -4261,6 +4263,11 @@ export const frontDoorHandlers = (
                         Effect.flatMap(([generation, task]) =>
                           registry.start({
                             generation,
+                            by: actorName({ ...whoOf(client), requestId: request }),
+                            caller: canonical({
+                              origin: whoOf(client).origin,
+                              from: whoOf(client).from,
+                            }),
                             started: startedOf(
                               whoOf(client).origin,
                               whoOf(client).said,
@@ -4897,7 +4904,16 @@ export const frontDoorHandlers = (
             }),
           ),
         models: () => harnesses.catalogues,
-        connections: () => connectionsOnMachine(env),
+        connections: () =>
+          connectionsOnMachine(env).pipe(
+            Effect.tap((readings) =>
+              Effect.forEach(
+                readings,
+                ({ id, reading }) => recordHostConnectionNews(env, id, reading),
+                { discard: true },
+              ),
+            ),
+          ),
         slackChoices: () => Effect.fail(new HostRefused({ reason: SLACK_BOT_RETIRED })),
         connectionLogin: ({ id }) =>
           readConnectionLogin(env, id).pipe(
@@ -5023,6 +5039,8 @@ export const frontDoorHandlers = (
                   request,
                   attachments,
                   head,
+                  by: actorName({ ...whoOf(client), requestId: request }),
+                  caller: canonical({ origin: whoOf(client).origin, from: whoOf(client).from }),
                   reviewed,
                   started,
                 });
@@ -6101,6 +6119,33 @@ export const frontDoorHandlers = (
               );
               return { ...batch, items };
             }),
+          ),
+        runFindings: ({ runId }) =>
+          known(runId).pipe(Effect.andThen(findingsWithStatus(trail(runId))), plainly),
+        setFinding: ({ runId, id, status, reason, request }, { client }) =>
+          known(runId).pipe(
+            Effect.andThen(
+              once(
+                trail(runId),
+                {
+                  operation: "finding",
+                  request,
+                  ...whoOf(client),
+                  asked: { id, status, reason },
+                  result: FindingDisposition,
+                },
+                changingFindings(
+                  setFinding(
+                    trail(runId),
+                    id,
+                    status,
+                    reason,
+                    actorName({ ...whoOf(client), requestId: request }),
+                  ),
+                ),
+              ),
+            ),
+            plainly,
           ),
         dispose: ({ runId, kind, ref, note, request }, { client }) =>
           known(runId).pipe(
@@ -7933,6 +7978,34 @@ const diagnose = Effect.fn("Host.diagnose")(function* (dir: string) {
   );
 });
 
+const UNSUPPORTED_LOGIN_SHELLS = new Set([
+  "fish",
+  "csh",
+  "tcsh",
+  "nu",
+  "nushell",
+  "pwsh",
+  "elvish",
+  "xonsh",
+  "ion",
+  "nologin",
+  "false",
+]);
+
+const hostLauncher = Effect.fn("Host.launcher")(function* (shell: string | undefined) {
+  const fs = yield* FileSystem.FileSystem;
+  if (shell !== undefined && Str.startsWith("/")(shell)) {
+    const name = Option.getOrElse(Arr.last(Arr.filter(Str.split(shell, "/"), Boolean)), () => "");
+    if (name.length > 0 && !UNSUPPORTED_LOGIN_SHELLS.has(name)) {
+      const info = yield* fs.stat(shell).pipe(Effect.option);
+      if (Option.isSome(info) && info.value.type === "File" && (info.value.mode & 0o111) !== 0) {
+        return { shell, flag: "-lc" as const };
+      }
+    }
+  }
+  return { shell: "/bin/sh", flag: "-c" as const };
+});
+
 // WARNING: Detached and unreferenced: the host must outlive whoever started it.
 const spawnHost = Effect.fn("Host.spawn")(function* (
   named: string,
@@ -7948,11 +8021,26 @@ const spawnHost = Effect.fn("Host.spawn")(function* (
     // WARNING: Resolved before the host starts in it, so a relative path would name somewhere else.
     const dir = yield* fs.realPath(named);
     yield* rotateInPlace(outputOf(dir));
+    // WARNING: A client started by Desktop may carry its launcher's LD_PRELOAD.
+    const spawnEnv = withoutLauncher(
+      withoutHerdrOne(
+        withoutOwnMarks(
+          {
+            ...process.env,
+            ...hostEnv,
+            COLLIE_ROOT: pluginRoot,
+            COLLIE_USER_DIR: userDir,
+          },
+          [named, dir],
+        ),
+      ),
+    );
+    const launcher = yield* hostLauncher(spawnEnv.SHELL);
     const handle = yield* spawner.spawn(
       ChildProcess.make(
-        "/bin/sh",
+        launcher.shell,
         [
-          "-c",
+          launcher.flag,
           'out=$1; shift; exec "$@" >>"$out" 2>&1',
           "sh",
           outputOf(dir),
@@ -7963,20 +8051,7 @@ const spawnHost = Effect.fn("Host.spawn")(function* (
         ],
         {
           cwd: dir,
-          // WARNING: A client started by Desktop may carry its launcher's LD_PRELOAD.
-          env: withoutLauncher(
-            withoutHerdrOne(
-              withoutOwnMarks(
-                {
-                  ...process.env,
-                  ...hostEnv,
-                  COLLIE_ROOT: pluginRoot,
-                  COLLIE_USER_DIR: userDir,
-                },
-                [named, dir],
-              ),
-            ),
-          ),
+          env: spawnEnv,
           extendEnv: false,
           detached: true,
           stdin: "ignore",

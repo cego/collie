@@ -812,8 +812,9 @@ as unavailable while the same resolution would still refuse.
 
 `place.dir` is where what a Run produces belongs, and where the things that read a Run look:
 a plan's tickets under `plan/issues/`, a review's prose in `review.md` and its findings in
-`findings.json` — `leaveReview` writes both. A card counts those; nothing counts a Run's
-prose. `findingsIn(dir)` reads the findings back. After a last fix `settleFinalFix`
+`findings.json` — `leaveReview` writes both. The host updates the counts for cards and offers
+whenever the workflow calls `leaveReview` or `leaveOutstanding`, so Improve is available
+while the review waits for a decision. `findingsIn(dir)` reads the findings back. After a last fix `settleFinalFix`
 accepted, `leaveOutstanding(dir, outstanding)` leaves the findings it says still stand, and
 the review's prose as it was.
 
@@ -2150,6 +2151,10 @@ export default defineWorkflow({
   Run, worktree, workspace or agent is left behind. Absent, the Run works where it was
   started.
 - **`closes: "reported"`** asks the host to close this Run's agents once its report is delivered or recorded as undelivered. It closes the Task workspace only when no other Run needs it and every remaining pane belongs to this Run or is the Task's shell. A human pane or another Run's live agent keeps the workspace. Without the declaration, reporting leaves the agents open.
+- **`selects: "many" | "one"`** marks a selecting offer. Declare `arguments: { findings: Schema.Array(Schema.String) }`.
+  For `selects: "many"`, bind the work source with `inputs: { plan: "run-dir" }` (or `{ target: "diff-target", previous: "run-id" }` for a review's Improve) and declare `findings: Schema.optionalKey(Schema.Array(Schema.String))` on the target Workflow.
+  For `selects: "one"`, bind the target's goal with `inputs: { goal: "finding" }`; the host validates that exactly one actionable finding ID was supplied, refuses overrides of the bound goal, computes the child's `goal` from that finding's ID, location, detail, evidence and source report reference (or durable source Run and finding reference on legacy records), and records the finding as `taken` by the child.
+  Use `facts.succeeded && facts.openFindings > 0` for a finished Run with work left (or `facts.openFindings > 0` for an active review). The host accepts only distinct actionable IDs and fills the source itself.
 - **`followUps` and `actions`** carry an `id` that is stable and a `title` a human reads.
   Two fields, because a retitled action is the same action and a card matching on the
   title would start a different one. `workflow` is a public id or `"self"` for the one
