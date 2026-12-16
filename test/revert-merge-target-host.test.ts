@@ -196,4 +196,4 @@ test("a Task whose latest merged merge request a revert Run opened carries targe
       ),
     ),
   );
-}, 30000);
+});
