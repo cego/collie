@@ -1458,7 +1458,12 @@ way, naming the prompt file, since a resume lists core's agents again and takes 
 agent or starts it. The host
 registers the modules as they are now and recovers unfinished admissions and recorded
 answers, only for the resumed Run and the Runs it started, then clears the stop before
-waking work. Other Runs are left as they are: one on the same module that a host left
+waking work. Calling `resume` without a recovery park (through the CLI, an action, chat or
+MCP) on a child Run whose root Run is suspended or stopped resumes that root Run instead,
+reviving and taking up the root and every descendant once, and the response names the root
+Run; if the root is not suspended, `resume` addresses the child as before. Automatic
+recovery and Heal resumes that target a specific park are unchanged and still address that
+park on the named Run. Other Runs are left as they are: one on the same module that a host left
 mid-work waits at its start, untouched, until its own resume or a `recover`. A restored module is picked up
 without restarting the host.
 
