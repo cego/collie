@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { judged } from "../bench/history-size/gate";
 import type { Sample } from "../bench/history-size/gate";
+import { enter, worldOf } from "../bench/history-size/world";
 
 const at = (history: number, over: Partial<Sample> = {}) => {
   const sample: Sample = {
@@ -48,4 +49,20 @@ test("a quiet host that wakes, or a board that differs, fails the gate at either
     "3 wake-ups in the quiet window at 1000",
     "1 board mismatches at 10000",
   ]);
+});
+
+test("enter clears SHELL so the benchmark host skips login profiles", () => {
+  const saved = { ...Bun.env };
+  try {
+    Bun.env.SHELL = "/bin/bash";
+    enter(worldOf("/tmp/history-size-env-test"));
+    expect(Bun.env.SHELL).toBeUndefined();
+  } finally {
+    for (const key of Object.keys(Bun.env)) {
+      if (!(key in saved)) {
+        delete Bun.env[key];
+      }
+    }
+    Object.assign(Bun.env, saved);
+  }
 });
