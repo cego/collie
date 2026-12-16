@@ -7992,7 +7992,10 @@ fn new_task_takes_multiline_input_immediately_and_submits_once_from_either_opene
         create_chord(&mut runtime);
         create_chord(&mut runtime);
         let placed = json!({"installation":"inst-pc","project":"atlas","instruction":"One\n  two"});
-        assert_eq!(harness.fake.asked_of("createTask"), [placed.clone()]);
+        assert_eq!(
+            harness.fake.asked_of("createTask"),
+            std::slice::from_ref(&placed)
+        );
         harness.fake.refuse("createTask", "Disk full");
         settle(&harness, &mut runtime);
         assert_eq!(node(&runtime, "new-task-why").unwrap()["name"], "Disk full");
