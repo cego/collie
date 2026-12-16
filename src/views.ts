@@ -616,7 +616,10 @@ export const buildMachineOwn = Effect.fn("Views.buildMachineOwn")(function* (env
   const root = configValue(raw, "projects.root");
   const chat = configValue(raw, "chat_harness");
   const found = yield* Effect.filter(Struct.keys(HARNESSES), (harness) =>
-    Effect.map(onPath(env.raw["PATH"] ?? "", harness), (dir) => dir !== null),
+    Effect.map(
+      onPath(env.raw["PATH"] ?? "", HARNESSES[harness]?.kind ?? harness),
+      (dir) => dir !== null,
+    ),
   );
   const own: Mutable<MachineOwn> = {
     harnesses: found,

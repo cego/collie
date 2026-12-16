@@ -6,6 +6,7 @@ import {
   Cache,
   Cause,
   Clock,
+  Config,
   Context,
   Data,
   Deferred,
@@ -23,16 +24,18 @@ import {
 import type { PlatformError } from "effect/PlatformError";
 import type { Source } from "./usage-ledger-model";
 import { ChildProcess, ChildProcessSpawner, CommandLine } from "effect/process";
+import * as SecureRandom from "effect/crypto/SecureRandom";
 import {
   agentThreads,
   askedQuestions,
-  boundThread,
   compactionItems,
+  invalidateBoundThread,
   interruptTurn,
   runningTurns,
   currentContext as codexContext,
   startCompaction,
   turnOutcome,
+  withBoundThread,
   withCodex,
   codexReachable,
 } from "./codex";
@@ -40,9 +43,9 @@ import {
   compactionAfter,
   compactionIds,
   currentContext,
+  interruptSession,
   messages as openCodeMessages,
   sessionIsHere,
-  sessionModel,
   summarize,
   createSession,
 } from "./opencode";
@@ -100,6 +103,8 @@ const submitCompaction = Effect.fn("Compactors.submitCompaction")(function* (
   }
   return yield* new Unsubmitted({ message: outcome.detail, cause: outcome });
 });
+import { harnessBinary } from "./harness";
+import { agyCheckpoints, agyContextTokens, agyTranscriptPath } from "./antigravity";
 import { selfCommand } from "./env";
 import { shell } from "./mr";
 import { reason } from "./naming";
@@ -110,8 +115,9 @@ import type { JsonObject } from "./schema";
 export const VERIFIED_VERSIONS: ReadonlyMap<string, string> = new Map([
   ["claude", "2.1.263"],
   ["codex", "0.162.0"],
-  ["opencode", "1.18.9"],
+  ["opencode", "2.5.1"],
   ["pi", "0.87.1"],
+  ["antigravity", "1.5.31"],
 ]);
 
 const TELEMETRY = "events.jsonl";
@@ -196,7 +202,7 @@ const readEvents: (
   ReadonlyArray<TelemetryEvent>,
   PlatformError,
   FileSystem.FileSystem | Path.Path
-> = Effect.fn("Compactors.readEvents")(function* (dir: string) {
+> = Effect.fnUntraced(function* (dir: string) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const file = path.join(dir, TELEMETRY);
@@ -323,6 +329,7 @@ export const writeEvent = Effect.fn("Compactors.writeEvent")(function* (
         ? [encodeEvent({ at: event.at, session: event.session, kind: "session" })]
         : [];
       yield* fs.writeFileString(file, `${Arr.join([...older, ...session, line], "\n")}\n`);
+      readEventsCache.delete(dir);
     }),
     TELEMETRY_CLAIMS,
   );
@@ -346,7 +353,7 @@ const reported = (ctx: ReadyContext) =>
     Effect.orElseSucceed(() => false),
   );
 
-const latestUsage = Effect.fn("Compactors.latestUsage")(function* (dir: string) {
+const latestUsage = Effect.fnUntraced(function* (dir: string) {
   const events = yield* readEvents(dir);
   return Arr.filter(events, (event) => event.kind === "usage").at(-1)?.tokens ?? null;
 });
@@ -391,7 +398,7 @@ export class HarnessVersionError extends Data.TaggedError("HarnessVersionError")
 const versions = Effect.runSync(
   Cache.makeWith(
     (harness: string) =>
-      shell(harness, ["--version"], process.cwd()).pipe(
+      shell(harnessBinary(harness), ["--version"], process.cwd()).pipe(
         Effect.flatMap(({ code, stdout }) =>
           code === 0
             ? Effect.succeed(
@@ -422,7 +429,7 @@ const versions = Effect.runSync(
 export const installedVersion = Effect.fn("Compactors.installedVersion")(function* (
   harness: string,
 ) {
-  const { code, stdout } = yield* shell(harness, ["--version"], process.cwd()).pipe(
+  const { code, stdout } = yield* shell(harnessBinary(harness), ["--version"], process.cwd()).pipe(
     Effect.orElseSucceed(() => ({
       code: 1,
       stdout: "",
@@ -755,9 +762,11 @@ export const postUnrepaired = Effect.fn("Compactors.postUnrepaired")(function* (
     id: `${call.id}${UNREPAIRED}`,
     questions: call.questions,
   };
-  yield* fs.writeFileString(path.join(dir, QUESTIONS), `${encodeAskedCall(asked)}\n`, {
+  const file = path.join(dir, QUESTIONS);
+  yield* fs.writeFileString(file, `${encodeAskedCall(asked)}\n`, {
     flag: "a",
   });
+  questionsRead.delete(file);
   return asked;
 });
 
@@ -766,11 +775,26 @@ const questionsRead = new Map<
   { readonly stamp: string; readonly calls: ReadonlyArray<AskedCall> }
 >();
 
+interface LastQuestionPoll {
+  readonly at: number;
+  readonly endpoint: string | null;
+}
+
+const MIN_QUESTION_POLL_MS = 1000;
+const QUESTION_POLL_CACHE_MAX = 512;
+const questionPollCache = new WeakMap<CompactionPorts, Map<string, LastQuestionPoll>>();
+
+const questionPollCacheFor = (ports: CompactionPorts) => {
+  let map = questionPollCache.get(ports);
+  if (!map) {
+    map = new Map();
+    questionPollCache.set(ports, map);
+  }
+  return map;
+};
+
 // WARNING: questions.jsonl is only ever appended to, so its size and mtime say whether it changed.
-export const questionsSince = Effect.fn("Compactors.questionsSince")(function* (
-  dir: string,
-  since: number,
-) {
+export const questionsSince = Effect.fnUntraced(function* (dir: string, since: number) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const file = path.join(dir, QUESTIONS);
@@ -782,7 +806,7 @@ export const questionsSince = Effect.fn("Compactors.questionsSince")(function* (
   const stamp = `${info.value.size}:${Option.getOrUndefined(info.value.mtime)?.getTime()}`;
   const kept = questionsRead.get(file);
   if (kept?.stamp === stamp) {
-    return Arr.filter(kept.calls, (call) => call.at >= since);
+    return since <= 0 ? kept.calls : Arr.filter(kept.calls, (call) => call.at >= since);
   }
   const text = yield* fs.readFileString(file).pipe(Effect.option);
   if (Option.isNone(text)) {
@@ -792,9 +816,9 @@ export const questionsSince = Effect.fn("Compactors.questionsSince")(function* (
     Option.toArray(decodeAskedCall(line)),
   );
   questionsRead.set(file, { stamp, calls });
-  return Arr.filter(calls, (call) => call.at >= since);
+  return since <= 0 ? calls : Arr.filter(calls, (call) => call.at >= since);
 });
-export const takeHarnessQuestions = Effect.fn("Compactors.takeHarnessQuestions")(function* (
+export const takeHarnessQuestions = Effect.fnUntraced(function* (
   stateDir: string,
   ports: CompactionPorts,
   agent: string,
@@ -804,7 +828,29 @@ export const takeHarnessQuestions = Effect.fn("Compactors.takeHarnessQuestions")
   if (record === null || read === undefined) {
     return;
   }
-  const asked = yield* read(record).pipe(Effect.orElseSucceed(() => []));
+  const polls = questionPollCacheFor(ports);
+  const pollKey = `${stateDir}\0${agent}`;
+  const now = yield* Clock.currentTimeMillis;
+  const lastPoll = polls.get(pollKey);
+  if (
+    lastPoll !== undefined &&
+    lastPoll.endpoint === record.endpoint &&
+    now - lastPoll.at < MIN_QUESTION_POLL_MS
+  ) {
+    return;
+  }
+  const result = yield* read(record).pipe(Effect.result);
+  if (result._tag === "Failure") {
+    return;
+  }
+  if (polls.size >= QUESTION_POLL_CACHE_MAX) {
+    polls.clear();
+  }
+  polls.set(pollKey, { at: now, endpoint: record.endpoint });
+  const asked = result.success;
+  if (asked.length === 0) {
+    return;
+  }
   const recorded = yield* questionsSince(record.dir, 0);
   const known = new Set(Arr.map(recorded, (call) => call.id));
   const fresh = Arr.filter(asked, (call) => !known.has(call.id));
@@ -822,9 +868,11 @@ export const takeHarnessQuestions = Effect.fn("Compactors.takeHarnessQuestions")
     last = line;
     return encodeAskedCall(line);
   });
-  yield* fs.writeFileString(path.join(record.dir, QUESTIONS), `${Arr.join(lines, "\n")}\n`, {
+  const file = path.join(record.dir, QUESTIONS);
+  yield* fs.writeFileString(file, `${Arr.join(lines, "\n")}\n`, {
     flag: "a",
   });
+  questionsRead.delete(file);
 });
 const decodeLimits = Schema.decodeUnknownOption(StatusLineLimits);
 
@@ -1112,10 +1160,33 @@ const lastFullWindow = Effect.fn("Compactors.lastFullWindow")(function* (dir: st
 // WARNING: StopFailure exists only from this Claude Code version; older ones are left to their status line.
 const CLAUDE_STOP_FAILURE = "2.1.291";
 
-export const ranOutSince = Effect.fn("Compactors.ranOutSince")(function* (
-  dir: string,
-  since: number,
-) {
+export const eventsStatusSince = Effect.fnUntraced(function* (dir: string, since: number) {
+  const events = yield* readEvents(dir).pipe(Effect.orElseSucceed(() => []));
+  let ranOut: { readonly why: string; readonly transcript: string | null } | null = null;
+  let stopped: {
+    readonly why: string;
+    readonly at: number;
+    readonly transcript: string | null;
+  } | null = null;
+  for (let i = events.length - 1; i >= 0 && (ranOut === null || stopped === null); i -= 1) {
+    const event = events[i]!;
+    if (event.at < since) {
+      continue;
+    }
+    if (ranOut === null && event.kind === "out") {
+      ranOut = { why: event.reason ?? "its usage ran out", transcript: event.transcript ?? null };
+    } else if (stopped === null && event.kind === "stopped") {
+      stopped = {
+        why: event.reason ?? "its turn ended on an error",
+        at: event.at,
+        transcript: event.transcript ?? null,
+      };
+    }
+  }
+  return { ranOut, stopped };
+});
+
+export const ranOutSince = Effect.fnUntraced(function* (dir: string, since: number) {
   const out = Option.getOrUndefined(
     Arr.findLast(
       yield* readEvents(dir).pipe(Effect.orElseSucceed(() => [])),
@@ -1128,13 +1199,10 @@ export const ranOutSince = Effect.fn("Compactors.ranOutSince")(function* (
 });
 
 // WARNING: Codex and OpenCode log no stop, so there is nothing to wait for.
-const LOGS_TURNS: ReadonlySet<string> = new Set(["claude", "pi"]);
+const LOGS_TURNS: ReadonlySet<string> = new Set(["claude", "pi", "antigravity"]);
 
 // WARNING: ordered, not timed: the harness stamps its own clock, and a trimmed start reads as not settled.
-export const turnSettled = Effect.fn("Compactors.turnSettled")(function* (
-  dir: string,
-  harness: string,
-) {
+export const turnSettled = Effect.fnUntraced(function* (dir: string, harness: string) {
   if (!LOGS_TURNS.has(harness)) {
     return true;
   }
@@ -1145,11 +1213,7 @@ export const turnSettled = Effect.fn("Compactors.turnSettled")(function* (
   return Option.exists(last, (event) => event.kind !== "submit");
 });
 
-export const stoppedSince = Effect.fn("Compactors.stoppedSince")(function* (
-  dir: string,
-  since: number,
-  skip = 0,
-) {
+export const stoppedSince = Effect.fnUntraced(function* (dir: string, since: number, skip = 0) {
   const stopped = Arr.filter(
     yield* readEvents(dir).pipe(Effect.orElseSucceed(() => [])),
     (event) => event.kind === "stopped" && event.at >= since,
@@ -1163,10 +1227,7 @@ export const stoppedSince = Effect.fn("Compactors.stoppedSince")(function* (
       };
 });
 
-export const transcriptOf = Effect.fn("Compactors.transcriptOf")(function* (
-  stateDir: string,
-  agent: string,
-) {
+export const transcriptOf = Effect.fnUntraced(function* (stateDir: string, agent: string) {
   const path = yield* Path.Path;
   const events = yield* readEvents(path.join(stateDir, CONTROL_DIR, agent)).pipe(
     Effect.orElseSucceed(() => []),
@@ -1350,7 +1411,9 @@ const codexEndpoint = Effect.fn("Compactors.codexEndpoint")(function* (
     what: "codex app-server",
     env: ctx.env,
   });
-  return { endpoint: `ws://127.0.0.1:${served.found}`, pid: served.pid, command: server };
+  const endpoint = `ws://127.0.0.1:${served.found}`;
+  invalidateBoundThread(endpoint);
+  return { endpoint, pid: served.pid, command: server };
 });
 
 const codexAt = (ctx: ReadyContext) =>
@@ -1367,6 +1430,7 @@ const stopCodex = (
   budgetMs: number,
 ) =>
   Effect.gen(function* () {
+    invalidateBoundThread(target.endpoint);
     const deadline = (yield* Clock.currentTimeMillis) + budgetMs;
     const signalled = [...target.signalled];
     const before = (one: SeenProcess) =>
@@ -1661,33 +1725,29 @@ export const codexPort: (server: string) => CompactionPort = (server) => ({
     Effect.gen(function* () {
       const url = yield* codexAt(ctx);
       return yield* withCodex(url, (client) =>
-        Effect.gen(function* () {
-          const threadId = yield* boundThread(client, ctx.cwd);
-          if (threadId === null) {
-            return [];
-          }
-          return Arr.map(yield* askedQuestions(client, threadId), (asked) => ({
-            id: asked.id,
-            questions: Arr.map(asked.questions, (one) => ({
-              question: one.title,
-              options: Arr.map(one.options ?? [], (label) => ({ label })),
+        withBoundThread(client, ctx.cwd, (threadId) =>
+          Effect.map(askedQuestions(client, threadId), (asked) =>
+            Arr.map(asked, (one) => ({
+              id: one.id,
+              questions: Arr.map(one.questions, (q) => ({
+                question: q.title,
+                options: Arr.map(q.options ?? [], (label) => ({ label })),
+              })),
             })),
-          }));
-        }),
+          ),
+        ).pipe(Effect.map((found) => found ?? [])),
       );
     }),
   usage: (ctx) =>
     Effect.gen(function* () {
       const url = yield* codexAt(ctx);
       return yield* withCodex(url, (client) =>
-        Effect.gen(function* () {
-          const threadId = yield* boundThread(client, ctx.cwd);
-          if (threadId === null) {
-            return null;
-          }
-          yield* writeEvent(ctx.dir, { session: threadId, kind: "session" });
-          return yield* codexContext(client, threadId);
-        }),
+        withBoundThread(client, ctx.cwd, (threadId) =>
+          Effect.gen(function* () {
+            yield* writeEvent(ctx.dir, { session: threadId, kind: "session" });
+            return yield* codexContext(client, threadId);
+          }),
+        ),
       );
     }),
   records: (ctx) =>
@@ -1712,21 +1772,25 @@ export const codexPort: (server: string) => CompactionPort = (server) => ({
       const url = yield* codexAt(ctx);
       yield* withCodex(url, (client) =>
         Effect.gen(function* () {
-          const threadId = yield* boundThread(client, ctx.cwd);
-          if (threadId === null) {
+          const submitted = yield* withBoundThread(client, ctx.cwd, (threadId) =>
+            Effect.gen(function* () {
+              // WARNING: thread/compact/start carries no request id, so a compaction that was not there before is the only candidate for this request.
+              const before = yield* compactionItems(client, threadId);
+              yield* writeEvent(ctx.dir, {
+                session: threadId,
+                kind: "start",
+                request: requestId,
+                items: Arr.map(before, (item) => item.id),
+              });
+              yield* submitting(startCompaction(client, threadId));
+              return true;
+            }),
+          );
+          if (submitted === null) {
             return yield* new Unsubmitted({
               message: `${ctx.agent} has no Codex thread to compact`,
             });
           }
-          // WARNING: thread/compact/start carries no request id, so a compaction that was not there before is the only candidate for this request.
-          const before = yield* compactionItems(client, threadId);
-          yield* writeEvent(ctx.dir, {
-            session: threadId,
-            kind: "start",
-            request: requestId,
-            items: Arr.map(before, (item) => item.id),
-          });
-          yield* submitting(startCompaction(client, threadId));
         }),
       );
       return null;
@@ -1762,21 +1826,23 @@ export const codexPort: (server: string) => CompactionPort = (server) => ({
     }),
 });
 
-// WARNING: Collie picks the port: --port 0 prints it nowhere readable, and serve + attach refuses --model and --auto.
+// WARNING: each OpenCode v2 agent owns its own `opencode serve` process on a loopback port 0 with its own password and OPENCODE_CONFIG_CONTENT.
+const OPENCODE_SERVER = "opencode serve";
+// WARNING: mise/npm wrappers exec `.../opencode.exe serve ...`, so match the flags rather than `opencode serve`.
+const OPENCODE_SERVER_MATCH = "serve --hostname 127.0.0.1";
 const OPENCODE_LOG = "server.log";
+const OPENCODE_PASSWORD = "server.password";
 export const OPENCODE_USAGE = "opencode-usage.jsonl";
-const OPENCODE_LISTENING = /http:\/\/127\.0\.0\.1:\d+/;
+const OPENCODE_LISTENING = /http:\/\/127\.0\.0\.1:(\d+)/;
 const OPENCODE_START_MS = 30_000;
 
-const openPort = Effect.fn("Compactors.openPort")(function* () {
-  const listening = yield* Effect.try({
-    try: () => Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data: () => {} } }),
-    catch: (cause) =>
-      new Cause.UnknownError(cause, `could not find a free loopback port: ${reason(cause)}`),
-  });
-  const port = listening.port;
-  yield* Effect.sync(() => listening.stop(true));
-  return port;
+export const opencodePassword = Effect.fn("Compactors.opencodePassword")(function* (dir: string) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  return yield* fs.readFileString(path.join(dir, OPENCODE_PASSWORD)).pipe(
+    Effect.map((text) => Str.trim(text) || null),
+    Effect.orElseSucceed(() => null),
+  );
 });
 
 const opencodeAt = (ctx: AgentContext) =>
@@ -1790,6 +1856,7 @@ const opencodeAt = (ctx: AgentContext) =>
 const opencodeBound = Effect.fn("Compactors.opencodeBound")(function* (
   ctx: LaunchContext,
   base: string,
+  password: string | null,
 ) {
   const bound = Arr.filter(yield* readEvents(ctx.dir), (event) => event.kind === "session").at(
     -1,
@@ -1797,44 +1864,154 @@ const opencodeBound = Effect.fn("Compactors.opencodeBound")(function* (
   if (!bound) {
     return yield* new Cause.NoSuchElementError(`${ctx.agent} has no OpenCode session recorded`);
   }
-  yield* sessionIsHere(base, bound, ctx.cwd);
+  yield* sessionIsHere(base, bound, ctx.cwd, password);
   return bound;
 });
 
 const opencodeLaunch = Effect.fn("Compactors.opencodeLaunch")(function* (ctx: LaunchContext) {
+  const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  const port = yield* openPort();
-  const base = `http://127.0.0.1:${port}`;
-  // WARNING: the temporary server is stopped as soon as the session exists, even when creating it fails, since the TUI wants the port back.
-  const created = Effect.gen(function* () {
-    const served = yield* servedEndpoint({
-      cwd: ctx.cwd,
-      log: path.join(ctx.dir, OPENCODE_LOG),
-      command: `opencode serve --hostname 127.0.0.1 --port ${port}`,
-      listening: OPENCODE_LISTENING,
-      startMs: OPENCODE_START_MS,
-      what: "opencode serve",
-      env: ctx.env,
-    });
-    return yield* createSession(base).pipe(Effect.ensuring(terminate(served.pid)));
+  const password = yield* (yield* SecureRandom.SecureRandom).uuidV4();
+  const passwordFile = path.join(ctx.dir, OPENCODE_PASSWORD);
+  yield* fs.writeFileString(passwordFile, password, { mode: 0o600 });
+  const quotedPassword = yield* Effect.orDie(Effect.fromResult(CommandLine.quote(password)));
+  const served = yield* servedEndpoint({
+    cwd: ctx.cwd,
+    log: path.join(ctx.dir, OPENCODE_LOG),
+    command: `${OPENCODE_SERVER} --hostname 127.0.0.1 --port 0`,
+    listening: OPENCODE_LISTENING,
+    startMs: OPENCODE_START_MS,
+    what: OPENCODE_SERVER,
+    env: [...(ctx.env ?? []), `export OPENCODE_SERVER_PASSWORD=${quotedPassword}`],
   });
-  const session = ctx.session ?? (yield* created);
+  const base = `http://127.0.0.1:${served.found}`;
+  const session =
+    ctx.session ??
+    (yield* createSession(base, password).pipe(Effect.onError(() => terminate(served.pid))));
 
   // WARNING: recorded before the agent starts, so the first boundary reads the session Collie made.
   yield* writeEvent(ctx.dir, { session, kind: "session" });
   return {
-    args: ["--hostname", "127.0.0.1", "--port", String(port), "--session", session],
+    args: ["--server", base, "--session", session],
     endpoint: base,
+    pid: served.pid,
+    command: OPENCODE_SERVER_MATCH,
   };
 });
+
+// WARNING: one SIGTERM only, never SIGKILL; a running session is interrupted first, then its server and session processes are proven quiet.
+const stopOpencode = (
+  target: StopTarget,
+  note: (line: string) => Effect.Effect<void>,
+  budgetMs: number,
+) =>
+  Effect.gen(function* () {
+    invalidateBoundThread(target.endpoint);
+    const deadline = (yield* Clock.currentTimeMillis) + budgetMs;
+    const signalled = [...target.signalled];
+    const before = (one: SeenProcess) =>
+      Arr.some(signalled, (seen) => seen.pid === one.pid && seen.started === one.started);
+    const once = (one: SeenProcess) =>
+      before(one)
+        ? Effect.void
+        : terminate(one.pid).pipe(
+            Effect.tap(() =>
+              Effect.sync(() => signalled.push({ pid: one.pid, started: one.started })),
+            ),
+          );
+    const refused = (why: string) =>
+      ({
+        state: "failed",
+        turns: null,
+        reason: why,
+        signalled,
+        left: target.noted,
+        noted: target.noted,
+      }) satisfies Stopped;
+    const server = yield* processOf(target.pid);
+    if (server === null) {
+      if (!(yield* processAbsent(target.pid))) {
+        return refused(`pid ${target.pid} could not be inspected`);
+      }
+      return yield* survivors(
+        target.pid,
+        target.noted,
+        null,
+        deadline,
+        "failed",
+        signalled,
+        once,
+        false,
+      );
+    }
+    if (!pipe(server.command, Str.includes(target.command))) {
+      return refused(`pid ${target.pid} is \`${server.command}\`, not \`${target.command}\``);
+    }
+    if (target.started !== null && server.started !== target.started) {
+      return refused(`pid ${target.pid} started at ${server.started}, not ${target.started}`);
+    }
+
+    const sessionProcs = yield* sessionOf(target.pid).pipe(Effect.orElseSucceed(() => []));
+    const inspected = yield* stillRunning(server);
+    const noted = [...target.noted];
+    const seen = (one: ProcessInfo) =>
+      ({ pid: one.pid, started: one.started }) satisfies SeenProcess;
+    for (const one of sessionProcs) {
+      if (!Arr.some(noted, (s) => s.pid === one.pid && s.started === one.started)) {
+        noted.push(seen(one));
+      }
+    }
+
+    if (target.dir !== undefined) {
+      const bound = Arr.filter(
+        yield* readEvents(target.dir).pipe(Effect.orElseSucceed(() => [])),
+        (event) => event.kind === "session",
+      ).at(-1)?.session;
+      if (bound) {
+        const password = yield* opencodePassword(target.dir);
+        yield* interruptSession(target.endpoint, bound, password).pipe(
+          Effect.tap(() =>
+            note(`${target.agent}: interrupted OpenCode session ${bound} on ${target.endpoint}`),
+          ),
+          Effect.ignore,
+        );
+      }
+    }
+
+    yield* once(server);
+    const stopped = yield* untilProcesses(stillRunning(server), (alive) => !alive, 50, deadline);
+    if (!stopped) {
+      const seconds = Math.round(budgetMs / 1000);
+      return {
+        state: "submitted",
+        turns: [],
+        reason: `its server is still up after ${seconds}s`,
+        signalled,
+        left: Arr.map([server, ...sessionProcs], seen),
+        noted,
+      } satisfies Stopped;
+    }
+    return yield* survivors(
+      target.pid,
+      noted,
+      [],
+      deadline,
+      "submitted",
+      signalled,
+      once,
+      inspected,
+    );
+  });
 
 const opencode: CompactionPort = {
   gate: gateVersion("opencode"),
   install: opencodeLaunch,
+  stop: stopOpencode,
   ready: (ctx) =>
     ctx.endpoint === null
       ? Effect.succeed(false)
-      : opencodeBound(ctx, ctx.endpoint).pipe(
+      : opencodePassword(ctx.dir).pipe(
+          Effect.flatMap((password) => opencodeBound(ctx, ctx.endpoint!, password)),
           Effect.as(true),
           Effect.orElseSucceed(() => false),
         ),
@@ -1847,34 +2024,31 @@ const opencode: CompactionPort = {
   usage: (ctx) =>
     Effect.gen(function* () {
       const base = yield* opencodeAt(ctx);
-      const session = yield* opencodeBound(ctx, base);
-      return currentContext(yield* openCodeMessages(base, session));
+      const password = yield* opencodePassword(ctx.dir);
+      const session = yield* opencodeBound(ctx, base, password);
+      return currentContext(yield* openCodeMessages(base, session, password));
     }),
   request: (ctx, requestId) =>
     Effect.gen(function* () {
-      // WARNING: everything up to summarize is preparation, so its failures are requests that never left; summarize's own is not.
+      // WARNING: everything up to compact is preparation, so its failures are requests that never left; compact's own is not.
       const base = yield* opencodeAt(ctx);
-      const session = yield* opencodeBound(ctx, base);
-      const all = yield* openCodeMessages(base, session);
-      const model = sessionModel(all);
-      if (model === null) {
-        return yield* new Unsubmitted({
-          message: `${ctx.agent}'s OpenCode session has not settled on a model yet`,
-        });
-      }
+      const password = yield* opencodePassword(ctx.dir);
+      const session = yield* opencodeBound(ctx, base, password);
+      const all = yield* openCodeMessages(base, session, password);
       yield* writeEvent(ctx.dir, {
         session,
         kind: "start",
         request: requestId,
         items: compactionIds(all),
       });
-      // WARNING: a 200 is the handler's own true and says nothing about the loop; the outcome is read back off the session.
-      yield* submitting(summarize(base, session, model));
+      // WARNING: a 200 only enqueues compaction; the outcome is read back off the session.
+      yield* submitting(summarize(base, session, password));
       return null;
     }).pipe(beforeSubmitting),
   poll: (ctx, requestId) =>
     Effect.gen(function* () {
       const base = yield* opencodeAt(ctx);
+      const password = yield* opencodePassword(ctx.dir);
       const started = Option.getOrUndefined(
         Arr.findFirst(
           yield* readEvents(ctx.dir),
@@ -1885,7 +2059,7 @@ const opencode: CompactionPort = {
         return null;
       }
       const state = compactionAfter(
-        yield* openCodeMessages(base, started.session),
+        yield* openCodeMessages(base, started.session, password),
         new Set(started.items ?? []),
       );
       if (state.kind === "none") {
@@ -1897,18 +2071,131 @@ const opencode: CompactionPort = {
     }),
 };
 
+const agyTranscriptFor = Effect.fn("Compactors.agyTranscriptFor")(function* (dir: string) {
+  const events = yield* readEvents(dir).pipe(Effect.orElseSucceed(() => []));
+  const direct = Option.getOrUndefined(
+    Arr.findLast(events, (event) => event.transcript !== undefined),
+  )?.transcript;
+  if (direct !== undefined) {
+    return direct;
+  }
+  const session = Option.getOrUndefined(
+    Arr.findLast(events, (event) => event.kind === "session" && event.session !== null),
+  )?.session;
+  if (session === undefined || session === null) {
+    return null;
+  }
+  const home = yield* Config.String("HOME").pipe(
+    Config.withDefault(""),
+    Effect.orElseSucceed(() => ""),
+  );
+  return home === "" ? null : agyTranscriptPath(home, session);
+});
+
+const agyReadTranscript = Effect.fn("Compactors.agyReadTranscript")(function* (dir: string) {
+  const transcript = yield* agyTranscriptFor(dir);
+  if (transcript === null) {
+    return null;
+  }
+  const fs = yield* FileSystem.FileSystem;
+  return yield* fs.readFileString(transcript).pipe(Effect.orElseSucceed(() => null));
+});
+
+const antigravity: CompactionPort = {
+  gate: gateVersion("antigravity"),
+  install: (ctx) =>
+    Effect.gen(function* () {
+      if (ctx.session !== undefined) {
+        yield* writeEvent(ctx.dir, { session: ctx.session, kind: "session" });
+      }
+      return { args: [] };
+    }),
+  usage: (ctx) =>
+    Effect.gen(function* () {
+      const text = yield* agyReadTranscript(ctx.dir);
+      const fromTranscript = text === null ? null : agyContextTokens(text);
+      return fromTranscript ?? (yield* latestUsage(ctx.dir));
+    }),
+  records: (ctx) =>
+    Effect.gen(function* () {
+      const known = yield* transcriptsIn(ctx.dir);
+      if (known.length > 0) {
+        return Arr.map(known, (path) => ({ path, format: "antigravity" as const, parent: null }));
+      }
+      const fallback = yield* agyTranscriptFor(ctx.dir);
+      if (fallback === null) {
+        return [];
+      }
+      const fs = yield* FileSystem.FileSystem;
+      return (yield* fs.exists(fallback).pipe(Effect.orElseSucceed(() => false)))
+        ? [{ path: fallback, format: "antigravity" as const, parent: null }]
+        : [];
+    }),
+  ready: reported,
+  request: (ctx, requestId) =>
+    Effect.gen(function* () {
+      const events = yield* readEvents(ctx.dir).pipe(Effect.orElseSucceed(() => []));
+      const session =
+        Option.getOrUndefined(Arr.findLast(events, (event) => event.kind === "session"))?.session ??
+        null;
+      const text = yield* agyReadTranscript(ctx.dir);
+      const before = text === null ? [] : agyCheckpoints(text);
+      yield* writeEvent(ctx.dir, {
+        session,
+        kind: "start",
+        request: requestId,
+        items: Arr.map(before, (one) => String(one.step)),
+      });
+      return yield* submitCompaction(ctx, requestId, "/compact");
+    }),
+  poll: (ctx, requestId) =>
+    Effect.gen(function* () {
+      const events = yield* readEvents(ctx.dir);
+      const started = Option.getOrUndefined(
+        Arr.findFirst(events, (event) => event.kind === "start" && event.request === requestId),
+      );
+      if (started === undefined) {
+        return null;
+      }
+      const text = yield* agyReadTranscript(ctx.dir);
+      if (text === null) {
+        return null;
+      }
+      const before = new Set(started.items ?? []);
+      const found = Arr.some(
+        agyCheckpoints(text),
+        (one) => !before.has(String(one.step)) || epochMs(one.at) >= started.at,
+      );
+      return found ? ({ kind: "success" } as const) : null;
+    }),
+  reconcile: (ctx, since) =>
+    Effect.gen(function* () {
+      const text = yield* agyReadTranscript(ctx.dir);
+      if (text === null) {
+        return { kind: "failure", reason: "it never said where its transcript is" } as const;
+      }
+      return Arr.some(agyCheckpoints(text), (one) => epochMs(one.at) >= since)
+        ? ({ kind: "success" } as const)
+        : ({
+            kind: "failure",
+            reason: "its transcript shows no compaction since it was asked for",
+          } as const);
+    }),
+};
+
 export const COMPACTION_PORTS: CompactionPorts = {
   claude,
   codex: codexPort(CODEX_SERVER),
   opencode,
   pi,
+  antigravity,
 };
 
 // WARNING: counted, not timestamped, so a submission already turned into an override is not counted again.
 export const externalSubmissions = (dir: string) =>
   Effect.map(externalSubmits(dir), (ats) => ats.length);
 
-export const externalSubmits = Effect.fn("Compactors.externalSubmits")(function* (dir: string) {
+export const externalSubmits = Effect.fnUntraced(function* (dir: string) {
   return Arr.map(
     Arr.filter(
       yield* readEvents(dir),
@@ -1927,10 +2214,7 @@ export const lastTyped = Effect.fn("Compactors.lastTyped")(function* (
   return Arr.reduce(yield* externalSubmits(path.join(stateDir, CONTROL_DIR, agent)), 0, Math.max);
 });
 
-export const submittedDelivery = Effect.fn("Compactors.submittedDelivery")(function* (
-  dir: string,
-  delivery: string,
-) {
+export const submittedDelivery = Effect.fnUntraced(function* (dir: string, delivery: string) {
   return Arr.some(
     yield* readEvents(dir),
     (event) => event.kind === "submit" && event.delivery === delivery,

@@ -514,6 +514,7 @@ describe("the main process asks each Machine's host", () => {
           expect(Arr.map(read.readings, ({ subscription }) => subscription)).toEqual([
             "claude",
             "chatgpt",
+            "antigravity",
           ]);
           expect(Arr.every(read.readings, ({ problem }) => problem !== null)).toBe(true);
           yield* stopHost(world.state);

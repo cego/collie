@@ -51,6 +51,7 @@ import { ConnectionRows } from "./connection-rows";
 import { connectionOnMachine } from "./connections";
 import { revisionOf } from "./engine";
 import { gitSyncRead, syncer } from "./costs";
+import { recordPass } from "./host-metrics";
 import { everyOnForge } from "./syncers/forge";
 import { BACKSTOP_EVERY, everyOnGit, gitBackstop } from "./syncers/git";
 import { everyOnModules } from "./syncers/modules";
@@ -299,6 +300,7 @@ export const gitSync = <E, R>(
       }
       const took = (yield* Clock.currentTimeMillis) - start;
       gitSyncRead(took);
+      yield* recordPass("git_sync", took);
       if (took >= GIT_SLOW_MS) {
         yield* Effect.logWarning(`git sync read ${due.size} branches in ${took} ms`);
       }

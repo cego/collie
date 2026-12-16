@@ -52,10 +52,11 @@ pub struct Setting {
     pub machine: bool,
 }
 
-pub const HARNESS_NAMES: [&str; 4] = ["claude", "codex", "opencode", "pi"];
+pub const HARNESS_NAMES: [&str; 5] = ["claude", "codex", "opencode", "pi", "antigravity"];
 
 fn harness_title(harness: &str) -> &'static str {
     match harness {
+        "antigravity" => "Antigravity",
         "claude" => "Claude Code",
         "codex" => "Codex",
         "opencode" => "OpenCode",
@@ -395,6 +396,17 @@ pub fn settings() -> Vec<Setting> {
                 "While available memory is under this percent of the Machine's total, a new agent, Check pass or collie verify waits. Memory pressure alone never holds work. 0 never holds.",
             )
             .unit("percent"),
+        ),
+        of(
+            "cpu_hold",
+            Text,
+            "1.5",
+            words(
+                "Runs",
+                "Hold Checks at high CPU load",
+                "Check passes and collie verify wait when the one-minute load reaches this multiple of the Machine's effective cores. Set off to disable the wait.",
+            )
+            .machine(),
         ),
         of(
             "check_concurrency",

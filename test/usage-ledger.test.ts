@@ -219,9 +219,7 @@ test("a Heal's session is recovery, and its tokens are the Run's recovery cost",
   ));
 
 interface UsagePlugin {
-  readonly CollieUsage: () => Promise<{
-    event: (input: { event: { type: string; properties: JsonObject } }) => Promise<void>;
-  }>;
+  readonly handleEvent: (event: { type: string; created?: number; data: JsonObject }) => void;
 }
 
 test("OpenCode's usage plugin writes what the reader counts: finished messages, tool payloads and a sub-agent's parent", () =>
@@ -235,53 +233,46 @@ test("OpenCode's usage plugin writes what the reader counts: finished messages, 
         const loaded: Promise<UsagePlugin> = import(`${root}/usage.js`);
         return loaded;
       });
-      const hooks = yield* Effect.promise(() => plugin.CollieUsage());
-      const event = (type: string, properties: JsonObject) =>
-        Effect.promise(() => hooks.event({ event: { type, properties } }));
+      const event = (type: string, data: JsonObject, created?: number) =>
+        Effect.sync(() =>
+          plugin.handleEvent(created === undefined ? { type, data } : { type, created, data }),
+        );
       const tokens = (input: number, output: number, reasoning: number) => ({
         input,
         output,
         reasoning,
         cache: { read: 100, write: 10 },
       });
-      yield* event("session.created", { info: { id: "o1" } });
-      yield* event("session.created", { info: { id: "o2", parentID: "o1" } });
-      yield* event("message.updated", {
-        info: {
-          id: "m1",
-          sessionID: "o1",
-          role: "assistant",
-          time: { created: 1 },
-          tokens: tokens(5, 1, 0),
-        },
+      yield* event("session.created", { sessionID: "o1" });
+      yield* event("session.created", { sessionID: "o2", parentID: "o1" });
+      yield* event("session.step.started", {
+        sessionID: "o1",
+        assistantMessageID: "m1",
+        started: 1,
       });
-      yield* event("message.updated", {
-        info: {
-          id: "m1",
-          sessionID: "o1",
-          role: "assistant",
-          time: { created: 1, completed: 2 },
-          tokens: tokens(50, 20, 5),
-        },
+      yield* event("session.step.ended", {
+        sessionID: "o1",
+        assistantMessageID: "m1",
+        finish: "stop",
+        tokens: tokens(50, 20, 5),
       });
-      yield* event("message.part.updated", {
-        part: {
-          id: "p1",
-          sessionID: "o1",
-          messageID: "m1",
-          type: "tool",
-          callID: "c1",
-          state: { status: "completed", output: "twelve chars" },
-        },
+      yield* event("session.tool.success", {
+        sessionID: "o1",
+        assistantMessageID: "m1",
+        id: "c1",
+        content: [{ type: "text", text: "twelve chars" }],
+        executed: true,
       });
-      yield* event("message.updated", {
-        info: {
-          id: "m2",
-          sessionID: "o2",
-          role: "assistant",
-          time: { created: 3, completed: 4 },
-          tokens: tokens(7, 3, 0),
-        },
+      yield* event("session.step.started", {
+        sessionID: "o2",
+        assistantMessageID: "m2",
+        started: 3,
+      });
+      yield* event("session.step.ended", {
+        sessionID: "o2",
+        assistantMessageID: "m2",
+        finish: "stop",
+        tokens: tokens(7, 3, 0),
       });
       yield* recordFrom(
         { dir: root },

@@ -10,7 +10,7 @@ import { connect, frontDoor, socketOf } from "../src/host";
 import { stringifyJson } from "../src/json";
 import type { Action } from "../src/actions";
 import type { FakeHc } from "./support/fake-hc";
-import { until } from "./support/host";
+import { stopHost, until } from "./support/host";
 import { collie, proves } from "./support/world";
 import type { World } from "./support/world";
 
@@ -233,26 +233,57 @@ test("a Manager whose agent_profile is not JSON is not started", () =>
   ));
 
 const OpencodeConfig = Schema.fromJsonString(
-  Schema.Struct({ plugin: Schema.Array(Schema.String) }),
+  Schema.Struct({
+    model: Schema.String,
+    plugins: Schema.Array(Schema.String),
+  }),
 );
 
-test("an OpenCode Manager carries Collie's status reporter, since OpenCode reports no state to core itself", () =>
+test("an OpenCode Manager carries Collie's status reporter and attaches to its per-manager server", () =>
   proves(
     "collie-manager-opencode-",
     (world, core) =>
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
-        yield* connect(world.state, { hostEnv: hostEnvOf(world, core) });
+        const bin = `${world.home}/fake-bin`;
+        yield* fs.makeDirectory(bin, { recursive: true });
+        yield* fs.writeFileString(
+          `${bin}/opencode`,
+          `#!${process.execPath}
+const srv = Bun.serve({
+  hostname: "127.0.0.1",
+  port: 0,
+  fetch(req) {
+    const url = new URL(req.url);
+    if (req.method === "POST" && url.pathname === "/api/session") {
+      return Response.json({ data: { id: "ses_mgr", location: { directory: process.cwd() } } });
+    }
+    return new Response("not found", { status: 404 });
+  },
+});
+console.log("server listening on http://127.0.0.1:" + srv.port);
+process.on("SIGTERM", () => { srv.stop(true); process.exit(0); });
+setInterval(() => {}, 60_000);
+`,
+          { mode: 0o755 },
+        );
+        yield* connect(world.state, {
+          hostEnv: { ...hostEnvOf(world, core), PATH: `${bin}:${Bun.env.PATH ?? ""}` },
+        });
         const project = yield* projectNamed(world, "Reported");
-        yield* writeConfigValue(world.config, "manager.agent", "opencode/gpt-5.5");
+        yield* writeConfigValue(world.config, "manager.agent", "opencode/openai/gpt-5.5");
         yield* open(world, project, "open-1");
         const launch = yield* lastLaunch(core, project, 1);
-        const { plugin } = yield* Schema.decodeUnknownEffect(OpencodeConfig)(
+        expect(launch.argv).toContain("--server");
+        expect(launch.argv).toContain("--session");
+        expect(launch.argv).not.toContain("--model");
+        expect(launch.env?.OPENCODE_SERVER_PASSWORD).toBeDefined();
+        const { model, plugins } = yield* Schema.decodeUnknownEffect(OpencodeConfig)(
           launch.env?.OPENCODE_CONFIG_CONTENT,
         );
-        const reporter = Arr.findFirst(plugin, Str.startsWith("file://"));
-        expect(Option.isSome(reporter)).toBe(true);
-        const source = yield* fs.readFileString(Str.slice(7)(Option.getOrElse(reporter, () => "")));
+        expect(model).toBe("openai/gpt-5.5");
+        const pluginDir = plugins.at(-1) ?? "";
+        const source = yield* fs.readFileString(`${pluginDir}/tui.js`);
         expect(source).toContain("]7501;state=");
       }),
     [],
@@ -305,6 +336,78 @@ test("a Project's view carries its Manager once opened, in the state core report
         yield* projectWhen((one) => one?.manager?.state === "waiting", project);
         yield* core.report(terminal, "idle");
         yield* projectWhen((one) => one?.manager?.state === "asleep", project);
+      }),
+    [],
+  ));
+
+test("effort null on an override holding only an effort removes the override, and the Manager follows the manager settings", () =>
+  proves(
+    "collie-manager-effort-only-",
+    (world, core) =>
+      Effect.gen(function* () {
+        yield* connect(world.state, { hostEnv: hostEnvOf(world, core) });
+        yield* writeConfigValue(world.config, "manager.effort", "medium");
+        const project = yield* projectNamed(world, "Effortless");
+        const projectWhen = yield* projectsDrawn(world);
+        yield* act(world, { kind: "manager_set", project, effort: "low" }, "s-1");
+        yield* open(world, project, "open-1");
+        yield* projectWhen((one) => one?.manager?.overridden === true, project);
+        expect(
+          (yield* act(world, { kind: "manager_set", project, effort: null }, "s-2"))?.state,
+        ).toBe("applied");
+        const followed = yield* projectWhen(
+          (one) => one?.manager?.overridden === false && one.manager.effort === "medium",
+          project,
+        );
+        expect(followed?.manager).toMatchObject({
+          harness: "claude",
+          model: "opus",
+          effort: "medium",
+        });
+      }),
+    [],
+  ));
+
+test("regression guard: a Project's override survives a host restart and leaves a second Project on the manager settings", () =>
+  proves(
+    "collie-manager-persists-",
+    (world, core) =>
+      Effect.gen(function* () {
+        const hostEnv = hostEnvOf(world, core);
+        yield* connect(world.state, { hostEnv });
+        const kept = yield* projectNamed(world, "Kept over");
+        const other = yield* projectNamed(world, "Left alone");
+        yield* act(
+          world,
+          { kind: "manager_set", project: kept, agent: "codex/gpt-5.5", effort: "low" },
+          "s-1",
+        );
+        yield* stopHost(world.state);
+        yield* connect(world.state, { hostEnv });
+        const door = yield* frontDoor(socketOf(world.state));
+        const chosen = (project: string) =>
+          Effect.map(door.manager({ project }), ({ agent: [head] }) => [
+            head?.harness,
+            head?.model,
+          ]);
+        const launched = (project: string, request: string) =>
+          Effect.map(open(world, project, request), (done) => ({
+            harness: done?.manager?.harness,
+            model: done?.manager?.model,
+            effort: done?.manager?.effort,
+          }));
+        expect(yield* chosen(kept)).toEqual(["codex", "gpt-5.5"]);
+        expect(yield* launched(kept, "open-1")).toEqual({
+          harness: "codex",
+          model: "gpt-5.5",
+          effort: "low",
+        });
+        expect(yield* chosen(other)).toEqual(["claude", "opus"]);
+        expect(yield* launched(other, "open-2")).toEqual({
+          harness: "claude",
+          model: "opus",
+          effort: "high",
+        });
       }),
     [],
   ));
@@ -458,6 +561,41 @@ test("collie project manager --set edits the Project's override", () =>
           Option.getOrUndefined(Arr.findFirst(projects, (one) => one.id === project))?.manager,
         ).toEqual({ agent: "codex/gpt-5.5", fallbacks: ["claude/sonnet", "pi"] });
         yield* projectWhen((one) => one?.manager?.overridden === true, project);
+      }),
+    [],
+  ));
+
+test("collie project manager --set effort= drops only the override's effort, while an empty agent= is refused", () =>
+  proves(
+    "collie-manager-cli-effort-",
+    (world, core) =>
+      Effect.gen(function* () {
+        const hostEnv = hostEnvOf(world, core);
+        yield* connect(world.state, { hostEnv });
+        const project = yield* projectNamed(world, "Effort from a shell");
+        yield* act(
+          world,
+          { kind: "manager_set", project, agent: "codex/gpt-5.5", effort: "low" },
+          "set-1",
+        );
+        const dropped = yield* collie(
+          world,
+          ["project", "manager", project, "--set", "effort="],
+          hostEnv,
+        );
+        expect(dropped.exit).toBe(0);
+        expect(dropped.envelope.ok).toBe(true);
+        const listed = yield* collie(world, ["project", "list"], hostEnv);
+        const { projects } = yield* Schema.decodeUnknownEffect(Listed)(listed.envelope.data);
+        expect(
+          Option.getOrUndefined(Arr.findFirst(projects, (one) => one.id === project))?.manager,
+        ).toEqual({ agent: "codex/gpt-5.5" });
+        const refused = yield* collie(
+          world,
+          ["project", "manager", project, "--set", "agent="],
+          hostEnv,
+        );
+        expect(refused.envelope.ok).toBe(false);
       }),
     [],
   ));

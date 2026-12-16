@@ -28,7 +28,7 @@ const machine = (opts: {
       yield* fs.makeDirectory(`${cgroup}${dir}`, { recursive: true });
       yield* fs.writeFileString(`${cgroup}${dir}/cpu.max`, `${quota}\n`);
     }
-    return yield* effectiveCores({ proc, cgroup });
+    return (yield* effectiveCores({ proc, cgroup })).cores;
   }).pipe(Effect.scoped);
 
 const unlimited = { "/a": "max 100000", "/a/b": "max 100000", "/a/b/c": "max 100000" };

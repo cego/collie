@@ -14,7 +14,7 @@ export const WORKTREES_DIRECTORY = "~/.collie/worktrees";
 // WARNING: auto is the default: an unwatched prompt would stop the Run rather than protect it.
 export const PERMISSION_MODES = ["auto", "bypass", "harness"] as const;
 
-export const HARNESS_NAMES = ["claude", "codex", "opencode", "pi"] as const;
+export const HARNESS_NAMES = ["claude", "codex", "opencode", "pi", "antigravity"] as const;
 
 // WARNING: absolute, not a percent of a window: the four harnesses measure different windows.
 export const COMPACT_AT_TOKENS = 150_000;
@@ -41,6 +41,7 @@ export interface Defaults {
   idleCloseMs: number;
   runModel: boolean;
   memoryHold: number;
+  cpuHold: number | "off";
   checkConcurrency: number | "auto";
   // WARNING: read as written, never coerced: a fallback would silently compact an agent meant to be left alone.
   compactAtTokens: number;
@@ -67,6 +68,7 @@ export const FALLBACK_DEFAULTS: Defaults = {
   idleCloseMs: 60 * 60 * 1000,
   runModel: true,
   memoryHold: 10,
+  cpuHold: 1.5,
   checkConcurrency: "auto",
   compactAtTokens: COMPACT_AT_TOKENS,
   claudeAutoCompactWindow: AUTO_COMPACT_WINDOW,
@@ -138,11 +140,12 @@ const of = (key: string, kind: SettingKind, fallback: string, explained: Explain
 });
 const D = FALLBACK_DEFAULTS;
 
-const HARNESS_TITLES = {
+export const HARNESS_TITLES = {
   claude: "Claude Code",
   codex: "Codex",
   opencode: "OpenCode",
   pi: "Pi",
+  antigravity: "Antigravity",
 } satisfies Record<(typeof HARNESS_NAMES)[number], string>;
 
 const NOTIFICATION_WORDS = {
@@ -301,6 +304,13 @@ export const SETTINGS: ReadonlyArray<Setting> = [
     description:
       "While available memory is under this percent of the Machine's total, a new agent, Check pass or collie verify waits. Memory pressure alone never holds work. 0 never holds.",
     unit: "percent",
+  }),
+  of("cpu_hold", "text", String(D.cpuHold), {
+    group: "Runs",
+    label: "Hold Checks at high CPU load",
+    description:
+      "Check passes and collie verify wait when the one-minute load reaches this multiple of the Machine's effective cores. Set off to disable the wait.",
+    machine: true,
   }),
   of("check_concurrency", "text", "auto", {
     group: "Runs",
@@ -508,6 +518,12 @@ export function parseSetting(key: string, typed: string) {
       if (key === "claude_auto_compact_window") {
         const window = autoCompactWindowOf(typed);
         return "refused" in window ? window : { value: window.window };
+      }
+      if (key === "cpu_hold") {
+        const hold = said === "off" ? said : Number(said);
+        return hold === "off" || (Number.isFinite(hold) && hold > 0)
+          ? { value: hold }
+          : { refused: `cpu_hold has to be a positive number or off, not "${typed}"` };
       }
       if (key === "check_concurrency") {
         return said === "auto" ||
