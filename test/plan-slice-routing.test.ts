@@ -168,7 +168,6 @@ const runPlanImplement = (options: {
       rig,
       undefined,
       {
-        routing: "auto",
         modelPool: options.modelPool,
         fallbacks: Effect.succeed([]),
         readings: Effect.succeed([]),
@@ -203,7 +202,6 @@ const runPlanImplement = (options: {
       mrs: [],
     });
     const plan = yield* writePlan(`${rig.root}/plan`, options.tickets);
-    // Each ticket needs 1 OWED (build) + 1 CLEAN (review), plus 1 OWED for mr.
     yield* rig.queueOutputs([...Arr.flatMap(options.tickets, () => [OWED, CLEAN]), OWED]);
 
     return yield* host.session(
@@ -365,7 +363,6 @@ describe("domain-keyed slice routing in implement", () => {
     runEffect(
       fastForward(
         Effect.gen(function* () {
-          // Two-provider pool proves cross-vendor review tracks each slice's domain-scoped builder.
           const { runId, launches, calls } = yield* runPlanImplement({
             modelPool: ["claude/opus", "antigravity/gemini-4-neon"],
             tickets: [
@@ -390,7 +387,6 @@ describe("domain-keyed slice routing in implement", () => {
             ["04-styles.md", buildFrontend, "claude", "opus"],
           ]);
 
-          // Each domain-scoped builder is spawned exactly once and reused for consecutive slices.
           expect(
             Arr.filter(
               calls,
@@ -404,7 +400,6 @@ describe("domain-keyed slice routing in implement", () => {
             ),
           ).toHaveLength(1);
 
-          // Backend builder is closed before the frontend builder starts.
           const backendTerminal = Option.getOrUndefined(
             Arr.findFirst(launches, (one) => one.agent === buildBackend),
           )?.terminalId;
@@ -423,7 +418,6 @@ describe("domain-keyed slice routing in implement", () => {
           expect(Option.isSome(startedFrontend)).toBe(true);
           expect(Option.getOrThrow(killedBackend)).toBeLessThan(Option.getOrThrow(startedFrontend));
 
-          // Cross-vendor review flips automatically between backend (antigravity -> claude) and frontend (claude -> antigravity).
           const reviewers = Arr.filter(launches, (one) => one.role === "reviewer");
           expect(Arr.map(reviewers, (one) => [one.operation, one.harness, one.model])).toEqual([
             ["01-api.review-1", "claude", "opus"],

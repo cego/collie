@@ -44,17 +44,10 @@ const HIGH_EFFORT_ROLES = new Set([
   "retrospective",
 ]);
 
-const GEMINI_FIRST_ROLES = new Set([
-  "architect",
-  "investigator",
-  "tuner",
-  "retrospective",
-  "renovate",
-  "release",
-]);
-
-export const defaultEffortForRole: (role: string) => "high" | "medium" = (role) =>
-  HIGH_EFFORT_ROLES.has(role) ? "high" : "medium";
+export const defaultEffortForRole: (role: string, domain?: WorkDomain) => "high" | "medium" = (
+  role,
+  domain,
+) => (HIGH_EFFORT_ROLES.has(role) || domain === "performance" ? "high" : "medium");
 
 export const providerOf: (choice: Pick<AgentChoice, "harness" | "model">) => string = (choice) =>
   subscriptionOf(choice) ?? choice.harness;
@@ -73,14 +66,19 @@ const CODEX_ASTRA: CapabilityRule = { harness: "codex", modelIncludes: "astra" }
 const CODEX_ANY: CapabilityRule = { harness: "codex" };
 const OPENCODE_DEEPSEEK: CapabilityRule = { harness: "opencode", modelIncludes: "deepseek" };
 const OPENCODE_ANY: CapabilityRule = { harness: "opencode" };
+const PI_CODEX_ASTRA: CapabilityRule = { harness: "pi", modelIncludes: "astra" };
+const PI_OPENAI_CODEX: CapabilityRule = { harness: "pi", modelIncludes: "openai-codex" };
 const PI_ANY: CapabilityRule = { harness: "pi" };
 
-const FRONTEND_RULES: ReadonlyArray<CapabilityRule> = [
+const FRONTEND_GENERAL_RULES: ReadonlyArray<CapabilityRule> = [
   CLAUDE_OPUS,
+  OPENCODE_DEEPSEEK,
+  AGY_GEMINI_NEON,
+  CODEX_ASTRA,
+  CODEX_ANY,
   CLAUDE_ANY,
   AGY_CLAUDE_OPUS,
-  AGY_GEMINI_NEON,
-  CODEX_ANY,
+  AGY_ANY,
   PI_ANY,
   OPENCODE_ANY,
 ];
@@ -88,8 +86,9 @@ const FRONTEND_RULES: ReadonlyArray<CapabilityRule> = [
 const BACKEND_RULES: ReadonlyArray<CapabilityRule> = [
   AGY_GEMINI_NEON,
   CLAUDE_OPUS,
-  CODEX_ANY,
   OPENCODE_DEEPSEEK,
+  CODEX_ASTRA,
+  CODEX_ANY,
   CLAUDE_ANY,
   AGY_ANY,
   PI_ANY,
@@ -100,8 +99,22 @@ const DEVOPS_RULES: ReadonlyArray<CapabilityRule> = [
   AGY_GEMINI_NEON,
   OPENCODE_DEEPSEEK,
   CLAUDE_OPUS,
+  CODEX_ASTRA,
   CODEX_ANY,
   CLAUDE_ANY,
+  AGY_ANY,
+  PI_ANY,
+  OPENCODE_ANY,
+];
+
+const PLANNER_RULES: ReadonlyArray<CapabilityRule> = [
+  CLAUDE_OPUS,
+  AGY_GEMINI_NEON,
+  OPENCODE_DEEPSEEK,
+  CODEX_ASTRA,
+  CODEX_ANY,
+  CLAUDE_ANY,
+  AGY_CLAUDE_OPUS,
   AGY_ANY,
   PI_ANY,
   OPENCODE_ANY,
@@ -110,18 +123,10 @@ const DEVOPS_RULES: ReadonlyArray<CapabilityRule> = [
 const REVIEWER_RULES: ReadonlyArray<CapabilityRule> = [
   CODEX_ASTRA,
   CODEX_ANY,
-  CLAUDE_OPUS,
+  PI_CODEX_ASTRA,
+  PI_OPENAI_CODEX,
   AGY_GEMINI_NEON,
-  CLAUDE_ANY,
-  AGY_ANY,
-  PI_ANY,
-  OPENCODE_ANY,
-];
-
-const GENERAL_RULES: ReadonlyArray<CapabilityRule> = [
   CLAUDE_OPUS,
-  AGY_GEMINI_NEON,
-  CODEX_ANY,
   OPENCODE_DEEPSEEK,
   CLAUDE_ANY,
   AGY_ANY,
@@ -136,35 +141,30 @@ const rulesFor: (role: string, domain: WorkDomain) => ReadonlyArray<CapabilityRu
   if (role === "reviewer") {
     return REVIEWER_RULES;
   }
-  if (role === "devops") {
+  if (role === "planner") {
+    return PLANNER_RULES;
+  }
+  if (role === "devops" || role === "renovate" || role === "release" || role === "healer") {
     return DEVOPS_RULES;
   }
-  if (role === "renovate" || role === "release") {
-    return domain === "frontend" || domain === "design" ? FRONTEND_RULES : DEVOPS_RULES;
+  if (
+    role === "tuner" ||
+    role === "architect" ||
+    role === "investigator" ||
+    role === "retrospective"
+  ) {
+    return BACKEND_RULES;
   }
-  if (GEMINI_FIRST_ROLES.has(role)) {
-    return domain === "frontend" || domain === "design"
-      ? FRONTEND_RULES
-      : domain === "devops"
-        ? DEVOPS_RULES
-        : BACKEND_RULES;
+  if (role === "generalist") {
+    return FRONTEND_GENERAL_RULES;
   }
-  if (role === "implementer") {
-    if (domain === "frontend" || domain === "design") {
-      return FRONTEND_RULES;
-    }
-    if (domain === "devops") {
-      return DEVOPS_RULES;
-    }
-    if (domain === "backend" || domain === "performance") {
-      return BACKEND_RULES;
-    }
-    return GENERAL_RULES;
+  if (domain === "devops") {
+    return DEVOPS_RULES;
   }
-  if (domain === "frontend" || domain === "design") {
-    return FRONTEND_RULES;
+  if (domain === "backend" || domain === "performance") {
+    return BACKEND_RULES;
   }
-  return GENERAL_RULES;
+  return FRONTEND_GENERAL_RULES;
 };
 
 const matchesRule = (choice: AgentChoice, rule: CapabilityRule) => {
@@ -356,7 +356,7 @@ export interface RoutePlan {
 
 export const planRoute: (input: RoutePlanInput) => RoutePlan = (input) => {
   const domain = input.domain ?? "general";
-  const desiredEffort = input.effortHint ?? defaultEffortForRole(input.role);
+  const desiredEffort = input.effortHint ?? defaultEffortForRole(input.role, domain);
   const roleModels = input.roleModels ?? {};
   const overrideEntries = roleModels[`${input.role}:${domain}`] ?? roleModels[input.role];
   if (overrideEntries !== undefined && overrideEntries.length > 0) {
@@ -515,7 +515,7 @@ export const inspectRoutes: (options: {
       Arr.map(options.fallbacks, (entry) =>
         resolvePoolEntry(
           entry,
-          primary.effort ?? defaultEffortForRole(role),
+          primary.effort ?? defaultEffortForRole(role, domain),
           options.extraModels,
           options.catalogue,
         ),

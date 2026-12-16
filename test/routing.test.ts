@@ -264,6 +264,11 @@ describe("pure capability routing engine", () => {
       catalogue: liveCatalogue,
     });
     expect(reviewAfterClaude.primary?.harness).toBe("codex");
+    expect(Arr.map(reviewAfterClaude.fallbacks, ({ harness }) => harness)).toEqual([
+      "antigravity",
+      "opencode",
+      "claude",
+    ]);
 
     const reviewAfterCodex = planRoute({
       role: "reviewer",
@@ -271,8 +276,123 @@ describe("pure capability routing engine", () => {
       avoidProvider: providerOf({ harness: "codex", model: "gpt-6.3-astra" }),
       catalogue: liveCatalogue,
     });
-    expect(reviewAfterCodex.primary?.harness).toBe("claude");
-    expect(reviewAfterCodex.fallbacks.at(-1)?.harness).toBe("codex");
+    expect(reviewAfterCodex.primary).toEqual({
+      harness: "antigravity",
+      model: "gemini-4-neon-high",
+      effort: "high",
+    });
+    expect(Arr.map(reviewAfterCodex.fallbacks, ({ harness }) => harness)).toEqual([
+      "claude",
+      "opencode",
+      "codex",
+    ]);
+
+    const catalogueWithPi: MachineCatalogue = {
+      ...liveCatalogue,
+      harnesses: [
+        ...liveCatalogue.harnesses,
+        {
+          harness: "pi",
+          table: null,
+          entries: [{ model: "openai-codex/gpt-6.3-astra", efforts: ["medium", "high"] }],
+        },
+      ],
+    };
+    const piReviewer = planRoute({
+      role: "reviewer",
+      modelPool: [
+        "claude/opus",
+        "pi/openai-codex/gpt-6.3-astra",
+        "antigravity/gemini-4-neon",
+        "opencode/deepseek-v4.1-flash",
+      ],
+      avoidProvider: providerOf({ harness: "claude", model: "opus" }),
+      catalogue: catalogueWithPi,
+    });
+    expect(piReviewer.primary).toEqual({
+      harness: "pi",
+      model: "openai-codex/gpt-6.3-astra",
+      effort: "high",
+    });
+    expect(Arr.map(piReviewer.fallbacks, ({ harness }) => harness)).toEqual([
+      "antigravity",
+      "opencode",
+      "claude",
+    ]);
+  });
+
+  test("ranks full multi-model pool chains for every role and domain", () => {
+    const chainOf = (
+      role: string,
+      domain?: "frontend" | "design" | "backend" | "devops" | "performance" | "general",
+    ) => {
+      const planned = planRoute({
+        role,
+        domain,
+        modelPool: FULL_POOL,
+        catalogue: liveCatalogue,
+      });
+      return Arr.map([planned.primary!, ...planned.fallbacks], (one) =>
+        one.effort === null
+          ? `${one.harness}/${one.model}`
+          : `${one.harness}/${one.model}:${one.effort}`,
+      );
+    };
+
+    const frontendGeneralChain = [
+      "claude/opus:medium",
+      "opencode/opencode/deepseek-v4.1-flash",
+      "antigravity/gemini-4-neon-medium:medium",
+      "codex/gpt-6.3-astra:medium",
+    ];
+    expect(chainOf("implementer", "frontend")).toEqual(frontendGeneralChain);
+    expect(chainOf("implementer", "design")).toEqual(frontendGeneralChain);
+    expect(chainOf("implementer", "general")).toEqual(frontendGeneralChain);
+    expect(chainOf("generalist")).toEqual(frontendGeneralChain);
+
+    expect(chainOf("implementer", "backend")).toEqual([
+      "antigravity/gemini-4-neon-medium:medium",
+      "claude/opus:medium",
+      "opencode/opencode/deepseek-v4.1-flash",
+      "codex/gpt-6.3-astra:medium",
+    ]);
+
+    const devopsChain = [
+      "antigravity/gemini-4-neon-medium:medium",
+      "opencode/opencode/deepseek-v4.1-flash",
+      "claude/opus:medium",
+      "codex/gpt-6.3-astra:medium",
+    ];
+    expect(chainOf("implementer", "devops")).toEqual(devopsChain);
+    expect(chainOf("renovate")).toEqual(devopsChain);
+    expect(chainOf("release")).toEqual(devopsChain);
+    expect(chainOf("healer")).toEqual(devopsChain);
+
+    const highGeminiChain = [
+      "antigravity/gemini-4-neon-high:high",
+      "claude/opus:high",
+      "opencode/opencode/deepseek-v4.1-flash",
+      "codex/gpt-6.3-astra:high",
+    ];
+    expect(chainOf("implementer", "performance")).toEqual(highGeminiChain);
+    expect(chainOf("tuner")).toEqual(highGeminiChain);
+    expect(chainOf("architect")).toEqual(highGeminiChain);
+    expect(chainOf("investigator")).toEqual(highGeminiChain);
+    expect(chainOf("retrospective")).toEqual(highGeminiChain);
+
+    expect(chainOf("planner")).toEqual([
+      "claude/opus:high",
+      "antigravity/gemini-4-neon-high:high",
+      "opencode/opencode/deepseek-v4.1-flash",
+      "codex/gpt-6.3-astra:high",
+    ]);
+
+    expect(chainOf("reviewer")).toEqual([
+      "codex/gpt-6.3-astra:high",
+      "antigravity/gemini-4-neon-high:high",
+      "claude/opus:high",
+      "opencode/opencode/deepseek-v4.1-flash",
+    ]);
   });
 
   test("role_models overrides take precedence over auto-routing, with role:domain beating role", () => {
@@ -434,6 +554,22 @@ describe("Agents.choose integration with routing and provenance", () => {
           routing: { role: "architect", domain: "backend", source: "auto" },
         });
 
+        const frontendExhausted = yield* chooseWith(
+          {
+            modelPool: FULL_POOL,
+            readings: [usageReading("claude", [usageWindow(100, { resetsAt: null })])],
+          },
+          [],
+          { role: "implementer", domain: "frontend" },
+        );
+        expect(frontendExhausted).toMatchObject({
+          harness: "opencode",
+          model: "opencode/deepseek-v4.1-flash",
+          effort: null,
+          from: { harness: "claude", model: "opus", effort: "medium" },
+          routing: { role: "implementer", domain: "frontend", source: "auto" },
+        });
+
         const explicitOverride = yield* chooseWith(
           { modelPool: FULL_POOL },
           [{ harness: "claude", model: "sonnet", effort: "medium" }],
@@ -574,8 +710,8 @@ describe("collie routing CLI", () => {
         expect(Arr.map(arch.chain, ({ harness }) => harness)).toEqual([
           "antigravity",
           "claude",
-          "codex",
           "opencode",
+          "codex",
         ]);
 
         const frontend = yield* cli("--domain", "frontend");

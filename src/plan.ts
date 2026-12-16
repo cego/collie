@@ -21,29 +21,30 @@ export type DomainParse =
 
 const domainLineOf: (text: string) => string | null = (text) => DOMAIN_LINE.exec(text)?.[1] ?? null;
 
-export function parseDomain(text: string): DomainParse {
+export function parseDomain(text: string) {
   const raw = domainLineOf(text);
   if (raw === null) {
-    return { ok: true, domain: null };
+    return { ok: true, domain: null } satisfies DomainParse;
   }
   const trimmed = Str.trim(raw);
   const normalized = Str.toLowerCase(trimmed);
   if (isWorkDomain(normalized)) {
-    return { ok: true, domain: normalized };
+    return { ok: true, domain: normalized } satisfies DomainParse;
   }
   return {
     ok: false,
     raw: trimmed,
     message: `invalid **Domain:** "${trimmed}"; expected one of ${Arr.join(WORK_DOMAINS, ", ")}`,
-  };
+  } satisfies DomainParse;
 }
 
-export function domainIn(text: string): WorkDomain | null {
+export function domainIn(text: string) {
   const parsed = parseDomain(text);
   if (!parsed.ok) {
     throw new Error(parsed.message);
   }
-  return parsed.domain;
+  const returned: WorkDomain | null = parsed.domain;
+  return returned;
 }
 
 export function benchmarkIn(text: string) {

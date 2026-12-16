@@ -308,6 +308,13 @@ describe("shipped workflow unpinning", () => {
             effort: "high",
           },
           {
+            workflow: heal,
+            role: "healer",
+            harness: "antigravity",
+            model: "gemini-4-neon-high",
+            effort: "high",
+          },
+          {
             workflow: stage,
             role: "implementer",
             harness: "claude",
@@ -412,24 +419,24 @@ describe("cross-vendor reviewer selection and exhaustion fallback", () => {
           avoidProvider: providerOf({ harness: "codex", model: "gpt-6.3-astra" }),
         });
         expect(afterCodex).toMatchObject({
-          harness: "claude",
-          model: "opus",
+          harness: "antigravity",
+          model: "gemini-4-neon-high",
           effort: "high",
           routing: { role: "reviewer", domain: "general", source: "auto" },
         });
 
-        const afterCodexClaudeExhausted = yield* chooseFor({
+        const afterCodexAntigravityExhausted = yield* chooseFor({
           agents: implement.agents,
           role: "reviewer",
           modelPool: FULL_POOL,
           avoidProvider: providerOf({ harness: "codex", model: "gpt-6.3-astra" }),
-          readings: [usageReading("claude", [usageWindow(100)])],
+          readings: [usageReading("antigravity", [usageWindow(100)])],
         });
-        expect(afterCodexClaudeExhausted).toMatchObject({
-          harness: "antigravity",
-          model: "gemini-4-neon-high",
+        expect(afterCodexAntigravityExhausted).toMatchObject({
+          harness: "claude",
+          model: "opus",
           effort: "high",
-          from: { harness: "claude", model: "opus", effort: "high" },
+          from: { harness: "antigravity", model: "gemini-4-neon-high", effort: "high" },
         });
 
         const onlySameProviderHasRoom = yield* chooseFor({

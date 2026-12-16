@@ -884,7 +884,7 @@ const provenBy = <R, RS, ES>(ask: {
       const built = yield* agentWork({
         agent: from.agent,
         role: "implementer",
-        ...(from.domain === undefined ? {} : { domain: from.domain }),
+        domain: from.domain,
         pushes: true,
         repairs: "until-no-progress",
         output: SliceBuilt,
@@ -1247,10 +1247,13 @@ export const slicePath = (ask: {
         ),
       }).pipe(
         Effect.map((rows) =>
-          Arr.map(rows, (row): Slice => ({
-            ...row,
-            domain: row.domain ?? null,
-          })),
+          Arr.map(rows, (row) => {
+            const slice: Slice = {
+              ...row,
+              domain: row.domain ?? null,
+            };
+            return slice;
+          }),
         ),
       );
     });
@@ -1568,7 +1571,7 @@ export const slicePath = (ask: {
       readonly domain: WorkDomain;
     } | null = planned ? { agent: BUILDER, last: plannedLast, domain: repoDomain } : null;
     const usedAgents = new Set<string>(holder === null ? [] : [holder.agent]);
-    const domainOf = (ticket: Slice): WorkDomain => ticket.domain ?? repoDomain ?? "general";
+    const domainOf = (ticket: Slice) => ticket.domain ?? repoDomain ?? ("general" as const);
     const allocateAgent = (domain: WorkDomain, multiDomain: boolean) => {
       const base = multiDomain || usedAgents.has(BUILDER) ? `${BUILDER}-${domain}` : BUILDER;
       if (!usedAgents.has(base)) {
