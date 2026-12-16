@@ -94,9 +94,15 @@ merged already settles it.
 - Rejected: keeping a merged-in Task in Review & test until the final merge request merges.
   A long-lived branch would keep every one of its Tasks on the board for weeks.
 
-**D7. Stacked is unchanged.** A Stacked Change's branch is still cut from its blocker's
-branch, and its merge request still targets that branch as the forge reads it, through each
-retarget and before the forge has made one. Collie reads the retarget and never makes it.
+**D7. A stack follows its merged blocker.** A Stacked Change starts on its blocker's
+branch and targets that branch. When the forge confirms a merge, whoever merged it,
+the host moves each open request a Task owes that still targets the source branch to
+the merged request's target. The source must belong to that same forge repository.
+A fork's branch cannot be a blocker there. Collie leaves Shared branches alone on
+either side of the move. The host and release sets serialize the read, write and
+read-back so a prior retarget stands and an uncertain response can be reconciled.
+The host records the move and the blocker on the owning Run.
+
 Its target branch is not its blocker's branch: following its merge request down the stack
 (D2), it is the branch the stack lands on, the same as its inherited `onto`. So, as today
 with the default branch, a Stacked Change integrates the branch its stack lands on. Its

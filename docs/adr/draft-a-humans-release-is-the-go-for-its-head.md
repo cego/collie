@@ -36,12 +36,12 @@ how long a human's go lasts, and a grant is read afresh at every go, so a head t
 was proved again is granted or asked under D10 alone.
 
 **D2. It holds while nothing it was given on is worse.** The Release Run reads the merge
-request when it starts, which the human's Release itself does: its head, and who the forge
+request when it starts, recording its head, target branch and who the forge
 names as approving it then, however far from ready it is, since a pipeline still running
 is the usual state right after a merge request opens. At D5's
 readiness it takes the go without asking, records that it did, and goes on to claim and
-merge, where the head is that head and every approver then still approves. A moved head or
-a lost approval asks D5's go as before. Readiness already requires the pipeline green and
+merge, where the head and target still match and every approver then still approves.
+A retarget, a moved head or a lost approval asks D5's go again. Readiness already requires the pipeline green and
 the forge saying it can merge, so neither can be worse than when the go was given.
 
 For a set, the host reads the approvers at selection, before any child waits for
