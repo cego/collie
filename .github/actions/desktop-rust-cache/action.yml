@@ -1,24 +1,23 @@
 name: Desktop Rust cache
-description: Set up Mr Boxington and route Cargo commands through it
+description: Configure Rust caching and fast linking for the Desktop workspace without overflowing GitHub's 10 GB cache cap
+inputs:
+  profile:
+    description: Shared cache bucket (dev or release)
+    required: false
+    default: dev
 runs:
   using: composite
   steps:
-    - uses: jdx/mr-boxington-action@00e19edad7cad5629639829cac4076ef979148eb # v1.7.5
-      with:
-        # Release artifacts build from source without restoring shared compiler outputs.
-        backend: ${{ github.ref_type == 'tag' && 'local' || 'github' }}
-        version: "1.32.0"
-        working-directory: desktop
-        cache-key-suffix: ${{ github.job }}
-    # The bundle and Rune tests launch Cargo from Bun and inherit this PATH.
     - shell: bash
-      working-directory: ${{ runner.temp }}
       run: |
-        mbx setup
-        case "$RUNNER_OS" in
-          Linux) shim_dir="${XDG_DATA_HOME:-$HOME/.local/share}/mbx/bin" ;;
-          macOS) shim_dir="$HOME/Library/Application Support/mbx/bin" ;;
-        esac
-        test -x "$shim_dir/cargo"
-        printf '%s\n' "$shim_dir" >> "$GITHUB_PATH"
-        printf '%s\n' 'MBX_TARGET_VIEWS=0' >> "$GITHUB_ENV"
+        echo "CARGO_INCREMENTAL=0" >> "$GITHUB_ENV"
+        echo "CARGO_PROFILE_DEV_DEBUG=line-tables-only" >> "$GITHUB_ENV"
+        if [ "$RUNNER_OS" = "Linux" ] && command -v mold >/dev/null 2>&1; then
+          echo "RUSTFLAGS=-C link-arg=-fuse-ld=mold" >> "$GITHUB_ENV"
+        fi
+    - uses: Swatinem/rust-cache@2201cc584a476d1b508be977bbe4b7d1c7a52e9c # v2.9.3
+      with:
+        workspaces: desktop
+        shared-key: desktop-${{ inputs.profile }}
+        cache-all-crates: true
+        cache-on-failure: true

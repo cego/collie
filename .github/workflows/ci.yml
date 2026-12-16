@@ -17,11 +17,16 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-        with:
-          bun-version: "1.4"
-      - run: bun install --frozen-lockfile
+      - uses: ./.github/actions/bun-setup
       - run: bun run check:static
+
+  build-smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/bun-setup
+        with:
+          cache-hc: "true"
       # `bun test` runs the sources; this runs the compiled entrypoint and JSON envelope.
       - run: bun run build
       - run: bun run smoke
@@ -30,17 +35,24 @@ jobs:
 
   history-size:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      - uses: ./.github/actions/bun-setup
         with:
-          bun-version: "1.4"
-      - run: bun install --frozen-lockfile
+          cache-hc: "true"
       - name: Measure the host at 1,000 and 10,000 History Runs
         run: bun run bench/history-size/gate.ts
+
+  history-size-plant:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/bun-setup
+        with:
+          cache-hc: "true"
       - name: Verify the gate catches a History-sized board read
-        if: always()
         run: |
           status=0
           bun run bench/history-size/gate.ts --plant > "$RUNNER_TEMP/history-size-plant.log" || status=$?
@@ -55,13 +67,50 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6, 7, 8]
+        shard:
+          [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15,
+            16,
+            17,
+            18,
+            19,
+            20,
+            21,
+            22,
+            23,
+            24,
+            25,
+            26,
+            27,
+            28,
+            29,
+            30,
+            31,
+            32,
+          ]
     steps:
       - uses: actions/checkout@v7
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      - uses: ./.github/actions/bun-setup
         with:
-          bun-version: "1.4"
-      - run: bun install --frozen-lockfile
+          cache-hc: "true"
+      - uses: actions/cache@v6
+        with:
+          path: .scratch/test-fixture-cache
+          key: test-fixtures-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('test/support/forwarder.ts', 'test/support/fake-ssh*.ts', 'test/support/codex-server.ts', 'package.json', 'bun.lock') }}
       # desktop-checks runs the four Rust-backed rune-* tests with GStreamer.
       - run: >-
           bun run test --shard=${{ matrix.shard }}/${{ strategy.job-total }}
@@ -85,14 +134,27 @@ jobs:
 
   # The required check. Never skipped, which a required check would read as passing.
   test:
-    needs: [static, history-size, suite, macos, desktop-clippy, desktop-checks, desktop-bundle]
+    needs:
+      [
+        static,
+        build-smoke,
+        history-size,
+        history-size-plant,
+        suite,
+        macos,
+        desktop-clippy,
+        desktop-checks,
+        desktop-bundle,
+      ]
     if: always()
     runs-on: ubuntu-latest
     steps:
       - run: |
           echo "static: ${{ needs.static.result }}, suite: ${{ needs.suite.result }}"
           test "${{ needs.static.result }}" = success
+          test "${{ needs.build-smoke.result }}" = success
           test "${{ needs.history-size.result }}" = success
+          test "${{ needs.history-size-plant.result }}" = success
           test "${{ needs.suite.result }}" = success
           test "${{ needs.macos.result }}" = success
           test "${{ needs.desktop-clippy.result }}" = success
@@ -105,10 +167,9 @@ jobs:
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v7
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      - uses: ./.github/actions/bun-setup
         with:
-          bun-version: "1.4"
-      - run: bun install --frozen-lockfile
+          cache-hc: "true"
       - run: bun run build
       - run: bun run smoke
       - run: bun test test/install-desktop.test.ts
@@ -125,60 +186,84 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-        with:
-          submodules: true
-      - uses: ./.github/actions/apt-install
-        with:
-          packages: libxkbcommon-dev libwayland-dev libclang-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
-      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
-        with:
-          version: 0.17.1
-          use-tool-cache: true
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-        with:
-          bun-version: "1.4"
+      - uses: ./.github/actions/bun-setup
       # Desktop's Effect is the root's, so the board's Schemas exist once.
-      - run: bun install --frozen-lockfile
       - run: bun run typecheck
         working-directory: desktop
+      - id: desktop-hash
+        uses: ./.github/actions/desktop-hash
+      - id: passed
+        uses: actions/cache@v6
+        with:
+          path: ${{ runner.temp }}/desktop-clippy-ok
+          key: desktop-clippy-ok-v1-${{ steps.desktop-hash.outputs.rust }}
+      - if: steps.passed.outputs.cache-hit != 'true'
+        uses: ./.github/actions/apt-install
+        with:
+          packages: libxkbcommon-dev libwayland-dev mold libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
+      - if: steps.passed.outputs.cache-hit != 'true'
+        uses: ./.github/actions/ghostty-prebuilt
       # Installs the toolchain desktop/rust-toolchain.toml pins.
-      - run: rustup toolchain install
+      - if: steps.passed.outputs.cache-hit != 'true'
+        run: rustup toolchain install
         working-directory: desktop
-      - uses: ./.github/actions/desktop-rust-cache
-      - run: cargo fmt --all --check
+      - if: steps.passed.outputs.cache-hit != 'true'
+        uses: ./.github/actions/desktop-rust-cache
+        with:
+          profile: dev
+      - if: steps.passed.outputs.cache-hit != 'true'
+        run: cargo fmt --all --check
         working-directory: desktop
-      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - if: steps.passed.outputs.cache-hit != 'true'
+        run: cargo clippy --workspace --all-targets -- -D warnings
         working-directory: desktop
+      - if: steps.passed.outputs.cache-hit != 'true'
+        run: echo ok > "$RUNNER_TEMP/desktop-clippy-ok"
 
-  # The native view tests draw on lavapipe, Mesa's software Vulkan. libghostty-vt builds from the
-  # vendor/ghostty submodule with the Zig it pins, and bindgen needs libclang.
+  # The native view tests draw on lavapipe, Mesa's software Vulkan.
   desktop-checks:
     runs-on: ubuntu-latest
     env:
       VK_ICD_FILENAMES: /usr/share/vulkan/icd.d/lvp_icd.json
     steps:
       - uses: actions/checkout@v7
+      - uses: ./.github/actions/bun-setup
         with:
-          submodules: true
+          cache-hc: "true"
+      - uses: actions/cache@v6
+        with:
+          path: .scratch/test-fixture-cache
+          key: test-fixtures-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('test/support/forwarder.ts', 'test/support/fake-ssh*.ts', 'test/support/codex-server.ts', 'package.json', 'bun.lock') }}
+      - id: desktop-hash
+        uses: ./.github/actions/desktop-hash
+      - id: passed
+        uses: actions/cache@v6
+        with:
+          path: ${{ runner.temp }}/desktop-checks-ok
+          key: desktop-checks-ok-v1-${{ steps.desktop-hash.outputs.checks }}
       # The terminal's wide-glyph test exercises a real system CJK fallback.
-      - uses: ./.github/actions/apt-install
+      - if: steps.passed.outputs.cache-hit != 'true'
+        uses: ./.github/actions/apt-install
         with:
-          packages: libxkbcommon-dev libwayland-dev mesa-vulkan-drivers libclang-dev fontconfig fonts-noto-cjk libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-alsa gstreamer1.0-libav
-      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
-        with:
-          version: 0.17.1
-          use-tool-cache: true
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-        with:
-          bun-version: "1.4"
-      # Desktop's Effect is the root's, so the board's Schemas exist once.
-      - run: bun install --frozen-lockfile
-      # Installs the toolchain desktop/rust-toolchain.toml pins.
+          packages: libxkbcommon-dev libwayland-dev mesa-vulkan-drivers mold fontconfig fonts-noto-cjk libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-alsa gstreamer1.0-libav
+      - if: steps.passed.outputs.cache-hit != 'true'
+        uses: ./.github/actions/ghostty-prebuilt
+      # Installs the toolchain desktop/rust-toolchain.toml pins (also used by rune-contract/rune-shell).
       - run: rustup toolchain install
         working-directory: desktop
-      - uses: ./.github/actions/desktop-rust-cache
+      - if: steps.passed.outputs.cache-hit != 'true'
+        uses: ./.github/actions/desktop-rust-cache
+        with:
+          profile: dev
       # protocol/tests/core.rs starts Desktop's main process under Bun.
-      - run: cargo test --workspace
+      - if: steps.passed.outputs.cache-hit != 'true'
+        run: cargo test --workspace
         working-directory: desktop
+      - if: steps.passed.outputs.cache-hit != 'true'
+        run: echo ok > "$RUNNER_TEMP/desktop-checks-ok"
       # The repo's runner, so these get the same per-test budget as every other suite.
+      - if: steps.passed.outputs.cache-hit == 'true'
+        uses: ./.github/actions/apt-install
+        with:
+          packages: libgstreamer1.0-dev gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-alsa gstreamer1.0-libav
       - run: bun run test test/rune-contract.test.ts test/rune-types.test.ts test/rune-shell.test.ts test/rune-media.test.ts

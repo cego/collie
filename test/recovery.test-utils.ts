@@ -41,7 +41,7 @@ import { Herdr } from "../src/herdr";
 import { Rig } from "./support/recorder";
 import { SURVIVES_HANGUP, paneTree } from "./support/pane-tree";
 
-export const SHARES = 3;
+export const SHARES = 6;
 
 export const register = (share: number) => {
   const test = shardedTest(share, SHARES);

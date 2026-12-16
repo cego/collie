@@ -187,6 +187,9 @@ const signMac = (env: Env, work: string) => (app: string) =>
     for (const args of macSignings(env, entitlements, app)) {
       yield* run("codesign", args);
     }
+    if (env.COLLIE_NOTARIZE === "skip") {
+      return;
+    }
     const zip = `${work}/Collie.zip`;
     const notarize = notarizeArgs(env, zip);
     if (notarize === null) {
@@ -312,6 +315,11 @@ export const assemble = Effect.fn("bundle.assemble")(function* (options: Assembl
 const compatibilityManager = (os: Os, arch: string, work: string) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
+    const cacheDir = `${ROOT}node_modules/.cache/collie-compat-manager/0.132.2-${os}-${arch}`;
+    const cached = `${cacheDir}/uninstall`;
+    if (yield* fs.exists(cached)) {
+      return cached;
+    }
     const archive = `stable-${os}-${arch}-collie-desktop${os === "macos" ? ".app" : ""}.tar.zst`;
     const base = "https://github.com/cego/collie/releases/download/0.132.2";
     const bytes = (file: string) =>
@@ -343,7 +351,10 @@ const compatibilityManager = (os: Os, arch: string, work: string) =>
     yield* fs.writeFile(`${source}/bundle.tar`, tar);
     const member = `collie-desktop${os === "macos" ? ".app/Contents" : ""}/Resources/uninstall`;
     yield* run("tar", ["-xf", `${source}/bundle.tar`, "-C", source, member]);
-    return `${source}/${member}`;
+    const extracted = `${source}/${member}`;
+    yield* fs.makeDirectory(cacheDir, { recursive: true });
+    yield* fs.copyFile(extracted, cached).pipe(Effect.ignore);
+    return extracted;
   }).pipe(Effect.provide(FetchHttpClient.layer));
 
 // WARNING: hdiutil's own -srcfolder estimate can run out of room mid-copy; UDZO compresses the slack.
@@ -421,20 +432,34 @@ const program = Effect.gen(function* () {
   const os: Os = process.platform === "darwin" ? "macos" : "linux";
   const out = Bun.argv[2] ?? `${ROOT}desktop/dist`;
   const work = `${out}/work`;
-  yield* fs.makeDirectory(work, { recursive: true });
-  yield* run("cargo", ["build", "--release", "-p", "collie-desktop-board"], {
-    cwd: `${ROOT}desktop`,
-  });
-  yield* compileCore(`${work}/collie-core`);
   const env: Env = process.env;
+  yield* fs.makeDirectory(work, { recursive: true });
+  const prebuiltShell = env.COLLIE_PREBUILT_SHELL;
+  const buildShell =
+    prebuiltShell !== undefined && prebuiltShell !== "" && (yield* fs.exists(prebuiltShell))
+      ? Effect.succeed(prebuiltShell)
+      : run("cargo", ["build", "--release", "-p", "collie-desktop-board"], {
+          cwd: `${ROOT}desktop`,
+        }).pipe(Effect.as(`${ROOT}desktop/target/release/collie-desktop-board`));
+  const [shellPath, _, icon, manager] = yield* Effect.all(
+    [
+      buildShell,
+      compileCore(`${work}/collie-core`),
+      os === "macos"
+        ? macIcon(work)
+        : Effect.succeed(`${ROOT}assets/brand/logos/collie-tile-256.png`),
+      compatibilityManager(os, process.arch, work),
+    ],
+    { concurrency: "unbounded" },
+  );
   yield* assemble({
     out,
     os,
     arch: process.arch,
-    shell: `${ROOT}desktop/target/release/collie-desktop-board`,
+    shell: shellPath,
     core: `${work}/collie-core`,
-    icon: os === "macos" ? yield* macIcon(work) : `${ROOT}assets/brand/logos/collie-tile-256.png`,
-    manager: yield* compatibilityManager(os, process.arch, work),
+    icon,
+    manager,
     version: manifest.version,
     baseUrl: BASE_URL,
     prepare:

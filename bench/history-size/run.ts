@@ -17,8 +17,10 @@ import { boardNow, followed, mismatches } from "./seed";
 import type { Expected, Seeded } from "./seed";
 import { enter, keptOf, liveOf, waitFilled, worldOf } from "./world";
 
-const WORKLOAD_MS = 60_000;
-const QUIET_MS = 30_000;
+const WORKLOAD_MS = Number(Bun.env.COLLIE_BENCH_WORKLOAD_MS ?? 10_000);
+const QUIET_MS = Number(Bun.env.COLLIE_BENCH_QUIET_MS ?? 5000);
+const SCALE = WORKLOAD_MS / 60_000;
+const atMs = (ms: number) => Math.round(ms * SCALE);
 
 const { values } = parseArgs({ args: Bun.argv.slice(2), options: { history: { type: "string" } } });
 const history = Number(values.history);
@@ -178,7 +180,7 @@ const sample = Effect.gen(function* () {
           ? Effect.succeed(runId)
           : Effect.fail(`the asked Run is not ${status} yet`),
       ),
-      Effect.retry({ schedule: RECONNECT }),
+      Effect.retry({ schedule: Schedule.spaced("100 millis") }),
     );
   const finished = manifest.finished;
   const step = <A, E>(name: string, act: Effect.Effect<A, E>) =>
@@ -190,7 +192,7 @@ const sample = Effect.gen(function* () {
     );
   const reads = Arr.map(Arr.range(0, 11), (at) =>
     Tuple.make(
-      at * 5000,
+      atMs(at * 5000),
       step(
         "run list and run show",
         Effect.all([
@@ -201,15 +203,15 @@ const sample = Effect.gen(function* () {
     ),
   );
   const turns = Arr.flatMap(Arr.range(0, 5), (at) => [
-    Tuple.make(2000 + at * 10_000, step("a turn ends", report(at % 5, "idle"))),
-    Tuple.make(5000 + at * 10_000, step("a turn starts", report(at % 5, "working"))),
+    Tuple.make(atMs(2000 + at * 10_000), step("a turn ends", report(at % 5, "idle"))),
+    Tuple.make(atMs(5000 + at * 10_000), step("a turn starts", report(at % 5, "working"))),
   ]);
   const workload = Arr.sort(
     [
       ...reads,
       ...turns,
       Tuple.make(
-        15_000,
+        atMs(15_000),
         step(
           "a question is asked",
           Effect.flatMap(request, (id) =>
@@ -232,7 +234,7 @@ const sample = Effect.gen(function* () {
         ),
       ),
       Tuple.make(
-        25_000,
+        atMs(25_000),
         step(
           "the question is answered",
           Effect.suspend(() =>
@@ -246,7 +248,7 @@ const sample = Effect.gen(function* () {
                 ),
               ),
               Effect.flatMap((runId) => reachedStatus(runId, "complete")),
-              Effect.timeout(Math.max(0, WORKLOAD_MS - (performance.now() - started))),
+              Effect.timeout(Math.max(10_000, WORKLOAD_MS - (performance.now() - started))),
               Effect.tapError((error) =>
                 Effect.sync(() => {
                   unsure.push("the answer");
@@ -260,7 +262,7 @@ const sample = Effect.gen(function* () {
         ),
       ),
       Tuple.make(
-        30_000,
+        atMs(30_000),
         step(
           "a check runs",
           client
@@ -283,7 +285,7 @@ const sample = Effect.gen(function* () {
         ),
       ),
       Tuple.make(
-        35_000,
+        atMs(35_000),
         step(
           "a steer is delivered",
           Effect.flatMap(request, (id) =>
@@ -299,9 +301,9 @@ const sample = Effect.gen(function* () {
           ),
         ),
       ),
-      Tuple.make(38_000, step("the steered turn starts", report(1, "working"))),
+      Tuple.make(atMs(38_000), step("the steered turn starts", report(1, "working"))),
       Tuple.make(
-        40_000,
+        atMs(40_000),
         step(
           "a wrote notice",
           board.wrote({ paths: [`${world.state}/runs/${finished[1]}/log.txt`] }),

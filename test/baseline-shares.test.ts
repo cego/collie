@@ -41,24 +41,24 @@ const names = ["alpha", "beta", "gamma"];
 
 test("a pattern naming one scenario yields its shipped and unrelated shard files", () => {
   expect(scenarioFiles(names, "beta")).toEqual([
-    "test/baseline-07.test.ts",
-    "test/baseline-unrelated-07.test.ts",
+    "test/baseline-19.test.ts",
+    "test/baseline-unrelated-19.test.ts",
   ]);
 });
 
 test("a pattern matching scenarios in two shares yields all four files", () => {
   expect(scenarioFiles(names, "alpha|gamma")).toEqual([
-    "test/baseline-05.test.ts",
     "test/baseline-10.test.ts",
-    "test/baseline-unrelated-05.test.ts",
+    "test/baseline-17.test.ts",
     "test/baseline-unrelated-10.test.ts",
+    "test/baseline-unrelated-17.test.ts",
   ]);
 });
 
 test("a pattern matches each pass's full test names, as -t does", () => {
-  expect(scenarioFiles(names, "^beta$")).toEqual(["test/baseline-07.test.ts"]);
+  expect(scenarioFiles(names, "^beta$")).toEqual(["test/baseline-19.test.ts"]);
   expect(scenarioFiles(names, String.raw`beta \(under an unrelated id\)`)).toEqual([
-    "test/baseline-unrelated-07.test.ts",
+    "test/baseline-unrelated-19.test.ts",
   ]);
 });
 
