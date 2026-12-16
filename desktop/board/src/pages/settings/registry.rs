@@ -349,7 +349,7 @@ pub fn settings() -> Vec<Setting> {
             words(
                 "Agents",
                 "Claude Code's auto-compact window",
-                "Where Claude Code compacts by itself: a whole number of tokens from 100000 to 1000000, or auto for the model's own window. Claude Code agents only, from the next one started.",
+                "Where Claude Code and OpenCode compact by themselves: a whole number of tokens from 100000 to 1000000, or auto for the model's own window. Applies to Claude Code and OpenCode agents, from the next one started.",
             )
             .unit("tokens"),
         ),

@@ -147,6 +147,7 @@ import type * as Types from "effect/Types";
 import { bodySections, layers, personaHoles, skillDirs, skillFile } from "./definitions";
 import { currentEnv, selfCommand } from "./env";
 import type { PluginEnv } from "./env";
+import type { AutoCompactWindow } from "./settings";
 import { agyHookScript, agyMcpScript, ensureAgyConfig } from "./antigravity";
 import {
   HARNESSES,
@@ -2256,6 +2257,7 @@ const makeAgents: (
     agent: string,
     settings: JsonObject,
     resumed: string | null,
+    autoCompactWindow: AutoCompactWindow | null,
   ) =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
@@ -2265,7 +2267,7 @@ const makeAgents: (
       const pluginDir = `${dirFor(ask.runId)}/${stemOf(ask)}.opencode-plugin`;
       const into = `${yield* controlDir(host.env.stateDir, agent)}/${OPENCODE_USAGE}`;
       yield* write(`${pluginDir}/package.json`, OPENCODE_PLUGIN_PACKAGE);
-      yield* write(`${pluginDir}/index.js`, opencodeUsage(into));
+      yield* write(`${pluginDir}/index.js`, opencodeUsage(into, autoCompactWindow));
       yield* write(
         `${pluginDir}/tui.js`,
         opencodeReporter(
@@ -3006,6 +3008,7 @@ const makeAgents: (
             agent,
             operators ?? {},
             session?.resumed === true ? session.id : null,
+            window.passed,
           )
         : operators;
     const mcp = adapter.mcp({
