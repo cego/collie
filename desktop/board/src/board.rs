@@ -1052,7 +1052,21 @@ impl App {
                 if tag == "ManagerTell" {
                     self.manager_told(&again.request, &again.action, true);
                 }
+                let refreshed_merge = if tag == "ManagerUndo" {
+                    let project = again.action["project"].as_str();
+                    let entry = again.action["entry"].as_str();
+                    self.refresh_merge_entry(&again.installation, project, entry)
+                } else {
+                    false
+                };
+                let undo_for_loaded_manager = tag == "ManagerUndo"
+                    && !refreshed_merge
+                    && self.pages.manager.project.as_ref().is_some_and(|scope| {
+                        scope.installation == again.installation
+                            && again.action["project"].as_str() == Some(scope.id.as_str())
+                    });
                 if (saved.is_some() && saved == self.nav.scope)
+                    || undo_for_loaded_manager
                     || (tag.starts_with("Manager") && self.nav.page == crate::shell::Page::Manager)
                 {
                     crate::pages::manager::Manager::read(self);

@@ -893,3 +893,80 @@ fn merge_shared_log_entry_shows_title_and_grant_chip() {
     assert!(said(&rt, "Merge into a shared branch"));
     assert!(said(&rt, "Revert the merge"));
 }
+
+#[test]
+fn merge_shared_log_entry_undo_asks_confirmation_before_sending_manager_undo() {
+    let harness = Harness::<App>::new();
+    let log_marker = json!({ "latest": "log-merge-1", "count": 1, "revision": 1 });
+    let read = report(json!({
+        "log": {
+            "entries": [{
+                "id": "log-merge-1",
+                "at": "2026-12-09T11:30:00.000Z",
+                "kind": "acted",
+                "grant": "merge_shared",
+                "title": "Merged !713 into feature/checkout-v2",
+                "why": "The forge allowed the merge into feature/checkout-v2: approved by carol; pipeline passed",
+                "evidence": [
+                    "https://gitlab.example/cego/monorepo/-/merge_requests/713",
+                    "approved by carol",
+                    "pipeline passed"
+                ],
+                "receipt": {
+                    "request": "req-merge-1",
+                    "state": "applied",
+                    "note": "Merged !713 into feature/checkout-v2",
+                    "sha": "abc1234567890"
+                },
+                "undo": {
+                    "label": "Revert the merge",
+                    "action": { "kind": "start" }
+                }
+            }],
+            "count": 1
+        }
+    }));
+    let (mut rt, mut at) = opened(
+        &harness,
+        face(json!({ "log": log_marker })),
+        json!({}),
+        read,
+    );
+    tap(&mut rt, "manager-tab-log", &mut at);
+    rt.frame_at(at);
+
+    let before = acted(&harness).len();
+    tap(&mut rt, "manager-log-undo-log-merge-1", &mut at);
+    rt.settle_all();
+    rt.frame(0.0);
+    assert_eq!(
+        acted(&harness).len(),
+        before,
+        "clicking Revert the merge in Manager Log must ask before dispatching ManagerUndo"
+    );
+    assert!(said(
+        &rt,
+        "Collie opens a merge request on feature/checkout-v2 that reverts !713. It never rewrites the branch or force-pushes."
+    ));
+
+    tap(&mut rt, "revert-merge-cancel", &mut at);
+    rt.settle_all();
+    rt.frame(0.0);
+    assert_eq!(acted(&harness).len(), before);
+    assert!(rt.state.board.dialog.is_none());
+
+    tap(&mut rt, "manager-log-undo-log-merge-1", &mut at);
+    rt.settle_all();
+    rt.frame(0.0);
+    tap(&mut rt, "revert-merge-confirm", &mut at);
+    rt.settle_all();
+    rt.frame(0.0);
+    assert_eq!(
+        acted(&harness)[before..],
+        [json!({
+            "_tag": "ManagerUndo",
+            "project": "pay",
+            "entry": "log-merge-1"
+        })]
+    );
+}

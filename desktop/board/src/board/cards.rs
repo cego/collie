@@ -5,8 +5,8 @@
 use super::model::{can_resume, is_settled};
 use crate::status::Status;
 use collie_desktop_protocol::generated::{
-    Action, Decision, Flow, Glyph, GlyphState, Kind, Mr, MrState, Offer, Park, State, Target, Task,
-    TaskApproval,
+    Action, ApprovalRule, ApprovalRuleKind, Decision, Flow, Glyph, GlyphState, Kind, Mr, MrState,
+    Offer, Park, State, Target, Task, TaskApproval,
 };
 
 /// A merge request reference: `host/group/project` (none for an old bare iid) and its number.
@@ -736,12 +736,21 @@ pub fn active_approval(task: &Task) -> Option<&TaskApproval> {
 }
 
 pub fn approval_needed(approval: &TaskApproval) -> u64 {
-    let total: u64 = approval
+    let deficit = |rule: &ApprovalRule| (rule.required - rule.given).max(0.0).ceil() as u64;
+    let branch = approval
         .rules
         .iter()
-        .map(|rule| (rule.required - rule.given).max(0.0).ceil() as u64)
+        .filter(|rule| rule.kind == ApprovalRuleKind::Branch)
+        .map(deficit)
+        .max()
+        .unwrap_or(0);
+    let other: u64 = approval
+        .rules
+        .iter()
+        .filter(|rule| rule.kind != ApprovalRuleKind::Branch)
+        .map(deficit)
         .sum();
-    total.max(1)
+    branch.max(other).max(1)
 }
 
 pub fn approval_count_said(approval: &TaskApproval) -> String {
@@ -761,7 +770,9 @@ pub fn approval_wait_label(approval: &TaskApproval) -> String {
 
 pub fn card_state_label(task: &Task) -> String {
     let status = Status::of_task(task);
-    if let Some(target) = task.target.as_ref().filter(|t| t.reverted.is_some()) {
+    if status == Status::Done
+        && let Some(target) = task.target.as_ref().filter(|t| t.reverted.is_some())
+    {
         return format!("Reverted on {}", target.branch);
     }
     if let (Status::Done, Some(MrState::Merged), Some(target)) =

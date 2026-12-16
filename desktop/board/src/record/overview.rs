@@ -15,15 +15,17 @@ use crate::board::model::Scope;
 use crate::calls::{CallError, Failure};
 use collie_desktop_protocol::generated::{
     ActPayloadAction, Activity, Agent, Artefact, ArtefactCollection, ArtefactsPayload, ChangeDid,
-    ChangeRun, DetailMr, Forge, LinearProgressItemState, ManagerLogEntry, ManagerSuccess, Post,
-    Question, Relation, Scope as ChatScope, ScopeKind, Task, TaskApproval, TaskChangesSuccess,
-    TaskChatSuccess, TaskChatSuccessOpenedChat, TaskContextSuccess, TaskPost, TaskPostTag,
-    TaskReview, TaskRun, TaskRunEvidence, TaskRunEvidencePayload, TaskRunsSuccess, Verification,
+    ChangeRun, DetailMr, Forge, LinearProgressItemState, ManagerLogEntry, ManagerSuccess, MrState,
+    Post, Question, Relation, Scope as ChatScope, ScopeKind, Task, TaskApproval,
+    TaskChangesSuccess, TaskChatSuccess, TaskChatSuccessOpenedChat, TaskContextSuccess, TaskPost,
+    TaskPostTag, TaskReview, TaskRun, TaskRunEvidence, TaskRunEvidencePayload, TaskRunsSuccess,
+    Verification,
 };
 use rune::edit::TextEdit;
 use rune::{El, Key, KeyEvent, Tx, col, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Kit, TextArea};
 use serde_json::json;
+use std::collections::HashSet;
 
 /// What the Overview keeps of its Task's context between reads.
 #[derive(Default)]
@@ -36,8 +38,10 @@ pub struct Live {
     paging: bool,
     /// The Task post being written.
     pub post: TextEdit,
-    /// Manager log entry id last asked for this Task's Manager merge receipt, and the entry if found.
+    /// Manager log entry scope and id last asked for this Task's Manager merge receipt, and the entry if found.
+    merge_entry_scope: Option<Scope>,
     merge_entry_asked: Option<String>,
+    merge_entry_gen: u64,
     merge_entry: Option<ManagerLogEntry>,
 }
 
@@ -734,22 +738,23 @@ impl App {
         let Some(merge) = &target.merge else {
             return;
         };
-        let entry_id = merge.entry.clone();
-        if record
-            .live
-            .merge_entry
-            .as_ref()
-            .is_some_and(|e| e.id == entry_id)
-        {
-            return;
-        }
         let Some(project) = task.project_id.clone().flatten() else {
             return;
         };
         let scope = Scope {
-            installation: project.installation.clone(),
-            id: project.id.clone(),
+            installation: project.installation,
+            id: project.id,
         };
+        let entry_id = merge.entry.clone();
+        if record.live.merge_entry_scope.as_ref() == Some(&scope)
+            && record
+                .live
+                .merge_entry
+                .as_ref()
+                .is_some_and(|e| e.id == entry_id)
+        {
+            return;
+        }
         if self.pages.manager.project.as_ref() == Some(&scope)
             && let Some(found) = self
                 .pages
@@ -760,33 +765,154 @@ impl App {
                 .cloned()
         {
             if let Some(record) = &mut self.record.open {
+                record.live.merge_entry_scope = Some(scope);
                 record.live.merge_entry_asked = Some(entry_id);
                 record.live.merge_entry = Some(found);
             }
             return;
         }
-        if record.live.merge_entry_asked.as_deref() == Some(entry_id.as_str()) {
+        if record.live.merge_entry_scope.as_ref() == Some(&scope)
+            && record.live.merge_entry_asked.as_deref() == Some(entry_id.as_str())
+        {
             return;
         }
-        let Some(core) = self.core.clone() else {
+        self.fetch_merge_entry(scope, entry_id);
+    }
+
+    pub(crate) fn refresh_merge_entry(
+        &mut self,
+        installation: &str,
+        project: Option<&str>,
+        entry: Option<&str>,
+    ) -> bool {
+        let Some(task) = self.task_of_record() else {
+            return false;
+        };
+        let Some(target) = task.target.as_ref().filter(|t| t.reverted.is_none()) else {
+            return false;
+        };
+        let Some(merge) = &target.merge else {
+            return false;
+        };
+        let Some(home) = task.project_id.clone().flatten() else {
+            return false;
+        };
+        if home.installation != installation
+            || project.is_some_and(|pid| pid != home.id)
+            || entry.is_some_and(|eid| eid != merge.entry)
+        {
+            return false;
+        }
+        let scope = Scope {
+            installation: home.installation,
+            id: home.id,
+        };
+        let entry_id = merge.entry.clone();
+        self.fetch_merge_entry(scope, entry_id);
+        true
+    }
+
+    pub(crate) fn sync_merge_entry_from_log(&mut self, scope: &Scope, entries: &[ManagerLogEntry]) {
+        let Some(entry_id) = self.task_of_record().and_then(|task| {
+            let home = task.project_id.as_ref()?.as_ref()?;
+            if home.installation != scope.installation || home.id != scope.id {
+                return None;
+            }
+            Some(task.target.as_ref()?.merge.as_ref()?.entry.clone())
+        }) else {
+            return;
+        };
+        let Some(found) = entries.iter().find(|e| e.id == entry_id).cloned() else {
+            return;
+        };
+        if let Some(record) = &mut self.record.open {
+            record.live.merge_entry_scope = Some(scope.clone());
+            record.live.merge_entry_asked = Some(entry_id);
+            record.live.merge_entry = Some(found);
+        }
+    }
+
+    fn fetch_merge_entry(&mut self, scope: Scope, entry_id: String) {
+        let Some(record) = self.record.open.as_mut() else {
             return;
         };
         let serial = record.serial;
-        if let Some(record) = &mut self.record.open {
-            record.live.merge_entry_asked = Some(entry_id.clone());
-        }
+        record.live.merge_entry_gen += 1;
+        let generation = record.live.merge_entry_gen;
+        record.live.merge_entry_scope = Some(scope.clone());
+        record.live.merge_entry_asked = Some(entry_id.clone());
+        self.fetch_merge_entry_page(serial, generation, scope, entry_id, None, HashSet::new());
+    }
+
+    fn fetch_merge_entry_page(
+        &mut self,
+        serial: u64,
+        generation: u64,
+        scope: Scope,
+        entry_id: String,
+        before: Option<String>,
+        mut seen: HashSet<String>,
+    ) {
+        let Some(core) = self.core.clone() else {
+            return;
+        };
+        let payload = match before {
+            Some(cursor) => json!({
+                "installation": scope.installation,
+                "project": scope.id,
+                "before": cursor,
+            }),
+            None => json!({
+                "installation": scope.installation,
+                "project": scope.id,
+            }),
+        };
         core.request_refusable(
             "manager",
-            json!({ "installation": project.installation, "project": project.id }),
+            payload,
             move |app: &mut App, read: Result<ManagerSuccess, Failure>| {
-                let Some(record) = app.record.open.as_mut().filter(|r| r.serial == serial) else {
+                let stale = app
+                    .record
+                    .open
+                    .as_ref()
+                    .is_none_or(|r| r.serial != serial || r.live.merge_entry_gen != generation);
+                if stale {
+                    return;
+                }
+                let Ok(read) = read else {
                     return;
                 };
-                if let Ok(read) = read
-                    && let Some(log) = read.log
-                    && let Some(found) = log.entries.into_iter().find(|e| e.id == entry_id)
+                let Some(log) = read.log else {
+                    return;
+                };
+                if let Some(found) = log.entries.into_iter().find(|e| e.id == entry_id) {
+                    if let Some(record) = &mut app.record.open {
+                        record.live.merge_entry_scope = Some(scope.clone());
+                        record.live.merge_entry = Some(found.clone());
+                    }
+                    if app.pages.manager.project.as_ref() == Some(&scope)
+                        && let Some(slot) = app
+                            .pages
+                            .manager
+                            .log_entries
+                            .iter_mut()
+                            .find(|e| e.id == found.id)
+                    {
+                        *slot = found;
+                    }
+                    return;
+                }
+                if let Some(next) = log.next.filter(|s| !s.is_empty())
+                    && seen.insert(next.clone())
                 {
-                    record.live.merge_entry = Some(found);
+                    app.fetch_merge_entry_page(
+                        serial,
+                        generation,
+                        scope,
+                        entry_id,
+                        Some(next),
+                        seen,
+                    );
                 }
             },
         );
@@ -1148,6 +1274,18 @@ fn approval_wait(task: &Task, k: &Kit) -> Option<El> {
 }
 
 fn merge_mr_tag(task: &Task, log_entry: Option<&ManagerLogEntry>) -> String {
+    if let Some(first) = log_entry
+        .and_then(|e| e.evidence.first())
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+    {
+        return cards::mr_tag(first);
+    }
+    if let Some(mrs) = &task.mrs
+        && let Some(merged) = mrs.iter().rev().find(|m| m.state == Some(MrState::Merged))
+    {
+        return cards::mr_tag(&merged.mr);
+    }
     if let Some(raw) = task.mr.as_deref() {
         return cards::mr_tag(raw);
     }
@@ -1155,9 +1293,6 @@ fn merge_mr_tag(task: &Task, log_entry: Option<&ManagerLogEntry>) -> String {
         && let Some(first) = mrs.first()
     {
         return cards::mr_tag(&first.mr);
-    }
-    if let Some(first) = log_entry.and_then(|e| e.evidence.first()) {
-        return cards::mr_tag(first);
     }
     "the merge request".into()
 }
@@ -1182,17 +1317,27 @@ fn default_branch_for(app: &App, task: &Task, branch: &str) -> String {
 fn merge_receipt(app: &App, record: &Record, task: &Task, k: &Kit) -> Option<El> {
     let target = task.target.as_ref().filter(|t| t.reverted.is_none())?;
     let merge = target.merge.as_ref()?;
+    let project = task.project_id.clone().flatten();
+    let scope = project.as_ref().map(|p| Scope {
+        installation: p.installation.clone(),
+        id: p.id.clone(),
+    });
     let log_entry = record
         .live
         .merge_entry
         .as_ref()
-        .filter(|e| e.id == merge.entry)
+        .filter(|e| e.id == merge.entry && record.live.merge_entry_scope.as_ref() == scope.as_ref())
         .or_else(|| {
-            app.pages
-                .manager
-                .log_entries
-                .iter()
-                .find(|e| e.id == merge.entry)
+            let scope = scope.as_ref()?;
+            (app.pages.manager.project.as_ref() == Some(scope))
+                .then(|| {
+                    app.pages
+                        .manager
+                        .log_entries
+                        .iter()
+                        .find(|e| e.id == merge.entry)
+                })
+                .flatten()
         });
     let mr = merge_mr_tag(task, log_entry);
     let when = crate::pages::clock::ago(&merge.at, app.board.now());
@@ -1231,7 +1376,6 @@ fn merge_receipt(app: &App, record: &Record, task: &Task, k: &Kit) -> Option<El>
             facts.push(row().gap(6.0).wrap().w_full().children(chips));
         }
     }
-    let project = task.project_id.clone().flatten();
     let mut actions = row().gap(8.0).wrap().center_y();
     if let Some(project) = project {
         if log_entry.is_some_and(|e| e.undone.is_some()) {

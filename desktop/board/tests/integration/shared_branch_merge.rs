@@ -688,3 +688,388 @@ fn frames_without_new_fields_draw_unchanged() {
     assert!(path_of(&rt, "manager-grant-merge_shared").is_none());
     assert!(!said(&rt, "Merge into a shared branch"));
 }
+
+#[test]
+fn github_approval_with_code_owner_and_branch_count_does_not_overcount() {
+    let harness = Harness::<App>::new();
+    let mr = "https://github.com/cego/collie/pull/42";
+    let t = task_frame(
+        "gh-both",
+        "GitHub code owners and branch count",
+        "active",
+        json!({
+            "phase": "review",
+            "needs": false,
+            "mr": mr,
+            "mrState": "open",
+            "target": { "branch": "feature/v2", "shared": "v2" },
+            "approval": {
+                "mr": mr,
+                "forge": "github",
+                "branch": "feature/v2",
+                "mine": false,
+                "rules": [
+                    {
+                        "name": "the code owners",
+                        "kind": "code_owner",
+                        "required": 1,
+                        "given": 0,
+                        "who": [{ "kind": "user", "name": "carol" }]
+                    },
+                    {
+                        "name": "feature/v2's branch protection",
+                        "kind": "branch",
+                        "required": 2,
+                        "given": 0,
+                        "who": null
+                    }
+                ]
+            }
+        }),
+    );
+    let (mut rt, mut at) = board_rt(&harness, vec![t]);
+
+    assert!(said(&rt, "Waits for 2 approvals"));
+    assert!(!said(&rt, "Waits for 3 approvals"));
+
+    tap(&mut rt, "card-gh-both-name", &mut at);
+    let wait_text = said_in(&rt, "overview-approval");
+    assert!(
+        wait_text.contains("Waits for 2 approvals on #42 from carol"),
+        "got: {wait_text}"
+    );
+    assert!(!wait_text.contains("3 approvals"), "got: {wait_text}");
+}
+
+#[test]
+fn revert_confirm_on_overview_refreshes_merge_entry_to_undone() {
+    let harness = Harness::<App>::new();
+    let (mut rt, mut at) = board_rt(&harness, vec![manager_merge_task("m-undo", json!({}))]);
+
+    tap(&mut rt, "done-m-undo", &mut at);
+    assert!(
+        harness
+            .fake
+            .answer("manager", Ok(manager_report_with_merge_entry()))
+    );
+    settle(&harness, &mut rt);
+    at += 600.0;
+    rt.frame_at(at);
+    assert!(path_of(&rt, "overview-revert-merge").is_some());
+
+    tap(&mut rt, "overview-revert-merge", &mut at);
+    rt.settle_all();
+    rt.frame(0.0);
+    tap(&mut rt, "revert-merge-confirm", &mut at);
+    rt.settle_all();
+    rt.frame(0.0);
+    assert!(
+        harness
+            .fake
+            .answer("act", Ok(json!("Started revert-merge")))
+    );
+    settle(&harness, &mut rt);
+    at += 600.0;
+    rt.frame_at(at);
+
+    assert_eq!(
+        harness.fake.asked_of("manager").len(),
+        2,
+        "expected fresh manager read after ManagerUndo succeeds"
+    );
+    let mut refreshed = manager_report_with_merge_entry();
+    refreshed["log"]["entries"][0]["undone"] = json!({
+        "at": "2026-12-09T12:00:05.000Z",
+        "by": "human",
+        "receipt": {
+            "request": "req-undo-1",
+            "state": "applied",
+            "note": "Started revert-merge"
+        }
+    });
+    assert!(harness.fake.answer("manager", Ok(refreshed)));
+    settle(&harness, &mut rt);
+    at += 600.0;
+    rt.frame_at(at);
+
+    let receipt = said_in(&rt, "overview-merge-receipt");
+    assert!(receipt.contains("Undone by you"), "got: {receipt}");
+    assert!(path_of(&rt, "overview-revert-merge").is_none());
+}
+
+#[test]
+fn merge_receipt_pages_past_first_manager_log_page_to_find_older_entry() {
+    let harness = Harness::<App>::new();
+    let (mut rt, mut at) = board_rt(&harness, vec![manager_merge_task("m-paged", json!({}))]);
+
+    tap(&mut rt, "done-m-paged", &mut at);
+    let page1 = json!({
+        "wakes": [],
+        "rotations": [],
+        "agent": [
+            { "harness": "claude", "model": "opus", "effort": "high", "running": true }
+        ],
+        "usage": { "turns": 2, "tokens": 12000.0, "context": 8000.0, "perTurn": 1.0 },
+        "held": [],
+        "policy": { "routine": "warm", "checkIn": "off" },
+        "log": {
+            "entries": [{
+                "id": "log-recent-25",
+                "at": "2026-12-09T11:55:00.000Z",
+                "kind": "acted",
+                "grant": "start",
+                "why": "Started unrelated work",
+                "evidence": []
+            }],
+            "count": 25,
+            "next": "log-recent-25"
+        }
+    });
+    assert!(harness.fake.answer("manager", Ok(page1)));
+    settle(&harness, &mut rt);
+    at += 600.0;
+    rt.frame_at(at);
+
+    let asked = harness.fake.asked_of("manager");
+    assert_eq!(asked.len(), 2, "expected second page fetch: {asked:?}");
+    assert_eq!(asked[1]["before"], "log-recent-25");
+
+    assert!(
+        harness
+            .fake
+            .answer("manager", Ok(manager_report_with_merge_entry()))
+    );
+    settle(&harness, &mut rt);
+    at += 600.0;
+    rt.frame_at(at);
+
+    let receipt = said_in(&rt, "overview-merge-receipt");
+    assert!(receipt.contains("approved by carol"), "got: {receipt}");
+    assert!(receipt.contains("pipeline passed"), "got: {receipt}");
+}
+
+#[test]
+fn merge_receipt_does_not_bleed_another_projects_manager_log_entry() {
+    let harness = Harness::<App>::new();
+    let item: FlockItem = serde_json::from_value(json!({
+        "machine": { "installation": "i-vm", "profile": "p-vm", "name": "vm" },
+        "message": {
+            "_tag": "Snapshot",
+            "installation": "i-vm",
+            "build": "0.118.0",
+            "protocol": 7,
+            "herds": [],
+            "tasks": [manager_merge_task("m-scoped", json!({}))],
+            "seq": 1,
+            "projects": [
+                {
+                    "installation": "i-vm",
+                    "id": "other",
+                    "name": "Other",
+                    "starred": false,
+                    "archived": false,
+                    "tasks": 0.0,
+                    "needs": 0.0,
+                    "manager": {
+                        "terminal": "collie-manager-other",
+                        "harness": "claude",
+                        "model": "opus",
+                        "effort": "high",
+                        "state": "asleep",
+                        "overridden": false,
+                        "held": 0.0,
+                        "paused": false,
+                        "log": { "latest": "log-merge-1", "count": 1, "revision": 1 }
+                    }
+                },
+                {
+                    "installation": "i-vm",
+                    "id": "mono",
+                    "name": "Monorepo",
+                    "starred": false,
+                    "archived": false,
+                    "tasks": 1.0,
+                    "needs": 0.0,
+                    "manager": {
+                        "terminal": "collie-manager-mono",
+                        "harness": "claude",
+                        "model": "opus",
+                        "effort": "high",
+                        "state": "asleep",
+                        "overridden": false,
+                        "held": 0.0,
+                        "paused": false,
+                        "log": { "latest": "log-merge-1", "count": 1, "revision": 1 }
+                    }
+                }
+            ]
+        }
+    }))
+    .unwrap();
+    assert!(matches!(
+        &item,
+        FlockItem::MachineMessage(m) if matches!(&m.message, Message::Snapshot(_))
+    ));
+    let mut app = App::default();
+    app.core = Some(harness.core.clone());
+    app.board.clock = epoch_ms(NOW_ISO);
+    app.board.utc_offset = Some(0);
+    app.apply(item);
+    let mut rt = Runtime::new(
+        app,
+        view,
+        (1600.0, 2400.0),
+        Env {
+            system_dark: true,
+            scale: 1.0,
+        },
+    );
+    let mut at = 2000.0;
+    rt.frame(0.0);
+    rt.frame_at(at);
+
+    // Populate pages.manager.log_entries with project "other"'s log-merge-1 entry
+    rt.update(|app, tx| {
+        app.open_scope(
+            Some(Scope {
+                installation: "i-vm".into(),
+                id: "other".into(),
+            }),
+            tx,
+        );
+        app.open_page(Page::Manager);
+    });
+    at += 600.0;
+    rt.frame_at(at);
+    let other_report = json!({
+        "wakes": [],
+        "rotations": [],
+        "agent": [
+            { "harness": "claude", "model": "opus", "effort": "high", "running": true }
+        ],
+        "usage": { "turns": 1, "tokens": 1000.0, "context": 1000.0, "perTurn": 1.0 },
+        "held": [],
+        "policy": { "routine": "warm", "checkIn": "off" },
+        "log": {
+            "entries": [{
+                "id": "log-merge-1",
+                "at": "2026-12-09T11:30:00.000Z",
+                "kind": "acted",
+                "grant": "merge_shared",
+                "title": "Merged !999 into other/branch",
+                "why": "WRONG PROJECT REASON",
+                "evidence": [
+                    "https://gitlab.example/cego/other/-/merge_requests/999",
+                    "wrong project chip"
+                ],
+                "undone": {
+                    "at": "2026-12-09T11:40:00.000Z",
+                    "by": "human",
+                    "receipt": {
+                        "request": "req-other-undo",
+                        "state": "applied",
+                        "note": "Undone in other"
+                    }
+                }
+            }],
+            "count": 1
+        }
+    });
+    assert!(harness.fake.answer("manager", Ok(other_report)));
+    harness
+        .fake
+        .answer("projectHandover", Ok(json!("Other handover")));
+    settle(&harness, &mut rt);
+    at += 600.0;
+    rt.frame_at(at);
+
+    // Return to board (all tasks) and open mono's Task without answering mono's manager RPC yet
+    rt.update(|app, tx| {
+        app.open_scope(None, tx);
+        app.open_page(Page::Board);
+    });
+    at += 600.0;
+    rt.frame_at(at);
+    tap(&mut rt, "done-m-scoped", &mut at);
+
+    let receipt = said_in(&rt, "overview-merge-receipt");
+    assert!(
+        !receipt.contains("WRONG PROJECT REASON"),
+        "bled other project's log entry: {receipt}"
+    );
+    assert!(
+        !receipt.contains("wrong project chip"),
+        "bled other project's evidence: {receipt}"
+    );
+    assert!(
+        !receipt.contains("Undone by you"),
+        "bled other project's undone state: {receipt}"
+    );
+    assert!(path_of(&rt, "overview-revert-merge").is_some());
+}
+
+#[test]
+fn merge_receipt_and_revert_dialog_name_merged_mr_when_revert_mr_is_open() {
+    let harness = Harness::<App>::new();
+    let mut task = manager_merge_task("m-open-rev", json!({}));
+    task["state"] = json!("active");
+    task["phase"] = json!("review");
+    task["landed"] = json!(false);
+    task["mr"] = json!("https://gitlab.example/cego/monorepo/-/merge_requests/720");
+    task["mrState"] = json!("open");
+    let (mut rt, mut at) = board_rt(&harness, vec![task]);
+
+    tap(&mut rt, "card-m-open-rev-name", &mut at);
+    assert!(
+        harness
+            .fake
+            .answer("manager", Ok(manager_report_with_merge_entry()))
+    );
+    settle(&harness, &mut rt);
+    at += 600.0;
+    rt.frame_at(at);
+
+    let receipt = said_in(&rt, "overview-merge-receipt");
+    assert!(
+        receipt.contains("The Project Manager merged !713 into feature/checkout-v2"),
+        "got: {receipt}"
+    );
+    assert!(!receipt.contains("!720"), "got: {receipt}");
+
+    tap(&mut rt, "overview-revert-merge", &mut at);
+    rt.settle_all();
+    rt.frame(0.0);
+    assert!(
+        said(
+            &rt,
+            "Collie opens a merge request on feature/checkout-v2 that reverts !713. It never rewrites the branch or force-pushes."
+        ),
+        "dialog should name !713, not !720"
+    );
+}
+
+#[test]
+fn reverted_task_with_live_followup_run_shows_live_state_not_reverted() {
+    let harness = Harness::<App>::new();
+    let revert_mr = "https://gitlab.example/cego/monorepo/-/merge_requests/720";
+    let t = task_frame(
+        "m-followup",
+        "Follow-up after revert",
+        "active",
+        json!({
+            "phase": "building",
+            "landed": false,
+            "mr": "https://gitlab.example/cego/monorepo/-/merge_requests/725",
+            "mrState": "open",
+            "target": {
+                "branch": "feature/checkout-v2",
+                "shared": "Checkout v2",
+                "reverted": { "mr": revert_mr }
+            }
+        }),
+    );
+    let (rt, _) = board_rt(&harness, vec![t]);
+
+    assert!(said(&rt, "Working"));
+    assert!(!said(&rt, "Reverted on feature/checkout-v2"));
+}

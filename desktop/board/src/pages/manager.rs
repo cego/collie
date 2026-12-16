@@ -183,6 +183,7 @@ impl Manager {
                         app.pages.manager.seeded(&read);
                         if let Some(log) = &read.log {
                             app.pages.manager.take_log_page(log, true);
+                            app.sync_merge_entry_from_log(&asked, &log.entries);
                         } else {
                             app.pages.manager.log_entries.clear();
                             app.pages.manager.log_count = 0;
@@ -236,6 +237,7 @@ impl Manager {
                     && let Some(log) = &read.log
                 {
                     app.pages.manager.take_log_page(log, false);
+                    app.sync_merge_entry_from_log(&project, &log.entries);
                     let now = app.board.now();
                     if let Some(cursor) = app.pages.manager.next_today_cursor(now) {
                         Manager::read_log_page(app, cursor);
@@ -1048,6 +1050,40 @@ fn grant_label(kind: &str) -> &str {
     }
 }
 
+fn revert_merge_target(entry: &ManagerLogEntry, app: &App, scope: &Scope) -> (String, String) {
+    let from_title = entry.title.as_deref().and_then(|t| t.rsplit_once(" into "));
+    let mr = entry
+        .evidence
+        .first()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .map(crate::board::cards::mr_tag)
+        .or_else(|| {
+            from_title
+                .and_then(|(head, _)| head.trim().strip_prefix("Merged "))
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(crate::board::cards::mr_tag)
+        })
+        .unwrap_or_else(|| "the merge request".into());
+    let branch = from_title
+        .map(|(_, b)| b.trim())
+        .filter(|b| !b.is_empty())
+        .map(str::to_string)
+        .or_else(|| {
+            let tid = entry
+                .task
+                .as_deref()
+                .or_else(|| entry.receipt.as_ref().and_then(|r| r.task.as_deref()))?;
+            app.placed()
+                .into_iter()
+                .find(|p| p.installation == scope.installation && p.task.id == tid)
+                .and_then(|p| p.task.target.as_ref().map(|t| t.branch.clone()))
+        })
+        .unwrap_or_else(|| "the shared branch".into());
+    (mr, branch)
+}
+
 fn act_title(kind: &str) -> String {
     match kind {
         "start" => "Started a Run".into(),
@@ -1232,12 +1268,32 @@ fn log_panel(app: &App, scope: &Scope, k: &Kit, now: f64) -> El {
                 .child(muted(k, "Undone by you").key(format!("manager-log-undone-{}", entry.id)));
         } else if let Some(undo) = &entry.undo {
             let eid = entry.id.clone();
-            actions = actions.child(button(
-                k,
-                &format!("manager-log-undo-{}", entry.id),
-                &undo.label,
-                move |app| app.manager_act(json!({ "_tag": "ManagerUndo", "entry": eid })),
-            ));
+            if entry.grant.as_deref() == Some("merge_shared") {
+                let inst = scope.installation.clone();
+                let pid = scope.id.clone();
+                let (mr, branch) = revert_merge_target(entry, app, scope);
+                actions = actions.child(button(
+                    k,
+                    &format!("manager-log-undo-{}", entry.id),
+                    &undo.label,
+                    move |app| {
+                        app.ask_revert_merge(
+                            inst.clone(),
+                            pid.clone(),
+                            eid.clone(),
+                            mr.clone(),
+                            branch.clone(),
+                        )
+                    },
+                ));
+            } else {
+                actions = actions.child(button(
+                    k,
+                    &format!("manager-log-undo-{}", entry.id),
+                    &undo.label,
+                    move |app| app.manager_act(json!({ "_tag": "ManagerUndo", "entry": eid })),
+                ));
+            }
         } else if entry.kind == ManagerLogEntryKind::Acted {
             actions = actions.child(
                 muted(k, "Cannot be undone: it already happened")
