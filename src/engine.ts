@@ -41,6 +41,7 @@ import {
   Schema,
   Semaphore,
   Stream,
+  Tracer,
   flow,
   Result,
 } from "effect";
@@ -268,7 +269,8 @@ import { budgetPath, herdOf, humanSubmits, machineHerd } from "./steering";
 import { hostDatabase, recordsLayer } from "./records";
 import type { Records } from "./records";
 import { ModuleRevisions, RevisionRows, onSyncedRevisions } from "./module-revisions";
-import { addressOf, RunRecords, runOfDir } from "./run-records";
+import { addressOf, readAhead, RunRecords, runOfDir } from "./run-records";
+import type { ControlRow, RunRecordsApi } from "./run-records";
 import { featuresOf, recordFeatures } from "./run-features";
 import { Steered } from "./delivery-queue";
 import type { JudgementDeps } from "./drift";
@@ -1625,14 +1627,14 @@ export const SDK_DECLARATIONS = `declare module "collie" {
 
   /** How much of one Subscription a Machine's login has used, and when that was true. */
   export interface UsageReading {
-    readonly subscription: "claude" | "chatgpt";
+    readonly subscription: "claude" | "chatgpt" | "antigravity";
     /** The account's stable id, never its email. */
     readonly account: string | null;
     readonly accountLabel: string | null;
     readonly plan: string | null;
     readonly windows: ReadonlyArray<UsageWindow>;
     readonly at: string;
-    readonly source: "claude-usage" | "claude-status-line" | "codex-app-server";
+    readonly source: "claude-usage" | "claude-status-line" | "codex-app-server" | "agy-usage";
     /** Why there is no fresh reading, in a sentence. */
     readonly problem: string | null;
   }
@@ -1641,7 +1643,7 @@ export const SDK_DECLARATIONS = `declare module "collie" {
   export function subscriptionOf(choice: {
     readonly harness: string;
     readonly model: string;
-  }): "claude" | "chatgpt" | null;
+  }): "claude" | "chatgpt" | "antigravity" | null;
 
   /**
    * How much of the busiest window that applies to this choice is used at \`now\`, and
@@ -4798,7 +4800,7 @@ export const hostLayer: (options: {
               const memory = handedOver ? "free" : yield* admission;
               if (memory === "stopped") {
                 return yield* new WorkflowError({
-                  reason: `${spec.name} did not run: the Run was stopped while it waited for memory`,
+                  reason: `${spec.name} did not run: the Run was stopped while it waited to start`,
                 });
               }
             }
@@ -9103,6 +9105,14 @@ const keptRevisions = Layer.effect(RevisionRows)(
   ModuleRevisions.use((rows) => Effect.succeed({ rows, synced: false })),
 );
 
+export const detachSpan = <A, E, R>(effect: Effect.Effect<A, E, R>) => {
+  const detached: Effect.Effect<A, E, R> = Effect.updateContext(effect, (ctx) => {
+    // WARNING: Tracer.ParentSpan is an ambient optional span, never required by R; omitting it preserves every service R expects.
+    return Context.omit(Tracer.ParentSpan)(ctx) as typeof ctx;
+  });
+  return detached;
+};
+
 const makeRegistry: (
   dir: string,
   options?: RegistryOptions,
@@ -9354,37 +9364,39 @@ const makeRegistry: (
       heldAtEntry.set(run, yield* Deferred.make<void>());
     }
     // WARNING: the only place a host binds services into a module's Layer; modules provide the rest themselves.
-    yield* Layer.buildWithScope(
-      registration.layer.pipe(
-        Layer.provide(
-          Layer.mergeAll(
-            Layer.succeed(Children)(children),
-            Layer.succeed(Executions)(executions),
-            Layer.succeed(Host)(
-              Host.of({
-                ...Context.get(hostServices, Host),
-                held: (runId) =>
-                  boundary(
-                    Context.get(hostServices, Host).held(runId),
-                    HOLD,
-                    runId,
-                    registration.workflow,
-                  ),
-                stopRequested: (runId) =>
-                  boundary(
-                    Context.get(hostServices, Host).stopRequested(runId),
-                    STOP,
-                    runId,
-                    registration.workflow,
-                  ),
-                report: machineReport,
-                takeOverLanding: landingTakeover,
-              }),
+    yield* detachSpan(
+      Layer.buildWithScope(
+        registration.layer.pipe(
+          Layer.provide(
+            Layer.mergeAll(
+              Layer.succeed(Children)(children),
+              Layer.succeed(Executions)(executions),
+              Layer.succeed(Host)(
+                Host.of({
+                  ...Context.get(hostServices, Host),
+                  held: (runId) =>
+                    boundary(
+                      Context.get(hostServices, Host).held(runId),
+                      HOLD,
+                      runId,
+                      registration.workflow,
+                    ),
+                  stopRequested: (runId) =>
+                    boundary(
+                      Context.get(hostServices, Host).stopRequested(runId),
+                      STOP,
+                      runId,
+                      registration.workflow,
+                    ),
+                  report: machineReport,
+                  takeOverLanding: landingTakeover,
+                }),
+              ),
             ),
           ),
         ),
+        hostScope,
       ),
-      hostScope,
     ).pipe(
       Effect.onError(() =>
         Effect.forEach(held, releaseEntry).pipe(
@@ -9452,16 +9464,20 @@ const makeRegistry: (
     readonly cwd: string;
   }) {
     const rows = Arr.filter(yield* store.runs, (row) => row.run !== asked.runId);
-    const runs = Arr.map(yield* Effect.forEach(rows, (row) => viewOf(row)), (view) => ({
-      runId: view.runId,
-      landing: view.landing,
-      ended:
-        view.status.status === "complete"
-          ? { succeeded: true, failure: "" }
-          : view.status.status === "failed"
-            ? { succeeded: false, failure: view.status.reason }
-            : null,
-    }));
+    const batch = yield* batchFor(rows);
+    const runs = Arr.map(
+      yield* Effect.forEach(rows, (row) => viewOf(row, undefined, false, batch)),
+      (view) => ({
+        runId: view.runId,
+        landing: view.landing,
+        ended:
+          view.status.status === "complete"
+            ? { succeeded: true, failure: "" }
+            : view.status.status === "failed"
+              ? { succeeded: false, failure: view.status.reason }
+              : null,
+      }),
+    );
     return yield* takeOver({
       runDir: runDir(dir, asked.runId),
       mr: yield* mergeRequestOf(asked.runId),
@@ -9492,7 +9508,8 @@ const makeRegistry: (
       }
       after = { admitted: last.admitted, run: last.run };
     }
-    const views = yield* Effect.forEach(rows, (row) => viewOf(row));
+    const reportBatch = yield* batchFor(rows);
+    const views = yield* Effect.forEach(rows, (row) => viewOf(row, undefined, false, reportBatch));
     const metrics = new Map<string, Metrics>();
     const recorded = new Map<string, Recorded>();
     for (const view of views) {
@@ -10582,18 +10599,53 @@ const makeRegistry: (
     return read;
   });
 
+  type ViewBatch = {
+    readonly records: RunRecordsApi;
+    readonly controls: ReadonlyMap<string, ReadonlyArray<ControlRow>>;
+  };
+
+  const batchFor = (rows: ReadonlyArray<RunRow>) => {
+    if (rows.length <= 1) {
+      return Effect.undefined satisfies Effect.Effect<ViewBatch | undefined>;
+    }
+    const ids = Arr.map(rows, (row) => row.run);
+    return Effect.map(
+      runRecords.controlsIn(ids),
+      (controls) =>
+        ({
+          records: readAhead(runRecords, ids),
+          controls,
+        }) satisfies ViewBatch,
+    );
+  };
+
   const viewOf = Effect.fn("Engine.viewOf")(function* (
     row: RunRow,
     read?: FileSystem.FileSystem,
     load = false,
+    batch?: ViewBatch,
   ) {
     const fs = read ?? hostFs;
+    const viewRecords: RunRecordsApi =
+      batch !== undefined
+        ? batch.records
+        : yield* Effect.map(runRecords.factsUnder(row.run, ""), (rows) => {
+            const byName = new Map(Arr.map(rows, (one) => [one.name, one.data] as const));
+            return {
+              ...runRecords,
+              fact: (run, name) =>
+                run === row.run
+                  ? Effect.succeed(byName.get(name) ?? null)
+                  : runRecords.fact(run, name),
+            } satisfies RunRecordsApi;
+          });
+    const viewBun = Context.add(bun, RunRecords, viewRecords);
     const fields = decodedRowFieldsOf(row);
     const input = fields.input;
     const placing = fields.placing;
     const report = fields.report;
     const linkNotices = yield* readLinkDeliveries(runDir(dir, row.run)).pipe(
-      Effect.provideContext(bun),
+      Effect.provideContext(viewBun),
     );
     const admitted = {
       requestedBy: placing?.requestedBy,
@@ -10601,8 +10653,9 @@ const makeRegistry: (
       closes: placing?.closes,
       report,
       linkNotices: linkNotices.length === 0 ? undefined : linkNotices,
-      stepNotes: (yield* readStepSteering(runDir(dir, row.run)).pipe(Effect.provideContext(bun)))
-        .notes,
+      stepNotes: (yield* readStepSteering(runDir(dir, row.run)).pipe(
+        Effect.provideContext(viewBun),
+      )).notes,
       runId: row.run,
       workflow: row.workflow,
       project: row.project,
@@ -10614,14 +10667,15 @@ const makeRegistry: (
       provenance: fields.provenance,
       options: yield* optionsNow(dir, row.run, fields.options).pipe(
         Effect.provideService(FileSystem.FileSystem, fs),
-        Effect.provideContext(bun),
+        Effect.provideContext(viewBun),
       ),
     };
     const { cwd, branch, workspace, worktree } = placedOf(row, admitted.options);
     const outcome = admitted.options.outcome ?? UNSPECIFIED;
     // WARNING: only a Run asked for by itself registers its generation; a scan over History must not.
     const generation = load ? yield* onDemand(row.generation) : live.get(row.generation);
-    const controls = yield* runRecords.controlsIn([row.run]);
+    const controls =
+      batch !== undefined ? batch.controls : yield* viewRecords.controlsIn([row.run]);
     const control = (name: string) =>
       Option.getOrNull(
         Option.map(
@@ -10631,9 +10685,9 @@ const makeRegistry: (
       );
     const parked = control(PARKED);
     const projectedRecovery =
-      runRecords.recoveryState === undefined
+      viewRecords.recoveryState === undefined
         ? Option.none()
-        : Option.some(yield* runRecords.recoveryState(row.run));
+        : Option.some(yield* viewRecords.recoveryState(row.run));
     const { recovery, lastPark } = Option.isSome(projectedRecovery)
       ? {
           recovery:
@@ -10654,7 +10708,7 @@ const makeRegistry: (
       : yield* Effect.map(
           readMetrics(evidenceDir(dir, row.run)).pipe(
             Effect.provideService(FileSystem.FileSystem, fs),
-            Effect.provideContext(bun),
+            Effect.provideContext(viewBun),
           ),
           (metrics) => ({
             recovery: recoveriesIn(metrics),
@@ -10693,13 +10747,13 @@ const makeRegistry: (
       usage: yield* Schema.decodeUnknownEffect(UsageWaitJson)(control(USAGE)).pipe(
         Effect.orElseSucceed(() => null),
       ),
-      mr: yield* mergeRequestOf(row.run),
-      landing: yield* readLanding(runDir(dir, row.run)).pipe(Effect.provideContext(bun)),
+      mr: yield* recordedMergeRequest(row.run).pipe(Effect.provideContext(viewBun)),
+      landing: yield* readLanding(runDir(dir, row.run)).pipe(Effect.provideContext(viewBun)),
       measurement:
         outcome === "performance"
           ? finalMeasurementLine(
               yield* readMeasurements(evidenceDir(dir, row.run)).pipe(
-                Effect.provideContext(bun),
+                Effect.provideContext(viewBun),
                 Effect.orElseSucceed(() => [] satisfies ReadonlyArray<Measurement>),
               ),
             )
@@ -10707,13 +10761,13 @@ const makeRegistry: (
     };
     if (generation === undefined) {
       const recorded = yield* RunRecords.use((records) => records.fact(row.run, TERMINAL)).pipe(
-        Effect.provideContext(bun),
+        Effect.provideContext(viewBun),
         Effect.flatMap(Schema.decodeUnknownEffect(Schema.fromJsonString(RunStatus))),
         Effect.orElseSucceed(() => null),
       );
       const finished = yield* finishedOnRecord(runDir(dir, row.run)).pipe(
         Effect.provideService(FileSystem.FileSystem, fs),
-        Effect.provideContext(bun),
+        Effect.provideContext(viewBun),
       );
       return {
         ...about,
@@ -11075,6 +11129,7 @@ const makeRegistry: (
     isLive: boolean,
     read?: FileSystem.FileSystem,
     load?: boolean,
+    batch?: ViewBatch,
   ) =>
     Effect.gen(function* () {
       const before = {
@@ -11083,7 +11138,7 @@ const makeRegistry: (
         engine: touches?.of(row.execution),
       };
       yield* (yield* Foreground).boundary;
-      const view = yield* viewOf(row, read, load);
+      const view = yield* viewOf(row, read, load, batch);
       // WARNING: a settled status is final, a suspended one stands until the engine writes, and a running one is polled.
       if (isLive && (finished.has(row.execution) || stillAsleep(row.execution))) {
         kept.views.set(row.run, { row, ...before, view });
@@ -11103,7 +11158,10 @@ const makeRegistry: (
     inHeldBatch(
       Effect.gen(function* () {
         if (kept === undefined) {
-          return yield* Effect.forEach(rows, (row) => viewOf(row, read, load), { concurrency });
+          const batch = yield* batchFor(rows);
+          return yield* Effect.forEach(rows, (row) => viewOf(row, read, load, batch), {
+            concurrency,
+          });
         }
         keeping.add(kept);
         const decided = yield* store.decided;
@@ -11113,13 +11171,18 @@ const makeRegistry: (
         const views: Array<RunView | undefined> = Arr.map(rows, (row) =>
           keptHit(row, decided, kept),
         );
+        const missing = Arr.filter(rows, (_, at) => views[at] === undefined);
+        const batch = yield* batchFor(missing);
         yield* Effect.forEach(
           rows,
           (row, at) =>
             views[at] === undefined
-              ? Effect.map(keepView(row, decided, kept, live.has(row.run), read, load), (view) => {
-                  views[at] = view;
-                })
+              ? Effect.map(
+                  keepView(row, decided, kept, live.has(row.run), read, load, batch),
+                  (view) => {
+                    views[at] = view;
+                  },
+                )
               : Effect.void,
           { concurrency, discard: true },
         );
@@ -11220,14 +11283,15 @@ const makeRegistry: (
     const { boundary } = yield* Foreground;
     const runs = [...unseen];
     unseen.clear();
-    let changed = false;
-    for (const runId of runs) {
+    const entries = Arr.flatMap(runs, (runId) => {
       const entry = watched.get(runId);
-      if (entry === undefined) {
-        continue;
-      }
+      return entry === undefined ? [] : [[runId, entry] as const];
+    });
+    const batch = yield* batchFor(Arr.map(entries, ([, entry]) => entry.row));
+    let changed = false;
+    for (const [runId, entry] of entries) {
       yield* boundary;
-      const view = yield* viewOf(entry.row, undefined, true);
+      const view = yield* viewOf(entry.row, undefined, true, batch);
       const said = encodeView(view);
       if (said === entry.said) {
         continue;
@@ -11242,7 +11306,9 @@ const makeRegistry: (
       yield* store.announce;
     }
   });
-  yield* Effect.forkScoped(Stream.fromPubSub(seeing).pipe(Stream.runForEach(() => see)));
+  yield* Effect.forkScoped(
+    detachSpan(Stream.fromPubSub(seeing).pipe(Stream.runForEach(() => see))),
+  );
 
   const held = Effect.sync(() => ({
     live: [...live.keys()].sort(),
@@ -12551,39 +12617,43 @@ const makeRegistry: (
   });
 
   yield* Deferred.succeed(generationsRegistered, undefined);
-  yield* Effect.forkScoped(backfillMrs);
+  yield* Effect.forkScoped(detachSpan(backfillMrs));
 
   yield* Effect.forkScoped(
-    Effect.gen(function* () {
-      for (const row of yield* store.pending) {
-        yield* recoverAdmission(row);
-      }
-      yield* reconcileAnswers();
-    }),
+    detachSpan(
+      Effect.gen(function* () {
+        for (const row of yield* store.pending) {
+          yield* recoverAdmission(row);
+        }
+        yield* reconcileAnswers();
+      }),
+    ),
   );
 
   const hosted = yield* Effect.context<HostServices>();
   yield* Effect.forkScoped(
-    (yield* Agents).onLosses(
-      Effect.gen(function* () {
-        const host = yield* Host;
-        const agents = yield* Agents;
-        for (const { run } of yield* store.runs) {
-          yield* agents.resumeLost(run, {
-            running: hasEnded(run).pipe(
-              Effect.map((ended) => !ended),
-              Effect.orElseSucceed(() => false),
-              Effect.provideContext(hosted),
-            ),
-            authority: host.place(run).pipe(Effect.map((place) => place.authority)),
-            questions: {
-              ask: (question, asker) => host.asking(run, question, asker),
-              asked: host.asked(run),
-              close: (decision, value) => host.close(run, decision, value),
-            },
-          });
-        }
-      }).pipe(Effect.provideContext(hosted)),
+    detachSpan(
+      (yield* Agents).onLosses(
+        Effect.gen(function* () {
+          const host = yield* Host;
+          const agents = yield* Agents;
+          for (const { run } of yield* store.runs) {
+            yield* agents.resumeLost(run, {
+              running: hasEnded(run).pipe(
+                Effect.map((ended) => !ended),
+                Effect.orElseSucceed(() => false),
+                Effect.provideContext(hosted),
+              ),
+              authority: host.place(run).pipe(Effect.map((place) => place.authority)),
+              questions: {
+                ask: (question, asker) => host.asking(run, question, asker),
+                asked: host.asked(run),
+                close: (decision, value) => host.close(run, decision, value),
+              },
+            });
+          }
+        }).pipe(Effect.provideContext(hosted)),
+      ),
     ),
   );
 

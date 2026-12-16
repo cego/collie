@@ -216,6 +216,7 @@ describe("Each setting explains itself", () => {
       "max_iterations",
       "handoff_timeout_ms",
       "memory_hold",
+      "cpu_hold",
       "check_concurrency",
       "recovery.resume",
       "recovery.heal",

@@ -28,6 +28,7 @@ export const SESSION_STORES = [
   ".codex/history.jsonl",
   ".pi/agent/sessions",
   ".local/share/opencode",
+  ".gemini/antigravity-cli/brain",
 ];
 
 export const SESSIONS_CLOSED =
@@ -181,6 +182,14 @@ const PI_TYPES = new Set([
   "label",
   "session_info",
 ]);
+const ANTIGRAVITY_TYPES = new Set([
+  "USER_INPUT",
+  "PLANNER_RESPONSE",
+  "GENERIC",
+  "SYSTEM_MESSAGE",
+  "ERROR_MESSAGE",
+  "CHECKPOINT",
+]);
 const objectAt = (value: Json | undefined, key: string) => {
   const found = isJsonObject(value) ? value[key] : undefined;
   return isJsonObject(found) ? found : undefined;
@@ -316,6 +325,32 @@ const piSession = (records: ReadonlyArray<JsonObject>) => {
   return { ids, cwd, said, delivered };
 };
 
+const unwrapUserRequest = (text: string) =>
+  Str.trim(
+    pipe(text, Str.replace(/^<USER_REQUEST>\s*/, ""), Str.replace(/\s*<\/USER_REQUEST>$/, "")),
+  );
+
+const antigravitySession = (records: ReadonlyArray<JsonObject>, sessionId: string) => {
+  let delivered = false;
+  const said: Array<Said> = [];
+  for (const line of records) {
+    if (line["type"] !== "USER_INPUT" || line["source"] !== "USER_EXPLICIT") {
+      continue;
+    }
+    const raw = stringAt(line, "content");
+    if (raw === undefined) {
+      continue;
+    }
+    delivered ||= pipe(raw, Str.includes(DELIVERY));
+    const typed = unwrapUserRequest(raw);
+    const at = stringAt(line, "created_at");
+    if (typed !== "" && !injected(typed) && at !== undefined) {
+      said.push({ at, text: typed });
+    }
+  }
+  return { ids: [sessionId], cwd: null, said, delivered };
+};
+
 const OpenCodeRow = Schema.Struct({
   session: Schema.String,
   parent: Schema.NullOr(Schema.String),
@@ -356,6 +391,67 @@ const openCodeStore = (file: string, since: number | null) =>
     try: () => {
       const db = new Database(file, { readonly: true });
       try {
+        const hasV2 =
+          db
+            .query("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'session_v2'")
+            .get() !== null &&
+          db
+            .query("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'session_message'")
+            .get() !== null;
+        if (hasV2) {
+          const count = decodeCount(db.query("SELECT count(*) AS n FROM session_v2").get()).n;
+          if (since === null) {
+            return { count, sessions: [] };
+          }
+          const collies = new Set(
+            Arr.map(
+              decodeSessions(
+                db
+                  .query(
+                    `SELECT DISTINCT session_id AS session
+                     FROM session_message
+                     WHERE type = 'user'
+                       AND instr(json_extract(data, '$.text'), ?) > 0`,
+                  )
+                  .all(DELIVERY),
+              ),
+              (row) => row.session,
+            ),
+          );
+          const rows = decodeRows(
+            db
+              .query(
+                `SELECT s.id AS session, s.parent_id AS parent, s.directory AS directory,
+                        m.time_created AS at, m.data AS part
+                 FROM session_message m JOIN session_v2 s ON s.id = m.session_id
+                 WHERE m.type = 'user' AND m.time_created >= ?
+                 ORDER BY m.time_created, m.seq, m.id`,
+              )
+              .all(since),
+          );
+          const sessions = Arr.map(Rec.values(Arr.groupBy(rows, (row) => row.session)), (parts) => {
+            const said: Array<Said> = [];
+            for (const row of parts) {
+              const part = pipe(decodeLine(row.part), Option.getOrUndefined);
+              const raw = stringAt(part, "text");
+              if (raw === undefined) {
+                continue;
+              }
+              const typed = Str.trim(raw);
+              if (typed !== "" && !injected(typed)) {
+                said.push({ at: isoAt(row.at), text: typed });
+              }
+            }
+            const first = parts[0];
+            return {
+              ids: [first.session],
+              cwd: first.directory,
+              said: first.parent === null ? said : [],
+              delivered: collies.has(first.session),
+            };
+          });
+          return { count, sessions };
+        }
         const count = decodeCount(db.query("SELECT count(*) AS n FROM session").get()).n;
         if (since === null) {
           return { count, sessions: [] };
@@ -452,6 +548,14 @@ const fileStores: (home: string) => ReadonlyArray<FileStore> = (home) => [
     isSession: (relative) => /^[^/]+\/[^/]+\.jsonl$/.test(relative),
     types: PI_TYPES,
     read: piSession,
+  },
+  {
+    source: "antigravity",
+    root: `${home}/.gemini/antigravity-cli/brain`,
+    isSession: (relative) => /^[^/]+\/\.system_generated\/logs\/transcript\.jsonl$/.test(relative),
+    types: ANTIGRAVITY_TYPES,
+    read: (records, relative) =>
+      antigravitySession(records, Str.split(relative, "/")[0] ?? relative),
   },
 ];
 

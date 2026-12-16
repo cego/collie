@@ -65,7 +65,7 @@ type RequestEntry = Extract<UsageEntry, { what: "request" }>;
 type HappeningEntry = Extract<UsageEntry, { what: Happening }>;
 type SessionEntry = Extract<UsageEntry, { what: "session" }>;
 
-export const Format = Schema.Literals(["claude", "codex", "pi", "opencode"]);
+export const Format = Schema.Literals(["claude", "codex", "pi", "opencode", "antigravity"]);
 export type Format = typeof Format.Type;
 
 export const Source = Schema.Struct({
@@ -556,6 +556,66 @@ const readOpenCode = (text: string) => {
   return returned;
 };
 
+const AgyLine = Schema.decodeUnknownOption(
+  Schema.fromJsonString(
+    Schema.Struct({
+      step_index: Schema.optionalKey(Schema.Finite),
+      source: Schema.optionalKey(Schema.String),
+      type: Schema.optionalKey(Schema.String),
+      created_at: Schema.optionalKey(Schema.String),
+      model: Schema.optionalKey(Schema.String),
+      input_tokens: Schema.optionalKey(Count),
+      cache_read_tokens: Schema.optionalKey(Count),
+      output_tokens: Schema.optionalKey(Count),
+      content: Schema.optionalKey(Schema.String),
+    }),
+  ),
+);
+
+const agySessionOf = (path: string) => {
+  const matched = /\/([^/]+)\/\.system_generated\/logs\/transcript(?:_full)?\.jsonl$/.exec(path);
+  return matched?.[1] ?? stemOf(path);
+};
+
+const readAntigravity = (text: string, source: Source) => {
+  const requests: Array<Request> = [];
+  const events: Array<Event> = [];
+  const session = agySessionOf(source.path);
+  for (const [index, line] of lines(text).entries()) {
+    const decoded = AgyLine(line);
+    if (Option.isNone(decoded)) {
+      continue;
+    }
+    const one = decoded.value;
+    const step = one.step_index ?? index;
+    const key = `${session}:${step}`;
+    const base = { at: msOf(one.created_at), session, parent: source.parent };
+    if (one.type === "PLANNER_RESPONSE" && one.input_tokens !== undefined) {
+      requests.push({
+        ...base,
+        key,
+        model: one.model ?? null,
+        input: one.input_tokens,
+        cacheRead: one.cache_read_tokens ?? null,
+        cacheCreation: null,
+        output: one.output_tokens ?? null,
+        reasoning: null,
+      });
+    } else if (one.type === "CHECKPOINT") {
+      events.push({ ...base, what: "compaction", key, chars: null });
+    } else if (one.type === "GENERIC") {
+      events.push({ ...base, what: "tool", key, chars: one.content?.length ?? null });
+    } else if (one.type === "USER_INPUT" && one.content !== undefined) {
+      const retry = retryOf(one.content);
+      if (retry !== null) {
+        events.push({ ...base, what: retry, key, chars: null });
+      }
+    }
+  }
+  const returned: Reading = { requests, events, startup: [] };
+  return returned;
+};
+
 export const readSource = (source: Source, text: string) => {
   switch (source.format) {
     case "claude":
@@ -566,6 +626,8 @@ export const readSource = (source: Source, text: string) => {
       return readPi(text, source);
     case "opencode":
       return readOpenCode(text);
+    case "antigravity":
+      return readAntigravity(text, source);
   }
 };
 

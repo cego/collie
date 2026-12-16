@@ -15,6 +15,7 @@ pub const DEFAULT_MODEL: &str = "default";
 /// The efforts Collie's table lists for a harness, where its own list says nothing.
 fn table_efforts(harness: &str) -> &'static [&'static str] {
     match harness {
+        "antigravity" => &["none", "low", "medium", "high", "xhigh", "max"],
         "claude" => &["low", "medium", "high", "xhigh", "max"],
         "pi" => &["off", "minimal", "low", "medium", "high", "xhigh", "max"],
         _ => &[],

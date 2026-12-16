@@ -15,6 +15,7 @@ import {
   Random,
   Schema,
   Stream,
+  Tracer,
   flow,
   Result,
 } from "effect";
@@ -38,6 +39,12 @@ export const CHECK_ID = "COLLIE_CHECK_ID";
 const KILL_AFTER = "2 seconds";
 const KILL_WAIT = 1000;
 const LOST_EXIT = -1;
+const EXIT_POLL = "1 second";
+
+const detachSpan = <A, E>(effect: Effect.Effect<A, E>) =>
+  Effect.updateContext(effect, (context: Context.Context<never>) =>
+    Context.omit(Tracer.ParentSpan)(context),
+  );
 
 export interface CheckOf {
   readonly run: string;
@@ -660,7 +667,7 @@ export const hostCheckProcesses = Effect.fn("CheckProcesses.host")(function* (op
             Effect.ensuring(untrack(entry.record.id)),
             Effect.ignore,
           ),
-    ).pipe(Effect.provideContext(services));
+    ).pipe(Effect.provideContext(services), detachSpan);
 
   // WARNING: reads the group by its id even after its leader is gone, so an unmarked member still holds the slot.
   const wholeGroupGone = (record: CheckRecord) =>
@@ -680,9 +687,9 @@ export const hostCheckProcesses = Effect.fn("CheckProcesses.host")(function* (op
         if (!running) {
           return yield* exitIn(fs, dir, record.id);
         }
-        yield* processesAgainAfter("250 millis");
+        yield* processesAgainAfter(EXIT_POLL);
       }
-    }).pipe(Effect.provideContext(services));
+    }).pipe(Effect.provideContext(services), detachSpan);
 
   const left = Effect.gen(function* () {
     const found = new Map<string, Leftover>();
@@ -1237,6 +1244,7 @@ export const hostCheckProcesses = Effect.fn("CheckProcesses.host")(function* (op
               ),
             ),
             Effect.ignore,
+            detachSpan,
             Effect.forkIn(scope),
           );
         }
@@ -1280,14 +1288,16 @@ export const endAllWithin = (
 ) =>
   Effect.gen(function* () {
     const ending = yield* Effect.forkChild(
-      Effect.all(
-        [
-          checks.endAll.pipe(Effect.flatMap(onEnded)),
-          Effect.sleep(Duration.millis(Duration.toMillis(grace) * 0.8)).pipe(
-            Effect.andThen(checks.killEnded),
-          ),
-        ],
-        { concurrency: 2, discard: true },
+      detachSpan(
+        Effect.all(
+          [
+            checks.endAll.pipe(Effect.flatMap(onEnded)),
+            Effect.sleep(Duration.millis(Duration.toMillis(grace) * 0.8)).pipe(
+              Effect.andThen(checks.killEnded),
+            ),
+          ],
+          { concurrency: 2, discard: true },
+        ),
       ),
     );
     yield* Effect.sleep(grace);
