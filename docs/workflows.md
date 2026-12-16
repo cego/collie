@@ -1,6 +1,6 @@
 # Workflows
 
-Collie ships thirteen workflows. This page is the "which one do I want" level: what each is
+Collie ships fourteen workflows. This page is the "which one do I want" level: what each is
 for, what it needs from you, and how they chain. The files under
 [`workflows/`](../workflows) are canonical for step-by-step behavior: each is a TypeScript
 module with its Markdown beside it as content ([the SDK](sdk.md)). Any of them is a fork
@@ -1196,6 +1196,34 @@ the same way, so every Project sharing the branch in that repository reads it. A
 with no Task, or as the first Run of a Task queued with no Project, on a shared branch or with
 `onto` naming one, files its Task in the Project whose repository it runs in and that shares
 the branch, so a Task with no merge request yet counts there too.
+
+## `revert-merge`
+
+**For:** opening a merge request that reverts a merged merge request on its target branch,
+in the Task the merge request belongs to. It never pushes to or rewrites the target branch,
+never force-pushes and never merges.
+
+**Inputs:** `mr`, the merged merge request to revert. It refuses at its start, before any
+branch is made, when the forge does not read the merge request merged, or when it was merged
+without a single commit to revert — a rebase merge of several commits. Its branch is cut from
+the merge request's target branch as the forge reads it.
+
+**What happens:** Collie reverts the forge's merge sha on that branch: `-m 1` for a merge
+commit and plain for a squash commit. A conflict goes to its builder, who resolves it and
+commits the revert. The Run's Checks run on the result, and any that fails ends the Run with
+nothing pushed. Collie then pushes the revert branch without force and opens **Revert <ref>:
+<title>** onto the target branch, naming the merge request and the reverted sha in its body.
+It never pushes to the target branch and never force-pushes.
+
+**Afterwards:** a succeeded Run has its revert merge request and offers **Merge**, **Follow
+up** and **Finish** as `implement` does; on a shared branch's merge request it asks **Merge**
+or **Finish**, and Release and Stage are refused for a shared-branch target.
+
+**Reverted:** once that merge request merges, the Task's `target.reverted` names it, so the
+Task reads as reverted on the branch.
+
+Module: [`workflows/revert-merge.workflow.ts`](../workflows/revert-merge.workflow.ts), with
+its builder content in [`workflows/revert-merge.md`](../workflows/revert-merge.md).
 
 ## `architecture`
 

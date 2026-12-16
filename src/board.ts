@@ -38,7 +38,7 @@ import type { RunFacts, RunState } from "./runs";
 import { listProjects } from "./project";
 import type { ProjectRecord } from "./project";
 import { sharedNamed } from "./project-model";
-import { ontoOf } from "./strategies";
+import { diffTargetOf, ontoOf } from "./strategies";
 import type { PluginEnv } from "./env";
 import { isFollowing, isQueued, listLiveTasks, membershipOf } from "./task";
 import { contextMark, contextMarks } from "./task-context";
@@ -1034,6 +1034,16 @@ interface Carried {
   readonly owner: RunFacts;
 }
 
+const openedRevert = (run: RunFacts) => {
+  const pointed = diffTargetOf(run.settled)?.value ?? null;
+  if (pointed === null || run.mr === null) {
+    return false;
+  }
+  const target = mrId(pointed);
+  const opened = mrId(run.mr);
+  return target !== null && opened !== null && target !== opened;
+};
+
 // WARNING: a target only the forge names is shown only when shared, since the board cannot tell the default branch without git.
 const targetOf = (
   projects: ReadonlyArray<ProjectRecord>,
@@ -1041,6 +1051,7 @@ const targetOf = (
   lead: Carried | undefined,
   forge: ReadonlyMap<string, ForgeFacts>,
   project: string | null,
+  reverted?: { readonly mr: string },
 ) => {
   const onto = Option.getOrNull(
     Arr.findFirst(
@@ -1057,8 +1068,13 @@ const targetOf = (
     Option.getOrUndefined(Arr.findFirst(projects, (one) => one.id === project))?.repository ??
     null;
   const shared = sharedNamed(projects, repository, branch);
-  const target: TaskView["target"] =
+  const base =
     shared !== null ? { branch, shared: shared.name } : onto === null ? undefined : { branch };
+  if (base === undefined) {
+    return undefined;
+  }
+  const target: NonNullable<TaskView["target"]> =
+    reverted === undefined ? base : { ...base, reverted };
   return target;
 };
 
@@ -2780,7 +2796,21 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
           projectId: membership === null ? null : membership.project,
           membershipSeq: membership?.seq ?? 0,
         };
-        const target = targetOf(projects, runs, lead, forge, membership?.project?.id ?? null);
+        const latestMerged = Option.getOrUndefined(
+          Arr.findLast(fates, (one) => one.state !== null && LANDED_STATES.has(one.state)),
+        );
+        const reverted =
+          latestMerged !== undefined && openedRevert(latestMerged.owner)
+            ? { mr: latestMerged.mr }
+            : undefined;
+        const target = targetOf(
+          projects,
+          runs,
+          lead,
+          forge,
+          membership?.project?.id ?? null,
+          reverted,
+        );
         const approvals = Arr.filter(
           Arr.map(everyRun, (run) => waitsOf(run).awaiting?.approval),
           (one) => one !== undefined,
